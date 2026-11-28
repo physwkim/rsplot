@@ -1,7 +1,13 @@
+use crate::core::backend::ItemHandle;
 use crate::core::colormap::{AutoscaleMode, Colormap, ColormapName, Normalization};
 use crate::core::histogram::compute_histogram;
+use crate::core::marker::Marker;
+use crate::core::plot::{DataMargins, DataRange, Plot};
+use crate::core::transform::Scale;
+use crate::core::triangles::Triangles;
 use crate::widget::high_level::{ImageGeometry, Plot2D};
 use crate::widget::icons;
+use crate::widget::plot_widget::{PlotInteractionMode, PlotView};
 
 /// What the histogram area shows (silx `ColormapDialog.DisplayMode`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -147,6 +153,11 @@ pub struct ColormapDialog {
     saturation_drag: Option<u8>,
     /// Which histogram marker the current drag holds.
     dragging: Option<Bound>,
+    /// The plot the histogram is drawn in (silx `_ColormapHistogram`).
+    histogram_plot: Plot,
+    /// Data area of the histogram plot on the last frame, to aim a test's drag.
+    #[cfg(test)]
+    histogram_area: egui::Rect,
     /// The marker whose drag ended this frame, for [`Self::release_bound`].
     released: Option<Bound>,
 }
@@ -260,20 +271,6 @@ fn bound_field(ui: &mut egui::Ui, bound: Bound, auto: bool, value: f64) -> Optio
         .filter(|v| v.is_finite() && *v != value)
 }
 
-/// The marker nearest to `value` (silx `_RangeSlider` picks the closest
-/// handle); `gamma_pos` is the gamma marker's position, if shown.
-pub(crate) fn grabbed_bound(value: f64, vmin: f64, vmax: f64, gamma_pos: Option<f64>) -> Bound {
-    let mut best = (Bound::Min, (value - vmin).abs());
-    for (bound, pos) in [(Bound::Max, Some(vmax)), (Bound::Gamma, gamma_pos)] {
-        if let Some(pos) = pos
-            && (value - pos).abs() < best.1
-        {
-            best = (bound, (value - pos).abs());
-        }
-    }
-    best.0
-}
-
 /// Pixels of a row-major `width`-wide image under the data rectangle
 /// `(xmin, xmax, ymin, ymax)` — silx `setColormapRangeFromDataBounds`
 /// (ColormapDialog.py:1511-1516), including its int truncation and ceil.
@@ -336,6 +333,9 @@ impl Default for ColormapDialog {
             selecting: false,
             saturation_drag: None,
             dragging: None,
+            histogram_plot: Plot::new(0),
+            #[cfg(test)]
+            histogram_area: egui::Rect::NOTHING,
             released: None,
         }
     }
@@ -836,39 +836,41 @@ impl ColormapDialog {
                     });
 
                     ui.separator();
+                });
 
-                    // Data-distribution histogram behind the colormap range (silx
-                    // ColormapDialog histogram mode). Only shown when a histogram is
-                    // available (user-set or auto-derived from the active image).
-                    if self.histogram.is_some() || self.data_range.is_some() {
-                        ui.separator();
-                        // silx's display-mode toolbar: two exclusive icon actions.
-                        ui.horizontal(|ui| {
-                            for (mode, icon, tooltip) in [
-                                (
-                                    DisplayMode::Range,
-                                    "colormap-range",
-                                    "Display the data range within the colormap range. \
+                // Data-distribution histogram behind the colormap range (silx
+                // ColormapDialog histogram mode). Only shown when a histogram is
+                // available (user-set or auto-derived from the active image).
+                if self.histogram.is_some() || self.data_range.is_some() {
+                    ui.separator();
+                    // silx's display-mode toolbar: two exclusive icon actions.
+                    ui.horizontal(|ui| {
+                        for (mode, icon, tooltip) in [
+                            (
+                                DisplayMode::Range,
+                                "colormap-range",
+                                "Display the data range within the colormap range. \
                                      A fast data processing have to be done.",
-                                ),
-                                (
-                                    DisplayMode::Histogram,
-                                    "colormap-histogram",
-                                    "Display the data histogram within the colormap range. \
+                            ),
+                            (
+                                DisplayMode::Histogram,
+                                "colormap-histogram",
+                                "Display the data histogram within the colormap range. \
                                      A slow data processing have to be done. ",
-                                ),
-                            ] {
-                                let checked = self.display_mode == mode;
-                                if icons::icon_button_sized(ui, icon, 16.0, checked, true, tooltip)
-                                    .clicked()
-                                {
-                                    self.display_mode = mode;
-                                }
+                            ),
+                        ] {
+                            let checked = self.display_mode == mode;
+                            if icons::icon_button_sized(ui, icon, 16.0, checked, true, tooltip)
+                                .clicked()
+                            {
+                                self.display_mode = mode;
                             }
-                        });
-                        changed |= self.draw_histogram_panel(ui);
-                    }
+                        }
+                    });
+                    changed |= self.draw_histogram_panel(ui);
+                }
 
+                ui.add_enabled_ui(editable, |ui| {
                     // silx range row: "Min" and "Max" captions over their
                     // `_BoundaryWidget`s, side by side. Each bound has its own
                     // toggle and a value field that is disabled while that bound
@@ -1169,14 +1171,12 @@ impl ColormapDialog {
         cmap
     }
 
-    /// Draw the data-distribution histogram (silx ColormapDialog histogram
-    /// mode): normalized gray bars over the data range, a colormap gradient
-    /// strip across the current `[vmin, vmax]` span (clamped outside), and
-    /// vmin/vmax markers. A no-op without a histogram or with a degenerate data
-    /// range. Counts are normalized to the bin maximum, matching silx
-    /// `histogram / nanmax(histogram)`.
+    /// Draw the data-distribution histogram as silx `_ColormapHistogram` does:
+    /// a [`Plot`] with the normalized gray bars, the colormap strip under them
+    /// and the Min / Gamma / Max markers, which the plot's own interaction
+    /// drags. Returns whether a marker moved the colormap. A no-op without a
+    /// histogram or with a degenerate data range.
     fn draw_histogram_panel(&mut self, ui: &mut egui::Ui) -> bool {
-        let (vmin, vmax) = (self.vmin, self.vmax);
         let Some((counts, edges)) = self.displayed_bins() else {
             return false;
         };
@@ -1191,130 +1191,104 @@ impl ColormapDialog {
             return false; // every bin invalid: nothing to display (silx (None, None))
         };
         let (counts, edges) = (&counts[first..], &edges[first..]);
-        let dmin = edges[0];
-        let dmax = edges[edges.len() - 1];
-        let dspan = dmax - dmin;
-        let maxc = counts.iter().copied().max().unwrap_or(0);
-        // Degenerate (all-equal) data has zero-width edges: nothing to map.
-        if dspan <= 0.0 || maxc == 0 {
+        let Some(bars) = histogram_bar_triangles(counts, edges) else {
             return false;
-        }
-
-        let (rect, response) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), 70.0),
-            histogram_marker_sense(self.colormap.editable),
-        );
-        if !ui.is_rect_visible(rect) {
-            return false;
-        }
-        let painter = ui.painter_at(rect);
-
-        // The bottom strip carries the colormap gradient; the bars fill the rest.
-        let strip_h = 8.0;
-        let bars_bottom = rect.bottom() - strip_h - 2.0;
-        let bars_h = (bars_bottom - rect.top()).max(1.0);
-        let norm = self.normalization;
-        let (lo, hi) = histogram_view_range(dmin, dmax, vmin, vmax, norm);
-        let (lo, hi) = histogram_view_margins(lo, hi, norm);
-        let x_of = |value: f64| -> f32 {
-            let t = histogram_axis_fraction(value, lo, hi, norm).unwrap_or(0.0);
-            rect.left() + t as f32 * rect.width()
         };
+        let refit = self.dragging.is_none();
+        self.fill_histogram_plot(bars, edges, refit);
 
-        // Normalized gray bars (silx histogram fill="gray").
-        let bar_color = egui::Color32::from_rgba_unmultiplied(160, 160, 160, 200);
-        for (i, &c) in counts.iter().enumerate() {
-            if c == 0 {
-                continue;
-            }
-            let x0 = x_of(edges[i]);
-            let x1 = x_of(edges[i + 1]);
-            let h = (c as f32 / maxc as f32) * bars_h;
-            painter.rect_filled(
-                egui::Rect::from_min_max(
-                    egui::pos2(x0, bars_bottom - h),
-                    egui::pos2(x1.max(x0 + 1.0), bars_bottom),
-                ),
-                0.0,
-                bar_color,
-            );
-        }
-
-        // Colormap gradient strip across [vmin, vmax] only (silx `_lutItem`).
-        let strip_top = rect.bottom() - strip_h;
-        let n = 64usize;
-        for s in 0..n {
-            let fx0 = rect.left() + (s as f32 / n as f32) * rect.width();
-            let fx1 = rect.left() + ((s + 1) as f32 / n as f32) * rect.width();
-            let value = histogram_axis_value((s as f64 + 0.5) / n as f64, lo, hi, norm);
-            let Some(frac) = histogram_strip_fraction(value, vmin, vmax, norm) else {
-                continue;
-            };
-            let col = histogram_strip_color(&self.lut, norm, self.gamma, frac);
-            painter.rect_filled(
-                egui::Rect::from_min_max(
-                    egui::pos2(fx0, strip_top),
-                    egui::pos2(fx1 + 0.5, rect.bottom()),
-                ),
-                0.0,
-                egui::Color32::from_rgb(col[0], col[1], col[2]),
-            );
-        }
-
-        // Min / Max / Gamma markers, blue and labelled as silx `addXMarker`;
-        // those the axis cannot show (log axis, position <= 0) are skipped.
-        let gamma_pos = (self.normalization == Normalization::Gamma)
-            .then(|| gamma_marker_position(vmin, vmax, self.gamma));
-        let marker = egui::Stroke::new(1.0_f32, egui::Color32::BLUE);
-        let font = egui::FontId::proportional(10.0);
-        for (bound, pos) in [
-            (Bound::Min, Some(vmin)),
-            (Bound::Gamma, gamma_pos),
-            (Bound::Max, Some(vmax)),
-        ] {
-            let Some(v) = pos else { continue };
-            if histogram_axis_fraction(v, lo, hi, norm).is_none() {
-                continue;
-            }
-            let x = x_of(v);
-            painter.line_segment(
-                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-                marker,
-            );
-            let (text, row) = histogram_marker_label(bound);
-            painter.text(
-                egui::pos2(x + 2.0, rect.top() + f32::from(row) * 11.0),
-                egui::Align2::LEFT_TOP,
-                text,
-                font.clone(),
-                egui::Color32::BLUE,
-            );
-        }
-
-        // Draggable range (silx `_RangeSlider` over the histogram): the nearer
-        // marker follows the pointer and becomes a pinned bound.
-        let value_at = |x: f32| {
-            let t = f64::from(((x - rect.left()) / rect.width()).clamp(0.0, 1.0));
-            histogram_axis_value(t, lo, hi, norm)
-        };
-        if response.drag_started()
-            && let Some(p) = response.interact_pointer_pos()
+        let response = ui
+            .allocate_ui(egui::vec2(ui.available_width(), 200.0), |ui| {
+                PlotView::new().show_with_interaction(
+                    ui,
+                    &mut self.histogram_plot,
+                    PlotInteractionMode::Select,
+                )
+            })
+            .inner;
+        #[cfg(test)]
         {
-            self.dragging = Some(grabbed_bound(value_at(p.x), vmin, vmax, gamma_pos));
+            self.histogram_area = response.transform.area;
         }
+
+        let bound_of = |handle| {
+            HISTOGRAM_MARKERS
+                .iter()
+                .find(|(h, _)| *h == handle)
+                .map(|(_, bound)| *bound)
+        };
         let mut changed = false;
-        if let Some(bound) = self.dragging {
-            if response.dragged()
-                && let Some(p) = response.interact_pointer_pos()
-            {
-                self.drag_bound(bound, value_at(p.x));
-                changed = true;
-            }
-            if response.drag_stopped() {
-                self.released = self.dragging.take();
-            }
+        if let Some(handle) = response.marker_drag_started {
+            self.dragging = bound_of(handle);
+        }
+        if let Some(handle) = response.marker_moved
+            && let Some(bound) = bound_of(handle)
+            && let Some(index) = self
+                .histogram_plot
+                .marker_handles
+                .iter()
+                .position(|&h| h == handle)
+        {
+            self.drag_bound(bound, self.histogram_plot.markers[index].position().0);
+            changed = true;
+        }
+        if let Some(handle) = response.marker_drag_finished {
+            self.dragging = None;
+            self.released = bound_of(handle);
         }
         changed
+    }
+
+    /// Put the bars, the strip, the markers and the silx view settings into
+    /// [`Self::histogram_plot`]; `refit` frames the view on them (silx
+    /// `resetZoom`, done when the plot content changes and after a drag).
+    fn fill_histogram_plot(&mut self, bars: Triangles, edges: &[f64], refit: bool) {
+        let norm = self.normalization;
+        let (vmin, vmax) = (self.vmin, self.vmax);
+        let plot = &mut self.histogram_plot;
+        plot.set_axes_displayed(false);
+        plot.set_data_margins(HISTOGRAM_MARGINS);
+        plot.x_label = Some("Data Values".to_owned());
+        plot.x_scale = histogram_axis_scale(norm);
+
+        plot.triangles = vec![bars];
+        plot.triangles.extend(histogram_strip_triangles(
+            &self.lut, norm, self.gamma, vmin, vmax,
+        ));
+
+        // Min / Max / Gamma markers, blue and labelled as silx `addXMarker`;
+        // a position the axis cannot show (log axis, <= 0) has none.
+        let gamma_pos =
+            (norm == Normalization::Gamma).then(|| gamma_marker_position(vmin, vmax, self.gamma));
+        plot.set_overlay_mirror(Vec::new(), Vec::new(), Vec::new());
+        for (handle, bound) in HISTOGRAM_MARKERS {
+            let pos = match bound {
+                Bound::Min => Some(vmin),
+                Bound::Max => Some(vmax),
+                Bound::Gamma => gamma_pos,
+            };
+            let Some(x) = pos.filter(|&x| x.is_finite() && (norm != Normalization::Log || x > 0.0))
+            else {
+                continue;
+            };
+            let mut marker = Marker::vline(x);
+            marker.color = egui::Color32::BLUE;
+            marker.text = Some(histogram_marker_label(bound).to_owned());
+            marker.is_draggable = bound == Bound::Gamma || self.colormap.editable;
+            let index = plot.add_marker(marker);
+            debug_assert_eq!(index, plot.marker_handles.len());
+            plot.marker_handles.push(handle);
+        }
+
+        if refit {
+            let (dmin, dmax) = (edges[0], edges[edges.len() - 1]);
+            let (lo, hi) = histogram_view_range(dmin, dmax, vmin, vmax, norm);
+            plot.force_reset_zoom_to_data_range(DataRange {
+                x: Some((lo, hi)),
+                y: Some((HISTOGRAM_Y_MIN, 1.0)),
+                y2: None,
+            });
+        }
     }
 }
 
@@ -1340,56 +1314,6 @@ fn colormap_choice_label(name: Option<&str>) -> String {
     )
 }
 
-/// Position of `value` along the histogram X axis spanning `[lo, hi]`, as a
-/// fraction of its length: logarithmic under the Log normalization, linear
-/// otherwise (silx `_updateDisplayMode` sets the axis scale from the
-/// normalization). `None` for a value a log axis cannot show (`<= 0`, silx
-/// `_getDisplayableRange`).
-fn histogram_axis_fraction(value: f64, lo: f64, hi: f64, norm: Normalization) -> Option<f64> {
-    if norm == Normalization::Log {
-        if value <= 0.0 || lo <= 0.0 || hi <= 0.0 {
-            return None;
-        }
-        let span = hi.ln() - lo.ln();
-        return Some(if span > 0.0 {
-            (value.ln() - lo.ln()) / span
-        } else {
-            0.0
-        });
-    }
-    let span = hi - lo;
-    Some(if span > 0.0 { (value - lo) / span } else { 0.0 })
-}
-
-/// How the histogram reacts to the pointer: the markers move only while the
-/// colormap is editable (silx `addXMarker(draggable=colormap.isEditable())`).
-fn histogram_marker_sense(editable: bool) -> egui::Sense {
-    if editable {
-        egui::Sense::drag()
-    } else {
-        egui::Sense::hover()
-    }
-}
-
-/// The colormap fraction the strip shows at `value`, `None` outside
-/// `[vmin, vmax]` where silx draws no colour.
-fn histogram_strip_fraction(value: f64, vmin: f64, vmax: f64, norm: Normalization) -> Option<f64> {
-    if value < vmin || value > vmax {
-        return None;
-    }
-    histogram_axis_fraction(value, vmin, vmax, norm)
-}
-
-/// Text and row (leading newlines) of a histogram marker's label, silx
-/// `addXMarker(text="Min" | "\nGamma" | "\n\nMax")`.
-fn histogram_marker_label(bound: Bound) -> (&'static str, u8) {
-    match bound {
-        Bound::Min => ("Min", 0),
-        Bound::Gamma => ("Gamma", 1),
-        Bound::Max => ("Max", 2),
-    }
-}
-
 /// The X extent of the histogram plot: the data range widened to the displayable
 /// colormap bounds (silx `_bound` over `_getDisplayableRange`), so a marker
 /// outside the histogram stays visible.
@@ -1411,21 +1335,100 @@ fn histogram_view_range(
     (lo, hi)
 }
 
-/// Pad `[lo, hi]` by silx's histogram plot data margin (`setDataMargins(0.125,
-/// 0.125, ..)`) on each side, measured in axis space (log10 on a log axis).
-fn histogram_view_margins(lo: f64, hi: f64, norm: Normalization) -> (f64, f64) {
-    const MARGIN: f64 = 0.125;
-    if norm == Normalization::Log && lo > 0.0 {
-        let (a, b) = (lo.log10(), hi.log10());
-        let pad = (b - a) * MARGIN;
-        (10f64.powf(a - pad), 10f64.powf(b + pad))
+/// Data margins of the histogram plot (silx `setDataMargins(0.125, 0.125, 0.01,
+/// 0.01)`).
+const HISTOGRAM_MARGINS: DataMargins = DataMargins {
+    x_min: 0.125,
+    x_max: 0.125,
+    y_min: 0.01,
+    y_max: 0.01,
+};
+
+/// Lower Y bound of the histogram plot: the strip sits between it and 0 (silx
+/// `_bound`, `-0.1..1`).
+const HISTOGRAM_Y_MIN: f64 = -0.1;
+
+/// Marker handle of each bound in the histogram plot, in draw order.
+const HISTOGRAM_MARKERS: [(ItemHandle, Bound); 3] =
+    [(1, Bound::Min), (2, Bound::Gamma), (3, Bound::Max)];
+
+/// The histogram X axis is logarithmic only under the Log normalization (silx
+/// `_updateDisplayMode`); the other normalizations show on a linear axis.
+fn histogram_axis_scale(norm: Normalization) -> Scale {
+    if norm == Normalization::Log {
+        Scale::Log10
     } else {
-        let pad = (hi - lo) * MARGIN;
-        (lo - pad, hi + pad)
+        Scale::Linear
     }
 }
 
-/// Inverse of [`histogram_axis_fraction`] over `[lo, hi]`.
+/// Text of a histogram marker, silx `addXMarker(text="Min" | "\nGamma" |
+/// "\n\nMax")`: the leading newlines stack the three labels on their own rows.
+fn histogram_marker_label(bound: Bound) -> &'static str {
+    match bound {
+        Bound::Min => "Min",
+        Bound::Gamma => "\nGamma",
+        Bound::Max => "\n\nMax",
+    }
+}
+
+/// The gray bars, one rectangle per non-empty bin, as heights normalized to the
+/// largest count (silx `histogram / nanmax(histogram)`). `None` for a
+/// degenerate histogram: zero-width edges or no counts.
+fn histogram_bar_triangles(counts: &[u64], edges: &[f64]) -> Option<Triangles> {
+    let maxc = counts.iter().copied().max().filter(|&m| m > 0)?;
+    if edges.last()? - edges.first()? <= 0.0 {
+        return None;
+    }
+    let color = egui::Color32::from_rgba_unmultiplied(160, 160, 160, 200);
+    let (mut x, mut y, mut indices) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, &c) in counts.iter().enumerate().filter(|(_, c)| **c > 0) {
+        let n = x.len() as u32;
+        let h = c as f64 / maxc as f64;
+        x.extend([edges[i], edges[i + 1], edges[i + 1], edges[i]]);
+        y.extend([0.0, 0.0, h, h]);
+        indices.extend([[n, n + 1, n + 2], [n, n + 2, n + 3]]);
+    }
+    let colors = vec![color; x.len()];
+    Some(Triangles::new(x, y, indices, colors))
+}
+
+/// The colormap strip under the bars, spanning only `[vmin, vmax]` (silx
+/// `_updateLutItem`: the 256-entry LUT at `posMin`, `-0.09` high `0.08`). `None`
+/// when the range is empty or a log axis cannot show it.
+fn histogram_strip_triangles(
+    lut: &[[u8; 4]],
+    norm: Normalization,
+    gamma: f32,
+    vmin: f64,
+    vmax: f64,
+) -> Option<Triangles> {
+    const STEPS: usize = 256;
+    if !(vmin.is_finite() && vmax.is_finite())
+        || vmax <= vmin
+        || (norm == Normalization::Log && vmin <= 0.0)
+    {
+        return None;
+    }
+    let (y0, y1) = (HISTOGRAM_Y_MIN + 0.01, HISTOGRAM_Y_MIN + 0.09);
+    let (mut x, mut y, mut colors, mut indices) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for s in 0..STEPS {
+        let t = |k: usize| k as f64 / STEPS as f64;
+        let (a, b) = (
+            histogram_axis_value(t(s), vmin, vmax, norm),
+            histogram_axis_value(t(s + 1), vmin, vmax, norm),
+        );
+        let c = histogram_strip_color(lut, norm, gamma, (s as f64 + 0.5) / STEPS as f64);
+        let n = x.len() as u32;
+        x.extend([a, b, b, a]);
+        y.extend([y0, y0, y1, y1]);
+        colors.extend([egui::Color32::from_rgb(c[0], c[1], c[2]); 4]);
+        indices.extend([[n, n + 1, n + 2], [n, n + 2, n + 3]]);
+    }
+    Some(Triangles::new(x, y, indices, colors))
+}
+
+/// Inverse of the axis mapping over `[lo, hi]`: linear, or logarithmic under Log.
 fn histogram_axis_value(t: f64, lo: f64, hi: f64, norm: Normalization) -> f64 {
     if norm == Normalization::Log && lo > 0.0 && hi > 0.0 {
         (lo.ln() + t * (hi.ln() - lo.ln())).exp()
@@ -1968,47 +1971,158 @@ mod tests {
     fn histogram_strip_covers_only_the_colormap_range() {
         // silx `_updateLutItem` places the LUT between posMin and posMax; outside
         // that span no colour is drawn.
-        let f = |v, norm| histogram_strip_fraction(v, 2.0, 6.0, norm);
-        assert_eq!(f(1.0, Normalization::Linear), None);
-        assert_eq!(f(7.0, Normalization::Linear), None);
-        assert_eq!(f(2.0, Normalization::Linear), Some(0.0));
-        assert_eq!(f(4.0, Normalization::Linear), Some(0.5));
-        assert_eq!(f(6.0, Normalization::Linear), Some(1.0));
-        assert_eq!(
-            histogram_strip_fraction(-1.0, 1.0, 100.0, Normalization::Log),
-            None
-        );
-    }
-
-    #[test]
-    fn histogram_markers_are_draggable_only_for_an_editable_colormap() {
-        // silx `_updateMarkerPosition`: `draggable=colormap.isEditable()`.
-        assert_eq!(histogram_marker_sense(true), egui::Sense::drag());
-        assert_eq!(histogram_marker_sense(false), egui::Sense::hover());
+        let lut = Colormap::new(ColormapName::Gray, 0.0, 1.0).lut;
+        let strip = histogram_strip_triangles(&lut, Normalization::Linear, 2.0, 2.0, 6.0).unwrap();
+        let min = strip.x.iter().copied().fold(f64::INFINITY, f64::min);
+        let max = strip.x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        assert_eq!((min, max), (2.0, 6.0));
+        // A log axis cannot show a range reaching 0 or below.
+        assert!(histogram_strip_triangles(&lut, Normalization::Log, 2.0, -1.0, 100.0).is_none());
+        assert!(histogram_strip_triangles(&lut, Normalization::Linear, 2.0, 5.0, 5.0).is_none());
     }
 
     #[test]
     fn histogram_markers_are_blue_and_labelled_on_their_own_text_row() {
         // silx `addXMarker`: text "Min", "\nGamma", "\n\nMax", colour blue.
-        assert_eq!(histogram_marker_label(Bound::Min), ("Min", 0));
-        assert_eq!(histogram_marker_label(Bound::Gamma), ("Gamma", 1));
-        assert_eq!(histogram_marker_label(Bound::Max), ("Max", 2));
+        assert_eq!(histogram_marker_label(Bound::Min), "Min");
+        assert_eq!(histogram_marker_label(Bound::Gamma), "\nGamma");
+        assert_eq!(histogram_marker_label(Bound::Max), "\n\nMax");
+        let dialog = range_dialog(Normalization::Gamma, true);
+        let d = dialog.borrow();
+        let texts: Vec<_> = d
+            .histogram_plot
+            .markers
+            .iter()
+            .map(|m| m.text.clone().unwrap())
+            .collect();
+        assert_eq!(texts, ["Min", "\nGamma", "\n\nMax"]);
+        assert!(
+            d.histogram_plot
+                .markers
+                .iter()
+                .all(|m| m.color == egui::Color32::BLUE)
+        );
+    }
+
+    /// A dialog that has drawn the range `[1, 8]` histogram with the bounds
+    /// pinned at 2 and 6.
+    fn range_dialog(
+        norm: Normalization,
+        editable: bool,
+    ) -> std::rc::Rc<std::cell::RefCell<ColormapDialog>> {
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let mut cmap = Colormap::autoscale(ColormapName::Gray).with_normalization(norm);
+        cmap.set_editable(editable);
+        dialog.borrow_mut().set_colormap(&cmap);
+        dialog.borrow_mut().set_range_pinned(2.0, 6.0);
+        dialog_harness(&dialog, &[1.0, 2.0, 8.0]);
+        dialog
     }
 
     #[test]
-    fn histogram_view_adds_silx_side_margins_in_axis_space() {
-        // silx `setDataMargins(0.125, 0.125, ...)`: a fraction of the span on
-        // each side, in log space on a log axis.
-        let (lo, hi) = histogram_view_margins(0.0, 8.0, Normalization::Linear);
-        assert_eq!((lo, hi), (-1.0, 9.0));
-        let (lo, hi) = histogram_view_margins(1.0, 10_000.0, Normalization::Log);
-        assert!((lo - 10f64.powf(-0.5)).abs() < 1e-9, "{lo}");
-        assert!((hi - 10f64.powf(4.5)).abs() < 1e-6, "{hi}");
-        // A degenerate span has nothing to pad.
-        assert_eq!(
-            histogram_view_margins(3.0, 3.0, Normalization::Linear),
-            (3.0, 3.0)
+    fn histogram_plot_frames_the_range_with_the_silx_data_margins() {
+        // silx `setDataMargins(0.125, 0.125, 0.01, 0.01)`: a fraction of the span
+        // on each side, in log space on a log axis.
+        let dialog = range_dialog(Normalization::Linear, true);
+        let (x0, x1, y0, y1) = dialog.borrow().histogram_plot.limits;
+        assert!(
+            (x0 - 0.125).abs() < 1e-9 && (x1 - 8.875).abs() < 1e-9,
+            "{x0} {x1}"
         );
+        assert!(
+            (y0 + 0.111).abs() < 1e-9 && (y1 - 1.011).abs() < 1e-9,
+            "{y0} {y1}"
+        );
+        assert_eq!(
+            dialog.borrow().histogram_plot.x_label.as_deref(),
+            Some("Data Values")
+        );
+
+        let dialog = range_dialog(Normalization::Log, true);
+        let d = dialog.borrow();
+        let (x0, x1, ..) = d.histogram_plot.limits;
+        let (lo, hi) = (1f64.log10(), 8f64.log10());
+        let pad = (hi - lo) * 0.125;
+        assert!((x0 - 10f64.powf(lo - pad)).abs() < 1e-9, "{x0}");
+        assert!((x1 - 10f64.powf(hi + pad)).abs() < 1e-9, "{x1}");
+        assert_eq!(d.histogram_plot.x_scale, Scale::Log10);
+    }
+
+    /// Press the Min marker of a histogram drawn for `editable` and drag it
+    /// from data x 2 to x 4.
+    fn drag_min_marker(editable: bool) -> std::rc::Rc<std::cell::RefCell<ColormapDialog>> {
+        let dialog = range_dialog(Normalization::Linear, editable);
+        let d = dialog.clone();
+        let mut cmap = Colormap::autoscale(ColormapName::Gray);
+        cmap.set_editable(editable);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 700.0))
+            .build_ui(move |ui| {
+                let source = ColormapSource {
+                    pixels: Some(&[1.0, 2.0, 8.0]),
+                    image_width: 3,
+                    stats_range: None,
+                    visible_bounds: None,
+                };
+                d.borrow_mut().show_colormap(ui.ctx(), &mut cmap, &source);
+            });
+        h.run();
+        let at = |x: f64| {
+            let d = dialog.borrow();
+            d.histogram_plot
+                .transform(d.histogram_area)
+                .data_to_pixel(x, 0.5)
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let (from, to) = (at(2.0), at(4.0));
+        h.hover_at(from);
+        h.event(button(from, true));
+        h.step();
+        h.hover_at(from + egui::vec2(10.0, 0.0));
+        h.step();
+        h.hover_at(to);
+        h.step();
+        h.event(button(to, false));
+        h.step();
+        dialog
+    }
+
+    #[test]
+    fn dragging_the_min_marker_of_an_editable_colormap_moves_the_bound() {
+        let dialog = drag_min_marker(true);
+        let d = dialog.borrow();
+        assert!((d.vmin - 4.0).abs() < 0.1, "dragged to {}", d.vmin);
+        assert!(!d.vmin_auto);
+        assert!(!d.vmax_auto, "the release pins both bounds");
+        assert_eq!(d.vmax, 6.0);
+    }
+
+    #[test]
+    fn dragging_the_min_marker_of_a_non_editable_colormap_moves_nothing() {
+        let dialog = drag_min_marker(false);
+        let d = dialog.borrow();
+        assert_eq!((d.vmin, d.vmax), (2.0, 6.0));
+    }
+
+    #[test]
+    fn the_gamma_marker_drags_whether_or_not_the_colormap_is_editable() {
+        // silx `addXMarker("Gamma", draggable=True)`.
+        for editable in [true, false] {
+            let dialog = range_dialog(Normalization::Gamma, editable);
+            let d = dialog.borrow();
+            let draggable: Vec<_> = d
+                .histogram_plot
+                .markers
+                .iter()
+                .map(|m| m.is_draggable)
+                .collect();
+            assert_eq!(draggable, [editable, true, editable]);
+        }
     }
 
     #[test]
@@ -2027,13 +2141,15 @@ mod tests {
     fn histogram_axis_is_logarithmic_only_under_the_log_normalization() {
         // silx `_updateDisplayMode`: LOGARITHM → log X axis, every other
         // normalization → linear axis.
-        let f = |v, norm| histogram_axis_fraction(v, 1.0, 100.0, norm);
-        assert!((f(10.0, Normalization::Log).unwrap() - 0.5).abs() < 1e-12);
-        assert!((f(10.0, Normalization::Linear).unwrap() - 9.0 / 99.0).abs() < 1e-12);
-        assert!((f(10.0, Normalization::Sqrt).unwrap() - 9.0 / 99.0).abs() < 1e-12);
-        // A position <= 0 is not displayable on a log axis (`_getDisplayableRange`).
-        assert_eq!(f(0.0, Normalization::Log), None);
-        assert_eq!(f(-1.0, Normalization::Log), None);
+        assert_eq!(histogram_axis_scale(Normalization::Log), Scale::Log10);
+        for norm in [
+            Normalization::Linear,
+            Normalization::Sqrt,
+            Normalization::Gamma,
+            Normalization::Arcsinh,
+        ] {
+            assert_eq!(histogram_axis_scale(norm), Scale::Linear);
+        }
     }
 
     #[test]
@@ -2191,10 +2307,6 @@ mod tests {
         let mut dialog = ColormapDialog::new();
         dialog.vmin = 2.0;
         dialog.vmax = 8.0;
-        // Closest marker wins the grab.
-        assert_eq!(grabbed_bound(2.5, 2.0, 8.0, None), Bound::Min);
-        assert_eq!(grabbed_bound(7.0, 2.0, 8.0, None), Bound::Max);
-        assert_eq!(grabbed_bound(5.0, 2.0, 8.0, Some(5.2)), Bound::Gamma);
         dialog.drag_bound(Bound::Min, 4.0);
         assert_eq!((dialog.vmin, dialog.vmax), (4.0, 8.0));
         assert!(!dialog.vmin_auto && dialog.vmax_auto);
