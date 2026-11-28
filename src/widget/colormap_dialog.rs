@@ -446,7 +446,13 @@ pub(crate) fn gamma_from_marker(pos: f64, vmin: f64, vmax: f64) -> f32 {
 /// read-only while the bound autoscales. The text is kept while editing and
 /// committed on Enter or focus loss; returns the new value when it parsed to a
 /// finite number different from `value`.
-fn bound_field(ui: &mut egui::Ui, bound: Bound, auto: bool, value: f64, width: f32) -> Option<f64> {
+fn bound_field(
+    ui: &mut egui::Ui,
+    bound: Bound,
+    auto: bool,
+    value: f64,
+    width: f32,
+) -> (Option<f64>, egui::Rect) {
     let id = ui.id().with(("cmap_bound_field", bound as u8));
     let mut text = ui
         .data(|d| d.get_temp::<String>(id))
@@ -456,22 +462,36 @@ fn bound_field(ui: &mut egui::Ui, bound: Bound, auto: bool, value: f64, width: f
             .id(id)
             .interactive(!auto)
             .horizontal_align(egui::Align::RIGHT)
+            // Room for the leading toggle the caller paints over the frame.
+            .margin(egui::Margin {
+                left: BOUND_FIELD_ICON_INSET,
+                right: 4,
+                top: 2,
+                bottom: 2,
+            })
             .desired_width(width)
             .min_size(egui::vec2(width, 25.0)),
     );
+    let rect = response.rect;
     if response.has_focus() {
         ui.data_mut(|d| d.insert_temp(id, text.clone()));
-        return None;
+        return (None, rect);
     }
     ui.data_mut(|d| d.remove_temp::<String>(id));
     if !response.lost_focus() {
-        return None;
+        return (None, rect);
     }
-    text.trim()
+    let edited = text
+        .trim()
         .parse::<f64>()
         .ok()
-        .filter(|v| v.is_finite() && *v != value)
+        .filter(|v| v.is_finite() && *v != value);
+    (edited, rect)
 }
+
+/// Left of a bound field's frame to the toggle icon (7) plus the icon (16)
+/// and the gap before the text.
+const BOUND_FIELD_ICON_INSET: i8 = 27;
 
 /// Pixels of a row-major `width`-wide image under the data rectangle
 /// `(xmin, xmax, ymin, ymax)` — silx `setColormapRangeFromDataBounds`
@@ -1146,51 +1166,62 @@ impl ColormapDialog {
                 // inverse are representable.
                 // The `QGridLayout` columns stretch 1:2:1:2:1 but each field
                 // holds its 140 px minimum, so the rest splits into three
-                // equal gaps.
+                // equal gap columns; the 6 px spacing between its five columns
+                // adds to each field's side, so the middle gap has it twice.
                 const FIELD_W: f32 = 140.0;
-                let gap = ((ui.available_width() - 2.0 * FIELD_W) / 3.0).max(0.0);
+                const COLUMN_SPACING: f32 = 6.0;
+                let column =
+                    ((ui.available_width() - 2.0 * FIELD_W - 4.0 * COLUMN_SPACING) / 3.0).max(0.0);
+                let edge_gap = column + COLUMN_SPACING;
+                let middle_gap = column + 2.0 * COLUMN_SPACING;
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.add_space(gap);
+                    ui.add_space(edge_gap);
                     for bound in [Bound::Min, Bound::Max] {
                         let (caption, auto, value) = if bound == Bound::Min {
                             ("Min", &mut self.vmin_auto, self.vmin)
                         } else {
                             ("Max", &mut self.vmax_auto, self.vmax)
                         };
-                        ui.add_space(if bound == Bound::Max { gap } else { 0.0 });
+                        ui.add_space(if bound == Bound::Max { middle_gap } else { 0.0 });
                         ui.allocate_ui_with_layout(
                             egui::vec2(FIELD_W, 0.0),
                             egui::Layout::top_down(egui::Align::Center),
                             |ui| {
-                                // silx `miniFont`: `setPixelSize(8)`.
+                                // silx `miniFont`: `setPixelSize(8)`, in an 11 px
+                                // label whose glyphs sit 2 px below its top.
+                                ui.add_space(2.0);
                                 ui.label(egui::RichText::new(caption).size(8.0));
                                 ui.spacing_mut().interact_size.y = 25.0;
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                    // silx `_BoundaryWidget._autoToggleAction`: a leading
-                                    // scale-auto / scale-fixed icon toggles the bound.
-                                    let icon = if *auto { "scale-auto" } else { "scale-fixed" };
-                                    let toggle = icons::icon_button_sized(
-                                        ui,
-                                        icon,
-                                        16.0,
-                                        false,
-                                        true,
-                                        "Toggle auto scale",
-                                    );
-                                    if toggle.clicked() {
-                                        *auto = !*auto;
-                                        changed = true;
-                                    }
-                                    let width =
-                                        FIELD_W - toggle.rect.width() - ui.spacing().item_spacing.x;
-                                    if let Some(edited) =
-                                        bound_field(ui, bound, *auto, value, width)
-                                    {
-                                        edits.push((bound, edited));
-                                    }
-                                });
+                                let (edited, frame) = bound_field(ui, bound, *auto, value, FIELD_W);
+                                if let Some(edited) = edited {
+                                    edits.push((bound, edited));
+                                }
+                                // silx `_BoundaryWidget._autoToggleAction`: a leading
+                                // scale-auto / scale-fixed icon inside the frame.
+                                let icon = if *auto { "scale-auto" } else { "scale-fixed" };
+                                // The icon starts 7 px in; the button pads it by 4 px.
+                                let size = egui::vec2(16.0, 16.0) + icons::BUTTON_PAD;
+                                let slot = egui::Rect::from_min_size(
+                                    frame.min + egui::vec2(3.0, (frame.height() - size.y) / 2.0),
+                                    size,
+                                );
+                                let toggle = ui
+                                    .scope_builder(egui::UiBuilder::new().max_rect(slot), |ui| {
+                                        icons::icon_button_sized(
+                                            ui,
+                                            icon,
+                                            16.0,
+                                            false,
+                                            true,
+                                            "Toggle auto scale",
+                                        )
+                                    })
+                                    .inner;
+                                if toggle.clicked() {
+                                    *auto = !*auto;
+                                    changed = true;
+                                }
                             },
                         );
                     }
@@ -1200,6 +1231,8 @@ impl ColormapDialog {
                     changed = true;
                 }
 
+                // silx puts 7 px, not the grid's 6, under the bound frames.
+                ui.add_space(1.0);
                 // silx "Scale:" row: the `_AutoScaleButton`, checked when both
                 // bounds autoscale, beside the autoscale mode combo; the
                 // percentile slider below is enabled for Percentile only.
@@ -1348,6 +1381,8 @@ impl ColormapDialog {
                 self.selecting = false;
             }
 
+            // silx's button box is 79 px below the mode combo, 1 more than the rows give.
+            ui.add_space(1.0);
             ui.horizontal(|ui| {
                 if self.modal {
                     if icons::push_button(ui, "OK", None, false, false).clicked() {
@@ -2943,6 +2978,31 @@ mod tests {
         assert_eq!(h.query_all_by_label("Min").count(), 1);
         assert_eq!(h.query_all_by_label("Max").count(), 1);
         assert_eq!(h.query_all_by_label("Auto").count(), 0);
+    }
+
+    /// silx `_BoundaryWidget` puts the auto toggle inside the `FloatEdit` as a
+    /// leading action: the frame spans icon and text and is 140 px wide.
+    #[test]
+    fn the_auto_toggle_sits_inside_the_bound_fields_frame() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        let fields: Vec<egui::Rect> = h
+            .get_all_by_role(egui::accesskit::Role::TextInput)
+            .take(2)
+            .map(|n| n.rect())
+            .collect();
+        let toggles: Vec<egui::Rect> = h
+            .get_all_by_label("Toggle auto scale")
+            .map(|n| n.rect())
+            .collect();
+        assert_eq!(fields.len(), 2);
+        for (field, toggle) in fields.iter().zip(&toggles) {
+            assert_eq!(field.width(), 140.0);
+            assert!(field.contains_rect(*toggle), "{field:?} vs {toggle:?}");
+            // The 16 px icon starts 7 px in, inside its 4 px button padding.
+            assert_eq!(toggle.min.x - field.min.x, 3.0);
+        }
     }
 
     #[test]
