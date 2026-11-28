@@ -133,3 +133,41 @@ fn switching_behavior_clears_the_profile() {
     assert_eq!(curves(&app, ImageHistogramAxis::X), 1);
     assert_eq!(app.borrow().profile_mode(), ProfileMode::None);
 }
+
+fn rgba_harness(channels: usize) -> (Rc<RefCell<ImageView>>, Harness<'static>) {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut view = ImageView::new(&rs, 0);
+    let pixels: Vec<u8> = (0..8 * 6 * channels).map(|i| (i % 251) as u8).collect();
+    view.set_image_rgb(8, 6, channels, &pixels).unwrap();
+    let app = Rc::new(RefCell::new(view));
+    let app_ui = app.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(700.0, 600.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            app_ui.borrow_mut().show(ui, None, None);
+        });
+    h.step();
+    h.step();
+    (app, h)
+}
+
+#[test]
+fn rgba_profile_shows_the_channels_and_rgb_leaves_alpha_out() {
+    // silx `RgbaProfileData`: the intensity profile plus R, G, B and, for four
+    // channels only, A.
+    for (channels, expected) in [
+        (4, vec!["level", "red", "green", "blue", "alpha"]),
+        (3, vec!["level", "red", "green", "blue"]),
+    ] {
+        let (app, mut h) = rgba_harness(channels);
+        app.borrow_mut().set_profile_mode(ProfileMode::Horizontal);
+        drag_row(&app, &mut h);
+        let v = app.borrow();
+        let windows = v.image_plot().profile_windows();
+        let roi = *windows.rois().first().expect("profile window");
+        assert_eq!(windows.curve_legends(roi), expected, "{channels} channels");
+    }
+}

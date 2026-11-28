@@ -170,16 +170,16 @@ pub use crate::widget::high_level::{
     ActiveCurveSelectionMode, CompareAlignment, CompareImages, CompareImagesEvent, CompareMode,
     CurveStats, CurveStyle, HistogramAlign, HistogramStatistics, HistogramWidget, ImageGeometry,
     ImageHistogramAxis, ImageProfileHistogram, ImageStats, ImageView, ImageViewEvent,
-    ItemChangedType, ItemStats, LegendAction, LegendResponse, MedianFilterParams, Plot1D, Plot2D,
-    PlotDataError, PlotEvent, PlotItemKind, PlotWidget, PlotWindow, PlotWithToolbarResponse,
-    ProfileMethod, ProfileMode, ProfileWindowBehavior, ScatterData, ScatterPick, ScatterView,
-    ScatterVisualization, StackCurrentView, StackPerspective, StackProfile, StackProfileDimension,
-    StackView, StackViewEvent, ToolbarResponse, ValueStats, aligned_profile_values,
-    compare_pixel_at, default_dimension_label, dimension_axis_labels, histogram_edges,
-    histogram_step_values, horizontal_profile_values, line_profile_band, line_profile_values,
-    pick_histogram, rect_profile_values, revert_compute_edges, scatter_pick_pixels,
-    scatter_position_info, stack_aligned_profile, stack_frame, stack_frame_count,
-    stack_line_profile, vertical_profile_values,
+    ItemChangedType, ItemStats, LegendAction, LegendResponse, MedianFilterParams, PixelValue,
+    Plot1D, Plot2D, PlotDataError, PlotEvent, PlotItemKind, PlotWidget, PlotWindow,
+    PlotWithToolbarResponse, ProfileMethod, ProfileMode, ProfileWindowBehavior, ScatterData,
+    ScatterPick, ScatterView, ScatterVisualization, StackCurrentView, StackPerspective,
+    StackProfile, StackProfileDimension, StackView, StackViewEvent, ToolbarResponse, ValueStats,
+    aligned_profile_values, compare_pixel_at, default_dimension_label, dimension_axis_labels,
+    histogram_edges, histogram_step_values, horizontal_profile_values, line_profile_band,
+    line_profile_values, pick_histogram, rect_profile_values, revert_compute_edges,
+    scatter_pick_pixels, scatter_position_info, stack_aligned_profile, stack_frame,
+    stack_frame_count, stack_line_profile, vertical_profile_values,
 };
 pub use crate::widget::histogram_colorbar::{
     Handle as HistogramColorBarHandle, HistogramColorBar, HistogramColorBarResponse,
@@ -206,7 +206,7 @@ pub use crate::widget::plot_widget::{
 };
 pub use crate::widget::position_info::{
     FallibleConverter, PositionInfo, SNAP_THRESHOLD_DIST, Snap, SnapItem, SnapItemKind,
-    SnappingMode, format_value, snap_to_nearest, snapping_candidates,
+    SnappingMode, Value, format_value, snap_to_nearest, snapping_candidates,
 };
 pub use crate::widget::print_preview::{
     CommentPosition, PagePreset, PrintPreview, compose_page, resize_item_rect,
@@ -245,7 +245,8 @@ pub use crate::widget::scene_widget::{
 pub use crate::widget::scene_window::{SceneWindow, SnapshotFormat};
 pub use crate::widget::stack_profile_window::StackProfileWindow;
 pub use crate::widget::stats_widget::{
-    CustomStat, StatsInput, StatsWidget, UpdateMode, format_significant, format_stat,
+    BasicGridStatsWidget, BasicLineStatsWidget, CustomStat, StatsInput, StatsWidget, UpdateMode,
+    format_significant, format_stat,
 };
 pub use crate::widget::sync::SyncAxes;
 pub use crate::widget::tool_buttons::{

@@ -15,7 +15,7 @@ fn harness(widget: std::rc::Rc<std::cell::RefCell<StatsWidget>>) -> Harness<'sta
         let inputs = [("c", StatsInput::Curve { xs: &xs, ys: &ys })];
         widget
             .borrow_mut()
-            .ui(ui, &inputs, Some(((0.0, 2.0), (1.0, 3.0))));
+            .ui(ui, &inputs, &[], Some(((0.0, 2.0), (1.0, 3.0))));
     })
 }
 

@@ -1030,12 +1030,12 @@ impl Backend for WgpuBackend {
     }
 
     fn set_foreground_colors(&mut self, foreground: Color32, grid: Color32) {
-        self.plot.foreground = Some(foreground);
+        self.plot.foreground = foreground;
         self.plot.grid_color = Some(grid);
     }
 
     fn set_background_colors(&mut self, background: Color32, data_background: Color32) {
-        self.plot.background = Some(background);
+        self.plot.background = background;
         self.plot.data_background = data_background;
     }
 

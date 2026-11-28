@@ -19,6 +19,7 @@ mod marker_moving;
 mod public_exports;
 mod reset_interactive_mode_sites;
 mod scene_root_exports;
+mod stats_basic_widgets_exported;
 mod common {
     pub mod marker_cov;
 }
@@ -165,11 +166,13 @@ mod select_draw_mode;
 mod set_limits_keep_aspect;
 mod shape_fill_hatch_render;
 mod shape_overlay_flag;
+mod show_legend_context_menu;
 mod stack_profile_window;
 mod stack_view_data;
 mod stack_view_frame_spin;
 mod stack_view_value_changed;
 mod stats_feed_items;
+mod stats_manual_hidden_row;
 mod stats_widget_ui;
 mod toolbar_grip;
 mod toolbars;
