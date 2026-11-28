@@ -300,9 +300,12 @@ impl NamedItemAlphaSlider {
     /// Disables when no such item exists, and applies a value change to the
     /// item (silx `_updateItem` → `item.setAlpha`).
     pub fn show(&mut self, ui: &mut egui::Ui, plot: &mut PlotWidget) -> Response {
-        let item = plot
-            .item_by_legend_and_kind(&self.legend, self.kind)
-            .filter(|&handle| plot.item_alpha(handle).is_some());
+        // silx kind "image" is every image item: data, RGBA, mask, complex.
+        let item = match self.kind {
+            PlotItemKind::Image => plot.image_by_legend(&self.legend),
+            kind => plot.item_by_legend_and_kind(&self.legend, kind),
+        }
+        .filter(|&handle| plot.item_alpha(handle).is_some());
         if item != self.bound || !self.seeded {
             self.rebind(item, item.and_then(|h| plot.item_alpha(h)));
         }
