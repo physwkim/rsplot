@@ -4320,20 +4320,19 @@ impl PlotWidget {
         if response.roi_session_finished {
             self.reset_interactive_mode();
         }
-        // Ruler tool (silx `RulerToolButton` / `_RulerROI`): while armed, a
-        // completed line draw becomes *the* ruler line, labeled with its measured
-        // length; a new measurement replaces the previous one, and editing the
-        // line relabels it live.
+        // Ruler tool (silx `RulerToolButton._registerCurrentROI`): while armed,
+        // the ROI a draw starts is *the* ruler line, and replaces the previous
+        // one; its label follows the line as it is drawn and edited.
         if self.ruler_active {
-            if response.roi_created.is_some() {
-                // A new measurement replaces the previous ruler line. Remove the
-                // old one first; the freshly-drawn line is always the last ROI, so
-                // its index is `rois.len() - 1` whether or not a removal shifted it.
+            if response.roi_creation_started.is_some() {
                 if let Some(old) = self.ruler_roi.take() {
                     self.remove_roi(old);
                 }
+                // The ROI being drawn is always the last one, whether or not
+                // the removal above shifted it.
                 let index = self.backend.plot().rois.len().saturating_sub(1);
                 self.ruler_roi = Some(index);
+                self.style_ruler(index);
                 self.relabel_ruler(index);
             } else if let Some(index) = response.roi_changed
                 && Some(index) == self.ruler_roi
@@ -10738,6 +10737,13 @@ impl PlotWidget {
     /// returns the label. `None` restores the default `" {d:.1}px"`.
     pub fn set_ruler_distance_format(&mut self, format: Option<RulerFormat>) {
         self.ruler_format = format;
+    }
+
+    /// silx `_RulerROI._updatedStyle`: red, dashed, with white gaps.
+    fn style_ruler(&mut self, index: usize) {
+        self.set_roi_color(index, Color32::RED);
+        self.set_roi_line_style(index, RoiLineStyle::Dashed);
+        self.set_roi_line_gap_color(index, Some(Color32::WHITE));
     }
 
     /// silx `__interactiveModeFinished`: once the interaction is no longer the
