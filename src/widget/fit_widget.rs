@@ -440,9 +440,13 @@ fn value_cell_text(v: f64) -> String {
     format_g(v, 8, 6)
 }
 
-/// Widths of the row-number column and the `PARAMETER_HEADERS` columns.
-const COLUMN_WIDTHS: [f32; 8] = [22.0, 72.0, 80.0, 96.0, 56.0, 100.0, 92.0, 116.0];
-const HEADER_HEIGHT: f32 = 24.0;
+/// Widths of the row-number column and the `PARAMETER_HEADERS` columns, as
+/// silx's `Parameters` sizes them: Parameter, Estimation, Sigma and the two
+/// value columns to their header text (`resizeColumnToContents` while the
+/// table is empty), Fit Value and Constraints at the 100 px default section.
+/// The last two are the header text plus 7 px; silx's window clips them.
+const COLUMN_WIDTHS: [f32; 8] = [11.0, 69.0, 69.0, 100.0, 41.0, 100.0, 78.0, 108.0];
+const HEADER_HEIGHT: f32 = 21.0;
 const ROW_HEIGHT: f32 = 30.0;
 
 /// Left padding of the text in a cell: Qt's item-view text margin (3 px) for
@@ -2526,6 +2530,38 @@ mod tests {
         let function = h.get_by_label("Function").rect();
         assert!((function.min.x - 12.0).abs() <= 1.5, "{function:?}");
         assert!((function.center().y - 23.0).abs() <= 1.5, "{function:?}");
+    }
+
+    /// silx sizes the table columns once, to their header text
+    /// (`resizeColumnToContents`), and its header section is 21 px: measured on
+    /// the 429x393 window, the column edges are 69, 69, 100 and 41 px apart.
+    #[test]
+    fn parameter_table_uses_the_silx_column_and_header_sizes() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .build_ui(move |ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, ui.max_rect().size());
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        let x = |label: &str| h.get_by_label(label).rect().min.x;
+        let steps = [
+            x("Estimation") - x("Parameter"),
+            x("Fit Value") - x("Estimation"),
+            x("Sigma") - x("Fit Value"),
+            x("Constraints") - x("Sigma"),
+        ];
+        for (got, want) in steps.into_iter().zip([69.0, 69.0, 100.0, 41.0]) {
+            assert!((got - want).abs() <= 1.5, "{got} vs {want}");
+        }
+        let header = h.get_by_label("Parameter").rect().center().y;
+        let row = h.get_by_label("Height1").rect().center().y;
+        assert!((row - header - 25.5).abs() <= 1.0, "{header} {row}");
     }
 
     /// silx adds the weight checkbox to grid rows 0-1 (`addWidget(.., 0, 3, 2, 1)`),
