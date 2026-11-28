@@ -30,6 +30,10 @@ pub fn format_param_value_error(value: f64, error: f64) -> String {
     }
 }
 
+/// `FitManager.state` after a failed estimate / fit.
+const ESTIMATE_FAILED: &str = "Estimate failed";
+const FIT_FAILED: &str = "Fit failed";
+
 /// The chi-square status text of silx `FitWidget.fitStatus`: `"%6.2f"`, or a
 /// single space when there is none.
 pub fn format_reduced_chisq(reduced_chisq: Option<f64>) -> String {
@@ -1089,6 +1093,8 @@ pub struct FitWidget {
     background_dialog: crate::widget::background_widget::BackgroundDialog,
     /// The text of silx's "Status:" line (`FitManager.state`).
     status: &'static str,
+    /// silx `QMessageBox` raised by Estimate / Start Fit: window title and text.
+    message: Option<(&'static str, String)>,
     /// silx `FitConfig` dialog while open (`Some`); edits a draft until OK.
     config_dialog: Option<ConfigDialogState>,
     /// Per-parameter constraints for the current single-peak model (silx
@@ -1149,6 +1155,7 @@ impl FitWidget {
             background_dialog: Default::default(),
             config_dialog: None,
             status: "Ready",
+            message: None,
             constraints: Vec::new(),
             estimated_constraints: Vec::new(),
             initial_params: None,
@@ -1500,7 +1507,7 @@ impl FitWidget {
             None => {
                 self.initial_params = None;
                 self.estimation_names.clear();
-                self.status = "Estimate failed";
+                self.status = ESTIMATE_FAILED;
             }
         }
     }
@@ -1616,7 +1623,7 @@ impl FitWidget {
 
     /// silx `FitManager.state == "Fit failed"`: drop the previous fit.
     fn fail_fit(&mut self) {
-        self.status = "Fit failed";
+        self.status = FIT_FAILED;
         self.clear_fit();
     }
 
@@ -1743,6 +1750,57 @@ impl FitWidget {
             }
             None => {}
         }
+    }
+
+    /// The Estimate button (silx `FitWidget.estimate`): a failed estimate also
+    /// opens silx's "Estimate Error" message box.
+    pub fn estimate_clicked(&mut self) {
+        self.estimate();
+        if self.status == ESTIMATE_FAILED {
+            self.message = Some((
+                "Estimate Error",
+                format!("Error on estimate: {ESTIMATE_FAILED}"),
+            ));
+        }
+    }
+
+    /// The Start Fit button (silx `FitWidget.startFit`): a failed fit also
+    /// opens silx's "Fit Error" message box.
+    pub fn start_fit_clicked(&mut self) {
+        self.start_fit();
+        if self.status == FIT_FAILED {
+            self.message = Some(("Fit Error", format!("Error on Fit: {FIT_FAILED}")));
+        }
+    }
+
+    /// Draw the open message box; OK or the close button dismisses it.
+    fn show_message(&mut self, ctx: &egui::Context) {
+        let Some((title, text)) = self.message.clone() else {
+            return;
+        };
+        let mut open = true;
+        egui::Window::new(title)
+            .open(&mut open)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.label(text);
+                if ui.button("OK").clicked() {
+                    self.message = None;
+                }
+            });
+        if !open {
+            self.message = None;
+        }
+    }
+
+    /// The text of the message box left by a failed Estimate or Start Fit.
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_ref().map(|(_, text)| text.as_str())
+    }
+
+    /// The title of the message box [`Self::message`] is shown in.
+    pub fn message_title(&self) -> Option<&'static str> {
+        self.message.as_ref().map(|(title, _)| *title)
     }
 
     /// The strip/snip parameter dialog.
@@ -1897,10 +1955,10 @@ impl FitWidget {
                 status_row(ui, self.status, &chisq);
                 let clicks = action_buttons(ui, !self.x_data.is_empty());
                 if clicks.estimate {
-                    self.estimate();
+                    self.estimate_clicked();
                 }
                 if clicks.start_fit {
-                    self.start_fit();
+                    self.start_fit_clicked();
                 }
                 if clicks.dismiss {
                     self.open = false;
@@ -1912,6 +1970,7 @@ impl FitWidget {
         self.win.apply_signals(&signals, &mut self.open);
         self.show_background_dialog(ctx);
         self.show_config_dialog(ctx);
+        self.show_message(ctx);
     }
 }
 
