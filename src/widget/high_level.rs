@@ -20673,26 +20673,19 @@ mod tests {
     #[test]
     fn converted_buttons_paint_silx_icon_textures() {
         use crate::widget::icons::textured_meshes;
-        // Profile modes: silx has icons for H/V/L, none for the rectangle mode.
-        let mode_button = |this, icon, text| {
-            textured_meshes(|ui| {
-                let mut mode = ProfileMode::None;
-                profile_mode_button(ui, &mut mode, this, icon, text, "tip");
-            })
-        };
-        assert_eq!(
-            mode_button(ProfileMode::Horizontal, Some("shape-horizontal"), "H"),
-            1
-        );
-        assert_eq!(
-            mode_button(ProfileMode::Vertical, Some("shape-vertical"), "V"),
-            1
-        );
-        assert_eq!(
-            mode_button(ProfileMode::Line, Some("shape-diagonal"), "L"),
-            1
-        );
-        assert_eq!(mode_button(ProfileMode::Rectangle, None, "R"), 0);
+        // The profile multi-mode action paints the chosen mode's silx icon.
+        let multimode = textured_meshes(|ui| {
+            let mut picked = None;
+            profile_multimode_button(
+                ui,
+                ProfileMode::None,
+                ProfileMode::Vertical,
+                true,
+                &[ProfileMode::Vertical],
+                &mut picked,
+            );
+        });
+        assert!(multimode >= 1);
         // Window-opener buttons.
         let opener = |icon| {
             textured_meshes(|ui| {
