@@ -14863,13 +14863,17 @@ impl CompareImages {
     /// the tests.
     pub fn show_status_bar(&self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
+            // silx `layout().setSpacing(0)`: the panels touch.
+            ui.spacing_mut().item_spacing.x = 0.0;
             let (a_text, b_text) = self.status_bar_texts(self.cursor);
-            ui.label(a_text);
-            ui.label(b_text);
+            sunken_panel(ui, a_text, None);
+            sunken_panel(ui, b_text, None);
             if let Some(t) = self.transformation() {
-                ui.label(format!("Align: {}", align_summary(&t)))
-                    .on_hover_text(align_tooltip(&t));
+                sunken_panel(
+                    ui,
+                    format!("Align: {}", align_summary(&t)),
+                    Some(align_tooltip(&t)),
+                );
             }
         });
     }
@@ -15327,6 +15331,30 @@ fn compare_aligned_coords(
 /// numpy `isclose(a, b)` with its default tolerances (`rtol=1e-5`, `atol=1e-8`).
 fn isclose(a: f64, b: f64, atol: f64) -> bool {
     (a - b).abs() <= atol + 1e-5 * b.abs()
+}
+
+/// A status-bar field in a sunken `QFrame.WinPanel` (silx
+/// `CompareImagesStatusBar`): the text inside a two-tone bevel, dark on the
+/// top and left edges, light on the bottom and right.
+fn sunken_panel(ui: &mut egui::Ui, text: String, tooltip: Option<String>) {
+    let visuals = &ui.visuals().widgets.noninteractive;
+    let dark = egui::Stroke::new(1.0, visuals.bg_stroke.color);
+    let light = egui::Stroke::new(1.0, visuals.bg_fill.gamma_multiply(1.6));
+    let inner = egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(4, 2))
+        .show(ui, |ui| {
+            let response = ui.label(text);
+            match tooltip {
+                Some(tip) => response.on_hover_text(tip),
+                None => response,
+            }
+        });
+    let r = inner.response.rect;
+    let p = ui.painter();
+    p.line_segment([r.left_top(), r.right_top()], dark);
+    p.line_segment([r.left_top(), r.left_bottom()], dark);
+    p.line_segment([r.left_bottom(), r.right_bottom()], light);
+    p.line_segment([r.right_top(), r.right_bottom()], light);
 }
 
 /// The status-bar "Align:" summary of a SIFT affine, mirroring silx

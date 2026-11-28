@@ -310,3 +310,23 @@ fn the_autoscale_ignores_non_finite_values() {
     assert_eq!(px[0], [0, 0, 0, 255]);
     assert_eq!(px[2], [255, 255, 255, 255]);
 }
+
+/// silx `CompareImagesStatusBar` draws each field in a sunken `WinPanel`
+/// `QFrame`: a bevel of four edge lines per panel, with no gap between them.
+#[test]
+fn status_bar_fields_sit_in_sunken_panels() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = CompareImages::new(&rs, 0);
+    v.set_image1((2, 2), &[1.0, 2.0, 3.0, 4.0]).unwrap();
+    let ctx = egui::Context::default();
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| v.show_status_bar(ui));
+    out.textures_delta.clear();
+    let edges = out
+        .shapes
+        .iter()
+        .filter(|s| matches!(s.shape, egui::epaint::Shape::LineSegment { .. }))
+        .count();
+    // Two fields (no transformation outside AUTO), four bevel edges each.
+    assert_eq!(edges, 8);
+}
