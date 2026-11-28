@@ -366,21 +366,27 @@ impl RegionOfInterestTableWidget {
         let current = plot.current_roi();
         let mut edits = Vec::new();
         let coordinates_width = Self::coordinates_width(ui, &rows, extra_header.is_some());
-        egui::ScrollArea::vertical()
+        // Cell origins per column / row, to draw the grid once the Grid has
+        // laid its cells out.
+        let (mut column_x, mut row_y) = (Vec::new(), Vec::new());
+        let background = ui.painter().add(egui::Shape::Noop);
+        let table = egui::ScrollArea::vertical()
             .max_height(200.0)
             .show(ui, |ui| {
                 egui::Grid::new("roi_manager_table")
                     .num_columns(Self::HEADERS.len() + usize::from(extra_header.is_some()))
                     .striped(true)
                     .show(ui, |ui| {
+                        row_y.push(ui.cursor().min.y);
                         for h in Self::HEADERS {
-                            ui.label(h);
+                            column_x.push(ui.label(h).rect.min.x);
                         }
                         if let Some(h) = extra_header {
-                            ui.label(h);
+                            column_x.push(ui.label(h).rect.min.x);
                         }
                         ui.end_row();
                         for (index, row) in rows.iter().enumerate() {
+                            row_y.push(ui.cursor().min.y);
                             let (mut visible, mut name) = (row.visible, row.name.clone());
                             let changed = ui
                                 .horizontal(|ui| {
@@ -447,8 +453,38 @@ impl RegionOfInterestTableWidget {
                             }
                             ui.end_row();
                         }
-                    });
+                    })
             });
+        // Qt `QTableView`: white viewport, a line between cells, a frame.
+        let gap = ui.spacing().item_spacing;
+        let frame = table
+            .inner
+            .response
+            .rect
+            .expand2(egui::vec2(gap.x / 2.0, 2.0));
+        let mut shapes = vec![egui::Shape::rect_filled(frame, 0.0, egui::Color32::WHITE)];
+        let grid = egui::Stroke::new(1.0, GRID_COLOR);
+        for &x in column_x.iter().skip(1) {
+            let x = (x - gap.x / 2.0).floor() + 0.5;
+            shapes.push(egui::Shape::line_segment(
+                [egui::pos2(x, frame.min.y), egui::pos2(x, frame.max.y)],
+                grid,
+            ));
+        }
+        for &y in row_y.iter().skip(1) {
+            let y = (y - gap.y / 2.0).floor() + 0.5;
+            shapes.push(egui::Shape::line_segment(
+                [egui::pos2(frame.min.x, y), egui::pos2(frame.max.x, y)],
+                grid,
+            ));
+        }
+        shapes.push(egui::Shape::rect_stroke(
+            frame,
+            0.0,
+            egui::Stroke::new(1.0, FRAME_COLOR),
+            egui::StrokeKind::Inside,
+        ));
+        ui.painter().set(background, egui::Shape::Vec(shapes));
         for edit in edits {
             edit.apply(plot);
         }
@@ -1218,6 +1254,33 @@ mod tests {
             flatten(clipped.shape, &mut flat);
         }
         flat
+    }
+
+    /// Qt's `QTableView` grid (`showGrid`) and frame: a line between every
+    /// pair of columns and rows, inside an outline.
+    #[test]
+    fn table_has_a_grid_and_a_frame() {
+        let shapes = table_shapes();
+        let gray = |c: egui::Color32, v: u8| c.r().abs_diff(v) <= 2 && c.r() == c.g();
+        let (mut vertical, mut horizontal, mut frame) = (0, 0, 0);
+        for shape in &shapes {
+            match shape {
+                egui::Shape::LineSegment { points, stroke } if gray(stroke.color, 188) => {
+                    if points[0].x == points[1].x {
+                        vertical += 1;
+                    } else {
+                        horizontal += 1;
+                    }
+                }
+                egui::Shape::Rect(r) if gray(r.stroke.color, 184) && r.rect.width() > 100.0 => {
+                    frame += 1;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(vertical, 4, "one line between each of the five columns");
+        assert!(horizontal >= 1, "a line under the header row");
+        assert_eq!(frame, 1);
     }
 
     /// Qt draws an unchecked table checkbox as a white box with a grey border,
