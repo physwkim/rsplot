@@ -672,14 +672,28 @@ impl ScatterMaskWidget {
                     ui.add(egui::Slider::new(&mut self.brush_size, 1..=50).text("Pencil size"));
                     ui.add(egui::DragValue::new(&mut self.brush_size).range(1..=1024));
                 }
+                if icons::icon_button(ui, "document-open", false, true, "Load mask from file")
+                    .clicked()
+                {
+                    self.load_dialog(points.x.len());
+                }
+                if icons::icon_button(ui, "document-save", false, true, "Save mask to file")
+                    .clicked()
+                {
+                    self.save_dialog();
+                }
                 if ui
                     .add_enabled(self.can_undo(), egui::Button::new("Undo"))
+                    .on_hover_text("Undo last mask change Ctrl+Z")
+                    .on_disabled_hover_text("Undo last mask change Ctrl+Z")
                     .clicked()
                 {
                     self.undo();
                 }
                 if ui
                     .add_enabled(self.can_redo(), egui::Button::new("Redo"))
+                    .on_hover_text("Redo last undone mask change Ctrl+Y")
+                    .on_disabled_hover_text("Redo last undone mask change Ctrl+Y")
                     .clicked()
                 {
                     self.redo();
@@ -728,19 +742,6 @@ impl ScatterMaskWidget {
                 {
                     self.clear_all();
                     self.commit();
-                }
-                ui.separator();
-                if icons::icon_button(ui, "document-open", false, true, "Load mask from file")
-                    .clicked()
-                {
-                    self.load_dialog(points.x.len());
-                }
-                if ui
-                    .button("Save...")
-                    .on_hover_text("Save mask to file")
-                    .clicked()
-                {
-                    self.save_dialog();
                 }
             });
             self.show_threshold(ui, points);
@@ -1936,6 +1937,37 @@ mod tests {
             .map(|t| h.get_by_label(t).rect().left())
             .collect();
         assert!(xs.windows(2).all(|p| p[0] < p[1]), "tool order: {xs:?}");
+    }
+
+    /// silx `_initMaskGroupBox`: Load, Save (icon), Undo, Redo, Invert, Clear,
+    /// Clear all, with the silx Undo/Redo tooltips.
+    #[test]
+    fn mask_actions_follow_the_silx_order() {
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        let mut h = panel_harness(&m);
+        assert!(h.query_by_label("Save...").is_none(), "Save is icon-only");
+        let xs: Vec<f32> = [
+            "Load mask from file",
+            "Save mask to file",
+            "Undo",
+            "Redo",
+            "Invert current mask (Ctrl+I)",
+            "Clear current mask level (Del)",
+            "Clear all mask levels",
+        ]
+        .iter()
+        .map(|t| h.get_by_label(t).rect().left())
+        .collect();
+        assert!(xs.windows(2).all(|p| p[0] < p[1]), "action order: {xs:?}");
+        for (button, tip) in [
+            ("Undo", "Undo last mask change Ctrl+Z"),
+            ("Redo", "Redo last undone mask change Ctrl+Y"),
+        ] {
+            h.get_by_label(button).hover();
+            h.run();
+            assert!(h.query_by_label(tip).is_some(), "{button}");
+        }
     }
 
     #[test]
