@@ -1002,6 +1002,7 @@ impl ColormapDialog {
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
                         ui.vertical(|ui| {
+                            ui.set_min_width(20.0);
                             ui.spacing_mut().item_spacing.y = 0.0;
                             for (mode, icon, tooltip) in [
                                 (

@@ -413,3 +413,19 @@ fn the_autoscale_mode_combo_is_25_px_high_beside_the_button() {
     assert_eq!(mode.x0 - button.x1, 6.0, "{mode:?} {button:?}");
     assert_eq!(mode.x1, combos[0].x1);
 }
+
+/// silx's `_plotToolbar` column is 20 px wide and 2 px from the histogram
+/// plot, which fills the rest of the row and is 200 px high (capture: plot at
+/// x = 32 with the dialog margin at 10, right edge flush with the combos).
+#[test]
+fn the_histogram_plot_sits_22_px_in_and_spans_to_the_right_edge() {
+    let h = open_dialog();
+    let plot = h
+        .get_all_by_role(rsplot::egui::accesskit::Role::Unknown)
+        .map(|n| n.accesskit_node().raw_bounds().unwrap())
+        .find(|r| r.y1 - r.y0 == 200.0)
+        .expect("histogram plot");
+    let caption = bounds(&h, "Colormap:");
+    assert_eq!(plot.x0 - caption.x0, 22.0, "{plot:?} {caption:?}");
+    assert_eq!(plot.x1, combo_bounds(&h)[0].x1, "{plot:?}");
+}
