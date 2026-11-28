@@ -497,9 +497,7 @@ impl ColorBarWidget {
             return;
         };
         let stroke = Stroke::new(1.0_f32, fg);
-        // silx paints the `_TickBar` in its own widget, so a tick outside the
-        // value range (extrapolated past the bar) is clipped, not drawn over
-        // the end labels.
+        // silx paints the `_TickBar` in its own widget; keep it off the end labels.
         let painter =
             &painter.with_clip_rect(painter.clip_rect().intersect(match self.orientation {
                 ColorBarOrientation::Vertical => Rect::from_min_max(
@@ -534,14 +532,15 @@ impl ColorBarWidget {
         font: &FontId,
         fg: Color32,
     ) {
-        // UNCLAMPED fraction (silx `_getRelativePosition`, ColorBar.py:808-820):
-        // an out-of-range tick extrapolates past the bar and is clipped by the
-        // widget viewport rather than landing on the bar edge with a wrong label.
+        // silx shows no tick whose value lies outside the colormap range (the
+        // reference render has no `0.0` tick under a bar starting at 0.0183).
         let Some(colormap) = &self.colormap else {
             return;
         };
         let frac = tick_frac(colormap, v);
-        let in_bar = (0.0..=1.0).contains(&frac);
+        if !(0.0..=1.0).contains(&frac) {
+            return;
+        }
         let line_width = if label.is_some() {
             LINE_WIDTH
         } else {
@@ -558,24 +557,17 @@ impl ColorBarWidget {
                     stroke,
                 );
                 if let Some(label) = label {
-                    // An in-range tick landing at the bar edge (frac 0/1) would
-                    // center its label on the clip boundary and lose half the
-                    // glyph; clamp the text center into the bar span
-                    // (chrome::clamp_label_center). An OUT-of-range tick must
-                    // NOT be pulled back in — its label extrapolates with the
-                    // line and clips away (silx viewport clipping).
+                    // A tick at the bar edge (frac 0/1) would center its label
+                    // on the clip boundary and lose half the glyph; clamp the
+                    // text center into the bar span (chrome::clamp_label_center).
                     let galley = painter.layout_no_wrap(label, font.clone(), fg);
                     let half_h = galley.size().y * 0.5;
-                    let cy = if in_bar {
-                        crate::widget::chrome::clamp_label_center(
-                            y,
-                            bar_rect.top(),
-                            bar_rect.bottom(),
-                            half_h,
-                        )
-                    } else {
-                        y
-                    };
+                    let cy = crate::widget::chrome::clamp_label_center(
+                        y,
+                        bar_rect.top(),
+                        bar_rect.bottom(),
+                        half_h,
+                    );
                     painter.galley(
                         pos2(bar_rect.left() - WIDTH_DISP_VAL, cy - half_h),
                         galley,
@@ -593,20 +585,15 @@ impl ColorBarWidget {
                     stroke,
                 );
                 if let Some(label) = label {
-                    // Same edge-overhang guard on the horizontal (x) axis,
-                    // same out-of-range exemption.
+                    // Same edge-overhang guard on the horizontal (x) axis.
                     let galley = painter.layout_no_wrap(label, font.clone(), fg);
                     let half_w = galley.size().x * 0.5;
-                    let cx = if in_bar {
-                        crate::widget::chrome::clamp_label_center(
-                            x,
-                            bar_rect.left(),
-                            bar_rect.right(),
-                            half_w,
-                        )
-                    } else {
-                        x
-                    };
+                    let cx = crate::widget::chrome::clamp_label_center(
+                        x,
+                        bar_rect.left(),
+                        bar_rect.right(),
+                        half_w,
+                    );
                     painter.galley(
                         pos2(cx - half_w, bar_rect.bottom() + TICK_LABEL_GAP),
                         galley,
@@ -982,8 +969,9 @@ mod tests {
     // --- tick clipping (silx paints the _TickBar inside its own widget) ----
 
     #[test]
-    fn a_tick_below_the_range_is_clipped_to_the_tick_bar() {
-        // 0.0183..1.0 has a nice tick at 0.0, below the bar.
+    fn a_tick_outside_the_range_is_not_drawn() {
+        // 0.0183..1.0 has a nice tick at 0.0, past the bar's end: its line
+        // falls below the tick bar and silx's clipping leaves nothing visible.
         let w = ColorBarWidget::new(Colormap::viridis(0.0183, 1.0));
         let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(70.0, 300.0));
         let bar = w.bar_rect(rect);
@@ -998,15 +986,15 @@ mod tests {
             };
             if t.galley.text().contains('.') && t.galley.text().len() <= 4 {
                 checked += 1;
-                assert!(
-                    s.clip_rect.bottom() <= bar.bottom() + 0.5,
-                    "tick label {:?} clipped to {:?}, bar {bar:?}",
-                    t.galley.text(),
-                    s.clip_rect
-                );
+                assert_ne!(t.galley.text(), "0.0", "tick below vmin was drawn");
             }
         }
         assert!(checked > 0, "no tick labels painted");
+        for s in &out.shapes {
+            if let egui::Shape::LineSegment { points, .. } = &s.shape {
+                assert!(points[0].y <= bar.bottom(), "tick line below the bar");
+            }
+        }
     }
 
     #[test]
