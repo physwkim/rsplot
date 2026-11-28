@@ -1263,20 +1263,31 @@ impl Plot {
     }
 
     /// Append a region of interest, stacked above every item added before it.
-    /// Returns its index in [`Self::rois`]. An ROI without its own colour takes
-    /// the current [`Self::roi_color`] now (silx `addRoi`), so a later change
-    /// of the manager colour leaves it alone.
+    /// Returns its index in [`Self::rois`]. The ROI takes the current
+    /// [`Self::roi_color`] now (silx `addRoi` with `useManagerColor=True`), so a
+    /// later change of the manager colour leaves it alone.
     pub fn add_roi(&mut self, roi: ManagedRoi) -> usize {
-        self.insert_roi(self.rois.len(), roi)
+        self.insert_roi(self.rois.len(), roi, true)
     }
 
     /// [`Self::add_roi`] at position `index` (silx `addRoi(index=)`); an index
     /// past the end appends. The current ROI keeps pointing at the same ROI.
-    /// Returns the position the ROI took.
-    pub fn insert_roi(&mut self, index: usize, mut roi: ManagedRoi) -> usize {
+    /// `use_manager_color` overwrites the ROI's colour with [`Self::roi_color`]
+    /// (silx `useManagerColor`); `false` keeps its own, taking the manager
+    /// colour only when it has none. Returns the position the ROI took.
+    pub fn insert_roi(
+        &mut self,
+        index: usize,
+        mut roi: ManagedRoi,
+        use_manager_color: bool,
+    ) -> usize {
         let index = index.min(self.rois.len());
         roi.seq = self.next_draw_seq();
-        roi.color.get_or_insert(self.roi_color);
+        if use_manager_color {
+            roi.color = Some(self.roi_color);
+        } else {
+            roi.color.get_or_insert(self.roi_color);
+        }
         roi.focus_proxy = None;
         self.rois.insert(index, roi);
         for r in self.rois.iter_mut() {

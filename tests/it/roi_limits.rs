@@ -119,3 +119,19 @@ fn the_creation_message_follows_the_limits() {
         PlotInteractionMode::RoiCreate(RoiDrawKind::Rect).roi_creation_message_with(0, max(2))
     );
 }
+
+#[test]
+fn the_message_counts_down_the_exec_timeout_like_silx() {
+    use std::time::Duration;
+    let msg = "Select a rectangle";
+    assert_eq!(RoiLimits::message_with_timeout(msg, None), msg);
+    assert_eq!(
+        RoiLimits::message_with_timeout(msg, Some(Duration::from_millis(9_400))),
+        "Select a rectangle - 9 seconds remaining"
+    );
+    // silx shows at least one second while the timeout has not expired.
+    assert_eq!(
+        RoiLimits::message_with_timeout(msg, Some(Duration::from_millis(300))),
+        "Select a rectangle - 1 seconds remaining"
+    );
+}

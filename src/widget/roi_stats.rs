@@ -295,7 +295,12 @@ pub struct CurveRoiCounts {
 ///   two-value background, which reduces to `(x_last − x_first)·(y_left + y_right)/2`).
 pub fn curve_roi_counts(roi: &Roi, x: &[f64], y: &[f64]) -> Option<CurveRoiCounts> {
     let (from, to) = roi_x_span(roi)?;
+    Some(curve_roi_counts_in(from, to, x, y))
+}
 
+/// [`curve_roi_counts`] for a bare `[from, to]` span (a curves ROI that is not
+/// a plot ROI, as in silx).
+pub fn curve_roi_counts_in(from: f64, to: f64, x: &[f64], y: &[f64]) -> CurveRoiCounts {
     // Selection in array order (silx does not sort): pair by index, keep points
     // whose x is inside [from, to]. Non-finite x fails the comparison and is
     // dropped, exactly as numpy's `(from <= x) & (x <= to)` mask.
@@ -309,12 +314,12 @@ pub fn curve_roi_counts(roi: &Roi, x: &[f64], y: &[f64]) -> Option<CurveRoiCount
     }
 
     if xw.is_empty() {
-        return Some(CurveRoiCounts {
+        return CurveRoiCounts {
             raw_counts: 0.0,
             net_counts: 0.0,
             raw_area: 0.0,
             net_area: 0.0,
-        });
+        };
     }
 
     let raw_counts: f64 = yw.iter().sum();
@@ -345,12 +350,12 @@ pub fn curve_roi_counts(roi: &Roi, x: &[f64], y: &[f64]) -> Option<CurveRoiCount
     let background_area = (xn - x0) * (yw[left] + yw[right]) / 2.0;
     let net_area = raw_area - background_area;
 
-    Some(CurveRoiCounts {
+    CurveRoiCounts {
         raw_counts,
         net_counts,
         raw_area,
         net_area,
-    })
+    }
 }
 
 /// Trapezoidal integral `Σ (xᵢ₊₁ − xᵢ)·(yᵢ₊₁ + yᵢ)/2` over the paired samples in

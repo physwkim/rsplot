@@ -168,11 +168,11 @@ pub use crate::widget::fit_widget::{
 };
 pub use crate::widget::high_level::{
     ActiveCurveSelectionMode, CompareAlignment, CompareImages, CompareImagesEvent, CompareMode,
-    CurveStats, CurveStyle, HistogramAlign, HistogramStatistics, HistogramWidget, ImageGeometry,
-    ImageHistogramAxis, ImageProfileHistogram, ImageStats, ImageView, ImageViewEvent,
-    ItemChangedType, ItemStats, MedianFilterParams, PixelValue, Plot1D, Plot2D, PlotDataError,
-    PlotEvent, PlotItemKind, PlotWidget, PlotWindow, PlotWithToolbarResponse, ProfileMethod,
-    ProfileMode, ProfileWindowBehavior, ScatterData, ScatterPick, ScatterView,
+    CurveStats, CurveStyle, CurvesRoiMarkers, HistogramAlign, HistogramStatistics, HistogramWidget,
+    ImageGeometry, ImageHistogramAxis, ImageProfileHistogram, ImageStats, ImageView,
+    ImageViewEvent, ItemChangedType, ItemStats, MedianFilterParams, PixelValue, Plot1D, Plot2D,
+    PlotDataError, PlotEvent, PlotItemKind, PlotWidget, PlotWindow, PlotWithToolbarResponse,
+    ProfileMethod, ProfileMode, ProfileWindowBehavior, ScatterData, ScatterPick, ScatterView,
     ScatterVisualization, StackCurrentView, StackPerspective, StackProfile, StackProfileDimension,
     StackView, StackViewEvent, ToolbarResponse, ValueStats, aligned_profile_values,
     compare_pixel_at, default_dimension_label, dimension_axis_labels, histogram_edges,
@@ -217,10 +217,12 @@ pub use crate::widget::radar_view::{
 };
 pub use crate::widget::range_slider::{RangeSlider, RangeSliderError};
 pub use crate::widget::roi_manager::{
-    CreateRoiModeAction, ModeChange, RoiManagerWidget, RoiModeSelector, RoiModeSelectorAction,
+    CreateRoiModeAction, ModeChange, RegionOfInterestTableWidget, RoiManagerWidget,
+    RoiModeSelector, RoiModeSelectorAction, RoiTableEdit, RoiTableRow,
 };
 pub use crate::widget::roi_stats::{
-    CurveRoiCounts, RoiStats, curve_roi_counts, curve_roi_stats, image_roi_stats, roi_x_span,
+    CurveRoiCounts, RoiStats, curve_roi_counts, curve_roi_counts_in, curve_roi_stats,
+    image_roi_stats, roi_x_span,
 };
 pub use crate::widget::roi_stats_widget::{RoiStat, RoiStatsPair, RoiStatsRow, RoiStatsWidget};
 pub use crate::widget::scalar_field_properties::ScalarFieldProperties;

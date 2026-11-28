@@ -244,6 +244,17 @@ impl RoiLimits {
         self.validation
     }
 
+    /// The status `message` with silx's `getMessage` timeout suffix: when an
+    /// `exec(timeout)` is pending, " - {n} seconds remaining" with `n` the
+    /// whole remaining seconds, at least 1 (`tools/roi.py:1109-1113`).
+    #[must_use]
+    pub fn message_with_timeout(message: &str, remaining: Option<std::time::Duration>) -> String {
+        match remaining {
+            None => message.to_owned(),
+            Some(r) => format!("{message} - {} seconds remaining", r.as_secs().max(1)),
+        }
+    }
+
     /// silx `isMaxRois`: the limit is set and `count` has reached it.
     pub fn is_max(&self, count: usize) -> bool {
         self.max_rois.is_some_and(|m| count >= m.get())
