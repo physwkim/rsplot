@@ -734,7 +734,7 @@ pub struct RoiModeSelectorAction;
 
 impl RoiModeSelectorAction {
     /// Show the selector for `plot`'s current ROI and apply a pick through
-    /// [`Plot2D::set_roi_interaction_mode`]. Shows nothing without a current
+    /// [`PlotWidget::set_roi_interaction_mode`]. Shows nothing without a current
     /// ROI.
     pub fn ui(ui: &mut egui::Ui, plot: &mut PlotWidget) {
         let Some(index) = plot.current_roi() else {
@@ -774,7 +774,7 @@ impl ModeChange {
     }
 }
 
-/// silx `CreateRoiModeAction` (`tools/roi.py`): the checkable "Add <NAME>" action
+/// silx `CreateRoiModeAction` (`tools/roi.py`): the checkable `"Add <NAME>"` action
 /// that arms creation of one ROI kind on the plot. It keeps no checked flag of
 /// its own — it is checked exactly while the plot is in
 /// [`PlotInteractionMode::RoiCreate`] for its kind, so it cannot drift from the
