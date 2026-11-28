@@ -263,6 +263,43 @@ const PARAMETER_HEADERS: [(&str, &str); 7] = [
 /// The `PARAMETER_HEADERS` columns the table shows, in silx's order.
 const TABLE_COLUMNS: [usize; 7] = [0, 1, 2, 3, 4, 5, 6];
 
+/// C `printf("%{width}.{precision}g", v)` as Python formats it: silx
+/// `Parameters.configureLine` writes the estimation, fit value and the
+/// QUOTED/FACTOR/DELTA/SUM value cells with `%8g` and the sigma with `%6.3g`.
+fn format_g(v: f64, width: usize, precision: usize) -> String {
+    let body = if v.is_nan() {
+        "nan".to_string()
+    } else if v.is_infinite() {
+        if v < 0.0 { "-inf" } else { "inf" }.to_string()
+    } else if v == 0.0 {
+        if v.is_sign_negative() { "-0" } else { "0" }.to_string()
+    } else {
+        let p = precision.max(1);
+        let sci = format!("{:.*e}", p - 1, v);
+        let (mantissa, exp) = sci.split_once('e').expect("`e` format has an exponent");
+        let exp: i32 = exp.parse().expect("`e` format exponent is an integer");
+        let trim = |t: &str| {
+            if t.contains('.') {
+                t.trim_end_matches('0').trim_end_matches('.').to_string()
+            } else {
+                t.to_string()
+            }
+        };
+        if exp < -4 || exp >= p as i32 {
+            let sign = if exp < 0 { '-' } else { '+' };
+            format!("{}e{sign}{:02}", trim(mantissa), exp.abs())
+        } else {
+            trim(&format!("{:.*}", (p as i32 - 1 - exp) as usize, v))
+        }
+    };
+    format!("{body:>width$}")
+}
+
+/// A value cell of the table: silx's `%8g`.
+fn value_cell_text(v: f64) -> String {
+    format_g(v, 8, 6)
+}
+
 /// One header row of a parameter table, then `end_row`.
 fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
     // Corner above the row-number header.
@@ -1776,24 +1813,18 @@ impl FitWidget {
                                         ui.add(egui::DragValue::new(&mut p0[i]).speed(0.1));
                                     }
                                     _ => {
-                                        ui.label("0");
+                                        ui.label(value_cell_text(0.0));
                                     }
                                 }
                                 match &fitted {
                                     Some(values) => {
-                                        ui.label(format!("{:.6}", values[i]));
-                                        match errors.and_then(|e| e.get(i)) {
-                                            Some(&err) if err.is_finite() => {
-                                                ui.label(format!("{err:.6}"));
-                                            }
-                                            _ => {
-                                                ui.label("");
-                                            }
-                                        }
+                                        ui.label(value_cell_text(values[i]));
+                                        let sigma = errors.and_then(|e| e.get(i)).copied();
+                                        ui.label(format_g(sigma.unwrap_or(0.0), 6, 3));
                                     }
                                     None => {
-                                        ui.label("0");
-                                        ui.label("0");
+                                        ui.label(value_cell_text(0.0));
+                                        ui.label(format_g(0.0, 6, 3));
                                     }
                                 }
                                 if self.constraints.len() == n {
@@ -2433,6 +2464,35 @@ mod tests {
         assert_eq!(c[3], Constraint::Free);
         assert_eq!(c[4], Constraint::Fixed);
         assert_eq!(c[5], Constraint::Free);
+    }
+
+    /// Python `"%8g" % v` and `"%6.3g" % v`, the formats of silx's
+    /// `Parameters.configureLine`.
+    #[test]
+    fn format_g_matches_python_percent_g() {
+        let cases: [(f64, &str, &str); 17] = [
+            (0.0, "       0", "     0"),
+            (1.0, "       1", "     1"),
+            (-2.5, "    -2.5", "  -2.5"),
+            (123456.0, "  123456", "1.23e+05"),
+            (1234567.0, "1.23457e+06", "1.23e+06"),
+            (0.0001, "  0.0001", "0.0001"),
+            (1.234e-5, "1.234e-05", "1.23e-05"),
+            (1e-10, "   1e-10", " 1e-10"),
+            (3.14159265, " 3.14159", "  3.14"),
+            (100000.0, "  100000", " 1e+05"),
+            (999999.5, "   1e+06", " 1e+06"),
+            (1e21, "   1e+21", " 1e+21"),
+            (f64::INFINITY, "     inf", "   inf"),
+            (f64::NAN, "     nan", "   nan"),
+            (-0.0, "      -0", "    -0"),
+            (0.5, "     0.5", "   0.5"),
+            (2.5e-5, " 2.5e-05", "2.5e-05"),
+        ];
+        for (v, w8, w63) in cases {
+            assert_eq!(format_g(v, 8, 6), w8, "%8g of {v}");
+            assert_eq!(format_g(v, 6, 3), w63, "%6.3g of {v}");
+        }
     }
 
     #[test]

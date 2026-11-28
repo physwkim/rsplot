@@ -820,11 +820,9 @@ fn table_shows_zero_before_estimate_and_fit() {
     let rows = fit.borrow().parameter_names().len();
     let h = open_fit_window(fit.clone());
     assert_eq!(h.query_all_by_label("—").count(), 0, "no dash placeholder");
-    assert_eq!(
-        h.query_all_by_label("0").count(),
-        3 * rows,
-        "estimation, fit value and sigma are 0 on every row"
-    );
+    // silx formats the cells "%8g" (estimation, fit value) and "%6.3g" (sigma).
+    assert_eq!(h.query_all_by_label("       0").count(), 2 * rows);
+    assert_eq!(h.query_all_by_label("     0").count(), rows);
 }
 
 /// silx `Parameters` is a `QTableWidget` whose row header numbers the rows
