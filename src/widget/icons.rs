@@ -988,6 +988,43 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
     response
 }
 
+/// A read-only `QLineEdit` in Qt Fusion, measured over window 239: a 25 px
+/// high box outlined at `darker(140)`, white with a 237 row under the top
+/// outline, the text 4 px in from the left edge.
+pub(crate) fn read_only_line_edit(ui: &mut Ui, text: &str, width: f32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 25.0), egui::Sense::hover());
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::accesskit::Role::TextInput);
+        node.set_read_only();
+        node.set_value(text);
+    });
+    if ui.is_rect_visible(rect) {
+        let bg = ui.visuals().panel_fill;
+        let painter = ui.painter();
+        painter.rect_filled(rect, 2.0, Color32::WHITE);
+        painter.rect_filled(
+            Rect::from_min_size(rect.min + vec2(2.0, 1.0), vec2(width - 4.0, 1.0)),
+            0.0,
+            scaled(bg, 237, 239),
+        );
+        painter.rect_stroke(
+            rect,
+            2.0,
+            egui::Stroke::new(1.0, scaled(bg, 100, 140)),
+            egui::StrokeKind::Inside,
+        );
+        let color = ui.visuals().text_color();
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let galley = painter.layout_no_wrap(text.to_owned(), font, color);
+        painter.with_clip_rect(rect.shrink(1.0)).galley(
+            pos2(rect.min.x + 4.0, rect.center().y - galley.size().y / 2.0),
+            galley,
+            color,
+        );
+    }
+    response
+}
+
 /// An icon button when silx shows an icon for this action, else the text
 /// button (silx has no icon file for it).
 pub(crate) fn icon_or_text_button(

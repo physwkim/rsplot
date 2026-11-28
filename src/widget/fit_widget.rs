@@ -108,10 +108,21 @@ fn config_rows(
 /// silx `FitStatusLines`: the read-only "Status:" and "Reduced chisq:" fields.
 fn status_row(ui: &mut egui::Ui, status: &str, chisq: &str) {
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
         ui.label("Status:");
-        ui.add(egui::TextEdit::singleline(&mut status.to_owned()).interactive(false));
+        let second_label = ui.fonts_mut(|f| {
+            f.layout_no_wrap(
+                "Reduced chisq:".to_owned(),
+                egui::TextStyle::Body.resolve(ui.style()),
+                egui::Color32::PLACEHOLDER,
+            )
+        });
+        // Both fields stretch equally over what the labels leave (QHBoxLayout).
+        let free = ui.available_width() - second_label.size().x - 2.0 * 6.0;
+        let width = (free / 2.0).floor().max(40.0);
+        icons::read_only_line_edit(ui, status, width);
         ui.label("Reduced chisq:");
-        ui.add(egui::TextEdit::singleline(&mut chisq.to_owned()).interactive(false));
+        icons::read_only_line_edit(ui, chisq, width);
     });
 }
 
@@ -2447,6 +2458,38 @@ mod tests {
             .collect();
         assert_eq!(boxes.len(), 1, "{boxes:?}");
         assert_eq!(boxes[0].size(), egui::vec2(14.0, 14.0));
+    }
+
+    /// silx's Status and Reduced chisq fields are read-only `QLineEdit`s:
+    /// Fusion draws each as a 25 px white box with an outline, sharing the row.
+    #[test]
+    fn status_fields_are_fusion_line_edits() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(430.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| status_row(ui, "Ready", ""));
+        out.textures_delta.clear();
+        let boxes: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r) if r.fill == egui::Color32::WHITE => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(boxes.len(), 2, "{boxes:?}");
+        for b in &boxes {
+            assert_eq!(b.height(), 25.0);
+        }
+        assert!(
+            (boxes[0].width() - boxes[1].width()).abs() <= 1.0,
+            "{boxes:?}"
+        );
     }
 
     /// silx `BgConfigureButton` is never disabled, whatever the background.
