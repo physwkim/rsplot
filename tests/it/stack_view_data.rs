@@ -309,6 +309,20 @@ fn first_stack_dimension_shifts_the_default_labels_and_the_browser_label() {
     assert_eq!(v.browser_label(), "Image index (Dim5):");
 }
 
+/// silx `setFirstStackDimension` writes "Dim<first>" whatever the perspective.
+#[test]
+fn set_first_stack_dimension_names_the_first_dimension_in_the_browser_label() {
+    use rsplot::StackPerspective;
+    let mut v = view();
+    let data: Vec<f32> = (0..24).map(|i| i as f32).collect();
+    v.set_volume(data, [2, 3, 4], Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    v.set_perspective(StackPerspective::Axis2);
+    assert_eq!(v.browser_label(), "Image index (Dim2):");
+    v.set_first_stack_dimension(4);
+    assert_eq!(v.browser_label(), "Image index (Dim4):");
+}
+
 #[test]
 fn current_data_has_the_frame_index_first_in_the_displayed_perspective() {
     use rsplot::StackPerspective;
@@ -427,4 +441,36 @@ fn set_colormap_named_builds_a_colormap_from_the_arguments() {
     let cm = v.colormap();
     assert_eq!(cm.normalization, Normalization::Linear);
     assert!(cm.vmin_auto && cm.vmax_auto);
+}
+
+/// silx `_defaultTitleCallback` uses `self._stack_name or "Image"`, so an empty
+/// name titles the frame as an unnamed stack.
+#[test]
+fn an_empty_stack_name_titles_the_frame_as_image() {
+    let mut v = loaded();
+    v.set_stack_name(Some(""));
+    v.set_frame(1);
+    frame(&mut v, 0.0);
+    assert_eq!(v.graph_title(), Some("Image z=1"));
+}
+
+/// silx `setStackName` only stores the name: the title keeps its text until
+/// the next frame or stack update.
+#[test]
+fn naming_the_stack_leaves_the_title_until_the_next_update() {
+    let mut v = loaded();
+    frame(&mut v, 0.0);
+    v.set_stack_name(Some("scan"));
+    frame(&mut v, 0.1);
+    assert_eq!(v.graph_title(), Some("Image z=0"));
+    v.set_frame(1);
+    frame(&mut v, 0.2);
+    assert_eq!(v.graph_title(), Some("scan z=1"));
+}
+
+/// silx `StackView` never turns `keepDataAspectRatio` on: the image fills the
+/// frame.
+#[test]
+fn the_image_fills_the_frame_by_default() {
+    assert!(!view().is_keep_data_aspect_ratio());
 }

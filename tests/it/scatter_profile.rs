@@ -17,7 +17,7 @@ use rsplot::egui_wgpu::RendererOptions;
 use rsplot::widget::profile_manager::{
     ManagedGeometry, ManagedKind, ProfileData, ProfileItem, ProfileRoiId, ProfileRoiKind,
 };
-use rsplot::{Colormap, ScatterView, YAxis};
+use rsplot::{Colormap, ScatterProfileMode, ScatterView, YAxis};
 
 /// A triangle of scattered points carrying the affine field `v = x + 2y`, plus a
 /// 4th point so the convex hull is a quad. Linear interpolation reproduces the
@@ -86,7 +86,7 @@ fn profile_mode_drag_samples_a_profile_and_opens_the_window() {
     view.set_data(&x, &y, &values, Colormap::viridis(0.0, 12.0))
         .expect("equal-length scatter data");
     // Arm the interactive line-profile tool (silx `ScatterProfileToolBar`).
-    view.set_profile_mode(true);
+    view.set_profile_scatter_mode(ScatterProfileMode::Line);
     assert!(view.profile_mode());
 
     let app = Rc::new(RefCell::new(view));
@@ -176,7 +176,7 @@ fn disarming_profile_mode_clears_the_profile() {
     view.set_data(&x, &y, &values, Colormap::viridis(0.0, 12.0))
         .expect("equal-length scatter data");
 
-    view.set_profile_mode(true);
+    view.set_profile_scatter_mode(ScatterProfileMode::Line);
     line(&mut view, (0.5, 0.5), (3.5, 3.5));
     assert_eq!(view.profile_manager().rois().len(), 1);
 
@@ -255,4 +255,38 @@ fn profile_rois_take_the_scatter_colormap_cursor_colour() {
         view.profile_manager().color(id),
         Some(rsplot::ColormapName::Magma.cursor_color())
     );
+}
+
+/// silx's scatter profile action lists the scatter actions then the slice
+/// actions, and its button shows the first one (the horizontal line).
+#[test]
+fn the_profile_menu_lists_every_scatter_mode_starting_with_the_horizontal_line() {
+    assert_eq!(
+        ScatterProfileMode::ALL,
+        [
+            ScatterProfileMode::Horizontal,
+            ScatterProfileMode::Vertical,
+            ScatterProfileMode::Line,
+            ScatterProfileMode::Cross,
+            ScatterProfileMode::HorizontalSlice,
+            ScatterProfileMode::VerticalSlice,
+            ScatterProfileMode::CrossSlice,
+        ]
+    );
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let view = ScatterView::new(&rs, 0);
+    assert_eq!(view.profile_scatter_mode(), ScatterProfileMode::Horizontal);
+}
+
+/// Picking a mode of the menu arms the tool for that mode.
+#[test]
+fn picking_a_scatter_profile_mode_arms_the_tool_for_it() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut view = ScatterView::new(&rs, 0);
+    assert!(!view.profile_mode());
+    view.set_profile_scatter_mode(ScatterProfileMode::CrossSlice);
+    assert!(view.profile_mode());
+    assert_eq!(view.profile_scatter_mode(), ScatterProfileMode::CrossSlice);
 }

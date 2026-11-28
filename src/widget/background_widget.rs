@@ -12,10 +12,54 @@ const SMOOTHING_WIDTH_MAX: usize = 99;
 const ANCHOR_MAX: u32 = 16384 * 4;
 
 /// One press of the smoothing `QSpinBox` arrow (`setSingleStep(2)`).
+/// The one rule for the smoothing width: the `QSpinBox` range
+/// (`setMinimum(3)`, default maximum 99) on the `setSingleStep(2)` grid that
+/// starts at the minimum, so the width is always odd. Every path that sets it
+/// (`set_parameters`, arrows, drag, typing, wheel) goes through here.
+fn snap_smoothing_width(width: usize) -> usize {
+    let w = width.clamp(SMOOTHING_WIDTH_MIN, SMOOTHING_WIDTH_MAX);
+    if (w - SMOOTHING_WIDTH_MIN).is_multiple_of(2) {
+        w
+    } else {
+        w + 1
+    }
+}
+
+/// The smoothing `QSpinBox`: drag, typing, wheel and the two arrows, with the
+/// result snapped by [`snap_smoothing_width`].
+fn smoothing_spin(ui: &mut egui::Ui, width: &mut usize) {
+    let mut v = *width;
+    let spin = ui.add(
+        egui::DragValue::new(&mut v)
+            .range(SMOOTHING_WIDTH_MIN..=SMOOTHING_WIDTH_MAX)
+            .speed(2.0),
+    );
+    if spin.hovered() {
+        // Raw wheel events: one notch is one step, however egui smooths it.
+        let notches: Vec<f32> = ui.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::MouseWheel { delta, .. } if delta.y != 0.0 => Some(delta.y),
+                    _ => None,
+                })
+                .collect()
+        });
+        for dy in notches {
+            v = step_smoothing_width(v, if dy > 0.0 { 1 } else { -1 });
+        }
+    }
+    if ui.small_button("−").clicked() {
+        v = step_smoothing_width(v, -1);
+    }
+    if ui.small_button("+").clicked() {
+        v = step_smoothing_width(v, 1);
+    }
+    *width = snap_smoothing_width(v);
+}
+
 fn step_smoothing_width(width: usize, direction: i32) -> usize {
-    width
-        .saturating_add_signed(2 * direction as isize)
-        .clamp(SMOOTHING_WIDTH_MIN, SMOOTHING_WIDTH_MAX)
+    snap_smoothing_width(width.saturating_add_signed(2 * direction as isize))
 }
 
 /// Parameter panel plus a live preview of the strip and SNIP backgrounds
@@ -45,9 +89,7 @@ impl BackgroundWidget {
                 .strip_width
                 .clamp(STRIP_WIDTH_RANGE.0, STRIP_WIDTH_RANGE.1),
             snip_width: p.snip_width.clamp(SNIP_WIDTH_RANGE.0, SNIP_WIDTH_RANGE.1),
-            smoothing_width: p
-                .smoothing_width
-                .clamp(SMOOTHING_WIDTH_MIN, SMOOTHING_WIDTH_MAX),
+            smoothing_width: snap_smoothing_width(p.smoothing_width),
             anchors: p.anchors.map(|a| a.min(ANCHOR_MAX)),
             strip_threshold: BackgroundParams::default().strip_threshold,
             ..p
@@ -117,17 +159,7 @@ impl BackgroundWidget {
             ui.checkbox(&mut p.smoothing, "Smoothing Width (Savitsky-Golay)");
             ui.add_enabled_ui(p.smoothing, |ui| {
                 ui.horizontal(|ui| {
-                    ui.add(
-                        egui::DragValue::new(&mut p.smoothing_width)
-                            .range(SMOOTHING_WIDTH_MIN..=SMOOTHING_WIDTH_MAX),
-                    );
-                    // The QSpinBox arrows: singleStep 2.
-                    if ui.small_button("−").clicked() {
-                        p.smoothing_width = step_smoothing_width(p.smoothing_width, -1);
-                    }
-                    if ui.small_button("+").clicked() {
-                        p.smoothing_width = step_smoothing_width(p.smoothing_width, 1);
-                    }
+                    smoothing_spin(ui, &mut p.smoothing_width);
                 });
             });
             ui.end_row();
@@ -385,6 +417,127 @@ mod tests {
             3,
             "stops at the minimum"
         );
+    }
+
+    fn smoothing_harness(
+        width: usize,
+    ) -> (
+        std::rc::Rc<std::cell::RefCell<BackgroundWidget>>,
+        egui_kittest::Harness<'static>,
+    ) {
+        let mut w = BackgroundWidget::new();
+        w.set_parameters(BackgroundParams {
+            smoothing: true,
+            smoothing_width: width,
+            ..Default::default()
+        });
+        let w = std::rc::Rc::new(std::cell::RefCell::new(w));
+        let ui_w = w.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 400.0))
+            .build_ui(move |ui| {
+                ui_w.borrow_mut().show(ui);
+            });
+        h.run();
+        (w, h)
+    }
+
+    fn spin_center(h: &egui_kittest::Harness<'_>) -> egui::Pos2 {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let spin = h
+            .query_all_by_role(egui::accesskit::Role::SpinButton)
+            .find(|n| n.accesskit_node().value().as_deref() == Some("3"))
+            .expect("smoothing spin box");
+        let r = spin.accesskit_node().raw_bounds().unwrap();
+        egui::pos2(((r.x0 + r.x1) / 2.0) as f32, ((r.y0 + r.y1) / 2.0) as f32)
+    }
+
+    #[test]
+    fn smoothing_width_snaps_to_the_step_grid_from_the_minimum() {
+        for (given, want) in [(0, 3), (3, 3), (4, 5), (6, 7), (98, 99), (500, 99)] {
+            assert_eq!(snap_smoothing_width(given), want, "{given}");
+        }
+        let mut w = BackgroundWidget::new();
+        w.set_parameters(BackgroundParams {
+            smoothing_width: 10,
+            ..Default::default()
+        });
+        assert_eq!(w.parameters().smoothing_width % 2, 1);
+    }
+
+    #[test]
+    fn dragging_the_smoothing_spin_keeps_the_width_odd() {
+        let (w, mut h) = smoothing_harness(3);
+        let from = spin_center(&h);
+        h.hover_at(from);
+        h.event(egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        });
+        h.step();
+        for dx in 1..=9 {
+            h.hover_at(from + egui::vec2(dx as f32, 0.0));
+            h.step();
+            let v = w.borrow().parameters().smoothing_width;
+            assert!(v % 2 == 1 && v >= 3, "width {v} after {dx} px");
+        }
+        h.event(egui::Event::PointerButton {
+            pos: from + egui::vec2(9.0, 0.0),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        });
+        h.run();
+        let v = w.borrow().parameters().smoothing_width;
+        assert!(v > 3 && v % 2 == 1, "dragging moved it to {v}");
+    }
+
+    #[test]
+    fn typing_an_even_smoothing_width_lands_on_the_grid() {
+        let (w, mut h) = smoothing_harness(3);
+        let at = spin_center(&h);
+        h.hover_at(at);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            h.step();
+        }
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run();
+        h.event(egui::Event::Text("8".into()));
+        h.key_press(egui::Key::Enter);
+        h.run();
+        let v = w.borrow().parameters().smoothing_width;
+        assert_eq!(v, 9, "typed 8");
+    }
+
+    #[test]
+    fn the_wheel_steps_the_smoothing_width_by_two() {
+        let (w, mut h) = smoothing_harness(5);
+        let at = {
+            use egui_kittest::kittest::{NodeT, Queryable};
+            let spin = h
+                .query_all_by_role(egui::accesskit::Role::SpinButton)
+                .find(|n| n.accesskit_node().value().as_deref() == Some("5"))
+                .unwrap();
+            let r = spin.accesskit_node().raw_bounds().unwrap();
+            egui::pos2(((r.x0 + r.x1) / 2.0) as f32, ((r.y0 + r.y1) / 2.0) as f32)
+        };
+        h.hover_at(at);
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            phase: egui::TouchPhase::Move,
+            delta: egui::vec2(0.0, 1.0),
+            modifiers: Default::default(),
+        });
+        h.run();
+        assert_eq!(w.borrow().parameters().smoothing_width, 7);
     }
 
     #[test]

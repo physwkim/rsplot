@@ -1,0 +1,256 @@
+//! How the colormap dialog looks against silx's `ColormapDialog`
+//! (gui/dialog/ColormapDialog.py).
+
+use std::{cell::RefCell, rc::Rc};
+
+use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use rsplot::egui::accesskit::Rect;
+use rsplot::egui_wgpu::RendererOptions;
+use rsplot::{Colormap, ColormapDialog, ColormapSource};
+
+static PIXELS: [f64; 4] = [1.0, 2.0, 3.0, 4.0];
+
+fn open_dialog() -> egui_kittest::Harness<'static> {
+    let mut cmap = Colormap::viridis(0.0, 1.0);
+    let dialog = Rc::new(RefCell::new(ColormapDialog::new().with_colormap(&cmap)));
+    dialog.borrow_mut().open = true;
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(rsplot::egui::vec2(420.0, 640.0))
+        .with_theme(rsplot::egui::Theme::Light)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            let source = ColormapSource {
+                pixels: Some(&PIXELS),
+                image_width: 2,
+                stats_range: None,
+                visible_bounds: None,
+            };
+            dialog
+                .borrow_mut()
+                .show_colormap(ui.ctx(), &mut cmap, &source);
+        });
+    harness.run();
+    harness
+}
+
+fn bounds(h: &egui_kittest::Harness<'_>, label: &str) -> Rect {
+    h.get_by_label(label).accesskit_node().raw_bounds().unwrap()
+}
+
+fn image(h: &mut egui_kittest::Harness<'_>) -> rsplot::egui::ColorImage {
+    let img = h.render().expect("render");
+    rsplot::egui::ColorImage::from_rgba_unmultiplied(
+        [img.width() as usize, img.height() as usize],
+        img.as_raw(),
+    )
+}
+
+/// Luminance sum of the darkest pixel in the `[x0, x1] x [y0, y1]` box.
+fn darkest(img: &rsplot::egui::ColorImage, x0: f64, x1: f64, y0: f64, y1: f64) -> u32 {
+    let mut m = u32::MAX;
+    for y in y0.round() as usize..=y1.round() as usize {
+        for x in x0.round() as usize..=x1.round() as usize {
+            let c = img.pixels[y * img.width() + x];
+            m = m.min(u32::from(c.r()) + u32::from(c.g()) + u32::from(c.b()));
+        }
+    }
+    m
+}
+
+/// silx `QDialogButtonBox(Close | Reset)` lays them out Reset, then Close.
+#[test]
+fn the_buttons_read_reset_then_close() {
+    let h = open_dialog();
+    let (reset, close) = (bounds(&h, "Reset"), bounds(&h, "Close"));
+    assert!(reset.x1 <= close.x0, "reset {reset:?} close {close:?}");
+}
+
+/// Both standard buttons carry a 16 px icon before their text, so each is
+/// wider than its label alone (text is under 36 px at 10 pt).
+#[test]
+fn reset_and_close_have_icons() {
+    let mut h = open_dialog();
+    let img = image(&mut h);
+    for label in ["Reset", "Close"] {
+        let r = bounds(&h, label);
+        assert!(r.x1 - r.x0 >= 56.0, "{label} is {} px wide", r.x1 - r.x0);
+        if label == "Close" {
+            let ink = darkest(&img, r.x0 + 6.0, r.x0 + 20.0, r.y0 + 3.0, r.y1 - 3.0);
+            assert!(ink < 450, "no icon ink before the Close text: {ink}");
+        }
+    }
+}
+
+/// Close is the dialog's default button (`button.setDefault(True)`): Enter,
+/// with nothing focused, presses it.
+#[test]
+fn enter_presses_the_default_close_button() {
+    let mut h = open_dialog();
+    h.key_press(rsplot::egui::Key::Enter);
+    h.run();
+    assert!(h.query_by_label("Close").is_none(), "dialog still open");
+}
+
+/// Largest channel spread (max - min of r, g, b) in the `[x0, x1] x [y0, y1]`
+/// box: a coloured icon stands out of the grey button face and black text.
+fn most_colourful(img: &rsplot::egui::ColorImage, x0: f64, x1: f64, y0: f64, y1: f64) -> u8 {
+    let mut m = 0;
+    for y in y0.round() as usize..=y1.round() as usize {
+        for x in x0.round() as usize..=x1.round() as usize {
+            let c = img.pixels[y * img.width() + x];
+            let hi = c.r().max(c.g()).max(c.b());
+            let lo = c.r().min(c.g()).min(c.b());
+            m = m.max(hi - lo);
+        }
+    }
+    m
+}
+
+/// silx's colormap combo (`ColormapNameComboBox`) shows a gradient preview
+/// before the name, the normalization combo its `colormap-norm-*` icon.
+#[test]
+fn the_colormap_and_normalization_combos_show_icons() {
+    let mut h = open_dialog();
+    let img = image(&mut h);
+    let combos: Vec<_> = h
+        .get_all_by_role(rsplot::egui::accesskit::Role::ComboBox)
+        .map(|n| n.accesskit_node().raw_bounds().unwrap())
+        .collect();
+    for (i, what) in [(0, "colormap"), (1, "normalization")] {
+        let r = combos[i];
+        let spread = most_colourful(&img, r.x0 + 3.0, r.x0 + 22.0, r.y0 + 2.0, r.y1 - 2.0);
+        assert!(spread > 60, "{what} combo has no icon: spread {spread}");
+    }
+}
+
+/// silx `_gammaSpinBox.setDecimals(4)`: Gamma reads "2.0000", not "2.0".
+#[test]
+fn gamma_shows_four_decimals() {
+    let h = open_dialog();
+    let gamma = h
+        .get_all_by_role(rsplot::egui::accesskit::Role::SpinButton)
+        .next()
+        .expect("gamma spin box");
+    assert_eq!(gamma.accesskit_node().value().as_deref(), Some("2.0000"));
+}
+
+/// silx `_plotToolbar` is a vertical `QToolBar` with 8 px icons at the left of
+/// the histogram plot: the two mode buttons are stacked and small.
+#[test]
+fn the_display_mode_buttons_are_a_small_vertical_toolbar_at_the_left() {
+    let h = open_dialog();
+    let range = h
+        .get_by_label_contains("Display the data range")
+        .accesskit_node()
+        .raw_bounds()
+        .unwrap();
+    let histo = h
+        .get_by_label_contains("Display the data histogram")
+        .accesskit_node()
+        .raw_bounds()
+        .unwrap();
+    let caption = bounds(&h, "Colormap:");
+    assert!(
+        histo.y0 >= range.y1 - 1.0,
+        "not stacked: {range:?} {histo:?}"
+    );
+    assert!((histo.x0 - range.x0).abs() < 1.0, "not one column");
+    assert!(
+        range.x1 - range.x0 <= 16.0,
+        "{} px wide",
+        range.x1 - range.x0
+    );
+    assert!(range.x0 < caption.x0 + 30.0, "not at the left: {range:?}");
+}
+
+/// silx `_AutoScaleButton` is a `QPushButton`: it has a button face and
+/// frame even when unchecked, where a flat label has neither.
+#[test]
+fn autoscale_is_a_push_button() {
+    let mut h = open_dialog();
+    let img = image(&mut h);
+    let r = bounds(&h, "Autoscale");
+    let panel = darkest(&img, r.x0 - 8.0, r.x0 - 8.0, r.y0 + 4.0, r.y0 + 4.0);
+    let frame = darkest(&img, r.x0, r.x0 + 1.0, r.y0 + 4.0, r.y1 - 4.0);
+    assert!(frame + 30 < panel, "frame {frame} vs panel {panel}");
+}
+
+/// silx `ColormapPercentilesWidget`: a slider and a `QSpinBox` showing the
+/// same saturation (98 for the default 1st..99th percentiles).
+#[test]
+fn the_percentile_has_a_spin_box() {
+    use rsplot::egui::accesskit::Role;
+    let h = open_dialog();
+    let spin = h
+        .query_all_by_role(Role::SpinButton)
+        .find(|n| n.accesskit_node().value().as_deref() == Some("98"));
+    assert!(spin.is_some(), "no plain spin box reading 98");
+}
+
+/// `setTickPosition(TicksBelow)`: a tick mark every 10 (the slider's page
+/// step), 11 of them over 0..100, drawn under the groove.
+#[test]
+fn the_percentile_slider_has_tick_marks_below() {
+    use rsplot::egui::accesskit::Role;
+    let mut h = open_dialog();
+    let img = image(&mut h);
+    let r = h
+        .get_by_role(Role::Slider)
+        .accesskit_node()
+        .raw_bounds()
+        .unwrap();
+    let ticks_in_row = |y: f64| {
+        let (mut runs, mut was_dark) = (0, false);
+        for x in r.x0.round() as usize..=r.x1.round() as usize {
+            let dark = darkest(&img, x as f64, x as f64, y, y) < 700;
+            runs += usize::from(dark && !was_dark);
+            was_dark = dark;
+        }
+        runs
+    };
+    let best = (r.y1.round() as i32 - 6..=r.y1.round() as i32 + 8)
+        .map(|y| ticks_in_row(f64::from(y)))
+        .max()
+        .unwrap();
+    assert_eq!(best, 11, "tick marks under the slider");
+}
+
+/// silx lays the dialog out with no separator lines between its sections.
+#[test]
+fn the_dialog_has_no_separator_lines() {
+    let mut h = open_dialog();
+    let img = image(&mut h);
+    let top = bounds(&h, "Colormap:").y0.round() as usize;
+    let bottom = bounds(&h, "Close").y1.round() as usize;
+    let (x0, x1) = (40, 300);
+    let at = |x: usize, y: usize| img.pixels[y * img.width() + x];
+    let lines: Vec<usize> = (top..bottom)
+        .filter(|&y| {
+            (x0..x1).all(|x| at(x, y) == at(x0, y))
+                && (x0..x1).all(|x| at(x, y) != at(x, y - 1) && at(x, y) != at(x, y + 1))
+        })
+        .collect();
+    assert!(lines.is_empty(), "separator rows at y = {lines:?}");
+}
+
+/// silx's matplotlib histogram leaves one gray(127) pixel per y tick in the
+/// plot's left column: six pixels in one image column below the form rows,
+/// ticks 0, 0.2 ... 1.
+#[test]
+fn the_histogram_plot_has_left_tick_marks() {
+    let mut h = open_dialog();
+    let img = image(&mut h);
+    let plot_top = bounds(&h, "NaN color:").y1.round() as usize + 4;
+    let ticks = |x: usize| {
+        (plot_top..img.height())
+            .filter(|&y| img.pixels[y * img.width() + x] == rsplot::egui::Color32::from_gray(127))
+            .count()
+    };
+    assert!(
+        (20..120).any(|x| ticks(x) == 6),
+        "no column with six tick marks"
+    );
+}

@@ -2,11 +2,13 @@ use crate::core::background::{
     Background, BackgroundAlgorithm, BackgroundConfig, BackgroundParams,
 };
 use crate::core::fitting::{
-    BackgroundPeakFit, Constraint, DEFAULT_FIT_SENSITIVITY, FitConstraintFlags, FitResult,
-    IterativeFitResult, PeakModel, SolverOptions, fit_peak_from, fit_peak_from_with_background,
+    BackgroundPeakFit, Constraint, DEFAULT_FIT_SENSITIVITY, FitConstraintFlags, FitError,
+    FitResult, IterativeFitResult, PeakModel, SolverOptions, fit_peak_from,
+    fit_peak_from_with_background,
 };
 use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
+use std::collections::HashMap;
 
 /// Format a fitted parameter value together with its estimated error as
 /// `value ± error`, mirroring the silx `FitWidget` results table which shows a
@@ -114,21 +116,95 @@ struct ActionClicks {
     dismiss: bool,
 }
 
+/// silx `ParametersTab` (a `QTabWidget`): the selected tab `title` sits on
+/// the top-left of a bordered pane that holds `add`'s contents.
+fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+    let fill = ui.visuals().panel_fill;
+    let galley = ui.painter().layout_no_wrap(
+        title.to_owned(),
+        egui::TextStyle::Button.resolve(ui.style()),
+        ui.visuals().text_color(),
+    );
+    let spacing = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(galley.size().x + 24.0, 24.0),
+        egui::Sense::click(),
+    );
+    ui.spacing_mut().item_spacing.y = spacing;
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::accesskit::Role::Tab);
+        node.set_label(title);
+        node.set_selected(true);
+    });
+    let top_round = egui::CornerRadius {
+        nw: 3,
+        ne: 3,
+        sw: 0,
+        se: 0,
+    };
+    ui.painter()
+        .rect(rect, top_round, fill, stroke, egui::StrokeKind::Inside);
+    ui.painter().galley(
+        rect.center() - galley.size() / 2.0,
+        galley,
+        ui.visuals().text_color(),
+    );
+    let out = egui::Frame::new()
+        .stroke(stroke)
+        .inner_margin(egui::Margin::same(4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
+        .inner;
+    // The selected tab is open towards the pane: wipe the pane border under it.
+    let y = rect.bottom() + stroke.width / 2.0;
+    ui.painter().line_segment(
+        [
+            egui::pos2(rect.left() + stroke.width, y),
+            egui::pos2(rect.right() - stroke.width, y),
+        ],
+        egui::Stroke::new(stroke.width, fill),
+    );
+    out
+}
+
+/// Minimum width of a Qt `QPushButton`.
+const BUTTON_MIN_WIDTH: f32 = 80.0;
+
 /// silx `FitActionsButtons`: Estimate and Start Fit need data, Dismiss is
-/// always enabled.
+/// always enabled. The buttons keep their natural size; two equal expanding
+/// spacers (the layout's `QSpacerItem`s) spread them over the row.
 fn action_buttons(ui: &mut egui::Ui, has_data: bool) -> ActionClicks {
-    let width = (ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0;
-    let size = egui::vec2(width, ui.spacing().interact_size.y);
-    ui.horizontal(|ui| ActionClicks {
-        estimate: ui
-            .add_enabled(has_data, egui::Button::new("Estimate").min_size(size))
-            .clicked(),
-        start_fit: ui
-            .add_enabled(has_data, egui::Button::new("Start Fit").min_size(size))
-            .clicked(),
-        dismiss: ui
-            .add(egui::Button::new("Dismiss").min_size(size))
-            .clicked(),
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let height = ui.spacing().interact_size.y;
+    let labels = ["Estimate", "Start Fit", "Dismiss"];
+    let sizes = labels.map(|label| {
+        let text = ui.fonts_mut(|f| {
+            f.layout_no_wrap(label.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+        });
+        egui::vec2(
+            (text.size().x + 2.0 * ui.spacing().button_padding.x).max(BUTTON_MIN_WIDTH),
+            height,
+        )
+    });
+    let total: f32 = sizes.iter().map(|s| s.x).sum();
+    let gap = ((ui.available_width() - total) / 2.0).max(ui.spacing().item_spacing.x);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        ActionClicks {
+            estimate: ui
+                .add_enabled(has_data, egui::Button::new(labels[0]).min_size(sizes[0]))
+                .clicked(),
+            start_fit: ui
+                .add_enabled(has_data, egui::Button::new(labels[1]).min_size(sizes[1]))
+                .clicked(),
+            dismiss: ui
+                .add(egui::Button::new(labels[2]).min_size(sizes[2]))
+                .clicked(),
+        }
     })
     .inner
 }
@@ -300,13 +376,62 @@ fn value_cell_text(v: f64) -> String {
     format_g(v, 8, 6)
 }
 
+/// Widths of the row-number column and the `PARAMETER_HEADERS` columns.
+const COLUMN_WIDTHS: [f32; 8] = [22.0, 72.0, 80.0, 96.0, 56.0, 100.0, 92.0, 116.0];
+const HEADER_HEIGHT: f32 = 24.0;
+const ROW_HEIGHT: f32 = 30.0;
+
+/// One cell of silx's `QTableWidget`: `col` wide, with its right and bottom
+/// edges drawn as the grid line; header cells get a raised fill.
+fn table_cell<R>(
+    ui: &mut egui::Ui,
+    col: usize,
+    height: f32,
+    header: bool,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(COLUMN_WIDTHS[col], height), egui::Sense::hover());
+    let visuals = ui.visuals();
+    let line = visuals.widgets.noninteractive.bg_stroke;
+    if header {
+        let fill = visuals.widgets.inactive.weak_bg_fill;
+        ui.painter().rect_filled(rect, 0, fill);
+    }
+    let mut cell = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink2(egui::vec2(4.0, 0.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    let out = add(&mut cell);
+    let half = line.width / 2.0;
+    let painter = ui.painter();
+    painter.line_segment(
+        [
+            egui::pos2(rect.right() - half, rect.top()),
+            egui::pos2(rect.right() - half, rect.bottom()),
+        ],
+        line,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(rect.left(), rect.bottom() - half),
+            egui::pos2(rect.right(), rect.bottom() - half),
+        ],
+        line,
+    );
+    out
+}
+
 /// One header row of a parameter table, then `end_row`.
 fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
     // Corner above the row-number header.
-    ui.label("");
+    table_cell(ui, 0, HEADER_HEIGHT, true, |_| {});
     for &c in columns {
         let (label, tip) = PARAMETER_HEADERS[c];
-        ui.label(label).on_hover_text(tip);
+        table_cell(ui, c + 1, HEADER_HEIGHT, true, |ui| {
+            ui.label(label).on_hover_text(tip);
+        });
     }
     ui.end_row();
 }
@@ -822,6 +947,7 @@ fn constraint_cell(
     let current = constraint_kind(constraints[i]);
     let mut kind = current;
     egui::ComboBox::from_id_salt(("fit_constraint_combo", i))
+        .width(ui.available_width())
         .selected_text(constraint_kind_label(kind))
         .show_ui(ui, |ui| {
             for choice in UI_CONSTRAINT_KINDS {
@@ -851,35 +977,81 @@ enum ValueColumn {
 /// `Parameters.validate`).
 fn parse_cell_number(text: &str) -> Option<f64> {
     let v: f64 = text.trim().parse().ok()?;
-    format_g(v, 0, 6).parse().ok()
+    Some(round_to_cell(v))
+}
+
+/// `v` as the table keeps it: written as `"%8g"` text and read back.
+fn round_to_cell(v: f64) -> f64 {
+    format_g(v, 0, 6).parse().unwrap_or(v)
+}
+
+/// `c` with its numeric payload rounded as the table cells hold it
+/// (silx `fillFromFit` formats `val1`/`val2` with `%8g` before `cons1`/`cons2`
+/// are read from them).
+fn round_constraint(c: Constraint) -> Constraint {
+    match c {
+        Constraint::Quoted { min, max } => Constraint::Quoted {
+            min: round_to_cell(min),
+            max: round_to_cell(max),
+        },
+        Constraint::Factor { reference, factor } => Constraint::Factor {
+            reference,
+            factor: round_to_cell(factor),
+        },
+        Constraint::Delta { reference, delta } => Constraint::Delta {
+            reference,
+            delta: round_to_cell(delta),
+        },
+        Constraint::Sum { reference, sum } => Constraint::Sum {
+            reference,
+            sum: round_to_cell(sum),
+        },
+        other => other,
+    }
+}
+
+/// The texts the QUOTED cells of a row show: the typed `(val1, val2)` while
+/// they still describe `constraint`'s bounds, else the bounds themselves.
+/// silx keeps `val1`/`val2` as typed and swaps only `cons1`/`cons2`.
+fn quoted_cell_values(constraint: Constraint, typed: Option<&(f64, f64)>) -> (f64, f64) {
+    let Constraint::Quoted { min, max } = constraint else {
+        return (0.0, 0.0);
+    };
+    match typed {
+        Some(&(a, b)) if (a.min(b), a.max(b)) == (min, max) => (a, b),
+        _ => (min, max),
+    }
 }
 
 /// Apply the text typed into a value cell of row `i`, as silx `onCellChanged`
 /// does: unparsable text, or a reference that is not a candidate name, leaves
-/// the constraint as it was. QUOTED keeps `min <= max` (`configureLine`
-/// swaps `cons1`/`cons2`).
+/// the constraint as it was. QUOTED remembers the typed pair in `typed` and
+/// sets the bounds to its min and max (`configureLine` swaps `cons1`/`cons2`).
 fn apply_value_text(
     constraints: &mut [Constraint],
     i: usize,
     column: ValueColumn,
     text: &str,
     names: &[String],
+    typed: &mut HashMap<usize, (f64, f64)>,
 ) {
     let tieable: Vec<bool> = constraints
         .iter()
         .enumerate()
         .map(|(j, c)| j != i && !is_tied(*c))
         .collect();
+    let shown = quoted_cell_values(constraints[i], typed.get(&i));
     match (&mut constraints[i], column) {
         (Constraint::Quoted { min, max }, col) => {
             let Some(v) = parse_cell_number(text) else {
                 return;
             };
-            let (a, b) = match col {
-                ValueColumn::Val1 => (v, *max),
-                ValueColumn::Val2 => (*min, v),
+            let pair = match col {
+                ValueColumn::Val1 => (v, shown.1),
+                ValueColumn::Val2 => (shown.0, v),
             };
-            (*min, *max) = (a.min(b), a.max(b));
+            (*min, *max) = (pair.0.min(pair.1), pair.0.max(pair.1));
+            typed.insert(i, pair);
         }
         (
             Constraint::Factor { reference, .. }
@@ -919,7 +1091,7 @@ fn text_cell(ui: &mut egui::Ui, id: egui::Id, shown: &str) -> Option<String> {
     let response = ui.add(
         egui::TextEdit::singleline(&mut text)
             .id(id)
-            .desired_width(70.0),
+            .desired_width(ui.available_width()),
     );
     if response.has_focus() {
         ui.data_mut(|d| d.insert_temp(buffer, text.clone()));
@@ -937,9 +1109,13 @@ fn constraint_value_cells(
     i: usize,
     names: &[String],
     constraints: &mut [Constraint],
+    typed: &mut HashMap<usize, (f64, f64)>,
 ) {
     let (val1, val2) = match constraints[i] {
-        Constraint::Quoted { min, max } => (value_cell_text(min), value_cell_text(max)),
+        Constraint::Quoted { .. } => {
+            let (a, b) = quoted_cell_values(constraints[i], typed.get(&i));
+            (value_cell_text(a), value_cell_text(b))
+        }
         Constraint::Factor {
             reference,
             factor: v,
@@ -953,15 +1129,17 @@ fn constraint_value_cells(
             value_cell_text(v),
         ),
         _ => {
-            ui.label("");
-            ui.label("");
+            for col in [6, 7] {
+                table_cell(ui, col, ROW_HEIGHT, false, |_| {});
+            }
             return;
         }
     };
     for (column, shown) in [(ValueColumn::Val1, val1), (ValueColumn::Val2, val2)] {
         let id = egui::Id::new(("fit_value_cell", i, column as u8));
-        if let Some(text) = text_cell(ui, id, &shown) {
-            apply_value_text(constraints, i, column, &text, names);
+        let col = 6 + column as usize;
+        if let Some(text) = table_cell(ui, col, ROW_HEIGHT, false, |ui| text_cell(ui, id, &shown)) {
+            apply_value_text(constraints, i, column, &text, names, typed);
         }
     }
 }
@@ -1201,6 +1379,10 @@ pub struct FitWidget {
     /// differs (model, switches or data changed) the table is refilled from it,
     /// as silx's estimate step does, and edits survive until then.
     estimated_constraints: Vec<Constraint>,
+    /// The `(val1, val2)` pair typed into each QUOTED row, by row ([`quoted_cell_values`]).
+    quoted_typed: HashMap<usize, (f64, f64)>,
+    /// How many table rows the last fit ran on.
+    fit_rows: usize,
     /// Editable initial parameters for the current single-peak model (silx
     /// `FitWidget` parameter table value column). `None` until the first fit
     /// populates it; the next fit then starts from these (possibly edited)
@@ -1248,6 +1430,8 @@ impl FitWidget {
             message: None,
             constraints: Vec::new(),
             estimated_constraints: Vec::new(),
+            quoted_typed: HashMap::new(),
+            fit_rows: 0,
             initial_params: None,
             estimation_names: Vec::new(),
             background_config: BackgroundConfig::default(),
@@ -1421,12 +1605,28 @@ impl FitWidget {
     /// theory the solver's vector starts with the background's parameters;
     /// those are not rows, so they are left out.
     pub fn fitted_parameters(&self) -> Option<Vec<f64>> {
+        let r = self.fit_result.as_ref()?;
+        self.table_column(&r.parameters)
+    }
+
+    /// The Sigma column (silx `fit_results["sigma"]`): the uncertainty of each
+    /// table row's fitted value, `None` before a fit.
+    pub fn parameter_sigmas(&self) -> Option<Vec<f64>> {
+        self.table_column(self.iterative_result.as_ref()?.uncertainties())
+    }
+
+    /// The table rows of a per-fit-parameter `column`: the tail that belongs to
+    /// the rows the fit ran on, then 0 for rows added since (silx `addGroup`
+    /// leaves the other rows' results alone).
+    fn table_column(&self, column: &[f64]) -> Option<Vec<f64>> {
+        let rows = self.fit_rows;
         let n = self.parameter_names().len();
-        let r = self
-            .fit_result
-            .as_ref()
-            .filter(|r| r.parameters.len() >= n)?;
-        Some(r.parameters[r.parameters.len() - n..].to_vec())
+        if column.len() < rows || n < rows {
+            return None;
+        }
+        let mut out = column[column.len() - rows..].to_vec();
+        out.resize(n, 0.0);
+        Some(out)
     }
 
     /// Keep the table's per-parameter state sized for `model` without
@@ -1558,8 +1758,15 @@ impl FitWidget {
     /// silx `FitWidget.estimate`: fill the estimation column and the
     /// constraints from the selected function's estimator, without fitting.
     pub fn estimate(&mut self) {
+        let _ = self.run_estimate(true);
+    }
+
+    /// [`Self::estimate`]; `as_table_text` rounds the values as the table
+    /// cells hold them (silx `FitWidget.estimate` fills the table, which keeps
+    /// `"%8g"` text), where `FitManager.fit` keeps the estimator's values.
+    fn run_estimate(&mut self, as_table_text: bool) -> Result<(), FitError> {
         if self.x_data.is_empty() {
-            return;
+            return Ok(());
         }
         let (xs, ys) = self.function_data();
         let model = self
@@ -1576,17 +1783,29 @@ impl FitWidget {
             )
             .map(|(p0, cons)| (model.param_names_for(p0.len()), p0, cons));
         match seed {
-            Some((names, p0, constraints)) => {
+            Ok((names, mut p0, mut constraints)) => {
+                if as_table_text {
+                    p0.iter_mut().for_each(|v| *v = round_to_cell(*v));
+                    constraints
+                        .iter_mut()
+                        .for_each(|c| *c = round_constraint(*c));
+                }
                 self.estimation_names = names;
                 self.initial_params = Some(p0);
                 self.constraints = constraints.clone();
                 self.estimated_constraints = constraints;
                 self.status = "Ready to Fit";
+                Ok(())
             }
-            None => {
+            Err(e) => {
                 self.initial_params = None;
                 self.estimation_names.clear();
-                self.status = ESTIMATE_FAILED;
+                // silx sets "Estimate failed" only for the LinAlgError it
+                // catches; any other exception leaves the state alone.
+                if e.is_lin_alg_error() {
+                    self.status = ESTIMATE_FAILED;
+                }
+                Err(e)
             }
         }
     }
@@ -1623,17 +1842,35 @@ impl FitWidget {
     /// the fit, which writes the Fit Value and Sigma columns only. An empty
     /// table fails, as silx's `runfit` does.
     pub fn start_fit(&mut self) {
+        let _ = self.run_fit();
+    }
+
+    /// [`Self::start_fit`], returning the text of the exception silx would
+    /// show in its "Fit Error" box. Like silx, only a singular matrix sets the
+    /// "Fit failed" status; with no free row the status stays "Fit in progress".
+    fn run_fit(&mut self) -> Result<(), FitError> {
         if self.x_data.is_empty() || self.y_data.is_empty() {
-            return;
+            return Ok(());
         }
         let Some(p0) = self.initial_params.clone() else {
             self.fail_fit();
-            return;
+            return Err(FitError::SingularMatrix);
         };
         let Ok(sigma) = self.ranged_sigma() else {
             self.fail_fit();
-            return;
+            return Err(FitError::SingularMatrix);
         };
+        let rows_free = (0..p0.len()).any(|i| {
+            self.constraints
+                .get(i)
+                .is_none_or(|c| !matches!(c, Constraint::Fixed) && !is_tied(*c))
+        });
+        let background_free =
+            !self.background.param_names().is_empty() && !self.background.params_are_fixed();
+        if !rows_free && !background_free {
+            self.status = "Fit in progress";
+            return Err(FitError::NoFreeParameters);
+        }
         let (xs, ys) = self.ranged_data();
         let opts = SolverOptions::weighted(sigma.as_deref());
         let constraints = if self.constraints.len() == p0.len() {
@@ -1649,19 +1886,30 @@ impl FitWidget {
             .selected_choice
             .peak_model()
             .expect("every choice has a model");
-        let fitted: Option<IterativeFitResult> = if self.background == Background::None {
+        let fitted: Result<IterativeFitResult, FitError> = if self.background == Background::None {
             fit_peak_from(model, &xs, &ys, &p0, &constraints, opts)
         } else {
             fit_peak_from_with_background(model, background, &xs, &ys, &p0, &constraints, opts)
                 .map(total_curve)
         };
         match fitted {
-            Some(ir) => {
+            Ok(ir) => {
                 let fit = ir.fit.clone();
                 self.iterative_result = Some(ir);
+                self.fit_rows = p0.len();
                 self.show_fit(fit);
+                Ok(())
             }
-            None => self.fail_fit(),
+            Err(e) => {
+                // silx sets "Fit failed" only for the LinAlgError it catches;
+                // any other exception leaves the state, and the fit, alone.
+                if e.is_lin_alg_error() {
+                    self.fail_fit();
+                } else {
+                    self.status = "Fit in progress";
+                }
+                Err(e)
+            }
         }
     }
 
@@ -1688,7 +1936,7 @@ impl FitWidget {
             return;
         }
         if self.initial_params.is_none() {
-            self.estimate();
+            let _ = self.run_estimate(false);
             if self.initial_params.is_none() {
                 self.fail_fit();
                 return;
@@ -1766,21 +2014,16 @@ impl FitWidget {
     /// The Estimate button (silx `FitWidget.estimate`): a failed estimate also
     /// opens silx's "Estimate Error" message box.
     pub fn estimate_clicked(&mut self) {
-        self.estimate();
-        if self.status == ESTIMATE_FAILED {
-            self.message = Some((
-                "Estimate Error",
-                format!("Error on estimate: {ESTIMATE_FAILED}"),
-            ));
+        if let Err(e) = self.run_estimate(true) {
+            self.message = Some(("Estimate Error", format!("Error on estimate: {e}")));
         }
     }
 
     /// The Start Fit button (silx `FitWidget.startFit`): a failed fit also
     /// opens silx's "Fit Error" message box.
     pub fn start_fit_clicked(&mut self) {
-        self.start_fit();
-        if self.status == FIT_FAILED {
-            self.message = Some(("Fit Error", format!("Error on Fit: {FIT_FAILED}")));
+        if let Err(e) = self.run_fit() {
+            self.message = Some(("Fit Error", format!("Error on Fit: {e}")));
         }
     }
 
@@ -1868,12 +2111,6 @@ impl FitWidget {
                     }
                 }
 
-                // silx tab widget: the parameter table lives on the "Fit" tab.
-                ui.horizontal(|ui| {
-                    let _ = ui.selectable_label(true, "Fit");
-                });
-                ui.separator();
-
                 // silx `Parameters`: one table, Parameter / Estimation / Fit Value
                 // / Sigma / Constraints. Estimation is the editable start of the
                 // next fit and Constraints drives `leastsq_constrained`; both
@@ -1885,7 +2122,8 @@ impl FitWidget {
                     self.sync_table_len(model);
                 }
                 let names = self.parameter_names();
-                {
+                // silx tab widget: the parameter table lives on the "Fit" tab.
+                parameters_tab(ui, "Fit", |ui| {
                     // With a background theory the fit's parameter vector is
                     // the background's parameters first; the table lists the
                     // function's, which are the tail.
@@ -1901,63 +2139,110 @@ impl FitWidget {
                         start..(start + per_peak).min(n)
                     };
                     let fitted = self.fitted_parameters();
-                    let errors: Option<&[f64]> = self.iterative_result.as_ref().and_then(|ir| {
-                        let u = ir.uncertainties();
-                        (u.len() >= n).then(|| &u[u.len() - n..])
-                    });
+                    let errors = self.parameter_sigmas();
                     let mut new_estimation: Option<Vec<f64>> = None;
                     let mut add_requested = false;
-                    egui::Grid::new("fit_params_grid")
-                        .num_columns(TABLE_COLUMNS.len() + 1)
+                    let table_height = (ui.available_height() - 90.0).max(120.0);
+                    ui.style_mut().spacing.scroll = egui::style::ScrollStyle {
+                        bar_width: 14.0,
+                        ..egui::style::ScrollStyle::solid()
+                    };
+                    egui::ScrollArea::both()
+                        .auto_shrink([false, false])
+                        .max_height(table_height)
+                        .scroll_bar_visibility(
+                            egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                        )
                         .show(ui, |ui| {
-                            parameters_header(ui, &TABLE_COLUMNS);
-                            for (i, name) in names.iter().enumerate() {
-                                ui.label((i + 1).to_string());
-                                ui.label(name);
-                                match self.initial_params.as_mut() {
-                                    Some(p0) if p0.len() == n => {
-                                        let id = egui::Id::new(("fit_estimation_cell", i));
-                                        if let Some(v) = text_cell(ui, id, &value_cell_text(p0[i]))
-                                            .and_then(|t| parse_cell_number(&t))
-                                        {
-                                            p0[i] = v;
+                            egui::Grid::new("fit_params_grid")
+                                .num_columns(TABLE_COLUMNS.len() + 1)
+                                .spacing(egui::Vec2::ZERO)
+                                .show(ui, |ui| {
+                                    parameters_header(ui, &TABLE_COLUMNS);
+                                    for (i, name) in names.iter().enumerate() {
+                                        let cell = |ui: &mut egui::Ui,
+                                                    col: usize,
+                                                    add: &mut dyn FnMut(&mut egui::Ui)| {
+                                            table_cell(ui, col, ROW_HEIGHT, false, add)
+                                        };
+                                        cell(ui, 0, &mut |ui| {
+                                            ui.label((i + 1).to_string());
+                                        });
+                                        cell(ui, 1, &mut |ui| {
+                                            ui.label(name);
+                                        });
+                                        match self.initial_params.as_mut() {
+                                            Some(p0) if p0.len() == n => {
+                                                let id = egui::Id::new(("fit_estimation_cell", i));
+                                                let typed =
+                                                    table_cell(ui, 2, ROW_HEIGHT, false, |ui| {
+                                                        text_cell(ui, id, &value_cell_text(p0[i]))
+                                                    });
+                                                if let Some(v) =
+                                                    typed.and_then(|t| parse_cell_number(&t))
+                                                {
+                                                    p0[i] = v;
+                                                }
+                                            }
+                                            _ => {
+                                                let id = egui::Id::new(("fit_estimation_cell", i));
+                                                // silx edits the table before any
+                                                // estimate: the other rows are 0.
+                                                let typed =
+                                                    table_cell(ui, 2, ROW_HEIGHT, false, |ui| {
+                                                        text_cell(ui, id, &value_cell_text(0.0))
+                                                    });
+                                                if let Some(v) =
+                                                    typed.and_then(|t| parse_cell_number(&t))
+                                                {
+                                                    let mut p0 = vec![0.0; n];
+                                                    p0[i] = v;
+                                                    new_estimation = Some(p0);
+                                                }
+                                            }
                                         }
-                                    }
-                                    _ => {
-                                        let id = egui::Id::new(("fit_estimation_cell", i));
-                                        // silx edits the table before any
-                                        // estimate: the other rows are 0.
-                                        if let Some(v) = text_cell(ui, id, &value_cell_text(0.0))
-                                            .and_then(|t| parse_cell_number(&t))
-                                        {
-                                            let mut p0 = vec![0.0; n];
-                                            p0[i] = v;
-                                            new_estimation = Some(p0);
+                                        let (value, sigma) = match &fitted {
+                                            Some(values) => (
+                                                values[i],
+                                                errors
+                                                    .as_ref()
+                                                    .and_then(|e| e.get(i))
+                                                    .copied()
+                                                    .unwrap_or(0.0),
+                                            ),
+                                            None => (0.0, 0.0),
+                                        };
+                                        cell(ui, 3, &mut |ui| {
+                                            ui.label(value_cell_text(value));
+                                        });
+                                        cell(ui, 4, &mut |ui| {
+                                            ui.label(format_g(sigma, 6, 3));
+                                        });
+                                        if self.constraints.len() == n {
+                                            add_requested |=
+                                                table_cell(ui, 5, ROW_HEIGHT, false, |ui| {
+                                                    constraint_cell(
+                                                        ui,
+                                                        i,
+                                                        &mut self.constraints,
+                                                        group(i),
+                                                    )
+                                                });
+                                            constraint_value_cells(
+                                                ui,
+                                                i,
+                                                &names,
+                                                &mut self.constraints,
+                                                &mut self.quoted_typed,
+                                            );
+                                        } else {
+                                            for col in [5, 6, 7] {
+                                                cell(ui, col, &mut |_| {});
+                                            }
                                         }
+                                        ui.end_row();
                                     }
-                                }
-                                match &fitted {
-                                    Some(values) => {
-                                        ui.label(value_cell_text(values[i]));
-                                        let sigma = errors.and_then(|e| e.get(i)).copied();
-                                        ui.label(format_g(sigma.unwrap_or(0.0), 6, 3));
-                                    }
-                                    None => {
-                                        ui.label(value_cell_text(0.0));
-                                        ui.label(format_g(0.0, 6, 3));
-                                    }
-                                }
-                                if self.constraints.len() == n {
-                                    add_requested |=
-                                        constraint_cell(ui, i, &mut self.constraints, group(i));
-                                    constraint_value_cells(ui, i, &names, &mut self.constraints);
-                                } else {
-                                    ui.label("");
-                                    ui.label("");
-                                    ui.label("");
-                                }
-                                ui.end_row();
-                            }
+                                });
                         });
                     if new_estimation.is_some() {
                         self.initial_params = new_estimation;
@@ -1965,8 +2250,7 @@ impl FitWidget {
                     if add_requested {
                         self.add_peak_group();
                     }
-                    ui.separator();
-                }
+                });
 
                 let chisq = format_reduced_chisq(
                     self.iterative_result
@@ -2065,6 +2349,25 @@ mod tests {
             )
             .is_some()
         );
+    }
+
+    /// silx `FitActionsButtons`: the three buttons keep their own size and are
+    /// spread over the row by two equal spacers, not stretched to a third of
+    /// the width each.
+    #[test]
+    fn action_buttons_keep_their_size_with_equal_gaps() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let h = row_harness(|ui| {
+            action_buttons(ui, true);
+        });
+        let rect = |label: &str| h.get_by_label(label).accesskit_node().raw_bounds().unwrap();
+        let (a, b, c) = (rect("Estimate"), rect("Start Fit"), rect("Dismiss"));
+        for r in [a, b, c] {
+            assert!(r.x1 - r.x0 <= 100.0, "button stays normal size: {r:?}");
+        }
+        let (g1, g2) = (b.x0 - a.x1, c.x0 - b.x1);
+        assert!(g1 > 20.0, "gap between buttons: {g1}");
+        assert!((g1 - g2).abs() < 1.0, "equal gaps: {g1} vs {g2}");
     }
 
     /// silx `BgConfigureButton` is never disabled, whatever the background.
@@ -2640,6 +2943,165 @@ mod tests {
         assert!(values[..3].iter().all(|&v| v != 0.0));
     }
 
+    /// silx `fillFromFit` writes the estimation into the table as `"%8g"`
+    /// text and `startFit` reads the text back, so the fit starts from the
+    /// rounded value the user sees.
+    #[test]
+    fn estimate_fills_the_table_with_the_rounded_text_values() {
+        let x: Vec<f64> = (0..100).map(f64::from).collect();
+        let y: Vec<f64> = x
+            .iter()
+            .map(|&x| 10.123456789 * (-((x - 50.3) / 8.7).powi(2) / 2.0).exp() + 1.0)
+            .collect();
+        let mut fit = FitWidget::new(1);
+        fit.set_data(&x, &y);
+        fit.set_selected_choice(FitModelChoice::Gaussians);
+        fit.estimate();
+        let p0 = fit.initial_params().expect("estimated").to_vec();
+        assert!(!p0.is_empty());
+        for v in p0 {
+            assert_eq!(Some(v), parse_cell_number(&value_cell_text(v)), "{v}");
+        }
+    }
+
+    fn gaussian_fit_widget() -> FitWidget {
+        let x: Vec<f64> = (0..100).map(f64::from).collect();
+        let y: Vec<f64> = x
+            .iter()
+            .map(|&x| 10.0 * (-((x - 50.0) / 8.0).powi(2) / 2.0).exp() + 0.01 * (x * 7.0).sin())
+            .collect();
+        let mut fit = FitWidget::new(1);
+        fit.set_data(&x, &y);
+        fit.set_selected_choice(FitModelChoice::Gaussians);
+        fit
+    }
+
+    /// silx `startFit` on the zeros the table shows before any estimate:
+    /// `leastsq` meets a singular matrix.
+    #[test]
+    fn fit_on_the_empty_table_reports_the_singular_matrix() {
+        let mut fit = gaussian_fit_widget();
+        fit.start_fit_clicked();
+        assert_eq!(fit.status, "Fit failed");
+        assert_eq!(fit.message_title(), Some("Fit Error"));
+        assert_eq!(fit.message(), Some("Error on Fit: Singular matrix"));
+    }
+
+    /// silx `leastsq` raises ValueError("No free parameters to fit") before it
+    /// reaches the LinAlgError handler, so the status line keeps "Fit in progress".
+    #[test]
+    fn fit_with_every_row_fixed_or_ignored_has_no_free_parameters() {
+        for constraint in [Constraint::Fixed, Constraint::Ignored] {
+            let mut fit = gaussian_fit_widget();
+            fit.estimate();
+            let n = fit.initial_params().expect("estimated").len();
+            fit.set_param_constraints(vec![constraint; n]);
+            fit.start_fit_clicked();
+            assert_eq!(fit.status, "Fit in progress", "{constraint:?}");
+            assert_eq!(
+                fit.message(),
+                Some("Error on Fit: No free parameters to fit"),
+                "{constraint:?}"
+            );
+        }
+    }
+
+    /// silx `leastsq` raises ValueError("Invalid parameter limits") for a
+    /// QUOTED row whose bounds are equal; as for "No free parameters" it is
+    /// not the LinAlgError the status handler catches, so the status stays.
+    #[test]
+    fn fit_with_equal_quoted_limits_reports_invalid_parameter_limits() {
+        let mut fit = gaussian_fit_widget();
+        fit.estimate();
+        let n = fit.initial_params().expect("estimated").len();
+        let mut constraints = vec![Constraint::Free; n];
+        constraints[0] = Constraint::Quoted { min: 4.0, max: 4.0 };
+        fit.set_param_constraints(constraints);
+        fit.start_fit_clicked();
+        assert_eq!(fit.status, "Fit in progress");
+        assert_eq!(fit.message_title(), Some("Fit Error"));
+        assert_eq!(
+            fit.message(),
+            Some("Error on Fit: Invalid parameter limits")
+        );
+    }
+
+    /// silx `estimate_height_position_fwhm` with no peak found and no forced
+    /// peak returns no parameters: the estimate succeeds with an empty table
+    /// and opens no box.
+    #[test]
+    fn estimate_with_no_peak_and_no_forced_peak_leaves_an_empty_table() {
+        for choice in [FitModelChoice::Gaussians, FitModelChoice::Hypermet] {
+            let mut fit = FitWidget::new(1);
+            let x: Vec<f64> = (0..100).map(f64::from).collect();
+            fit.set_data(&x, &[3.0; 100]);
+            fit.set_selected_choice(choice);
+            fit.set_constraint_flags(FitConstraintFlags {
+                force_peak_presence: false,
+                ..Default::default()
+            });
+            fit.estimate_clicked();
+            assert_eq!(fit.status, "Ready to Fit", "{choice:?}");
+            assert_eq!(fit.message(), None, "{choice:?}");
+            assert_eq!(fit.initial_params(), Some(&[][..]), "{choice:?}");
+            assert!(fit.parameter_names().is_empty(), "{choice:?}");
+        }
+    }
+
+    /// silx `estimate_height_position_fwhm` forces a peak on flat data and its
+    /// quick `leastsq` refine raises LinAlgError "Singular matrix".
+    #[test]
+    fn estimate_on_flat_data_reports_the_singular_matrix() {
+        let mut fit = FitWidget::new(1);
+        let x: Vec<f64> = (0..100).map(f64::from).collect();
+        fit.set_data(&x, &[3.0; 100]);
+        fit.set_selected_choice(FitModelChoice::Gaussians);
+        fit.estimate_clicked();
+        assert_eq!(fit.status, "Estimate failed");
+        assert_eq!(fit.message_title(), Some("Estimate Error"));
+        assert_eq!(fit.message(), Some("Error on estimate: Singular matrix"));
+    }
+
+    /// silx `leastsq` reports a singular normal matrix as LinAlgError.
+    #[test]
+    fn fit_from_zero_estimates_reports_the_singular_matrix() {
+        let mut fit = gaussian_fit_widget();
+        fit.estimate();
+        let n = fit.initial_params().expect("estimated").len();
+        fit.set_initial_params(Some(vec![0.0; n]));
+        fit.start_fit_clicked();
+        assert_eq!(fit.status, "Fit failed");
+        assert_eq!(fit.message(), Some("Error on Fit: Singular matrix"));
+    }
+
+    /// silx `addGroup` appends rows and leaves the others alone: the rows
+    /// keep their Fit Value and Sigma, the new ones read 0.
+    #[test]
+    fn add_keeps_the_existing_rows_fit_value_and_sigma() {
+        let x: Vec<f64> = (0..100).map(f64::from).collect();
+        let y: Vec<f64> = x
+            .iter()
+            .map(|&x| 10.0 * (-((x - 50.0) / 8.0).powi(2) / 2.0).exp() + 0.01 * (x * 7.0).sin())
+            .collect();
+        let mut fit = FitWidget::new(1);
+        fit.set_data(&x, &y);
+        fit.set_selected_choice(FitModelChoice::Gaussians);
+        fit.estimate();
+        fit.start_fit();
+        let values = fit.fitted_parameters().expect("fitted");
+        let sigmas = fit.parameter_sigmas().expect("fitted");
+        assert_eq!(values.len(), 3);
+        assert!(values.iter().chain(&sigmas).all(|&v| v != 0.0));
+        fit.add_peak_group();
+        let after = fit.fitted_parameters().expect("still shown");
+        let after_sigma = fit.parameter_sigmas().expect("still shown");
+        assert_eq!(after.len(), 6);
+        assert_eq!(&after[..3], &values[..]);
+        assert_eq!(&after[3..], &[0.0; 3]);
+        assert_eq!(&after_sigma[..3], &sigmas[..]);
+        assert_eq!(&after_sigma[3..], &[0.0; 3]);
+    }
+
     /// Before any estimate the table holds one peak of zeros; ADD makes two.
     #[test]
     fn add_before_any_estimate_adds_a_zero_group() {
@@ -2718,7 +3180,15 @@ mod tests {
     fn quoted_value_cells_take_text_and_keep_the_old_value_on_garbage() {
         let names = names3();
         let mut c = vec![Constraint::Quoted { min: 0.0, max: 1.0 }; 1];
-        apply_value_text(&mut c, 0, ValueColumn::Val2, "2.123456789", &names);
+        let mut typed = HashMap::new();
+        apply_value_text(
+            &mut c,
+            0,
+            ValueColumn::Val2,
+            "2.123456789",
+            &names,
+            &mut typed,
+        );
         assert_eq!(
             c[0],
             Constraint::Quoted {
@@ -2726,7 +3196,7 @@ mod tests {
                 max: 2.12346
             }
         );
-        apply_value_text(&mut c, 0, ValueColumn::Val1, "x1", &names);
+        apply_value_text(&mut c, 0, ValueColumn::Val1, "x1", &names, &mut typed);
         assert_eq!(
             c[0],
             Constraint::Quoted {
@@ -2734,14 +3204,25 @@ mod tests {
                 max: 2.12346
             }
         );
-        apply_value_text(&mut c, 0, ValueColumn::Val1, " 5 ", &names);
-        assert_eq!(
-            c[0],
-            Constraint::Quoted {
-                min: 2.12346,
-                max: 5.0
-            }
-        );
+    }
+
+    /// silx keeps the typed `val1`/`val2` text and swaps only `cons1`/`cons2`
+    /// when min > max (`configureLine`).
+    #[test]
+    fn quoted_cells_keep_the_typed_order_while_the_bounds_swap() {
+        let names = names3();
+        let mut c = vec![Constraint::Quoted { min: 0.0, max: 1.0 }];
+        let mut typed = HashMap::new();
+        apply_value_text(&mut c, 0, ValueColumn::Val1, " 5 ", &names, &mut typed);
+        assert_eq!(c[0], Constraint::Quoted { min: 1.0, max: 5.0 });
+        assert_eq!(quoted_cell_values(c[0], typed.get(&0)), (5.0, 1.0));
+        // A later edit starts from the shown texts, not from the swapped bounds.
+        apply_value_text(&mut c, 0, ValueColumn::Val2, "7", &names, &mut typed);
+        assert_eq!(c[0], Constraint::Quoted { min: 5.0, max: 7.0 });
+        assert_eq!(quoted_cell_values(c[0], typed.get(&0)), (5.0, 7.0));
+        // Bounds changed behind the cells' back: the stored text is stale.
+        c[0] = Constraint::Quoted { min: 2.0, max: 3.0 };
+        assert_eq!(quoted_cell_values(c[0], typed.get(&0)), (2.0, 3.0));
     }
 
     /// silx `validate`: a FACTOR/DELTA/SUM reference must be a candidate name;
@@ -2757,7 +3238,14 @@ mod tests {
             },
             Constraint::Ignored,
         ];
-        apply_value_text(&mut c, 1, ValueColumn::Val1, "FWHM", &names);
+        apply_value_text(
+            &mut c,
+            1,
+            ValueColumn::Val1,
+            "FWHM",
+            &names,
+            &mut HashMap::new(),
+        );
         assert_eq!(
             c[1],
             Constraint::Factor {
@@ -2766,7 +3254,14 @@ mod tests {
             },
             "ignored row is no candidate"
         );
-        apply_value_text(&mut c, 1, ValueColumn::Val1, "Position", &names);
+        apply_value_text(
+            &mut c,
+            1,
+            ValueColumn::Val1,
+            "Position",
+            &names,
+            &mut HashMap::new(),
+        );
         assert_eq!(
             c[1],
             Constraint::Factor {
@@ -2775,7 +3270,14 @@ mod tests {
             },
             "itself is no candidate"
         );
-        apply_value_text(&mut c, 1, ValueColumn::Val1, "Height", &names);
+        apply_value_text(
+            &mut c,
+            1,
+            ValueColumn::Val1,
+            "Height",
+            &names,
+            &mut HashMap::new(),
+        );
         assert_eq!(
             c[1],
             Constraint::Factor {
@@ -2783,8 +3285,22 @@ mod tests {
                 factor: 1.0
             }
         );
-        apply_value_text(&mut c, 1, ValueColumn::Val2, "0.5", &names);
-        apply_value_text(&mut c, 1, ValueColumn::Val2, "half", &names);
+        apply_value_text(
+            &mut c,
+            1,
+            ValueColumn::Val2,
+            "0.5",
+            &names,
+            &mut HashMap::new(),
+        );
+        apply_value_text(
+            &mut c,
+            1,
+            ValueColumn::Val2,
+            "half",
+            &names,
+            &mut HashMap::new(),
+        );
         assert_eq!(
             c[1],
             Constraint::Factor {

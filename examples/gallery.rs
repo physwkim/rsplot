@@ -208,7 +208,6 @@ fn main() {
         sv.set_frame(sv.frame_count() / 2);
         Box::new(move |ui: &mut egui::Ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                sv.perspective_ui(ui);
                 sv.show_frame_controls(ui);
                 sv.show(ui);
             });

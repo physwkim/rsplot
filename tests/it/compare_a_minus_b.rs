@@ -322,13 +322,49 @@ fn status_bar_fields_sit_in_sunken_panels() {
     let ctx = egui::Context::default();
     let mut out = ctx.run_ui(egui::RawInput::default(), |ui| v.show_status_bar(ui));
     out.textures_delta.clear();
-    let edges = out
+    let rects: Vec<(egui::Rect, egui::Color32)> = out
         .shapes
         .iter()
-        .filter(|s| matches!(s.shape, egui::epaint::Shape::LineSegment { .. }))
-        .count();
-    // Two fields (no transformation outside AUTO), four bevel edges each.
-    assert_eq!(edges, 8);
+        .filter_map(|s| match &s.shape {
+            egui::epaint::Shape::Rect(r) => Some((r.rect, r.fill)),
+            _ => None,
+        })
+        .collect();
+    // Qt `QFrame.WinPanel` + `Sunken` on a 239 panel, measured on silx's
+    // render: outer top/left 2/3, inner top/left 100/202, inner
+    // bottom/right 100/118, outer bottom/right `lighter(150)`.
+    let bg = ctx.global_style().visuals.panel_fill;
+    let f = |num: u32, den: u32| {
+        let c = |v: u8| ((u32::from(v) * num + den / 2) / den).min(255) as u8;
+        egui::Color32::from_rgb(c(bg.r()), c(bg.g()), c(bg.b()))
+    };
+    for (num, den) in [(2, 3), (100, 202), (100, 118), (3, 2)] {
+        let want = f(num, den);
+        assert!(
+            rects.iter().any(|(_, c)| *c == want),
+            "no frame strip of {want:?}"
+        );
+    }
+    // Two fields (no transformation outside AUTO): each frame is 21 px tall
+    // and the second starts 6 px after the first.
+    let outer: Vec<egui::Rect> = rects
+        .iter()
+        .filter(|(_, c)| *c == f(2, 3))
+        .map(|(r, _)| *r)
+        .collect();
+    let tops: Vec<&egui::Rect> = outer
+        .iter()
+        .filter(|r| r.height() == 1.0 && r.width() > 1.0)
+        .collect();
+    assert_eq!(tops.len(), 2, "{outer:?}");
+    let all_left = rects.iter().map(|(r, _)| r.min.x).fold(f32::MAX, f32::min);
+    let all_top = rects.iter().map(|(r, _)| r.min.y).fold(f32::MAX, f32::min);
+    let all_bottom = rects.iter().map(|(r, _)| r.max.y).fold(f32::MIN, f32::max);
+    assert_eq!(all_bottom - all_top, 21.0);
+    assert!(all_left >= 0.0);
+    let (first, second) = (tops[0], tops[1]);
+    let gap = second.min.x - first.max.x;
+    assert_eq!(gap, 6.0, "{first:?} {second:?}");
 }
 
 /// silx `_formatData`: an RGBA pixel reads `R:%d G:%d B:%d A:%d`, not its
@@ -369,4 +405,27 @@ fn status_bar_tooltips_name_a_missing_image() {
     );
     v.set_image2((1, 1), &[2.0]).unwrap();
     assert_eq!(v.status_bar_tooltips(Some([5.5, 0.5])), none("", ""));
+}
+
+/// silx `getRawPixelData` answers `"Not implemented with sift"` for image B in
+/// AUTO alignment, so the status bar shows `ImageB: NA` with that tooltip; a
+/// missing image B still wins with `No image B`.
+#[test]
+fn status_bar_b_is_not_implemented_with_sift_in_auto() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = CompareImages::new(&rs, 0);
+    v.set_image1((1, 1), &[1.0]).unwrap();
+    v.set_alignment(rsplot::CompareAlignment::Auto);
+    assert_eq!(v.status_bar_tooltips(Some([0.5, 0.5])).1, "No image B");
+    v.set_image2((1, 1), &[2.0]).unwrap();
+    v.set_alignment(rsplot::CompareAlignment::Auto);
+    let (a, b) = v.status_bar_texts(Some([0.5, 0.5]));
+    assert_eq!(a, "ImageA: 1.000000");
+    assert_eq!(b, "ImageB: NA");
+    assert_eq!(
+        v.status_bar_tooltips(Some([0.5, 0.5])).1,
+        "Not implemented with sift"
+    );
+    assert_eq!(v.status_bar_tooltips(None).1, "");
 }

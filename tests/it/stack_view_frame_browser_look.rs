@@ -1,0 +1,241 @@
+//! The StackView frame row looks like Qt Fusion's `HorizontalSliderWithBrowser`:
+//! framed push buttons, a bordered white index box, a raised slider handle and a
+//! framed play split button.
+
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use rsplot::egui;
+use rsplot::egui_wgpu::RendererOptions;
+use rsplot::{Colormap, StackView};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+fn harness() -> Harness<'static> {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = StackView::new(&rs, 0);
+    v.set_volume(vec![0.0; 40], [10, 2, 2], Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    let app = Rc::new(RefCell::new(v));
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1000.0, 80.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| app.borrow_mut().show_frame_controls(ui));
+    h.run();
+    h
+}
+
+macro_rules! pixel {
+    ($img:expr, $x:expr, $y:expr) => {{
+        let p = $img.get_pixel($x as u32, $y as u32);
+        [p[0], p[1], p[2]]
+    }};
+}
+
+fn luma(c: [u8; 3]) -> u32 {
+    u32::from(c[0]) + u32::from(c[1]) + u32::from(c[2])
+}
+
+/// Qt draws a QPushButton outline even at rest.
+#[test]
+fn first_previous_next_last_are_framed_push_buttons() {
+    let mut h = harness();
+    let img = h.render().unwrap();
+    for name in ["first", "previous", "next", "last"] {
+        let r = h.get_by_label(name).rect();
+        let bg = pixel!(img, r.min.x + 5.0, r.min.y + 2.0);
+        let edge = pixel!(img, r.min.x + 5.0, r.min.y);
+        assert!(
+            luma(edge) != luma(bg),
+            "{name}: edge {edge:?} inside {bg:?}"
+        );
+    }
+}
+
+/// Qt frames a `QToolButton` that is not auto-raised, so the play button and
+/// its dropdown arrow carry an outline at rest.
+#[test]
+fn the_play_button_and_its_dropdown_arrow_are_framed() {
+    let mut h = harness();
+    let img = h.render().unwrap();
+    for name in ["Display dataset movie.", "Play options"] {
+        let r = h.get_by_label(name).rect();
+        let bg = pixel!(img, r.min.x + 5.0, r.min.y + 2.0);
+        let edge = pixel!(img, r.min.x + 5.0, r.min.y);
+        assert!(
+            luma(edge) != luma(bg),
+            "{name}: edge {edge:?} inside {bg:?}"
+        );
+    }
+}
+
+/// A QLineEdit has a Base fill (the palette's text-field colour, not the
+/// widget grey) and an outline of its own colour around it.
+#[test]
+fn the_index_box_is_a_bordered_edit_field() {
+    let mut h = harness();
+    let img = h.render().unwrap();
+    let r = h.get_by_role(egui::accesskit::Role::SpinButton).rect();
+    let panel = pixel!(img, r.min.x - 8.0, r.center().y);
+    let x = r.min.x + 6.0;
+    let first = (0..4)
+        .map(|dy| pixel!(img, x, r.min.y + dy as f32))
+        .find(|p| *p != panel)
+        .expect("a drawn edge");
+    let fill = pixel!(img, x, r.min.y + 6.0);
+    let base = egui::Visuals::dark().extreme_bg_color;
+    assert_ne!(first, fill, "no outline: {first:?} == fill");
+    assert_eq!(fill, [base.r(), base.g(), base.b()], "fill is not Base");
+}
+
+/// A Fusion `QSlider` is an outlined groove (outline, fill and background colours
+/// across its height) with a raised, framed handle that is taller than the groove.
+#[test]
+fn the_slider_has_an_outlined_groove_and_a_raised_handle() {
+    let mut h = harness();
+    let img = h.render().unwrap();
+    let r = h.get_by_role(egui::accesskit::Role::Slider).rect();
+    let x = r.max.x - 20.0;
+    let mut column: Vec<[u8; 3]> = (-8..=8)
+        .map(|dy| pixel!(img, x, r.center().y + dy as f32))
+        .collect();
+    column.sort_unstable();
+    column.dedup();
+    assert!(column.len() >= 3, "groove has no outline: {column:?}");
+    let handle = pixel!(img, r.min.x + 8.0, r.center().y + 6.0);
+    let bare = pixel!(img, x, r.center().y + 6.0);
+    assert_ne!(handle, bare, "no handle below the groove");
+}
+
+/// The custom handle still browses: clicking the right end goes to the last frame.
+#[test]
+fn clicking_the_slider_end_goes_to_the_last_frame() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = StackView::new(&rs, 0);
+    v.set_volume(vec![0.0; 40], [10, 2, 2], Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    let app = Rc::new(RefCell::new(v));
+    let app_ui = app.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1000.0, 80.0))
+        .with_pixels_per_point(1.0)
+        .build_ui(move |ui| app_ui.borrow_mut().show_frame_controls(ui));
+    h.run();
+    let r = h.get_by_role(egui::accesskit::Role::Slider).rect();
+    h.hover_at(egui::pos2(r.max.x - 2.0, r.center().y));
+    h.step();
+    h.drag_at(egui::pos2(r.max.x - 2.0, r.center().y));
+    h.step();
+    h.drop_at(egui::pos2(r.max.x - 2.0, r.center().y));
+    h.run();
+    assert_eq!(app.borrow().frame(), 9);
+}
+
+/// silx `HorizontalSliderWithBrowser` gives the slider the stretch: it takes the
+/// width the browser leaves, and the browser stays at its natural size.
+#[test]
+fn the_slider_fills_the_width_the_browser_leaves() {
+    let h = harness();
+    let slider = h.get_by_role(egui::accesskit::Role::Slider).rect();
+    let arrow = h.get_by_label("Play options").rect();
+    assert!(slider.width() > 300.0, "slider {slider:?}");
+    assert!(
+        (1000.0 - arrow.max.x - 8.0).abs() < 12.0,
+        "row ends at {} of 1000",
+        arrow.max.x
+    );
+}
+
+fn row_is_exact(h: &Harness<'_>, width: f32) {
+    let slider = h.get_by_role(egui::accesskit::Role::Slider).rect();
+    let first = h.get_by_label("first").rect();
+    let arrow = h.get_by_label("Play options").rect();
+    assert!(
+        (slider.max.x + 8.0 - first.min.x).abs() < 1.0,
+        "slider {slider:?} first {first:?}"
+    );
+    assert!(
+        (width - arrow.max.x - 8.0).abs() < 12.0,
+        "row ends at {} of {width}",
+        arrow.max.x
+    );
+}
+
+/// The slider width comes from the same frame's layout, not from the previous
+/// one: the very first frame and the first frame after a resize are exact.
+#[test]
+fn the_slider_row_is_exact_on_the_first_frame_and_after_a_resize() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = StackView::new(&rs, 0);
+    v.set_volume(vec![0.0; 40], [10, 2, 2], Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    let app = Rc::new(RefCell::new(v));
+    let app_ui = app.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1000.0, 80.0))
+        .with_pixels_per_point(1.0)
+        .build_ui(move |ui| app_ui.borrow_mut().show_frame_controls(ui));
+    h.step();
+    row_is_exact(&h, 1000.0);
+    h.set_size(egui::vec2(700.0, 80.0));
+    h.step();
+    row_is_exact(&h, 700.0);
+    // More frames widen the limits label.
+    app.borrow_mut()
+        .set_volume(
+            vec![0.0; 40_000],
+            [10_000, 2, 2],
+            Colormap::viridis(0.0, 1.0),
+        )
+        .unwrap();
+    h.step();
+    row_is_exact(&h, 700.0);
+}
+
+/// Qt's focus order follows creation order: slider, first, previous, index
+/// box, next, last, play.
+#[test]
+fn tab_moves_focus_through_the_frame_row_left_to_right() {
+    let mut h = harness();
+    let mut seen: Vec<&str> = Vec::new();
+    for _ in 0..16 {
+        h.key_press(egui::Key::Tab);
+        h.run();
+        let focused = |h: &Harness<'_>, label: &str| {
+            h.query_by_label(label)
+                .is_some_and(|n| n.accesskit_node().is_focused())
+        };
+        let name = ["Image index slider", "first", "previous", "next", "last"]
+            .into_iter()
+            .chain(["Display dataset movie.", "Play options"])
+            .find(|l| focused(&h, l))
+            .or_else(|| {
+                h.query_by_role(egui::accesskit::Role::SpinButton)
+                    .filter(|n| n.accesskit_node().is_focused())
+                    .map(|_| "index")
+            });
+        if let Some(n) = name
+            && seen.last() != Some(&n)
+        {
+            seen.push(n);
+        }
+    }
+    let order = [
+        "Image index slider",
+        "first",
+        "previous",
+        "index",
+        "next",
+        "last",
+        "Display dataset movie.",
+    ];
+    let start = seen
+        .iter()
+        .position(|n| *n == order[0])
+        .expect("slider focused");
+    assert_eq!(&seen[start..start + order.len()], order, "{seen:?}");
+}

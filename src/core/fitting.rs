@@ -273,6 +273,35 @@ pub enum FitError {
     BadConstraintReference,
 }
 
+impl FitError {
+    /// Whether silx raises this as `numpy.linalg.LinAlgError`, the one error
+    /// `FitManager.estimate` / `runfit` catch to set the "Estimate failed" /
+    /// "Fit failed" state before re-raising.
+    pub fn is_lin_alg_error(&self) -> bool {
+        matches!(self, FitError::SingularMatrix)
+    }
+}
+
+/// The text of the exception silx shows in its "Estimate Error" / "Fit Error"
+/// box (`"Error on Fit: %s" % e`). The first four are silx's own messages;
+/// the length, point-count and constraint-index failures are rsplot's input
+/// checks, which silx meets as numpy errors of its own.
+impl std::fmt::Display for FitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            FitError::SingularMatrix => "Singular matrix",
+            FitError::NoFreeParameters => "No free parameters to fit",
+            FitError::InvalidConstraint => "Invalid parameter limits",
+            FitError::NonFinite => "array must not contain infs or NaNs",
+            FitError::LengthMismatch => "x and y must have the same length",
+            FitError::NotEnoughData => "Not enough data points for the free parameters",
+            FitError::BadConstraintReference => "Constraint refers to a missing parameter",
+        })
+    }
+}
+
+impl std::error::Error for FitError {}
+
 /// A per-parameter fit constraint for [`leastsq_constrained`].
 ///
 /// Faithful to silx `silx.math.fit.leastsq` constraint codes (`CFREE`=0 …
@@ -1935,7 +1964,8 @@ pub fn estimate_height_position_fwhm_with(
         return None;
     }
     let search_fwhm = crate::core::peaks::guess_fwhm(y);
-    let (seeds, _) = estimate_multi_gaussian(x, y, search_fwhm, DEFAULT_FIT_SENSITIVITY, flags)?;
+    let (seeds, _) =
+        estimate_multi_gaussian(x, y, search_fwhm, DEFAULT_FIT_SENSITIVITY, flags).ok()?;
     largest_peak(&seeds)
 }
 
@@ -2119,7 +2149,9 @@ fn estimate_step(
             DEFAULT_FIT_SENSITIVITY,
             flags,
         )
+        .ok()
         .map(|(seeds, _)| seeds)
+        .filter(|seeds| !seeds.is_empty())
     } else {
         None
     };
@@ -2235,6 +2267,17 @@ pub fn estimate_slit(x: &[f64], y: &[f64], flags: &FitConstraintFlags) -> Option
     Some(vec![height, position, fwhm, beamfwhm])
 }
 
+/// The input checks every estimator makes before it seeds anything.
+fn check_estimate_input(x: &[f64], y: &[f64]) -> Result<(), FitError> {
+    if x.len() != y.len() {
+        return Err(FitError::LengthMismatch);
+    }
+    if x.len() < 3 {
+        return Err(FitError::NotEnoughData);
+    }
+    Ok(())
+}
+
 /// Seed and constraints for [`hypermet_model`]: one `[area, position, fwhm,
 /// st_area_r, st_slope_r, lt_area_r, lt_slope_r, step_height_r]` group per
 /// peak found with the default search ([`estimate_hypermet_peaks`]).
@@ -2242,7 +2285,7 @@ pub fn estimate_hypermet(
     x: &[f64],
     y: &[f64],
     flags: &FitConstraintFlags,
-) -> Option<(Vec<f64>, Vec<Constraint>)> {
+) -> Result<(Vec<f64>, Vec<Constraint>), FitError> {
     let search_fwhm = crate::core::peaks::guess_fwhm(y);
     estimate_hypermet_peaks(x, y, search_fwhm, DEFAULT_FIT_SENSITIVITY, flags)
 }
@@ -2266,12 +2309,13 @@ pub fn estimate_hypermet_peaks(
     search_fwhm: f64,
     sensitivity: f64,
     flags: &FitConstraintFlags,
-) -> Option<(Vec<f64>, Vec<Constraint>)> {
-    if x.len() != y.len() || x.len() < 3 {
-        return None;
-    }
+) -> Result<(Vec<f64>, Vec<Constraint>), FitError> {
+    check_estimate_input(x, y)?;
     let (seeds, seed_cons) = estimate_multi_gaussian(x, y, search_fwhm, sensitivity, flags)?;
     let npeaks = seeds.len() / 3;
+    if npeaks == 0 {
+        return Ok((Vec::new(), Vec::new()));
+    }
     let cfg = &flags.hypermet;
     let yscaling = match flags.yscaling {
         crate::core::peaks::YScaling::Fixed(v) if v != 0.0 => v,
@@ -2374,7 +2418,7 @@ pub fn estimate_hypermet_peaks(
             c[8 * i + 5] = tie(8 * main_peak + 5);
         }
     }
-    Some((p, c))
+    Ok((p, c))
 }
 
 /// Seed for [`hypermet_model`] ([`estimate_hypermet`]).
@@ -2474,7 +2518,7 @@ impl PeakModel {
         y: &[f64],
     ) -> Vec<Constraint> {
         if self == PeakModel::Hypermet
-            && let Some((_, c)) = estimate_hypermet(x, y, flags)
+            && let Ok((_, c)) = estimate_hypermet(x, y, flags)
         {
             return c;
         }
@@ -2519,18 +2563,16 @@ impl PeakModel {
         search_fwhm: f64,
         sensitivity: f64,
         flags: &FitConstraintFlags,
-    ) -> Option<(Vec<f64>, Vec<Constraint>)> {
+    ) -> Result<(Vec<f64>, Vec<Constraint>), FitError> {
         if self == PeakModel::Hypermet {
             return estimate_hypermet_peaks(x, y, search_fwhm, sensitivity, flags);
         }
         if !self.is_multi_peak() {
             let p = self.estimate_single(x, y, flags)?;
             let cons = self.estimate_constraints(flags, x, y);
-            return Some((p, cons));
+            return Ok((p, cons));
         }
-        if x.len() != y.len() || x.len() < 3 {
-            return None;
-        }
+        check_estimate_input(x, y)?;
         let (triples, tcons) = estimate_multi_gaussian(x, y, search_fwhm, sensitivity, flags)?;
         let names = self.param_names();
         let g = names.len();
@@ -2560,7 +2602,7 @@ impl PeakModel {
                 });
             }
         }
-        Some((params, cons))
+        Ok((params, cons))
     }
 
     /// One peak's parameter group from the searched `(height, position,
@@ -2756,12 +2798,19 @@ impl PeakModel {
     pub fn estimate(self, x: &[f64], y: &[f64], flags: &FitConstraintFlags) -> Option<Vec<f64>> {
         let search_fwhm = crate::core::peaks::guess_fwhm(y);
         self.estimate_peaks(x, y, search_fwhm, DEFAULT_FIT_SENSITIVITY, flags)
+            .ok()
             .map(|(p, _)| p)
     }
 
     /// The step, slit and polynomial estimators (one group, no peak search).
-    fn estimate_single(self, x: &[f64], y: &[f64], flags: &FitConstraintFlags) -> Option<Vec<f64>> {
-        match self {
+    fn estimate_single(
+        self,
+        x: &[f64],
+        y: &[f64],
+        flags: &FitConstraintFlags,
+    ) -> Result<Vec<f64>, FitError> {
+        check_estimate_input(x, y)?;
+        let seed = match self {
             PeakModel::StepDown => estimate_stepdown(x, y, flags),
             PeakModel::StepUp => estimate_stepup(x, y, flags),
             PeakModel::Slit => estimate_slit(x, y, flags),
@@ -2776,7 +2825,10 @@ impl PeakModel {
                 crate::core::background::polyfit(x, y, degree)
             }
             _ => unreachable!("multi-peak models estimate through estimate_peaks"),
-        }
+        };
+        // After the input check, a missing seed is a singular normal matrix
+        // (polyfit's) or a degenerate step: numpy's LinAlgError in silx.
+        seed.ok_or(FitError::SingularMatrix)
     }
 }
 
@@ -3128,10 +3180,13 @@ pub fn estimate_multi_gaussian(
     search_fwhm: f64,
     sensitivity: f64,
     flags: &FitConstraintFlags,
-) -> Option<(Vec<f64>, Vec<Constraint>)> {
+) -> Result<(Vec<f64>, Vec<Constraint>), FitError> {
     let npoints = y.len();
-    if npoints == 0 || x.len() != npoints {
-        return None;
+    if npoints == 0 {
+        return Err(FitError::NotEnoughData);
+    }
+    if x.len() != npoints {
+        return Err(FitError::LengthMismatch);
     }
     let search_fwhm = search_fwhm.max(3.0);
     let search_sens = sensitivity.max(1.0);
@@ -3144,19 +3199,22 @@ pub fn estimate_multi_gaussian(
     let found = crate::core::peaks::padded_peak_search(y, search_fwhm, search_sens, flags.yscaling);
     let peaks: Vec<usize> = if found.is_empty() {
         if !flags.force_peak_presence {
-            return None;
+            // silx returns no parameters (an empty table), not an error.
+            return Ok((Vec::new(), Vec::new()));
         }
         // silx ForcePeakPresence: the (first) global maximum of `y − bg`
         // (fittheories.py:361-364).
         let delta: Vec<f64> = y.iter().zip(bg.iter()).map(|(&a, &b)| a - b).collect();
         let maxv = delta.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        vec![delta.iter().position(|&v| v == maxv)?]
+        vec![
+            delta
+                .iter()
+                .position(|&v| v == maxv)
+                .ok_or(FitError::NonFinite)?,
+        ]
     } else {
         found.iter().map(|p| p.index).collect()
     };
-    if peaks.is_empty() {
-        return None;
-    }
 
     // silx seeds FWHM as 5 sampling intervals (in x units).
     let sig = 5.0 * (x[npoints - 1] - x[0]).abs() / npoints as f64;
@@ -3216,7 +3274,7 @@ pub fn estimate_multi_gaussian(
     // Forward Jacobian: the estimation micro-fit calls leastsq with silx's
     // default derivative mode (fittheories.py:411-419), unlike the runfit path.
     let yw: Vec<f64> = y.iter().zip(bg.iter()).map(|(&a, &b)| a - b).collect();
-    let fittedpar = leastsq_constrained(
+    let refined = leastsq_constrained(
         multi_gaussian_model,
         x,
         &yw,
@@ -3228,9 +3286,13 @@ pub fn estimate_multi_gaussian(
             sigma: None,
             left_derivative: false,
         },
-    )
-    .map(|r| r.parameters)
-    .unwrap_or(param);
+    );
+    let fittedpar = match refined {
+        Ok(r) => r.parameters,
+        // silx lets the LinAlgError of the refine's `inv` escape.
+        Err(FitError::SingularMatrix) => return Err(FitError::SingularMatrix),
+        Err(_) => param,
+    };
 
     // Final constraints from the config flags (fittheories.py:420-452).
     let mut cons: Vec<Constraint> = Vec::with_capacity(fittedpar.len());
@@ -3261,7 +3323,7 @@ pub fn estimate_multi_gaussian(
         });
     }
 
-    Some((fittedpar, cons))
+    Ok((fittedpar, cons))
 }
 
 /// Fit a sum of Gaussians to `(x, y)`, discovering the peaks automatically
@@ -3300,7 +3362,7 @@ pub fn fit_multi_gaussian_full(
     flags: &FitConstraintFlags,
     opts: SolverOptions<'_>,
 ) -> Option<IterativeFitResult> {
-    let (seeds, cons) = estimate_multi_gaussian(x, y, search_fwhm, sensitivity, flags)?;
+    let (seeds, cons) = estimate_multi_gaussian(x, y, search_fwhm, sensitivity, flags).ok()?;
     fit_multi_gaussian_from(x, y, &seeds, &cons, opts)
 }
 
@@ -3315,7 +3377,7 @@ pub fn fit_multi_gaussian_from(
     constraints: &[Constraint],
     opts: SolverOptions<'_>,
 ) -> Option<IterativeFitResult> {
-    fit_peak_from(PeakModel::Gaussian, x, y, p0, constraints, opts)
+    fit_peak_from(PeakModel::Gaussian, x, y, p0, constraints, opts).ok()
 }
 
 /// Fit a single [`PeakModel`] from explicit initial parameters `p0` under
@@ -3334,9 +3396,9 @@ pub fn fit_peak_from(
     p0: &[f64],
     constraints: &[Constraint],
     opts: SolverOptions<'_>,
-) -> Option<IterativeFitResult> {
+) -> Result<IterativeFitResult, FitError> {
     if constraints.len() != p0.len() || !model.fits_parameter_count(p0.len()) {
-        return None;
+        return Err(FitError::LengthMismatch);
     }
     let solver = leastsq_constrained(
         |xx, pp| model.eval(xx, pp),
@@ -3350,15 +3412,14 @@ pub fn fit_peak_from(
             left_derivative: true,
             ..opts
         },
-    )
-    .ok()?;
+    )?;
     let y_fit = model.eval(x, &solver.parameters);
     let fit = FitResult {
         y_fit,
         parameters: solver.parameters.clone(),
         param_names: model.param_names_for(solver.parameters.len()),
     };
-    Some(IterativeFitResult { fit, solver })
+    Ok(IterativeFitResult { fit, solver })
 }
 
 /// Fit a single [`PeakModel`] under per-parameter [`Constraint`]s, with the
@@ -3376,7 +3437,7 @@ pub fn fit_peak_constrained(
     opts: SolverOptions<'_>,
 ) -> Option<IterativeFitResult> {
     let p0 = model.estimate(x, y, flags)?;
-    fit_peak_from(model, x, y, &p0, constraints, opts)
+    fit_peak_from(model, x, y, &p0, constraints, opts).ok()
 }
 
 /// Outcome of a fit over a [`Background`] theory ([`fit_peak_with_background`],
@@ -3437,7 +3498,7 @@ fn fit_over_background<F>(
     peak: PeakSeed,
     peak_eval: F,
     opts: SolverOptions<'_>,
-) -> Option<BackgroundPeakFit>
+) -> Result<BackgroundPeakFit, FitError>
 where
     F: Fn(&[f64], &[f64]) -> Vec<f64>,
 {
@@ -3446,8 +3507,11 @@ where
         p0: peak_p0,
         constraints: peak_constraints,
     } = peak;
-    if x.is_empty() || x.len() != y.len() || peak_p0.len() != peak_constraints.len() {
-        return None;
+    if x.is_empty() {
+        return Err(FitError::NotEnoughData);
+    }
+    if x.len() != y.len() || peak_p0.len() != peak_constraints.len() {
+        return Err(FitError::LengthMismatch);
     }
     let bg_p0 = background.estimate_params(x, y);
     let nb = bg_p0.len();
@@ -3495,8 +3559,7 @@ where
             left_derivative: true,
             ..opts
         },
-    )
-    .ok()?;
+    )?;
     let bg = bg_curve(&solver.parameters[..nb]);
     let peak = peak_eval(x, &solver.parameters[nb..]);
     let total: Vec<f64> = bg.iter().zip(&peak).map(|(&b, &p)| b + p).collect();
@@ -3505,7 +3568,7 @@ where
         parameters: solver.parameters.clone(),
         param_names: names,
     };
-    Some(BackgroundPeakFit {
+    Ok(BackgroundPeakFit {
         peak: IterativeFitResult { fit, solver },
         background: bg,
         total,
@@ -3543,7 +3606,7 @@ pub fn fit_peak_with_background(
     // The peak's estimate constraints (silx applies the `FitConfig` switches
     // with a background theory too); the background parameters stay free.
     let constraints = model.estimate_constraints(flags, x, &residual);
-    fit_peak_from_with_background(model, background, x, y, &p0, &constraints, opts)
+    fit_peak_from_with_background(model, background, x, y, &p0, &constraints, opts).ok()
 }
 
 /// [`fit_peak_with_background`] from explicit peak parameters `p0` under
@@ -3558,7 +3621,7 @@ pub fn fit_peak_from_with_background(
     p0: &[f64],
     constraints: &[Constraint],
     opts: SolverOptions<'_>,
-) -> Option<BackgroundPeakFit> {
+) -> Result<BackgroundPeakFit, FitError> {
     fit_over_background(
         background,
         x,
@@ -3588,7 +3651,7 @@ pub fn fit_multi_gaussian_with_background(
     flags: &FitConstraintFlags,
     opts: SolverOptions<'_>,
 ) -> Option<BackgroundPeakFit> {
-    let (seeds, cons) = estimate_multi_gaussian(x, y, search_fwhm, sensitivity, flags)?;
+    let (seeds, cons) = estimate_multi_gaussian(x, y, search_fwhm, sensitivity, flags).ok()?;
     fit_multi_gaussian_from_with_background(background, x, y, &seeds, &cons, opts)
 }
 
@@ -3602,7 +3665,7 @@ pub fn fit_multi_gaussian_from_with_background(
     constraints: &[Constraint],
     opts: SolverOptions<'_>,
 ) -> Option<BackgroundPeakFit> {
-    fit_peak_from_with_background(PeakModel::Gaussian, background, x, y, p0, constraints, opts)
+    fit_peak_from_with_background(PeakModel::Gaussian, background, x, y, p0, constraints, opts).ok()
 }
 
 #[cfg(test)]
@@ -5224,70 +5287,114 @@ mod tests {
     }
 
     #[test]
-    fn constraint_flags_force_peak_presence_off_returns_none_on_flat_data() {
+    fn constraint_flags_force_peak_presence_off_returns_no_peaks_on_flat_data() {
         let xs = grid(100);
         let ys = vec![1.0; 100];
         let off = FitConstraintFlags {
             force_peak_presence: false,
             ..Default::default()
         };
-        assert!(estimate_multi_gaussian(&xs, &ys, 8.0, DEFAULT_FIT_SENSITIVITY, &off).is_none());
-        assert!(
-            estimate_multi_gaussian(&xs, &ys, 8.0, DEFAULT_FIT_SENSITIVITY, &Default::default())
-                .is_some()
+        assert_eq!(
+            estimate_multi_gaussian(&xs, &ys, 8.0, DEFAULT_FIT_SENSITIVITY, &off),
+            Ok((Vec::new(), Vec::new()))
         );
+        // Forced peak on flat data: silx's quick refine raises "Singular
+        // matrix" (flat 1.0/3.0, zeros and a ramp all do).
+        for ys in [ys.clone(), vec![3.0; 100], vec![0.0; 100], xs.clone()] {
+            assert_eq!(
+                estimate_multi_gaussian(
+                    &xs,
+                    &ys,
+                    8.0,
+                    DEFAULT_FIT_SENSITIVITY,
+                    &Default::default()
+                ),
+                Err(FitError::SingularMatrix)
+            );
+        }
+    }
+
+    #[test]
+    fn fit_error_text_is_the_silx_exception_message() {
+        for (e, text, lin_alg) in [
+            (FitError::SingularMatrix, "Singular matrix", true),
+            (
+                FitError::NoFreeParameters,
+                "No free parameters to fit",
+                false,
+            ),
+            (
+                FitError::InvalidConstraint,
+                "Invalid parameter limits",
+                false,
+            ),
+            (
+                FitError::NonFinite,
+                "array must not contain infs or NaNs",
+                false,
+            ),
+        ] {
+            assert_eq!(e.to_string(), text);
+            assert_eq!(e.is_lin_alg_error(), lin_alg, "{e:?}");
+        }
     }
 
     #[test]
     fn estimate_multi_gaussian_rejects_empty_and_mismatch() {
-        assert!(
-            estimate_multi_gaussian(&[], &[], 5.0, 2.5, &FitConstraintFlags::default()).is_none()
+        assert_eq!(
+            estimate_multi_gaussian(&[], &[], 5.0, 2.5, &FitConstraintFlags::default()),
+            Err(FitError::NotEnoughData)
         );
-        assert!(
+        assert_eq!(
             estimate_multi_gaussian(
                 &[0.0, 1.0],
                 &[1.0],
                 5.0,
                 2.5,
                 &FitConstraintFlags::default()
-            )
-            .is_none()
+            ),
+            Err(FitError::LengthMismatch)
         );
     }
 
     #[test]
     fn estimate_multi_gaussian_seeds_an_edge_adjacent_peak() {
-        // The estimator searches with silx's edge-padded FitTheories
-        // peak_search (fittheories.py:280-313): a peak whose apex sits on the
-        // last sample is seeded alongside the interior peak (the raw unpadded
-        // search never sees it fall, so it seeded only 1 peak before).
+        // Edge-padded peak_search (fittheories.py:280-313) seeds the peak near
+        // the last sample. Values are silx's FitTheories estimate (auto fwhm)
+        // for 100/40/8 + 80/c/8 on arange(100); c=99 and a fixed fwhm of 8 at
+        // c=98 raise LinAlgError "Singular matrix" in silx's quick refine.
         let xs = grid(100);
-        let ys: Vec<f64> = xs
-            .iter()
-            .map(|&x| {
-                gaussian_model(&[x], &[100.0, 40.0, 8.0, 0.0])[0]
-                    + gaussian_model(&[x], &[80.0, 99.0, 8.0, 0.0])[0]
-            })
-            .collect();
-        let (seeds, _) = estimate_multi_gaussian(
-            &xs,
-            &ys,
-            8.0,
-            DEFAULT_FIT_SENSITIVITY,
-            &FitConstraintFlags::default(),
-        )
-        .unwrap();
-        assert_eq!(seeds.len(), 6, "both peaks seeded, got {seeds:?}");
-        // One refined centre near 40, one near the right edge.
-        let centers: Vec<f64> = seeds.chunks(3).map(|c| c[1]).collect();
-        assert!(
-            centers.iter().any(|&c| (c - 40.0).abs() < 2.0),
-            "{centers:?}"
+        let make = |c: f64| -> Vec<f64> {
+            xs.iter()
+                .map(|&x| {
+                    gaussian_model(&[x], &[100.0, 40.0, 8.0, 0.0])[0]
+                        + gaussian_model(&[x], &[80.0, c, 8.0, 0.0])[0]
+                })
+                .collect()
+        };
+        let flags = FitConstraintFlags::default();
+        let estimate = |c: f64, fwhm: Option<f64>| {
+            let ys = make(c);
+            let f = fwhm.unwrap_or_else(|| crate::core::peaks::guess_fwhm(&ys));
+            estimate_multi_gaussian(&xs, &ys, f, DEFAULT_FIT_SENSITIVITY, &flags).map(|r| r.0)
+        };
+        let close = |got: Result<Vec<f64>, FitError>, want: [f64; 6]| {
+            let got = got.expect("estimate succeeds");
+            assert_eq!(got.len(), 6, "{got:?}");
+            for (g, w) in got.iter().zip(want) {
+                assert!((g - w).abs() < 1e-3, "{got:?} vs {want:?}");
+            }
+        };
+        close(
+            estimate(97.0, None),
+            [100.0, 40.0, 8.0, 23.583, 95.575, 3.725],
         );
-        assert!(
-            centers.iter().any(|&c| (c - 99.0).abs() < 2.0),
-            "{centers:?}"
+        close(
+            estimate(98.0, None),
+            [100.0, 40.0, 8.0, 13.206, 96.231, 2.931],
         );
+        assert_eq!(estimate(99.0, None), Err(FitError::SingularMatrix));
+        assert_eq!(estimate(98.0, Some(8.0)), Err(FitError::SingularMatrix));
     }
 
     #[test]

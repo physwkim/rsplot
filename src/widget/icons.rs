@@ -93,6 +93,9 @@ icon_table!(
     "shape-cross",
     "profile-clear",
     "shape-diagonal-directed",
+    "slice-horizontal",
+    "slice-vertical",
+    "slice-cross",
     "profile1D",
     "profile2D",
     "colorbar",
@@ -150,6 +153,13 @@ icon_table!(
     "side-histograms",
     "colormap-range",
     "colormap-histogram",
+    "colormap-norm-linear",
+    "colormap-norm-gamma",
+    "colormap-norm-arcsinh",
+    "colormap-norm-log",
+    "colormap-norm-sqrt",
+    "dialog-close",
+    "dialog-reset",
 );
 
 pub(crate) fn svg_source(name: &str) -> Option<&'static str> {
@@ -194,6 +204,26 @@ fn disabled_rgb(bg: [u8; 3], gray: i32) -> [u8; 3] {
     [ramp(bg[0]), ramp(bg[1]), ramp(bg[2])]
 }
 
+/// The SVG options of every icon: text resolves against the bundled DejaVu
+/// Sans only, so the glyphs do not depend on the fonts the host has installed
+/// (the icons name fonts such as Scriptina, which no host is expected to have).
+fn icon_options() -> &'static resvg::usvg::Options<'static> {
+    static OPTIONS: std::sync::OnceLock<resvg::usvg::Options<'static>> = std::sync::OnceLock::new();
+    OPTIONS.get_or_init(|| {
+        let mut options = resvg::usvg::Options::default();
+        let db = options.fontdb_mut();
+        db.load_font_data(super::plot_font::DEJAVU_SANS.to_vec());
+        const FAMILY: &str = "DejaVu Sans";
+        db.set_serif_family(FAMILY);
+        db.set_sans_serif_family(FAMILY);
+        db.set_cursive_family(FAMILY);
+        db.set_fantasy_family(FAMILY);
+        db.set_monospace_family(FAMILY);
+        options.font_family = FAMILY.to_owned();
+        options
+    })
+}
+
 fn rasterize(name: &str, px: u32, dark: bool, mode: IconMode, bg: [u8; 3]) -> Option<ColorImage> {
     let src = svg_source(name)?;
     let src = if dark {
@@ -201,7 +231,7 @@ fn rasterize(name: &str, px: u32, dark: bool, mode: IconMode, bg: [u8; 3]) -> Op
     } else {
         src.to_owned()
     };
-    let tree = resvg::usvg::Tree::from_str(&src, &resvg::usvg::Options::default()).ok()?;
+    let tree = resvg::usvg::Tree::from_str(&src, icon_options()).ok()?;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(px, px)?;
     let size = tree.size();
     let scale = (px as f32 / size.width()).min(px as f32 / size.height());
@@ -623,7 +653,7 @@ fn toolbar_grip(ui: &mut Ui, width: f32) {
 /// Edge of the icon of a combo entry: Qt `PM_SmallIconSize`.
 const COMBO_ICON_PX: f32 = 16.0;
 
-fn combo_icon(ui: &Ui, name: &'static str) -> Option<egui::Image<'static>> {
+pub(crate) fn combo_icon(ui: &Ui, name: &'static str) -> Option<egui::Image<'static>> {
     let ppp = ui.ctx().pixels_per_point();
     let px = (COMBO_ICON_PX * ppp).round().max(1.0) as u32;
     let bg = ui.visuals().panel_fill.to_array();
@@ -639,6 +669,37 @@ fn combo_icon(ui: &Ui, name: &'static str) -> Option<egui::Image<'static>> {
         tex.id(),
         vec2(COMBO_ICON_PX, COMBO_ICON_PX),
     )))
+}
+
+/// Icon of a colormap entry (silx `ColormapNameComboBox.createIconPreview`): a
+/// 32 px square whose columns are the `lut`'s first 32 colours, cached by `key`.
+pub(crate) fn lut_icon(ui: &Ui, key: &str, lut: &[[u8; 4]]) -> egui::Image<'static> {
+    const SIZE: usize = 32;
+    let id = egui::Id::new(("rsplot_lut_icon", key, lut.len()));
+    let tex = match ui.ctx().data(|d| d.get_temp::<TextureHandle>(id)) {
+        Some(tex) => tex,
+        None => {
+            let row: Vec<Color32> = lut
+                .iter()
+                .take(SIZE)
+                .map(|&[r, g, b, a]| Color32::from_rgba_unmultiplied(r, g, b, a))
+                .collect();
+            let pixels = (0..SIZE * SIZE)
+                .map(|i| row.get(i % SIZE).copied().unwrap_or(Color32::TRANSPARENT))
+                .collect();
+            let tex = ui.ctx().load_texture(
+                format!("lut-icon:{key}"),
+                ColorImage::new([SIZE, SIZE], pixels),
+                TextureOptions::LINEAR,
+            );
+            ui.ctx().data_mut(|d| d.insert_temp(id, tex.clone()));
+            tex
+        }
+    };
+    egui::Image::new(egui::load::SizedTexture::new(
+        tex.id(),
+        vec2(COMBO_ICON_PX, COMBO_ICON_PX),
+    ))
 }
 
 /// A `QComboBox` whose entries carry an icon before their text, shown in the
@@ -721,6 +782,36 @@ mod tests {
     use super::*;
 
     const BG: [u8; 3] = [239, 239, 239];
+
+    /// The black pixels of `src` drawn at 64 px.
+    fn black_pixels(src: &str) -> usize {
+        let tree = resvg::usvg::Tree::from_str(src, icon_options()).expect("valid svg");
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(64, 64).expect("pixmap");
+        let scale = 64.0 / tree.size().width();
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::from_scale(scale, scale),
+            &mut pixmap.as_mut(),
+        );
+        pixmap
+            .pixels()
+            .iter()
+            .filter(|p| p.alpha() == 255 && p.red() < 64 && p.green() < 64 && p.blue() < 64)
+            .count()
+    }
+
+    /// silx draws the 'B' of `compare-align-origin` with an SVG `<text>`.
+    #[test]
+    fn an_icon_with_svg_text_draws_its_glyphs() {
+        let src = svg_source("compare-align-origin").expect("bundled");
+        let start = src.find("<text").expect("has text");
+        let end = start + src[start..].find("</text>").expect("closed") + "</text>".len();
+        let without = format!("{}{}", &src[..start], &src[end..]);
+        assert!(
+            black_pixels(src) > black_pixels(&without) + 20,
+            "the text element draws nothing"
+        );
+    }
 
     /// The down-arrow triangles (3-point paths) `add` paints, with the rect
     /// of the response it returns.

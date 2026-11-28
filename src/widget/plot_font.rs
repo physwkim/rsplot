@@ -10,7 +10,7 @@ use egui::{Context, FontData, FontFamily, FontId};
 const FAMILY_NAME: &str = "rsplot-dejavu-sans";
 const BOLD_FAMILY_NAME: &str = "rsplot-dejavu-sans-bold";
 const DEJAVU_SANS_BOLD: &[u8] = include_bytes!("../../assets/fonts/DejaVuSans-Bold.ttf");
-const DEJAVU_SANS: &[u8] = include_bytes!("../../assets/fonts/DejaVuSans.ttf");
+pub(crate) const DEJAVU_SANS: &[u8] = include_bytes!("../../assets/fonts/DejaVuSans.ttf");
 
 /// The named family holding DejaVu Sans.
 pub(crate) fn family() -> FontFamily {

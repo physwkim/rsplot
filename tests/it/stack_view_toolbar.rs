@@ -7,7 +7,8 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{AggregationMode, Colormap, StackProfileDimension, StackView};
+use rsplot::widget::profile_manager::{ManagedGeometry, ManagedKind, ProfileRoiKind};
+use rsplot::{AggregationMode, Colormap, ProfileMode, StackProfileDimension, StackView};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -29,21 +30,70 @@ fn harness() -> (Harness<'static>, Rc<RefCell<StackView>>) {
     (h, app)
 }
 
+/// silx `Profile3DToolBar`: one multi-mode profile button with its menu, the
+/// editor and the clear action, not a button per mode.
 #[test]
-fn the_toolbar_carries_the_stack_profile_tools_instead_of_the_image_ones() {
+fn the_toolbar_carries_one_multi_mode_profile_button_and_clear() {
     let (h, _) = harness();
-    assert!(h.query_by_label("Profile tool").is_none());
-    assert!(h.query_by_label("Profile of the current frame").is_some());
+    assert!(h.query_by_label("Profile tool").is_some());
+    assert!(h.query_by_label("Profile modes").is_some());
+    assert!(h.query_by_label("Clear the profiles").is_some());
     assert!(
-        h.query_by_label("Profile stacked over all frames")
-            .is_some()
+        h.query_by_label("Horizontal line profile over the stack")
+            .is_none()
     );
+    assert!(h.query_by_label("Profile of the current frame").is_none());
 }
 
 #[test]
-fn the_toolbar_sets_the_profile_dimension() {
+fn the_profile_button_arms_the_chosen_mode_and_clear_disarms_it() {
     let (mut h, app) = harness();
-    h.get_by_label("Profile stacked over all frames").click();
+    h.get_by_label("Profile tool").click();
+    h.run();
+    assert_eq!(app.borrow().profile_mode(), ProfileMode::Horizontal);
+    h.get_by_label("Clear the profiles").click();
+    h.run();
+    assert_eq!(app.borrow().profile_mode(), ProfileMode::None);
+}
+
+#[test]
+fn the_profile_menu_offers_the_stack_modes_without_the_directed_line() {
+    let (mut h, app) = harness();
+    h.get_by_label("Profile modes").click();
+    h.run();
+    assert!(
+        h.query_by_label("Enables cross profile selection mode")
+            .is_some()
+    );
+    assert!(
+        h.query_by_label("Enables directed line profile selection mode")
+            .is_none()
+    );
+    h.get_by_label("Enables cross profile selection mode")
+        .click();
+    h.run();
+    assert_eq!(app.borrow().profile_mode(), ProfileMode::Cross);
+}
+
+/// The 1D/2D choice is part of the profile editor (silx
+/// `_DefaultImageStackProfileRoiEditor`), shown once a profile ROI exists.
+#[test]
+fn the_editor_sets_the_profile_dimension() {
+    let (mut h, app) = harness();
+    assert!(
+        h.query_by_label("1D profile is computed on visible image")
+            .is_none()
+    );
+    app.borrow_mut().set_profile_mode(ProfileMode::Horizontal);
+    app.borrow_mut().profile_manager_mut().add_roi(
+        ManagedKind::Roi(ProfileRoiKind::StackHLine),
+        ManagedGeometry::Position(0.5),
+    );
+    h.run();
+    h.get_by_label("1D profile is computed on visible image")
+        .click();
+    h.run();
+    h.get_by_label("2D profile on image stack").click();
     h.run();
     assert_eq!(
         app.borrow().profile_dimension(),
@@ -78,4 +128,35 @@ fn the_toolbar_has_no_show_axis_button() {
         .min
         .x;
     assert!(y_origin < colorbar && colorbar < mask);
+}
+
+/// silx `StackView.__init__` appends the aggregation action to the plot
+/// toolbar, so it sits before the output toolbar (copy, save, print).
+#[test]
+fn the_aggregation_button_ends_the_plot_toolbar_before_the_output_buttons() {
+    let (h, _) = harness();
+    let aggregation = h.get_by_label("Pixel aggregation filter").rect().min.x;
+    let mask = h.get_by_label("Display/hide mask tools").rect().min.x;
+    let copy = h
+        .get_by_label("Copy a snapshot of the plot into the clipboard")
+        .rect()
+        .min
+        .x;
+    let profile = h.get_by_label("Profile tool").rect().min.x;
+    assert!(mask < aggregation && aggregation < copy && copy < profile);
+}
+
+/// silx `StackView.__init__` shows `getIntensityHistogramAction()`, which sits
+/// after the mask button in the plot toolbar.
+#[test]
+fn the_toolbar_shows_the_intensity_histogram_button_after_the_mask() {
+    let (h, _) = harness();
+    let mask = h.get_by_label("Display/hide mask tools").rect().min.x;
+    let histogram = h
+        .get_by_label("Compute image intensity distribution")
+        .rect()
+        .min
+        .x;
+    let aggregation = h.get_by_label("Pixel aggregation filter").rect().min.x;
+    assert!(mask < histogram && histogram < aggregation);
 }

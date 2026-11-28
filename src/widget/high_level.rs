@@ -52,7 +52,9 @@ use crate::widget::profile_manager::{
     ProfileManager, ProfileParams, ProfileRoiId, ProfileRoiKind, ProfileWindows, ScatterItem,
     StackItem,
 };
-use crate::widget::tool_buttons::{AxisScaleToolButton, ProfileOptionToolButton};
+use crate::widget::tool_buttons::{
+    AxisScaleToolButton, ProfileOptionToolButton, ProfileToolButton,
+};
 
 /// Live profile extraction mode (silx profile toolbar).
 ///
@@ -77,6 +79,112 @@ pub enum ProfileMode {
     Cross,
     /// Extract profile averaged/summed over a drawn rectangle.
     Rectangle,
+}
+
+/// The profile modes of a [`ScatterView`] (silx `ScatterProfileToolBar`:
+/// `createScatterActions` then `createScatterSliceActions`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScatterProfileMode {
+    /// Interpolated profile along a horizontal line (silx
+    /// `ProfileScatterHorizontalLineROI`); the first action, so the default.
+    #[default]
+    Horizontal,
+    /// Interpolated profile along a vertical line.
+    Vertical,
+    /// Interpolated profile along a drawn line.
+    Line,
+    /// Horizontal and vertical interpolated profiles through a point.
+    Cross,
+    /// Grid row of a regular scatter, without interpolation.
+    HorizontalSlice,
+    /// Grid column of a regular scatter, without interpolation.
+    VerticalSlice,
+    /// Grid row and column through a point.
+    CrossSlice,
+}
+
+impl ScatterProfileMode {
+    /// Every mode in silx's menu order.
+    pub const ALL: [Self; 7] = [
+        Self::Horizontal,
+        Self::Vertical,
+        Self::Line,
+        Self::Cross,
+        Self::HorizontalSlice,
+        Self::VerticalSlice,
+        Self::CrossSlice,
+    ];
+
+    /// The silx icon of the profile ROI class.
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Horizontal => "shape-horizontal",
+            Self::Vertical => "shape-vertical",
+            Self::Line => "shape-diagonal",
+            Self::Cross => "shape-cross",
+            Self::HorizontalSlice => "slice-horizontal",
+            Self::VerticalSlice => "slice-vertical",
+            Self::CrossSlice => "slice-cross",
+        }
+    }
+
+    /// Action text and tooltip of `ProfileManager.createProfileAction`.
+    fn texts(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Horizontal => (
+                "Define an horizontal line profile",
+                "Enables horizontal line profile selection mode",
+            ),
+            Self::Vertical => (
+                "Define a vertical line profile",
+                "Enables vertical line profile selection mode",
+            ),
+            Self::Line => (
+                "Define a line profile",
+                "Enables line profile selection mode",
+            ),
+            Self::Cross => (
+                "Define a cross profile",
+                "Enables cross profile selection mode",
+            ),
+            Self::HorizontalSlice => (
+                "Define an horizontal data slice profile",
+                "Enables horizontal data slice profile selection mode",
+            ),
+            Self::VerticalSlice => (
+                "Define a vertical data slice profile",
+                "Enables vertical data slice profile selection mode",
+            ),
+            Self::CrossSlice => (
+                "Define a cross data slice profile",
+                "Enables cross data slice profile selection mode",
+            ),
+        }
+    }
+
+    /// What a drag from `start` to `end` creates.
+    fn roi_from_drag(self, start: (f64, f64), end: (f64, f64)) -> (ManagedKind, ManagedGeometry) {
+        use ProfileRoiKind as K;
+        let line = |k| ManagedKind::Roi(k);
+        match self {
+            Self::Horizontal => (line(K::ScatterHLine), ManagedGeometry::Position(end.1)),
+            Self::Vertical => (line(K::ScatterVLine), ManagedGeometry::Position(end.0)),
+            Self::Line => (
+                line(K::ScatterLine),
+                ManagedGeometry::Segment { start, end },
+            ),
+            Self::Cross => (
+                ManagedKind::ScatterCross,
+                ManagedGeometry::Cross(end.0, end.1),
+            ),
+            Self::HorizontalSlice => (line(K::ScatterSliceH), ManagedGeometry::Position(end.1)),
+            Self::VerticalSlice => (line(K::ScatterSliceV), ManagedGeometry::Position(end.0)),
+            Self::CrossSlice => (
+                ManagedKind::ScatterSliceCross,
+                ManagedGeometry::Cross(end.0, end.1),
+            ),
+        }
+    }
 }
 
 /// Popup controls for the median-filter action (silx `MedianFilterDialog`).
@@ -765,6 +873,8 @@ pub struct ToolbarResponse {
     pub profile_width: Option<u32>,
     /// The band method the profile editor asked for.
     pub profile_method: Option<ProfileMethod>,
+    /// The 1D/2D profile type the stack profile editor asked for.
+    pub profile_dimension: Option<StackProfileDimension>,
     /// Curve-style cycle button was clicked (silx `CurveStyleAction`).
     pub curve_style_changed: bool,
     /// Zoom-in button was clicked (silx `ZoomInAction`).
@@ -860,6 +970,8 @@ impl Default for ToolChecks {
             stats: false,
             profile: ProfileMode::None,
             profile_chosen: ProfileMode::Horizontal,
+            profile_modes: IMAGE_PROFILE_MODES,
+            profile_dimension: None,
             profile_clearable: false,
             profile_editable: false,
             profile_available: false,
@@ -882,6 +994,12 @@ struct ToolChecks {
     /// The active profile mode, and the one the profile button toggles back to.
     profile: ProfileMode,
     profile_chosen: ProfileMode,
+    /// The modes the profile menu offers: those of the ROIs the host's profile
+    /// actions create (silx `ProfileToolBar._createProfileActions`).
+    profile_modes: &'static [ProfileMode],
+    /// The profile type the editor edits, for a stack profile only (silx
+    /// `_DefaultImageStackProfileRoiEditor`).
+    profile_dimension: Option<StackProfileDimension>,
     /// Whether there is a profile to clear.
     profile_clearable: bool,
     /// Whether a profile ROI exists for the editor to edit.
@@ -892,6 +1010,27 @@ struct ToolChecks {
     profile_width: u32,
     profile_method: ProfileOptionToolButton,
 }
+
+/// The profile modes of silx `ProfileToolBar` (`_createProfileActions`).
+const IMAGE_PROFILE_MODES: &[ProfileMode] = &[
+    ProfileMode::Horizontal,
+    ProfileMode::Vertical,
+    ProfileMode::Line,
+    ProfileMode::DirectedLine,
+    ProfileMode::Cross,
+];
+
+/// The profile modes of silx `Profile3DToolBar` (`_createProfileActions`): no
+/// directed line.
+const STACK_PROFILE_MODES: &[ProfileMode] = &[
+    ProfileMode::Horizontal,
+    ProfileMode::Vertical,
+    ProfileMode::Line,
+    ProfileMode::Cross,
+];
+
+/// Actions a window appends to its plot toolbar; they may read the plot.
+type PlotToolsSlot<'a> = &'a mut dyn FnMut(&mut egui::Ui, &PlotWidget);
 
 /// Which silx window the toolbar follows: `PlotWindow` defaults, `Plot1D` or
 /// `Plot2D` (`PlotWindow.py`).
@@ -904,6 +1043,10 @@ enum ToolbarKind {
     /// `StackView`: a `PlotWindow` with the image tools, so no `Plot2D`
     /// show-axis action.
     Stack,
+    /// `ImageView`: a `PlotWindow` with the image tools and the mask button; the
+    /// show-axis and colorbar actions are `Plot2D`'s only, so they sit in the
+    /// "…" menu.
+    ImageView,
     /// `CompareImages`: interactive mode, `ImageToolBar`, then the compare
     /// buttons; everything else is in the options menu.
     Compare,
@@ -915,7 +1058,7 @@ impl ToolbarKind {
     fn log_icons(self) -> (ToolbarIcon, ToolbarIcon) {
         match self {
             Self::Window => (ToolbarIcon::LogX, ToolbarIcon::LogY),
-            Self::Curves | Self::Image | Self::Stack | Self::Compare => {
+            Self::Curves | Self::Image | Self::Stack | Self::ImageView | Self::Compare => {
                 (ToolbarIcon::ScaleX, ToolbarIcon::ScaleY)
             }
         }
@@ -942,7 +1085,7 @@ impl ToolbarKind {
                 ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY,
                 Grid, CurveStyle, MinorGrid, Cursor,
             ],
-            Self::Stack => &[
+            Self::Stack | Self::ImageView => &[
                 ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY,
                 Grid, CurveStyle, MinorGrid, Cursor, ShowAxis,
             ],
@@ -1198,21 +1341,6 @@ fn reset_zoom_affordance(x_autoscale: bool, y_autoscale: bool) -> (bool, &'stati
         _ => "Auto-scale the graph",
     };
     (x_autoscale || y_autoscale, tooltip)
-}
-
-/// One profile-mode toggle: the silx ROI icon when silx has one for the mode
-/// (`shape-horizontal`/`-vertical`/`-diagonal`), else its text.
-fn profile_mode_button(
-    ui: &mut egui::Ui,
-    mode: &mut ProfileMode,
-    this: ProfileMode,
-    icon: Option<&'static str>,
-    text: &str,
-    tooltip: &str,
-) {
-    if icons::icon_or_text_button(ui, icon, text, *mode == this, tooltip).clicked() {
-        *mode = this;
-    }
 }
 
 /// The silx icon of the profile mode the profile button shows (silx
@@ -3354,6 +3482,9 @@ struct ItemRecord {
     /// resolved over its values (silx `Scatter.getColormap`); the side
     /// colorbar shows it while the scatter is active and no image is.
     scatter_colormap: Option<Colormap>,
+    /// The colormap as the caller set it (autoscale flags and all), which the
+    /// colormap dialog edits; `scatter_colormap` is its pinned rendering copy.
+    scatter_user_colormap: Option<Colormap>,
     /// Retained raw data for live stats/fit consumers; `None` for items whose
     /// data is not retained (RGBA images, triangles, shapes, markers).
     data: Option<RetainedItemData>,
@@ -3753,9 +3884,6 @@ pub struct PlotWidget {
     image_toolbar: crate::widget::toolbars::ImageToolBar,
     /// Which silx window's toolbar layout [`Self::show_toolbar`] follows.
     toolbar_kind: ToolbarKind,
-    /// Whether the image toolbar draws the profile tools; a host with its own
-    /// profile toolbar (silx `Profile3DToolBar` on `StackView`) turns them off.
-    image_profile_tools: bool,
     /// silx `ZoomModeAction.isAxesMenuEnabled` (default off; `Plot1D` turns it on).
     axes_menu_enabled: bool,
     /// The save dialog's registered name filters (silx `SaveAction._filters`).
@@ -3865,7 +3993,6 @@ impl PlotWidget {
             last_pixels_per_point: 1.0,
             image_toolbar: crate::widget::toolbars::ImageToolBar::new(),
             toolbar_kind: ToolbarKind::default(),
-            image_profile_tools: true,
             axes_menu_enabled: false,
             file_filters: Default::default(),
             tool_checked: ToolChecks::default(),
@@ -5050,6 +5177,7 @@ impl PlotWidget {
             y_label: None,
             stats,
             scatter_colormap: None,
+            scatter_user_colormap: None,
             data: None,
             data_revision: 0,
             rgba: None,
@@ -5098,6 +5226,7 @@ impl PlotWidget {
                 y_label: None,
                 stats,
                 scatter_colormap: None,
+                scatter_user_colormap: None,
                 data: None,
                 data_revision: 0,
                 rgba: None,
@@ -5677,7 +5806,7 @@ impl PlotWidget {
     ) -> ItemHandle {
         assert_eq!(x.len(), y.len(), "one y per scatter point");
         assert_eq!(values.len(), x.len(), "one value per scatter point");
-        let colormap = colormap.unwrap_or(&self.default_colormap);
+        let colormap = &colormap.unwrap_or(&self.default_colormap).clone();
         let (_, rendering) = scatter_rendering_colormap(colormap, values);
         let colors = point_colors(values, &rendering, None);
         let mut spec = scatter_points_spec(x, y, &colors);
@@ -5691,6 +5820,7 @@ impl PlotWidget {
         let handle = self.add_curve_spec_retaining(spec, PlotItemKind::Scatter, Some(retained));
         if let Some(record) = self.item_record_mut(handle) {
             record.scatter_colormap = Some(rendering);
+            record.scatter_user_colormap = Some(colormap.clone());
         }
         self.sync_colorbar_source();
         handle
@@ -7983,7 +8113,7 @@ impl PlotWidget {
     /// Draw an egui-native plot toolbar.
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
         self.toolbar_with_options(ui, None, |this, ui, out| {
-            this.show_toolbar_controls(ui, out, None)
+            this.show_toolbar_controls(ui, out, None, None)
         })
         .0
     }
@@ -7997,13 +8127,27 @@ impl PlotWidget {
         tools: &mut dyn FnMut(&mut egui::Ui),
     ) -> ToolbarResponse {
         self.toolbar_with_options(ui, None, |this, ui, out| {
-            this.show_toolbar_controls(ui, out, Some(&mut *tools))
+            this.show_toolbar_controls(ui, out, None, Some(&mut *tools))
         })
         .0
     }
 
-    /// [`Self::show_toolbar_inserting`] with `menu` drawn at the end of the
-    /// options menu, for the rsplot buttons silx does not show.
+    /// The standard toolbar with `plot_tools` appended to the plot toolbar,
+    /// ahead of the output toolbar.
+    pub(crate) fn show_toolbar_stacked(
+        &mut self,
+        ui: &mut egui::Ui,
+        plot_tools: PlotToolsSlot<'_>,
+    ) -> ToolbarResponse {
+        self.toolbar_with_options(ui, None, |this, ui, out| {
+            this.show_toolbar_controls(ui, out, Some(&mut *plot_tools), None)
+        })
+        .0
+    }
+
+    /// The standard toolbar with `tools` appended to the plot toolbar (silx
+    /// `ImageView` adds its actions after the mask) and `menu` drawn at the
+    /// end of the options menu, for the rsplot buttons silx does not show.
     pub(crate) fn show_toolbar_split(
         &mut self,
         ui: &mut egui::Ui,
@@ -8011,7 +8155,7 @@ impl PlotWidget {
         menu: &mut dyn FnMut(&mut egui::Ui),
     ) -> ToolbarResponse {
         self.toolbar_with_options(ui, Some(menu), |this, ui, out| {
-            this.show_toolbar_controls(ui, out, Some(&mut *tools))
+            this.show_toolbar_controls(ui, out, Some(&mut |ui, _| tools(ui)), None)
         })
         .0
     }
@@ -8080,7 +8224,7 @@ impl PlotWidget {
         mut add_contents: impl FnMut(&mut egui::Ui, &mut Self) -> R,
     ) -> (ToolbarResponse, R) {
         self.toolbar_with_options(ui, None, |this, ui, out| {
-            this.show_toolbar_controls(ui, out, None);
+            this.show_toolbar_controls(ui, out, None, None);
             icons::toolbar_separator(ui);
             add_contents(ui, this)
         })
@@ -8094,7 +8238,7 @@ impl PlotWidget {
         menu: &mut dyn FnMut(&mut egui::Ui),
     ) -> ToolbarResponse {
         self.toolbar_with_options(ui, Some(menu), |this, ui, out| {
-            this.show_toolbar_controls(ui, out, None)
+            this.show_toolbar_controls(ui, out, None, None)
         })
         .0
     }
@@ -8124,6 +8268,7 @@ impl PlotWidget {
         &mut self,
         ui: &mut egui::Ui,
         out: &mut ToolbarResponse,
+        plot_tools: Option<PlotToolsSlot<'_>>,
         inserted: Option<&mut dyn FnMut(&mut egui::Ui)>,
     ) {
         use crate::widget::toolbars::{CurveToolBar, InteractiveModeToolBar, OutputToolBar};
@@ -8152,6 +8297,10 @@ impl PlotWidget {
                     self.show_toolbar_item(ui, item, out);
                 }
             }
+            ToolbarKind::ImageView => {
+                image.draw(ui, self, out);
+                self.show_toolbar_item(ui, ToolbarItem::Mask, out);
+            }
             ToolbarKind::Image => {
                 image.draw(ui, self, out);
                 for item in [
@@ -8164,20 +8313,30 @@ impl PlotWidget {
             }
         }
         self.image_toolbar = image;
-        icons::toolbar_separator(ui);
+        // Actions a window appends to its own "Plot" toolbar (silx
+        // `toolBar().addAction`), ahead of the output toolbar.
+        if let Some(plot_tools) = plot_tools {
+            plot_tools(ui, self);
+        }
+        // silx's CompareImages window has no output toolbar, hence no gap for it.
         if kind != ToolbarKind::Compare {
+            icons::toolbar_separator(ui);
             OutputToolBar::new().draw(ui, self, out);
         }
         if let Some(tools) = inserted {
             icons::toolbar_separator(ui);
             tools(ui);
         }
-        if kind == ToolbarKind::Image && self.image_profile_tools {
+        if matches!(
+            kind,
+            ToolbarKind::Image | ToolbarKind::Stack | ToolbarKind::ImageView
+        ) {
             icons::toolbar_separator(ui);
+            // silx `ProfileToolBar`: the mode menu, the editor, then clear.
             for item in [
                 ToolbarItem::Profile,
-                ToolbarItem::ProfileClear,
                 ToolbarItem::ProfileEditor,
+                ToolbarItem::ProfileClear,
             ] {
                 self.show_toolbar_item(ui, item, out);
             }
@@ -8627,13 +8786,7 @@ impl PlotWidget {
                     .inner;
                 egui::Popup::menu(&arrow).show(|ui| {
                     ui.horizontal(|ui| {
-                        for mode in [
-                            ProfileMode::Horizontal,
-                            ProfileMode::Vertical,
-                            ProfileMode::Line,
-                            ProfileMode::DirectedLine,
-                            ProfileMode::Cross,
-                        ] {
+                        for &mode in self.tool_checked.profile_modes {
                             let Some((text, tooltip)) = profile_mode_texts(mode) else {
                                 continue;
                             };
@@ -8678,6 +8831,17 @@ impl PlotWidget {
                         let mut button = self.tool_checked.profile_method;
                         if let Some(method) = button.ui(ui) {
                             out.profile_method = Some(method);
+                        }
+                        if let Some(dimension) = self.tool_checked.profile_dimension {
+                            let mut button = ProfileToolButton::new();
+                            button.set_dimension(match dimension {
+                                StackProfileDimension::OneD => 1,
+                                StackProfileDimension::TwoD => 2,
+                            });
+                            out.profile_dimension = button.ui(ui).map(|dim| match dim {
+                                2 => StackProfileDimension::TwoD,
+                                _ => StackProfileDimension::OneD,
+                            });
                         }
                     });
                 }
@@ -9583,18 +9747,54 @@ impl PlotWidget {
     /// The colormap the colormap dialog edits (silx `ColormapAction`): the
     /// active image's, else the plot default.
     pub(crate) fn dialog_colormap(&self) -> Colormap {
-        self.active
+        let image = self
+            .active
             .image
-            .and_then(|handle| self.image_colormap(handle))
+            .and_then(|handle| self.image_colormap(handle));
+        // silx `ColormapAction._updateColormap`: with no image, the active
+        // scatter's colormap.
+        let scatter = || {
+            let record = self.item_record(self.active.scatter?)?;
+            record.scatter_user_colormap.as_ref()
+        };
+        image
+            .or_else(scatter)
             .unwrap_or(&self.default_colormap)
             .clone()
     }
 
     /// Write back what [`Self::dialog_colormap`] loaded.
     pub(crate) fn set_dialog_colormap(&mut self, colormap: Colormap) {
-        if !self.edit_active_image_colormap(|cm| *cm = colormap.clone()) {
-            self.set_default_colormap(colormap);
+        if self.edit_active_image_colormap(|cm| *cm = colormap.clone()) {
+            return;
         }
+        if self.active.image.is_none() && self.edit_active_scatter_colormap(&colormap) {
+            return;
+        }
+        self.set_default_colormap(colormap);
+    }
+
+    /// Recolour the active scatter's points with `colormap` (silx
+    /// `Scatter.setColormap`); `false` when there is no such scatter.
+    fn edit_active_scatter_colormap(&mut self, colormap: &Colormap) -> bool {
+        let Some(handle) = self.active.scatter else {
+            return false;
+        };
+        let Some(RetainedItemData::Scatter { values, .. }) = self.retained_data(handle) else {
+            return false;
+        };
+        let values = values.to_vec();
+        let Some(mut curve) = self.record_curve_data(handle).cloned() else {
+            return false;
+        };
+        let (_, rendering) = scatter_rendering_colormap(colormap, &values);
+        curve.colors = Some(point_colors(&values, &rendering, None));
+        self.update_curve_data(handle, &curve);
+        if let Some(record) = self.item_record_mut(handle) {
+            record.scatter_user_colormap = Some(colormap.clone());
+        }
+        self.set_scatter_colormap(handle, rendering);
+        true
     }
 
     /// Re-upload the active scalar image with `edit` applied to its colormap,
@@ -10342,6 +10542,11 @@ impl PlotWidget {
         self.set_roi_color(index, Color32::RED);
         self.set_roi_line_style(index, RoiLineStyle::Dashed);
         self.set_roi_line_gap_color(index, Some(Color32::WHITE));
+        self.set_roi_label_style(
+            index,
+            Some(Color32::BLACK),
+            Some(Color32::from_rgba_unmultiplied(255, 255, 255, 0x60)),
+        );
     }
 
     /// silx `__interactiveModeFinished`: once the interaction is no longer the
@@ -10457,6 +10662,23 @@ impl PlotWidget {
     pub fn set_roi_line_gap_color(&mut self, index: usize, gap_color: Option<Color32>) {
         self.update_roi(index, ItemChangedType::LineGapColor, |r| {
             std::mem::replace(&mut r.gap_color, gap_color) != gap_color
+        });
+    }
+
+    /// Set the colour and background of the name label of the ROI at `index`
+    /// (silx label handle `setColor`/`setBackgroundColor`); `None` keeps the ROI
+    /// colour / no background. An out-of-range index is ignored.
+    pub fn set_roi_label_style(
+        &mut self,
+        index: usize,
+        color: Option<Color32>,
+        background: Option<Color32>,
+    ) {
+        self.update_roi(index, ItemChangedType::Text, |r| {
+            let changed = r.label_color != color || r.label_background != background;
+            r.label_color = color;
+            r.label_background = background;
+            changed
         });
     }
 
@@ -13117,10 +13339,32 @@ impl ProfileHost {
             .collect()
     }
 
+    /// The geometry of the ROI the drag positions.
+    fn roi_geometry(&self) -> Option<ManagedGeometry> {
+        self.manager.geometry(self.roi?.0)
+    }
+
     /// The ROI as the overlay draws it (see [`overlay_roi_of`]).
     fn overlay_roi(&self) -> Option<Roi> {
         let (id, kind) = self.roi?;
         overlay_roi_of(kind, self.manager.geometry(id)?)
+    }
+
+    /// Every root ROI of the manager as the overlay draws it, with its colour
+    /// and name (silx draws each ROI of the manager, not only the one being
+    /// dragged). The lines of a cross are drawn by the cross.
+    fn overlay_rois(&self) -> Vec<(Roi, egui::Color32, String)> {
+        self.manager
+            .rois()
+            .into_iter()
+            .filter(|&id| self.manager.focus_proxy(id).is_none())
+            .filter_map(|id| {
+                let roi = overlay_roi_of(self.manager.kind(id)?, self.manager.geometry(id)?)?;
+                let [r, g, b, a] = self.manager.color(id)?;
+                let name = self.manager.name(id)?.to_owned();
+                Some((roi, egui::Color32::from_rgba_unmultiplied(r, g, b, a), name))
+            })
+            .collect()
     }
 
     /// Follow the windows the user closed, open and update those the manager's
@@ -13244,9 +13488,10 @@ impl ProfileTool {
             {
                 self.host.place(kind, geometry);
             }
-            if let Some(roi) = self.host.overlay_roi() {
+            for (roi, color, name) in self.host.overlay_rois() {
+                let painter = ui.painter_at(t.area);
                 draw_profile_roi_overlay(
-                    &ui.painter_at(t.area),
+                    &painter,
                     t,
                     &roi,
                     OverlayImage {
@@ -13255,9 +13500,19 @@ impl ProfileTool {
                         dims,
                     },
                     self.host.params.line_width,
-                    egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
+                    egui::Stroke::new(1.5_f32, color),
                     self.mode,
                 );
+                // silx's line marker carries the ROI name at its right end /
+                // top end, in the ROI colour.
+                let marker = match roi {
+                    Roi::HRange { y } => Some(Roi::HLine { y: y.0 }),
+                    Roi::VRange { x } => Some(Roi::VLine { x: x.0 }),
+                    _ => None,
+                };
+                if let Some(marker) = marker {
+                    crate::widget::chrome::draw_roi_name(&painter, t, &marker, &name, color);
+                }
             }
         } else {
             self.host.drag_start = None;
@@ -13733,6 +13988,8 @@ impl Plot2D {
             stats: false,
             profile: self.profile.mode,
             profile_chosen: self.profile.chosen,
+            profile_modes: IMAGE_PROFILE_MODES,
+            profile_dimension: None,
             profile_clearable: self.profile.mode != ProfileMode::None
                 || self.profile.host.has_profile(),
             profile_editable: self.profile.host.has_profile(),
@@ -13775,22 +14032,27 @@ impl Plot2D {
         }
     }
 
-    /// The toolbar and its tool windows except the colormap dialog, which a
-    /// host that owns the displayed colormap (`ComplexImageView`) draws itself.
-    /// [`Self::show_toolbar`] with `tools` between the output buttons and the
-    /// profile tools.
-    fn show_toolbar_inserting(
+    /// [`PlotWidget::show_toolbar_stacked`] with the tool checks refreshed and
+    /// then adjusted by `checks` (a host with a profile tool of its own).
+    fn show_toolbar_stacked(
         &mut self,
         ui: &mut egui::Ui,
-        tools: &mut dyn FnMut(&mut egui::Ui),
+        plot_tools: &mut dyn FnMut(&mut egui::Ui),
+        checks: impl FnOnce(&mut ToolChecks),
     ) -> ToolbarResponse {
         self.inner.tool_checked = self.tool_checks();
-        let out = self.inner.show_toolbar_inserting(ui, tools);
+        checks(&mut self.inner.tool_checked);
+        // silx `StackView` shows `PixelIntensitiesHistoAction` after the mask.
+        let histogram = &mut self.pixel_histogram;
+        let out = self.inner.show_toolbar_stacked(ui, &mut |ui, plot| {
+            histogram.toolbar_button(ui, true, |widget| widget.set_selected_item(plot));
+            plot_tools(ui);
+        });
         self.finish_toolbar(ui, &out);
         out
     }
 
-    /// [`Self::show_toolbar_inserting`] with `menu` in the options menu.
+    /// [`PlotWidget::show_toolbar_split`] with the tool checks refreshed.
     fn show_toolbar_split(
         &mut self,
         ui: &mut egui::Ui,
@@ -15056,8 +15318,10 @@ impl CompareImages {
     /// the tests.
     pub fn show_status_bar(&self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            // silx `layout().setSpacing(0)`: the panels touch.
+            // silx `layout().setSpacing(0)`; QStatusBar's own 2 px margin and 6 px gap
+            // are added around the fields.
             ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(2.0);
             let (a_text, b_text) = self.status_bar_texts(self.cursor);
             let (a_tip, b_tip) = self.status_bar_tooltips(self.cursor);
             sunken_panel(ui, a_text, Some(a_tip).filter(|t| !t.is_empty()));
@@ -15092,7 +15356,8 @@ impl CompareImages {
             Some(text) => text,
             None => "NA".to_owned(),
         };
-        let b_text = if self.data_b.is_empty() {
+        // silx `getRawPixelData` gives B a string (shown as `NA`) in AUTO.
+        let b_text = if self.data_b.is_empty() || self.alignment == CompareAlignment::Auto {
             "NA".to_owned()
         } else {
             self.status_pixel(
@@ -15109,17 +15374,20 @@ impl CompareImages {
 
     /// The tooltips of the `ImageA:` / `ImageB:` fields at `cursor`: silx
     /// `getRawPixelData` returns a string for a missing image (`No image A` /
-    /// `No image B`), which the status bar shows as `NA` with that tooltip;
-    /// every other case has none.
+    /// `No image B`, `Not implemented with sift` for B in AUTO), which the status
+    /// bar shows as `NA` with that tooltip; every other case has none.
     pub fn status_bar_tooltips(&self, cursor: Option<[f64; 2]>) -> (String, String) {
         let tip = |data: &[f32], text: &str| match cursor {
             Some(_) if data.is_empty() => text.to_owned(),
             _ => String::new(),
         };
-        (
-            tip(&self.data_a, "No image A"),
-            tip(&self.data_b, "No image B"),
-        )
+        let b_tip = if !self.data_b.is_empty() && self.alignment == CompareAlignment::Auto {
+            // silx `getRawPixelData`: image B is not read back in AUTO.
+            tip(&[], "Not implemented with sift")
+        } else {
+            tip(&self.data_b, "No image B")
+        };
+        (tip(&self.data_a, "No image A"), b_tip)
     }
 
     /// One readout value (silx `_formatData`): `R:%d G:%d B:%d A:%d` for an
@@ -15592,27 +15860,45 @@ fn isclose(a: f64, b: f64, atol: f64) -> bool {
 }
 
 /// A status-bar field in a sunken `QFrame.WinPanel` (silx
-/// `CompareImagesStatusBar`): the text inside a two-tone bevel, dark on the
-/// top and left edges, light on the bottom and right.
+/// `CompareImagesStatusBar`): a 21 px tall, 2 px frame in Qt's four colours
+/// (measured on a 239 panel: outer top/left 2/3, inner top/left 100/202,
+/// inner bottom/right 100/118, outer bottom/right `lighter(150)`), Qt painting
+/// the bottom/right polyline last.
 fn sunken_panel(ui: &mut egui::Ui, text: String, tooltip: Option<String>) {
-    let visuals = &ui.visuals().widgets.noninteractive;
-    let dark = egui::Stroke::new(1.0, visuals.bg_stroke.color);
-    let light = egui::Stroke::new(1.0, visuals.bg_fill.gamma_multiply(1.6));
+    let bg = ui.visuals().panel_fill;
+    let scale = |num: u32, den: u32| {
+        let f = |v: u8| ((u32::from(v) * num + den / 2) / den).min(255) as u8;
+        egui::Color32::from_rgb(f(bg.r()), f(bg.g()), f(bg.b()))
+    };
     let inner = egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(4, 2))
+        .inner_margin(egui::Margin::symmetric(6, 0))
         .show(ui, |ui| {
-            let response = ui.label(text);
-            match tooltip {
-                Some(tip) => response.on_hover_text(tip),
-                None => response,
-            }
+            ui.set_min_height(21.0);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let response = ui.label(text);
+                match tooltip {
+                    Some(tip) => response.on_hover_text(tip),
+                    None => response,
+                }
+            })
         });
     let r = inner.response.rect;
     let p = ui.painter();
-    p.line_segment([r.left_top(), r.right_top()], dark);
-    p.line_segment([r.left_top(), r.left_bottom()], dark);
-    p.line_segment([r.left_bottom(), r.right_bottom()], light);
-    p.line_segment([r.right_top(), r.right_bottom()], light);
+    for (inset, tl, br) in [
+        (0.0, scale(2, 3), scale(3, 2)),
+        (1.0, scale(100, 202), scale(100, 118)),
+    ] {
+        let q = r.shrink(inset);
+        let strip = |min: egui::Pos2, max: egui::Pos2, c| {
+            p.rect_filled(egui::Rect::from_min_max(min, max), 0.0, c);
+        };
+        strip(q.left_top(), egui::pos2(q.right(), q.top() + 1.0), tl);
+        strip(q.left_top(), egui::pos2(q.left() + 1.0, q.bottom()), tl);
+        strip(egui::pos2(q.left(), q.bottom() - 1.0), q.right_bottom(), br);
+        strip(egui::pos2(q.right() - 1.0, q.top()), q.right_bottom(), br);
+    }
+    // The 6 px QStatusBar item gap between fields.
+    ui.add_space(6.0);
 }
 
 /// The status-bar "Align:" summary of a SIFT affine, mirroring silx
@@ -15653,12 +15939,11 @@ fn align_summary(t: &AffineTransformation) -> String {
 /// The detailed per-component tooltip for a SIFT affine, mirroring silx
 /// `CompareImagesStatusBar` (`Translation x/y` in px, `Scale x/y`, `Rotation`
 /// in degrees), one line per component that differs from identity, or
-/// `"No transformation"` when none do. silx gates the `Translation x` line on
-/// `ty` — a transcription slip; rsplot gates it on `tx` so the x line tracks the
-/// x translation.
+/// `"No transformation"` when none do. Like silx, the `Translation x` line is
+/// gated on `ty` (silx's own slip, kept for parity).
 fn align_tooltip(t: &AffineTransformation) -> String {
     let mut lines = Vec::new();
-    if !isclose(t.tx, 0.0, 1e-8) {
+    if !isclose(t.ty, 0.0, 1e-8) {
         lines.push(format!("Translation x: {:.3}px", t.tx));
     }
     if !isclose(t.ty, 0.0, 1e-8) {
@@ -15925,6 +16210,36 @@ fn image_view_profile_values(
 /// colormap-contrasting magenta), mirroring silx drawing the active profile ROI
 /// on the plot so the extracted row/column/line is visible in place.
 const PROFILE_OVERLAY_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 64, 192);
+
+/// Draw a scatter line or slice profile ROI: a horizontal or vertical line
+/// across the data area, or both for a cross.
+fn draw_scatter_profile_overlay(
+    painter: &egui::Painter,
+    t: &Transform,
+    kind: ManagedKind,
+    geometry: ManagedGeometry,
+    stroke: egui::Stroke,
+) {
+    use ProfileRoiKind as K;
+    let hline = |y: f64| painter.hline(t.area.x_range(), t.data_to_pixel(t.x.min, y).y, stroke);
+    let vline = |x: f64| painter.vline(t.data_to_pixel(x, t.y.min).x, t.area.y_range(), stroke);
+    match (kind, geometry) {
+        (ManagedKind::Roi(K::ScatterHLine | K::ScatterSliceH), ManagedGeometry::Position(y)) => {
+            hline(y);
+        }
+        (ManagedKind::Roi(K::ScatterVLine | K::ScatterSliceV), ManagedGeometry::Position(x)) => {
+            vline(x);
+        }
+        (
+            ManagedKind::ScatterCross | ManagedKind::ScatterSliceCross,
+            ManagedGeometry::Cross(x, y),
+        ) => {
+            hline(y);
+            vline(x);
+        }
+        _ => {}
+    }
+}
 
 /// Draw a profile ROI on the plot's data area, mirroring silx's on-plot profile
 /// ROI (`tools/profile/rois.py`): a full-span line at the row / column, plus —
@@ -16320,6 +16635,7 @@ impl ImageView {
     /// the same egui frame.
     pub fn new(render_state: &RenderState, image_id: PlotId) -> Self {
         let mut image_plot = Plot2D::new(render_state, image_id);
+        image_plot.inner.toolbar_kind = ToolbarKind::ImageView;
         image_plot.set_graph_cursor(true);
         // silx `ImageView` is a `PlotWindow`, which keeps the PlotWidget default
         // "X"/"Y" axis labels.
@@ -16339,9 +16655,8 @@ impl ImageView {
         image_plot.set_default_colormap(colormap.clone());
 
         // Side profile plots mirror silx `_SideHistogram` (ImageView.py:168): a
-        // bare plot with no graph title, no axis labels, and no grid so the full
-        // strip is the profile curve — `Plot1D::new` defaults a title-less plot
-        // with "X"/"Y" labels and a major grid, so those are cleared here. A 10%
+        // bare `PlotWidget` that keeps the default "X"/"Y" axis labels
+        // (PlotWidget.py:445-449) but has no grid, so the grid is cleared. A 10%
         // data margin is set on the independent "sum" axis (silx `setDataMargins`,
         // ImageView.py:464/477) so the profile peak does not touch the frame
         // edge. The "sum" axis is histo_h's Y and histo_v's X; the other axis is
@@ -16349,8 +16664,6 @@ impl ImageView {
         let mut histo_h = Plot1D::new(render_state, image_id + 2);
         // silx `_SideHistogram` is a bare `PlotWidget`: no position bar.
         histo_h.set_position_visible(false);
-        histo_h.clear_graph_x_label();
-        histo_h.clear_graph_y_label(YAxis::Left);
         histo_h.set_graph_grid(false);
         histo_h.plot_mut().set_data_margins(DataMargins {
             x_min: 0.0,
@@ -16362,8 +16675,6 @@ impl ImageView {
         let mut histo_v = Plot1D::new(render_state, image_id + 3);
         // silx `_SideHistogram` is a bare `PlotWidget`: no position bar.
         histo_v.set_position_visible(false);
-        histo_v.clear_graph_x_label();
-        histo_v.clear_graph_y_label(YAxis::Left);
         histo_v.set_graph_grid(false);
         histo_v.plot_mut().set_data_margins(DataMargins {
             x_min: 0.1,
@@ -17819,10 +18130,14 @@ pub struct ScatterView {
     /// Whether the interactive line-profile tool is armed. While armed, a
     /// primary drag on the scatter positions a [`ProfileRoiKind::ScatterLine`].
     profile_mode: bool,
+    /// The mode an armed profile tool creates ROIs for (silx `MultiModeAction`).
+    profile_scatter_mode: ScatterProfileMode,
     /// The toolbar's pixel-intensity histogram window.
     pixel_histogram: PixelHistogramWindow,
     /// Whether the mask panel is shown (silx `_maskDock`, hidden at start).
     mask_open: bool,
+    /// The dialog the toolbar's colormap button opens (silx `ColormapAction`).
+    colormap_dialog: crate::widget::colormap_dialog::ColormapDialog,
 }
 
 impl ScatterView {
@@ -17834,6 +18149,7 @@ impl ScatterView {
     pub fn new(render_state: &RenderState, id: PlotId) -> Self {
         let mut inner = PlotWidget::new(render_state, id);
         inner.set_graph_cursor(true);
+        inner.backend.plot_mut().colorbar_background = Some(Color32::WHITE);
         inner.set_graph_x_label("X");
         inner.set_graph_y_label("Y", YAxis::Left);
         // silx `__createEmptyScatter`: the scatter item always exists.
@@ -17859,9 +18175,59 @@ impl ScatterView {
             cursor: None,
             profile: ProfileHost::new(render_state, id),
             profile_mode: false,
+            profile_scatter_mode: ScatterProfileMode::default(),
             pixel_histogram: PixelHistogramWindow::new(render_state, id),
             mask_open: false,
+            colormap_dialog: crate::widget::colormap_dialog::ColormapDialog::for_plot(id),
         }
+    }
+
+    /// Whether the colormap dialog is shown (silx `ColormapAction`, checked
+    /// while the dialog is visible).
+    pub fn colormap_dialog_open(&self) -> bool {
+        self.colormap_dialog.open
+    }
+
+    /// Show or hide the colormap dialog.
+    pub fn set_colormap_dialog_open(&mut self, open: bool) {
+        self.colormap_dialog.open = open;
+    }
+
+    /// The colormap dialog this view owns.
+    pub fn colormap_dialog(&self) -> &crate::widget::colormap_dialog::ColormapDialog {
+        &self.colormap_dialog
+    }
+
+    /// The colormap the scatter shows, else the plot default (silx
+    /// `ColormapAction._updateColormap` on the active scatter).
+    fn scatter_dialog_colormap(&self) -> Colormap {
+        self.colormap
+            .clone()
+            .unwrap_or_else(|| self.inner.default_colormap().clone())
+    }
+
+    /// Draw the colormap dialog over the scatter values; an edit goes to the
+    /// scatter's colormap (silx `ColormapDialog.setItem(scatter)`).
+    fn show_colormap_dialog(&mut self, ui: &mut egui::Ui) {
+        if !self.colormap_dialog.open {
+            return;
+        }
+        if self.colormap_dialog.opening() {
+            let colormap = self.scatter_dialog_colormap();
+            self.colormap_dialog.set_colormap(&colormap);
+        }
+        let values: Option<Vec<f64>> = self.points.as_ref().map(|(_, _, v)| v.to_vec());
+        let source = crate::widget::colormap_dialog::ColormapSource {
+            pixels: values.as_deref(),
+            image_width: values.as_ref().map_or(0, Vec::len),
+            ..Default::default()
+        };
+        let mut dialog = std::mem::take(&mut self.colormap_dialog);
+        let mut colormap = self.scatter_dialog_colormap();
+        if dialog.show_colormap(ui.ctx(), &mut colormap, &source) {
+            self.set_colormap(colormap);
+        }
+        self.colormap_dialog = dialog;
     }
 
     /// Whether the mask panel is shown (silx `_maskAction` checked state).
@@ -18116,6 +18482,20 @@ impl ScatterView {
         self.profile_mode
     }
 
+    /// The mode the profile tool creates ROIs for (silx `MultiModeAction`
+    /// current action).
+    pub fn profile_scatter_mode(&self) -> ScatterProfileMode {
+        self.profile_scatter_mode
+    }
+
+    /// Choose the profile mode and arm the tool (silx: picking an action of the
+    /// profile menu).
+    pub fn set_profile_scatter_mode(&mut self, mode: ScatterProfileMode) {
+        self.profile_scatter_mode = mode;
+        self.profile.drag_start = None;
+        self.set_profile_mode(true);
+    }
+
     /// Arm or disarm the interactive line-profile tool (silx
     /// `ScatterProfileToolBar`'s profile ROI). While armed, a primary drag across
     /// the scatter samples a line profile between its data-space endpoints and
@@ -18158,10 +18538,8 @@ impl ScatterView {
         );
         if self.profile_mode && self.points.is_some() {
             if let Some((start, end)) = self.profile.drag(plot_response) {
-                self.profile.place(
-                    ManagedKind::Roi(ProfileRoiKind::ScatterLine),
-                    ManagedGeometry::Segment { start, end },
-                );
+                let (kind, geometry) = self.profile_scatter_mode.roi_from_drag(start, end);
+                self.profile.place(kind, geometry);
             }
             if let Some(roi) = self.profile.overlay_roi() {
                 // A free line: no aligned band, so identity dims and unit width.
@@ -18173,6 +18551,16 @@ impl ScatterView {
                     1,
                     egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
                     ProfileMode::Line,
+                );
+            } else if let Some((_, kind)) = self.profile.roi
+                && let Some(geometry) = self.profile.roi_geometry()
+            {
+                draw_scatter_profile_overlay(
+                    &ui.painter_at(t.area),
+                    t,
+                    kind,
+                    geometry,
+                    egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
                 );
             }
         } else {
@@ -18563,18 +18951,18 @@ impl ScatterView {
         self.cursor
     }
 
-    /// Show the silx `ScatterView` position-info bar below the plot: the `X`,
+    /// Draw the silx `ScatterView` position-info bar below the plot: the `X`,
     /// `Y`, `Data`, `Index` columns, snapping to the scatter point under the
     /// cursor (silx ScatterView.py:90-101 + `_pickScatterData`).
     ///
-    /// Pass the [`PlotResponse`] returned by [`Self::show`] this frame: the
-    /// cursor is updated from its pointer event and the pick is done in pixel
-    /// space through its display [`Transform`](crate::Transform) (so the snap radius is constant on
+    /// `response` is this frame's plot response: the cursor is updated from its
+    /// pointer event and the pick is done in pixel space through its display
+    /// [`Transform`](crate::Transform) (so the snap radius is constant on
     /// screen regardless of zoom). When a point is within
     /// `SCATTER_PICK_RADIUS_PX` of the cursor, `X`/`Y` snap to it and
     /// `Data`/`Index` show its value/index; otherwise `X`/`Y` show the cursor
     /// coordinates and `Data`/`Index` show `"-"`.
-    pub fn show_position_info(&mut self, ui: &mut egui::Ui, response: &PlotResponse) {
+    fn show_position_info(&mut self, ui: &mut egui::Ui, response: &PlotResponse) {
         if let Some(cursor) = cursor_from_pointer_event(response.pointer_event.as_ref()) {
             self.cursor = Some(cursor);
         }
@@ -18694,7 +19082,7 @@ impl ScatterView {
         }
     }
 
-    /// The mask panel docked on the right of the plot, shrinking it (silx
+    /// The mask panel docked at the bottom of the plot, shrinking it (silx
     /// `ScatterView` mask dock); drawn before the plot by [`Self::show`].
     fn show_mask_dock(&mut self, ui: &mut egui::Ui) {
         if !self.mask_open {
@@ -18712,7 +19100,7 @@ impl ScatterView {
             values: &values,
             colormap_range,
         };
-        egui::Panel::right(egui::Id::new(self.inner.plot().id).with("scatter_mask_dock"))
+        egui::Panel::bottom(egui::Id::new(self.inner.plot().id).with("scatter_mask_dock"))
             .resizable(true)
             .default_size(260.0)
             .show(ui, |ui| {
@@ -18811,7 +19199,8 @@ impl ScatterView {
         let profile_clearable = profile_armed || self.profile.has_profile();
         let mut toggle_mask = false;
         let mut toggle_profile = false;
-        let mut arm_profile = false;
+        let mut arm_profile = None;
+        let profile_scatter_mode = self.profile_scatter_mode;
         let mut clear_profile = false;
         let mut change = None;
         let mut out = ToolbarResponse::default();
@@ -18819,6 +19208,7 @@ impl ScatterView {
         let points = &self.points;
         let scatter_handle = self.scatter_handle;
         let pixel_histogram = &mut self.pixel_histogram;
+        self.inner.tool_checked.colormap = self.colormap_dialog.open;
         let plot: &mut PlotWidget = &mut self.inner;
         toolbar_row(ui, |ui| {
             icons::toolbar_leading_grip(ui);
@@ -18837,11 +19227,11 @@ impl ScatterView {
                 )
             });
             icons::toolbar_separator(ui);
-            // silx `ScatterProfileToolBar`: the profile tool with its mode
-            // menu, then clear.
+            // silx `ScatterProfileToolBar`: one MultiModeAction listing the
+            // scatter and the scatter slice actions, then clear.
             if icons::icon_button(
                 ui,
-                profile_mode_icon(ProfileMode::Line),
+                profile_scatter_mode.icon(),
                 profile_armed,
                 true,
                 "Profile tool",
@@ -18857,19 +19247,23 @@ impl ScatterView {
                 "Choose the profile mode",
             );
             egui::Popup::menu(&arrow).show(|ui| {
-                if let Some((text, tooltip)) = profile_mode_texts(ProfileMode::Line)
-                    && icons::icon_or_text_button(
-                        ui,
-                        Some(profile_mode_icon(ProfileMode::Line)),
-                        text,
-                        profile_armed,
-                        tooltip,
-                    )
-                    .clicked()
-                {
-                    arm_profile = true;
-                    ui.close();
-                }
+                ui.horizontal(|ui| {
+                    for mode in ScatterProfileMode::ALL {
+                        let (text, tooltip) = mode.texts();
+                        if icons::icon_or_text_button(
+                            ui,
+                            Some(mode.icon()),
+                            text,
+                            profile_armed && profile_scatter_mode == mode,
+                            tooltip,
+                        )
+                        .clicked()
+                        {
+                            arm_profile = Some(mode);
+                            ui.close();
+                        }
+                    }
+                });
             });
             if icons::icon_button(
                 ui,
@@ -18890,8 +19284,8 @@ impl ScatterView {
         if toggle_profile {
             self.set_profile_mode(!profile_armed);
         }
-        if arm_profile {
-            self.set_profile_mode(true);
+        if let Some(mode) = arm_profile {
+            self.set_profile_scatter_mode(mode);
         }
         if clear_profile {
             self.set_profile_mode(false);
@@ -18903,6 +19297,10 @@ impl ScatterView {
         if let Some(change) = change {
             self.apply_tool_change(change);
         }
+        if out.colormap_clicked {
+            self.colormap_dialog.open = !self.colormap_dialog.open;
+        }
+        self.show_colormap_dialog(ui);
         out
     }
 
@@ -18933,11 +19331,19 @@ impl ScatterView {
         }
     }
 
-    /// Render the scatter plot; its side colorbar is the plot's own, following
-    /// the scatter item (silx `ScatterView`'s `ColorBarWidget` on the plot).
+    /// Render the scatter plot with its side colorbar (the plot's own,
+    /// following the scatter item) and the position-info bar spanning the full
+    /// width below both (silx `ScatterView`'s grid layout, ScatterView.py:109).
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
         self.show_mask_dock(ui);
-        let response = self.inner.show(ui);
+        let info_h = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+        let plot_h = (ui.available_height() - info_h).max(0.0);
+        let response = ui
+            .allocate_ui(egui::vec2(ui.available_width(), plot_h), |ui| {
+                self.inner.show(ui)
+            })
+            .inner;
+        self.show_position_info(ui, &response);
         // Sample the line profile when the profile tool is armed and the user is
         // dragging across the scatter (silx `ScatterProfileToolBar`).
         self.show_profile(ui, &response);
@@ -19315,6 +19721,10 @@ pub struct StackView {
     /// `setFirstStackDimension`); numbers the default labels and the frame
     /// browser label.
     first_stack_dimension: usize,
+    /// The dimension the frame browser's label names (silx `_browser_label`
+    /// text): set by a perspective change and by `set_first_stack_dimension`,
+    /// whichever came last.
+    browser_dimension: usize,
     /// Per-dimension axis calibrations (silx `calibrations3D`, array order
     /// `[d0, d1, d2]`). Default identity. They place the displayed image
     /// (origin + scale) and compute the per-frame Z value.
@@ -19328,6 +19738,9 @@ pub struct StackView {
     /// `Profile3DToolBar`'s `ProfileImageStack*ROI` actions); [`ProfileMode::None`]
     /// when no profile tool is active.
     profile_mode: ProfileMode,
+    /// The mode the toolbar's profile button toggles back to (silx multi-mode
+    /// action).
+    profile_chosen: ProfileMode,
     /// Changes since the last [`StackView::drain_stack_events`].
     stack_events: Vec<StackViewEvent>,
     /// The next image add keeps the current limits (silx `setStack(reset=False)`).
@@ -19355,9 +19768,7 @@ impl StackView {
         let mut inner = Plot2D::new(render_state, id);
         // silx `StackView` passes `position=None` to its `PlotWindow`.
         inner.set_position_visible(false);
-        inner.set_keep_data_aspect_ratio(true);
         inner.set_graph_cursor(true);
-        inner.inner.image_profile_tools = false;
         inner.inner.toolbar_kind = ToolbarKind::Stack;
         inner.set_default_colormap(Colormap::viridis(0.0, 1.0));
         let mut view = Self {
@@ -19377,9 +19788,11 @@ impl StackView {
                 default_dimension_label(2),
             ],
             first_stack_dimension: 0,
+            browser_dimension: 0,
             calibrations: [Calibration::None; 3],
             aggregation: AggregationMode::None,
             profile_mode: ProfileMode::None,
+            profile_chosen: ProfileMode::Horizontal,
             stack_events: Vec::new(),
             keep_view_on_add: false,
             stack_name: None,
@@ -19477,6 +19890,7 @@ impl StackView {
             && perspective != self.perspective
         {
             self.perspective = perspective;
+            self.browser_dimension = self.first_stack_dimension + perspective.axis();
             // silx `setStack(perspective=)` goes through `setPerspective`.
             self.stack_events
                 .push(StackViewEvent::PlaneSelectionChanged(perspective));
@@ -19511,6 +19925,7 @@ impl StackView {
             return;
         }
         self.perspective = perspective;
+        self.browser_dimension = self.first_stack_dimension + perspective.axis();
         let size = self.volume.as_ref().map(|(_, [d0, d1, d2])| d0 * d1 * d2);
         if size.is_some() {
             let on_first_frame = self.current_frame == 0;
@@ -19622,15 +20037,13 @@ impl StackView {
     /// [`Self::browser_label`] shift by it.
     pub fn set_first_stack_dimension(&mut self, first: usize) {
         self.first_stack_dimension = first;
+        self.browser_dimension = first;
     }
 
     /// The label of the frame browser, `"Image index (Dim<n>):"` for the
     /// browsed dimension `n` (silx `_browser_label`).
     pub fn browser_label(&self) -> String {
-        format!(
-            "Image index (Dim{}):",
-            self.first_stack_dimension + self.perspective.axis()
-        )
+        format!("Image index (Dim{}):", self.browser_dimension)
     }
 
     /// Set the plot axis labels for the current perspective from the resolved
@@ -19781,6 +20194,9 @@ impl StackView {
     /// disables the tool and removes the profile and its windows.
     pub fn set_profile_mode(&mut self, mode: ProfileMode) {
         self.profile_mode = mode;
+        if mode != ProfileMode::None {
+            self.profile_chosen = mode;
+        }
         if mode == ProfileMode::None {
             self.profile.clear();
             // The profile no longer owns the primary drag: return the plot to
@@ -19891,37 +20307,46 @@ impl StackView {
         }
     }
 
-    /// Show the Profile3D toolbar — the profile-ROI tool buttons plus the 1D/2D
-    /// dimension toggle (silx `Profile3DToolBar`: the `ProfileImageStack*ROI`
-    /// actions over a [`StackView`]). The selected tool/dimension drives the
-    /// interactive drag in [`show`](Self::show).
-    pub fn show_profile3d_toolbar(&mut self, ui: &mut egui::Ui) {
-        let (mut mode, mut dimension) = (self.profile_mode, self.profile_dimension());
-        ui.horizontal(|ui| profile3d_controls(ui, &mut mode, &mut dimension));
-        self.apply_profile3d(mode, dimension);
-    }
-
-    fn apply_profile3d(&mut self, mode: ProfileMode, dimension: StackProfileDimension) {
-        if mode != self.profile_mode {
+    /// The silx StackView toolbar: the Plot2D toolbar with the aggregation
+    /// action and `Profile3DToolBar` (one multi-mode profile button, its
+    /// editor with the 1D/2D choice, and clear) in place of the image profile
+    /// tools.
+    pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
+        let mut aggregation = self.aggregation;
+        let (mode, chosen) = (self.profile_mode, self.profile_chosen);
+        let params = self.profile.params;
+        let (available, editable) = (self.frame_count() > 0, self.profile.has_profile());
+        let out = self.inner.show_toolbar_stacked(
+            ui,
+            &mut |ui| aggregation_action(ui, &mut aggregation),
+            |checks| {
+                checks.profile = mode;
+                checks.profile_chosen = chosen;
+                checks.profile_modes = STACK_PROFILE_MODES;
+                checks.profile_clearable = mode != ProfileMode::None || editable;
+                checks.profile_editable = editable;
+                checks.profile_available = available;
+                checks.profile_width = params.line_width;
+                checks.profile_method.set_method(params.method);
+                checks.profile_dimension = Some(params.profile_type);
+            },
+        );
+        self.set_aggregation(aggregation);
+        if out.profile_clear_clicked {
+            self.set_profile_mode(ProfileMode::None);
+        }
+        if let Some(mode) = out.profile_mode {
             self.set_profile_mode(mode);
         }
-        if dimension != self.profile_dimension() {
+        if let Some(width) = out.profile_width {
+            self.profile.edit_params(|p| p.line_width = width);
+        }
+        if let Some(method) = out.profile_method {
+            self.profile.edit_params(|p| p.method = method);
+        }
+        if let Some(dimension) = out.profile_dimension {
             self.set_profile_dimension(dimension);
         }
-    }
-
-    /// The silx StackView toolbar: the Plot2D toolbar with the aggregation
-    /// action and `Profile3DToolBar` in place of the image profile tools.
-    pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
-        let (mut mode, mut dimension) = (self.profile_mode, self.profile_dimension());
-        let mut aggregation = self.aggregation;
-        let out = self.inner.show_toolbar_inserting(ui, &mut |ui| {
-            aggregation_action(ui, &mut aggregation);
-            icons::toolbar_separator(ui);
-            profile3d_controls(ui, &mut mode, &mut dimension);
-        });
-        self.set_aggregation(aggregation);
-        self.apply_profile3d(mode, dimension);
         out
     }
 
@@ -20049,7 +20474,6 @@ impl StackView {
     /// Name the stack in the default title (silx `setStackName`).
     pub fn set_stack_name(&mut self, name: Option<&str>) {
         self.stack_name = name.map(str::to_owned);
-        self.mark_dirty();
     }
 
     /// Generate the plot title from the frame index (silx `setTitleCallback`).
@@ -20066,7 +20490,11 @@ impl StackView {
             Some(callback) => callback(index),
             None => format!(
                 "{} z={}",
-                self.stack_name.as_deref().unwrap_or("Image"),
+                // Python `self._stack_name or "Image"`: an empty name is unset.
+                self.stack_name
+                    .as_deref()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or("Image"),
                 crate::widget::stats_widget::format_g_python(self.image_z(index), 6)
             ),
         }
@@ -20103,10 +20531,11 @@ impl StackView {
     }
 
     /// Show a perspective selector — a combo box choosing which volume
-    /// dimension the frame slider browses (silx `PlaneSelectionWidget`). A no-op
-    /// while no stack is loaded. Typically called before [`Self::show_frame_controls`].
+    /// dimension the frame slider browses (silx `PlaneSelectionWidget`), shown
+    /// even while no stack is loaded. [`Self::show_frame_controls`] already
+    /// draws this row; call this only without it.
     pub fn perspective_ui(&mut self, ui: &mut egui::Ui) {
-        if !self.options_visible || self.volume.is_none() {
+        if !self.options_visible {
             return;
         }
         ui.horizontal(|ui| self.plane_selection_ui(ui));
@@ -20115,9 +20544,6 @@ impl StackView {
     /// silx `PlaneSelectionWidget`: "Axes selection:" and the plane combo, whose
     /// entries name the two displayed dimensions (`Dim1-Dim2` browses Dim0).
     fn plane_selection_ui(&mut self, ui: &mut egui::Ui) {
-        if self.volume.is_none() {
-            return;
-        }
         let first = self.first_stack_dimension;
         let name = |p: StackPerspective| {
             let (y, x) = p.display_axes();
@@ -20164,17 +20590,19 @@ impl StackView {
         }
     }
 
-    /// Show the silx `StackView` control row: the "Axes selection" plane combo
-    /// (volumes only), the browser label, then the slider with the
-    /// `FrameBrowser` and the play button (`HorizontalSliderWithBrowser`).
+    /// Show the silx `StackView` control row: the "Axes selection" plane combo,
+    /// the browser label, then the slider with the `FrameBrowser` and the play
+    /// button (`HorizontalSliderWithBrowser`). With no stack the browser stays
+    /// on the range 0..0, disabled, as silx `clear` leaves it.
     ///
     /// Typically called before [`Self::show`].
     pub fn show_frame_controls(&mut self, ui: &mut egui::Ui) {
-        if !self.options_visible || self.frames.is_empty() {
+        if !self.options_visible {
             return;
         }
-        let n = self.frames.len();
-        if self.play.playing {
+        let loaded = !self.frames.is_empty();
+        let n = self.frames.len().max(1);
+        if loaded && self.play.playing {
             let dt = ui.input(|i| i.unstable_dt);
             if let Some(next) = self.play.tick(dt, self.current_frame, n - 1) {
                 self.goto_frame(next);
@@ -20189,7 +20617,10 @@ impl StackView {
             .horizontal(|ui| {
                 self.plane_selection_ui(ui);
                 ui.label(label);
-                crate::widget::image_stack::navigation_controls(ui, current, n, &mut play)
+                ui.add_enabled_ui(loaded, |ui| {
+                    crate::widget::image_stack::navigation_controls(ui, current, n, &mut play)
+                })
+                .inner
             })
             .inner;
         self.play = play;
@@ -20255,68 +20686,6 @@ impl StackView {
         self.show_profile(ui, &response);
         response
     }
-}
-
-/// silx `Profile3DToolBar`: the profile ROI buttons and the 1D/2D profile type.
-fn profile3d_controls(
-    ui: &mut egui::Ui,
-    profile_mode: &mut ProfileMode,
-    profile_dimension: &mut StackProfileDimension,
-) {
-    let mut mode = *profile_mode;
-    profile_mode_button(ui, &mut mode, ProfileMode::None, None, "○", "No profile");
-    profile_mode_button(
-        ui,
-        &mut mode,
-        ProfileMode::Horizontal,
-        Some("shape-horizontal"),
-        "H",
-        "Horizontal line profile over the stack",
-    );
-    profile_mode_button(
-        ui,
-        &mut mode,
-        ProfileMode::Vertical,
-        Some("shape-vertical"),
-        "V",
-        "Vertical line profile over the stack",
-    );
-    profile_mode_button(
-        ui,
-        &mut mode,
-        ProfileMode::Line,
-        Some("shape-diagonal"),
-        "L",
-        "Line profile over the stack (draw a line)",
-    );
-    *profile_mode = mode;
-
-    ui.separator();
-    ui.label("Profile:");
-    let mut dimension = *profile_dimension;
-    if icons::icon_button(
-        ui,
-        "profile1D",
-        dimension == StackProfileDimension::OneD,
-        true,
-        "Profile of the current frame",
-    )
-    .clicked()
-    {
-        dimension = StackProfileDimension::OneD;
-    }
-    if icons::icon_button(
-        ui,
-        "profile2D",
-        dimension == StackProfileDimension::TwoD,
-        true,
-        "Profile stacked over all frames",
-    )
-    .clicked()
-    {
-        dimension = StackProfileDimension::TwoD;
-    }
-    *profile_dimension = dimension;
 }
 
 /// silx `AggregationModeAction`: a menu button choosing the pixel filter.
@@ -20468,6 +20837,47 @@ mod tests {
         assert_eq!(state.cut, 5.0 * 33.0 - 1.0);
         assert_eq!(state.menu_from, 5.0 * 33.0 + 15.0);
         let _ = h.query_by_label("»");
+    }
+
+    /// silx's CompareImages window has three toolbars (interactive mode,
+    /// image, compare), so the row holds a leading grip and two group gaps:
+    /// the image and compare toolbars are one gap apart, not two.
+    #[test]
+    fn compare_images_toolbar_draws_the_grips_silx_draws() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        let mut cmp = super::CompareImages::new(&rs, 0);
+        let ctx = egui::Context::default();
+        let mut vis = egui::Visuals::light();
+        vis.panel_fill = egui::Color32::from_gray(246);
+        ctx.set_visuals(vis);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            cmp.show_toolbar(ui);
+        });
+        out.textures_delta.clear();
+        // Six dark dots per column, two columns per grip.
+        let dots = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Mesh(m) => Some(m),
+                _ => None,
+            })
+            .flat_map(|m| m.vertices.chunks(4))
+            .filter(|quad| quad[0].color == egui::Color32::from_gray(189))
+            .count();
+        // Leading grip, interactive|image, image|compare.
+        assert_eq!(dots / 12, 3, "{dots} dots");
     }
 
     /// silx `_setActiveItem` highlights whichever curve becomes active, also
@@ -20674,8 +21084,7 @@ mod tests {
         // Profile modes: silx has icons for H/V/L, none for the rectangle mode.
         let mode_button = |this, icon, text| {
             textured_meshes(|ui| {
-                let mut mode = ProfileMode::None;
-                profile_mode_button(ui, &mut mode, this, icon, text, "tip");
+                icons::icon_or_text_button(ui, icon, text, this == ProfileMode::None, "tip");
             })
         };
         assert_eq!(
@@ -22735,6 +23144,16 @@ mod tests {
     }
 
     #[test]
+    fn image_view_side_histograms_keep_the_default_axis_labels() {
+        let rs = histogram_render_state();
+        let view = ImageView::new(&rs, 0);
+        for plot in [&view.histo_h, &view.histo_v] {
+            assert_eq!(plot.graph_x_label(), Some("X"));
+            assert_eq!(plot.graph_y_label(YAxis::Left), Some("Y"));
+        }
+    }
+
+    #[test]
     fn image_view_colorbar_tracks_colormap_limits() {
         // Item 1: the ImageView side colorbar is synced to the active image's
         // colormap value limits (silx getColorBarWidget).
@@ -24001,6 +24420,19 @@ mod tests {
         assert_eq!(
             align_tooltip(&t),
             "Translation x: 4.000px\nTranslation y: -2.000px\nRotation: 90.000deg"
+        );
+
+        // silx gates the `Translation x` line on `ty`, not `tx`.
+        let only_x = AffineTransformation { ty: 0.0, ..t };
+        assert_eq!(align_tooltip(&only_x), "Rotation: 90.000deg");
+        let only_y = AffineTransformation {
+            tx: 0.0,
+            rotation: 0.0,
+            ..t
+        };
+        assert_eq!(
+            align_tooltip(&only_y),
+            "Translation x: 0.000px\nTranslation y: -2.000px"
         );
     }
 

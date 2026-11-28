@@ -1181,6 +1181,10 @@ pub struct RoiAppearance<'a> {
     /// `getLineGapColor`). `None` leaves the gaps transparent; only visible on a
     /// dashed/dotted `line_style`.
     pub gap_color: Option<Color32>,
+    /// Name label colour; `None` uses the ROI colour.
+    pub label_color: Option<Color32>,
+    /// Name label background; `None` draws none.
+    pub label_background: Option<Color32>,
     /// Whether the ROI interior is filled with a translucent tint. `None` keeps
     /// the legacy faint fill; `Some(false)` draws no fill (silx `setFill(False)`).
     pub fill: Option<bool>,
@@ -1247,6 +1251,8 @@ fn roi_appearance(managed: &ManagedRoi, default_color: Color32) -> RoiAppearance
         line_width: Some(managed.line_width),
         line_style: Some(managed.line_style.to_line_style()),
         gap_color: managed.gap_color,
+        label_color: managed.label_color,
+        label_background: managed.label_background,
         fill: Some(managed.fill),
     }
 }
@@ -1594,6 +1600,28 @@ fn draw_roi_with_handles(
                 attach,
                 anchor,
                 text: name,
+                color: appearance.label_color.unwrap_or(color),
+                bg: appearance.label_background,
+                font: None,
+            },
+            (3.0, 3.0),
+        );
+    }
+}
+
+/// Draw only the name label of `roi` in `color`, where silx hangs it (the plain
+/// marker text of a profile ROI's line marker, `rois.py` `setName("Profile")`).
+pub fn draw_roi_name(painter: &Painter, t: &Transform, roi: &Roi, name: &str, color: Color32) {
+    if name.is_empty() {
+        return;
+    }
+    if let Some((attach, anchor)) = roi_label_placement(painter, roi, false, t) {
+        draw_marker_label(
+            painter,
+            &MarkerLabel {
+                attach,
+                anchor,
+                text: name,
                 color,
                 bg: None,
                 font: None,
@@ -1842,7 +1870,8 @@ fn draw_marker_label(painter: &Painter, label: &MarkerLabel<'_>, pixel_padding: 
     if marker_font.is_some_and(|f| f.monospace) {
         font.family = egui::FontFamily::Monospace;
     }
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(text.trim_matches('\n').to_owned(), font, color);
     job.sections[0].format.italics = marker_font.is_some_and(|f| f.italic);
     let galley = painter.layout_job(job);
     let size = galley.size();
@@ -2931,6 +2960,29 @@ mod tests {
         }
     }
 
+    /// silx rasterises marker text with `text.strip("\n")`
+    /// (`utils/matplotlib.py rasterMathText`), so the ColormapDialog's
+    /// `"\n\nMax"` draws as "Max": a newline is never a glyph.
+    #[test]
+    fn marker_text_drops_its_leading_and_trailing_newlines() {
+        let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 100.0));
+        let t = Transform::new(0.0, 10.0, 0.0, 10.0, area);
+        let marker = Marker::vline(5.0).with_text("\n\nMax\n");
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_markers(ui.painter(), &t, None, std::slice::from_ref(&marker));
+        });
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(tx) => Some(tx.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, ["Max"]);
+    }
+
     /// silx anchors a tick label at the tick end with no extra gap: the x label's
     /// top, the y label's right edge, the y2 / right-extra label's left edge
     /// (`_PlotAxis.getVerticesAndLabels`: `x = xPixel - xTickLength`, Text2D
@@ -3454,6 +3506,41 @@ mod tests {
             "silx draws no handle on a non-editable ROI"
         );
         assert!(squares(true) > 0);
+    }
+
+    #[test]
+    fn roi_label_style_colours_the_text_and_paints_its_background() {
+        use crate::core::roi::ManagedRoi;
+        let mut m = ManagedRoi::new(Roi::Rect {
+            x: (0.2, 0.6),
+            y: (0.2, 0.5),
+        });
+        m.name = "label".into();
+        m.label_color = Some(Color32::BLACK);
+        let tint = Color32::from_rgba_unmultiplied(255, 255, 255, 0x60);
+        m.label_background = Some(tint);
+        let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+        let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_rois(
+                ui.painter(),
+                &t,
+                std::slice::from_ref(&m),
+                Color32::RED,
+                &Style::new(Color32::WHITE, Color32::from_gray(27), None),
+            )
+        });
+        assert!(
+            out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::epaint::Shape::Rect(r) if r.fill == tint))
+        );
+        assert!(out.shapes.iter().any(|s| matches!(
+            &s.shape,
+            egui::epaint::Shape::Text(t) if t.override_text_color == Some(Color32::BLACK)
+                || t.fallback_color == Color32::BLACK
+        )));
     }
 
     #[test]

@@ -1428,6 +1428,12 @@ pub struct ManagedRoi {
     /// `LineMixIn.setLineGapColor`); `None` leaves the gaps transparent. Has no
     /// visible effect on a solid outline.
     pub gap_color: Option<Color32>,
+    /// Colour of the name label (silx label handle `setColor`); `None` uses the
+    /// ROI colour.
+    pub label_color: Option<Color32>,
+    /// Background of the name label (silx label handle `setBackgroundColor`);
+    /// `None` draws no background.
+    pub label_background: Option<Color32>,
     /// Whether the ROI's interior is filled (silx `setFill`, default `false`).
     pub fill: bool,
     /// Whether the ROI is shown in the plot (silx
@@ -1483,6 +1489,8 @@ impl ManagedRoi {
             line_width: DEFAULT_ROI_LINE_WIDTH,
             line_style: RoiLineStyle::default(),
             gap_color: None,
+            label_color: None,
+            label_background: None,
             fill: false,
             visible: true,
             editable: false,

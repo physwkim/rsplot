@@ -182,7 +182,7 @@ fn stack_view_toolbar_is_the_plot2d_toolbar() {
     );
     let l = main_row(&h);
     let mut image = IMAGE.map(String::from);
-    image[2] = "Aspect ratio is kept".into();
+    image[2] = "Aspect ratio is not kept".into();
     assert_eq!(&l[..2], &ZOOM_PAN);
     assert_eq!(&l[2..7], &image);
 }
@@ -491,4 +491,46 @@ fn image_view_toolbar_is_one_row_and_the_rsplot_buttons_sit_in_the_overflow_menu
             "{label} missing from the menu: {l:?}"
         );
     }
+}
+
+#[test]
+fn image_view_toolbar_has_no_show_axis_or_colorbar_button() {
+    let (h, _) = harness(
+        |rs| ImageView::new(rs, 0),
+        |ui, v| {
+            v.show_toolbar(ui);
+        },
+    );
+    let l = main_row(&h);
+    for absent in [
+        "Show plot axis when checked, otherwise hide them",
+        "Show/Hide the colorbar",
+    ] {
+        assert!(!l.iter().any(|b| b == absent), "{absent}: {l:?}");
+    }
+    assert!(l.iter().any(|b| b == "Display/hide mask tools"), "{l:?}");
+}
+
+#[test]
+fn image_view_side_histogram_and_aggregation_buttons_follow_the_mask_button() {
+    let (h, _) = harness(
+        |rs| ImageView::new(rs, 0),
+        |ui, v| {
+            v.show_toolbar(ui);
+        },
+    );
+    let l = main_row(&h);
+    assert_eq!(
+        &l[..13],
+        expect(&[
+            &ZOOM_PAN,
+            &IMAGE,
+            &[
+                "Display/hide mask tools",
+                "Show/hide side histogram",
+                "Aggregation (level-of-detail)"
+            ],
+            &OUTPUT,
+        ])
+    );
 }

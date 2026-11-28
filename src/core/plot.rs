@@ -476,6 +476,9 @@ pub struct Plot {
     /// carries the active image's colormap) set this `false` so the colorbar is
     /// not drawn twice.
     pub show_colorbar: bool,
+    /// Fill behind the static side colorbar's column, `None` leaving the
+    /// host's background (silx `ScatterView` paints it white).
+    pub colorbar_background: Option<Color32>,
     /// When `true` (and a [`colormap`](Self::colormap) is shown), the colorbar is
     /// the interactive pyqtgraph-style histogram colorbar (drag the handles to set
     /// the colormap's `vmin`/`vmax`) instead of a static strip. Defaults to
@@ -825,6 +828,7 @@ impl Plot {
             colorbar_empty: false,
             show_colorbar: true,
             colorbar_interactive: false,
+            colorbar_background: None,
             colorbar_histogram: None,
             colorbar_value_range: None,
             reset_scroll_guard: false,
