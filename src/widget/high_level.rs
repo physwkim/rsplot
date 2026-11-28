@@ -18900,7 +18900,13 @@ impl StackView {
         self.perspective = perspective;
         let size = self.volume.as_ref().map(|(_, [d0, d1, d2])| d0 * d1 * d2);
         if size.is_some() {
+            let on_first_frame = self.current_frame == 0;
             self.rebuild_volume_frames();
+            // silx `createTransposedView` resets the browser to 0 and reports
+            // that frame even when it was already 0.
+            if on_first_frame {
+                self.stack_events.push(StackViewEvent::FrameChanged(0));
+            }
         }
         self.stack_events
             .push(StackViewEvent::PlaneSelectionChanged(perspective));

@@ -3,12 +3,20 @@
 use egui::Color32;
 use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{Colormap, ColormapName, PlotInteractionMode, StackView};
+use rsplot::{
+    Colormap, ColormapName, PlotInteractionMode, StackPerspective, StackView, StackViewEvent,
+};
 
 fn view() -> StackView {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     StackView::new(&rs, 0)
+}
+
+fn volume(v: &mut StackView) {
+    let data: Vec<f32> = (0..24).map(|i| i as f32).collect();
+    v.set_volume(data, [2, 3, 4], Colormap::viridis(0.0, 1.0))
+        .unwrap();
 }
 
 #[test]
@@ -22,5 +30,21 @@ fn set_colormap_returns_to_zoom_mode_with_the_colormap_cursor_colour() {
     assert_eq!(
         v.zoom_color(),
         Some(Color32::from_rgba_unmultiplied(r, g, b, a))
+    );
+}
+
+#[test]
+fn set_perspective_reports_frame_zero_even_when_the_frame_was_already_zero() {
+    let mut v = view();
+    volume(&mut v);
+    v.drain_stack_events();
+    v.set_perspective(StackPerspective::Axis1);
+    assert_eq!(
+        v.drain_stack_events(),
+        vec![
+            StackViewEvent::FrameChanged(0),
+            StackViewEvent::PlaneSelectionChanged(StackPerspective::Axis1),
+            StackViewEvent::StackChanged(24),
+        ]
     );
 }
