@@ -10162,6 +10162,11 @@ impl PlotWidget {
         self.set_roi_color(index, Color32::RED);
         self.set_roi_line_style(index, RoiLineStyle::Dashed);
         self.set_roi_line_gap_color(index, Some(Color32::WHITE));
+        self.set_roi_label_style(
+            index,
+            Some(Color32::BLACK),
+            Some(Color32::from_rgba_unmultiplied(255, 255, 255, 0x60)),
+        );
     }
 
     /// silx `__interactiveModeFinished`: once the interaction is no longer the
@@ -10277,6 +10282,23 @@ impl PlotWidget {
     pub fn set_roi_line_gap_color(&mut self, index: usize, gap_color: Option<Color32>) {
         self.update_roi(index, ItemChangedType::LineGapColor, |r| {
             std::mem::replace(&mut r.gap_color, gap_color) != gap_color
+        });
+    }
+
+    /// Set the colour and background of the name label of the ROI at `index`
+    /// (silx label handle `setColor`/`setBackgroundColor`); `None` keeps the ROI
+    /// colour / no background. An out-of-range index is ignored.
+    pub fn set_roi_label_style(
+        &mut self,
+        index: usize,
+        color: Option<Color32>,
+        background: Option<Color32>,
+    ) {
+        self.update_roi(index, ItemChangedType::Text, |r| {
+            let changed = r.label_color != color || r.label_background != background;
+            r.label_color = color;
+            r.label_background = background;
+            changed
         });
     }
 
