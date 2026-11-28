@@ -116,9 +116,15 @@ fn plot2d_profile_editor_sets_the_profile_method() {
     );
     h.run();
     assert_eq!(p.borrow().profile_params().method, ProfileMethod::Mean);
-    h.get_by_label("Compute profile mean").click();
+    // The profile window opens over the toolbar in this single-viewport
+    // harness, so press the buttons by keyboard.
+    h.get_by_label("Compute profile mean").focus();
     h.run();
-    h.get_by_label("Compute profile sum").click();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    h.get_by_label("Compute profile sum").focus();
+    h.run();
+    h.key_press(egui::Key::Enter);
     h.run();
     assert_eq!(p.borrow().profile_params().method, ProfileMethod::Sum);
 }
@@ -196,7 +202,11 @@ fn plot2d_clear_profile_button_drops_the_profile_and_the_mode() {
     );
     h.run();
     assert_eq!(p.borrow().profile_windows().rois().len(), 1);
-    h.get_by_label("Clear the profiles").click();
+    // The profile window opens over the toolbar in this single-viewport
+    // harness, so press the button by keyboard.
+    h.get_by_label("Clear the profiles").focus();
+    h.run();
+    h.key_press(egui::Key::Enter);
     h.run();
     assert_eq!(p.borrow().profile_mode(), ProfileMode::None);
     assert!(p.borrow().profile_manager().rois().is_empty());

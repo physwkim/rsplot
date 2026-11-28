@@ -451,7 +451,8 @@ pub struct ProfileWindow {
     /// Band reduction: average (silx default) or sum (silx
     /// `ProfileOptionToolButton` method).
     method: ProfileMethod,
-    /// Initial outer size of the profile viewport, in points. Reused for both
+    /// Initial size of the profile viewport, in points (silx: Qt's default
+    /// 640x536 for the window's Plot1D). Reused for both
     /// the viewport builder and the "beside the main window" placement maths.
     size: egui::Vec2,
     /// Position chosen for the *current* open session. Computed once when the
@@ -498,7 +499,7 @@ impl ProfileWindow {
             open: false,
             line_width: 1,
             method: ProfileMethod::Mean,
-            size: egui::vec2(420.0, 320.0),
+            size: egui::vec2(640.0, 536.0),
             placement: None,
             remembered_pos: None,
             src_x_label: "Columns".to_string(),
@@ -891,6 +892,21 @@ impl ProfileWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn window() -> ProfileWindow {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        ProfileWindow::new(&rs, 7)
+    }
+
+    #[test]
+    fn window_opens_at_silx_default_size() {
+        let w = window();
+        assert_eq!(w.size, egui::vec2(640.0, 536.0));
+    }
 
     #[test]
     fn window_is_titled_like_silx_profile_window() {
