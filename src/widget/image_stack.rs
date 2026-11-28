@@ -1491,7 +1491,12 @@ impl ImageStack {
                 .resizable(true)
                 .show(ui, |ui| self.frame_table_ui(ui));
         }
-        egui::Panel::bottom("image_stack_slider").show(ui, |ui| self.navigation_ui(ui));
+        // The slider row is a plain `QWidget`: window fill, no rule above it.
+        let fill = ui.visuals().panel_fill;
+        egui::Panel::bottom("image_stack_slider")
+            .frame(egui::Frame::NONE.fill(fill))
+            .show_separator_line(false)
+            .show(ui, |ui| self.navigation_ui(ui));
 
         // Lazy path: pull in any finished loads, then dispatch loads for the
         // (possibly just-changed) current slot and its prefetch neighbours.
