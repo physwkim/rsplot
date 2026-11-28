@@ -123,7 +123,7 @@ pub fn adaptive_n_ticks(logical_len: f64) -> usize {
 /// silx's `dpi` is the physical DPI times the device pixel ratio, so
 /// `round(density * logical_len * dpr / dpi)` has no dpr left:
 /// `logical_len` is the axis length in logical points, over
-/// [`LOGICAL_DPI`](crate::core::items::LOGICAL_DPI). At least 2 ticks, matching
+/// `LOGICAL_DPI`. At least 2 ticks, matching
 /// silx's `max(2, …)`.
 pub fn adaptive_n_ticks_density(logical_len: f64, labels_per_inch: f64) -> usize {
     // `round_ties_even` matches Python's `int(round(x))` (round half to even).

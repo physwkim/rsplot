@@ -404,7 +404,7 @@ impl CurvesRoiWidget {
 
     /// Render the curve-ROI table and its buttons. Columns: `ROI | From | To |
     /// Raw Counts | Net Counts | Raw Area | Net Area`; numeric cells use the
-    /// shared [`format_stat`] formatting (silx-style significant digits).
+    /// shared `python_repr_float` formatting (CPython `repr(float)`).
     /// Returns the button clicked, if any.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<CurvesRoiAction> {
         ui.vertical_centered(|ui| ui.label(egui::RichText::new("ROIs").strong()));

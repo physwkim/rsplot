@@ -1352,7 +1352,7 @@ impl BinnedStatisticParams {
 /// axis: `scatter.py:499-501` calls `Histogramnd` without `last_bin_closed`, so
 /// a point on the upper edge — including the maximum point of either axis — is
 /// dropped, and an axis whose extent is degenerate admits nothing at all. See
-/// [`crate::core::histogram::bin_index`]. A non-finite value is not filtered
+/// `crate::core::histogram::bin_index`. A non-finite value is not filtered
 /// (`Histogramnd` has no weight range): it counts its point and makes the bin
 /// sum and mean non-finite.
 ///

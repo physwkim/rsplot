@@ -1032,7 +1032,7 @@ impl Roi {
     }
 
     /// The 27-point data-space outline of an [`Roi::Ellipse`], laid out as silx
-    /// `EllipseROI._updateGeometry` does (rotated by [`ellipse_axis0_angle`]).
+    /// `EllipseROI._updateGeometry` does (rotated by `ellipse_axis0_angle`).
     /// `None` for other kinds.
     pub fn ellipse_outline(&self) -> Option<Vec<(f64, f64)>> {
         let Roi::Ellipse {

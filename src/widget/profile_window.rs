@@ -624,7 +624,7 @@ impl ProfileWindow {
 
     /// Re-calculate and update the profile curve based on the given ROI, using
     /// the current line width and reduction method. Retains `(data, roi)` as the
-    /// active [`ProfileSource`] so subsequent width/method edits and
+    /// active `ProfileSource` so subsequent width/method edits and
     /// [`refresh_image`](Self::refresh_image) calls recompute from it.
     /// `x_label`/`y_label` are the source image plot's axis labels, used to
     /// relabel the computed profile title/axes (silx `_relabelAxes`); an empty
@@ -721,8 +721,10 @@ impl ProfileWindow {
     /// reduction). `label` names the curve in the legend; `color` is its stroke.
     /// `labels` are the already-computed, already-relabeled profile-plot
     /// descriptions (silx `CurveProfileData.title`/`xLabel`/`yLabel`) — see
-    /// [`scatter_profile_labels`]. An empty `x` is ignored (the previous profile
-    /// stays shown).
+    /// [`ProfileRoi::compute_scatter`]. An empty `x` is ignored (the previous
+    /// profile stays shown).
+    ///
+    /// [`ProfileRoi::compute_scatter`]: crate::widget::profile_manager::ProfileRoi::compute_scatter
     pub fn set_profile_curve(
         &mut self,
         label: &'static str,
