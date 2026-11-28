@@ -7,7 +7,7 @@ use egui::{Color32, Visuals};
 pub fn fusion_visuals() -> Visuals {
     let window = Color32::from_gray(239);
     let text = Color32::BLACK;
-    let outline = Color32::from_gray(170);
+    let outline = Color32::from_gray(171);
     let mut v = Visuals::light();
     v.panel_fill = window;
     v.window_fill = window;
@@ -47,6 +47,14 @@ mod tests {
         assert_eq!(v.widgets.inactive.weak_bg_fill, Color32::from_gray(239));
         assert_eq!(v.selection.bg_fill, Color32::from_rgb(48, 140, 198));
         assert_eq!(v.selection.stroke.color, Color32::WHITE);
+        // Measured on the silx captures: group-box and button outline 171,
+        // disabled text 190.
+        assert_eq!(
+            v.widgets.noninteractive.bg_stroke.color,
+            Color32::from_gray(171)
+        );
+        assert_eq!(v.widgets.inactive.bg_stroke.color, Color32::from_gray(171));
+        assert_eq!(v.weak_text_color(), Color32::from_gray(190));
         assert_eq!(v.hyperlink_color, Color32::from_rgb(0, 0, 255));
     }
 }
