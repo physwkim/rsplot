@@ -160,9 +160,9 @@ fn changing_the_active_image_colormap_updates_the_bar() {
     // silx `ColorBarWidget._colormapHasChanged`: the bar re-syncs on sigChanged.
     let (mut h, plot) = shown();
     let px = [0.0_f32, 1.0, 2.0, 3.0];
-    let img = plot
-        .borrow_mut()
-        .add_image(2, 2, &px, Colormap::new(ColormapName::Viridis, 0.0, 3.0));
+    let img =
+        plot.borrow_mut()
+            .add_image(2, 2, &px, Colormap::new(ColormapName::Viridis, 0.0, 3.0));
     h.run();
     plot.borrow_mut().update_image_spec(
         img,
