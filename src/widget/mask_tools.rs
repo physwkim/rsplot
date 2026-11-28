@@ -707,10 +707,22 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
     response
 }
 
+/// A form row of exactly `height` px (silx's field height) with its widgets
+/// centred in it, so a caption sits on the middle of the field in any layout.
+pub(crate) fn form_row<R>(
+    ui: &mut egui::Ui,
+    height: f32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let slot = egui::vec2(ui.available_width(), height);
+    ui.allocate_ui_with_layout(slot, egui::Layout::left_to_right(egui::Align::Center), add)
+        .inner
+}
+
 /// silx `levelSpinBox` row (`_BaseMaskToolsWidget.py:588`): returns whether
 /// `level` changed.
 pub(crate) fn level_row(ui: &mut egui::Ui, level: &mut u8) -> bool {
-    ui.horizontal(|ui| {
+    form_row(ui, 24.0, |ui| {
         let caption = ui.label("Mask level:");
         spin_box(
             ui,
@@ -724,7 +736,6 @@ pub(crate) fn level_row(ui: &mut egui::Ui, level: &mut u8) -> bool {
         )
         .changed()
     })
-    .inner
 }
 
 /// silx `_createPencilSettings` (`_BaseMaskToolsWidget.py:825-846`): the
@@ -732,7 +743,7 @@ pub(crate) fn level_row(ui: &mut egui::Ui, level: &mut u8) -> bool {
 pub(crate) fn pencil_rows(ui: &mut egui::Ui, size: &mut u32) {
     const TIP: &str =
         "Set pencil drawing tool size in pixels of the image on which to make the mask.";
-    ui.horizontal(|ui| {
+    form_row(ui, 24.0, |ui| {
         let caption = ui.label("Pencil size:");
         let spec = SpinSpec {
             range: 1..=1024u32,
@@ -1089,7 +1100,12 @@ pub(crate) fn group_box<R>(
             .fill(icons::scaled(bg, 236, 239))
             .stroke(egui::Stroke::new(1.0, icons::scaled(bg, 215, 239)))
             .corner_radius(2.0)
-            .inner_margin(egui::Margin::same(11))
+            .inner_margin(egui::Margin {
+                left: 10,
+                right: 11,
+                top: 11,
+                bottom: 11,
+            })
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = spacing;
                 ui.spacing_mut().item_spacing.y = QT_LAYOUT_SPACING;
@@ -1598,13 +1614,13 @@ impl MaskToolsWidget {
             }
             let mode = self.threshold_mode;
             if mode.shows_min() {
-                ui.horizontal(|ui| {
+                form_row(ui, 25.0, |ui| {
                     ui.label("Min:");
                     float_edit(ui, "threshold_min", &mut self.threshold_min);
                 });
             }
             if mode.shows_max() {
-                ui.horizontal(|ui| {
+                form_row(ui, 25.0, |ui| {
                     ui.label("Max:");
                     float_edit(ui, "threshold_max", &mut self.threshold_max);
                 });

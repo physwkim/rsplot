@@ -513,3 +513,56 @@ fn display_slider_handle_is_a_14_px_white_rounded_box() {
         "no black outline around the handle"
     );
 }
+
+/// silx's group frames sit 10 px from the dock contents' left edge and 10 px
+/// from the right one (measured on silx's 1000 px window: strokes at x = 780
+/// and 990 for a dock whose title buttons end at 995).
+#[test]
+fn group_frames_keep_silx_insets_in_the_dock() {
+    let (mut h, _) = plot2d();
+    let img = h.render().expect("render");
+    let bg = h.ctx.global_style().visuals.panel_fill;
+    let f = |v: u8| ((u32::from(v) * 215 + 119) / 239).min(255) as u8;
+    let outline = [f(bg.r()), f(bg.g()), f(bg.b())];
+    let right_edge = h.get_by_label("Close").rect().max.x + 5.0;
+    let title = h.get_by_label("Draw tools").rect();
+    let y = (title.min.y + 20.0) as u32;
+    let cols: Vec<f32> = (0..img.width())
+        .filter(|&x| img.get_pixel(x, y).0[..3] == outline)
+        .map(|x| x as f32)
+        .collect();
+    assert_eq!(
+        (cols[0], *cols.last().unwrap()),
+        (right_edge - 230.0 + 10.0, right_edge - 10.0),
+        "{cols:?}"
+    );
+}
+
+/// silx centres a form row's caption on its field: "Mask level:" on the 24 px
+/// spin box and "Min:" on the 25 px line edit.
+#[test]
+fn captions_are_centred_on_their_fields() {
+    let (mut h, _) = plot2d();
+    h.run();
+    let cy = |label: &str| h.get_by_label(label).rect().center().y;
+    let spin = h
+        .get_all_by_role(egui::accesskit::Role::SpinButton)
+        .next()
+        .unwrap()
+        .rect();
+    let edit = h
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .next()
+        .unwrap()
+        .rect();
+    assert!(
+        (cy("Mask level:") - spin.center().y).abs() <= 0.5,
+        "{:?} {spin:?}",
+        h.get_by_label("Mask level:").rect()
+    );
+    assert!(
+        (cy("Min:") - edit.center().y).abs() <= 0.5,
+        "{:?} {edit:?}",
+        h.get_by_label("Min:").rect()
+    );
+}

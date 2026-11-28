@@ -651,27 +651,26 @@ fn the_percentile_slider_draws_a_groove_and_a_handle() {
     assert_eq!(px(r.x1 - 18.0, top + 3.0), 175, "groove left of the handle");
 }
 
-/// silx's Fusion combo arrow (capture): 7 px wide at its first full row, 4 rows high,
-/// its centre 11.5 px in from the box's right edge, starting 10 px below the
-/// box top.
+/// silx's Fusion combo arrow (capture, over a 247 box): rows of 7, 7, 5, 3
+/// and 0 pixels at least 40 darker than the box, from 10 px below the box
+/// top, centred 11.5 px in from its right edge; the tip row stays that light.
 #[test]
 fn the_combo_arrow_is_fusions_small_triangle() {
     let mut h = open_dialog();
     let img = image(&mut h);
     for combo in combo_bounds(&h) {
-        let dark = |x: f64, y: f64| {
-            let c = img.pixels[y.round() as usize * img.width() + x.round() as usize];
-            c.r() < 225
-        };
+        let px =
+            |x: f64, y: f64| img.pixels[y.round() as usize * img.width() + x.round() as usize].r();
         let (top, cx) = (combo.y0 + 10.0, combo.x1 - 11.5);
+        let bg = i32::from(px(cx - 8.0, top + 1.0));
         let width_at = |row: f64| {
             (0..16)
-                .filter(|dx| dark(cx - 8.0 + f64::from(*dx), top + row))
+                .filter(|dx| bg - i32::from(px(cx - 8.0 + f64::from(*dx), top + row)) >= 40)
                 .count()
         };
         assert_eq!(
-            [width_at(1.0), width_at(2.0), width_at(3.0), width_at(5.0)],
-            [7, 5, 3, 0],
+            [0.0, 1.0, 2.0, 3.0, 4.0, 5.0].map(width_at),
+            [7, 7, 5, 3, 0, 0],
             "{combo:?}"
         );
     }
