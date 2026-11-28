@@ -14052,6 +14052,8 @@ impl CompareImages {
         inner.set_keep_data_aspect_ratio(true);
         // silx `CompareImages.__init__`.
         inner.set_axes_displayed(false);
+        // silx `CompareImages` has no `ColorBarWidget`.
+        inner.set_show_colorbar(false);
         inner.set_graph_x_label("Columns");
         inner.set_graph_y_label("Rows", YAxis::Left);
         let dialog = crate::widget::colormap_dialog::ColormapDialog::for_plot(inner.plot().id);

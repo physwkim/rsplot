@@ -115,3 +115,9 @@ fn an_rgba_image_beside_a_smaller_one_gets_a_transparent_margin() {
     v.set_mode(CompareMode::OnlyB);
     assert_eq!(v.displayed_rgba().0, [[7, 8, 9, 255], [0, 0, 0, 0]]);
 }
+
+#[test]
+fn a_new_compare_images_has_no_colorbar() {
+    // silx CompareImages is a plot with no ColorBarWidget.
+    assert!(!view().show_colorbar());
+}
