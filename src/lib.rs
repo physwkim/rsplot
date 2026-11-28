@@ -147,7 +147,8 @@ pub use crate::widget::actions::io::{
 };
 pub use crate::widget::actions::mode::{mask_draw_mode, pan_mode, select_mode, zoom_mode};
 pub use crate::widget::alpha_slider::{
-    ActiveImageAlphaSlider, AlphaSlider, AlphaSliderOrientation, NamedItemAlphaSlider,
+    ActiveImageAlphaSlider, AlphaSlider, AlphaSliderOrientation, NamedImageAlphaSlider,
+    NamedItemAlphaSlider, NamedScatterAlphaSlider,
 };
 pub use crate::widget::background_widget::{
     BackgroundDialog, BackgroundDialogResult, BackgroundWidget,

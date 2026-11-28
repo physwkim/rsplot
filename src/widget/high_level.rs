@@ -6966,6 +6966,12 @@ impl PlotWidget {
         self.handle_by_legend_and_kind(legend, |_| true)
     }
 
+    /// Return the first item of exactly `kind` with this legend label (silx
+    /// `_getItem(kind, legend)`).
+    pub fn item_by_legend_and_kind(&self, legend: &str, kind: PlotItemKind) -> Option<ItemHandle> {
+        self.handle_by_legend_and_kind(legend, |k| k == kind)
+    }
+
     /// Return the first curve-like item handle with this legend label.
     pub fn curve_by_legend(&self, legend: &str) -> Option<ItemHandle> {
         self.handle_by_legend_and_kind(legend, PlotItemKind::is_curve_like)
