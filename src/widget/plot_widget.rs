@@ -2621,7 +2621,7 @@ mod tests {
     }
 
     /// silx `ColorBarWidget` lays its bar out inside the widget's contents
-    /// margins (`COLORBAR_MARGIN`, ~10 px), so the bar and its end labels never
+    /// margins (`COLORBAR_MARGIN`, Qt's 9 px layout margin), so the bar and its end labels never
     /// touch the window edge.
     #[test]
     fn the_side_colorbar_keeps_its_end_labels_off_the_window_edge() {
@@ -2652,9 +2652,9 @@ mod tests {
             for (text, r) in texts {
                 if text == min_text || text == max_text {
                     found += 1;
-                    assert!(r.right() <= screen.x - 9.5, "{text:?} at {r:?}");
+                    assert!(r.right() <= screen.x - 9.0, "{text:?} at {r:?}");
                     assert!(
-                        r.top() >= 9.5 || r.bottom() <= screen.y - 9.5,
+                        r.top() >= 9.0 || r.bottom() <= screen.y - 9.0,
                         "{text:?} at {r:?}"
                     );
                 }
