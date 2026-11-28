@@ -13102,12 +13102,12 @@ impl Plot2D {
         self.profile.host.embedded = embedded;
     }
 
-    /// Whether the mask tools window the toolbar's mask button opens is shown.
+    /// Whether the mask panel the toolbar's mask button docks is shown.
     pub fn mask_tools_open(&self) -> bool {
         self.mask_open
     }
 
-    /// Show or hide the mask tools window.
+    /// Show or hide the docked mask panel.
     pub fn set_mask_tools_open(&mut self, open: bool) {
         self.mask_open = open;
     }
@@ -13123,9 +13123,36 @@ impl Plot2D {
         &mut self.mask_tools
     }
 
+    /// The mask panel docked on the right of the plot, shrinking it (silx
+    /// `MaskToolsDockWidget`); drawn before the plot so it takes its width.
+    fn show_mask_dock(&mut self, ui: &mut egui::Ui) {
+        if !self.mask_open {
+            return;
+        }
+        let mut mask = std::mem::replace(
+            &mut self.mask_tools,
+            crate::widget::mask_tools::MaskToolsWidget::new(0, 0),
+        );
+        egui::Panel::right(egui::Id::new(self.inner.plot().id).with("mask_tools_dock"))
+            .resizable(true)
+            .default_size(260.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    let state = self.inner.mask_panel_state();
+                    mask.set_enabled(state.panel_enabled());
+                    ui.add_enabled_ui(state.panel_enabled(), |ui| {
+                        mask.show_toolbar(ui);
+                        self.inner.show_mask_data_controls(ui, &mut mask, state);
+                    });
+                });
+            });
+        self.mask_tools = mask;
+    }
+
     /// Draw the plot with its position bar below (silx `PlotWindow`'s
     /// `_positionWidget`), then drive the mask tool over it.
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
+        self.show_mask_dock(ui);
         if self.position.visible {
             let (shown, snapped) = self.position.displayed(&self.inner);
             let extra = self.position_extra(shown);
@@ -13438,13 +13465,13 @@ impl Plot2D {
 
     /// Apply the toolbar's tool-button clicks and draw the open tool windows.
     fn finish_toolbar(&mut self, ui: &mut egui::Ui, out: &ToolbarResponse) {
-        self.finish_toolbar_tools(ui, out);
+        self.finish_toolbar_tools(out);
         let mut dialog = std::mem::take(&mut self.colormap_dialog);
         dialog.show(ui.ctx(), self);
         self.colormap_dialog = dialog;
     }
 
-    fn finish_toolbar_tools(&mut self, ui: &mut egui::Ui, out: &ToolbarResponse) {
+    fn finish_toolbar_tools(&mut self, out: &ToolbarResponse) {
         if out.colormap_clicked {
             self.colormap_dialog.open = !self.colormap_dialog.open;
         }
@@ -13462,32 +13489,6 @@ impl Plot2D {
         }
         if let Some(method) = out.profile_method {
             self.profile.host.edit_params(|p| p.method = method);
-        }
-        if self.mask_open {
-            let open_id = egui::Id::new(self.inner.plot().id).with("mask_tools_window");
-            let mut mask = std::mem::replace(
-                &mut self.mask_tools,
-                crate::widget::mask_tools::MaskToolsWidget::new(0, 0),
-            );
-            let signals = crate::widget::detached::show_detached(
-                ui.ctx(),
-                open_id,
-                "Mask",
-                egui::vec2(340.0, 300.0),
-                None,
-                |ui| {
-                    let state = self.inner.mask_panel_state();
-                    mask.set_enabled(state.panel_enabled());
-                    ui.add_enabled_ui(state.panel_enabled(), |ui| {
-                        mask.show_toolbar(ui);
-                        self.inner.show_mask_data_controls(ui, &mut mask, state);
-                    });
-                },
-            );
-            self.mask_tools = mask;
-            if signals.close_requested {
-                self.mask_open = false;
-            }
         }
     }
 
@@ -13513,7 +13514,7 @@ impl Plot2D {
     ) -> ToolbarResponse {
         self.inner.tool_checked = self.tool_checks();
         let out = self.inner.show_toolbar_inserting(ui, tools);
-        self.finish_toolbar_tools(ui, &out);
+        self.finish_toolbar_tools(&out);
         out
     }
 

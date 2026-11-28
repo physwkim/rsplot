@@ -61,3 +61,30 @@ fn mask_level_is_a_spinbox_before_the_display_slider() {
     assert!(level.min.y < display.min.y);
     assert!(h.query_by_label("Transparent").is_some() && h.query_by_label("Opaque").is_some());
 }
+
+#[test]
+fn panel_docks_right_and_shrinks_the_plot() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = Plot2D::new(&rs, 0);
+    plot.try_add_default_image(8, 6, &[0.5; 48]).unwrap();
+    let p = Rc::new(RefCell::new(plot));
+    let area = Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
+    let (pc, ac) = (p.clone(), area.clone());
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(900.0, 600.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            let r = pc.borrow_mut().show_with_toolbar(ui);
+            ac.set(r.plot.transform.area);
+        });
+    h.run();
+    let closed = area.get();
+    p.borrow_mut().set_mask_tools_open(true);
+    h.run();
+    let open = area.get();
+    assert!(open.width() < closed.width() - 100.0, "{closed:?} {open:?}");
+    let tools = h.get_by_label("Draw tools").rect();
+    assert!(tools.min.x >= open.max.x, "{tools:?} {open:?}");
+}
