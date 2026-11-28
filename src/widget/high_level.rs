@@ -9314,6 +9314,23 @@ impl PlotWidget {
         self.edit_active_image_colormap(|cm| cm.gamma = gamma as f32)
     }
 
+    /// The colormap the colormap dialog edits (silx `ColormapAction`): the
+    /// active image's, else the plot default.
+    pub(crate) fn dialog_colormap(&self) -> Colormap {
+        self.active
+            .image
+            .and_then(|handle| self.image_colormap(handle))
+            .unwrap_or(&self.default_colormap)
+            .clone()
+    }
+
+    /// Write back what [`Self::dialog_colormap`] loaded.
+    pub(crate) fn set_dialog_colormap(&mut self, colormap: Colormap) {
+        if !self.edit_active_image_colormap(|cm| *cm = colormap.clone()) {
+            self.set_default_colormap(colormap);
+        }
+    }
+
     /// Re-upload the active scalar image with `edit` applied to its colormap,
     /// preserving the pixels, geometry and display attributes.
     fn edit_active_image_colormap(&mut self, edit: impl FnOnce(&mut Colormap)) -> bool {
