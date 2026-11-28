@@ -1,7 +1,7 @@
 use crate::core::backend::ItemHandle;
 use crate::core::colormap::{AutoscaleMode, Colormap, ColormapName, Normalization};
 use crate::core::histogram::compute_histogram;
-use crate::core::marker::Marker;
+use crate::core::marker::{Marker, MarkerConstraint, MarkerFilter};
 use crate::core::plot::{DataMargins, DataRange, Plot};
 use crate::core::transform::Scale;
 use crate::core::triangles::Triangles;
@@ -506,16 +506,16 @@ impl ColormapDialog {
         }
     }
 
-    /// Move one bound to `value` from a histogram drag; the bound is pinned
-    /// and cannot cross the other one.
+    /// Move one bound to `value` from a histogram drag; the bound is pinned.
+    /// The marker constraints already keep it from crossing the other one.
     pub(crate) fn drag_bound(&mut self, bound: Bound, value: f64) {
         match bound {
             Bound::Min => {
-                self.vmin = value.min(self.vmax);
+                self.vmin = value;
                 self.vmin_auto = false;
             }
             Bound::Max => {
-                self.vmax = value.max(self.vmin);
+                self.vmax = value;
                 self.vmax_auto = false;
             }
             Bound::Gamma => self.gamma = gamma_from_marker(value, self.vmin, self.vmax),
@@ -1275,6 +1275,7 @@ impl ColormapDialog {
             marker.color = egui::Color32::BLUE;
             marker.text = Some(histogram_marker_label(bound).to_owned());
             marker.is_draggable = bound == Bound::Gamma || self.colormap.editable;
+            marker.constraint = histogram_marker_constraint(bound, vmin, vmax);
             let index = plot.add_marker(marker);
             debug_assert_eq!(index, plot.marker_handles.len());
             plot.marker_handles.push(handle);
@@ -1290,6 +1291,19 @@ impl ColormapDialog {
             });
         }
     }
+}
+
+/// silx `_plotMin/Max/GammaMarkerConstraint`: Min cannot pass `vmax`, Max
+/// cannot pass `vmin`, Gamma stays inside `[vmin, vmax]`.
+fn histogram_marker_constraint(bound: Bound, vmin: f64, vmax: f64) -> MarkerConstraint {
+    MarkerConstraint::Custom(MarkerFilter::new(move |x, y| {
+        let x = match bound {
+            Bound::Min => x.min(vmax),
+            Bound::Max => x.max(vmin),
+            Bound::Gamma => x.max(vmin).min(vmax),
+        };
+        (x, y)
+    }))
 }
 
 /// The names the colormap combo lists (silx `ColormapNameComboBox`): the
@@ -2093,6 +2107,28 @@ mod tests {
     }
 
     #[test]
+    fn range_markers_are_constrained_to_the_finite_range_as_silx() {
+        // silx `_plotMin/Max/GammaMarkerConstraint`: Min stops at vmax, Max at
+        // vmin, Gamma stays inside `[vmin, vmax]`.
+        let dialog = range_dialog(Normalization::Gamma, true);
+        let d = dialog.borrow();
+        let moved = |bound: Bound, x: f64| {
+            let i = HISTOGRAM_MARKERS
+                .iter()
+                .position(|(_, b)| *b == bound)
+                .unwrap();
+            let m = &d.histogram_plot.markers[i];
+            crate::core::marker::apply_constraint(&m.constraint, (4.0, 0.0), (x, 0.3)).0
+        };
+        assert_eq!(moved(Bound::Min, 9.0), 6.0);
+        assert_eq!(moved(Bound::Min, 1.0), 1.0);
+        assert_eq!(moved(Bound::Max, 1.0), 2.0);
+        assert_eq!(moved(Bound::Max, 9.0), 9.0);
+        assert_eq!(moved(Bound::Gamma, 9.0), 6.0);
+        assert_eq!(moved(Bound::Gamma, 1.0), 2.0);
+    }
+
+    #[test]
     fn dragging_the_min_marker_of_an_editable_colormap_moves_the_bound() {
         let dialog = drag_min_marker(true);
         let d = dialog.borrow();
@@ -2310,9 +2346,6 @@ mod tests {
         dialog.drag_bound(Bound::Min, 4.0);
         assert_eq!((dialog.vmin, dialog.vmax), (4.0, 8.0));
         assert!(!dialog.vmin_auto && dialog.vmax_auto);
-        // A bound cannot cross the other one.
-        dialog.drag_bound(Bound::Min, 9.0);
-        assert_eq!(dialog.vmin, 8.0);
     }
 
     #[test]
