@@ -1523,8 +1523,10 @@ impl Plot {
     }
 
     /// Refit the view to `data`, mirroring silx `PlotWidget.resetZoom`
-    /// (`_resetZoom`): returns untouched when no axis is auto
-    /// ([`Self::reset_axes_auto`], silx "No reset required"); otherwise
+    /// (`_resetZoom`): returns untouched when no axis is auto (silx "No reset
+    /// required"), an axis being auto when its autoscale flag is on or, on a
+    /// log scale, when its lower limit is `<= 0`, Y and y2 together when
+    /// either's is (silx `__getAxesLimitState`); otherwise
     /// [`Self::force_reset_zoom_to_data_range`] with its cross-axis defaults
     /// and margins on every axis.
     ///
