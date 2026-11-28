@@ -254,7 +254,9 @@ impl BackgroundDialog {
             return None;
         }
         let mut result = None;
+        let mut open = true;
         egui::Window::new("Strip and Snip Configuration Window")
+            .open(&mut open)
             .collapsible(false)
             .show(ctx, |ui| {
                 self.widget.show(ui);
@@ -267,6 +269,10 @@ impl BackgroundDialog {
                     }
                 });
             });
+        // The title-bar close button is QDialog's reject.
+        if !open {
+            result = Some(false);
+        }
         match result {
             Some(true) => {
                 self.accept();
@@ -396,6 +402,27 @@ mod tests {
         d.accept();
         assert_eq!(d.output().unwrap().snip_width, 7);
         assert!(!d.is_open());
+    }
+
+    #[test]
+    fn the_title_bar_close_button_rejects_the_dialog() {
+        use egui_kittest::kittest::Queryable;
+        let d = std::rc::Rc::new(std::cell::RefCell::new(BackgroundDialog::new()));
+        let result = std::rc::Rc::new(std::cell::Cell::new(None));
+        d.borrow_mut().open();
+        let (ui_d, ui_r) = (d.clone(), result.clone());
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 500.0))
+            .build_ui(move |ui| {
+                if let Some(r) = ui_d.borrow_mut().show(ui.ctx()) {
+                    ui_r.set(Some(r));
+                }
+            });
+        h.run();
+        h.get_by_label("Close window").click();
+        h.run();
+        assert_eq!(result.get(), Some(BackgroundDialogResult::Rejected));
+        assert!(!d.borrow().is_open());
     }
 
     #[test]
