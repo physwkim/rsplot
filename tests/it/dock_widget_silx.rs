@@ -1,0 +1,54 @@
+//! The mask docks are Fusion `QDockWidget`s (silx `addTabbedDockWidget`): a
+//! title bar with float and close buttons, and a splitter handle.
+
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use rsplot::Plot2D;
+use rsplot::egui;
+use rsplot::egui_wgpu::RendererOptions;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+fn plot2d() -> (Harness<'static>, Rc<RefCell<Plot2D>>) {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = Plot2D::new(&rs, 0);
+    plot.try_add_default_image(8, 6, &[0.5; 48]).unwrap();
+    plot.set_mask_tools_open(true);
+    let p = Rc::new(RefCell::new(plot));
+    let pc = p.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1000.0, 620.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            pc.borrow_mut().show_with_toolbar(ui);
+        });
+    h.run();
+    (h, p)
+}
+
+#[test]
+fn the_close_button_hides_the_mask_dock() {
+    let (mut h, plot) = plot2d();
+    assert!(plot.borrow().mask_tools_open());
+    h.get_by_label("Close").click();
+    h.run();
+    assert!(!plot.borrow().mask_tools_open());
+}
+
+#[test]
+fn the_title_bar_buttons_sit_at_the_right_edge_of_the_dock() {
+    let (h, _) = plot2d();
+    let (float, close) = (
+        h.get_by_label("Float").rect(),
+        h.get_by_label("Close").rect(),
+    );
+    // silx: 10 px squares at x 966 and 985, y 43 in a 1000 px window; the
+    // harness root ui adds an 8 px margin.
+    let margin = 8.0;
+    assert_eq!((float.min.x + margin, float.width()), (966.0, 10.0));
+    assert_eq!((close.min.x + margin, close.width()), (985.0, 10.0));
+    assert_eq!(close.min.y - margin, 43.0);
+}

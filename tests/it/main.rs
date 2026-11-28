@@ -65,6 +65,7 @@ mod curve_symbol_orientation_render;
 mod curves_roi_markers;
 mod default_colormap_gray;
 mod default_colors;
+mod dock_widget_silx;
 mod double_click_over_item;
 mod draggable_image;
 mod fit_action_flow;

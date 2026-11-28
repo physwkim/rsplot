@@ -13737,22 +13737,20 @@ impl Plot2D {
             &mut self.mask_tools,
             crate::widget::mask_tools::MaskToolsWidget::new(0, 0),
         );
-        egui::Panel::right(egui::Id::new(self.inner.plot().id).with("mask_tools_dock"))
-            .resizable(true)
-            .default_size(230.0)
-            .show(ui, |ui| {
-                // silx `QDockWidget` title bar.
-                ui.label("Mask");
-                ui.add_space(7.0);
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    let state = self.inner.mask_panel_state();
-                    mask.set_enabled(state.panel_enabled());
-                    ui.add_enabled_ui(state.panel_enabled(), |ui| {
-                        mask.show_toolbar(ui);
-                        self.inner.show_mask_data_controls(ui, &mut mask, state);
-                    });
+        let id = egui::Id::new(self.inner.plot().id).with("mask_tools_dock");
+        let response = crate::widget::dock::dock_widget(ui, id, "Mask", None, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                let state = self.inner.mask_panel_state();
+                mask.set_enabled(state.panel_enabled());
+                ui.add_enabled_ui(state.panel_enabled(), |ui| {
+                    mask.show_toolbar(ui);
+                    self.inner.show_mask_data_controls(ui, &mut mask, state);
                 });
             });
+        });
+        if response.close_clicked {
+            self.mask_open = false;
+        }
         self.mask_tools = mask;
     }
 
@@ -19350,12 +19348,19 @@ impl ScatterView {
             values: &values,
             colormap_range,
         };
-        egui::Panel::bottom(egui::Id::new(self.inner.plot().id).with("scatter_mask_dock"))
-            .resizable(true)
-            .default_size(260.0)
-            .show(ui, |ui| {
+        let id = egui::Id::new(self.inner.plot().id).with("scatter_mask_dock");
+        let response = crate::widget::dock::dock_widget(
+            ui,
+            id,
+            "Mask",
+            Some(crate::widget::dock::DockSide::Bottom),
+            |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| self.mask.show_panel(ui, &points));
-            });
+            },
+        );
+        if response.close_clicked {
+            self.mask_open = false;
+        }
     }
 
     /// The on-plot mask drawing and the mask scatter overlay (silx
