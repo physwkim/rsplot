@@ -48,7 +48,7 @@ fn total_curve(bp: BackgroundPeakFit) -> IterativeFitResult {
 }
 
 /// Width of the Function and Background combos, so both rows line up.
-const COMBO_WIDTH: f32 = 220.0;
+const COMBO_WIDTH: f32 = 142.0;
 
 /// silx `FitConfigWidget`: Function and Background rows share the label,
 /// combo and Configure columns; "Weighted fit" sits right of the first
@@ -1500,7 +1500,7 @@ impl FitWidget {
         Self {
             win: crate::widget::detached::DetachedWindow::new(
                 egui::Id::new(plot_id).with("fit_widget"),
-                egui::vec2(600.0, 400.0),
+                egui::vec2(430.0, 393.0),
             ),
             open: false,
             title: "Fit Widget".to_owned(),
@@ -2855,6 +2855,13 @@ mod tests {
             .filter(|(t, b, r)| near(*t, 250) && near(*b, 233) && r.width() < 30.0)
             .count();
         assert_eq!(row, 1, "the row-number section");
+    }
+
+    /// silx's FitWidget has no explicit size: its layout hint is the 407 px
+    /// FitConfigWidget grid plus the 11 px margins, 430 x 393 measured.
+    #[test]
+    fn the_fit_window_opens_at_the_silx_layout_size() {
+        assert_eq!(FitWidget::new(1).win.size(), egui::vec2(430.0, 393.0));
     }
 
     /// silx `ParametersTab` column headers and tooltips.
