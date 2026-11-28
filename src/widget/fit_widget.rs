@@ -2,10 +2,10 @@ use crate::core::background::{
     Background, BackgroundAlgorithm, BackgroundConfig, BackgroundParams,
 };
 use crate::core::fitting::{
-    BackgroundPeakFit, Constraint, DEFAULT_FIT_SENSITIVITY, FitConstraintFlags, FitFunction,
-    FitResult, GaussianEstimateFit, IterativeFitResult, LinearFit, PeakModel, SolverOptions,
-    estimate_multi_gaussian, fit_multi_gaussian_from, fit_multi_gaussian_from_with_background,
-    fit_peak_from, fit_peak_from_with_background, multi_gaussian_param_names,
+    BackgroundPeakFit, Constraint, DEFAULT_FIT_SENSITIVITY, FitConstraintFlags, FitResult,
+    IterativeFitResult, PeakModel, SolverOptions, estimate_multi_gaussian, fit_multi_gaussian_from,
+    fit_multi_gaussian_from_with_background, fit_peak_from, fit_peak_from_with_background,
+    multi_gaussian_param_names,
 };
 use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
@@ -44,15 +44,6 @@ fn total_curve(bp: BackgroundPeakFit) -> IterativeFitResult {
     let mut peak = bp.peak;
     peak.fit.y_fit = bp.total;
     peak
-}
-
-/// The estimation of an analytic choice (Linear, Gaussian estimate): its
-/// closed-form parameters, all free.
-fn analytic_seed(fit: Option<FitResult>) -> Option<(Vec<String>, Vec<f64>, Vec<Constraint>)> {
-    fit.map(|r| {
-        let free = vec![Constraint::Free; r.parameters.len()];
-        (r.param_names, r.parameters, free)
-    })
 }
 
 /// silx `FitConfigWidget` "Function" row: the combo and the always-enabled
@@ -815,180 +806,152 @@ fn reference_param_combo(
         });
 }
 
-/// The selectable fit model in [`FitWidget`].
-///
-/// The first two variants preserve the original analytical fits (Linear and
-/// the analytical Gaussian estimate); the remaining variants drive the
-/// iterative Levenberg-Marquardt path with a results table that includes
-/// per-parameter errors and reduced chi-square.
+/// The fit functions of the [`FitWidget`] combo: silx `fittheories.THEORY`,
+/// in its order. `Gaussians` is the multi-peak Gaussian fit with peak search;
+/// the other peak theories fit one peak.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FitModelChoice {
-    /// Analytical linear fit (`LinearFit`).
-    Linear,
-    /// Analytical Gaussian estimate (`GaussianEstimateFit`).
-    GaussianEstimate,
-    /// Iterative Gaussian (height parameterisation).
-    IterativeGaussian,
-    /// Iterative Gaussian (area parameterisation).
-    IterativeGaussianArea,
-    /// Iterative asymmetric (split) Gaussian.
-    IterativeSplitGaussian,
-    /// Iterative Lorentzian.
-    IterativeLorentzian,
-    /// Iterative Lorentzian (area parameterisation).
-    IterativeLorentzianArea,
-    /// Iterative asymmetric (split) Lorentzian.
-    IterativeSplitLorentzian,
-    /// Iterative pseudo-Voigt.
-    IterativePseudoVoigt,
-    /// Iterative pseudo-Voigt (area parameterisation).
-    IterativeAreaPseudoVoigt,
-    /// Iterative asymmetric (split) pseudo-Voigt.
-    IterativeSplitPseudoVoigt,
-    /// Iterative split pseudo-Voigt with per-side eta.
-    IterativeSplitPseudoVoigt2,
-    /// Iterative step down (descending erf edge).
-    IterativeStepDown,
-    /// Iterative step up (ascending erf edge).
-    IterativeStepUp,
-    /// Iterative slit (rising then falling edges).
-    IterativeSlit,
-    /// Iterative arctan step up.
-    IterativeAtanStepUp,
-    /// Iterative Hypermet (Gaussian + short tail + long tail + step).
-    IterativeHypermet,
-    /// Degree-2 polynomial fit.
-    IterativePolynomial2,
-    /// Degree-3 polynomial fit.
-    IterativePolynomial3,
-    /// Degree-4 polynomial fit.
-    IterativePolynomial4,
-    /// Degree-5 polynomial fit.
-    IterativePolynomial5,
-    /// Multi-peak Gaussian fit with automatic peak search (silx `sum_gauss`
-    /// theory): locate N peaks and fit them simultaneously.
-    MultiGaussian,
+    /// silx theory "Gaussians".
+    Gaussians,
+    /// silx theory "Lorentz".
+    Lorentz,
+    /// silx theory "Area Gaussians".
+    AreaGaussians,
+    /// silx theory "Area Lorentz".
+    AreaLorentz,
+    /// silx theory "Pseudo-Voigt Line".
+    PseudoVoigtLine,
+    /// silx theory "Area Pseudo-Voigt".
+    AreaPseudoVoigt,
+    /// silx theory "Split Gaussian".
+    SplitGaussian,
+    /// silx theory "Split Lorentz".
+    SplitLorentz,
+    /// silx theory "Split Pseudo-Voigt".
+    SplitPseudoVoigt,
+    /// silx theory "Split Pseudo-Voigt 2".
+    SplitPseudoVoigt2,
+    /// silx theory "Step Down".
+    StepDown,
+    /// silx theory "Step Up".
+    StepUp,
+    /// silx theory "Slit".
+    Slit,
+    /// silx theory "Atan".
+    Atan,
+    /// silx theory "Hypermet".
+    Hypermet,
+    /// silx theory "Degree 2 Polynomial".
+    Polynomial2,
+    /// silx theory "Degree 3 Polynomial".
+    Polynomial3,
+    /// silx theory "Degree 4 Polynomial".
+    Polynomial4,
+    /// silx theory "Degree 5 Polynomial".
+    Polynomial5,
 }
 
 impl FitModelChoice {
     /// All choices, in display order.
-    pub const ALL: [FitModelChoice; 22] = [
-        FitModelChoice::Linear,
-        FitModelChoice::GaussianEstimate,
-        FitModelChoice::IterativeGaussian,
-        FitModelChoice::IterativeGaussianArea,
-        FitModelChoice::IterativeSplitGaussian,
-        FitModelChoice::IterativeLorentzian,
-        FitModelChoice::IterativeLorentzianArea,
-        FitModelChoice::IterativeSplitLorentzian,
-        FitModelChoice::IterativePseudoVoigt,
-        FitModelChoice::IterativeAreaPseudoVoigt,
-        FitModelChoice::IterativeSplitPseudoVoigt,
-        FitModelChoice::IterativeSplitPseudoVoigt2,
-        FitModelChoice::IterativeStepDown,
-        FitModelChoice::IterativeStepUp,
-        FitModelChoice::IterativeSlit,
-        FitModelChoice::IterativeAtanStepUp,
-        FitModelChoice::IterativeHypermet,
-        FitModelChoice::IterativePolynomial2,
-        FitModelChoice::IterativePolynomial3,
-        FitModelChoice::IterativePolynomial4,
-        FitModelChoice::IterativePolynomial5,
-        FitModelChoice::MultiGaussian,
+    pub const ALL: [FitModelChoice; 19] = [
+        FitModelChoice::Gaussians,
+        FitModelChoice::Lorentz,
+        FitModelChoice::AreaGaussians,
+        FitModelChoice::AreaLorentz,
+        FitModelChoice::PseudoVoigtLine,
+        FitModelChoice::AreaPseudoVoigt,
+        FitModelChoice::SplitGaussian,
+        FitModelChoice::SplitLorentz,
+        FitModelChoice::SplitPseudoVoigt,
+        FitModelChoice::SplitPseudoVoigt2,
+        FitModelChoice::StepDown,
+        FitModelChoice::StepUp,
+        FitModelChoice::Slit,
+        FitModelChoice::Atan,
+        FitModelChoice::Hypermet,
+        FitModelChoice::Polynomial2,
+        FitModelChoice::Polynomial3,
+        FitModelChoice::Polynomial4,
+        FitModelChoice::Polynomial5,
     ];
 
-    /// Display name for the combo box.
+    /// Display name for the combo box (the silx theory name).
     pub fn label(self) -> &'static str {
         match self {
-            FitModelChoice::Linear => "Linear",
-            FitModelChoice::GaussianEstimate => "Gaussian (Estimate)",
-            FitModelChoice::IterativeGaussian => "Gaussian (Iterative)",
-            FitModelChoice::IterativeGaussianArea => "Gaussian Area (Iterative)",
-            FitModelChoice::IterativeSplitGaussian => "Split Gaussian (Iterative)",
-            FitModelChoice::IterativeLorentzian => "Lorentzian (Iterative)",
-            FitModelChoice::IterativeLorentzianArea => "Lorentzian Area (Iterative)",
-            FitModelChoice::IterativeSplitLorentzian => "Split Lorentzian (Iterative)",
-            FitModelChoice::IterativePseudoVoigt => "Pseudo-Voigt (Iterative)",
-            FitModelChoice::IterativeAreaPseudoVoigt => "Pseudo-Voigt Area (Iterative)",
-            FitModelChoice::IterativeSplitPseudoVoigt => "Split Pseudo-Voigt (Iterative)",
-            FitModelChoice::IterativeSplitPseudoVoigt2 => "Split Pseudo-Voigt 2 (Iterative)",
-            FitModelChoice::IterativeStepDown => "Step Down (Iterative)",
-            FitModelChoice::IterativeStepUp => "Step Up (Iterative)",
-            FitModelChoice::IterativeSlit => "Slit (Iterative)",
-            FitModelChoice::IterativeAtanStepUp => "Atan",
-            FitModelChoice::IterativeHypermet => "Hypermet (Iterative)",
-            FitModelChoice::IterativePolynomial2 => "Degree 2 Polynomial",
-            FitModelChoice::IterativePolynomial3 => "Degree 3 Polynomial",
-            FitModelChoice::IterativePolynomial4 => "Degree 4 Polynomial",
-            FitModelChoice::IterativePolynomial5 => "Degree 5 Polynomial",
-            FitModelChoice::MultiGaussian => "Gaussians (Multi-peak)",
+            FitModelChoice::Gaussians => "Gaussians",
+            FitModelChoice::Lorentz => "Lorentz",
+            FitModelChoice::AreaGaussians => "Area Gaussians",
+            FitModelChoice::AreaLorentz => "Area Lorentz",
+            FitModelChoice::PseudoVoigtLine => "Pseudo-Voigt Line",
+            FitModelChoice::AreaPseudoVoigt => "Area Pseudo-Voigt",
+            FitModelChoice::SplitGaussian => "Split Gaussian",
+            FitModelChoice::SplitLorentz => "Split Lorentz",
+            FitModelChoice::SplitPseudoVoigt => "Split Pseudo-Voigt",
+            FitModelChoice::SplitPseudoVoigt2 => "Split Pseudo-Voigt 2",
+            FitModelChoice::StepDown => "Step Down",
+            FitModelChoice::StepUp => "Step Up",
+            FitModelChoice::Slit => "Slit",
+            FitModelChoice::Atan => "Atan",
+            FitModelChoice::Hypermet => "Hypermet",
+            FitModelChoice::Polynomial2 => "Degree 2 Polynomial",
+            FitModelChoice::Polynomial3 => "Degree 3 Polynomial",
+            FitModelChoice::Polynomial4 => "Degree 4 Polynomial",
+            FitModelChoice::Polynomial5 => "Degree 5 Polynomial",
         }
     }
 
     /// The theory description silx shows as the combo item's tooltip
-    /// (`fittheories.THEORY[name].description`); Linear and Gaussian
-    /// (Estimate) have no silx theory.
+    /// (`fittheories.THEORY[name].description`).
     pub fn description(self) -> &'static str {
         match self {
-            FitModelChoice::Linear => "Linear function\ny = m*x + c",
-            FitModelChoice::GaussianEstimate => "Gaussian function estimated from the data",
-            FitModelChoice::IterativeGaussian | FitModelChoice::MultiGaussian => {
-                "Gaussian functions"
-            }
-            FitModelChoice::IterativeGaussianArea => "Gaussian functions (area)",
-            FitModelChoice::IterativeSplitGaussian => "Asymmetric gaussian functions",
-            FitModelChoice::IterativeLorentzian => "Lorentzian functions",
-            FitModelChoice::IterativeLorentzianArea => "Lorentzian functions (area)",
-            FitModelChoice::IterativeSplitLorentzian => "Asymmetric lorentzian functions",
-            FitModelChoice::IterativePseudoVoigt => "Pseudo-Voigt functions",
-            FitModelChoice::IterativeAreaPseudoVoigt => "Pseudo-Voigt functions (area)",
-            FitModelChoice::IterativeSplitPseudoVoigt
-            | FitModelChoice::IterativeSplitPseudoVoigt2 => "Asymmetric pseudo-Voigt functions",
-            FitModelChoice::IterativeStepDown => "Step down function",
-            FitModelChoice::IterativeStepUp => "Step up function",
-            FitModelChoice::IterativeSlit => "Slit function",
-            FitModelChoice::IterativeAtanStepUp => "Arctan step up function",
-            FitModelChoice::IterativeHypermet => "Hypermet functions",
-            FitModelChoice::IterativePolynomial2 => "Degree 2 polynomial\ny = a*x^2 + b*x +c",
-            FitModelChoice::IterativePolynomial3 => {
-                "Degree 3 polynomial\ny = a*x^3 + b*x^2 + c*x + d"
-            }
-            FitModelChoice::IterativePolynomial4 => {
+            FitModelChoice::Gaussians => "Gaussian functions",
+            FitModelChoice::Lorentz => "Lorentzian functions",
+            FitModelChoice::AreaGaussians => "Gaussian functions (area)",
+            FitModelChoice::AreaLorentz => "Lorentzian functions (area)",
+            FitModelChoice::PseudoVoigtLine => "Pseudo-Voigt functions",
+            FitModelChoice::AreaPseudoVoigt => "Pseudo-Voigt functions (area)",
+            FitModelChoice::SplitGaussian => "Asymmetric gaussian functions",
+            FitModelChoice::SplitLorentz => "Asymmetric lorentzian functions",
+            FitModelChoice::SplitPseudoVoigt => "Asymmetric pseudo-Voigt functions",
+            FitModelChoice::SplitPseudoVoigt2 => "Asymmetric pseudo-Voigt functions",
+            FitModelChoice::StepDown => "Step down function",
+            FitModelChoice::StepUp => "Step up function",
+            FitModelChoice::Slit => "Slit function",
+            FitModelChoice::Atan => "Arctan step up function",
+            FitModelChoice::Hypermet => "Hypermet functions",
+            FitModelChoice::Polynomial2 => "Degree 2 polynomial\ny = a*x^2 + b*x +c",
+            FitModelChoice::Polynomial3 => "Degree 3 polynomial\ny = a*x^3 + b*x^2 + c*x + d",
+            FitModelChoice::Polynomial4 => {
                 "Degree 4 polynomial\ny = a*x^4 + b*x^3 + c*x^2 + d*x + e"
             }
-            FitModelChoice::IterativePolynomial5 => {
+            FitModelChoice::Polynomial5 => {
                 "Degree 5 polynomial\ny = a*x^5 + b*x^4 + c*x^3 + d*x^2 + e*x + f"
             }
         }
     }
 
-    /// The [`PeakModel`] this choice maps to, if it is one of the iterative
-    /// models.
+    /// The [`PeakModel`] this choice fits, `None` for the multi-peak `Gaussians`.
     pub fn peak_model(self) -> Option<PeakModel> {
         match self {
-            FitModelChoice::IterativeGaussian => Some(PeakModel::Gaussian),
-            FitModelChoice::IterativeGaussianArea => Some(PeakModel::GaussianArea),
-            FitModelChoice::IterativeSplitGaussian => Some(PeakModel::SplitGaussian),
-            FitModelChoice::IterativeLorentzian => Some(PeakModel::Lorentzian),
-            FitModelChoice::IterativeLorentzianArea => Some(PeakModel::LorentzianArea),
-            FitModelChoice::IterativeSplitLorentzian => Some(PeakModel::SplitLorentzian),
-            FitModelChoice::IterativePseudoVoigt => Some(PeakModel::PseudoVoigt),
-            FitModelChoice::IterativeAreaPseudoVoigt => Some(PeakModel::AreaPseudoVoigt),
-            FitModelChoice::IterativeSplitPseudoVoigt => Some(PeakModel::SplitPseudoVoigt),
-            FitModelChoice::IterativeSplitPseudoVoigt2 => Some(PeakModel::SplitPseudoVoigt2),
-            FitModelChoice::IterativeStepDown => Some(PeakModel::StepDown),
-            FitModelChoice::IterativeStepUp => Some(PeakModel::StepUp),
-            FitModelChoice::IterativeSlit => Some(PeakModel::Slit),
-            FitModelChoice::IterativeAtanStepUp => Some(PeakModel::AtanStepUp),
-            FitModelChoice::IterativeHypermet => Some(PeakModel::Hypermet),
-            FitModelChoice::IterativePolynomial2 => Some(PeakModel::Polynomial2),
-            FitModelChoice::IterativePolynomial3 => Some(PeakModel::Polynomial3),
-            FitModelChoice::IterativePolynomial4 => Some(PeakModel::Polynomial4),
-            FitModelChoice::IterativePolynomial5 => Some(PeakModel::Polynomial5),
-            // Composite / analytical choices have no single peak model.
-            FitModelChoice::Linear
-            | FitModelChoice::GaussianEstimate
-            | FitModelChoice::MultiGaussian => None,
+            FitModelChoice::Gaussians => None,
+            FitModelChoice::Lorentz => Some(PeakModel::Lorentzian),
+            FitModelChoice::AreaGaussians => Some(PeakModel::GaussianArea),
+            FitModelChoice::AreaLorentz => Some(PeakModel::LorentzianArea),
+            FitModelChoice::PseudoVoigtLine => Some(PeakModel::PseudoVoigt),
+            FitModelChoice::AreaPseudoVoigt => Some(PeakModel::AreaPseudoVoigt),
+            FitModelChoice::SplitGaussian => Some(PeakModel::SplitGaussian),
+            FitModelChoice::SplitLorentz => Some(PeakModel::SplitLorentzian),
+            FitModelChoice::SplitPseudoVoigt => Some(PeakModel::SplitPseudoVoigt),
+            FitModelChoice::SplitPseudoVoigt2 => Some(PeakModel::SplitPseudoVoigt2),
+            FitModelChoice::StepDown => Some(PeakModel::StepDown),
+            FitModelChoice::StepUp => Some(PeakModel::StepUp),
+            FitModelChoice::Slit => Some(PeakModel::Slit),
+            FitModelChoice::Atan => Some(PeakModel::AtanStepUp),
+            FitModelChoice::Hypermet => Some(PeakModel::Hypermet),
+            FitModelChoice::Polynomial2 => Some(PeakModel::Polynomial2),
+            FitModelChoice::Polynomial3 => Some(PeakModel::Polynomial3),
+            FitModelChoice::Polynomial4 => Some(PeakModel::Polynomial4),
+            FitModelChoice::Polynomial5 => Some(PeakModel::Polynomial5),
         }
     }
 }
@@ -1045,7 +1008,6 @@ pub struct FitWidget {
     y_data: Vec<f64>,
 
     // Fit state
-    selected_function_idx: usize,
     fit_result: Option<FitResult>,
     /// The last successful fit's drawn points `(x, y_fit)`: the ranged, finite-x
     /// samples with the model over them, NaN where the data's y is not finite. Exposed via
@@ -1114,10 +1076,9 @@ impl FitWidget {
             title: "Fit Widget".to_owned(),
             x_data: Vec::new(),
             y_data: Vec::new(),
-            selected_function_idx: 0,
             fit_result: None,
             fit_points: None,
-            selected_choice: FitModelChoice::Linear,
+            selected_choice: FitModelChoice::Gaussians,
             iterative_result: None,
             fit_range: None,
             background: Background::None,
@@ -1434,9 +1395,7 @@ impl FitWidget {
         }
         let (xs, ys) = self.function_data();
         let seed: Option<(Vec<String>, Vec<f64>, Vec<Constraint>)> = match self.selected_choice {
-            FitModelChoice::Linear => analytic_seed(LinearFit.fit(&xs, &ys)),
-            FitModelChoice::GaussianEstimate => analytic_seed(GaussianEstimateFit.fit(&xs, &ys)),
-            FitModelChoice::MultiGaussian => estimate_multi_gaussian(
+            FitModelChoice::Gaussians => estimate_multi_gaussian(
                 &xs,
                 &ys,
                 self.peak_search.search_fwhm(&ys),
@@ -1496,24 +1455,10 @@ impl FitWidget {
         // matches what was fitted. With a background theory the curve is the
         // total and the solver keeps the background's parameters first.
         let fitted: Option<IterativeFitResult> = match self.selected_choice {
-            FitModelChoice::Linear => {
-                return self.finish_analytic_fit(LinearFit.fit_weighted(
-                    &xs,
-                    &ys,
-                    sigma.as_deref(),
-                ));
-            }
-            FitModelChoice::GaussianEstimate => {
-                return self.finish_analytic_fit(GaussianEstimateFit.fit_weighted(
-                    &xs,
-                    &ys,
-                    sigma.as_deref(),
-                ));
-            }
-            FitModelChoice::MultiGaussian if self.background == Background::None => {
+            FitModelChoice::Gaussians if self.background == Background::None => {
                 fit_multi_gaussian_from(&xs, &ys, &p0, &constraints, opts)
             }
-            FitModelChoice::MultiGaussian => fit_multi_gaussian_from_with_background(
+            FitModelChoice::Gaussians => fit_multi_gaussian_from_with_background(
                 background,
                 &xs,
                 &ys,
@@ -1550,15 +1495,6 @@ impl FitWidget {
         }
     }
 
-    /// The closed-form choices: no solver diagnostics, nothing to seed.
-    fn finish_analytic_fit(&mut self, fit: Option<FitResult>) {
-        self.iterative_result = None;
-        match fit {
-            Some(fit) => self.show_fit(fit),
-            None => self.fail_fit(),
-        }
-    }
-
     /// Draw `result` as the fit curve and report "Ready".
     fn show_fit(&mut self, result: FitResult) {
         let (cx, cy) =
@@ -1589,37 +1525,6 @@ impl FitWidget {
             }
         }
         self.start_fit();
-    }
-
-    /// Perform the fit using the currently selected function.
-    pub fn perform_fit(&mut self) {
-        if self.x_data.is_empty() || self.y_data.is_empty() {
-            return;
-        }
-
-        let functions: [&dyn FitFunction; 2] = [&LinearFit, &GaussianEstimateFit];
-        let func = functions[self.selected_function_idx];
-
-        // Fit and draw over the ranged, finite samples (silx `_finite_mask`
-        // plus the FitWidget xmin/xmax — silx's fitmanager always fits its
-        // range-restricted data, and the range may have been seeded from the
-        // plot's visible window by `set_fit_target`).
-        let (xs, ys) = self.ranged_data();
-        let Ok(sigma) = self.ranged_sigma() else {
-            self.fit_result = None;
-            self.fit_points = None;
-            return;
-        };
-        if let Some(result) = func.fit_weighted(&xs, &ys, sigma.as_deref()) {
-            let (cx, cy) =
-                fit_curve_with_gaps(&self.x_data, &self.y_data, self.fit_range, &result.y_fit);
-            self.fit_points = Some((cx, cy));
-            self.fit_result = Some(result);
-        } else {
-            // Fit failed
-            self.fit_result = None;
-            self.fit_points = None;
-        }
     }
 
     /// Open the strip/snip parameter dialog on the current background theory
@@ -1903,7 +1808,7 @@ mod tests {
     #[test]
     fn combo_items_carry_the_theory_descriptions() {
         use egui_kittest::kittest::Queryable;
-        let mut choice = FitModelChoice::Linear;
+        let mut choice = FitModelChoice::Gaussians;
         let mut bg = Background::None;
         let mut h = row_harness(move |ui| {
             function_row(ui, &mut choice);
@@ -1914,16 +1819,8 @@ mod tests {
         };
         assert_eq!(combos(&h), 2);
         for (combo, item, tip) in [
-            (
-                0,
-                "Split Gaussian (Iterative)",
-                "Asymmetric gaussian functions",
-            ),
-            (
-                0,
-                "Lorentzian Area (Iterative)",
-                "Lorentzian functions (area)",
-            ),
+            (0, "Split Gaussian", "Asymmetric gaussian functions"),
+            (0, "Area Lorentz", "Lorentzian functions (area)"),
             (1, "Snip", "Compute background using a snip filter"),
             (
                 1,
@@ -2276,85 +2173,89 @@ mod tests {
     #[test]
     fn peak_model_mapping_for_iterative_choices() {
         assert_eq!(
-            FitModelChoice::IterativeGaussian.peak_model(),
-            Some(PeakModel::Gaussian)
-        );
-        assert_eq!(
-            FitModelChoice::IterativeGaussianArea.peak_model(),
+            FitModelChoice::AreaGaussians.peak_model(),
             Some(PeakModel::GaussianArea)
         );
         assert_eq!(
-            FitModelChoice::IterativeSplitGaussian.peak_model(),
+            FitModelChoice::SplitGaussian.peak_model(),
             Some(PeakModel::SplitGaussian)
         );
         assert_eq!(
-            FitModelChoice::IterativeLorentzian.peak_model(),
+            FitModelChoice::Lorentz.peak_model(),
             Some(PeakModel::Lorentzian)
         );
         assert_eq!(
-            FitModelChoice::IterativeLorentzianArea.peak_model(),
+            FitModelChoice::AreaLorentz.peak_model(),
             Some(PeakModel::LorentzianArea)
         );
         assert_eq!(
-            FitModelChoice::IterativeSplitLorentzian.peak_model(),
+            FitModelChoice::SplitLorentz.peak_model(),
             Some(PeakModel::SplitLorentzian)
         );
         assert_eq!(
-            FitModelChoice::IterativePseudoVoigt.peak_model(),
+            FitModelChoice::PseudoVoigtLine.peak_model(),
             Some(PeakModel::PseudoVoigt)
         );
         assert_eq!(
-            FitModelChoice::IterativeAreaPseudoVoigt.peak_model(),
+            FitModelChoice::AreaPseudoVoigt.peak_model(),
             Some(PeakModel::AreaPseudoVoigt)
         );
         assert_eq!(
-            FitModelChoice::IterativeSplitPseudoVoigt.peak_model(),
+            FitModelChoice::SplitPseudoVoigt.peak_model(),
             Some(PeakModel::SplitPseudoVoigt)
         );
         assert_eq!(
-            FitModelChoice::IterativeSplitPseudoVoigt2.peak_model(),
+            FitModelChoice::SplitPseudoVoigt2.peak_model(),
             Some(PeakModel::SplitPseudoVoigt2)
         );
         assert_eq!(
-            FitModelChoice::IterativeHypermet.peak_model(),
+            FitModelChoice::Hypermet.peak_model(),
             Some(PeakModel::Hypermet)
         );
         assert_eq!(
-            FitModelChoice::IterativePolynomial2.peak_model(),
+            FitModelChoice::Polynomial2.peak_model(),
             Some(PeakModel::Polynomial2)
         );
         assert_eq!(
-            FitModelChoice::IterativePolynomial5.peak_model(),
+            FitModelChoice::Polynomial5.peak_model(),
             Some(PeakModel::Polynomial5)
         );
-        assert_eq!(FitModelChoice::Linear.peak_model(), None);
-        assert_eq!(FitModelChoice::GaussianEstimate.peak_model(), None);
+        assert_eq!(FitModelChoice::Gaussians.peak_model(), None);
     }
 
     #[test]
-    fn all_choices_listed_once_in_order() {
-        assert_eq!(FitModelChoice::ALL.len(), 22);
-        assert_eq!(FitModelChoice::ALL[0], FitModelChoice::Linear);
-        assert_eq!(FitModelChoice::ALL[8], FitModelChoice::IterativePseudoVoigt);
-        assert_eq!(FitModelChoice::ALL[15], FitModelChoice::IterativeAtanStepUp);
-        assert_eq!(FitModelChoice::ALL[16], FitModelChoice::IterativeHypermet);
+    fn function_choices_are_the_silx_theory_list() {
+        // silx `fittheories.THEORY` insertion order.
+        let labels: Vec<&str> = FitModelChoice::ALL.iter().map(|c| c.label()).collect();
         assert_eq!(
-            FitModelChoice::ALL[17],
-            FitModelChoice::IterativePolynomial2
+            labels,
+            [
+                "Gaussians",
+                "Lorentz",
+                "Area Gaussians",
+                "Area Lorentz",
+                "Pseudo-Voigt Line",
+                "Area Pseudo-Voigt",
+                "Split Gaussian",
+                "Split Lorentz",
+                "Split Pseudo-Voigt",
+                "Split Pseudo-Voigt 2",
+                "Step Down",
+                "Step Up",
+                "Slit",
+                "Atan",
+                "Hypermet",
+                "Degree 2 Polynomial",
+                "Degree 3 Polynomial",
+                "Degree 4 Polynomial",
+                "Degree 5 Polynomial",
+            ]
         );
-        assert_eq!(FitModelChoice::ALL[21], FitModelChoice::MultiGaussian);
-        // Only the single-peak iterative choices map to one `PeakModel`; the
-        // analytical (Linear / Gaussian-estimate) and composite (multi-peak)
-        // choices have none.
-        for choice in FitModelChoice::ALL {
-            let single_peak = !matches!(
-                choice,
-                FitModelChoice::Linear
-                    | FitModelChoice::GaussianEstimate
-                    | FitModelChoice::MultiGaussian
-            );
-            assert_eq!(choice.peak_model().is_some(), single_peak);
-        }
+        assert_eq!(FitModelChoice::ALL[0], FitModelChoice::Gaussians);
+        assert_eq!(
+            FitWidget::new(0).selected_choice(),
+            FitModelChoice::Gaussians
+        );
     }
 
     #[test]
@@ -2439,7 +2340,7 @@ mod tests {
     #[test]
     fn the_atan_choice_is_labelled_with_silx_theory_name() {
         // silx has one "Atan" theory and no iterative variant.
-        assert_eq!(FitModelChoice::IterativeAtanStepUp.label(), "Atan");
+        assert_eq!(FitModelChoice::Atan.label(), "Atan");
     }
 
     #[test]

@@ -15,7 +15,7 @@ use rsplot::{FitWidget, Plot1D};
 fn zoomed_line_plot(rs: &egui_wgpu::RenderState) -> (Plot1D, rsplot::ItemHandle) {
     let mut plot = Plot1D::new(rs, 0);
     let x: Vec<f64> = (0..=100).map(f64::from).collect();
-    let y: Vec<f64> = x.iter().map(|&x| 2.0 * x + 1.0).collect();
+    let y: Vec<f64> = x.iter().map(|&x| 0.01 * x * x + 2.0 * x + 1.0).collect();
     let handle = plot.add_curve_with_legend(&x, &y, Color32::BLUE, "line");
     plot.set_graph_x_limits(20.0, 40.0);
     (plot, handle)
@@ -29,18 +29,19 @@ fn fit_target_seeds_range_from_visible_x_window() {
     let mut fit = FitWidget::new(1);
 
     assert!(plot.set_fit_target(&mut fit, handle));
+    fit.set_selected_choice(rsplot::FitModelChoice::Polynomial2);
     let (lo, hi) = fit.fit_range().expect("range seeded from the view window");
     assert_eq!((lo, hi), plot.x_limits(), "range = current X limits");
 
     // The fit then runs on the visible window only (silx fitmanager fits the
-    // xmin/xmax-restricted data): default Linear model, in-range xs only.
+    // xmin/xmax-restricted data): degree 2 polynomial, in-range xs only.
     fit.perform_fit_choice();
-    let (fx, fy) = fit.fit_curve().expect("linear fit succeeds");
+    let (fx, fy) = fit.fit_curve().expect("polynomial fit succeeds");
     assert!(!fx.is_empty());
     assert!(fx.iter().all(|&v| (lo..=hi).contains(&v)), "xs ⊂ window");
-    // Perfect line: the fitted model reproduces y = 2x + 1 on the window.
+    // Perfect parabola: the fitted model reproduces it on the window.
     for (&x, &y) in fx.iter().zip(fy) {
-        assert!((y - (2.0 * x + 1.0)).abs() < 1e-9);
+        assert!((y - (0.01 * x * x + 2.0 * x + 1.0)).abs() < 1e-6);
     }
 }
 
@@ -50,6 +51,7 @@ fn fit_overlay_appears_updates_in_place_and_hides_without_result() {
     rsplot::install(&rs);
     let (mut plot, handle) = zoomed_line_plot(&rs);
     let mut fit = FitWidget::new(1);
+    fit.set_selected_choice(rsplot::FitModelChoice::Polynomial2);
 
     // No fit yet → no overlay is created (silx adds the curve only on
     // FitFinished).
@@ -105,7 +107,7 @@ fn weight_flag_weights_the_fit_like_silx() {
     let (xs, ys) = silx_reference_curve();
     let mut fit = FitWidget::new(1);
     fit.set_data(&xs, &ys);
-    fit.set_selected_choice(rsplot::FitModelChoice::MultiGaussian);
+    fit.set_selected_choice(rsplot::FitModelChoice::Gaussians);
     fit.set_fit_background(rsplot::Background::Constant);
 
     // silx FitManager "Gaussians" + "Constant" background, WeightFlag=True.
@@ -152,7 +154,7 @@ fn weighted_fit_without_background_reaches_the_same_minimum_as_silx() {
     let (xs, ys) = silx_reference_curve();
     let mut fit = FitWidget::new(1);
     fit.set_data(&xs, &ys);
-    fit.set_selected_choice(rsplot::FitModelChoice::MultiGaussian);
+    fit.set_selected_choice(rsplot::FitModelChoice::Gaussians);
     fit.set_weight_flag(true);
     fit.perform_fit_choice();
     // silx FitManager "Gaussians" + "No Background", WeightFlag=True (ref14.py)
@@ -182,7 +184,7 @@ fn estimate_constraints_follow_the_switches_automatically_like_silx() {
     let fit_with = |quoted_eta: bool, bg: Option<rsplot::Background>| {
         let mut fit = FitWidget::new(1);
         fit.set_data(&xs, &ys);
-        fit.set_selected_choice(rsplot::FitModelChoice::IterativePseudoVoigt);
+        fit.set_selected_choice(rsplot::FitModelChoice::PseudoVoigtLine);
         if let Some(bg) = bg {
             fit.set_fit_background(bg);
         }
@@ -250,7 +252,7 @@ fn hypermet_tails_are_fixed_or_quoted_by_count_thresholds_like_silx() {
             .collect();
         let mut fit = FitWidget::new(1);
         fit.set_data(&xs, &ys);
-        fit.set_selected_choice(rsplot::FitModelChoice::IterativeHypermet);
+        fit.set_selected_choice(rsplot::FitModelChoice::Hypermet);
         fit.set_fit_background(rsplot::Background::Constant);
         fit.perform_fit_choice();
         fit.iterative_result().unwrap().fit.parameters.clone()
@@ -309,7 +311,7 @@ fn fit_manager_estimator_runs_without_smoothing_like_silx() {
     ys[10] = 0.0;
     let mut fit = FitWidget::new(1);
     fit.set_data(&xs, &ys);
-    fit.set_selected_choice(rsplot::FitModelChoice::MultiGaussian);
+    fit.set_selected_choice(rsplot::FitModelChoice::Gaussians);
     fit.set_fit_background(rsplot::Background::Constant);
     fit.perform_fit_choice();
     // silx FitManager "Gaussians" + "Constant" on this curve: its estimator
@@ -326,27 +328,6 @@ fn fit_manager_estimator_runs_without_smoothing_like_silx() {
     }
     let rc = r.reduced_chisq().unwrap();
     assert!((rc - 1.507814834082093).abs() <= 1e-5 * 1.51, "chisq {rc}");
-}
-
-#[test]
-fn weight_flag_weights_the_linear_choice_like_silx_leastsq() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
-    rsplot::install(&rs);
-    let (xs, ys) = silx_reference_curve();
-    let mut fit = FitWidget::new(1);
-    fit.set_data(&xs, &ys);
-    fit.set_selected_choice(rsplot::FitModelChoice::Linear);
-    fit.set_weight_flag(true);
-    fit.perform_fit_choice();
-    // silx `leastsq(lambda x, m, c: m * x + c, ..., sigma=sqrt(y))`.
-    let (m, c) = (0.4471723940803459, 3.3253431691506417);
-    let (xf, yf) = fit.fit_curve().unwrap();
-    for (x, y) in xf.iter().zip(yf) {
-        assert!(
-            (y - (m * x + c)).abs() <= 1e-5 * y.abs().max(1.0),
-            "{y} at {x}"
-        );
-    }
 }
 
 /// The "Background settings" section of the FitWidget window edits the
@@ -441,7 +422,7 @@ fn fit_widget_returns_the_data_it_fits() {
     let x = fit.x_data().expect("x set");
     let y = fit.y_data().expect("y set");
     assert_eq!(x.len(), 101);
-    assert_eq!((x[10], y[10]), (10.0, 21.0));
+    assert_eq!((x[10], y[10]), (10.0, 22.0));
 }
 
 fn open_fit_window(
@@ -503,7 +484,7 @@ fn estimate_fills_the_table_then_start_fit_reports_chisq() {
     let (x, y) = gaussian_curve();
     fit.borrow_mut().set_data(&x, &y);
     fit.borrow_mut()
-        .set_selected_choice(rsplot::FitModelChoice::IterativeGaussian);
+        .set_selected_choice(rsplot::FitModelChoice::Gaussians);
     let mut h = open_fit_window(fit.clone());
     assert!(h.query_by_label("Status:").is_some());
     assert!(h.query_by_label("Ready").is_some());
@@ -536,8 +517,10 @@ fn parameters_are_one_table_with_the_silx_columns() {
     let (x, y) = gaussian_curve();
     fit.borrow_mut().set_data(&x, &y);
     fit.borrow_mut()
-        .set_selected_choice(rsplot::FitModelChoice::IterativeGaussian);
+        .set_selected_choice(rsplot::FitModelChoice::Gaussians);
     let mut h = open_fit_window(fit.clone());
+    h.get_by_label("Estimate").click();
+    h.run();
     h.get_by_label("Start Fit").click();
     h.run();
     for header in [
@@ -594,7 +577,7 @@ fn start_fit_leaves_the_estimation_column_alone() {
     let (x, y) = gaussian_curve();
     let mut fit = FitWidget::new(1);
     fit.set_data(&x, &y);
-    fit.set_selected_choice(rsplot::FitModelChoice::IterativeGaussian);
+    fit.set_selected_choice(rsplot::FitModelChoice::Gaussians);
     fit.estimate();
     let estimated = fit.initial_params().unwrap().to_vec();
     fit.start_fit();
@@ -612,7 +595,7 @@ fn start_fit_without_a_table_fails() {
     let (x, y) = gaussian_curve();
     let mut fit = FitWidget::new(1);
     fit.set_data(&x, &y);
-    fit.set_selected_choice(rsplot::FitModelChoice::IterativeGaussian);
+    fit.set_selected_choice(rsplot::FitModelChoice::Gaussians);
     fit.start_fit();
     assert!(fit.fit_curve().is_none());
 }
@@ -627,10 +610,10 @@ fn start_fit_seeds_from_the_edited_table() {
     rsplot::install(&rs);
     let (x, y) = gaussian_curve();
     for (choice, background) in [
-        (FitModelChoice::IterativeGaussian, Background::None),
-        (FitModelChoice::IterativeGaussian, Background::Constant),
-        (FitModelChoice::MultiGaussian, Background::None),
-        (FitModelChoice::MultiGaussian, Background::Constant),
+        (FitModelChoice::Gaussians, Background::None),
+        (FitModelChoice::Gaussians, Background::Constant),
+        (FitModelChoice::Gaussians, Background::None),
+        (FitModelChoice::Gaussians, Background::Constant),
     ] {
         let label = format!("{} over {background:?}", choice.label());
         let mut fit = FitWidget::new(1);
@@ -676,7 +659,7 @@ fn parameter_names_match_the_estimation_column() {
     }
     let mut fit = FitWidget::new(1);
     fit.set_data(&x, &y);
-    fit.set_selected_choice(rsplot::FitModelChoice::IterativeGaussian);
+    fit.set_selected_choice(rsplot::FitModelChoice::Lorentz);
     assert_eq!(fit.parameter_names(), ["Height", "Position", "FWHM"]);
 }
 
@@ -690,7 +673,7 @@ fn fitted_parameters_are_the_fit_value_column() {
     for background in [rsplot::Background::None, rsplot::Background::Constant] {
         let mut fit = FitWidget::new(1);
         fit.set_data(&x, &y);
-        fit.set_selected_choice(rsplot::FitModelChoice::IterativeGaussian);
+        fit.set_selected_choice(rsplot::FitModelChoice::Gaussians);
         fit.set_fit_background(background);
         assert!(fit.fitted_parameters().is_none());
         fit.estimate();
@@ -776,6 +759,7 @@ fn closing_a_configuration_dialog_empties_the_parameter_table() {
 #[test]
 fn a_failed_estimate_or_fit_opens_a_message_box() {
     let mut fit = FitWidget::new(1);
+    fit.set_selected_choice(rsplot::FitModelChoice::Lorentz);
     fit.set_data(&[1.0], &[1.0]);
     assert_eq!(fit.message(), None);
 

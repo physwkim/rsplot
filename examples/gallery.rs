@@ -240,7 +240,7 @@ fn main() {
         fit.set_data(&x, &y);
         // Iterative Gaussian fit (error column + reduced chi-square row), then
         // populate the result table + fitted curve so the snapshot is filled in.
-        fit.set_selected_choice(FitModelChoice::IterativeGaussian);
+        fit.set_selected_choice(FitModelChoice::Gaussians);
         fit.perform_fit_choice();
         Box::new(move |ui: &mut egui::Ui| {
             fit.show(ui.ctx());
