@@ -70,3 +70,22 @@ fn the_play_button_and_its_dropdown_arrow_are_framed() {
         );
     }
 }
+
+/// A QLineEdit has a Base fill (the palette's text-field colour, not the
+/// widget grey) and an outline of its own colour around it.
+#[test]
+fn the_index_box_is_a_bordered_edit_field() {
+    let mut h = harness();
+    let img = h.render().unwrap();
+    let r = h.get_by_role(egui::accesskit::Role::SpinButton).rect();
+    let panel = pixel!(img, r.min.x - 8.0, r.center().y);
+    let x = r.min.x + 6.0;
+    let first = (0..4)
+        .map(|dy| pixel!(img, x, r.min.y + dy as f32))
+        .find(|p| *p != panel)
+        .expect("a drawn edge");
+    let fill = pixel!(img, x, r.min.y + 6.0);
+    let base = egui::Visuals::dark().extreme_bg_color;
+    assert_ne!(first, fill, "no outline: {first:?} == fill");
+    assert_eq!(fill, [base.r(), base.g(), base.b()], "fill is not Base");
+}

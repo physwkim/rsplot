@@ -705,6 +705,39 @@ fn play_split_button(ui: &mut egui::Ui, playing: bool) -> (egui::Response, egui:
     (button, arrow)
 }
 
+/// silx `FrameBrowser._textInput`: a `QLineEdit`, filled with the palette's
+/// Base colour and outlined `darker(140)`, fixed to the width of
+/// `"%05d" % last`.
+fn index_edit(ui: &mut egui::Ui, value: &mut usize, last: usize) -> bool {
+    let bg = ui.visuals().panel_fill;
+    let base = ui.visuals().extreme_bg_color;
+    let outline = egui::Stroke::new(1.0, scaled(bg, 100, 140));
+    let digits = last.to_string().len().max(5);
+    let width = ui.fonts_mut(|f| {
+        f.layout_no_wrap(
+            "0".repeat(digits),
+            egui::TextStyle::Body.resolve(ui.style()),
+            egui::Color32::WHITE,
+        )
+        .size()
+        .x
+    });
+    ui.scope(|ui| {
+        let spacing = ui.spacing_mut();
+        spacing.interact_size.x = width + 2.0 * spacing.button_padding.x;
+        let w = &mut ui.visuals_mut().widgets;
+        for s in [&mut w.inactive, &mut w.hovered, &mut w.active] {
+            s.weak_bg_fill = base;
+            s.bg_fill = base;
+            s.bg_stroke = outline;
+            s.corner_radius = 2.0.into();
+        }
+        ui.add(egui::DragValue::new(value).range(0..=last))
+            .changed()
+    })
+    .inner
+}
+
 fn navigation_toolbar_ui(
     ui: &mut egui::Ui,
     current: usize,
@@ -745,10 +778,7 @@ pub(crate) fn navigation_controls(
             action = Some(NavAction::Previous);
         }
         let mut edited = current;
-        if ui
-            .add(egui::DragValue::new(&mut edited).range(0..=len - 1))
-            .changed()
-        {
+        if index_edit(ui, &mut edited, len - 1) {
             action = Some(NavAction::Goto(edited));
         }
         ui.label(format!(" limits: 0, {} ", len - 1));
