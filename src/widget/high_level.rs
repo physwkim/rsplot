@@ -15872,12 +15872,11 @@ fn align_summary(t: &AffineTransformation) -> String {
 /// The detailed per-component tooltip for a SIFT affine, mirroring silx
 /// `CompareImagesStatusBar` (`Translation x/y` in px, `Scale x/y`, `Rotation`
 /// in degrees), one line per component that differs from identity, or
-/// `"No transformation"` when none do. silx gates the `Translation x` line on
-/// `ty` — a transcription slip; rsplot gates it on `tx` so the x line tracks the
-/// x translation.
+/// `"No transformation"` when none do. Like silx, the `Translation x` line is
+/// gated on `ty` (silx's own slip, kept for parity).
 fn align_tooltip(t: &AffineTransformation) -> String {
     let mut lines = Vec::new();
-    if !isclose(t.tx, 0.0, 1e-8) {
+    if !isclose(t.ty, 0.0, 1e-8) {
         lines.push(format!("Translation x: {:.3}px", t.tx));
     }
     if !isclose(t.ty, 0.0, 1e-8) {
@@ -24288,6 +24287,19 @@ mod tests {
         assert_eq!(
             align_tooltip(&t),
             "Translation x: 4.000px\nTranslation y: -2.000px\nRotation: 90.000deg"
+        );
+
+        // silx gates the `Translation x` line on `ty`, not `tx`.
+        let only_x = AffineTransformation { ty: 0.0, ..t };
+        assert_eq!(align_tooltip(&only_x), "Rotation: 90.000deg");
+        let only_y = AffineTransformation {
+            tx: 0.0,
+            rotation: 0.0,
+            ..t
+        };
+        assert_eq!(
+            align_tooltip(&only_y),
+            "Translation x: 0.000px\nTranslation y: -2.000px"
         );
     }
 
