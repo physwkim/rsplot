@@ -261,7 +261,7 @@ const PARAMETER_HEADERS: [(&str, &str); 7] = [
     ),
 ];
 /// The `PARAMETER_HEADERS` columns the table shows, in silx's order.
-const TABLE_COLUMNS: [usize; 5] = [0, 1, 2, 3, 4];
+const TABLE_COLUMNS: [usize; 7] = [0, 1, 2, 3, 4, 5, 6];
 
 /// One header row of a parameter table, then `end_row`.
 fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
@@ -746,59 +746,64 @@ fn make_constraint(
     })
 }
 
-/// The Constraints cell of silx's `Parameters` table for parameter `i`: a code
-/// combo (`UI_CONSTRAINT_KINDS`) and the payload editor for the selected code
-/// (QUOTED min/max, FACTOR/DELTA/SUM reference picker + value).
-fn constraint_cell(ui: &mut egui::Ui, i: usize, names: &[String], constraints: &mut [Constraint]) {
-    ui.horizontal(|ui| {
-        let current = constraint_kind(constraints[i]);
-        let mut kind = current;
-        egui::ComboBox::from_id_salt(("fit_constraint_combo", i))
-            .selected_text(constraint_kind_label(kind))
-            .show_ui(ui, |ui| {
-                for choice in UI_CONSTRAINT_KINDS {
-                    ui.selectable_value(&mut kind, choice, constraint_kind_label(choice));
-                }
-            });
-        if kind != current {
-            // silx rejects FACTOR/DELTA/SUM when no
-            // related parameter exists; leave it.
-            if let Some(c) = make_constraint(kind, i, constraints) {
-                constraints[i] = c;
+/// The Constraints cell of silx's `Parameters` table for parameter `i`: the
+/// code combo (`UI_CONSTRAINT_KINDS`).
+fn constraint_cell(ui: &mut egui::Ui, i: usize, constraints: &mut [Constraint]) {
+    let current = constraint_kind(constraints[i]);
+    let mut kind = current;
+    egui::ComboBox::from_id_salt(("fit_constraint_combo", i))
+        .selected_text(constraint_kind_label(kind))
+        .show_ui(ui, |ui| {
+            for choice in UI_CONSTRAINT_KINDS {
+                ui.selectable_value(&mut kind, choice, constraint_kind_label(choice));
             }
+        });
+    if kind != current {
+        // silx rejects FACTOR/DELTA/SUM when no related parameter exists;
+        // leave it.
+        if let Some(c) = make_constraint(kind, i, constraints) {
+            constraints[i] = c;
         }
-        // Reference-picker candidates (snapshot
-        // before the &mut borrow below).
-        let tieable: Vec<bool> = constraints
-            .iter()
-            .enumerate()
-            .map(|(j, c)| j != i && !is_tied(*c))
-            .collect();
-        match &mut constraints[i] {
-            Constraint::Quoted { min, max } => {
-                ui.label("min");
-                ui.add(egui::DragValue::new(min).speed(0.1));
-                ui.label("max");
-                ui.add(egui::DragValue::new(max).speed(0.1));
-            }
-            Constraint::Factor { reference, factor } => {
-                reference_param_combo(ui, i, reference, names, &tieable);
-                ui.label("×");
-                ui.add(egui::DragValue::new(factor).speed(0.1));
-            }
-            Constraint::Delta { reference, delta } => {
-                reference_param_combo(ui, i, reference, names, &tieable);
-                ui.label("+");
-                ui.add(egui::DragValue::new(delta).speed(0.1));
-            }
-            Constraint::Sum { reference, sum } => {
-                reference_param_combo(ui, i, reference, names, &tieable);
-                ui.label("Σ−");
-                ui.add(egui::DragValue::new(sum).speed(0.1));
-            }
-            _ => {}
+    }
+}
+
+/// The "Min/Parame" and "Max/Factor/Delta" cells of parameter `i` (silx
+/// `val1`/`val2`): the QUOTED min and max, or the FACTOR/DELTA/SUM reference
+/// parameter and its value; empty for the other codes.
+fn constraint_value_cells(
+    ui: &mut egui::Ui,
+    i: usize,
+    names: &[String],
+    constraints: &mut [Constraint],
+) {
+    // Reference-picker candidates (snapshot before the &mut borrow below).
+    let tieable: Vec<bool> = constraints
+        .iter()
+        .enumerate()
+        .map(|(j, c)| j != i && !is_tied(*c))
+        .collect();
+    match &mut constraints[i] {
+        Constraint::Quoted { min, max } => {
+            ui.add(egui::DragValue::new(min).speed(0.1));
+            ui.add(egui::DragValue::new(max).speed(0.1));
         }
-    });
+        Constraint::Factor { reference, factor } => {
+            reference_param_combo(ui, i, reference, names, &tieable);
+            ui.add(egui::DragValue::new(factor).speed(0.1));
+        }
+        Constraint::Delta { reference, delta } => {
+            reference_param_combo(ui, i, reference, names, &tieable);
+            ui.add(egui::DragValue::new(delta).speed(0.1));
+        }
+        Constraint::Sum { reference, sum } => {
+            reference_param_combo(ui, i, reference, names, &tieable);
+            ui.add(egui::DragValue::new(sum).speed(0.1));
+        }
+        _ => {
+            ui.label("");
+            ui.label("");
+        }
+    }
 }
 
 /// A combo that picks the *reference* parameter for a `FACTOR`/`DELTA`/`SUM`
@@ -1758,8 +1763,11 @@ impl FitWidget {
                                     }
                                 }
                                 if self.constraints.len() == n {
-                                    constraint_cell(ui, i, &names, &mut self.constraints);
+                                    constraint_cell(ui, i, &mut self.constraints);
+                                    constraint_value_cells(ui, i, &names, &mut self.constraints);
                                 } else {
+                                    ui.label("");
+                                    ui.label("");
                                     ui.label("");
                                 }
                                 ui.end_row();

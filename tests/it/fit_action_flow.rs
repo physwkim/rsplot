@@ -529,6 +529,8 @@ fn parameters_are_one_table_with_the_silx_columns() {
         "Fit Value",
         "Sigma",
         "Constraints",
+        "Min/Parame",
+        "Max/Factor/Delta",
     ] {
         assert_eq!(
             h.query_all_by_label(header).count(),
