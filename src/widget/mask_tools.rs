@@ -768,28 +768,39 @@ pub(crate) fn fusion_slider<N: egui::emath::Numeric>(
         ui.spacing_mut().slider_rail_height = 6.0;
         ui.visuals_mut().selection.bg_fill = egui::Color32::from_rgb(67, 163, 224);
         ui.visuals_mut().widgets.inactive.bg_fill = icons::scaled(bg, 217, 236);
+        // egui sizes the handle from the slider's height; silx's is a 14 px
+        // box, so give egui the same travel (half-width 7) and draw it zero
+        // wide, then paint the Fusion handle below.
+        let thickness = ui
+            .text_style_height(&egui::TextStyle::Body)
+            .max(ui.spacing().interact_size.y);
+        let radius = thickness / 2.5;
+        let widgets = &mut ui.visuals_mut().widgets;
+        for w in [
+            &mut widgets.inactive,
+            &mut widgets.hovered,
+            &mut widgets.active,
+        ] {
+            w.expansion = -7.0;
+            w.fg_stroke = egui::Stroke::NONE;
+        }
         let mut slider = egui::Slider::new(value, range)
             .trailing_fill(true)
-            .show_value(false);
+            .show_value(false)
+            .handle_shape(egui::style::HandleShape::Rect {
+                aspect_ratio: 7.0 / radius,
+            });
         if let Some(step) = step {
             slider = slider.step_by(step);
         }
         let response = ui.add(slider);
         let rect = response.rect;
-        let radius = rect.height() / 2.5;
-        let half_handle = match ui.visuals().handle_shape {
-            egui::style::HandleShape::Circle => radius,
-            egui::style::HandleShape::Rect { aspect_ratio } => radius * aspect_ratio,
-        };
         let t = if hi > lo {
             ((value.to_f64() - lo) / (hi - lo)) as f32
         } else {
             0.0
         };
-        let handle_x = egui::lerp(
-            (rect.left() + half_handle)..=(rect.right() - half_handle),
-            t,
-        );
+        let handle_x = egui::lerp((rect.left() + 7.0)..=(rect.right() - 7.0), t);
         let cy = rect.center().y.round();
         let rail = egui::Rect::from_min_max(
             egui::pos2(rect.left(), cy - 3.0),
@@ -811,6 +822,25 @@ pub(crate) fn fusion_slider<N: egui::emath::Numeric>(
         outline(
             egui::Color32::from_rgb(59, 143, 195),
             egui::Rect::from_x_y_ranges(rect.left()..=handle_x, rail_y),
+        );
+        // silx's Fusion handle: a 14 px white box with a grey double outline.
+        let handle = egui::Rect::from_min_size(
+            egui::pos2((handle_x - 7.0).round(), cy - 7.0),
+            egui::vec2(14.0, 14.0),
+        );
+        let painter = ui.painter();
+        painter.rect_filled(handle, 3.0, egui::Color32::from_gray(251));
+        painter.rect_stroke(
+            handle,
+            3.0,
+            egui::Stroke::new(1.0, icons::scaled(bg, 190, 236)),
+            egui::StrokeKind::Inside,
+        );
+        painter.rect_stroke(
+            handle.shrink(1.0),
+            2.0,
+            egui::Stroke::new(1.0, icons::scaled(bg, 214, 236)),
+            egui::StrokeKind::Inside,
         );
         response
     })
@@ -1039,7 +1069,7 @@ pub(crate) fn mask_action_row(
 }
 
 /// A titled group box (silx Fusion `QGroupBox`, measured on its dock): the
-/// title 4 px below the top, a 1 px framed column starting 23 px below it with
+/// title 6 px below the top, a 1 px framed column starting 23 px below it with
 /// 11 px of padding on every side and the layout's 6 px between its rows. The
 /// next group's title follows directly, 27 px between the frames.
 pub(crate) fn group_box<R>(
@@ -1051,7 +1081,7 @@ pub(crate) fn group_box<R>(
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let top = ui.cursor().min.y;
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         ui.label(title);
         ui.add_space((top + 23.0 - ui.cursor().min.y).max(0.0));
         let bg = ui.visuals().panel_fill;
