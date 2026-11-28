@@ -1383,7 +1383,7 @@ fn scale_toolbar_button(ui: &mut egui::Ui, icon: ToolbarIcon, current: Scale) ->
         _ => AxisScaleToolButton::x_axis(),
     };
     let name = icon.scale_icon(current)?;
-    let response = icons::icon_button(ui, name, false, true, &helper.state_tooltip(current));
+    let response = icons::popup_icon_button(ui, name, false, true, &helper.state_tooltip(current));
     let mut picked = None;
     egui::Popup::menu(&response).show(|ui| {
         for scale in [Scale::Linear, Scale::Log10, Scale::Asinh] {
@@ -14711,7 +14711,7 @@ impl CompareImages {
         self.inner.tool_checked.colormap = self.colormap_dialog.open;
         let colormap_out = self.inner.show_toolbar_inserting(ui, &mut |ui| {
             // silx `VisualizationModeToolButton` (InstantPopup).
-            let face = icons::icon_button(ui, mode.icon(), false, true, mode.tooltip());
+            let face = icons::popup_icon_button(ui, mode.icon(), false, true, mode.tooltip());
             egui::Popup::menu(&face).show(|ui| {
                 for m in CompareMode::MENU {
                     if ui
@@ -14725,7 +14725,8 @@ impl CompareImages {
                 }
             });
             // silx `AlignmentModeToolButton` (InstantPopup).
-            let face = icons::icon_button(ui, alignment.icon(), false, true, alignment.tooltip());
+            let face =
+                icons::popup_icon_button(ui, alignment.icon(), false, true, alignment.tooltip());
             egui::Popup::menu(&face).show(|ui| {
                 for a in CompareAlignment::MENU {
                     if ui.selectable_label(alignment == a, a.tooltip()).clicked() {
@@ -20261,7 +20262,7 @@ fn profile3d_controls(
 
 /// silx `AggregationModeAction`: a menu button choosing the pixel filter.
 fn aggregation_action(ui: &mut egui::Ui, aggregation: &mut AggregationMode) {
-    let button = icons::icon_button(
+    let button = icons::popup_icon_button(
         ui,
         "aggregation-mode",
         *aggregation != AggregationMode::None,

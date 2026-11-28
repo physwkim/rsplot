@@ -402,6 +402,46 @@ pub(crate) fn icon_button_with(
     response
 }
 
+/// An [`icon_button`] that opens a menu, as a `QToolButton` with
+/// `InstantPopup`: Fusion draws the down arrow inside the button's bottom-right
+/// corner (`QFusionStyle::drawComplexControl`, `PM_MenuButtonIndicator` 12:
+/// a 6x6 cell at `(right - 7, height - 8)` holding the arrow).
+pub(crate) fn popup_icon_button(
+    ui: &mut Ui,
+    name: &'static str,
+    checked: bool,
+    enabled: bool,
+    tooltip: &str,
+) -> egui::Response {
+    let response = icon_button(ui, name, checked, enabled, tooltip);
+    if ui.is_rect_visible(response.rect) {
+        let cell = response.rect.max - vec2(8.0, 8.0);
+        let color = if enabled && ui.is_enabled() {
+            ui.visuals().text_color()
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        paint_down_arrow(ui, egui::pos2(cell.x + 3.0, cell.y + 1.0), 6.0, color);
+    }
+    response
+}
+
+/// Fusion's down arrow: a triangle `width` wide with its base at `base_y`
+/// centred on `x`, in `color` at alpha 160.
+fn paint_down_arrow(ui: &Ui, base: egui::Pos2, width: f32, color: Color32) {
+    let color = color.gamma_multiply(160.0 / 255.0);
+    let half = width / 2.0;
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(base.x - half, base.y),
+            egui::pos2(base.x + half, base.y),
+            egui::pos2(base.x, base.y + half + 0.5),
+        ],
+        color,
+        egui::Stroke::NONE,
+    ));
+}
+
 /// The arrow part of a Qt `MenuButtonPopup` tool button (silx `ZoomModeAction`
 /// with its axes menu): a 12px-wide frame glued to the right of the button
 /// just drawn, same height, with Fusion's down arrow (text colour at alpha
@@ -431,17 +471,12 @@ pub(crate) fn dropdown_arrow_button(
             response.hovered(),
             response.is_pointer_button_down_on(),
         );
-        let color = ui.visuals().text_color().gamma_multiply(160.0 / 255.0);
-        let (cx, y) = (rect.center().x, rect.min.y + 13.0);
-        ui.painter().add(egui::Shape::convex_polygon(
-            vec![
-                egui::pos2(cx - 4.0, y),
-                egui::pos2(cx + 4.0, y),
-                egui::pos2(cx, y + 4.5),
-            ],
-            color,
-            egui::Stroke::NONE,
-        ));
+        paint_down_arrow(
+            ui,
+            egui::pos2(rect.center().x, rect.min.y + 13.0),
+            8.0,
+            ui.visuals().text_color(),
+        );
     }
     response
 }
@@ -613,6 +648,52 @@ mod tests {
     use super::*;
 
     const BG: [u8; 3] = [239, 239, 239];
+
+    /// The down-arrow triangles (3-point paths) `add` paints, with the rect
+    /// of the response it returns.
+    fn arrows(add: impl FnOnce(&mut Ui) -> egui::Response) -> (Rect, Vec<Rect>) {
+        let ctx = Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+            ..Default::default()
+        };
+        let mut add = Some(add);
+        let mut button = Rect::NOTHING;
+        let mut out = ctx.run_ui(input, |ui| {
+            if let Some(add) = add.take() {
+                button = add(ui).rect;
+            }
+        });
+        out.textures_delta.clear();
+        let found = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Path(p) if p.points.len() == 3 => Some(Rect::from_points(&p.points)),
+                _ => None,
+            })
+            .collect();
+        (button, found)
+    }
+
+    #[test]
+    fn a_popup_icon_button_draws_fusions_arrow_in_its_bottom_right_corner() {
+        let (button, found) = arrows(|ui| popup_icon_button(ui, "plot-symbols", false, true, "t"));
+        assert_eq!(found.len(), 1, "{found:?}");
+        let arrow = found[0];
+        // Measured on silx (32x31 button): the arrow spans 6 px, 4 rows,
+        // 8 px in from the right edge and 7 above the bottom.
+        assert_eq!(arrow.width(), 6.0);
+        assert!((3.5..=4.5).contains(&arrow.height()), "{arrow:?}");
+        assert_eq!(arrow.min.x, button.max.x - 8.0);
+        assert_eq!(arrow.min.y, button.max.y - 7.0);
+    }
+
+    #[test]
+    fn a_plain_icon_button_has_no_arrow() {
+        let (_, found) = arrows(|ui| icon_button(ui, "plot-symbols", false, true, "t"));
+        assert!(found.is_empty());
+    }
 
     #[test]
     fn silx_icons_of_the_mask_ruler_viewpoint_and_roi_controls_are_bundled() {

@@ -93,7 +93,7 @@ impl ProfileToolButton {
     /// Returns `Some(new_dimension)` if the user changed it this frame (silx
     /// `sigDimensionChanged`), else `None`. GPU/UI — not covered by the tests.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<u8> {
-        let face = icons::icon_button(
+        let face = icons::popup_icon_button(
             ui,
             Self::icon_name(self.dimension),
             false,
@@ -200,7 +200,7 @@ impl ProfileOptionToolButton {
     /// user picked a different one (silx `sigMethodChanged`). GPU/UI — only the
     /// painted icons are tested.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<ProfileMethod> {
-        let face = icons::icon_button(
+        let face = icons::popup_icon_button(
             ui,
             Self::icon_name(self.method),
             false,
@@ -313,7 +313,7 @@ impl SymbolToolButton {
     /// Returns the [`SymbolToolChange`] the user made this frame, else `None`.
     /// GPU/UI — not covered by the tests.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<SymbolToolChange> {
-        let face = icons::icon_button(ui, "plot-symbols", false, true, Self::TOOLTIP);
+        let face = icons::popup_icon_button(ui, "plot-symbols", false, true, Self::TOOLTIP);
         let mut change = None;
         egui::Popup::menu(&face).show(|ui| change = self.menu_ui(ui));
         change
@@ -433,7 +433,7 @@ impl AspectToolButton {
     /// picked a different state (silx `triggered` → `setKeepDataAspectRatio`).
     /// GPU/UI — only the painted icons are tested.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<bool> {
-        let face = icons::icon_button(
+        let face = icons::popup_icon_button(
             ui,
             Self::icon_name(self.keep),
             false,
@@ -543,7 +543,7 @@ impl AxisOriginToolButton {
     /// Render the `InstantPopup` button; returns `Some(new_inverted)` when the
     /// user picked a different state. GPU/UI — only the painted icons are tested.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<bool> {
-        let face = icons::icon_button(
+        let face = icons::popup_icon_button(
             ui,
             self.icon_name(self.inverted),
             false,
@@ -671,7 +671,7 @@ impl ScatterVisualizationToolButton {
     /// Render the `InstantPopup` button; returns the change made this frame.
     /// GPU/UI — only the painted icons are tested.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<ScatterToolChange> {
-        let face = icons::icon_button(ui, "eye", false, true, Self::TOOLTIP);
+        let face = icons::popup_icon_button(ui, "eye", false, true, Self::TOOLTIP);
         let mut change = None;
         egui::Popup::menu(&face).show(|ui| change = self.menu_ui(ui));
         change
@@ -824,7 +824,7 @@ impl AxisScaleToolButton {
     /// it this frame (the silx action `triggered` → `axis.setScale(...)` the
     /// host must apply), else `None`. GPU/UI — only the painted icons are tested.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<Scale> {
-        let face = icons::icon_button(
+        let face = icons::popup_icon_button(
             ui,
             self.icon_name(self.scale),
             false,
@@ -932,6 +932,74 @@ impl RulerToolButton {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Down-arrow triangles painted by `add` (silx `InstantPopup`).
+    fn arrows(add: impl FnOnce(&mut egui::Ui)) -> usize {
+        let ctx = egui::Context::default();
+        let mut add = Some(add);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            if let Some(add) = add.take() {
+                add(ui);
+            }
+        });
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .filter(|c| matches!(&c.shape, egui::Shape::Path(p) if p.points.len() == 3))
+            .count()
+    }
+
+    #[test]
+    fn every_instant_popup_button_draws_the_dropdown_arrow() {
+        assert_eq!(
+            arrows(|ui| {
+                let _ = AspectToolButton::new().ui(ui);
+            }),
+            1
+        );
+        assert_eq!(
+            arrows(|ui| {
+                let _ = AxisOriginToolButton::x_axis().ui(ui);
+            }),
+            1
+        );
+        assert_eq!(
+            arrows(|ui| {
+                let _ = AxisOriginToolButton::y_axis().ui(ui);
+            }),
+            1
+        );
+        assert_eq!(
+            arrows(|ui| {
+                let _ = ProfileOptionToolButton::new().ui(ui);
+            }),
+            1
+        );
+        assert_eq!(
+            arrows(|ui| {
+                let _ = SymbolToolButton::new().ui(ui);
+            }),
+            1
+        );
+        assert_eq!(
+            arrows(|ui| {
+                let _ = ScatterVisualizationToolButton::new().ui(ui);
+            }),
+            1
+        );
+        assert_eq!(
+            arrows(|ui| {
+                let _ = AxisScaleToolButton::x_axis().ui(ui);
+            }),
+            1
+        );
+        assert_eq!(
+            arrows(|ui| {
+                let _ = AxisScaleToolButton::y_axis().ui(ui);
+            }),
+            1
+        );
+    }
 
     /// silx slider `setTracking(False)`: the symbol size applies on release,
     /// not while the handle is dragged.
