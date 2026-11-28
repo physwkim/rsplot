@@ -387,8 +387,14 @@ impl RegionOfInterestTableWidget {
                                     RoiTableEdit::MakeCurrent { index }
                                 });
                             }
-                            if icons::icon_button(ui, "remove", false, true, "Remove this ROI")
-                                .clicked()
+                            if icons::framed_icon_button(
+                                ui,
+                                "remove",
+                                false,
+                                true,
+                                "Remove this ROI",
+                            )
+                            .clicked()
                             {
                                 edits.push(RoiTableEdit::Delete { index });
                             }
@@ -1140,5 +1146,50 @@ mod tests {
         harness.get_by_label(&other_coords).click();
         harness.run();
         assert_eq!(app.borrow().1.current_roi(), None);
+    }
+    /// The shapes `RegionOfInterestTableWidget::ui` paints for one ROI, light theme.
+    fn table_shapes() -> Vec<egui::Shape> {
+        let mut plot = test_plot();
+        plot.add_roi(Roi::Rect {
+            x: (1.0, 4.0),
+            y: (2.0, 3.0),
+        });
+        let ctx = egui::Context::default();
+        let mut visuals = egui::Visuals::light();
+        visuals.panel_fill = egui::Color32::from_gray(239);
+        ctx.set_visuals(visuals);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(500.0, 300.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| RegionOfInterestTableWidget::ui(ui, &mut plot));
+        out.textures_delta.clear();
+        fn flatten(shape: egui::Shape, out: &mut Vec<egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.into_iter().for_each(|s| flatten(s, out)),
+                other => out.push(other),
+            }
+        }
+        let mut flat = Vec::new();
+        for clipped in out.shapes {
+            flatten(clipped.shape, &mut flat);
+        }
+        flat
+    }
+
+    /// silx `_DeleteRegionOfInterestToolButton` is a `QToolButton` outside a
+    /// toolbar, so Fusion frames it at rest.
+    #[test]
+    fn delete_button_is_framed() {
+        let gradients = table_shapes()
+            .into_iter()
+            .filter(
+                |s| matches!(s, egui::Shape::Mesh(m) if m.texture_id == egui::TextureId::default()),
+            )
+            .count();
+        assert_eq!(gradients, 1);
     }
 }
