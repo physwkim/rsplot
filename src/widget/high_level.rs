@@ -3967,6 +3967,9 @@ pub struct PlotWidget {
     /// Owns the creation actions `show_roi_manager` draws (and their single-shot
     /// state).
     roi_manager: crate::widget::roi_manager::RoiManagerWidget,
+    /// The ROI the user is editing, between silx `sigEditingStarted` and
+    /// `sigEditingFinished`.
+    roi_editing: Option<usize>,
     interaction_mode: PlotInteractionMode,
     /// The data-area background set explicitly (silx `_dataBackgroundColor`);
     /// `None` makes it follow the background colour.
@@ -4153,6 +4156,7 @@ impl PlotWidget {
             rename_state: None,
             print_dialog: crate::widget::print_dialog::PrintDialog::new(),
             roi_manager: Default::default(),
+            roi_editing: None,
             ruler_active: false,
             select_draw: None,
             graph_cursor_shape: None,
@@ -4289,6 +4293,7 @@ impl PlotWidget {
         self.emit_item_pointer_events(&response);
         self.push_limits_changed_if(before);
         if let Some(index) = response.roi_editing_started {
+            self.roi_editing = Some(index);
             self.events.push(PlotEvent::RoiEditingStarted { index });
         }
         if let Some(index) = response.roi_changed {
@@ -4296,6 +4301,7 @@ impl PlotWidget {
             self.events.push(PlotEvent::RoiRegionChanged { index });
         }
         if let Some(index) = response.roi_editing_finished {
+            self.roi_editing = None;
             self.events.push(PlotEvent::RoiEditingFinished { index });
         }
         self.roi_manager.set_roi_created(response.roi_created);
@@ -4887,11 +4893,31 @@ impl PlotWidget {
         mode: ComplexMode,
         colormap: Colormap,
     ) -> bool {
+        self.change_complex_colormap(handle, |state| state.colormaps.set(mode, colormap))
+    }
+
+    /// Edit the colormap a complex image uses for `mode` in place (silx
+    /// `getColormap(mode)` returns the live object): the modes sharing it see
+    /// the edit and the item is redrawn.
+    pub fn edit_complex_colormap(
+        &mut self,
+        handle: ItemHandle,
+        mode: ComplexMode,
+        edit: impl FnOnce(&mut Colormap),
+    ) -> bool {
+        self.change_complex_colormap(handle, |state| edit(state.colormaps.get_mut(mode)))
+    }
+
+    fn change_complex_colormap(
+        &mut self,
+        handle: ItemHandle,
+        change: impl FnOnce(&mut ComplexImageState),
+    ) -> bool {
         match self
             .item_record_mut(handle)
             .and_then(|r| r.complex.as_mut())
         {
-            Some(state) => state.colormaps.set(mode, colormap),
+            Some(state) => change(state),
             None => return false,
         }
         let Some(changes) = self.refresh_complex_image(handle) else {
@@ -8134,6 +8160,18 @@ impl PlotWidget {
         widget: &mut crate::widget::roi_stats_widget::RoiStatsWidget,
     ) -> bool {
         let rois = self.rois();
+        // silx stops listening to an area ROI's `sigRegionChanged` while it
+        // is edited (`_startFiltering`) and recomputes when the editing
+        // finishes. Rows are always computed from the live geometry, as silx
+        // reads the ROI when it computes; only the change detection is held.
+        let held = self
+            .roi_editing
+            .and_then(|i| rois.get(i).map(|m| (i, m)))
+            .filter(|(_, m)| !matches!(m.roi, Roi::VRange { .. }))
+            .and_then(|(i, m)| {
+                let label = roi_stats_label(i, m);
+                widget.held_roi(&label).map(|roi| (label, roi))
+            });
         let find_roi = |label: &str| {
             rois.iter()
                 .enumerate()
@@ -8147,17 +8185,37 @@ impl PlotWidget {
         let snapshot = rois
             .iter()
             .enumerate()
-            .map(|(i, m)| (roi_stats_label(i, m), m.roi.clone()))
+            .map(|(i, m)| {
+                let label = roi_stats_label(i, m);
+                let roi = match &held {
+                    Some((l, h)) if *l == label => h.clone(),
+                    _ => m.roi.clone(),
+                };
+                (label, roi)
+            })
             .collect();
-        if !widget.take_refresh(snapshot) {
+        let revisions = widget
+            .pairs()
+            .iter()
+            .filter_map(|pair| Some((pair.item, self.item_data_revision(pair.item)?)))
+            .collect();
+        let dirty = widget.take_refresh(snapshot, revisions);
+        if !dirty.any() {
             return !widget.rows().is_empty();
         }
+        let old = widget.rows().to_vec();
         let rows: Vec<_> = widget
             .pairs()
             .iter()
-            .filter_map(|pair| {
+            .enumerate()
+            .filter_map(|(i, pair)| {
                 let record = self.item_record(pair.item)?;
                 let (index, managed) = find_roi(&pair.roi)?;
+                if !dirty.includes(pair.item)
+                    && let Some(row) = old.get(i)
+                {
+                    return Some(row.clone());
+                }
                 Some(roi_stats_row(
                     self.legend_label(record),
                     record.kind,
@@ -8460,7 +8518,22 @@ impl PlotWidget {
     /// Draw an egui-native plot toolbar.
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
         let mut out = ToolbarResponse::default();
-        toolbar_row(ui, |ui| self.show_toolbar_controls(ui, &mut out));
+        toolbar_row(ui, |ui| self.show_toolbar_controls(ui, &mut out, None));
+        out
+    }
+
+    /// The standard toolbar with `tools` drawn as a toolbar of its own between
+    /// the output buttons and the profile tools (silx `insertToolBar(
+    /// getProfileToolbar(), toolBar)`, as `ComplexImageView` does).
+    pub(crate) fn show_toolbar_inserting(
+        &mut self,
+        ui: &mut egui::Ui,
+        tools: &mut dyn FnMut(&mut egui::Ui),
+    ) -> ToolbarResponse {
+        let mut out = ToolbarResponse::default();
+        toolbar_row(ui, |ui| {
+            self.show_toolbar_controls(ui, &mut out, Some(tools))
+        });
         out
     }
 
@@ -8528,7 +8601,7 @@ impl PlotWidget {
         let mut out = ToolbarResponse::default();
         let mut extra = None;
         toolbar_row(ui, |ui| {
-            self.show_toolbar_controls(ui, &mut out);
+            self.show_toolbar_controls(ui, &mut out, None);
             icons::toolbar_separator(ui);
             extra = Some(add_contents(ui, self));
         });
@@ -8559,7 +8632,12 @@ impl PlotWidget {
     /// The window's silx toolbars in one row, `toolbars.rs` being the only
     /// place the buttons are drawn: interactive mode, then the plot toolbar
     /// of this kind (`PlotWindow` / `Plot1D` / `Plot2D`), output, profile.
-    fn show_toolbar_controls(&mut self, ui: &mut egui::Ui, out: &mut ToolbarResponse) {
+    fn show_toolbar_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        out: &mut ToolbarResponse,
+        inserted: Option<&mut dyn FnMut(&mut egui::Ui)>,
+    ) {
         use crate::widget::toolbars::{CurveToolBar, InteractiveModeToolBar, OutputToolBar};
         let kind = self.toolbar_kind;
         let mut image = self.image_toolbar;
@@ -8593,6 +8671,10 @@ impl PlotWidget {
         self.image_toolbar = image;
         icons::toolbar_separator(ui);
         OutputToolBar::new().draw(ui, self, out);
+        if let Some(tools) = inserted {
+            icons::toolbar_separator(ui);
+            tools(ui);
+        }
         if kind == ToolbarKind::Image {
             icons::toolbar_separator(ui);
             for item in [
@@ -10491,15 +10573,27 @@ impl PlotWidget {
         &self.backend.plot().rois
     }
 
+    /// The ROI being edited by the user, from `RoiEditingStarted` to
+    /// `RoiEditingFinished`.
+    pub fn roi_editing(&self) -> Option<usize> {
+        self.roi_editing
+    }
+
     pub fn rois_mut(&mut self) -> &mut [ManagedRoi] {
         &mut self.backend.plot_mut().rois
     }
 
-    pub fn clear_rois(&mut self) {
+    /// Remove every ROI; `false`, and no event, when there was none (silx
+    /// `RegionOfInterestManager.clear`).
+    pub fn clear_rois(&mut self) -> bool {
+        if self.backend.plot().rois.is_empty() {
+            return false;
+        }
         self.backend.plot_mut().clear_rois();
         // The ruler line (hidden or shown) is gone with everything else.
         self.ruler_roi = None;
         self.events.push(PlotEvent::RoisCleared);
+        true
     }
 
     /// Remove the ROI at `index`, keeping the current-ROI selection consistent
@@ -10513,7 +10607,15 @@ impl PlotWidget {
         }
         // silx emits sigRoiAboutToBeRemoved before the ROI leaves the list.
         self.events.push(PlotEvent::RoiAboutToBeRemoved { index });
+        let previous = self.backend.plot().current_roi();
         self.backend.plot_mut().remove_roi(index);
+        if previous == Some(index) {
+            // silx `removeRoi`: `setCurrentRoi(None)` emits sigCurrentRoiChanged.
+            self.events.push(PlotEvent::CurrentRoiChanged {
+                previous,
+                current: None,
+            });
+        }
         // Keep `ruler_roi` pointing at the same ROI across the removal (clear
         // it when the ruler line itself is removed) — the index-based analog
         // of silx tracking `_lastRoiCreated` by object reference; mirrors the
@@ -13782,9 +13884,10 @@ impl Plot2D {
     pub(crate) fn show_toolbar_without_colormap_dialog(
         &mut self,
         ui: &mut egui::Ui,
+        tools: &mut dyn FnMut(&mut egui::Ui),
     ) -> ToolbarResponse {
         self.inner.tool_checked = self.tool_checks();
-        let out = self.inner.show_toolbar(ui);
+        let out = self.inner.show_toolbar_inserting(ui, tools);
         self.finish_toolbar_tools(ui, &out);
         out
     }
@@ -14188,6 +14291,57 @@ pub enum CompareMode {
     RedBlueGrayNeg,
 }
 
+impl CompareMode {
+    /// The modes in the order of silx's `VisualizationModeToolButton` menu.
+    pub const MENU: [CompareMode; 7] = [
+        Self::OnlyA,
+        Self::OnlyB,
+        Self::HalfHalf,
+        Self::SplitHorizontal,
+        Self::RedBlueGray,
+        Self::RedBlueGrayNeg,
+        Self::Subtract,
+    ];
+
+    /// The menu action's tooltip in silx.
+    pub fn tooltip(self) -> &'static str {
+        match self {
+            Self::OnlyA => "Display the first image only",
+            Self::OnlyB => "Display the second image only",
+            Self::HalfHalf => "Vertical compare mode",
+            Self::SplitHorizontal => "Horizontal compare mode",
+            Self::RedBlueGray => "Blue/red compare mode (additive mode)",
+            Self::RedBlueGrayNeg => "Yellow/cyan compare mode (subtractive mode)",
+            Self::Subtract => "Raw A minus B compare mode",
+        }
+    }
+
+    /// The menu action's keyboard shortcut in silx.
+    pub fn shortcut(self) -> egui::Key {
+        match self {
+            Self::OnlyA => egui::Key::A,
+            Self::OnlyB => egui::Key::B,
+            Self::HalfHalf => egui::Key::V,
+            Self::SplitHorizontal => egui::Key::H,
+            Self::RedBlueGray => egui::Key::C,
+            Self::RedBlueGrayNeg => egui::Key::Y,
+            Self::Subtract => egui::Key::W,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::OnlyA => "A",
+            Self::OnlyB => "B",
+            Self::HalfHalf => "½",
+            Self::SplitHorizontal => "═",
+            Self::RedBlueGray => "R/B",
+            Self::RedBlueGrayNeg => "R/B⁻",
+            Self::Subtract => "A-B",
+        }
+    }
+}
+
 /// How the two compared images are placed on a common grid when they differ in
 /// shape, mirroring silx `AlignmentMode` (`tools/compare/core.py`).
 ///
@@ -14302,6 +14456,9 @@ pub struct CompareImages {
     keypoint_overlay: Option<ItemHandle>,
     /// Changes since the last [`Self::drain_compare_events`].
     compare_events: Vec<CompareImagesEvent>,
+    /// The dialog the toolbar's colormap button opens; it edits `colormap`
+    /// (silx `ColormapAction` on the shared `CompareImages.getColormap()`).
+    colormap_dialog: crate::widget::colormap_dialog::ColormapDialog,
 }
 
 impl CompareImages {
@@ -14313,7 +14470,9 @@ impl CompareImages {
         inner.set_axes_displayed(false);
         inner.set_graph_x_label("Columns");
         inner.set_graph_y_label("Rows", YAxis::Left);
+        let dialog = crate::widget::colormap_dialog::ColormapDialog::for_plot(inner.plot().id);
         Self {
+            colormap_dialog: dialog,
             inner,
             width_a: 0,
             height_a: 0,
@@ -14487,6 +14646,47 @@ impl CompareImages {
         &self.colormap
     }
 
+    /// The colormap for in-place edits (silx `getColormap()` returns the live
+    /// shared object); the next [`Self::show`] redraws with it.
+    pub fn colormap_mut(&mut self) -> &mut Colormap {
+        self.dirty = true;
+        &mut self.colormap
+    }
+
+    /// `(mean, std)` of the colormapped data of the current mode; `None` for
+    /// a single image (the data is the same in every mode) or a flat or
+    /// empty data set.
+    fn range_statistics(&self) -> Option<(f64, f64)> {
+        if self.data_a.is_empty() || self.data_b.is_empty() {
+            return None;
+        }
+        let data: Vec<f64> = self
+            .colormapped_data()
+            .into_iter()
+            .filter(|v| !v.is_nan())
+            .collect();
+        if data.is_empty() {
+            return None;
+        }
+        let mean = data.iter().sum::<f64>() / data.len() as f64;
+        let var = data.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / data.len() as f64;
+        (var.sqrt() > 0.0 && var.is_finite()).then(|| (mean, var.sqrt()))
+    }
+
+    /// The finite values of both images, or `A - B` in
+    /// [`CompareMode::Subtract`] (silx `_CompareImageItem.getColormappedData`).
+    fn colormapped_data(&self) -> Vec<f64> {
+        let (a, b, _, _) = self.placed_data();
+        if self.mode == CompareMode::Subtract {
+            return a.iter().zip(&b).map(|(&x, &y)| f64::from(x - y)).collect();
+        }
+        a.iter()
+            .chain(&b)
+            .filter(|v| v.is_finite())
+            .map(|&v| f64::from(v))
+            .collect()
+    }
+
     /// The affine transform applied to image B to align it onto image A, or
     /// `None` when no SIFT registration is in effect — silx
     /// `CompareImages.getTransformation`.
@@ -14576,14 +14776,27 @@ impl CompareImages {
     /// Set the visualization mode.
     pub fn set_mode(&mut self, mode: CompareMode) {
         if mode != self.mode {
+            let a_minus_b = (mode == CompareMode::Subtract) != (self.mode == CompareMode::Subtract);
+            let before = a_minus_b.then(|| self.range_statistics()).flatten();
             self.mode = mode;
+            if let (Some((m1, s1)), Some((m2, s2))) = (before, self.range_statistics()) {
+                // silx `_updateColormapRange`: A-B has another data range, so a
+                // pinned bound moves by mean and std; an autoscaled one stays.
+                let transfer = |v: f64| (v - m1) / s1 * s2 + m2;
+                if !self.colormap.vmin_auto {
+                    self.colormap.vmin = transfer(self.colormap.vmin);
+                }
+                if !self.colormap.vmax_auto {
+                    self.colormap.vmax = transfer(self.colormap.vmax);
+                }
+            }
             self.dirty = true;
             self.compare_events
                 .push(CompareImagesEvent::ConfigurationChanged);
         }
     }
 
-    /// Show mode + split controls in a compact toolbar row.  Returns the current mode.
+    /// Show mode, alignment and keypoint controls in a compact toolbar row.  Returns the current mode.
     ///
     /// Call this before [`Self::show`].
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> CompareMode {
@@ -14595,64 +14808,26 @@ impl CompareImages {
         // to `self` after the row.
         let mut mode = self.mode;
         let mut alignment = self.alignment;
-        let mut vline = self.vline_split;
-        let mut hline = self.hline_split;
-        let mut split_changed = false;
         let mut keypoints = self.keypoints_visible;
-        let has_data = !self.data_a.is_empty();
-        let _ = self.inner.show_toolbar_with(ui, |ui, _| {
-            for (label, tooltip, m) in [
-                ("A", "Show only image A", CompareMode::OnlyA),
-                ("B", "Show only image B", CompareMode::OnlyB),
-                (
-                    "½",
-                    "Vertical split: A left / B right (drag the separator or slider)",
-                    CompareMode::HalfHalf,
-                ),
-                (
-                    "═",
-                    "Horizontal split: A top / B bottom (drag the separator or slider)",
-                    CompareMode::SplitHorizontal,
-                ),
-                ("A-B", "Subtract: A minus B", CompareMode::Subtract),
-                (
-                    "R/B",
-                    "Composite: A in red, B in blue, half-sum in green",
-                    CompareMode::RedBlueGray,
-                ),
-                (
-                    "R/B⁻",
-                    "Negative composite: red-blue channels inverted",
-                    CompareMode::RedBlueGrayNeg,
-                ),
-            ] {
-                if ui
-                    .selectable_label(mode == m, label)
-                    .on_hover_text(tooltip)
-                    .clicked()
-                {
+        if !ui.ctx().egui_wants_keyboard_input() {
+            for m in CompareMode::MENU {
+                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, m.shortcut())) {
                     mode = m;
                 }
             }
-
-            let is_split = matches!(mode, CompareMode::HalfHalf | CompareMode::SplitHorizontal);
-            if is_split && has_data {
-                ui.add_space(4.0);
+        }
+        self.inner.tool_checked.colormap = self.colormap_dialog.open;
+        let mut colormap_out = ToolbarResponse::default();
+        let _ = self.inner.show_toolbar_with(ui, |ui, plot| {
+            // silx `ImageToolBar` colormap action.
+            plot.show_toolbar_item(ui, ToolbarItem::Colormap, &mut colormap_out);
+            for m in CompareMode::MENU {
                 if ui
-                    .add(
-                        egui::Slider::new(
-                            if mode == CompareMode::HalfHalf {
-                                &mut vline
-                            } else {
-                                &mut hline
-                            },
-                            0.0..=1.0,
-                        )
-                        .text("split"),
-                    )
-                    .changed()
+                    .selectable_label(mode == m, m.label())
+                    .on_hover_text(format!("{} ({:?})", m.tooltip(), m.shortcut()))
+                    .clicked()
                 {
-                    split_changed = true;
+                    mode = m;
                 }
             }
 
@@ -14694,18 +14869,50 @@ impl CompareImages {
             ui.checkbox(&mut keypoints, "kp")
                 .on_hover_text("Show the alignment keypoints");
         });
+        if colormap_out.colormap_clicked {
+            self.colormap_dialog.open = !self.colormap_dialog.open;
+            if self.colormap_dialog.open {
+                self.colormap_dialog.set_colormap(&self.colormap);
+            }
+        }
+        self.show_colormap_dialog(ui);
         self.set_mode(mode);
         self.set_alignment(alignment);
-        if split_changed {
-            self.vline_split = vline;
-            self.hline_split = hline;
-            self.dirty = true;
-        }
         if keypoints != self.keypoints_visible {
             self.set_keypoints_visible(keypoints);
         }
 
         self.mode
+    }
+
+    /// The colormap dialog edits [`Self::colormap`] over the data it is
+    /// sealed on (silx `ColormapAction` on `getColormap()`).
+    fn show_colormap_dialog(&mut self, ui: &mut egui::Ui) {
+        if !self.colormap_dialog.open {
+            return;
+        }
+        let pixels = self.colormapped_data();
+        let (cw, _) = {
+            let (_, _, cw, ch) = self.placed_data();
+            (cw, ch)
+        };
+        let source = crate::widget::colormap_dialog::ColormapSource {
+            pixels: Some(&pixels),
+            image_width: cw as usize,
+            stats_range: None,
+            visible_bounds: None,
+        };
+        let mut dialog = std::mem::take(&mut self.colormap_dialog);
+        let mut colormap = self.colormap.clone();
+        if dialog.show_colormap(ui.ctx(), &mut colormap, &source) {
+            *self.colormap_mut() = colormap;
+        }
+        self.colormap_dialog = dialog;
+    }
+
+    /// Whether the colormap dialog is open.
+    pub fn colormap_dialog_open(&self) -> bool {
+        self.colormap_dialog.open
     }
 
     /// Render the comparison image in `ui`.
@@ -15020,13 +15227,12 @@ impl CompareImages {
         self.keypoint_overlay = Some(handle);
     }
 
-    /// The RGBA pixels the plot shows for the current mode and split, with the
-    /// common-grid `(width, height)` (silx `getPlot().getImage(..)` data).
-    pub fn displayed_rgba(&self) -> (Vec<[u8; 4]>, u32, u32) {
+    /// Both images placed on the common grid: `(A, B, width, height)`.
+    fn placed_data(&self) -> (Vec<f32>, Vec<f32>, u32, u32) {
         // AUTO uses the cached SIFT result (B already warped onto the common
         // grid); A is padded top-left onto the same grid (silx pads to max before
         // SIFT). Every other mode places both images via `align_compare_images`.
-        let (data1, data2, cw, ch) = match (self.alignment, self.auto.as_ref()) {
+        match (self.alignment, self.auto.as_ref()) {
             (CompareAlignment::Auto, Some(al)) => {
                 let cw = al.width as u32;
                 let ch = al.height as u32;
@@ -15049,7 +15255,13 @@ impl CompareImages {
                 self.width_b,
                 self.height_b,
             ),
-        };
+        }
+    }
+
+    /// The RGBA pixels the plot shows for the current mode and split, with the
+    /// common-grid `(width, height)` (silx `getPlot().getImage(..)` data).
+    pub fn displayed_rgba(&self) -> (Vec<[u8; 4]>, u32, u32) {
+        let (data1, data2, cw, ch) = self.placed_data();
         let w = cw as usize;
         let h = ch as usize;
 

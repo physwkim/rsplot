@@ -2,6 +2,7 @@
 //! colormap, autoscaled over the difference.
 
 use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
+use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{CompareImages, CompareMode};
 
@@ -101,4 +102,211 @@ fn the_plot_hides_its_axes_and_labels_columns_and_rows() {
     assert!(!v.plot().axes_displayed());
     assert_eq!(v.graph_x_label(), Some("Columns"));
     assert_eq!(v.graph_y_label(rsplot::YAxis::Left), Some("Rows"));
+}
+
+/// silx `CompareImages.getColormap` is the shared, editable colormap the
+/// toolbar's colormap action modifies: an edit changes what is displayed.
+#[test]
+fn an_in_place_colormap_edit_changes_the_displayed_image() {
+    use rsplot::{Colormap, ColormapName};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = CompareImages::new(&rs, 0);
+    v.set_image1((2, 1), &[0.0, 1.0]).unwrap();
+    v.set_image2((2, 1), &[0.0, 1.0]).unwrap();
+    v.set_mode(CompareMode::OnlyA);
+    let before = v.displayed_rgba().0;
+    assert_eq!(before[1], [255, 255, 255, 255]);
+    *v.colormap_mut() = Colormap::autoscale(ColormapName::Viridis);
+    let after = v.displayed_rgba().0;
+    assert_ne!(before, after);
+    assert_eq!(after[0], v.colormap().resolve(&[0.0, 1.0]).color_at(0.0));
+}
+
+/// The toolbar's colormap button opens the dialog on the shared colormap, and
+/// an edit there reaches `CompareImages::colormap`.
+#[test]
+fn the_colormap_dialog_edits_the_compare_colormap() {
+    use egui_kittest::kittest::Queryable;
+    use egui_kittest::{Harness, wgpu::WgpuTestRenderer};
+    use rsplot::Normalization;
+    use std::{cell::RefCell, rc::Rc};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = CompareImages::new(&rs, 0);
+    v.set_image1((2, 1), &[1.0, 10.0]).unwrap();
+    v.set_image2((2, 1), &[2.0, 20.0]).unwrap();
+    let v = Rc::new(RefCell::new(v));
+    let app = v.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(900.0, 600.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
+        .build_ui(move |ui| {
+            let mut v = app.borrow_mut();
+            v.show_toolbar(ui);
+            v.show(ui);
+        });
+    h.step();
+    h.step();
+    assert!(!v.borrow().colormap_dialog_open());
+    h.get_by_label("Change colormap").click();
+    h.run();
+    assert!(v.borrow().colormap_dialog_open());
+    h.get_by_value("Linear").click();
+    h.run();
+    h.get_by_label("Logarithmic").click();
+    h.run();
+    assert_eq!(v.borrow().colormap().normalization, Normalization::Log);
+}
+
+/// silx `VisualizationModeToolButton`: the menu order, tooltips and the
+/// A/B/V/H/C/Y/W shortcuts.
+#[test]
+fn visualization_modes_follow_the_silx_menu() {
+    use rsplot::egui::Key;
+    let got: Vec<_> = CompareMode::MENU
+        .iter()
+        .map(|m| (m.tooltip(), m.shortcut()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("Display the first image only", Key::A),
+            ("Display the second image only", Key::B),
+            ("Vertical compare mode", Key::V),
+            ("Horizontal compare mode", Key::H),
+            ("Blue/red compare mode (additive mode)", Key::C),
+            ("Yellow/cyan compare mode (subtractive mode)", Key::Y),
+            ("Raw A minus B compare mode", Key::W),
+        ]
+    );
+    assert_eq!(
+        CompareMode::MENU,
+        [
+            CompareMode::OnlyA,
+            CompareMode::OnlyB,
+            CompareMode::HalfHalf,
+            CompareMode::SplitHorizontal,
+            CompareMode::RedBlueGray,
+            CompareMode::RedBlueGrayNeg,
+            CompareMode::Subtract,
+        ]
+    );
+}
+
+#[test]
+fn a_shortcut_key_selects_its_visualization_mode() {
+    use egui_kittest::{Harness, wgpu::WgpuTestRenderer};
+    use std::{cell::RefCell, rc::Rc};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = CompareImages::new(&rs, 0);
+    v.set_image1((2, 1), &[1.0, 10.0]).unwrap();
+    v.set_image2((2, 1), &[2.0, 20.0]).unwrap();
+    let v = Rc::new(RefCell::new(v));
+    let app = v.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(900.0, 600.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
+        .build_ui(move |ui| {
+            let mut v = app.borrow_mut();
+            v.show_toolbar(ui);
+            v.show(ui);
+        });
+    h.step();
+    for (key, mode) in [
+        (egui::Key::B, CompareMode::OnlyB),
+        (egui::Key::W, CompareMode::Subtract),
+        (egui::Key::H, CompareMode::SplitHorizontal),
+    ] {
+        h.key_press(key);
+        h.run();
+        assert_eq!(v.borrow().mode(), mode, "{key:?}");
+    }
+}
+
+/// silx has no split slider: the separator marker is the only control.
+#[test]
+fn the_toolbar_has_no_split_slider() {
+    use egui_kittest::{Harness, kittest::Queryable, wgpu::WgpuTestRenderer};
+    use std::{cell::RefCell, rc::Rc};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = CompareImages::new(&rs, 0);
+    v.set_image1((2, 1), &[1.0, 10.0]).unwrap();
+    v.set_image2((2, 1), &[2.0, 20.0]).unwrap();
+    let v = Rc::new(RefCell::new(v));
+    let app = v.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(900.0, 600.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
+        .build_ui(move |ui| {
+            let mut v = app.borrow_mut();
+            v.show_toolbar(ui);
+            v.show(ui);
+        });
+    h.step();
+    h.step();
+    assert!(h.query_by_label("split").is_none());
+    assert!(h.query_by_label_contains("split").is_none());
+}
+
+/// silx `_CompareImageItem._updateColormapRange`: a pinned range is moved
+/// between the data of the two modes by mean and standard deviation when the
+/// mode changes to or from A-B; an autoscaled bound stays autoscaled.
+#[test]
+fn a_pinned_range_follows_the_data_statistics_across_a_minus_b() {
+    use rsplot::{Colormap, ColormapName};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = CompareImages::new(&rs, 0);
+    v.set_image1((4, 1), &[0.0, 1.0, 2.0, 3.0]).unwrap();
+    v.set_image2((4, 1), &[0.0, 0.0, 0.0, 0.0]).unwrap();
+    v.set_mode(CompareMode::OnlyA);
+    *v.colormap_mut() = Colormap::new(ColormapName::Gray, 0.0, 3.0);
+
+    let stats = |d: &[f64]| {
+        let m = d.iter().sum::<f64>() / d.len() as f64;
+        let s = (d.iter().map(|x| (x - m).powi(2)).sum::<f64>() / d.len() as f64).sqrt();
+        (m, s)
+    };
+    let (m1, s1) = stats(&[0.0, 1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0]);
+    let (m2, s2) = stats(&[0.0, 1.0, 2.0, 3.0]);
+    v.set_mode(CompareMode::Subtract);
+    let c = v.colormap();
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    assert!(near(c.vmin, (0.0 - m1) / s1 * s2 + m2), "{}", c.vmin);
+    assert!(near(c.vmax, (3.0 - m1) / s1 * s2 + m2), "{}", c.vmax);
+
+    // Subtract -> other mode transfers back; a mode change between two
+    // non-A-B modes leaves the range alone.
+    v.set_mode(CompareMode::OnlyB);
+    assert!(near(v.colormap().vmin, 0.0) && near(v.colormap().vmax, 3.0));
+    v.set_mode(CompareMode::OnlyA);
+    assert!(near(v.colormap().vmin, 0.0) && near(v.colormap().vmax, 3.0));
+
+    // An autoscaled bound stays autoscaled (silx `vmin is None`).
+    *v.colormap_mut() = Colormap::autoscale(ColormapName::Gray);
+    v.set_mode(CompareMode::Subtract);
+    assert!(v.colormap().vmin_auto && v.colormap().vmax_auto);
+}
+
+/// silx seals the colormap on the finite values of both images
+/// (`_getConcatenatedData`): NaN and infinities do not set the range.
+#[test]
+fn the_autoscale_ignores_non_finite_values() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = CompareImages::new(&rs, 0);
+    v.set_image1((3, 1), &[0.0, f32::INFINITY, 4.0]).unwrap();
+    v.set_image2((3, 1), &[f32::NAN, 2.0, f32::NEG_INFINITY])
+        .unwrap();
+    v.set_mode(CompareMode::OnlyA);
+    let px = v.displayed_rgba().0;
+    // Range [0, 4]: 4 -> white, 0 -> black.
+    assert_eq!(px[0], [0, 0, 0, 255]);
+    assert_eq!(px[2], [255, 255, 255, 255]);
 }

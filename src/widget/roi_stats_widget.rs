@@ -58,6 +58,10 @@ pub struct RoiStatsWidget {
     refresh_requested: bool,
     /// ROIs (label, geometry) the rows were last computed for.
     roi_snapshot: Vec<(String, Roi)>,
+    /// The couples the rows were last computed for.
+    computed_pairs: Vec<RoiStatsPair>,
+    /// Each item's data revision the rows were last computed for.
+    item_revisions: Vec<(ItemHandle, u64)>,
     /// The open "add item/roi" dialog (silx `_addRoiStatsItem`).
     pub(crate) dialog: Option<RoiItemCoupleDialog>,
     /// Selected row (silx `setSelectionBehavior(SelectRows)`).
@@ -77,10 +81,28 @@ impl Default for RoiStatsWidget {
             update_mode: UpdateMode::Auto,
             refresh_requested: false,
             roi_snapshot: Vec::new(),
+            computed_pairs: Vec::new(),
+            item_revisions: Vec::new(),
             dialog: None,
             selected: None,
             sort: Some((0, false)),
         }
+    }
+}
+
+/// The rows a feed must recompute ([`RoiStatsWidget::take_refresh`]).
+pub(crate) struct Dirty {
+    all: bool,
+    items: Vec<ItemHandle>,
+}
+
+impl Dirty {
+    pub(crate) fn includes(&self, item: ItemHandle) -> bool {
+        self.all || self.items.contains(&item)
+    }
+
+    pub(crate) fn any(&self) -> bool {
+        self.all || !self.items.is_empty()
     }
 }
 
@@ -255,16 +277,43 @@ impl RoiStatsWidget {
         self.refresh_requested = true;
     }
 
-    /// Whether the next feed must recompute, given the ROIs as they are now;
-    /// consumes a pending request.
-    pub(crate) fn take_refresh(&mut self, rois: Vec<(String, Roi)>) -> bool {
-        let moved = self.roi_snapshot != rois;
-        self.roi_snapshot = rois;
+    /// The geometry the labelled ROI had at the last refresh.
+    pub(crate) fn held_roi(&self, label: &str) -> Option<Roi> {
+        self.roi_snapshot
+            .iter()
+            .find(|(l, _)| l == label)
+            .map(|(_, roi)| roi.clone())
+    }
+
+    /// Which rows the next feed must recompute, given the ROIs and the item
+    /// data revisions as they are now (silx `_updateAllStats`,
+    /// `_plotItemChanged`); consumes a pending request. A request, a moved ROI
+    /// or a changed list of couples recomputes every row; a data change
+    /// recomputes the changed item's rows, in [`UpdateMode::Auto`] only.
+    pub(crate) fn take_refresh(
+        &mut self,
+        rois: Vec<(String, Roi)>,
+        revisions: Vec<(ItemHandle, u64)>,
+    ) -> Dirty {
+        let moved = std::mem::replace(&mut self.roi_snapshot, rois) != self.roi_snapshot;
         let requested = std::mem::take(&mut self.refresh_requested);
-        self.update_mode == UpdateMode::Auto
-            || requested
-            || moved
-            || self.rows.len() != self.pairs.len()
+        let regrouped = self.computed_pairs != self.pairs;
+        self.computed_pairs.clone_from(&self.pairs);
+        let old = std::mem::replace(&mut self.item_revisions, revisions);
+        let changed: Vec<ItemHandle> = self
+            .item_revisions
+            .iter()
+            .filter(|entry| !old.contains(entry))
+            .map(|(item, _)| *item)
+            .collect();
+        Dirty {
+            all: requested || moved || regrouped,
+            items: if self.update_mode == UpdateMode::Auto {
+                changed
+            } else {
+                Vec::new()
+            },
+        }
     }
 
     /// Remove the couple of the selected row (silx `_removeCurrentRow`).
@@ -274,6 +323,9 @@ impl RoiStatsWidget {
             return false;
         };
         self.pairs.remove(i);
+        if i < self.computed_pairs.len() {
+            self.computed_pairs.remove(i);
+        }
         self.rows.remove(i.min(self.rows.len().saturating_sub(1)));
         self.selected = None;
         true

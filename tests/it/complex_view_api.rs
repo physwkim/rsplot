@@ -121,3 +121,31 @@ fn the_colormap_dialog_edits_the_displayed_modes_shared_colormap() {
     );
     assert_eq!(*v.plot().default_colormap(), default_before);
 }
+
+/// silx `ComplexImageView` inserts its "Complex" toolbar before the profile
+/// toolbar of its `Plot2D`: the mode button sits in the plot's own toolbar
+/// row, after the output buttons and before the profile tool.
+#[test]
+fn the_mode_button_sits_in_the_plot_toolbar_before_the_profile_tools() {
+    let (rs, v) = view();
+    let v = Rc::new(RefCell::new(v));
+    let app = v.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1100.0, 600.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
+        .build_ui(move |ui| {
+            let mut v = app.borrow_mut();
+            v.show_toolbar(ui);
+            v.show(ui);
+        });
+    h.step();
+    h.step();
+    let x = |label: &str| h.get_by_label(label).rect();
+    let output = x("Open print dialog");
+    let mode = x("Display the amplitude");
+    let profile = x("Profile tool");
+    assert!(output.max.x < mode.min.x, "{output:?} {mode:?}");
+    assert!(mode.max.x < profile.min.x, "{mode:?} {profile:?}");
+    assert!((mode.center().y - profile.center().y).abs() < 2.0);
+}
