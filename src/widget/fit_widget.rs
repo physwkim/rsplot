@@ -27,6 +27,11 @@ pub fn format_param_value_error(value: f64, error: f64) -> String {
 const ESTIMATE_FAILED: &str = "Estimate failed";
 const FIT_FAILED: &str = "Fit failed";
 
+/// The text of the exceptions silx's Estimate and Start Fit show in their
+/// message boxes: an estimate or a fit that cannot start dies in
+/// `numpy.linalg.inv`.
+const SINGULAR_MATRIX: &str = "Singular matrix";
+
 /// The chi-square status text of silx `FitWidget.fitStatus`: `"%6.2f"`, or a
 /// single space when there is none.
 pub fn format_reduced_chisq(reduced_chisq: Option<f64>) -> String {
@@ -1631,15 +1636,15 @@ impl FitWidget {
     /// silx `FitWidget.estimate`: fill the estimation column and the
     /// constraints from the selected function's estimator, without fitting.
     pub fn estimate(&mut self) {
-        self.run_estimate(true);
+        let _ = self.run_estimate(true);
     }
 
     /// [`Self::estimate`]; `as_table_text` rounds the values as the table
     /// cells hold them (silx `FitWidget.estimate` fills the table, which keeps
     /// `"%8g"` text), where `FitManager.fit` keeps the estimator's values.
-    fn run_estimate(&mut self, as_table_text: bool) {
+    fn run_estimate(&mut self, as_table_text: bool) -> Result<(), &'static str> {
         if self.x_data.is_empty() {
-            return;
+            return Ok(());
         }
         let (xs, ys) = self.function_data();
         let model = self
@@ -1668,11 +1673,13 @@ impl FitWidget {
                 self.constraints = constraints.clone();
                 self.estimated_constraints = constraints;
                 self.status = "Ready to Fit";
+                Ok(())
             }
             None => {
                 self.initial_params = None;
                 self.estimation_names.clear();
                 self.status = ESTIMATE_FAILED;
+                Err(SINGULAR_MATRIX)
             }
         }
     }
@@ -1709,16 +1716,22 @@ impl FitWidget {
     /// the fit, which writes the Fit Value and Sigma columns only. An empty
     /// table fails, as silx's `runfit` does.
     pub fn start_fit(&mut self) {
+        let _ = self.run_fit();
+    }
+
+    /// [`Self::start_fit`], returning the text of the exception silx would
+    /// show in its "Fit Error" box.
+    fn run_fit(&mut self) -> Result<(), &'static str> {
         if self.x_data.is_empty() || self.y_data.is_empty() {
-            return;
+            return Ok(());
         }
         let Some(p0) = self.initial_params.clone() else {
             self.fail_fit();
-            return;
+            return Err(SINGULAR_MATRIX);
         };
         let Ok(sigma) = self.ranged_sigma() else {
             self.fail_fit();
-            return;
+            return Err(SINGULAR_MATRIX);
         };
         let (xs, ys) = self.ranged_data();
         let opts = SolverOptions::weighted(sigma.as_deref());
@@ -1747,8 +1760,12 @@ impl FitWidget {
                 self.iterative_result = Some(ir);
                 self.fit_rows = p0.len();
                 self.show_fit(fit);
+                Ok(())
             }
-            None => self.fail_fit(),
+            None => {
+                self.fail_fit();
+                Err(SINGULAR_MATRIX)
+            }
         }
     }
 
@@ -1775,7 +1792,7 @@ impl FitWidget {
             return;
         }
         if self.initial_params.is_none() {
-            self.run_estimate(false);
+            let _ = self.run_estimate(false);
             if self.initial_params.is_none() {
                 self.fail_fit();
                 return;
@@ -1853,21 +1870,16 @@ impl FitWidget {
     /// The Estimate button (silx `FitWidget.estimate`): a failed estimate also
     /// opens silx's "Estimate Error" message box.
     pub fn estimate_clicked(&mut self) {
-        self.estimate();
-        if self.status == ESTIMATE_FAILED {
-            self.message = Some((
-                "Estimate Error",
-                format!("Error on estimate: {ESTIMATE_FAILED}"),
-            ));
+        if let Err(e) = self.run_estimate(true) {
+            self.message = Some(("Estimate Error", format!("Error on estimate: {e}")));
         }
     }
 
     /// The Start Fit button (silx `FitWidget.startFit`): a failed fit also
     /// opens silx's "Fit Error" message box.
     pub fn start_fit_clicked(&mut self) {
-        self.start_fit();
-        if self.status == FIT_FAILED {
-            self.message = Some(("Fit Error", format!("Error on Fit: {FIT_FAILED}")));
+        if let Err(e) = self.run_fit() {
+            self.message = Some(("Fit Error", format!("Error on Fit: {e}")));
         }
     }
 
@@ -2749,6 +2761,41 @@ mod tests {
         for v in p0 {
             assert_eq!(Some(v), parse_cell_number(&value_cell_text(v)), "{v}");
         }
+    }
+
+    fn gaussian_fit_widget() -> FitWidget {
+        let x: Vec<f64> = (0..100).map(f64::from).collect();
+        let y: Vec<f64> = x
+            .iter()
+            .map(|&x| 10.0 * (-((x - 50.0) / 8.0).powi(2) / 2.0).exp() + 0.01 * (x * 7.0).sin())
+            .collect();
+        let mut fit = FitWidget::new(1);
+        fit.set_data(&x, &y);
+        fit.set_selected_choice(FitModelChoice::Gaussians);
+        fit
+    }
+
+    /// silx `startFit` on the zeros the table shows before any estimate:
+    /// `leastsq` meets a singular matrix.
+    #[test]
+    fn fit_on_the_empty_table_reports_the_singular_matrix() {
+        let mut fit = gaussian_fit_widget();
+        fit.start_fit_clicked();
+        assert_eq!(fit.status, "Fit failed");
+        assert_eq!(fit.message_title(), Some("Fit Error"));
+        assert_eq!(fit.message(), Some("Error on Fit: Singular matrix"));
+    }
+
+    /// silx `leastsq` reports a singular normal matrix as LinAlgError.
+    #[test]
+    fn fit_from_zero_estimates_reports_the_singular_matrix() {
+        let mut fit = gaussian_fit_widget();
+        fit.estimate();
+        let n = fit.initial_params().expect("estimated").len();
+        fit.set_initial_params(Some(vec![0.0; n]));
+        fit.start_fit_clicked();
+        assert_eq!(fit.status, "Fit failed");
+        assert_eq!(fit.message(), Some("Error on Fit: Singular matrix"));
     }
 
     /// silx `addGroup` appends rows and leaves the others alone: the rows
