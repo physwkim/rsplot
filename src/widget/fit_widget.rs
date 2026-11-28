@@ -2,8 +2,9 @@ use crate::core::background::{
     Background, BackgroundAlgorithm, BackgroundConfig, BackgroundParams,
 };
 use crate::core::fitting::{
-    BackgroundPeakFit, Constraint, DEFAULT_FIT_SENSITIVITY, FitConstraintFlags, FitResult,
-    IterativeFitResult, PeakModel, SolverOptions, fit_peak_from, fit_peak_from_with_background,
+    BackgroundPeakFit, Constraint, DEFAULT_FIT_SENSITIVITY, FitConstraintFlags, FitError,
+    FitResult, IterativeFitResult, PeakModel, SolverOptions, fit_peak_from,
+    fit_peak_from_with_background,
 };
 use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
@@ -26,12 +27,6 @@ pub fn format_param_value_error(value: f64, error: f64) -> String {
 /// `FitManager.state` after a failed estimate / fit.
 const ESTIMATE_FAILED: &str = "Estimate failed";
 const FIT_FAILED: &str = "Fit failed";
-
-/// The text of the exceptions silx's Estimate and Start Fit show in their
-/// message boxes: an estimate or a fit that cannot start dies in
-/// `numpy.linalg.inv`; `leastsq` refuses to run when every row is held.
-const SINGULAR_MATRIX: &str = "Singular matrix";
-const NO_FREE_PARAMETERS: &str = "No free parameters to fit";
 
 /// The chi-square status text of silx `FitWidget.fitStatus`: `"%6.2f"`, or a
 /// single space when there is none.
@@ -1769,7 +1764,7 @@ impl FitWidget {
     /// [`Self::estimate`]; `as_table_text` rounds the values as the table
     /// cells hold them (silx `FitWidget.estimate` fills the table, which keeps
     /// `"%8g"` text), where `FitManager.fit` keeps the estimator's values.
-    fn run_estimate(&mut self, as_table_text: bool) -> Result<(), &'static str> {
+    fn run_estimate(&mut self, as_table_text: bool) -> Result<(), FitError> {
         if self.x_data.is_empty() {
             return Ok(());
         }
@@ -1788,7 +1783,7 @@ impl FitWidget {
             )
             .map(|(p0, cons)| (model.param_names_for(p0.len()), p0, cons));
         match seed {
-            Some((names, mut p0, mut constraints)) => {
+            Ok((names, mut p0, mut constraints)) => {
                 if as_table_text {
                     p0.iter_mut().for_each(|v| *v = round_to_cell(*v));
                     constraints
@@ -1802,11 +1797,15 @@ impl FitWidget {
                 self.status = "Ready to Fit";
                 Ok(())
             }
-            None => {
+            Err(e) => {
                 self.initial_params = None;
                 self.estimation_names.clear();
-                self.status = ESTIMATE_FAILED;
-                Err(SINGULAR_MATRIX)
+                // silx sets "Estimate failed" only for the LinAlgError it
+                // catches; any other exception leaves the state alone.
+                if e.is_lin_alg_error() {
+                    self.status = ESTIMATE_FAILED;
+                }
+                Err(e)
             }
         }
     }
@@ -1849,17 +1848,17 @@ impl FitWidget {
     /// [`Self::start_fit`], returning the text of the exception silx would
     /// show in its "Fit Error" box. Like silx, only a singular matrix sets the
     /// "Fit failed" status; with no free row the status stays "Fit in progress".
-    fn run_fit(&mut self) -> Result<(), &'static str> {
+    fn run_fit(&mut self) -> Result<(), FitError> {
         if self.x_data.is_empty() || self.y_data.is_empty() {
             return Ok(());
         }
         let Some(p0) = self.initial_params.clone() else {
             self.fail_fit();
-            return Err(SINGULAR_MATRIX);
+            return Err(FitError::SingularMatrix);
         };
         let Ok(sigma) = self.ranged_sigma() else {
             self.fail_fit();
-            return Err(SINGULAR_MATRIX);
+            return Err(FitError::SingularMatrix);
         };
         let rows_free = (0..p0.len()).any(|i| {
             self.constraints
@@ -1870,7 +1869,7 @@ impl FitWidget {
             !self.background.param_names().is_empty() && !self.background.params_are_fixed();
         if !rows_free && !background_free {
             self.status = "Fit in progress";
-            return Err(NO_FREE_PARAMETERS);
+            return Err(FitError::NoFreeParameters);
         }
         let (xs, ys) = self.ranged_data();
         let opts = SolverOptions::weighted(sigma.as_deref());
@@ -1887,23 +1886,29 @@ impl FitWidget {
             .selected_choice
             .peak_model()
             .expect("every choice has a model");
-        let fitted: Option<IterativeFitResult> = if self.background == Background::None {
+        let fitted: Result<IterativeFitResult, FitError> = if self.background == Background::None {
             fit_peak_from(model, &xs, &ys, &p0, &constraints, opts)
         } else {
             fit_peak_from_with_background(model, background, &xs, &ys, &p0, &constraints, opts)
                 .map(total_curve)
         };
         match fitted {
-            Some(ir) => {
+            Ok(ir) => {
                 let fit = ir.fit.clone();
                 self.iterative_result = Some(ir);
                 self.fit_rows = p0.len();
                 self.show_fit(fit);
                 Ok(())
             }
-            None => {
-                self.fail_fit();
-                Err(SINGULAR_MATRIX)
+            Err(e) => {
+                // silx sets "Fit failed" only for the LinAlgError it catches;
+                // any other exception leaves the state, and the fit, alone.
+                if e.is_lin_alg_error() {
+                    self.fail_fit();
+                } else {
+                    self.status = "Fit in progress";
+                }
+                Err(e)
             }
         }
     }
@@ -2999,6 +3004,26 @@ mod tests {
                 "{constraint:?}"
             );
         }
+    }
+
+    /// silx `leastsq` raises ValueError("Invalid parameter limits") for a
+    /// QUOTED row whose bounds are equal; as for "No free parameters" it is
+    /// not the LinAlgError the status handler catches, so the status stays.
+    #[test]
+    fn fit_with_equal_quoted_limits_reports_invalid_parameter_limits() {
+        let mut fit = gaussian_fit_widget();
+        fit.estimate();
+        let n = fit.initial_params().expect("estimated").len();
+        let mut constraints = vec![Constraint::Free; n];
+        constraints[0] = Constraint::Quoted { min: 4.0, max: 4.0 };
+        fit.set_param_constraints(constraints);
+        fit.start_fit_clicked();
+        assert_eq!(fit.status, "Fit in progress");
+        assert_eq!(fit.message_title(), Some("Fit Error"));
+        assert_eq!(
+            fit.message(),
+            Some("Error on Fit: Invalid parameter limits")
+        );
     }
 
     /// silx `estimate_height_position_fwhm` with no peak found and no forced
