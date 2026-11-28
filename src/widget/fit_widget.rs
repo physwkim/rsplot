@@ -47,6 +47,12 @@ fn total_curve(bp: BackgroundPeakFit) -> IterativeFitResult {
     peak
 }
 
+/// Margin around the fit widget's layout, from its client-area edge.
+const LAYOUT_MARGIN: i8 = 11;
+
+/// Vertical spacing of silx's grid layouts under Fusion.
+const FORM_ROW_SPACING: f32 = 6.0;
+
 /// Width of the Function and Background combos, so both rows line up.
 const COMBO_WIDTH: f32 = 142.0;
 
@@ -62,8 +68,10 @@ fn config_rows(
     // The checkbox spans both rows (`addWidget(.., 0, 3, 2, 1)`), so it sits
     // beside the grid, centred on its height.
     ui.horizontal(|ui| {
+        let spacing = egui::vec2(ui.spacing().item_spacing.x, FORM_ROW_SPACING);
         let grid = egui::Grid::new("fit_config_grid")
             .num_columns(3)
+            .spacing(spacing)
             .show(ui, |ui| {
                 ui.label("Function");
                 icons::fusion_combo(
@@ -116,23 +124,29 @@ fn config_rows(
 
 /// silx `FitStatusLines`: the read-only "Status:" and "Reduced chisq:" fields.
 fn status_row(ui: &mut egui::Ui, status: &str, chisq: &str) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.label("Status:");
-        let second_label = ui.fonts_mut(|f| {
-            f.layout_no_wrap(
-                "Reduced chisq:".to_owned(),
-                egui::TextStyle::Body.resolve(ui.style()),
-                egui::Color32::PLACEHOLDER,
-            )
-        });
-        // Both fields stretch equally over what the labels leave (QHBoxLayout).
-        let free = ui.available_width() - second_label.size().x - 2.0 * 6.0;
-        let width = (free / 2.0).floor().max(40.0);
-        icons::read_only_line_edit(ui, status, width);
-        ui.label("Reduced chisq:");
-        icons::read_only_line_edit(ui, chisq, width);
-    });
+    // The 25 px fields set the row height, so the labels centre on them.
+    let size = egui::vec2(ui.available_width(), 25.0);
+    ui.allocate_ui_with_layout(
+        size,
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label("Status:");
+            let second_label = ui.fonts_mut(|f| {
+                f.layout_no_wrap(
+                    "Reduced chisq:".to_owned(),
+                    egui::TextStyle::Body.resolve(ui.style()),
+                    egui::Color32::PLACEHOLDER,
+                )
+            });
+            // Both fields stretch equally over what the labels leave (QHBoxLayout).
+            let free = ui.available_width() - second_label.size().x - 2.0 * 6.0;
+            let width = (free / 2.0).floor().max(40.0);
+            icons::read_only_line_edit(ui, status, width);
+            ui.label("Reduced chisq:");
+            icons::read_only_line_edit(ui, chisq, width);
+        },
+    );
 }
 
 /// What was clicked among silx `FitActionsButtons`.
@@ -245,9 +259,9 @@ fn action_buttons(ui: &mut egui::Ui, has_data: bool) -> ActionClicks {
             icons::push_button_width(text.size().x)
         })
         .sum();
-    // The widget's own 11 px grid margins.
+    // The buttons' own grid margins, inside the dialog's.
     egui::Frame::NONE
-        .inner_margin(egui::Margin::same(11))
+        .inner_margin(egui::Margin::same(LAYOUT_MARGIN))
         .show(ui, |ui| {
             let gap = ((ui.available_width() - total) / 2.0).max(ui.spacing().item_spacing.x);
             ui.horizontal(|ui| {
@@ -437,9 +451,13 @@ fn value_cell_text(v: f64) -> String {
     format_g(v, 8, 6)
 }
 
-/// Widths of the row-number column and the `PARAMETER_HEADERS` columns.
-const COLUMN_WIDTHS: [f32; 8] = [22.0, 72.0, 80.0, 96.0, 56.0, 100.0, 92.0, 116.0];
-const HEADER_HEIGHT: f32 = 24.0;
+/// Widths of the row-number column and the `PARAMETER_HEADERS` columns, as
+/// silx's `Parameters` sizes them: Parameter, Estimation, Sigma and the two
+/// value columns to their header text (`resizeColumnToContents` while the
+/// table is empty), Fit Value and Constraints at the 100 px default section.
+/// The last two are the header text plus 7 px; silx's window clips them.
+const COLUMN_WIDTHS: [f32; 8] = [11.0, 69.0, 69.0, 100.0, 41.0, 100.0, 78.0, 108.0];
+const HEADER_HEIGHT: f32 = 21.0;
 const ROW_HEIGHT: f32 = 30.0;
 
 /// Left padding of the text in a cell: Qt's item-view text margin (3 px) for
@@ -1447,6 +1465,9 @@ impl PeakSearchConfig {
 pub struct FitWidget {
     win: crate::widget::detached::DetachedWindow,
     open: bool,
+    /// Whether [`Self::show`] draws the floating window (silx's FitWidget is a
+    /// window); a host that lays out [`Self::ui`] itself turns it off.
+    popup: bool,
     /// The window title (silx `FitAction` sets it from the fitted item and range).
     title: String,
 
@@ -1524,6 +1545,7 @@ impl FitWidget {
                 egui::vec2(430.0, 393.0),
             ),
             open: false,
+            popup: true,
             title: "Fit Widget".to_owned(),
             x_data: Vec::new(),
             y_data: Vec::new(),
@@ -1790,6 +1812,17 @@ impl FitWidget {
     /// Open or close the window.
     pub fn set_open(&mut self, open: bool) {
         self.open = open;
+    }
+
+    /// Does [`Self::show`] draw the floating window? Default `true`.
+    pub fn popup(&self) -> bool {
+        self.popup
+    }
+
+    /// Turn the floating window off for a host that draws [`Self::ui`] itself;
+    /// the widget stays open and synced.
+    pub fn set_popup(&mut self, popup: bool) {
+        self.popup = popup;
     }
 
     /// Set the data to fit.
@@ -2191,7 +2224,7 @@ impl FitWidget {
 
     /// Show the fit widget using the given egui context.
     pub fn show(&mut self, ctx: &egui::Context) {
-        if !self.open {
+        if !self.open || !self.popup {
             return;
         }
         let pos = self.win.position(ctx);
@@ -2209,6 +2242,14 @@ impl FitWidget {
     /// floating window. The Configure dialogs and fit messages it opens are
     /// shown through `ui`'s context. "Dismiss" clears [`Self::is_open`].
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        // The dialog's own 11 px layout margin (`QGridLayout` under Fusion).
+        egui::Frame::NONE
+            .inner_margin(egui::Margin::same(LAYOUT_MARGIN))
+            .show(ui, |ui| self.content(ui));
+    }
+
+    fn content(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.y = FORM_ROW_SPACING;
         let mut choice = self.selected_choice;
         let mut background = self.background;
         let mut weight = self.weight_flag;
@@ -2261,7 +2302,7 @@ impl FitWidget {
             let errors = self.parameter_sigmas();
             let mut new_estimation: Option<Vec<f64>> = None;
             let mut add_requested = false;
-            let table_height = (ui.available_height() - 90.0).max(120.0);
+            let table_height = (ui.available_height() - 84.0).max(120.0);
             icons::fusion_scroll_area(
                 ui,
                 "fit_params_scroll",
@@ -2479,6 +2520,103 @@ mod tests {
         h.get_by_label("Dismiss").click();
         h.run();
         assert!(!fit.borrow().is_open());
+    }
+
+    /// silx's client area keeps an 11 px layout margin: "Function" starts 12 px
+    /// from the left edge and its combo 11 px from the top (measured on the
+    /// 429x393 window).
+    #[test]
+    fn hosted_content_keeps_the_silx_layout_margin() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .build_ui(move |ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, ui.max_rect().size());
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        let function = h.get_by_label("Function").rect();
+        assert!((function.min.x - 12.0).abs() <= 1.5, "{function:?}");
+        assert!((function.center().y - 23.0).abs() <= 1.5, "{function:?}");
+    }
+
+    /// silx sizes the table columns once, to their header text
+    /// (`resizeColumnToContents`), and its header section is 21 px: measured on
+    /// the 429x393 window, the column edges are 69, 69, 100 and 41 px apart.
+    #[test]
+    fn parameter_table_uses_the_silx_column_and_header_sizes() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .build_ui(move |ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, ui.max_rect().size());
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        let x = |label: &str| h.get_by_label(label).rect().min.x;
+        let steps = [
+            x("Estimation") - x("Parameter"),
+            x("Fit Value") - x("Estimation"),
+            x("Sigma") - x("Fit Value"),
+            x("Constraints") - x("Sigma"),
+        ];
+        for (got, want) in steps.into_iter().zip([69.0, 69.0, 100.0, 41.0]) {
+            assert!((got - want).abs() <= 1.5, "{got} vs {want}");
+        }
+        let header = h.get_by_label("Parameter").rect().center().y;
+        let row = h.get_by_label("Height1").rect().center().y;
+        assert!((row - header - 25.5).abs() <= 1.0, "{header} {row}");
+    }
+
+    /// silx's `FitConfigWidget` grid spaces its rows 6 px (Fusion layout
+    /// spacing): the Function and Background labels are 31 px apart.
+    #[test]
+    fn function_and_background_rows_are_31px_apart() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .build_ui(move |ui| host.borrow_mut().ui(ui));
+        h.run();
+        let function = h.get_by_label("Function").rect().center().y;
+        let background = h.get_by_label("Background").rect().center().y;
+        assert!(
+            (background - function - 31.0).abs() <= 1.0,
+            "{function} {background}"
+        );
+    }
+
+    /// In silx's 429x393 window the "Status:" field's text sits at y 316 and
+    /// the Dismiss button ends at y 370: the dialog's layout spaces its rows
+    /// 6 px, and the table takes the height left over.
+    #[test]
+    fn status_row_and_buttons_sit_where_silx_puts_them() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .build_ui(move |ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        let status = h.get_by_label("Status:").rect().center().y;
+        let dismiss = h.get_by_label("Dismiss").rect();
+        let fit_tab = h.get_by_label("Fit").rect();
+        assert!((fit_tab.min.y - 73.0).abs() <= 1.5, "tab {fit_tab:?}");
+        assert!((status - 316.0).abs() <= 1.5, "status {status}");
+        assert!((dismiss.max.y - 370.0).abs() <= 1.5, "dismiss {dismiss:?}");
     }
 
     /// silx adds the weight checkbox to grid rows 0-1 (`addWidget(.., 0, 3, 2, 1)`),

@@ -67,6 +67,9 @@ pub struct StackProfileWindow {
     /// Last observed outer position, restored as the initial placement on the
     /// next open (silx `ProfileManager._previousWindowGeometry`).
     remembered_pos: Option<egui::Pos2>,
+    /// Whether [`Self::show`] pops the window up; a host that embeds it with
+    /// [`Self::ui`] turns it off.
+    popup: bool,
 }
 
 impl StackProfileWindow {
@@ -90,6 +93,7 @@ impl StackProfileWindow {
             size: egui::vec2(420.0, 320.0),
             placement: None,
             remembered_pos: None,
+            popup: true,
         }
     }
 
@@ -194,6 +198,24 @@ impl StackProfileWindow {
         self.last_profile.as_ref()
     }
 
+    /// Whether [`Self::show`] pops the window up (the default).
+    pub fn popup(&self) -> bool {
+        self.popup
+    }
+
+    /// Choose whether [`Self::show`] pops the window up (silx
+    /// `initProfileWindow`'s `show()`); a host that draws it with [`Self::ui`]
+    /// turns it off.
+    pub fn set_popup(&mut self, popup: bool) {
+        self.popup = popup;
+    }
+
+    /// The window's content, laid out in `ui`: [`Self::show`] draws exactly
+    /// this in its viewport.
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
+        self.plot.show(ui);
+    }
+
     /// Show the stacked profile in its own native OS window (a separate egui
     /// viewport), mirroring [`ProfileWindow::show`]: positioned beside the main
     /// window on first open, then freely draggable, its position restored on the
@@ -201,7 +223,7 @@ impl StackProfileWindow {
     ///
     /// [`ProfileWindow::show`]: crate::widget::profile_window::ProfileWindow::show
     pub fn show(&mut self, ctx: &egui::Context) {
-        if !self.open {
+        if !self.open || !self.popup {
             return;
         }
 
@@ -220,7 +242,7 @@ impl StackProfileWindow {
         let mut close_requested = false;
         let mut live_pos = None;
         ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
-            self.plot.show(ui);
+            self.ui(ui);
             ui.ctx().input(|i| {
                 let vp = i.viewport();
                 if vp.close_requested() {
@@ -253,6 +275,46 @@ mod tests {
         );
         assert_eq!(profile_image_extent(&[], 3), ((0.0, 0.0), (1.0, 1.0)));
         assert_eq!(Y_LABEL, "Frame index (depth)");
+    }
+
+    fn window() -> StackProfileWindow {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        let mut w = StackProfileWindow::new(&rs, 9);
+        w.set_open(true);
+        w
+    }
+
+    #[test]
+    fn show_pops_the_window_up_unless_popup_is_off() {
+        use egui_kittest::kittest::Queryable;
+        let mut w = window();
+        let mut h = egui_kittest::Harness::new_ui(|ui| w.show(ui.ctx()));
+        h.run();
+        let popped = h.query_all_by_role(egui::accesskit::Role::Unknown).count();
+        drop(h);
+        assert!(popped > 0, "the plot toolbar is not drawn");
+        w.set_popup(false);
+        assert!(!w.popup());
+        let mut h = egui_kittest::Harness::new_ui(|ui| w.show(ui.ctx()));
+        h.run();
+        assert_eq!(
+            h.query_all_by_role(egui::accesskit::Role::Unknown).count(),
+            0
+        );
+    }
+
+    #[test]
+    fn ui_draws_the_plot_in_the_given_ui() {
+        use egui_kittest::kittest::Queryable;
+        let mut w = window();
+        w.set_popup(false);
+        let mut h = egui_kittest::Harness::new_ui(|ui| w.ui(ui));
+        h.run();
+        assert!(h.query_all_by_role(egui::accesskit::Role::Unknown).count() > 0);
     }
 
     #[test]

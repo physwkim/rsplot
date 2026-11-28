@@ -31,6 +31,9 @@ pub struct RoiManagerWidget {
     /// `PlotResponse::roi_created` of the last plot frame, consumed by the next
     /// [`Self::ui`] to stop a single-shot creation.
     roi_created: bool,
+    /// Whether the panel ends with an rsplot-only "Clear all" button; silx's
+    /// dock has none.
+    clear_all: bool,
 }
 
 /// The ROI kinds the manager offers creation actions for, in silx
@@ -69,6 +72,7 @@ impl Default for RoiManagerWidget {
             open: false,
             single_shot: false,
             roi_created: false,
+            clear_all: false,
         }
     }
 }
@@ -84,6 +88,14 @@ impl RoiManagerWidget {
     #[must_use]
     pub fn with_single_shot(mut self, single_shot: bool) -> Self {
         self.single_shot = single_shot;
+        self
+    }
+
+    /// Show an rsplot-only "Clear all" button under the table (off by default,
+    /// as silx's dock has none); it calls `clear_rois`.
+    #[must_use]
+    pub fn with_clear_all(mut self, clear_all: bool) -> Self {
+        self.clear_all = clear_all;
         self
     }
 
@@ -164,14 +176,14 @@ impl RoiManagerWidget {
 
     /// The one layout of silx's ROI dock, shared by [`Self::ui`] and
     /// `PlotWidget::show_roi_manager`: creation toolbar, mode selector, table
-    /// (with the "Appearance" column when `appearance`), then "Clear all".
+    /// (with the "Appearance" column when `appearance`), then "Clear all" when [`Self::with_clear_all`].
     pub fn panel(&mut self, ui: &mut egui::Ui, plot: &mut PlotWidget, appearance: bool) {
         self.creation_toolbar(ui, plot);
         // The plot owns the fallback colour; read it before the row loop.
         let default_color = plot.plot().roi_color;
         let header = appearance.then_some("Appearance");
         // "Clear all" is pinned under the table, which takes the rest.
-        let below = if plot.rois().is_empty() {
+        let below = if plot.rois().is_empty() || !self.clear_all {
             0.0
         } else {
             ui.spacing().interact_size.y + ui.spacing().item_spacing.y
@@ -239,7 +251,7 @@ impl RoiManagerWidget {
                 });
             });
 
-        if !plot.rois().is_empty() && ui.button("Clear all").clicked() {
+        if self.clear_all && !plot.rois().is_empty() && ui.button("Clear all").clicked() {
             plot.clear_rois();
         }
     }
@@ -324,6 +336,26 @@ fn row_cell<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
         },
     )
     .inner
+}
+
+/// A header section's text in a cell `width` wide, clipped at the section
+/// edge without an ellipsis, as Qt's `QHeaderView` draws it.
+fn header_cell(ui: &mut egui::Ui, text: &str, width: f32) -> egui::Response {
+    let color = ui.visuals().text_color();
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        egui::TextStyle::Body.resolve(ui.style()),
+        color,
+    );
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, galley.size().y), egui::Sense::hover());
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), text));
+    let section = rect.with_max_x(rect.max.x + ui.spacing().item_spacing.x / 2.0);
+    ui.painter()
+        .with_clip_rect(section)
+        .galley(rect.min, galley, color);
+    response
 }
 
 fn roi_label_cell(ui: &mut egui::Ui, index: usize, name: &mut String, width: f32) -> bool {
@@ -411,9 +443,16 @@ impl RegionOfInterestTableWidget {
     const LABEL_SECTION: f32 = 100.0;
     const BUTTON_SECTION: f32 = 38.0;
 
-    /// The width left for the Coordinates column (silx `Stretch`): the panel's
-    /// width minus the other columns, which size to their content.
-    fn coordinates_width(ui: &egui::Ui, rows: &[RoiTableRow], has_extra: bool) -> f32 {
+    /// The cell width of each of [`Self::HEADERS`]' sections in a viewport
+    /// `width` wide, as silx's header sizes them: Label, Edit and delete
+    /// fixed, Kind its widest text and Coordinates (`Stretch`) what is left,
+    /// so the cells elide to the viewport instead of widening it.
+    fn section_widths(
+        ui: &egui::Ui,
+        rows: &[RoiTableRow],
+        width: f32,
+        has_extra: bool,
+    ) -> [f32; 5] {
         let text_width = |text: &str| {
             ui.painter()
                 .layout_no_wrap(
@@ -424,19 +463,17 @@ impl RegionOfInterestTableWidget {
                 .size()
                 .x
         };
-        let spacing = ui.spacing();
-        let gap = spacing.item_spacing.x;
-        let edit = Self::BUTTON_SECTION - gap;
-        let column = |header: &str, cells: &dyn Fn(&RoiTableRow) -> f32| {
-            rows.iter().map(cells).fold(text_width(header), f32::max)
-        };
-        let kind = column("Kind", &|r| text_width(&r.kind));
+        let gap = ui.spacing().item_spacing.x;
+        let kind = rows
+            .iter()
+            .map(|r| text_width(&r.kind))
+            .fold(text_width(Self::HEADERS[2]), f32::max);
         let label = Self::LABEL_SECTION - gap;
-        let remove = Self::BUTTON_SECTION - gap;
+        let button = Self::BUTTON_SECTION - gap;
         let gaps = gap * (Self::HEADERS.len() - 1) as f32;
-        let bar = ui.spacing().scroll.allocated_width();
         let extra = if has_extra { 160.0 } else { 0.0 };
-        (ui.available_width() - label - edit - kind - remove - gaps - bar - extra).max(40.0)
+        let coordinates = (width - label - 2.0 * button - kind - gaps - extra).max(40.0);
+        [label, button, kind, coordinates, button]
     }
 
     /// The table content for `plot`'s ROIs.
@@ -483,19 +520,10 @@ impl RegionOfInterestTableWidget {
         let rows = Self::rows(plot);
         let current = plot.current_roi();
         let mut edits = Vec::new();
-        let coordinates_width = Self::coordinates_width(ui, &rows, extra_header.is_some());
         // Cell origins per column / row, to draw the grid once the Grid has
         // laid its cells out.
         let (mut column_x, mut row_y) = (Vec::new(), Vec::new());
         let mut header_bottom = 0.0;
-        let gap_x = ui.spacing().item_spacing.x;
-        let min_width = [
-            Self::LABEL_SECTION - gap_x,
-            Self::BUTTON_SECTION - gap_x,
-            0.0,
-            0.0,
-            Self::BUTTON_SECTION - gap_x,
-        ];
         let background = ui.painter().add(egui::Shape::Noop);
         let available = ui.available_height();
         let table_height = if available.is_finite() && available < 1.0e6 {
@@ -507,18 +535,16 @@ impl RegionOfInterestTableWidget {
             .max_height(table_height)
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                let widths =
+                    Self::section_widths(ui, &rows, ui.available_width(), extra_header.is_some());
                 egui::Grid::new("roi_manager_table")
                     .num_columns(Self::HEADERS.len() + usize::from(extra_header.is_some()))
                     .striped(true)
                     .min_col_width(0.0)
                     .show(ui, |ui| {
                         row_y.push(ui.cursor().min.y);
-                        for (c, h) in Self::HEADERS.into_iter().enumerate() {
-                            let label = ui.scope(|ui| {
-                                ui.set_min_width(min_width[c]);
-                                ui.label(h)
-                            });
-                            column_x.push(label.response.rect.min.x);
+                        for (h, width) in Self::HEADERS.into_iter().zip(widths) {
+                            column_x.push(header_cell(ui, h, width).rect.min.x);
                         }
                         if let Some(h) = extra_header {
                             column_x.push(ui.label(h).rect.min.x);
@@ -535,7 +561,7 @@ impl RegionOfInterestTableWidget {
                                     ui,
                                     index,
                                     &mut name,
-                                    min_width[0]
+                                    widths[0]
                                         - ui.spacing().interact_size.y
                                         - ui.spacing().item_spacing.x,
                                 );
@@ -550,7 +576,7 @@ impl RegionOfInterestTableWidget {
                             }
                             let mut editable = row.editable;
                             let edit = row_cell(ui, |ui| {
-                                ui.set_min_width(min_width[1]);
+                                ui.set_min_width(widths[1]);
                                 table_checkbox(ui, &mut editable)
                             });
                             if edit.changed() {
@@ -559,7 +585,7 @@ impl RegionOfInterestTableWidget {
                             row_cell(ui, |ui| ui.label(&row.kind));
                             // silx stretches this column and elides its text.
                             let coordinates = row_cell(ui, |ui| {
-                                ui.set_max_width(coordinates_width);
+                                ui.set_max_width(widths[3]);
                                 ui.add(
                                     egui::Button::selectable(
                                         current == Some(index),
@@ -708,7 +734,7 @@ pub struct RoiModeSelectorAction;
 
 impl RoiModeSelectorAction {
     /// Show the selector for `plot`'s current ROI and apply a pick through
-    /// [`Plot2D::set_roi_interaction_mode`]. Shows nothing without a current
+    /// [`PlotWidget::set_roi_interaction_mode`]. Shows nothing without a current
     /// ROI.
     pub fn ui(ui: &mut egui::Ui, plot: &mut PlotWidget) {
         let Some(index) = plot.current_roi() else {
@@ -748,7 +774,7 @@ impl ModeChange {
     }
 }
 
-/// silx `CreateRoiModeAction` (`tools/roi.py`): the checkable "Add <NAME>" action
+/// silx `CreateRoiModeAction` (`tools/roi.py`): the checkable `"Add <NAME>"` action
 /// that arms creation of one ROI kind on the plot. It keeps no checked flag of
 /// its own — it is checked exactly while the plot is in
 /// [`PlotInteractionMode::RoiCreate`] for its kind, so it cannot drift from the
@@ -1307,6 +1333,27 @@ mod tests {
         }
     }
 
+    /// silx's ROI dock has no "Clear all" button; a host opts in.
+    #[test]
+    fn clear_all_is_hidden_unless_the_host_opts_in() {
+        use egui_kittest::kittest::Queryable;
+        let mut plot = test_plot();
+        plot.add_roi(Roi::Rect {
+            x: (1.0, 4.0),
+            y: (2.0, 3.0),
+        });
+        let app = std::rc::Rc::new(std::cell::RefCell::new((RoiManagerWidget::new(), plot)));
+        let app_ui = app.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(420.0, 300.0))
+            .build_ui(move |ui| {
+                let (manager, plot) = &mut *app_ui.borrow_mut();
+                manager.panel(ui, plot, false);
+            });
+        h.run();
+        assert!(h.query_by_label("Clear all").is_none());
+    }
+
     /// silx's `RegionOfInterestTableWidget` takes all the height the dock
     /// leaves: its white viewport and frame run to the bottom, with "Clear all"
     /// (an rsplot extra) pinned under it.
@@ -1319,7 +1366,10 @@ mod tests {
             y: (2.0, 3.0),
         });
         let height = 400.0;
-        let app = std::rc::Rc::new(std::cell::RefCell::new((RoiManagerWidget::new(), plot)));
+        let app = std::rc::Rc::new(std::cell::RefCell::new((
+            RoiManagerWidget::new().with_clear_all(true),
+            plot,
+        )));
         let app_ui = app.clone();
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(420.0, height))
@@ -1844,6 +1894,107 @@ mod tests {
         assert!(
             coordinates < 120.0,
             "Coordinates takes what is left: {coordinates}"
+        );
+    }
+
+    /// silx's ROI dock is 316 px wide (`plotInteractiveImageROI.py` in a
+    /// 1000 x 620 window): its `QTableView` keeps every section at its
+    /// header width and fits by eliding the Coordinates text and clipping its
+    /// header, so the table never outgrows the dock.
+    #[test]
+    fn a_316px_dock_fits_the_table_by_eliding_the_coordinates() {
+        const WIDTH: f32 = 316.0;
+        let mut plot = test_plot();
+        let i = plot.add_roi(Roi::Rect {
+            x: (20.0, 60.0),
+            y: (20.0, 50.0),
+        });
+        plot.set_roi_name(i, "Initial ROI");
+        let ctx = egui::Context::default();
+        ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(WIDTH, 300.0),
+            )),
+            ..Default::default()
+        };
+        let (mut shapes, mut used) = (Vec::new(), egui::Rect::NOTHING);
+        // The grid settles its columns over the first frames.
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(input(), |ui| {
+                plot.show_roi_manager(ui);
+                used = ui.min_rect();
+            });
+            out.textures_delta.clear();
+            shapes = out.shapes;
+        }
+        assert!(used.width() <= WIDTH, "the panel needs {used:?}");
+        let mut flat = Vec::new();
+        fn flatten(clip: egui::Rect, shape: egui::Shape, out: &mut Vec<(egui::Rect, egui::Shape)>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.into_iter().for_each(|s| flatten(clip, s, out)),
+                other => out.push((clip, other)),
+            }
+        }
+        for clipped in shapes {
+            flatten(clipped.clip_rect, clipped.shape, &mut flat);
+        }
+        let frame = flat
+            .iter()
+            .find_map(|(_, s)| match s {
+                egui::Shape::Rect(r) if r.stroke.width > 0.0 && r.stroke.color == FRAME_COLOR => {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            frame.min.x >= 0.0 && frame.max.x <= WIDTH,
+            "table frame {frame:?}"
+        );
+        let xs: Vec<f32> = flat
+            .iter()
+            .filter_map(|(_, s)| match s {
+                egui::Shape::LineSegment { points, stroke }
+                    if stroke.color == GRID_COLOR && points[0].x == points[1].x =>
+                {
+                    Some(points[0].x)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(xs.len(), 4);
+        let (label, edit, delete) = (
+            xs[0] - frame.min.x - 1.0,
+            xs[1] - xs[0],
+            frame.max.x - xs[3],
+        );
+        assert_eq!(
+            (label.round(), edit.round(), delete.round()),
+            (100.0, 38.0, 38.0)
+        );
+        let text = |needle: &str| {
+            flat.iter()
+                .find_map(|(clip, s)| match s {
+                    egui::Shape::Text(t) if t.galley.text().starts_with(needle) => {
+                        Some((*clip, t.clone()))
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let (_, origin) = text("Origin");
+        assert!(origin.galley.elided, "the coordinates are elided");
+        assert!(
+            origin.visual_bounding_rect().max.x <= xs[3],
+            "{:?}",
+            origin.visual_bounding_rect()
+        );
+        let (clip, _) = text("Coordinates");
+        assert!(
+            clip.max.x <= xs[3] + 1.0,
+            "header clipped at its section: {clip:?}"
         );
     }
     /// Every creation action carries a silx `ROI_CLASSES` icon (roi.py:373-386),
