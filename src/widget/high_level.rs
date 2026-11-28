@@ -17234,7 +17234,7 @@ impl ImageView {
         // windows themselves render after the row, where `&mut self` is
         // available again.
         let plot_id = self.image_plot.plot().id;
-        let agg_active = self.aggregation != AggregationMode::None;
+        let mut aggregation = self.aggregation;
         let show_colorbar = self.show_colorbar;
         let mut colorbar_clicked = false;
         let mut histograms_clicked = false;
@@ -17251,14 +17251,7 @@ impl ImageView {
                 "Show/hide side histogram",
             )
             .clicked();
-            Self::settings_window_button(
-                ui,
-                id.with("agg_open"),
-                Some("aggregation-mode"),
-                "agg",
-                agg_active,
-                "Aggregation (level-of-detail)",
-            );
+            aggregation_action(ui, &mut aggregation);
         };
         // rsplot-only buttons go in the options menu.
         let mut menu = |ui: &mut egui::Ui| {
@@ -17302,8 +17295,10 @@ impl ImageView {
         if histograms_clicked {
             self.set_side_histogram_displayed(!show_histograms);
         }
+        if aggregation != self.aggregation {
+            self.set_aggregation(aggregation);
+        }
         self.show_interp_window(ui);
-        self.show_aggregation_window(ui);
         self.show_alpha_window(ui);
     }
 
@@ -17349,36 +17344,6 @@ impl ImageView {
         );
         if interp != self.interpolation {
             self.set_interpolation(interp);
-        }
-        if signals.close_requested {
-            ui.data_mut(|d| d.insert_temp(open_id, false));
-        }
-    }
-
-    /// The detached "Aggregation" window, opened from the toolbar's `agg`
-    /// button: the level-of-detail reduction (none / max / mean / min) (silx
-    /// `AggregationModeAction` toolbutton menu).
-    fn show_aggregation_window(&mut self, ui: &mut egui::Ui) {
-        let open_id = egui::Id::new(self.image_plot.plot().id).with("agg_open");
-        if !ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false) {
-            return;
-        }
-        let mut aggregation = self.aggregation;
-        let signals = crate::widget::detached::show_detached(
-            ui.ctx(),
-            open_id.with("win"),
-            "Aggregation",
-            egui::vec2(240.0, 190.0),
-            None,
-            |ui| {
-                ui.radio_value(&mut aggregation, AggregationMode::None, "none");
-                ui.radio_value(&mut aggregation, AggregationMode::Max, "max");
-                ui.radio_value(&mut aggregation, AggregationMode::Mean, "mean");
-                ui.radio_value(&mut aggregation, AggregationMode::Min, "min");
-            },
-        );
-        if aggregation != self.aggregation {
-            self.set_aggregation(aggregation);
         }
         if signals.close_requested {
             ui.data_mut(|d| d.insert_temp(open_id, false));
@@ -20909,14 +20874,15 @@ impl StackView {
     }
 }
 
-/// silx `AggregationModeAction`: a menu button choosing the pixel filter.
+/// silx `AggregationModeAction`: a menu button choosing the pixel filter. The
+/// tool button is not checkable, so it never shows a pressed state.
 fn aggregation_action(ui: &mut egui::Ui, aggregation: &mut AggregationMode) {
     let button = icons::popup_icon_button(
         ui,
         "aggregation-mode",
-        *aggregation != AggregationMode::None,
+        false,
         true,
-        "Pixel aggregation filter",
+        "Enable/disable filter on the image",
     );
     egui::Popup::menu(&button).show(|ui| {
         for (mode, text) in [

@@ -104,7 +104,7 @@ fn the_editor_sets_the_profile_dimension() {
 #[test]
 fn the_toolbar_sets_the_aggregation_mode() {
     let (mut h, app) = harness();
-    h.get_by_label("Pixel aggregation filter").click();
+    h.get_by_label("Enable/disable filter on the image").click();
     h.run();
     h.get_by_label("Max filter").click();
     h.run();
@@ -135,7 +135,11 @@ fn the_toolbar_has_no_show_axis_button() {
 #[test]
 fn the_aggregation_button_ends_the_plot_toolbar_before_the_output_buttons() {
     let (h, _) = harness();
-    let aggregation = h.get_by_label("Pixel aggregation filter").rect().min.x;
+    let aggregation = h
+        .get_by_label("Enable/disable filter on the image")
+        .rect()
+        .min
+        .x;
     let mask = h.get_by_label("Display/hide mask tools").rect().min.x;
     let copy = h
         .get_by_label("Copy a snapshot of the plot into the clipboard")
@@ -157,6 +161,10 @@ fn the_toolbar_shows_the_intensity_histogram_button_after_the_mask() {
         .rect()
         .min
         .x;
-    let aggregation = h.get_by_label("Pixel aggregation filter").rect().min.x;
+    let aggregation = h
+        .get_by_label("Enable/disable filter on the image")
+        .rect()
+        .min
+        .x;
     assert!(mask < histogram && histogram < aggregation);
 }

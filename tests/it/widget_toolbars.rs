@@ -528,9 +528,60 @@ fn image_view_side_histogram_and_aggregation_buttons_follow_the_mask_button() {
             &[
                 "Display/hide mask tools",
                 "Show/hide side histogram",
-                "Aggregation (level-of-detail)"
+                "Enable/disable filter on the image"
             ],
             &OUTPUT,
         ])
     );
+}
+
+/// silx `AggregationModeAction`: an `InstantPopup` tool button whose menu
+/// lists the checkable `No filter`/`Max filter`/`Mean filter`/`Min filter`.
+#[test]
+fn image_view_aggregation_button_opens_the_silx_filter_menu() {
+    let (mut h, w) = harness(
+        |rs| ImageView::new(rs, 0),
+        |ui, v| {
+            v.show_toolbar(ui);
+        },
+    );
+    h.get_by_label("Enable/disable filter on the image").click();
+    h.run();
+    let y = |l: &str| h.get_by_label(l).rect().min.y;
+    let order = [
+        y("No filter"),
+        y("Max filter"),
+        y("Mean filter"),
+        y("Min filter"),
+    ];
+    assert!(order.windows(2).all(|p| p[0] < p[1]), "{order:?}");
+    h.get_by_label("Mean filter").click();
+    h.run();
+    assert_eq!(w.borrow().aggregation(), rsplot::AggregationMode::Mean);
+}
+
+/// Fusion draws the `InstantPopup` arrow on the aggregation button, as on
+/// the other popup buttons (`popup_icon_button`).
+#[test]
+fn image_view_aggregation_button_draws_the_popup_arrow() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let arrows = |show: &mut dyn FnMut(&mut egui::Ui)| {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| show(ui));
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .filter(|s| matches!(&s.shape, egui::epaint::Shape::Path(p) if p.points.len() == 3))
+            .count()
+    };
+    let mut iv = ImageView::new(&rs, 0);
+    let mut plain = Plot2D::new(&rs, 0);
+    let with = arrows(&mut |ui| {
+        iv.show_toolbar(ui);
+    });
+    let without = arrows(&mut |ui| {
+        plain.show_toolbar(ui);
+    });
+    assert_eq!(with, without + 1);
 }
