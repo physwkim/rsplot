@@ -439,7 +439,7 @@ impl RangeSlider {
             pos2(x_at(0) + center1, groove.top()),
             pos2(x_at(0) + center2, groove.bottom()),
         );
-        if enabled && selected.width() > 0.0 {
+        if selected.width() > 0.0 {
             let highlight = visuals.selection.bg_fill;
             painter.rect(
                 selected,
@@ -647,5 +647,30 @@ mod tests {
             });
         h.run();
         assert!(width.get() > 500.0, "width {}", width.get());
+    }
+
+    /// silx `drawRangeSliderBackground` draws the selected-range band whatever
+    /// the enabled state; only the style fades it.
+    #[test]
+    fn a_disabled_slider_still_draws_the_selected_range() {
+        let rects = |enabled: bool| {
+            let ctx = egui::Context::default();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 60.0))),
+                ..Default::default()
+            };
+            let mut s = RangeSlider::new();
+            let mut out = ctx.run_ui(input, |ui| {
+                ui.add_enabled_ui(enabled, |ui| {
+                    s.show(ui);
+                });
+            });
+            out.textures_delta.clear();
+            out.shapes
+                .iter()
+                .filter(|c| matches!(c.shape, egui::Shape::Rect(_)))
+                .count()
+        };
+        assert_eq!(rects(false), rects(true));
     }
 }
