@@ -24,6 +24,7 @@ fn setup() -> Harness<'static, State> {
         x: (1.0, 9.0),
         y: (1.0, 9.0),
     });
+    p.rois_mut()[roi].editable = true;
     let mut w = RoiStatsWidget::new();
     assert!(p.add_roi_stats_item(&mut w, img, roi));
     let mut h = Harness::builder()

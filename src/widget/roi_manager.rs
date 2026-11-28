@@ -254,6 +254,37 @@ impl RegionOfInterestTableWidget {
     /// The column headers (`RegionOfInterestTableWidget.__init__`).
     pub const HEADERS: [&'static str; 5] = ["Label", "Edit", "Kind", "Coordinates", ""];
 
+    /// Width of the Label column's name field (silx's Interactive section,
+    /// default 100 px with its checkbox).
+    const LABEL_WIDTH: f32 = 110.0;
+
+    /// The width left for the Coordinates column (silx `Stretch`): the panel's
+    /// width minus the other columns, which size to their content.
+    fn coordinates_width(ui: &egui::Ui, rows: &[RoiTableRow], has_extra: bool) -> f32 {
+        let text_width = |text: &str| {
+            ui.painter()
+                .layout_no_wrap(
+                    text.to_owned(),
+                    egui::TextStyle::Body.resolve(ui.style()),
+                    egui::Color32::WHITE,
+                )
+                .size()
+                .x
+        };
+        let spacing = ui.spacing();
+        let (gap, check) = (spacing.item_spacing.x, spacing.interact_size.x);
+        let column = |header: &str, cells: &dyn Fn(&RoiTableRow) -> f32| {
+            rows.iter().map(cells).fold(text_width(header), f32::max)
+        };
+        let kind = column("Kind", &|r| text_width(&r.kind));
+        let label = check + gap + Self::LABEL_WIDTH;
+        let remove = ui.spacing().interact_size.y;
+        let gaps = gap * (Self::HEADERS.len() - 1) as f32;
+        let bar = ui.spacing().scroll.allocated_width();
+        let extra = if has_extra { 160.0 } else { 0.0 };
+        (ui.available_width() - label - check - kind - remove - gaps - bar - extra).max(40.0)
+    }
+
     /// The table content for `plot`'s ROIs.
     pub fn rows(plot: &PlotWidget) -> Vec<RoiTableRow> {
         plot.rois()
@@ -294,6 +325,7 @@ impl RegionOfInterestTableWidget {
         let rows = Self::rows(plot);
         let current = plot.current_roi();
         let mut edits = Vec::new();
+        let coordinates_width = Self::coordinates_width(ui, &rows, extra_header.is_some());
         egui::ScrollArea::vertical()
             .max_height(200.0)
             .show(ui, |ui| {
@@ -314,9 +346,9 @@ impl RegionOfInterestTableWidget {
                                 .horizontal(|ui| {
                                     let a = ui.checkbox(&mut visible, "").changed();
                                     let b = ui
-                                        .add(
+                                        .add_sized(
+                                            [Self::LABEL_WIDTH, ui.spacing().interact_size.y],
                                             egui::TextEdit::singleline(&mut name)
-                                                .desired_width(90.0)
                                                 .hint_text("(unnamed)"),
                                         )
                                         .changed();
@@ -335,11 +367,20 @@ impl RegionOfInterestTableWidget {
                                 edits.push(RoiTableEdit::Editable { index, editable });
                             }
                             ui.label(&row.kind);
-                            if ui
-                                .selectable_label(current == Some(index), &row.coordinates)
-                                .on_hover_text("Make current")
-                                .clicked()
-                            {
+                            // silx stretches this column and elides its text.
+                            let coordinates = ui
+                                .scope(|ui| {
+                                    ui.set_max_width(coordinates_width);
+                                    ui.add(
+                                        egui::Button::selectable(
+                                            current == Some(index),
+                                            &row.coordinates,
+                                        )
+                                        .truncate(),
+                                    )
+                                })
+                                .inner;
+                            if coordinates.on_hover_text("Make current").clicked() {
                                 edits.push(if current == Some(index) {
                                     RoiTableEdit::ClearCurrent
                                 } else {

@@ -198,6 +198,7 @@ mod drag {
             start_angle: 0.0,
             end_angle: std::f64::consts::PI,
         });
+        plot.rois_mut()[i].editable = true;
         assert!(plot.set_roi_interaction_mode(i, mode));
         let app = Rc::new(RefCell::new(plot));
         let app_ui = app.clone();

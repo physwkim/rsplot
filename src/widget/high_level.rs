@@ -7970,6 +7970,20 @@ impl PlotWidget {
         )
     }
 
+    /// The standard toolbar with `menu` drawn inside its trailing "…" menu,
+    /// where this crate's own controls that silx's toolbar lacks go.
+    pub(crate) fn show_toolbar_menu_with(
+        &mut self,
+        ui: &mut egui::Ui,
+        menu: &mut dyn FnMut(&mut egui::Ui),
+    ) -> ToolbarResponse {
+        let mut out = ToolbarResponse::default();
+        toolbar_row(ui, |ui| {
+            self.show_toolbar_controls(ui, &mut out, None, Some(menu))
+        });
+        out
+    }
+
     /// Draw toolbar then plot in the remaining UI.
     pub fn show_with_toolbar(&mut self, ui: &mut egui::Ui) -> PlotWithToolbarResponse {
         let toolbar = self.show_toolbar(ui);
@@ -12039,6 +12053,19 @@ impl Plot1D {
         let toolbar = self.show_toolbar(ui);
         let plot = self.show(ui);
         PlotWithToolbarResponse { toolbar, plot }
+    }
+
+    /// Like [`show_toolbar`](Self::show_toolbar) with `menu` drawn inside the
+    /// toolbar's trailing "…" menu.
+    pub(crate) fn show_toolbar_menu_with(
+        &mut self,
+        ui: &mut egui::Ui,
+        menu: &mut dyn FnMut(&mut egui::Ui),
+    ) -> ToolbarResponse {
+        self.inner.tool_checked = self.tool_checks();
+        let out = self.inner.show_toolbar_menu_with(ui, menu);
+        self.finish_toolbar(ui, &out);
+        out
     }
 
     /// Draw the toolbar plus caller controls, its tool windows, then the plot.
