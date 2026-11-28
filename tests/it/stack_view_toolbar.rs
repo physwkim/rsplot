@@ -32,7 +32,13 @@ fn harness() -> (Harness<'static>, Rc<RefCell<StackView>>) {
 #[test]
 fn the_toolbar_carries_the_stack_profile_tools_instead_of_the_image_ones() {
     let (h, _) = harness();
-    assert!(h.query_by_label("Profile tool").is_none());
+    // One multi-mode action (hLine, vLine, line) instead of one button per mode.
+    assert!(h.query_by_label("Profile tool").is_some());
+    assert!(h.query_by_label("Profile modes").is_some());
+    assert!(
+        h.query_by_label("Horizontal line profile over the stack")
+            .is_none()
+    );
     assert!(h.query_by_label("Profile of the current frame").is_some());
     assert!(
         h.query_by_label("Profile stacked over all frames")

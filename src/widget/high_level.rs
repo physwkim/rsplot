@@ -1200,19 +1200,47 @@ fn reset_zoom_affordance(x_autoscale: bool, y_autoscale: bool) -> (bool, &'stati
     (x_autoscale || y_autoscale, tooltip)
 }
 
-/// One profile-mode toggle: the silx ROI icon when silx has one for the mode
-/// (`shape-horizontal`/`-vertical`/`-diagonal`), else its text.
-fn profile_mode_button(
+/// silx `MultiModeAction` of a profile toolbar: the chosen mode's button, which
+/// toggles it, and the arrow button opening the menu of `modes`.
+fn profile_multimode_button(
     ui: &mut egui::Ui,
-    mode: &mut ProfileMode,
-    this: ProfileMode,
-    icon: Option<&'static str>,
-    text: &str,
-    tooltip: &str,
+    current: ProfileMode,
+    chosen: ProfileMode,
+    available: bool,
+    modes: &[ProfileMode],
+    picked: &mut Option<ProfileMode>,
 ) {
-    if icons::icon_or_text_button(ui, icon, text, *mode == this, tooltip).clicked() {
-        *mode = this;
+    let active = current != ProfileMode::None;
+    if icons::icon_button(
+        ui,
+        profile_mode_icon(chosen),
+        active,
+        available,
+        "Profile tool",
+    )
+    .clicked()
+    {
+        *picked = Some(if active { ProfileMode::None } else { chosen });
     }
+    let arrow = ui
+        .add_enabled_ui(available, |ui| {
+            icons::dropdown_arrow_button(ui, active, "Profile modes", "Choose the profile mode")
+        })
+        .inner;
+    egui::Popup::menu(&arrow).show(|ui| {
+        ui.horizontal(|ui| {
+            for &mode in modes {
+                let Some((text, tooltip)) = profile_mode_texts(mode) else {
+                    continue;
+                };
+                let icon = Some(profile_mode_icon(mode));
+                if icons::icon_or_text_button(ui, icon, text, current == mode, tooltip).clicked() {
+                    *picked = Some(mode);
+                    ui.close();
+                }
+            }
+        });
+    });
 }
 
 /// The silx icon of the profile mode the profile button shows (silx
@@ -8600,53 +8628,20 @@ impl PlotWidget {
                 }
             }
             ToolbarItem::Profile => {
-                let current = self.tool_checked.profile;
-                let chosen = self.tool_checked.profile_chosen;
-                let active = current != ProfileMode::None;
-                let available = self.tool_checked.profile_available;
-                if icons::icon_button(
+                profile_multimode_button(
                     ui,
-                    profile_mode_icon(chosen),
-                    active,
-                    available,
-                    "Profile tool",
-                )
-                .clicked()
-                {
-                    out.profile_mode = Some(if active { ProfileMode::None } else { chosen });
-                }
-                let arrow = ui
-                    .add_enabled_ui(available, |ui| {
-                        icons::dropdown_arrow_button(
-                            ui,
-                            active,
-                            "Profile modes",
-                            "Choose the profile mode",
-                        )
-                    })
-                    .inner;
-                egui::Popup::menu(&arrow).show(|ui| {
-                    ui.horizontal(|ui| {
-                        for mode in [
-                            ProfileMode::Horizontal,
-                            ProfileMode::Vertical,
-                            ProfileMode::Line,
-                            ProfileMode::DirectedLine,
-                            ProfileMode::Cross,
-                        ] {
-                            let Some((text, tooltip)) = profile_mode_texts(mode) else {
-                                continue;
-                            };
-                            let icon = Some(profile_mode_icon(mode));
-                            if icons::icon_or_text_button(ui, icon, text, current == mode, tooltip)
-                                .clicked()
-                            {
-                                out.profile_mode = Some(mode);
-                                ui.close();
-                            }
-                        }
-                    });
-                });
+                    self.tool_checked.profile,
+                    self.tool_checked.profile_chosen,
+                    self.tool_checked.profile_available,
+                    &[
+                        ProfileMode::Horizontal,
+                        ProfileMode::Vertical,
+                        ProfileMode::Line,
+                        ProfileMode::DirectedLine,
+                        ProfileMode::Cross,
+                    ],
+                    &mut out.profile_mode,
+                );
             }
             ToolbarItem::ProfileClear => {
                 if icons::icon_button(
@@ -19324,6 +19319,8 @@ pub struct StackView {
     /// `Profile3DToolBar`'s `ProfileImageStack*ROI` actions); [`ProfileMode::None`]
     /// when no profile tool is active.
     profile_mode: ProfileMode,
+    /// The mode the profile button arms (silx `MultiModeAction` current action).
+    profile_chosen: ProfileMode,
     /// Changes since the last [`StackView::drain_stack_events`].
     stack_events: Vec<StackViewEvent>,
     /// The next image add keeps the current limits (silx `setStack(reset=False)`).
@@ -19376,6 +19373,7 @@ impl StackView {
             calibrations: [Calibration::None; 3],
             aggregation: AggregationMode::None,
             profile_mode: ProfileMode::None,
+            profile_chosen: ProfileMode::Horizontal,
             stack_events: Vec::new(),
             keep_view_on_add: false,
             stack_name: None,
@@ -19893,7 +19891,9 @@ impl StackView {
     /// interactive drag in [`show`](Self::show).
     pub fn show_profile3d_toolbar(&mut self, ui: &mut egui::Ui) {
         let (mut mode, mut dimension) = (self.profile_mode, self.profile_dimension());
-        ui.horizontal(|ui| profile3d_controls(ui, &mut mode, &mut dimension));
+        let mut chosen = self.profile_chosen;
+        ui.horizontal(|ui| profile3d_controls(ui, &mut mode, &mut chosen, &mut dimension));
+        self.profile_chosen = chosen;
         self.apply_profile3d(mode, dimension);
     }
 
@@ -19910,12 +19910,14 @@ impl StackView {
     /// action and `Profile3DToolBar` in place of the image profile tools.
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
         let (mut mode, mut dimension) = (self.profile_mode, self.profile_dimension());
+        let mut chosen = self.profile_chosen;
         let mut aggregation = self.aggregation;
         let out = self.inner.show_toolbar_inserting(ui, &mut |ui| {
             aggregation_action(ui, &mut aggregation);
             icons::toolbar_separator(ui);
-            profile3d_controls(ui, &mut mode, &mut dimension);
+            profile3d_controls(ui, &mut mode, &mut chosen, &mut dimension);
         });
+        self.profile_chosen = chosen;
         self.set_aggregation(aggregation);
         self.apply_profile3d(mode, dimension);
         out
@@ -20253,42 +20255,34 @@ impl StackView {
     }
 }
 
-/// silx `Profile3DToolBar`: the profile ROI buttons and the 1D/2D profile type.
+/// silx `Profile3DToolBar`: the profile multi-mode action and the 1D/2D profile type.
 fn profile3d_controls(
     ui: &mut egui::Ui,
     profile_mode: &mut ProfileMode,
+    chosen: &mut ProfileMode,
     profile_dimension: &mut StackProfileDimension,
 ) {
-    let mut mode = *profile_mode;
-    profile_mode_button(ui, &mut mode, ProfileMode::None, None, "○", "No profile");
-    profile_mode_button(
+    let mut picked = None;
+    profile_multimode_button(
         ui,
-        &mut mode,
-        ProfileMode::Horizontal,
-        Some("shape-horizontal"),
-        "H",
-        "Horizontal line profile over the stack",
+        *profile_mode,
+        *chosen,
+        true,
+        &[
+            ProfileMode::Horizontal,
+            ProfileMode::Vertical,
+            ProfileMode::Line,
+        ],
+        &mut picked,
     );
-    profile_mode_button(
-        ui,
-        &mut mode,
-        ProfileMode::Vertical,
-        Some("shape-vertical"),
-        "V",
-        "Vertical line profile over the stack",
-    );
-    profile_mode_button(
-        ui,
-        &mut mode,
-        ProfileMode::Line,
-        Some("shape-diagonal"),
-        "L",
-        "Line profile over the stack (draw a line)",
-    );
-    *profile_mode = mode;
+    if let Some(mode) = picked {
+        *profile_mode = mode;
+        if mode != ProfileMode::None {
+            *chosen = mode;
+        }
+    }
 
     ui.separator();
-    ui.label("Profile:");
     let mut dimension = *profile_dimension;
     if icons::icon_button(
         ui,

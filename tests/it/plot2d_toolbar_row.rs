@@ -108,3 +108,36 @@ fn a_toolbar_that_fits_has_no_extension_button() {
     let h = toolbar_harness(1400.0);
     assert!(h.query_by_label("»").is_none());
 }
+
+/// silx fits every ImageView and StackView button in a 700 px window.
+#[test]
+fn the_image_and_stack_view_toolbars_fit_700_px_without_an_extension_button() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let iv = Rc::new(RefCell::new(rsplot::ImageView::new(&rs, 0)));
+    let (a, b) = (iv.clone(), iv);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(700.0, 200.0))
+        .with_pixels_per_point(1.0)
+        .build_ui(move |ui| {
+            a.borrow_mut().show_toolbar(ui);
+        });
+    for _ in 0..4 {
+        h.step();
+    }
+    assert!(h.query_by_label("»").is_none(), "ImageView overflows");
+    drop(b);
+    let rs2 = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs2);
+    let sv = Rc::new(RefCell::new(rsplot::StackView::new(&rs2, 0)));
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(700.0, 200.0))
+        .with_pixels_per_point(1.0)
+        .build_ui(move |ui| {
+            sv.borrow_mut().show_toolbar(ui);
+        });
+    for _ in 0..4 {
+        h.step();
+    }
+    assert!(h.query_by_label("»").is_none(), "StackView overflows");
+}
