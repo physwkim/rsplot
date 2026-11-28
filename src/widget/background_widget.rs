@@ -11,6 +11,13 @@ const SMOOTHING_WIDTH_MIN: usize = 3;
 const SMOOTHING_WIDTH_MAX: usize = 99;
 const ANCHOR_MAX: u32 = 16384 * 4;
 
+/// One press of the smoothing `QSpinBox` arrow (`setSingleStep(2)`).
+fn step_smoothing_width(width: usize, direction: i32) -> usize {
+    width
+        .saturating_add_signed(2 * direction as isize)
+        .clamp(SMOOTHING_WIDTH_MIN, SMOOTHING_WIDTH_MAX)
+}
+
 /// Parameter panel plus a live preview of the strip and SNIP backgrounds
 /// (silx `BackgroundWidget`).
 #[derive(Default)]
@@ -108,11 +115,21 @@ impl BackgroundWidget {
             );
             ui.end_row();
             ui.checkbox(&mut p.smoothing, "Smoothing Width (Savitsky-Golay)");
-            ui.add_enabled(
-                p.smoothing,
-                egui::DragValue::new(&mut p.smoothing_width)
-                    .range(SMOOTHING_WIDTH_MIN..=SMOOTHING_WIDTH_MAX),
-            );
+            ui.add_enabled_ui(p.smoothing, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut p.smoothing_width)
+                            .range(SMOOTHING_WIDTH_MIN..=SMOOTHING_WIDTH_MAX),
+                    );
+                    // The QSpinBox arrows: singleStep 2.
+                    if ui.small_button("−").clicked() {
+                        p.smoothing_width = step_smoothing_width(p.smoothing_width, -1);
+                    }
+                    if ui.small_button("+").clicked() {
+                        p.smoothing_width = step_smoothing_width(p.smoothing_width, 1);
+                    }
+                });
+            });
             ui.end_row();
         });
         ui.horizontal(|ui| {
@@ -237,7 +254,9 @@ impl BackgroundDialog {
             return None;
         }
         let mut result = None;
+        let mut open = true;
         egui::Window::new("Strip and Snip Configuration Window")
+            .open(&mut open)
             .collapsible(false)
             .show(ctx, |ui| {
                 self.widget.show(ui);
@@ -250,6 +269,10 @@ impl BackgroundDialog {
                     }
                 });
             });
+        // The title-bar close button is QDialog's reject.
+        if !open {
+            result = Some(false);
+        }
         match result {
             Some(true) => {
                 self.accept();
@@ -335,6 +358,36 @@ mod tests {
     }
 
     #[test]
+    fn the_smoothing_spin_arrows_step_by_two() {
+        use egui_kittest::kittest::Queryable;
+        let mut w = BackgroundWidget::new();
+        w.set_parameters(BackgroundParams {
+            smoothing: true,
+            ..Default::default()
+        });
+        let w = std::rc::Rc::new(std::cell::RefCell::new(w));
+        let ui_w = w.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 400.0))
+            .build_ui(move |ui| {
+                ui_w.borrow_mut().show(ui);
+            });
+        h.run();
+        h.get_by_label("+").click();
+        h.run();
+        assert_eq!(w.borrow().parameters().smoothing_width, 5);
+        h.get_by_label("−").click();
+        h.run();
+        h.get_by_label("−").click();
+        h.run();
+        assert_eq!(
+            w.borrow().parameters().smoothing_width,
+            3,
+            "stops at the minimum"
+        );
+    }
+
+    #[test]
     fn dialog_output_is_set_only_by_accept() {
         let mut d = BackgroundDialog::new();
         d.open();
@@ -349,6 +402,27 @@ mod tests {
         d.accept();
         assert_eq!(d.output().unwrap().snip_width, 7);
         assert!(!d.is_open());
+    }
+
+    #[test]
+    fn the_title_bar_close_button_rejects_the_dialog() {
+        use egui_kittest::kittest::Queryable;
+        let d = std::rc::Rc::new(std::cell::RefCell::new(BackgroundDialog::new()));
+        let result = std::rc::Rc::new(std::cell::Cell::new(None));
+        d.borrow_mut().open();
+        let (ui_d, ui_r) = (d.clone(), result.clone());
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 500.0))
+            .build_ui(move |ui| {
+                if let Some(r) = ui_d.borrow_mut().show(ui.ctx()) {
+                    ui_r.set(Some(r));
+                }
+            });
+        h.run();
+        h.get_by_label("Close window").click();
+        h.run();
+        assert_eq!(result.get(), Some(BackgroundDialogResult::Rejected));
+        assert!(!d.borrow().is_open());
     }
 
     #[test]

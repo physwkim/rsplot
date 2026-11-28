@@ -72,6 +72,14 @@ impl<'a> ColormapSource<'a> {
     }
 }
 
+/// A plot id for a plot the dialog draws itself. Plot ids key the shared GPU
+/// scene store and the caller picks them (usually from 0), so these count down
+/// from the top of the range and never meet a caller's.
+fn internal_plot_id() -> crate::core::plot::PlotId {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+    NEXT.fetch_sub(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A widget for interactively configuring the colormap of a Plot2D.
 pub struct ColormapDialog {
     /// The lookup table (silx `getColormapLUT`); [`Self::name`] names it.
@@ -335,7 +343,7 @@ impl Default for ColormapDialog {
             selecting: false,
             saturation_drag: None,
             dragging: None,
-            histogram_plot: Plot::new(0),
+            histogram_plot: Plot::new(internal_plot_id()),
             #[cfg(test)]
             histogram_area: egui::Rect::NOTHING,
             histogram_height_px: 200.0,
@@ -670,17 +678,12 @@ impl ColormapDialog {
     }
 
     /// Show the Colormap dialog for a plot: the plot's active image feeds the
-    /// histogram and autoscale, and an edit is applied to the plot's default
-    /// colormap in real time. A thin wrapper over [`Self::show_colormap`].
+    /// histogram and autoscale, and an edit is applied to that colormap in real time. A thin wrapper over [`Self::show_colormap`].
     pub fn show(&mut self, ctx: &egui::Context, plot: &mut Plot2D) {
         // silx `ColormapAction`: the dialog opens on the colormap the plot
         // shows (the active item's, else the plot default).
         if self.open && !self.was_open {
-            let cmap = plot
-                .colorbar_colormap()
-                .unwrap_or_else(|| plot.default_colormap())
-                .clone();
-            self.set_colormap(&cmap);
+            self.set_colormap(&plot.dialog_colormap());
         }
         let pixels = plot.get_image_pixels_raw();
         let mut source = ColormapSource::from_plot(plot, pixels.as_deref());
@@ -690,7 +693,7 @@ impl ColormapDialog {
             .map(|(y0, y1)| (x0.min(x1), x0.max(x1), y0.min(y1), y0.max(y1)));
         let mut colormap = self.colormap();
         if self.show_colormap(ctx, &mut colormap, &source) {
-            plot.set_default_colormap(colormap);
+            plot.set_dialog_colormap(colormap);
         }
     }
 

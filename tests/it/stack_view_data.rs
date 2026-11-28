@@ -370,6 +370,42 @@ fn set_colormap_also_sets_the_plot_default_colormap() {
     assert_eq!((d.vmin, d.vmax), (5.0, 6.0));
 }
 
+/// One colormap state: the colormap a load hands in is the plot default the
+/// stack displays with (silx `setStack` shows with `getColormap`), and loading
+/// does not touch the interaction mode.
+#[test]
+fn a_load_colormap_is_the_plot_default_colormap() {
+    use rsplot::PlotInteractionMode;
+    let mut v = view();
+    v.set_interaction_mode(PlotInteractionMode::Pan);
+    v.set_volume(
+        (0..24).map(|i| i as f32).collect(),
+        [2, 3, 4],
+        Colormap::viridis(5.0, 6.0),
+    )
+    .unwrap();
+    let d = v.default_colormap();
+    assert_eq!((d.vmin, d.vmax), (5.0, 6.0));
+    assert_eq!(v.interaction_mode(), PlotInteractionMode::Pan);
+    v.set_stack(2, 2, vec![vec![0.0; 4]], Colormap::viridis(7.0, 8.0))
+        .unwrap();
+    assert_eq!(v.default_colormap().vmin, 7.0);
+    assert_eq!(v.interaction_mode(), PlotInteractionMode::Pan);
+}
+
+/// silx `setLabels(None)`: every dimension label goes back to its default.
+#[test]
+fn reset_dimension_labels_restores_the_defaults() {
+    let mut v = view();
+    v.set_dimension_labels(["a", "b", "c"]);
+    assert_eq!(v.dimension_labels(), &["a", "b", "c"]);
+    v.reset_dimension_labels();
+    assert_eq!(
+        v.dimension_labels(),
+        &["Dimension 0", "Dimension 1", "Dimension 2"]
+    );
+}
+
 #[test]
 fn set_colormap_named_builds_a_colormap_from_the_arguments() {
     use rsplot::{ColormapName, Normalization};

@@ -16,7 +16,7 @@ fn harness() -> (Rc<RefCell<Plot2D>>, Harness<'static>) {
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let pc = p.clone();
     let h = Harness::builder()
-        .with_size(egui::vec2(1400.0, 600.0))
+        .with_size(egui::vec2(700.0, 520.0))
         .renderer(renderer)
         .build_ui(move |ui| {
             pc.borrow_mut().show_with_toolbar(ui);
@@ -49,4 +49,69 @@ fn opening_the_dialog_loads_the_plots_colormap() {
     assert_eq!((got.vmin, got.vmax), (0.0, 1.0));
     assert_eq!(p.borrow().default_colormap().lut, want.lut);
     assert_eq!(p.borrow().colorbar_colormap().unwrap().lut, want.lut);
+}
+
+/// silx `ColormapAction`: a dialog edit goes to the colormap the dialog loaded,
+/// the active image's, and the plot default only when there is no image.
+#[test]
+fn a_dialog_edit_goes_to_the_active_images_colormap() {
+    use egui_kittest::kittest::Queryable;
+    let (p, mut h) = harness();
+    p.borrow_mut()
+        .set_default_colormap(Colormap::viridis(0.0, 1.0));
+    p.borrow_mut()
+        .try_add_default_image(128, 96, &gaussian())
+        .unwrap();
+    p.borrow_mut().set_colormap_dialog_open(true);
+    h.run();
+    h.get_by_label("Autoscale").click();
+    h.run();
+    let bar = p.borrow().colorbar_colormap().unwrap().vmin;
+    assert!(
+        bar > 0.0,
+        "the image autoscaled to its data min, not 0: {bar}"
+    );
+    assert!(
+        !p.borrow().default_colormap().is_autoscale(),
+        "default untouched"
+    );
+}
+
+#[test]
+fn a_dialog_edit_without_an_image_goes_to_the_default_colormap() {
+    use egui_kittest::kittest::Queryable;
+    let (p, mut h) = harness();
+    p.borrow_mut()
+        .set_default_colormap(Colormap::viridis(0.0, 1.0));
+    p.borrow_mut().set_colormap_dialog_open(true);
+    h.run();
+    h.get_by_label("Autoscale").click();
+    h.run();
+    assert!(p.borrow().default_colormap().is_autoscale());
+}
+
+/// The dialog's histogram plot shares the GPU scene store with the plot that
+/// owns it, so it must not draw under that plot's id.
+#[test]
+fn the_image_keeps_its_gradient_while_the_dialog_is_open() {
+    let (p, mut h) = harness();
+    p.borrow_mut()
+        .set_default_colormap(Colormap::viridis(0.0, 1.0));
+    p.borrow_mut()
+        .try_add_default_image(128, 96, &gaussian())
+        .unwrap();
+    p.borrow_mut().set_colormap_dialog_open(true);
+    h.run();
+    let img = h.render().expect("render");
+    let mut colours = std::collections::HashSet::new();
+    for y in 100..400 {
+        for x in 345..615 {
+            colours.insert(img.get_pixel(x, y).0);
+        }
+    }
+    assert!(
+        colours.len() > 50,
+        "image area has {} colours",
+        colours.len()
+    );
 }

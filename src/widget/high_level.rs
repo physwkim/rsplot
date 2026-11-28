@@ -9314,6 +9314,23 @@ impl PlotWidget {
         self.edit_active_image_colormap(|cm| cm.gamma = gamma as f32)
     }
 
+    /// The colormap the colormap dialog edits (silx `ColormapAction`): the
+    /// active image's, else the plot default.
+    pub(crate) fn dialog_colormap(&self) -> Colormap {
+        self.active
+            .image
+            .and_then(|handle| self.image_colormap(handle))
+            .unwrap_or(&self.default_colormap)
+            .clone()
+    }
+
+    /// Write back what [`Self::dialog_colormap`] loaded.
+    pub(crate) fn set_dialog_colormap(&mut self, colormap: Colormap) {
+        if !self.edit_active_image_colormap(|cm| *cm = colormap.clone()) {
+            self.set_default_colormap(colormap);
+        }
+    }
+
     /// Re-upload the active scalar image with `edit` applied to its colormap,
     /// preserving the pixels, geometry and display attributes.
     fn edit_active_image_colormap(&mut self, edit: impl FnOnce(&mut Colormap)) -> bool {
@@ -18890,7 +18907,7 @@ impl StackView {
         self.width = width;
         self.height = height;
         self.frames = frames;
-        self.colormap = colormap;
+        self.apply_colormap(colormap);
         if let Some(perspective) = perspective
             && perspective != self.perspective
         {
@@ -18954,7 +18971,7 @@ impl StackView {
             });
         }
         self.volume = Some((data, shape));
-        self.colormap = colormap;
+        self.apply_colormap(colormap);
         if let Some(perspective) = perspective
             && perspective != self.perspective
         {
@@ -19081,6 +19098,12 @@ impl StackView {
             };
         }
         self.apply_axis_labels();
+    }
+
+    /// silx `StackView.setLabels(None)`: every dimension label back to its
+    /// default.
+    pub fn reset_dimension_labels(&mut self) {
+        self.set_dimension_labels([""; 3]);
     }
 
     /// The first dimension of the n-D array the stack was cut from (silx
@@ -19477,6 +19500,12 @@ impl StackView {
         self.inner.set_interaction_mode(PlotInteractionMode::Zoom);
         self.inner
             .set_zoom_color(Some(Color32::from_rgba_unmultiplied(r, g, b, a)));
+        self.apply_colormap(colormap);
+    }
+
+    /// The one place the stack's colormap and the plot default colormap are
+    /// written: silx shows every stack with `getColormap`, the plot default.
+    fn apply_colormap(&mut self, colormap: Colormap) {
         self.inner.set_default_colormap(colormap.clone());
         self.colormap = colormap;
         self.mark_dirty();
