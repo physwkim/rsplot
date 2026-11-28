@@ -8,6 +8,7 @@ mod compare_images_signals;
 mod complex_image_item;
 mod curve_item_setters;
 mod fit_root_exports;
+mod fit_window_silx;
 mod image_aggregation_item;
 mod image_level_of_detail;
 mod image_view_colors;

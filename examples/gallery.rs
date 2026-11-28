@@ -233,14 +233,14 @@ fn main() {
 
     // 7. FitWidget — an iterative Gaussian fit over noisy data (renders as an
     //    embedded window under kittest's embed_viewports default).
-    capture("fit_widget", (700.0, 540.0), 1.5, |rs| {
-        let mut fit = FitWidget::new(rs, 0);
+    capture("fit_widget", (700.0, 540.0), 1.5, |_rs| {
+        let mut fit = FitWidget::new(0);
         fit.set_open(true);
         let (x, y) = build_fit_data();
         fit.set_data(&x, &y);
         // Iterative Gaussian fit (error column + reduced chi-square row), then
         // populate the result table + fitted curve so the snapshot is filled in.
-        fit.set_selected_choice(FitModelChoice::IterativeGaussian);
+        fit.set_selected_choice(FitModelChoice::Gaussians);
         fit.perform_fit_choice();
         Box::new(move |ui: &mut egui::Ui| {
             fit.show(ui.ctx());
