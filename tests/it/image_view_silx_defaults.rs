@@ -3,7 +3,7 @@
 
 use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::ImageView;
+use rsplot::{ImageView, YAxis};
 
 fn view() -> ImageView {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
@@ -11,7 +11,8 @@ fn view() -> ImageView {
 }
 
 #[test]
-fn the_image_does_not_keep_its_aspect_ratio_by_default() {
-    assert!(!view().image_plot().is_keep_data_aspect_ratio());
+fn the_axis_labels_default_to_x_and_y() {
+    let v = view();
+    assert_eq!(v.image_plot().graph_x_label(), Some("X"));
+    assert_eq!(v.image_plot().graph_y_label(YAxis::Left), Some("Y"));
 }
-

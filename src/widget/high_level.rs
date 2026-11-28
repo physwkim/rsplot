@@ -15877,6 +15877,10 @@ impl ImageView {
     pub fn new(render_state: &RenderState, image_id: PlotId) -> Self {
         let mut image_plot = Plot2D::new(render_state, image_id);
         image_plot.set_graph_cursor(true);
+        // silx `ImageView` is a `PlotWindow`, which keeps the PlotWidget default
+        // "X"/"Y" axis labels.
+        image_plot.set_graph_x_label("X");
+        image_plot.set_graph_y_label("Y", YAxis::Left);
         // silx `ImageView` passes `position=False`; it shows the pixel itself.
         image_plot.set_position_visible(false);
         // ImageView renders its own dedicated colorbar column (silx
