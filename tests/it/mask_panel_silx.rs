@@ -101,3 +101,18 @@ fn undo_and_redo_are_icon_buttons() {
             .is_some()
     );
 }
+
+/// silx `loadColormapRangeBtn` is an icon button at the right of the threshold
+/// button row (`_BaseMaskToolsWidget.py:888-910`).
+#[test]
+fn set_min_max_from_colormap_is_a_refresh_icon_at_the_right_of_the_threshold_row() {
+    let (h, _) = plot2d();
+    let refresh = h
+        .get_by_label("Set min and max values from current colormap range")
+        .rect();
+    assert!(refresh.width() < 40.0, "{refresh:?}");
+    let above = h.get_by_label("Mask image where values are above given threshold");
+    let panel_right = h.get_by_label("Other tools").rect().max.x;
+    assert!(refresh.min.x > above.rect().max.x + 20.0, "{refresh:?}");
+    assert!(refresh.max.x > panel_right - 60.0, "{refresh:?}");
+}

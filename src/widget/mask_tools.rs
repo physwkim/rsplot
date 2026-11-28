@@ -1019,14 +1019,21 @@ impl MaskToolsWidget {
                         self.threshold_mode = mode;
                     }
                 }
-                if ui
-                    .button("Set min-max from colormap")
-                    .on_hover_text("Set min and max values from current colormap range")
+                // silx `loadColormapRangeBtn`, after an expanding spacer.
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icons::icon_button(
+                        ui,
+                        "view-refresh",
+                        false,
+                        true,
+                        "Set min and max values from current colormap range",
+                    )
                     .clicked()
-                {
-                    self.threshold_min = colormap_range.0;
-                    self.threshold_max = colormap_range.1;
-                }
+                    {
+                        self.threshold_min = colormap_range.0;
+                        self.threshold_max = colormap_range.1;
+                    }
+                });
             });
             let mode = self.threshold_mode;
             if mode.shows_min() {

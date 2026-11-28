@@ -137,6 +137,7 @@ icon_table!(
     "mask-clear",
     "mask-clear-all",
     "mask-undo",
+    "view-refresh",
     "mask-redo",
     "document-open",
     "plot-roi-below",
