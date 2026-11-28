@@ -422,17 +422,17 @@ fn the_min_and_max_fields_are_140_by_25() {
 }
 
 /// The `QGridLayout` (column stretch 1:2:1:2:1, fields at their 140 px
-/// minimum) leaves three equal gaps: before Min, between the fields, and
-/// after Max (up to the content edge, where the button row ends).
+/// minimum, 6 px between columns) leaves 15.3 px before Min and after Max and
+/// 21.3 px between the fields (silx capture: frames at 25 and 187).
 #[test]
-fn the_min_and_max_fields_leave_three_equal_gaps() {
+fn the_min_and_max_fields_sit_15_and_21_px_apart_as_in_silx() {
     let h = open_dialog();
     let [min, max] = min_max_fields(&h);
     let left = bounds(&h, "Colormap:").x0;
     let right = bounds(&h, "Close").x1;
     let gaps = [min.x0 - left, max.x0 - min.x1, right - max.x1];
-    for g in gaps {
-        assert!((g - gaps[0]).abs() <= 1.0, "gaps {gaps:?}");
+    for (g, want) in gaps.iter().zip([15.33, 21.33, 15.33]) {
+        assert!((g - want).abs() <= 0.5, "gaps {gaps:?}");
     }
 }
 
@@ -513,7 +513,8 @@ fn the_percentile_row_aligns_with_the_mode_combo_and_is_42_px_high() {
         .raw_bounds()
         .unwrap();
     let up = bounds(&h, "Increase percentile");
-    assert_eq!(close.y0 - mode.y1, 78.0, "{close:?} {mode:?}");
+    // silx capture: mode combo 360..385, Close 464..489.
+    assert_eq!(close.y0 - mode.y1, 79.0, "{close:?} {mode:?}");
     assert_eq!(
         (slider.y0 + slider.y1) / 2.0 - mode.y1,
         27.0,
@@ -674,4 +675,23 @@ fn the_combo_arrow_is_fusions_small_triangle() {
             "{combo:?}"
         );
     }
+}
+
+/// silx's Min/Max caption is an 11 px `QLabel` between two 6 px spacings, so
+/// its frames sit 253 px below the Gamma row (capture: 75 -> 328); this
+/// dialog's kept NaN color row adds 21.
+#[test]
+fn the_min_and_max_frames_sit_below_the_gamma_row_as_in_silx() {
+    let h = open_dialog();
+    let [min, _] = min_max_fields(&h);
+    assert_eq!(min.y0 - bounds(&h, "Gamma:").y0, 253.0 + 21.0);
+}
+
+/// The Scale row starts 7 px under the bound frames (silx capture: frames end
+/// at 353, the Autoscale button starts at 360).
+#[test]
+fn the_scale_row_is_7_px_below_the_bound_frames() {
+    let h = open_dialog();
+    let [min, _] = min_max_fields(&h);
+    assert_eq!(bounds(&h, "Autoscale").y0 - min.y1, 7.0);
 }
