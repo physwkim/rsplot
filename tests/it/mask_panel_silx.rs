@@ -209,3 +209,23 @@ fn mask_panel_is_about_230_px_wide() {
     let w = h.get_by_label("Mask below").rect().width();
     assert!((196.0..=204.0).contains(&w), "{w}");
 }
+
+/// `applyMaskBtn` and `maskNanBtn` are `QPushButton`s: Fusion frames them,
+/// 25 px high, with the `darker(140)` outline (measured on silx's dock).
+#[test]
+fn apply_and_not_finite_buttons_are_framed_push_buttons() {
+    let (mut h, _) = plot2d();
+    let img = h.render().expect("render");
+    for label in ["Mask below", "Mask not finite values"] {
+        let r = h.get_by_label(label).rect();
+        assert!((r.height() - 25.0).abs() < 0.6, "{label} {r:?}");
+        let px = |x: f32, y: f32| img.get_pixel(x.round() as u32, y.round() as u32).0[0];
+        let mid = (r.min.y + r.max.y) / 2.0;
+        let (edge, panel) = (px(r.min.x, mid), px(r.min.x - 3.0, mid));
+        // darker(140) of the window colour, 0.71 of it.
+        assert!(
+            (f32::from(edge) / f32::from(panel) - 1.0 / 1.4).abs() < 0.05,
+            "{label}: edge {edge} panel {panel}"
+        );
+    }
+}

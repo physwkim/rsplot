@@ -1218,12 +1218,12 @@ impl MaskToolsWidget {
                     float_edit(ui, "threshold_max", &mut self.threshold_max);
                 });
             }
+            let width = ui.available_width();
             if ui
-                .add_enabled(
-                    applicable,
-                    egui::Button::new(mode.apply_label())
-                        .min_size(egui::vec2(ui.available_width(), 0.0)),
-                )
+                .add_enabled_ui(applicable, |ui| {
+                    icons::push_button_sized(ui, mode.apply_label(), None, false, false, width)
+                })
+                .inner
                 .on_hover_text(mode.tooltip())
                 .clicked()
             {
