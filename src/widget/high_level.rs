@@ -10370,12 +10370,22 @@ impl PlotWidget {
     /// past the end appends. ROIs from `index` on move up one place, and the
     /// ruler line and current ROI keep pointing at the same ROIs.
     pub fn add_roi_at(&mut self, index: usize, roi: Roi) -> usize {
-        self.add_managed_roi_at(index, ManagedRoi::new(roi))
+        self.add_managed_roi_at(index, ManagedRoi::new(roi), true)
     }
 
     /// [`Self::add_managed_roi`] at position `index`; see [`Self::add_roi_at`].
-    pub fn add_managed_roi_at(&mut self, index: usize, managed: ManagedRoi) -> usize {
-        let index = self.backend.plot_mut().insert_roi(index, managed);
+    /// `use_manager_color` is silx `addRoi(useManagerColor=)`: `true` stamps
+    /// the plot's ROI colour over the ROI's own.
+    pub fn add_managed_roi_at(
+        &mut self,
+        index: usize,
+        managed: ManagedRoi,
+        use_manager_color: bool,
+    ) -> usize {
+        let index = self
+            .backend
+            .plot_mut()
+            .insert_roi(index, managed, use_manager_color);
         if let Some(r) = self.ruler_roi.as_mut()
             && *r >= index
         {
@@ -10449,7 +10459,13 @@ impl PlotWidget {
     /// styled/named ROI in one call; [`Self::add_roi`] adds bare geometry with
     /// default appearance.
     pub fn add_managed_roi(&mut self, managed: ManagedRoi) -> usize {
-        self.add_managed_roi_at(usize::MAX, managed)
+        self.add_managed_roi_with(managed, true)
+    }
+
+    /// [`Self::add_managed_roi`] with silx's `useManagerColor` choice: `false`
+    /// keeps the ROI's own colour (a loaded or explicitly styled ROI).
+    pub fn add_managed_roi_with(&mut self, managed: ManagedRoi, use_manager_color: bool) -> usize {
+        self.add_managed_roi_at(usize::MAX, managed, use_manager_color)
     }
 
     /// Whether the ruler measurement tool is armed (silx
@@ -11294,7 +11310,7 @@ impl PlotWidget {
         let loaded = crate::core::roi_io::load_rois(path)?;
         self.clear_rois(); // RoisCleared
         for roi in loaded {
-            self.add_managed_roi(roi); // RoiAdded { index }
+            self.add_managed_roi_with(roi, false); // RoiAdded { index }
         }
         Ok(())
     }
@@ -11926,7 +11942,7 @@ impl Plot1D {
         };
         let mut roi = ManagedRoi::new(Roi::VRange { x: (from, to) });
         roi.name = name;
-        let index = self.inner.add_managed_roi(roi);
+        let index = self.inner.add_managed_roi_with(roi, false);
         // silx `ROITable.addRoi` makes the new ROI the active one.
         self.curves_roi.select(Some(index));
         index
@@ -12062,7 +12078,7 @@ impl Plot1D {
             self.inner.remove_roi(index);
         }
         for roi in loaded {
-            let index = self.inner.add_managed_roi(roi);
+            let index = self.inner.add_managed_roi_with(roi, false);
             self.curves_roi.select(Some(index));
         }
         Ok(())
