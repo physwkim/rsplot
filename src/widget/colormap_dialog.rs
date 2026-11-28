@@ -1381,6 +1381,8 @@ impl ColormapDialog {
                 self.selecting = false;
             }
 
+            // silx's button box is 79 px below the mode combo, 1 more than the rows give.
+            ui.add_space(1.0);
             ui.horizontal(|ui| {
                 if self.modal {
                     if icons::push_button(ui, "OK", None, false, false).clicked() {

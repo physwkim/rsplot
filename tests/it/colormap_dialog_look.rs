@@ -513,7 +513,8 @@ fn the_percentile_row_aligns_with_the_mode_combo_and_is_42_px_high() {
         .raw_bounds()
         .unwrap();
     let up = bounds(&h, "Increase percentile");
-    assert_eq!(close.y0 - mode.y1, 78.0, "{close:?} {mode:?}");
+    // silx capture: mode combo 360..385, Close 464..489.
+    assert_eq!(close.y0 - mode.y1, 79.0, "{close:?} {mode:?}");
     assert_eq!(
         (slider.y0 + slider.y1) / 2.0 - mode.y1,
         27.0,
