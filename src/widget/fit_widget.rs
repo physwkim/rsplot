@@ -236,23 +236,29 @@ fn action_buttons(ui: &mut egui::Ui, has_data: bool) -> ActionClicks {
             icons::push_button_width(text.size().x)
         })
         .sum();
-    let gap = ((ui.available_width() - total) / 2.0).max(ui.spacing().item_spacing.x);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
-        let mut click = |enabled: bool, label: &str| {
-            ui.add_enabled_ui(enabled, |ui| {
-                icons::push_button(ui, label, None, false, false)
+    // The widget's own 11 px grid margins.
+    egui::Frame::NONE
+        .inner_margin(egui::Margin::same(11))
+        .show(ui, |ui| {
+            let gap = ((ui.available_width() - total) / 2.0).max(ui.spacing().item_spacing.x);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                let mut click = |enabled: bool, label: &str| {
+                    ui.add_enabled_ui(enabled, |ui| {
+                        icons::push_button(ui, label, None, false, false)
+                    })
+                    .inner
+                    .clicked()
+                };
+                ActionClicks {
+                    estimate: click(has_data, labels[0]),
+                    start_fit: click(has_data, labels[1]),
+                    dismiss: click(true, labels[2]),
+                }
             })
             .inner
-            .clicked()
-        };
-        ActionClicks {
-            estimate: click(has_data, labels[0]),
-            start_fit: click(has_data, labels[1]),
-            dismiss: click(true, labels[2]),
-        }
-    })
-    .inner
+        })
+        .inner
 }
 
 /// silx `FitConfigWidget.WeightCheckBox`.
@@ -427,6 +433,12 @@ const COLUMN_WIDTHS: [f32; 8] = [22.0, 72.0, 80.0, 96.0, 56.0, 100.0, 92.0, 116.
 const HEADER_HEIGHT: f32 = 24.0;
 const ROW_HEIGHT: f32 = 30.0;
 
+/// Left padding of the text in a cell: Qt's item-view text margin (3 px) for
+/// the body, 5 px for a header section; measured on silx's table.
+fn cell_margin(header: bool) -> f32 {
+    if header { 5.0 } else { 3.0 }
+}
+
 /// One cell of silx's `QTableWidget`: `col` wide, with its right and bottom
 /// edges drawn as the grid line. Header cells draw nothing of their own (the
 /// header strip is painted by `parameters_header`); column 0 of a body row is
@@ -469,7 +481,7 @@ fn table_cell<R>(
     ui.painter().extend(chrome);
     let mut cell = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(rect.shrink2(egui::vec2(4.0, 0.0)))
+            .max_rect(rect.shrink2(egui::vec2(cell_margin(header), 0.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     add(&mut cell)
@@ -484,7 +496,7 @@ fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
         .collect();
     // Corner above the row-number header; its cell gives the table origin.
     let origin = table_cell(ui, 0, HEADER_HEIGHT, true, |cell| {
-        cell.max_rect().min - egui::vec2(4.0, 0.0)
+        cell.max_rect().min - egui::vec2(cell_margin(true), 0.0)
     });
     for &c in columns {
         let (label, tip) = PARAMETER_HEADERS[c];
@@ -2452,6 +2464,53 @@ mod tests {
         let (g1, g2) = (b.x0 - a.x1, c.x0 - b.x1);
         assert!(g1 > 20.0, "gap between buttons: {g1}");
         assert!((g1 - g2).abs() < 1.0, "equal gaps: {g1} vs {g2}");
+    }
+
+    /// Qt's item-view text margin: body text starts 3 px into its cell and
+    /// header text 5 px (first dark pixel 4 and 6 px past the grid line, measured
+    /// on silx's table).
+    #[test]
+    fn table_cell_text_has_the_qt_item_view_margin() {
+        let seen = std::rc::Rc::new(std::cell::Cell::new((0.0, 0.0, 0.0)));
+        let out = seen.clone();
+        let _h = row_harness(move |ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            ui.horizontal(|ui| {
+                let left = ui.cursor().min.x;
+                let body = table_cell(ui, 1, ROW_HEIGHT, false, |c| c.max_rect().min.x);
+                let header = table_cell(ui, 1, HEADER_HEIGHT, true, |c| c.max_rect().min.x);
+                let header_left = left + COLUMN_WIDTHS[1];
+                out.set((body - left, header - header_left, 0.0));
+            });
+        });
+        let (body, header, _) = seen.get();
+        assert_eq!((body, header), (3.0, 5.0));
+    }
+
+    /// silx `FitActionsButtons` has its own 11 px grid margins: over the 407 px
+    /// content of a 430 px window the buttons sit 11 px in from each edge, with
+    /// the gaps 73 and 74 px (measured).
+    #[test]
+    fn action_buttons_sit_inside_the_silx_grid_margins() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let area = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
+        let seen = area.clone();
+        let h = row_harness(move |ui| {
+            let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
+                ui.max_rect().min,
+                egui::vec2(407.0, 100.0),
+            )));
+            seen.set(ui.max_rect());
+            action_buttons(ui, true);
+        });
+        let row = area.get();
+        let x = |l: &str| h.get_by_label(l).accesskit_node().raw_bounds().unwrap();
+        let (a, b, c) = (x("Estimate"), x("Start Fit"), x("Dismiss"));
+        let rel = |v: f64| (v - f64::from(row.min.x)).round();
+        assert_eq!(rel(a.x0), 11.0);
+        assert_eq!(rel(c.x1), 407.0 - 11.0);
+        let gap = rel(b.x0) - rel(a.x1);
+        assert!((gap - 72.5).abs() <= 1.0, "gap {gap}");
     }
 
     /// silx `FitConfigWidget` Function and Background are `QComboBox`es, drawn
