@@ -531,7 +531,7 @@ pub struct Plot {
     /// [`Self::has_right_axis`]. Curves bound to [`crate::YAxis::Right`] are
     /// plotted against it.
     pub y2: (f64, f64),
-    /// Whether an item is on the right axis; set by the backend from its items.
+    /// Whether the right axis is drawn; see [`Self::has_right_axis`].
     right_axis: bool,
     /// Additional stacked Y axes beyond the built-in left/right pair (silx-style
     /// multi-axis). `extra[i]` backs [`crate::YAxis::Extra(i)`](crate::YAxis::Extra);
@@ -997,15 +997,21 @@ impl Plot {
         self.current_roi = None;
     }
 
-    /// Whether the right Y axis is drawn: any item is on it (silx
-    /// `BackendOpenGL` `_plotFrame.isY2Axis`). The one rule for the right
-    /// axis' ticks, label, gutter and transform.
+    /// Whether the right Y axis is drawn (silx `BackendOpenGL`
+    /// `_plotFrame.isY2Axis`). The backend sets it only when a curve on the
+    /// right axis is drawn or undrawn, to whether an item, hidden or not,
+    /// curve or marker, is then on the right axis. So it stays on after the
+    /// only right curve is hidden, and adding or removing a marker leaves it
+    /// as it is. The one rule for the right axis' ticks, label, gutter and
+    /// transform.
     pub fn has_right_axis(&self) -> bool {
         self.right_axis
     }
 
-    /// Whether the right axis is drawn. The backend sets it from its items; a
-    /// caller that uploads curves without a backend sets it itself.
+    /// Set [`Self::has_right_axis`]. The backend sets it when a right curve is
+    /// drawn or undrawn ([`crate::WgpuBackend::remove_hosted`] for a host that
+    /// keeps its own items); a caller that uploads curves without a backend
+    /// sets it itself.
     pub fn set_right_axis(&mut self, on: bool) {
         self.right_axis = on;
     }
