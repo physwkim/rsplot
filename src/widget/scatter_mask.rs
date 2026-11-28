@@ -644,7 +644,11 @@ impl ScatterMaskWidget {
                     .on_hover_text("Drawing unmasks with current level. Press Ctrl to mask");
                 ui.end_row();
                 if self.multiple_masks == MultipleMasks::Exclusive {
-                    ui.add(egui::Slider::new(&mut self.level, 1..=255).text("Mask level:"));
+                    ui.add(egui::Slider::new(&mut self.level, 1..=255).text("Mask level:"))
+                        .on_hover_text(
+                            "Choose which mask level is edited.\n\
+                             A mask can have up to 255 non-overlapping levels.",
+                        );
                 }
                 let mut c = self.current_mask_color();
                 if ui
@@ -667,6 +671,9 @@ impl ScatterMaskWidget {
                 {
                     self.set_transparency(alpha);
                 }
+                ui.end_row();
+                ui.label(egui::RichText::new("Transparent").small().strong());
+                ui.label(egui::RichText::new("Opaque").small().strong());
                 if self.tool != MaskTool::None {
                     ui.end_row();
                     ui.add(egui::Slider::new(&mut self.brush_size, 1..=50).text("Pencil size"));
@@ -1968,6 +1975,25 @@ mod tests {
             h.run();
             assert!(h.query_by_label(tip).is_some(), "{button}");
         }
+    }
+
+    /// silx `levelSpinBox` tooltip and `_initTransparencyWidget` captions.
+    #[test]
+    fn level_tooltip_and_transparency_captions_are_silx() {
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        let mut h = panel_harness(&m);
+        assert!(h.query_by_label("Transparent").is_some());
+        assert!(h.query_by_label("Opaque").is_some());
+        h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Mask level:")
+            .hover();
+        h.run();
+        assert!(
+            h.query_by_label(
+                "Choose which mask level is edited.\nA mask can have up to 255 non-overlapping levels."
+            )
+            .is_some()
+        );
     }
 
     #[test]
