@@ -15,7 +15,7 @@ pub mod complex_image_view;
 pub mod curve_legends_widget;
 pub mod curves_roi_widget;
 pub mod detached;
-pub(crate) mod dock;
+pub mod dock;
 pub mod fit_widget;
 pub mod form;
 pub mod high_level;
