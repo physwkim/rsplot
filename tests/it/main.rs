@@ -2,6 +2,7 @@
 
 mod action_shortcuts;
 mod aggregation_mode_signal;
+mod compare_a_minus_b;
 mod compare_images_signals;
 mod complex_image_item;
 mod curve_item_setters;
@@ -14,6 +15,7 @@ mod item_visible_bounds;
 mod line_item_setters;
 mod marker_being_dragged;
 mod marker_item_setters;
+mod marker_moving;
 mod public_exports;
 mod reset_interactive_mode_sites;
 mod scene_root_exports;
@@ -116,6 +118,7 @@ mod roi_line_width_render;
 mod roi_manager_render;
 mod roi_selectable;
 mod roi_signals;
+mod roi_stats_editing;
 mod roi_stats_pairs;
 mod ruler;
 mod save_data_files;

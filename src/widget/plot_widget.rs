@@ -18,7 +18,7 @@
 
 use egui::{Pos2, Rect, Sense, Stroke, Ui};
 
-use crate::core::plot::Plot;
+use crate::core::plot::{EnabledAxes, Plot};
 use crate::core::roi::{ManagedRoi, RoiInteractionMode};
 use crate::core::transform::{Scale, Transform};
 use crate::widget::interaction::{RoiDrawKind, RoiGrab};
@@ -88,6 +88,9 @@ struct Interaction {
     item_drag: Option<ItemDragStep>,
     /// In-progress box-zoom selection rectangle (screen space).
     selection: Option<egui::Rect>,
+    /// silx's extra "zoomedArea" outline while an axis is disabled for zoom or
+    /// the aspect is kept (screen space).
+    zoomed_area: Option<egui::Rect>,
     /// Index of the ROI whose bounds an edge drag or whole-ROI translate changed
     /// this frame.
     roi_changed: Option<usize>,
@@ -128,6 +131,9 @@ struct Interaction {
     /// Handle of the marker a drag moved this frame (silx `markerMoving`), or
     /// `None`. Set only on the frame the marker actually moved.
     marker_moved: Option<crate::core::backend::ItemHandle>,
+    /// Cursor pixel of the frame's [`Self::marker_moved`] (silx `markerMoving`
+    /// `xpixel` / `ypixel`).
+    marker_cursor: Option<Pos2>,
     /// Handle of the marker whose drag began this frame (silx `beginDrag` on a
     /// draggable marker), or `None`. Set on the frame the grab is anchored.
     marker_drag_started: Option<crate::core::backend::ItemHandle>,
@@ -366,6 +372,9 @@ pub struct PlotResponse {
     /// for this frame's render; `PlotWidget::show` persists the change back to
     /// the backend item and emits [`crate::PlotEvent::MarkerMoved`].
     pub marker_moved: Option<crate::core::backend::ItemHandle>,
+    /// Cursor pixel of this frame's [`Self::marker_moved`] (silx `markerMoving`
+    /// `xpixel` / `ypixel`); set exactly when `marker_moved` is.
+    pub marker_cursor: Option<Pos2>,
     /// Handle of the marker whose drag *began* this frame (silx `beginDrag` on a
     /// draggable marker), or `None`. `PlotWidget::show` emits
     /// [`crate::PlotEvent::MarkerDragStarted`]. The first
@@ -598,6 +607,7 @@ impl<'a> PlotView<'a> {
         let Interaction {
             item_drag,
             selection,
+            zoomed_area,
             roi_changed,
             roi_editing_started,
             roi_editing_finished,
@@ -609,6 +619,7 @@ impl<'a> PlotView<'a> {
             roi_make_current,
             roi_set_interaction_mode,
             marker_moved,
+            marker_cursor,
             marker_drag_started,
             marker_drag_finished,
             draw_events,
@@ -893,7 +904,7 @@ impl<'a> PlotView<'a> {
         // — an unfilled dashed rectangle, not a solid fill
         // (PlotInteraction.py:430). Routed through the same selection-overlay
         // renderer as the draw-mode preview so both stay identical.
-        if let Some(sel) = selection {
+        if let (Some(sel), Some(zoom_color)) = (zoomed_area, plot.zoom_color) {
             let corners = [
                 sel.left_top(),
                 sel.right_top(),
@@ -905,7 +916,25 @@ impl<'a> PlotView<'a> {
                 response.rect,
                 &corners,
                 true,
-                interaction::SelectionStyle::new(interaction::FillMode::None, style.axis),
+                interaction::SelectionStyle::new(
+                    interaction::FillMode::None,
+                    crate::core::color::scale_alpha(zoom_color, 0.25),
+                ),
+            );
+        }
+        if let (Some(sel), Some(zoom_color)) = (selection, plot.zoom_color) {
+            let corners = [
+                sel.left_top(),
+                sel.right_top(),
+                sel.right_bottom(),
+                sel.left_bottom(),
+            ];
+            draw_selection_polygon(
+                painter,
+                response.rect,
+                &corners,
+                true,
+                interaction::SelectionStyle::new(interaction::FillMode::None, zoom_color),
             );
         }
 
@@ -923,6 +952,7 @@ impl<'a> PlotView<'a> {
             roi_make_current,
             roi_set_interaction_mode,
             marker_moved,
+            marker_cursor,
             marker_drag_started,
             marker_drag_finished,
             item_drag,
@@ -1514,6 +1544,7 @@ fn apply_interaction(
 
     let marker_id = id.with("marker-drag");
     let mut marker_moved = None;
+    let mut marker_cursor = None;
     let mut marker_drag_started = None;
     let mut marker_drag_finished = None;
     // Grab on drag-start: hit-test the topmost draggable marker at the press.
@@ -1546,6 +1577,7 @@ fn apply_interaction(
             // item happens in PlotWidget::show via the returned handle.
             marker.drag(md.anchor, view.pixel_to_data(cur));
             marker_moved = Some(md.handle);
+            marker_cursor = Some(cur);
         }
         if gesture.drag_stopped_by(Btn::Left) {
             ui.data_mut(|d| d.remove::<MarkerDrag>(marker_id));
@@ -1621,10 +1653,9 @@ fn apply_interaction(
                 plot.keeps_data_aspect(),
                 shift,
                 alt,
-                plot.zoom_x_enabled(),
-                plot.zoom_y_enabled(),
+                plot.zoom_enabled_axes(),
             );
-            if enabled != (false, false) {
+            if !enabled.is_disabled() {
                 let centre = view.pixel_to_data(p);
                 // The y2 zoom centre is the same pixel mapped through the
                 // right-axis transform (silx `applyZoomToPlot`'s
@@ -1695,6 +1726,7 @@ fn apply_interaction(
     // An active ROI edit drag (edge resize or whole-ROI translate) takes
     // precedence over box zoom.
     let mut selection = None;
+    let mut zoomed_area = None;
     if let Some(mut rd) = ui.data_mut(|d| d.get_temp::<RoiDrag>(roi_id)) {
         // A stored ROI drag is only valid while the mode still grabs ROI edges.
         // The start gate above already requires `mode_grabs_roi_edge`; mirror it
@@ -1746,6 +1778,21 @@ fn apply_interaction(
             let start = ui.data_mut(|d| d.get_temp::<Pos2>(id));
             if let (Some(start), Some(cur)) = (start, response.interact_pointer_pos()) {
                 selection = Some(Rect::from_two_pos(start, cur));
+                // silx `Zoom.drag`: the left-axes area is drawn too when it
+                // differs from the raw box. The right axis being visible with
+                // y2 disabled also disables the area's Y (the area lives on
+                // the left axis).
+                let axes = plot.zoom_enabled_axes();
+                if plot.keeps_data_aspect() || axes != EnabledAxes::default() {
+                    zoomed_area = Some(interaction::zoomed_area(
+                        start,
+                        cur,
+                        area,
+                        plot.keeps_data_aspect(),
+                        axes,
+                        plot.y2.is_some(),
+                    ));
+                }
             }
         }
         if mode == PlotInteractionMode::Zoom && gesture.drag_stopped_by(Btn::Left) {
@@ -1788,15 +1835,15 @@ fn apply_interaction(
                         interaction::constrain_zoom_axes(
                             boxed,
                             current,
-                            plot.zoom_x_enabled(),
-                            plot.zoom_y_enabled(),
+                            plot.zoom_enabled_axes().x,
+                            plot.zoom_enabled_axes().y,
                         )
                     };
                     // silx `Zoom._zoom` also sets the right axis from the same
-                    // pixel span (y2_0/y2_1, PlotInteraction.py:410-433); the y
-                    // flag governs y2 and applies only when keep-aspect is off.
+                    // pixel span (y2_0/y2_1, PlotInteraction.py:410-433); the y2
+                    // flag governs it and applies only when keep-aspect is off.
                     let next_y2 = match plot.transform_y2(area) {
-                        Some(t) if plot.keeps_data_aspect() || plot.zoom_y_enabled() => {
+                        Some(t) if plot.keeps_data_aspect() || plot.zoom_enabled_axes().y2 => {
                             let (_, ya) = t.pixel_to_data(start);
                             let (_, yb) = t.pixel_to_data(end);
                             Some((ya.min(yb), ya.max(yb)))
@@ -2180,6 +2227,7 @@ fn apply_interaction(
     Interaction {
         item_drag: item_drag_step,
         selection,
+        zoomed_area,
         roi_changed,
         roi_editing_started,
         roi_editing_finished,
@@ -2191,6 +2239,7 @@ fn apply_interaction(
         roi_make_current,
         roi_set_interaction_mode,
         marker_moved,
+        marker_cursor,
         marker_drag_started,
         marker_drag_finished,
         draw_events,
@@ -2971,12 +3020,36 @@ mod tests {
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
         plot.y2 = Some((0.0, 100.0));
-        plot.set_zoom_enabled_axes(true, false);
+        plot.set_zoom_enabled_axes(EnabledAxes::new(true, false, false));
         drive_wheel_at_centre(&ctx, &mut plot, 7.0);
         let (x0, x1, y0, y1) = plot.limits;
         assert!(x1 - x0 < 10.0, "X zooms: {:?}", plot.limits);
         assert_eq!((y0, y1), (0.0, 10.0), "disabled Y keeps its range");
-        assert_eq!(plot.y2, Some((0.0, 100.0)), "y2 follows the Y flag");
+        assert_eq!(plot.y2, Some((0.0, 100.0)), "y2 flag is off too");
+    }
+
+    #[test]
+    fn wheel_zoom_y2_flag_is_independent_of_the_left_y_flag() {
+        // silx `applyZoomToPlot` gates `yaxis` and `y2axis` separately.
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        plot.y2 = Some((0.0, 100.0));
+        plot.set_zoom_enabled_axes(EnabledAxes::new(true, false, true));
+        drive_wheel_at_centre(&ctx, &mut plot, 7.0);
+        let (_, _, y0, y1) = plot.limits;
+        assert_eq!((y0, y1), (0.0, 10.0), "left Y off keeps its range");
+        let (lo, hi) = plot.y2.expect("y2");
+        assert!(hi - lo < 100.0, "y2 on zooms: {:?}", plot.y2);
+
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        plot.y2 = Some((0.0, 100.0));
+        plot.set_zoom_enabled_axes(EnabledAxes::new(true, true, false));
+        drive_wheel_at_centre(&ctx, &mut plot, 7.0);
+        let (_, _, y0, y1) = plot.limits;
+        assert!(y1 - y0 < 10.0, "left Y on zooms: {:?}", plot.limits);
+        assert_eq!(plot.y2, Some((0.0, 100.0)), "y2 off keeps its range");
     }
 
     #[test]
@@ -2986,7 +3059,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
-        plot.set_zoom_enabled_axes(false, false);
+        plot.set_zoom_enabled_axes(EnabledAxes::new(false, false, false));
         drive_wheel_at_centre(&ctx, &mut plot, 7.0);
         assert_eq!(plot.limits, (0.0, 10.0, 0.0, 10.0));
         assert_eq!(plot.limits_history_len(), 0, "no history push either");
@@ -2999,7 +3072,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
-        plot.set_zoom_enabled_axes(false, false);
+        plot.set_zoom_enabled_axes(EnabledAxes::new(false, false, false));
         plot.keep_aspect = true;
         // Strong scroll: keep-aspect widens the base range of one axis to
         // equalise data-units-per-pixel, so the committed span only drops
@@ -4436,7 +4509,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
-        plot.set_zoom_enabled_axes(false, false);
+        plot.set_zoom_enabled_axes(EnabledAxes::new(false, false, false));
         plot.keep_aspect = true;
         let before = plot.limits;
         let mode = PlotInteractionMode::Zoom;
@@ -4499,7 +4572,7 @@ mod tests {
         let mut plot = Plot::new(0);
         plot.limits = (1.0, 100.0, 1.0, 100.0);
         plot.x_scale = Scale::Log10;
-        plot.set_zoom_enabled_axes(true, false);
+        plot.set_zoom_enabled_axes(EnabledAxes::new(true, false, false));
         plot.keep_aspect = true;
         let before = plot.limits;
         let mode = PlotInteractionMode::Zoom;
@@ -4522,13 +4595,117 @@ mod tests {
     }
 
     #[test]
+    fn box_zoom_y2_flag_is_independent_of_the_left_y_flag() {
+        // silx `_getAxesExtent` substitutes the full plot bounds per axis:
+        // `yaxis` for the left range, `y2axis` for the right range.
+        for (flags, left_zooms, right_zooms) in [
+            (EnabledAxes::new(true, false, true), false, true),
+            (EnabledAxes::new(true, true, false), true, false),
+        ] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            plot.y2 = Some((0.0, 100.0));
+            plot.set_zoom_enabled_axes(flags);
+            let mode = PlotInteractionMode::Zoom;
+            let screen = egui::vec2(200.0, 200.0);
+            let (_r0, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+            let a = area.center() - egui::vec2(20.0, 20.0);
+            let b = area.center() + egui::vec2(20.0, 20.0);
+            let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, a));
+            let _ = run_mode_frame(&ctx, &mut plot, mode, move_to(screen, b));
+            let _ = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, b));
+            let (_, _, y0, y1) = plot.limits;
+            assert_eq!(y1 - y0 < 10.0, left_zooms, "{flags:?} {:?}", plot.limits);
+            let (lo, hi) = plot.y2.expect("y2");
+            assert_eq!(hi - lo < 100.0, right_zooms, "{flags:?} {:?}", plot.y2);
+        }
+    }
+
+    /// Strokes painted mid box-zoom drag at one quarter of the zoom colour's
+    /// alpha — silx's extra "zoomedArea" outline (`Zoom.drag`,
+    /// PlotInteraction.py:402-433).
+    fn zoomed_area_strokes_mid_drag(plot: &mut Plot) -> usize {
+        let ctx = egui::Context::default();
+        let mode = PlotInteractionMode::Zoom;
+        let screen = egui::vec2(200.0, 200.0);
+        let (_r0, area) = run_mode_frame(&ctx, plot, mode, screen_input(screen));
+        let a = area.center() - egui::vec2(20.0, 20.0);
+        let b = area.center() + egui::vec2(20.0, 20.0);
+        let _ = run_mode_frame(&ctx, plot, mode, press_at(screen, a));
+        let colors = frame_stroke_colors(&ctx, plot, mode, move_to(screen, b));
+        let quarter = crate::core::color::scale_alpha(plot.zoom_color.expect("zoom colour"), 0.25);
+        colors.iter().filter(|c| **c == quarter).count()
+    }
+
+    /// Stroke colours painted mid box-zoom drag.
+    fn rubber_band_colors(plot: &mut Plot) -> Vec<egui::Color32> {
+        let ctx = egui::Context::default();
+        let mode = PlotInteractionMode::Zoom;
+        let screen = egui::vec2(200.0, 200.0);
+        let (_r0, area) = run_mode_frame(&ctx, plot, mode, screen_input(screen));
+        let a = area.center() - egui::vec2(20.0, 20.0);
+        let b = area.center() + egui::vec2(20.0, 20.0);
+        let _ = run_mode_frame(&ctx, plot, mode, press_at(screen, a));
+        frame_stroke_colors(&ctx, plot, mode, move_to(screen, b))
+    }
+
+    #[test]
+    fn box_zoom_rubber_band_uses_the_silx_zoom_colour() {
+        // silx `setInteractiveMode(color="black")`; `color=None` draws no area.
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        assert_eq!(plot.zoom_color, Some(egui::Color32::BLACK));
+        let colors = rubber_band_colors(&mut plot);
+        assert!(colors.contains(&egui::Color32::BLACK), "{colors:?}");
+
+        let red = egui::Color32::from_rgb(200, 0, 0);
+        plot.zoom_color = Some(red);
+        let colors = rubber_band_colors(&mut plot);
+        assert!(colors.contains(&red), "{colors:?}");
+
+        plot.zoom_color = None;
+        let colors = rubber_band_colors(&mut plot);
+        assert!(!colors.contains(&red) && !colors.contains(&egui::Color32::BLACK));
+    }
+
+    #[test]
+    fn box_zoom_drag_outlines_the_zoomed_area_when_an_axis_is_disabled() {
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        assert_eq!(zoomed_area_strokes_mid_drag(&mut plot), 0, "all axes on");
+
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        plot.set_zoom_enabled_axes(EnabledAxes::new(false, true, true));
+        assert_ne!(zoomed_area_strokes_mid_drag(&mut plot), 0, "x off");
+
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        plot.keep_aspect = true;
+        assert_ne!(zoomed_area_strokes_mid_drag(&mut plot), 0, "keep aspect");
+    }
+
+    #[test]
+    fn box_zoom_drag_zoomed_area_spans_the_left_axis_only_when_y2_is_visible_and_off() {
+        // silx `Zoom.drag`: with the right axis visible and y2 disabled the
+        // zoomed area is drawn full height even though the left Y is enabled.
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        plot.y2 = Some((0.0, 100.0));
+        assert_eq!(zoomed_area_strokes_mid_drag(&mut plot), 0, "all on");
+        plot.set_zoom_enabled_axes(EnabledAxes::new(true, true, false));
+        assert_ne!(zoomed_area_strokes_mid_drag(&mut plot), 0, "y2 off");
+    }
+
+    #[test]
     fn box_zoom_disabled_axis_keeps_current_range() {
         // With keep-aspect off the zoom-enabled flags apply to a box zoom
         // (silx `_getAxesExtent`): Y disabled keeps the current Y range.
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
-        plot.set_zoom_enabled_axes(true, false);
+        plot.set_zoom_enabled_axes(EnabledAxes::new(true, false, false));
         let before = plot.limits;
         let mode = PlotInteractionMode::Zoom;
         let screen = egui::vec2(200.0, 200.0);
@@ -4919,6 +5096,11 @@ mod tests {
             r1.marker_moved,
             Some(42),
             "first markerMoving on the same frame as the grab"
+        );
+        assert_eq!(
+            r1.marker_cursor,
+            Some(c + egui::vec2(12.0, 9.0)),
+            "markerMoving carries the cursor pixel"
         );
         assert_eq!(r1.marker_drag_finished, None);
 

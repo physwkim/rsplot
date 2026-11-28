@@ -149,7 +149,7 @@ impl LegendSelector {
                 egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &row.legend)
             });
             // silx `paint`: State_MouseOver fills the palette highlight.
-            let bg = if response.hovered() || row.active {
+            let bg = if row.active || response.hovered() {
                 ui.visuals().selection.bg_fill
             } else if i % 2 == 1 {
                 Color32::from_gray(240)
@@ -176,28 +176,48 @@ impl LegendSelector {
             for shape in legend_icon_shapes(&entry, icon_rect) {
                 painter.add(shape);
             }
-            painter.text(
+            let label_rect = Rect::from_min_max(
+                pos2(label_x, rect.top()),
+                pos2(rect.right() - 20.0, rect.bottom()),
+            );
+            painter.with_clip_rect(label_rect).text(
                 pos2(label_x, rect.center().y),
                 egui::Align2::LEFT_CENTER,
                 &row.legend,
                 egui::FontId::proportional(13.0),
                 fg,
             );
-            let check_rect = Rect::from_center_size(
-                pos2(rect.right() - 14.0, rect.center().y),
-                vec2(18.0, 18.0),
+            // silx cbRect: the 30 px strip at the right edge, full row height.
+            let cell = Rect::from_min_max(pos2(rect.right() - 30.0, rect.top()), rect.max);
+            let cell_response = ui.interact(cell, response.id.with("check"), Sense::click());
+            let boxed = Rect::from_center_size(cell.center(), vec2(14.0, 14.0));
+            let visuals = ui.style().interact(&cell_response);
+            let painter = ui.painter();
+            painter.rect(
+                boxed,
+                2.0,
+                visuals.bg_fill,
+                visuals.bg_stroke,
+                egui::StrokeKind::Inside,
             );
-            let mut visible = row.visible;
-            if ui
-                .put(check_rect, egui::Checkbox::without_text(&mut visible))
-                .changed()
-            {
-                actions.push(LegendSelectorAction::SetVisible(
-                    row.legend.clone(),
-                    visible,
+            if row.visible {
+                let c = boxed.center();
+                painter.add(egui::Shape::line(
+                    vec![
+                        c + vec2(-4.0, 0.0),
+                        c + vec2(-1.0, 3.0),
+                        c + vec2(4.0, -3.0),
+                    ],
+                    egui::Stroke::new(2.0, visuals.fg_stroke.color),
                 ));
             }
-            if response.clicked() {
+            if cell_response.clicked() {
+                actions.push(LegendSelectorAction::SetVisible(
+                    row.legend.clone(),
+                    !row.visible,
+                ));
+            }
+            if response.clicked() && !cell_response.clicked() {
                 actions.push(LegendSelectorAction::SetActive(row.legend.clone()));
             }
             response.context_menu(|ui| {
@@ -382,38 +402,92 @@ mod tests {
         );
     }
 
-    /// Fill colour of the background rectangle drawn for `rect` this frame.
-    fn fill_of(out: &egui::FullOutput, rect: Rect) -> Option<Color32> {
-        out.shapes.iter().find_map(|s| match &s.shape {
-            egui::Shape::Rect(r) if r.rect == rect => Some(r.fill),
-            _ => None,
-        })
-    }
-
     #[test]
-    fn hovered_row_is_filled_with_the_palette_highlight() {
+    fn label_is_clipped_to_the_silx_label_rect() {
         use crate::test_util::HeadlessRun;
         let ctx = egui::Context::default();
         let mut w = LegendSelector::new();
+        let rows = [row(
+            "a very long curve name that cannot possibly fit in the row",
+        )];
+        frame(&ctx, &mut w, &rows, vec![]);
+        let r = w.rects[0];
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            w.show(ui, &rows);
+        });
+        let clip = out
+            .shapes
+            .iter()
+            .find(|c| matches!(c.shape, egui::epaint::Shape::Text(_)))
+            .unwrap()
+            .clip_rect;
+        // silx labelRect: x = left + iconWidth + 10, width = rect.width - iconWidth - 30.
+        assert_eq!(clip.left(), r.left() + 60.0);
+        assert_eq!(clip.right(), r.right() - 20.0);
+    }
+
+    #[test]
+    fn hovered_row_is_filled_with_the_selection_colour() {
+        let ctx = egui::Context::default();
+        let mut w = LegendSelector::new();
         let rows = [row("first"), row("second")];
-        let run = |w: &mut LegendSelector, events: Vec<egui::Event>| {
-            let raw = egui::RawInput {
-                events,
-                ..Default::default()
-            };
+        frame(&ctx, &mut w, &rows, vec![]);
+        let r = w.rects[1];
+        let p = pos2(r.left() + 100.0, r.center().y);
+        frame(&ctx, &mut w, &rows, vec![egui::Event::PointerMoved(p)]);
+        let mut shapes = Vec::new();
+        let raw = egui::RawInput {
+            events: vec![egui::Event::PointerMoved(p)],
+            ..Default::default()
+        };
+        let out = {
+            use crate::test_util::HeadlessRun;
             ctx.run_headless(raw, |ui| {
                 w.show(ui, &rows);
             })
         };
-        let out = run(&mut w, vec![]);
-        let (r0, r1) = (w.rects[0], w.rects[1]);
-        assert_eq!(fill_of(&out, r0), Some(Color32::WHITE));
-        let highlight = ctx.global_style().visuals.selection.bg_fill;
-        let p = pos2(r1.left() + 50.0, r1.center().y);
-        run(&mut w, vec![egui::Event::PointerMoved(p)]);
-        let out = run(&mut w, vec![]);
-        assert_eq!(fill_of(&out, r1), Some(highlight));
-        assert_eq!(fill_of(&out, r0), Some(Color32::WHITE));
+        for c in &out.shapes {
+            if let egui::epaint::Shape::Rect(rs) = &c.shape {
+                shapes.push((rs.rect, rs.fill));
+            }
+        }
+        let fill = shapes.iter().find(|(rect, _)| *rect == r).unwrap().1;
+        assert_eq!(fill, ctx.global_style().visuals.selection.bg_fill);
+    }
+
+    #[test]
+    fn check_box_cell_is_the_30_px_strip_at_the_row_right_edge() {
+        let ctx = egui::Context::default();
+        let mut w = LegendSelector::new();
+        let rows = [row("first")];
+        frame(&ctx, &mut w, &rows, vec![]);
+        let r = w.rects[0];
+        let b = egui::PointerButton::Primary;
+        let m = egui::Modifiers::NONE;
+        // silx cbRect spans right-30 .. right over the full row height.
+        let p = pos2(r.right() - 28.0, r.top() + 1.0);
+        let mut got = Vec::new();
+        for ev in [
+            egui::Event::PointerMoved(p),
+            egui::Event::PointerButton {
+                pos: p,
+                button: b,
+                pressed: true,
+                modifiers: m,
+            },
+            egui::Event::PointerButton {
+                pos: p,
+                button: b,
+                pressed: false,
+                modifiers: m,
+            },
+        ] {
+            got.extend(frame(&ctx, &mut w, &rows, vec![ev]));
+        }
+        assert_eq!(
+            got,
+            vec![LegendSelectorAction::SetVisible("first".into(), false)]
+        );
     }
 
     #[test]

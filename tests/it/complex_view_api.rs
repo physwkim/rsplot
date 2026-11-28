@@ -1,6 +1,7 @@
 //! silx `ComplexImageView` API: supported modes, change signals, empty data.
 
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
@@ -70,4 +71,81 @@ fn empty_data_removes_the_displayed_image() {
     h.step();
     h.step();
     assert!(v.borrow().plot().get_all_images().is_empty());
+}
+
+/// silx `ComplexImageView` is a `Plot2D` whose active image is the complex
+/// item, so the toolbar's `ColormapAction` dialog edits that item's colormap
+/// for the displayed mode, in place: the modes sharing it follow, the plot's
+/// default colormap does not.
+#[test]
+fn the_colormap_dialog_edits_the_displayed_modes_shared_colormap() {
+    use rsplot::Normalization;
+    let (rs, mut v) = view();
+    v.set_data(2, 2, &[(1.0, 2.0), (3.0, 4.0), (5.0, 6.0), (7.0, 8.0)])
+        .unwrap();
+    v.set_mode(ComplexMode::Real);
+    v.plot_mut().set_colormap_dialog_open(true);
+    let default_before = v.plot().default_colormap().clone();
+    let v = Rc::new(RefCell::new(v));
+    let app = v.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(700.0, 600.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
+        .build_ui(move |ui| {
+            let mut v = app.borrow_mut();
+            v.show_toolbar(ui);
+            v.show(ui);
+        });
+    h.step();
+    h.step();
+    h.get_by_value("Linear").click();
+    h.run();
+    h.get_by_label("Logarithmic").click();
+    h.run();
+    let v = v.borrow();
+    for mode in [
+        ComplexMode::Real,
+        ComplexMode::Imaginary,
+        ComplexMode::Absolute,
+    ] {
+        assert_eq!(
+            v.colormap_for_mode(mode).normalization,
+            Normalization::Log,
+            "{mode:?}"
+        );
+    }
+    assert_eq!(
+        v.colormap_for_mode(ComplexMode::Phase).normalization,
+        Normalization::Linear
+    );
+    assert_eq!(*v.plot().default_colormap(), default_before);
+}
+
+/// silx `ComplexImageView` inserts its "Complex" toolbar before the profile
+/// toolbar of its `Plot2D`: the mode button sits in the plot's own toolbar
+/// row, after the output buttons and before the profile tool.
+#[test]
+fn the_mode_button_sits_in_the_plot_toolbar_before_the_profile_tools() {
+    let (rs, v) = view();
+    let v = Rc::new(RefCell::new(v));
+    let app = v.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1100.0, 600.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
+        .build_ui(move |ui| {
+            let mut v = app.borrow_mut();
+            v.show_toolbar(ui);
+            v.show(ui);
+        });
+    h.step();
+    h.step();
+    let x = |label: &str| h.get_by_label(label).rect();
+    let output = x("Open print dialog");
+    let mode = x("Display the amplitude");
+    let profile = x("Profile tool");
+    assert!(output.max.x < mode.min.x, "{output:?} {mode:?}");
+    assert!(mode.max.x < profile.min.x, "{mode:?} {profile:?}");
+    assert!((mode.center().y - profile.center().y).abs() < 2.0);
 }

@@ -78,12 +78,7 @@ fn the_mask_scatter_is_drawn_one_above_the_data_scatter() {
             .map(|c| v.item_z_value(c))
     };
     let mask = z_of("scatter mask").expect("mask scatter");
-    let data = curves
-        .iter()
-        .copied()
-        .filter(|&c| v.item_legend(c) != Some("scatter mask"))
-        .map(|c| v.item_z_value(c))
-        .fold(f32::MIN, f32::max);
+    let data = v.item_z_value(v.scatter_item());
     assert_eq!(mask, data + 1.0);
 }
 

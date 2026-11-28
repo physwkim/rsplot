@@ -438,6 +438,10 @@ pub struct MaskToolsWidget {
     history: MaskHistory,
     mask_handle: Option<ItemHandle>,
     is_dirty: bool,
+    /// Mask level the uploaded overlay was built for; the LUT highlights it
+    /// (silx `_setMaskColors(level, alpha)`), so a different `level` makes the
+    /// overlay stale even though `level` is a public field.
+    uploaded_level: Option<u8>,
     /// Last array cell `(row, col)` painted in the current pencil/eraser
     /// stroke, or `None` between strokes. Mirrors silx `_lastPencilPos`: it
     /// anchors the interpolating line so a fast drag leaves no gap, and is
@@ -507,6 +511,7 @@ impl MaskToolsWidget {
             history,
             mask_handle: None,
             is_dirty: true, // Force initial upload
+            uploaded_level: None,
             last_pencil_pos: None,
             stroke_active: false,
             shape_draw: None,
@@ -868,7 +873,7 @@ impl MaskToolsWidget {
     /// masked levels half. The overlay z is set one above the active image
     /// (silx `MaskToolsWidget.py:482`, `z = activeImage.getZValue() + 1`).
     pub fn apply(&mut self, plot: &mut Plot2D) {
-        if !self.is_dirty {
+        if !self.overlay_stale() {
             return;
         }
 
@@ -929,7 +934,18 @@ impl MaskToolsWidget {
             plot.set_item_z(handle, z);
         }
 
+        self.mark_uploaded();
+    }
+
+    /// Whether the overlay must be rebuilt: the mask, colours, transparency or
+    /// placement changed, or the highlighted level moved.
+    fn overlay_stale(&self) -> bool {
+        self.is_dirty || self.uploaded_level != Some(self.level)
+    }
+
+    fn mark_uploaded(&mut self) {
         self.is_dirty = false;
+        self.uploaded_level = Some(self.level);
     }
 
     /// Upload `rgba` to the overlay item at the mask's origin and scale
@@ -1058,38 +1074,41 @@ impl MaskToolsWidget {
             self.tool_button(ui, MaskTool::None, Some("pan"), "○", "Disable masking");
             self.tool_button(
                 ui,
-                MaskTool::Pencil,
-                Some("draw-pencil"),
-                "Pencil",
-                "Draw mask (hold Ctrl to erase)",
-            );
-            self.tool_button(
-                ui,
-                MaskTool::Eraser,
-                None,
-                "Eraser",
-                "Erase mask (hold Ctrl to draw)",
-            );
-            self.tool_button(
-                ui,
                 MaskTool::Rectangle,
                 Some("shape-rectangle"),
                 "Rectangle",
-                "Draw a rectangular region with the Mask/Unmask state",
-            );
-            self.tool_button(
-                ui,
-                MaskTool::Polygon,
-                Some("shape-polygon"),
-                "Polygon",
-                "Draw a polygonal region with the Mask/Unmask state",
+                "Rectangle selection tool: (Un)Mask a rectangular region R",
             );
             self.tool_button(
                 ui,
                 MaskTool::Ellipse,
                 Some("shape-ellipse"),
                 "Ellipse",
-                "Draw an elliptical region with the Mask/Unmask state",
+                "Elipse selection tool: (Un)Mask a elipse region R",
+            );
+            self.tool_button(
+                ui,
+                MaskTool::Polygon,
+                Some("shape-polygon"),
+                "Polygon",
+                "Polygon selection tool: (Un)Mask a polygonal region S\n\
+                 Left-click to place new polygon corners\n\
+                 Left-click on first corner to close the polygon",
+            );
+            self.tool_button(
+                ui,
+                MaskTool::Pencil,
+                Some("draw-pencil"),
+                "Pencil",
+                "Pencil tool: (Un)Mask using a pencil P",
+            );
+            // No silx counterpart: silx erases with the Unmask radio.
+            self.tool_button(
+                ui,
+                MaskTool::Eraser,
+                None,
+                "Eraser",
+                "Erase mask (hold Ctrl to draw)",
             );
 
             // Mask vs. unmask direction for the shape draws (silx
@@ -1107,8 +1126,79 @@ impl MaskToolsWidget {
             // it overflows the window when it starts mid-row; each slider
             // therefore begins its own row.
             ui.end_row();
+            // Load.../Save... file actions (silx `loadAction`/`saveAction`,
+            // _BaseMaskToolsWidget.py:631-643). The native rfd picker resolves
+            // the file; for HDF5 the dataset choice then runs through the modal
+            // below. Errors from the native shims are swallowed like silx's
+            // QMessageBox warnings (no in-app caller to surface them to here).
+            if icons::icon_button(ui, "document-open", false, true, "Load mask from file").clicked()
+            {
+                let _ = self.load_mask_dialog();
+            }
+            if icons::icon_button(ui, "document-save", false, true, "Save mask to file").clicked() {
+                let _ = self.save_mask_dialog();
+            }
+            if ui
+                .add_enabled(self.can_undo(), egui::Button::new("Undo"))
+                .on_hover_text("Undo last mask change Ctrl+Z")
+                .on_disabled_hover_text("Undo last mask change Ctrl+Z")
+                .clicked()
+            {
+                self.undo();
+            }
+            if ui
+                .add_enabled(self.can_redo(), egui::Button::new("Redo"))
+                .on_hover_text("Redo last undone mask change Ctrl+Y")
+                .on_disabled_hover_text("Redo last undone mask change Ctrl+Y")
+                .clicked()
+            {
+                self.redo();
+            }
+            // Invert the current level, either by button or the silx Ctrl+I
+            // shortcut (`invertAction`, `_BaseMaskToolsWidget.py:649`). `COMMAND`
+            // is Ctrl on Windows/Linux and Cmd on macOS, matching Qt's `Qt.CTRL`.
+            let invert_shortcut =
+                ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I));
+            if icons::icon_button(
+                ui,
+                "mask-invert",
+                false,
+                true,
+                "Invert current mask (Ctrl+I)",
+            )
+            .clicked()
+                || invert_shortcut
+            {
+                self.invert();
+                self.commit();
+            }
+            if icons::icon_button(
+                ui,
+                "mask-clear",
+                false,
+                true,
+                "Clear current mask level (Del)",
+            )
+            .clicked()
+            {
+                self.clear();
+                self.commit();
+            }
+            if self.multiple_masks == MultipleMasks::Exclusive
+                && icons::icon_button(ui, "mask-clear-all", false, true, "Clear all mask levels")
+                    .clicked()
+            {
+                self.clear_all();
+                self.commit();
+            }
+
+            ui.end_row();
             if self.multiple_masks == MultipleMasks::Exclusive {
-                ui.add(egui::Slider::new(&mut self.level, 1..=255).text("Mask level:"));
+                ui.add(egui::Slider::new(&mut self.level, 1..=255).text("Mask level:"))
+                    .on_hover_text(
+                        "Choose which mask level is edited.\n\
+                         A mask can have up to 255 non-overlapping levels.",
+                    );
             }
 
             // Per-level overlay color override (silx `getCurrentMaskColor` /
@@ -1152,6 +1242,9 @@ impl MaskToolsWidget {
             {
                 self.set_transparency(alpha);
             }
+            ui.end_row();
+            ui.label(egui::RichText::new("Transparent").small().strong());
+            ui.label(egui::RichText::new("Opaque").small().strong());
 
             if matches!(self.active_tool, MaskTool::Pencil | MaskTool::Eraser) {
                 // silx pencil width: a 1-50 slider for quick adjust plus a 1-1024
@@ -1166,74 +1259,6 @@ impl MaskToolsWidget {
                         .speed(1.0),
                 )
                 .on_hover_text("Brush width in pixels (1-1024)");
-            }
-
-            if ui
-                .add_enabled(self.can_undo(), egui::Button::new("Undo"))
-                .clicked()
-            {
-                self.undo();
-            }
-            if ui
-                .add_enabled(self.can_redo(), egui::Button::new("Redo"))
-                .clicked()
-            {
-                self.redo();
-            }
-            // Invert the current level, either by button or the silx Ctrl+I
-            // shortcut (`invertAction`, `_BaseMaskToolsWidget.py:649`). `COMMAND`
-            // is Ctrl on Windows/Linux and Cmd on macOS, matching Qt's `Qt.CTRL`.
-            let invert_shortcut =
-                ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I));
-            if icons::icon_button(
-                ui,
-                "mask-invert",
-                false,
-                true,
-                "Invert current mask (Ctrl+I)",
-            )
-            .clicked()
-                || invert_shortcut
-            {
-                self.invert();
-                self.commit();
-            }
-            if icons::icon_button(
-                ui,
-                "mask-clear",
-                false,
-                true,
-                "Clear current mask level (Del)",
-            )
-            .clicked()
-            {
-                self.clear();
-                self.commit();
-            }
-            if self.multiple_masks == MultipleMasks::Exclusive
-                && icons::icon_button(ui, "mask-clear-all", false, true, "Clear all mask levels")
-                    .clicked()
-            {
-                self.clear_all();
-                self.commit();
-            }
-
-            // Load.../Save... file actions (silx `loadAction`/`saveAction`,
-            // _BaseMaskToolsWidget.py:631-643). The native rfd picker resolves
-            // the file; for HDF5 the dataset choice then runs through the modal
-            // below. Errors from the native shims are swallowed like silx's
-            // QMessageBox warnings (no in-app caller to surface them to here).
-            ui.separator();
-            if icons::icon_button(ui, "document-open", false, true, "Load mask from file").clicked()
-            {
-                let _ = self.load_mask_dialog();
-            }
-            if ui
-                .button("Save...")
-                .on_hover_text("Save mask to file")
-                .clicked()
-            {
-                let _ = self.save_mask_dialog();
             }
         });
 
@@ -1279,8 +1304,8 @@ impl MaskToolsWidget {
         let ctx = &response.ctx;
         let events = ctx.input(|i| i.events.clone());
         let mut active = self.stroke_active;
-        let steps = pencil_steps(&events, &mut active, |pos| {
-            response.rect.contains(pos) && ctx.layer_id_at(pos) == Some(response.layer_id)
+        let steps = pencil_steps(&events, &mut active, plot_response.transform.area, |pos| {
+            ctx.layer_id_at(pos) == Some(response.layer_id)
         });
         let base_do_mask = self.brush_masks();
         for (pos, finished) in steps {
@@ -1444,18 +1469,17 @@ impl MaskToolsWidget {
             return;
         }
         let area = plot_response.transform.area;
-        // Current pointer: hover_pos while idle, interact_pointer_pos while
-        // painting (the pointer is captured by the drag).
-        let Some(cursor) = plot_response
-            .response
-            .hover_pos()
-            .or_else(|| plot_response.response.interact_pointer_pos())
-        else {
+        // The latest pointer position: egui keeps reporting it while a stroke
+        // holds the button, even outside the plot.
+        let response = &plot_response.response;
+        let pointer = response.hover_pos().or_else(|| {
+            self.stroke_active
+                .then(|| response.ctx.input(|i| i.pointer.latest_pos()))
+                .flatten()
+        });
+        let Some(cursor) = pencil_preview_cursor(pointer, area, self.stroke_active) else {
             return;
         };
-        if !area.contains(cursor) {
-            return;
-        }
         let center = plot_response.transform.pixel_to_data(cursor);
         let radius = self.brush_size as f64 / 2.0;
         let circle = pencil_preview_circle(center, radius, PENCIL_PREVIEW_SEGMENTS);
@@ -2338,8 +2362,11 @@ impl MaskToolsWidget {
         self.load_h5(path)
     }
 
-    fn mask_dialog(&self) -> rfd::FileDialog {
-        rfd::FileDialog::new().set_directory(self.mask_file_directory())
+    fn mask_dialog(&self, filters: &[MaskFilter]) -> rfd::FileDialog {
+        filters.iter().fold(
+            rfd::FileDialog::new().set_directory(self.mask_file_directory()),
+            |dialog, (name, exts)| dialog.add_filter(*name, exts),
+        )
     }
 
     /// Remember the directory of a path the user just picked (silx
@@ -2361,15 +2388,7 @@ impl MaskToolsWidget {
     /// native shim; the codecs and the extension dispatch
     /// (`resolve_mask_save_format`) are unit-tested.
     pub fn save_mask_dialog(&mut self) -> io::Result<bool> {
-        let Some(path) = self
-            .mask_dialog()
-            .add_filter("NumPy mask", &["npy"])
-            .add_filter("EDF mask", &["edf"])
-            .add_filter("TIFF mask", &["tif", "tiff"])
-            .add_filter("HDF5 mask", &["h5", "nx5", "nxs", "hdf", "hdf5", "cxi"])
-            .add_filter("Fit2D mask", &["msk"])
-            .save_file()
-        else {
+        let Some(path) = self.mask_dialog(&mask_save_filters()).save_file() else {
             return Ok(false);
         };
         self.remember_dir(&path);
@@ -2399,15 +2418,7 @@ impl MaskToolsWidget {
     /// unknown extension). Native shim; the codecs and the extension dispatch
     /// (`resolve_mask_load_format`) are unit-tested.
     pub fn load_mask_dialog(&mut self) -> io::Result<Option<bool>> {
-        let Some(path) = self
-            .mask_dialog()
-            .add_filter("NumPy mask", &["npy"])
-            .add_filter("EDF mask", &["edf"])
-            .add_filter("TIFF mask", &["tif", "tiff"])
-            .add_filter("HDF5 mask", &["h5", "nx5", "nxs", "hdf", "hdf5", "cxi"])
-            .add_filter("Fit2D mask", &["msk"])
-            .pick_file()
-        else {
+        let Some(path) = self.mask_dialog(&mask_load_filters()).pick_file() else {
             return Ok(None);
         };
         self.remember_dir(&path);
@@ -2425,6 +2436,39 @@ impl MaskToolsWidget {
         };
         Ok(Some(resized))
     }
+}
+
+/// A file-dialog filter: its caption and the extensions it lists.
+type MaskFilter = (&'static str, Vec<&'static str>);
+
+/// silx `_HDF5_EXT_STR` / `NEXUS_HDF5_EXT`.
+const HDF5_EXTENSIONS: [&str; 6] = ["h5", "nx5", "nxs", "hdf", "hdf5", "cxi"];
+
+/// The Save dialog filters, in silx `_saveMask` order.
+fn mask_save_filters() -> Vec<MaskFilter> {
+    vec![
+        ("EDF", vec!["edf"]),
+        ("TIFF", vec!["tif"]),
+        ("NumPy binary file", vec!["npy"]),
+        ("HDF5", HDF5_EXTENSIONS.to_vec()),
+        ("Fit2D mask", vec!["msk"]),
+    ]
+}
+
+/// The Load dialog filters, in silx `_loadMask` order ("All files" is the
+/// native dialog's own fallback).
+fn mask_load_filters() -> Vec<MaskFilter> {
+    let named = vec![
+        ("EDF files", vec!["edf"]),
+        ("TIFF files", vec!["tif", "tiff"]),
+        ("NumPy binary files", vec!["npy"]),
+        ("HDF5 files", HDF5_EXTENSIONS.to_vec()),
+        ("Fit2D mask files", vec!["msk"]),
+    ];
+    let all = named.iter().flat_map(|(_, e)| e.iter().copied()).collect();
+    std::iter::once(("All supported files", all))
+        .chain(named)
+        .collect()
 }
 
 /// The mask file formats rsplot can encode/decode — the full silx
@@ -2816,14 +2860,17 @@ pub fn line_coords(row0: i64, col0: i64, row1: i64, col1: i64, width: i64) -> (V
 }
 
 /// The pencil samples a frame's raw pointer events amount to, in order, as
-/// `(pixel, finished)`: a primary press on the plot starts a stroke and paints
+/// `(pixel, finished)`: a primary press inside `area` starts a stroke and paints
 /// at once, every move while it lasts paints, and the release paints the last
-/// sample and finishes (silx `DrawFreeHand`, no drag threshold). `active` is
-/// whether a stroke is already running and is updated.
+/// sample and finishes (silx `DrawFreeHand`, no drag threshold). Samples are
+/// clamped to `area`, as silx `PlotWidget.onMouseMove` does for a held button.
+/// `active` is whether a stroke is already running and is updated; `on_layer`
+/// tells whether the press landed on this plot rather than something over it.
 pub(crate) fn pencil_steps(
     events: &[egui::Event],
     active: &mut bool,
-    on_plot: impl Fn(egui::Pos2) -> bool,
+    area: egui::Rect,
+    on_layer: impl Fn(egui::Pos2) -> bool,
 ) -> Vec<(egui::Pos2, bool)> {
     let mut steps = Vec::new();
     for event in events {
@@ -2833,11 +2880,11 @@ pub(crate) fn pencil_steps(
                 button: egui::PointerButton::Primary,
                 pressed: true,
                 ..
-            } if !*active && on_plot(pos) => {
+            } if !*active && area.contains(pos) && on_layer(pos) => {
                 *active = true;
                 steps.push((pos, false));
             }
-            egui::Event::PointerMoved(pos) if *active => steps.push((pos, false)),
+            egui::Event::PointerMoved(pos) if *active => steps.push((area.clamp(pos), false)),
             egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,
@@ -2845,12 +2892,29 @@ pub(crate) fn pencil_steps(
                 ..
             } if *active => {
                 *active = false;
-                steps.push((pos, true));
+                steps.push((area.clamp(pos), true));
             }
             _ => {}
         }
     }
     steps
+}
+
+/// Where the brush preview is drawn for the pointer at `pointer`: during a
+/// stroke the pointer clamped to `area` (silx `Select.onMove`), otherwise the
+/// pointer itself and only inside `area` (silx `Idle.onLeave` cancels the
+/// preview once the pointer leaves).
+pub(crate) fn pencil_preview_cursor(
+    pointer: Option<egui::Pos2>,
+    area: egui::Rect,
+    stroke_active: bool,
+) -> Option<egui::Pos2> {
+    let pointer = pointer?;
+    if stroke_active {
+        Some(area.clamp(pointer))
+    } else {
+        area.contains(pointer).then_some(pointer)
+    }
 }
 
 #[cfg(test)]
@@ -2882,6 +2946,126 @@ mod tests {
         assert!(!toolbar_shows(MaskTool::None, "Pencil size"));
         assert!(!toolbar_shows(MaskTool::Rectangle, "Pencil size"));
         assert!(toolbar_shows(MaskTool::Pencil, "Pencil size"));
+    }
+
+    /// silx `_initDrawGroupBox`: browse, rectangle, ellipse, polygon, pencil,
+    /// each with its silx tooltip.
+    #[test]
+    fn draw_tools_follow_the_silx_order_and_tooltips() {
+        use egui_kittest::kittest::Queryable;
+        let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(4, 4)));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 200.0))
+            .build_ui(move |ui| w.borrow_mut().show_toolbar(ui));
+        h.run();
+        let tips = [
+            "Rectangle selection tool: (Un)Mask a rectangular region R",
+            "Elipse selection tool: (Un)Mask a elipse region R",
+            "Polygon selection tool: (Un)Mask a polygonal region S\n\
+             Left-click to place new polygon corners\n\
+             Left-click on first corner to close the polygon",
+            "Pencil tool: (Un)Mask using a pencil P",
+        ];
+        let xs: Vec<f32> = tips
+            .iter()
+            .map(|t| h.get_by_label(t).rect().left())
+            .collect();
+        assert!(xs.windows(2).all(|p| p[0] < p[1]), "tool order: {xs:?}");
+    }
+
+    /// silx `undoAction` / `redoAction` tooltips.
+    #[test]
+    fn undo_and_redo_have_the_silx_tooltips() {
+        use egui_kittest::kittest::Queryable;
+        for (button, tip) in [
+            ("Undo", "Undo last mask change Ctrl+Z"),
+            ("Redo", "Redo last undone mask change Ctrl+Y"),
+        ] {
+            let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(4, 4)));
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(900.0, 300.0))
+                .build_ui(move |ui| w.borrow_mut().show_toolbar(ui));
+            h.run();
+            h.get_by_label(button).hover();
+            h.run();
+            assert!(h.query_by_label(tip).is_some(), "{button}");
+        }
+    }
+
+    /// silx `_saveMask` / `_loadMask` dialog filters.
+    #[test]
+    fn dialog_filters_follow_silx() {
+        let names = |f: Vec<MaskFilter>| f.into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+        assert_eq!(
+            names(mask_save_filters()),
+            ["EDF", "TIFF", "NumPy binary file", "HDF5", "Fit2D mask"]
+        );
+        let load = mask_load_filters();
+        assert_eq!(
+            names(load.clone()),
+            [
+                "All supported files",
+                "EDF files",
+                "TIFF files",
+                "NumPy binary files",
+                "HDF5 files",
+                "Fit2D mask files",
+            ]
+        );
+        assert_eq!(
+            load[0].1,
+            [
+                "edf", "tif", "tiff", "npy", "h5", "nx5", "nxs", "hdf", "hdf5", "cxi", "msk"
+            ]
+        );
+    }
+
+    /// silx `levelSpinBox` tooltip and `_initTransparencyWidget` captions.
+    #[test]
+    fn level_tooltip_and_transparency_captions_are_silx() {
+        use egui_kittest::kittest::Queryable;
+        let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(4, 4)));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 300.0))
+            .build_ui(move |ui| w.borrow_mut().show_toolbar(ui));
+        h.run();
+        assert!(h.query_by_label("Transparent").is_some());
+        assert!(h.query_by_label("Opaque").is_some());
+        h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Mask level:")
+            .hover();
+        h.run();
+        assert!(
+            h.query_by_label(
+                "Choose which mask level is edited.\nA mask can have up to 255 non-overlapping levels."
+            )
+            .is_some()
+        );
+    }
+
+    /// silx `_initMaskGroupBox`: Load, Save, Undo, Redo, Invert, Clear,
+    /// Clear all; Load and Save are icon buttons.
+    #[test]
+    fn mask_actions_follow_the_silx_order() {
+        use egui_kittest::kittest::Queryable;
+        let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(4, 4)));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 200.0))
+            .build_ui(move |ui| w.borrow_mut().show_toolbar(ui));
+        h.run();
+        assert!(h.query_by_label("Save...").is_none(), "Save is icon-only");
+        let xs: Vec<f32> = [
+            "Load mask from file",
+            "Save mask to file",
+            "Undo",
+            "Redo",
+            "Invert current mask (Ctrl+I)",
+            "Clear current mask level (Del)",
+            "Clear all mask levels",
+        ]
+        .iter()
+        .map(|t| h.get_by_label(t).rect().left())
+        .collect();
+        assert!(xs.windows(2).all(|p| p[0] < p[1]), "action order: {xs:?}");
     }
 
     #[test]
@@ -2988,11 +3172,11 @@ mod tests {
     #[test]
     fn toolbar_tool_buttons_paint_silx_icon_textures() {
         // silx `drawActionGroup`: browse (pan), rectangle, ellipse, polygon
-        // and pencil are icon-only tool buttons, plus load, invert, clear and
-        // clear all; there is no eraser action.
+        // and pencil are icon-only tool buttons, plus load, save, invert, clear
+        // and clear all; there is no eraser action.
         let mut w = MaskToolsWidget::new(4, 4);
         let n = crate::widget::icons::textured_meshes(|ui| w.show_toolbar(ui));
-        assert_eq!(n, 9);
+        assert_eq!(n, 10);
     }
 
     use super::*;
@@ -3627,6 +3811,21 @@ mod tests {
         assert_eq!(at(0, 0), 0, "exterior corner stays unmasked");
         assert_eq!(at(5, 5), 0, "exterior corner stays unmasked");
         assert!(w.can_undo(), "fill_from_draw must commit");
+    }
+
+    #[test]
+    fn polygon_fill_ignores_the_repeated_closing_vertex() {
+        // A finished draw repeats the first point (silx `closePolygon`).
+        let fill = |vertices: Vec<(f64, f64)>| {
+            let mut w = MaskToolsWidget::new(6, 6);
+            w.level = 1;
+            w.fill_from_draw(&DrawParams::Polygon { vertices }, true);
+            w.mask.clone()
+        };
+        let open = vec![(1.0, 1.0), (4.0, 1.0), (4.0, 4.0), (1.0, 4.0)];
+        let mut closed = open.clone();
+        closed.push(open[0]);
+        assert_eq!(fill(closed), fill(open));
     }
 
     #[test]
@@ -4583,6 +4782,20 @@ mod tests {
     }
 
     #[test]
+    fn changing_the_level_makes_the_uploaded_overlay_stale() {
+        // silx `levelSpinBox.valueChanged` -> `_updateColors` rebuilds the LUT
+        // so the newly selected level is the highlighted (full alpha) one.
+        let mut w = MaskToolsWidget::new(2, 2);
+        assert!(w.overlay_stale());
+        w.mark_uploaded();
+        assert!(!w.overlay_stale());
+        w.level = 2;
+        assert!(w.overlay_stale());
+        w.mark_uploaded();
+        assert!(!w.overlay_stale());
+    }
+
+    #[test]
     fn overlay_z_value_is_one_above_active_image() {
         // silx MaskToolsWidget.py:482 `z = activeImage.getZValue() + 1`: the
         // overlay sits one layer above the active image, whatever its z. This
@@ -4722,6 +4935,8 @@ mod tests {
             modifiers: egui::Modifiers::default(),
         };
         let p = |x: f32| egui::pos2(x, 5.0);
+        const AREA: egui::Rect =
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(50.0, 50.0));
         let events = [
             button(p(10.0), true),
             egui::Event::PointerMoved(p(11.0)),
@@ -4730,18 +4945,65 @@ mod tests {
         let mut active = false;
         // The press itself paints; a 1 px move paints; the release finishes.
         assert_eq!(
-            pencil_steps(&events, &mut active, |_| true),
+            pencil_steps(&events, &mut active, AREA, |_| true),
             vec![(p(10.0), false), (p(11.0), false), (p(11.0), true)]
         );
         assert!(!active);
         // A press off the plot, and a move with no stroke, paint nothing.
         let events = [button(p(10.0), true), egui::Event::PointerMoved(p(11.0))];
-        assert!(pencil_steps(&events, &mut active, |_| false).is_empty());
+        assert!(pencil_steps(&events, &mut active, AREA, |_| false).is_empty());
         // A stroke carried over from the previous frame continues.
         let mut active = true;
         assert_eq!(
-            pencil_steps(&[egui::Event::PointerMoved(p(3.0))], &mut active, |_| false),
+            pencil_steps(
+                &[egui::Event::PointerMoved(p(3.0))],
+                &mut active,
+                AREA,
+                |_| false
+            ),
             vec![(p(3.0), false)]
         );
+    }
+
+    /// silx `onMouseMove` hands the interaction the pointer clamped to the plot
+    /// area while a button is held, and a press outside the area is not
+    /// delivered at all.
+    #[test]
+    fn pencil_stroke_follows_the_pointer_clamped_to_the_data_area() {
+        let button = |pos: egui::Pos2, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        let area = egui::Rect::from_min_max(egui::pos2(10.0, 10.0), egui::pos2(50.0, 50.0));
+        let mut active = false;
+        let events = [
+            button(egui::pos2(5.0, 30.0), true),
+            button(egui::pos2(20.0, 30.0), true),
+            egui::Event::PointerMoved(egui::pos2(80.0, -4.0)),
+            button(egui::pos2(-9.0, 70.0), false),
+        ];
+        assert_eq!(
+            pencil_steps(&events, &mut active, area, |_| true),
+            vec![
+                (egui::pos2(20.0, 30.0), false),
+                (egui::pos2(50.0, 10.0), false),
+                (egui::pos2(10.0, 50.0), true),
+            ]
+        );
+        // The preview follows the same clamp during a stroke, and is absent
+        // outside the area when idle (silx `Idle.onLeave` cancels it).
+        let out = Some(egui::pos2(80.0, 30.0));
+        assert_eq!(
+            pencil_preview_cursor(out, area, true),
+            Some(egui::pos2(50.0, 30.0))
+        );
+        assert_eq!(pencil_preview_cursor(out, area, false), None);
+        assert_eq!(
+            pencil_preview_cursor(Some(egui::pos2(20.0, 20.0)), area, false),
+            Some(egui::pos2(20.0, 20.0))
+        );
+        assert_eq!(pencil_preview_cursor(None, area, true), None);
     }
 }

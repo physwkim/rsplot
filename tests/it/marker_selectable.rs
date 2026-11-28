@@ -85,10 +85,29 @@ fn only_a_selectable_marker_reports_clicks() {
                 plot.show(ui);
             });
         }
-        let clicked = plot
-            .drain_events()
+        let events = plot.drain_events();
+        let clicks: Vec<_> = events
             .iter()
-            .any(|e| matches!(e, PlotEvent::ItemClicked { .. }));
-        assert_eq!(clicked, selectable);
+            .filter_map(|e| match e {
+                PlotEvent::MarkerClicked {
+                    button,
+                    draggable,
+                    selectable: sel,
+                    marker,
+                    pixel,
+                    ..
+                } => Some((*button, *draggable, *sel, *marker, *pixel)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(clicks.len(), usize::from(selectable), "{events:?}");
+        // silx `prepareMarkerSignal("markerClicked", ...)`: the marker's own
+        // position and flags, and the cursor pixel.
+        if let Some((button, draggable, sel, marker, pixel)) = clicks.first() {
+            assert_eq!(*button, rsplot::MouseButton::Left);
+            assert!(!draggable && *sel);
+            assert_eq!(*marker, (Some(5.0), Some(5.0)));
+            assert_eq!((pixel.0, pixel.1), (px.x, px.y));
+        }
     }
 }

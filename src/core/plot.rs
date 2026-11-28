@@ -551,6 +551,9 @@ pub struct Plot {
     pub crosshair_readout: bool,
     /// Colour, width and style of the crosshair lines.
     pub crosshair_style: GraphCursor,
+    /// Colour of the box-zoom rubber band (silx `setInteractiveMode("zoom",
+    /// color=)`, default black); `None` draws no selection area.
+    pub zoom_color: Option<Color32>,
     /// Thin large monotonic-x curves to a per-column min/max envelope before
     /// drawing. Off by default: silx draws every vertex, and the envelope
     /// leaves a dense curve's interior sparse.
@@ -710,17 +713,38 @@ pub struct Plot {
     /// widget ignores arrow-key presses (silx gates the same handler on
     /// `if self._panWithArrowKeys` in `PlotWidget._handleArrowKey`).
     pan_with_arrow_keys: bool,
-    /// Whether a box zoom changes the X axis (silx `ZoomEnabledAxesMenu` /
-    /// `Zoom.enabledAxes.xaxis`). Defaults to `true`. When `false` a box zoom
-    /// keeps the current X range, matching silx `Zoom._getAxesExtent`, which
-    /// replaces a disabled axis's selection extent with the full plot bounds so
-    /// that axis is left unchanged.
-    zoom_x_enabled: bool,
-    /// Whether a box zoom changes the (left) Y axis (silx
-    /// `Zoom.enabledAxes.yaxis`). Defaults to `true`. silx also tracks the right
-    /// (y2) axis here, but rsplot's box zoom operates on the left axes only, so
-    /// there is no y2 counterpart.
-    zoom_y_enabled: bool,
+    /// Which axes a box or wheel zoom changes (silx
+    /// `PlotInteraction.getZoomEnabledAxes`). A disabled axis keeps its range
+    /// (silx `Zoom._getAxesExtent` substitutes the full plot bounds).
+    zoom_enabled_axes: EnabledAxes,
+}
+
+/// Which axes a zoom changes (silx `_utils.panzoom.EnabledAxes`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EnabledAxes {
+    /// X axis.
+    pub x: bool,
+    /// Left Y axis.
+    pub y: bool,
+    /// Right Y axis.
+    pub y2: bool,
+}
+
+impl EnabledAxes {
+    pub const fn new(x: bool, y: bool, y2: bool) -> Self {
+        Self { x, y, y2 }
+    }
+
+    /// True only if every axis is disabled (silx `EnabledAxes.isDisabled`).
+    pub const fn is_disabled(self) -> bool {
+        !(self.x || self.y || self.y2)
+    }
+}
+
+impl Default for EnabledAxes {
+    fn default() -> Self {
+        Self::new(true, true, true)
+    }
 }
 
 /// One snapshot in [`Plot::limits_history`]: the left-axes limits plus the
@@ -828,6 +852,7 @@ impl Plot {
             crosshair: false,
             crosshair_readout: false,
             crosshair_style: GraphCursor::default(),
+            zoom_color: Some(Color32::BLACK),
             decimate_curves: false,
             rois: StackList::new(),
             roi_color: DEFAULT_ROI_COLOR,
@@ -867,8 +892,7 @@ impl Plot {
             triangle_stack: Vec::new(),
             gpu_stack: Vec::new(),
             pan_with_arrow_keys: true,
-            zoom_x_enabled: true,
-            zoom_y_enabled: true,
+            zoom_enabled_axes: EnabledAxes::default(),
         }
     }
 
@@ -1124,15 +1148,9 @@ impl Plot {
         self.pan_with_arrow_keys = pan;
     }
 
-    /// Whether a box zoom changes the X axis (silx `Zoom.enabledAxes.xaxis`).
-    pub fn zoom_x_enabled(&self) -> bool {
-        self.zoom_x_enabled
-    }
-
-    /// Whether a box zoom changes the (left) Y axis (silx
-    /// `Zoom.enabledAxes.yaxis`).
-    pub fn zoom_y_enabled(&self) -> bool {
-        self.zoom_y_enabled
+    /// The axes enabled for zoom (silx `PlotInteraction.getZoomEnabledAxes`).
+    pub fn zoom_enabled_axes(&self) -> EnabledAxes {
+        self.zoom_enabled_axes
     }
 
     /// Choose which axes a box zoom affects (silx
@@ -1140,9 +1158,8 @@ impl Plot {
     /// range when a box zoom is applied. Like silx's setter this is a plain
     /// flag set: it does not mark the plot dirty (it only changes how a future
     /// box zoom is applied, not the current frame).
-    pub fn set_zoom_enabled_axes(&mut self, x_enabled: bool, y_enabled: bool) {
-        self.zoom_x_enabled = x_enabled;
-        self.zoom_y_enabled = y_enabled;
+    pub fn set_zoom_enabled_axes(&mut self, enabled: EnabledAxes) {
+        self.zoom_enabled_axes = enabled;
     }
 
     /// The current redraw-dirty state (silx `_getDirtyPlot`).
@@ -2400,19 +2417,22 @@ mod tests {
     fn zoom_enabled_axes_default_true_and_set_does_not_dirty() {
         let mut plot = Plot::new(0);
         // silx ZoomEnabledAxesMenu: all axes checked by default.
-        assert!(plot.zoom_x_enabled());
-        assert!(plot.zoom_y_enabled());
+        assert_eq!(plot.zoom_enabled_axes(), EnabledAxes::new(true, true, true));
 
         // setZoomEnabledAxes is a plain flag set (it only changes how a future
         // box zoom applies), so it must not mark the plot dirty.
-        plot.set_zoom_enabled_axes(true, false);
-        assert!(plot.zoom_x_enabled());
-        assert!(!plot.zoom_y_enabled());
+        plot.set_zoom_enabled_axes(EnabledAxes::new(true, false, true));
+        assert_eq!(
+            plot.zoom_enabled_axes(),
+            EnabledAxes::new(true, false, true)
+        );
         assert_eq!(plot.dirty(), DirtyState::Clean);
 
-        plot.set_zoom_enabled_axes(false, true);
-        assert!(!plot.zoom_x_enabled());
-        assert!(plot.zoom_y_enabled());
+        plot.set_zoom_enabled_axes(EnabledAxes::new(false, true, false));
+        assert_eq!(
+            plot.zoom_enabled_axes(),
+            EnabledAxes::new(false, true, false)
+        );
         assert_eq!(plot.dirty(), DirtyState::Clean);
     }
 

@@ -12,6 +12,7 @@
 use egui::{Pos2, Rect, Vec2};
 
 use crate::core::marker::{Marker, MarkerKind};
+use crate::core::plot::EnabledAxes;
 use crate::core::roi::{HandleKind, ManagedRoi, Roi, RoiEdge, RoiHandle, RoiInteractionMode};
 use crate::core::transform::{Scale, Transform};
 // The float32-safe window and the silx `checkAxisLimits` repair live in the
@@ -164,11 +165,10 @@ pub fn pan_view(
 /// the right axis too. A `None` `cy2` (no right-axis transform this frame)
 /// leaves y2 unchanged.
 ///
-/// `enabled = (x, y)` mirrors silx's `EnabledAxes` gating inside
+/// `enabled` mirrors silx's `EnabledAxes` gating inside
 /// `applyZoomToPlot` (`if enabled.xaxis: ...`): a disabled axis keeps its
-/// current range. The plot model tracks no separate y2 zoom flag (recorded
-/// scope decision on `Plot::zoom_y_enabled`), so silx's `y2axis` flag folds
-/// into the `y` flag here. `centre` is the left-axes data centre `(cx, cy)`.
+/// current range, with `y2` gated by its own flag. `centre` is the left-axes
+/// data centre `(cx, cy)`.
 pub fn zoom_view_about(
     view: ViewLimits,
     factor: f64,
@@ -176,26 +176,25 @@ pub fn zoom_view_about(
     cy2: Option<f64>,
     x_scale: Scale,
     y_scale: Scale,
-    enabled: (bool, bool),
+    enabled: EnabledAxes,
 ) -> ViewLimits {
     let ((x_min, x_max, y_min, y_max), y2) = view;
     let (cx, cy) = centre;
-    let (x_enabled, y_enabled) = enabled;
     // silx `scale` is the reciprocal of our span-shrink `factor` (see
     // [`zoom_about`]).
     let silx_scale = 1.0 / factor;
-    let (nx0, nx1) = if x_enabled {
+    let (nx0, nx1) = if enabled.x {
         scale_1d_range(x_scale, x_min, x_max, cx, silx_scale)
     } else {
         (x_min, x_max)
     };
-    let (ny0, ny1) = if y_enabled {
+    let (ny0, ny1) = if enabled.y {
         scale_1d_range(y_scale, y_min, y_max, cy, silx_scale)
     } else {
         (y_min, y_max)
     };
     let next_y2 = match (y2, cy2) {
-        (Some((lo, hi)), Some(c)) if y_enabled => {
+        (Some((lo, hi)), Some(c)) if enabled.y2 => {
             Some(scale_1d_range(y_scale, lo, hi, c, silx_scale))
         }
         (y2, _) => y2,
@@ -258,6 +257,40 @@ pub fn extend_box_to_aspect(start: Pos2, end: Pos2, w: f32, h: f32) -> (Pos2, Po
     }
 }
 
+/// The left-axes area silx's `Zoom.drag` outlines as "zoomedArea" beside the
+/// raw rubber band (`_getAxesExtent`, PlotInteraction.py:339-398): a disabled
+/// axis spans the whole `plot` area, and keep-aspect widens the box to the
+/// plot's aspect instead (the flags are ignored then). `y2_visible` is whether
+/// the right axis is shown.
+pub fn zoomed_area(
+    start: Pos2,
+    end: Pos2,
+    plot: Rect,
+    keep_aspect: bool,
+    axes: EnabledAxes,
+    y2_visible: bool,
+) -> Rect {
+    if keep_aspect {
+        let (a, b) = extend_box_to_aspect(start, end, plot.width(), plot.height());
+        return Rect::from_two_pos(a, b);
+    }
+    // The area is drawn on the left axis, so a visible right axis that is
+    // disabled disables the area's Y too (`areaZoomEnabledAxes`).
+    let (x_enabled, y_enabled) = (axes.x, axes.y && (!y2_visible || axes.y2));
+    let raw = Rect::from_two_pos(start, end);
+    let x = if x_enabled {
+        raw.x_range()
+    } else {
+        plot.x_range()
+    };
+    let y = if y_enabled {
+        raw.y_range()
+    } else {
+        plot.y_range()
+    };
+    Rect::from_x_y_ranges(x, y)
+}
+
 /// Constrain a box-zoom result to the axes enabled for zoom (silx
 /// `ZoomEnabledAxesMenu` / `Zoom._getAxesExtent`). A disabled axis keeps its
 /// `current` range while an enabled axis takes the `zoomed` range.
@@ -291,8 +324,8 @@ pub fn constrain_zoom_axes(
 /// how many frames it spans (`egui/src/input_state/wheel_state.rs`).
 const WHEEL_NOTCH_POINTS: f64 = 40.0;
 
-/// Which axes a wheel zoom moves, as `(x, y)` — `y` also governs y2, exactly as
-/// silx's `EnabledAxes(…, yaxis=shiftPressed, y2axis=shiftPressed)` does.
+/// Which axes a wheel zoom moves — Shift enables both Y axes, as silx's
+/// `EnabledAxes(…, yaxis=shiftPressed, y2axis=shiftPressed)` does.
 ///
 /// silx `_onWheel` (`PlotInteraction.py:1905-1917`): keep-aspect zooms every
 /// axis and ignores both the flags and the modifiers. Otherwise Shift or Alt
@@ -301,22 +334,21 @@ const WHEEL_NOTCH_POINTS: f64 = 40.0;
 /// labels advertise the chords ("X axis (Alt+Wheel)", "Y left axis
 /// (Shift+Wheel)", `tools/menus.py:55-57`).
 ///
-/// `(false, false)` means the wheel does not zoom at all (silx
+/// A disabled result means the wheel does not zoom at all (silx
 /// `enabledAxes.isDisabled()`).
 #[must_use]
 pub fn wheel_enabled_axes(
     keep_aspect: bool,
     shift: bool,
     alt: bool,
-    zoom_x: bool,
-    zoom_y: bool,
-) -> (bool, bool) {
+    flags: EnabledAxes,
+) -> EnabledAxes {
     if keep_aspect {
-        (true, true)
+        EnabledAxes::default()
     } else if shift || alt {
-        (alt, shift)
+        EnabledAxes::new(alt, shift, shift)
     } else {
-        (zoom_x, zoom_y)
+        flags
     }
 }
 
@@ -768,7 +800,15 @@ impl DrawState {
             }
             DrawMode::Polygon => self.polygon_on_release(input),
             DrawMode::FreeHand => {
-                if let Phase::FreeHand { points, .. } = &mut self.phase {
+                if let Phase::FreeHand {
+                    points, dragging, ..
+                } = &mut self.phase
+                {
+                    if !*dragging {
+                        // A click records only the release point (silx
+                        // `SelectFreeLine.click`).
+                        points.clear();
+                    }
                     if points.last() != Some(&input.data) {
                         points.push(input.data);
                     }
@@ -956,12 +996,12 @@ impl DrawState {
     fn close_polygon(&mut self) -> DrawEvent {
         let vertices = match &mut self.phase {
             Phase::Polygon { points, .. } => {
+                // silx `closePolygon`: the tracked cursor tail becomes the
+                // first point.
                 let mut v: Vec<(f64, f64)> = points.iter().map(|p| p.data).collect();
-                // The tracked last vertex is the cursor; drop it so only the
-                // committed ring remains (silx sets points[-1] = points[0] then
-                // emits; we drop the cursor tail and keep the open ring without a
-                // duplicated first vertex).
-                v.pop();
+                if let Some(last) = v.last_mut() {
+                    *last = points[0].data;
+                }
                 v
             }
             _ => Vec::new(),
@@ -1401,7 +1441,10 @@ pub fn roi_from_draw(kind: RoiDrawKind, params: &DrawParams) -> Option<Roi> {
             | RoiDrawKind::Band,
             DrawParams::Line { start, end },
         ) => two(start, end).to_vec(),
-        (RoiDrawKind::Polygon, DrawParams::Polygon { vertices }) => vertices.clone(),
+        // silx `drawingFinished` for a polygon: `setFirstShapePoints(points[:-1])`.
+        (RoiDrawKind::Polygon, DrawParams::Polygon { vertices }) => {
+            vertices[..vertices.len().saturating_sub(1)].to_vec()
+        }
         (RoiDrawKind::Point | RoiDrawKind::Cross, DrawParams::Point { x, y }) => vec![(*x, *y)],
         (RoiDrawKind::HLine, DrawParams::HLine { y }) => vec![(0.0, *y)],
         (RoiDrawKind::VLine, DrawParams::VLine { x }) => vec![(*x, 0.0)],
@@ -2410,7 +2453,7 @@ mod tests {
             Some(50.0),
             Scale::Linear,
             Scale::Linear,
-            (true, true),
+            EnabledAxes::default(),
         );
         assert!(close(out, (2.5, 7.5, 2.5, 7.5)), "{out:?}");
         let (lo, hi) = y2.expect("y2 present");
@@ -2422,34 +2465,29 @@ mod tests {
 
     #[test]
     fn zoom_view_about_disabled_axis_keeps_its_range() {
-        // silx `applyZoomToPlot` skips a disabled axis (`if enabled.xaxis:`,
-        // _utils/panzoom.py:150-166); the y2 axis follows the Y flag (silx's
-        // separate y2axis flag folds into it, see `Plot::zoom_y_enabled`).
+        // silx `applyZoomToPlot` skips each disabled axis independently
+        // (`if enabled.xaxis:` / `yaxis` / `y2axis`, _utils/panzoom.py:150-166).
         let view = ((0.0, 10.0, 0.0, 10.0), Some((0.0, 100.0)));
-        // X disabled: X kept, Y and y2 scaled.
-        let (out, y2) = zoom_view_about(
-            view,
-            0.5,
-            (5.0, 5.0),
-            Some(50.0),
-            Scale::Linear,
-            Scale::Linear,
-            (false, true),
-        );
+        let zoom = |enabled| {
+            zoom_view_about(
+                view,
+                0.5,
+                (5.0, 5.0),
+                Some(50.0),
+                Scale::Linear,
+                Scale::Linear,
+                enabled,
+            )
+        };
+        let (out, y2) = zoom(EnabledAxes::new(false, true, true));
         assert!(close(out, (0.0, 10.0, 2.5, 7.5)), "{out:?}");
         assert_eq!(y2, Some((25.0, 75.0)));
-        // Y disabled: Y and y2 kept, X scaled.
-        let (out, y2) = zoom_view_about(
-            view,
-            0.5,
-            (5.0, 5.0),
-            Some(50.0),
-            Scale::Linear,
-            Scale::Linear,
-            (true, false),
-        );
+        let (out, y2) = zoom(EnabledAxes::new(true, false, true));
         assert!(close(out, (2.5, 7.5, 0.0, 10.0)), "{out:?}");
-        assert_eq!(y2, Some((0.0, 100.0)));
+        assert_eq!(y2, Some((25.0, 75.0)), "left Y off leaves y2 zooming");
+        let (out, y2) = zoom(EnabledAxes::new(true, true, false));
+        assert!(close(out, (2.5, 7.5, 2.5, 7.5)), "{out:?}");
+        assert_eq!(y2, Some((0.0, 100.0)), "y2 off keeps y2 only");
     }
 
     #[test]
@@ -2465,7 +2503,7 @@ mod tests {
             Some(cy2),
             Scale::Linear,
             Scale::Linear,
-            (true, true),
+            EnabledAxes::default(),
         );
         let (lo, hi) = y2.expect("y2 present");
         let frac_before = (cy2 - y2_before.0) / (y2_before.1 - y2_before.0);
@@ -2483,7 +2521,7 @@ mod tests {
             None,
             Scale::Linear,
             Scale::Linear,
-            (true, true),
+            EnabledAxes::default(),
         );
         assert!(close(out, (2.5, 7.5, 2.5, 7.5)), "{out:?}");
         assert_eq!(y2, Some((0.0, 100.0)));
@@ -2706,45 +2744,63 @@ mod tests {
     /// user gesture.
     #[test]
     fn wheel_enabled_axes_follows_silx_modifier_override() {
+        let none = EnabledAxes::new(false, false, false);
+        let all = EnabledAxes::default();
         // Keep-aspect wins over every flag and every modifier.
-        assert_eq!(
-            wheel_enabled_axes(true, false, false, false, false),
-            (true, true)
-        );
-        assert_eq!(
-            wheel_enabled_axes(true, true, false, false, false),
-            (true, true)
-        );
+        assert_eq!(wheel_enabled_axes(true, false, false, none), all);
+        assert_eq!(wheel_enabled_axes(true, true, false, none), all);
 
         // No modifier: the per-axis zoom flags apply verbatim.
-        assert_eq!(
-            wheel_enabled_axes(false, false, false, true, true),
-            (true, true)
-        );
-        assert_eq!(
-            wheel_enabled_axes(false, false, false, true, false),
-            (true, false)
-        );
-        assert_eq!(
-            wheel_enabled_axes(false, false, false, false, false),
-            (false, false),
-            "both disabled: the wheel does not zoom"
-        );
+        assert_eq!(wheel_enabled_axes(false, false, false, all), all);
+        let flags = EnabledAxes::new(true, false, true);
+        assert_eq!(wheel_enabled_axes(false, false, false, flags), flags);
+        assert!(wheel_enabled_axes(false, false, false, none).is_disabled());
 
-        // Alt zooms X only, Shift zooms Y (and Y2) only — overriding the flags,
-        // so a disabled axis still zooms when its chord is held.
+        // Alt zooms X only, Shift zooms Y and Y2 only, overriding the flags.
         assert_eq!(
-            wheel_enabled_axes(false, false, true, false, true),
-            (true, false)
+            wheel_enabled_axes(false, false, true, EnabledAxes::new(false, true, true)),
+            EnabledAxes::new(true, false, false)
         );
         assert_eq!(
-            wheel_enabled_axes(false, true, false, true, false),
-            (false, true)
+            wheel_enabled_axes(false, true, false, EnabledAxes::new(true, false, false)),
+            EnabledAxes::new(false, true, true)
         );
-        // Both chords together zoom both axes.
+        // Both chords together zoom every axis.
+        assert_eq!(wheel_enabled_axes(false, true, true, none), all);
+    }
+
+    #[test]
+    fn zoomed_area_follows_silx_area_zoom_enabled_axes() {
+        let plot = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(100.0, 50.0));
+        let (a, b) = (Pos2::new(20.0, 10.0), Pos2::new(40.0, 30.0));
+        let raw = Rect::from_two_pos(a, b);
+        let area = |axes, y2_visible| zoomed_area(a, b, plot, false, axes, y2_visible);
+        assert_eq!(area(EnabledAxes::default(), true), raw);
+        // X off spans the plot width.
+        let x_off = EnabledAxes::new(false, true, true);
         assert_eq!(
-            wheel_enabled_axes(false, true, true, false, false),
-            (true, true)
+            area(x_off, false),
+            Rect::from_x_y_ranges(plot.x_range(), raw.y_range())
+        );
+        // Right axis shown and off: the left-axis area is full height.
+        let y2_off = EnabledAxes::new(true, true, false);
+        assert_eq!(
+            area(y2_off, true),
+            Rect::from_x_y_ranges(raw.x_range(), plot.y_range())
+        );
+        // Right axis hidden: its flag does not matter.
+        assert_eq!(area(y2_off, false), raw);
+        // Left Y off is full height whatever the right axis does.
+        let y_off = EnabledAxes::new(true, false, true);
+        assert_eq!(
+            area(y_off, false),
+            Rect::from_x_y_ranges(raw.x_range(), plot.y_range())
+        );
+        // Keep-aspect ignores the flags and widens to the plot ratio (2:1).
+        let kept = zoomed_area(a, b, plot, true, x_off, true);
+        assert!(
+            (kept.width() / kept.height() - 2.0).abs() < 1e-5,
+            "{kept:?}"
         );
     }
 
@@ -2991,8 +3047,11 @@ mod tests {
                 mode: DrawMode::Polygon,
                 params: DrawParams::Polygon { vertices },
             } => {
-                // Open ring: the three distinct corners, first not duplicated.
-                assert_eq!(vertices, vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)]);
+                // silx `closePolygon`: the cursor tail becomes the first point.
+                assert_eq!(
+                    vertices,
+                    vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 0.0)]
+                );
             }
             other => panic!("{other:?}"),
         }
@@ -3016,8 +3075,11 @@ mod tests {
                 mode: DrawMode::Polygon,
                 params: DrawParams::Polygon { vertices },
             } => {
-                // The committed ring (cursor tail dropped), like the snap-close path.
-                assert_eq!(vertices, vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)]);
+                // Same closed ring as the snap-close path.
+                assert_eq!(
+                    vertices,
+                    vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 0.0)]
+                );
             }
             other => panic!("{other:?}"),
         }
@@ -3217,6 +3279,22 @@ mod tests {
         // Later moves carry one event.
         assert!(s.on_move(di((2.0, 0.0), (20.0, 0.0))).is_some());
         assert!(s.take_preceding().is_empty());
+    }
+
+    #[test]
+    fn freehand_click_finishes_with_the_release_point_only() {
+        // silx SelectFreeLine.click -> _processEvent(release, isLast): the press
+        // point is never recorded for a click, only for a drag (beginDrag).
+        let mut s = DrawState::new(DrawMode::FreeHand);
+        assert!(s.on_press(di((0.0, 0.0), (0.0, 0.0))).is_none());
+        let done = s.on_release(di((0.1, 0.0), (2.0, 0.0))).expect("finished");
+        match done {
+            DrawEvent::Finished {
+                params: DrawParams::FreeHand { vertices },
+                ..
+            } => assert_eq!(vertices, vec![(0.1, 0.0)]),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
@@ -3778,8 +3856,10 @@ mod tests {
 
     #[test]
     fn roi_from_draw_polygon() {
+        // The finished ring repeats the first point; silx drops it
+        // (`setFirstShapePoints(points[:-1])`).
         let p = DrawParams::Polygon {
-            vertices: vec![(0.0, 0.0), (4.0, 0.0), (4.0, 4.0)],
+            vertices: vec![(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 0.0)],
         };
         assert_eq!(
             roi_from_draw(RoiDrawKind::Polygon, &p),

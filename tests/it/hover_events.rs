@@ -26,12 +26,18 @@ fn screen_input(time: f64) -> egui::RawInput {
 /// Hover events queued while the pointer rests on data point (5, 5), where a
 /// diagonal curve passes and, if `marker`, a vertical marker line stands.
 fn hovers_at_centre(marker: bool) -> Vec<PlotEvent> {
+    hovers_with(marker, false)
+}
+
+/// As [`hovers_at_centre`], with the marker's selectable flag set to `selectable`.
+fn hovers_with(marker: bool, selectable: bool) -> Vec<PlotEvent> {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.add_curve(&[0.0, 5.0, 10.0], &[0.0, 5.0, 10.0], egui::Color32::RED);
     if marker {
-        plot.add_x_marker(5.0, egui::Color32::BLUE);
+        let h = plot.add_x_marker(5.0, egui::Color32::BLUE);
+        plot.set_item_selectable(h, selectable);
     }
     plot.set_graph_x_limits(0.0, 10.0);
     plot.set_graph_y_limits(0.0, 10.0, YAxis::Left);
@@ -67,4 +73,22 @@ fn hovering_a_marker_reports_it() {
 fn hovering_a_curve_alone_reports_nothing() {
     let hovers = hovers_at_centre(false);
     assert!(hovers.is_empty(), "{hovers:?}");
+}
+
+#[test]
+fn hover_reports_the_marker_selectable_flag() {
+    // silx `prepareHoverSignal(..., marker.isDraggable(), marker.isSelectable())`.
+    for selectable in [false, true] {
+        let hovers = hovers_with(true, selectable);
+        assert!(!hovers.is_empty());
+        for e in hovers {
+            let PlotEvent::ItemHovered {
+                selectable: got, ..
+            } = e
+            else {
+                unreachable!()
+            };
+            assert_eq!(got, selectable);
+        }
+    }
 }

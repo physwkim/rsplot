@@ -260,12 +260,13 @@ pub struct MarkerSpec<'a> {
 /// Result of backend item picking.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PickResult {
-    /// A curve vertex was picked.
-    CurvePoint {
-        index: usize,
-        x: f64,
-        y: f64,
-        distance_px: f32,
+    /// Curve vertices were picked (silx `PickingResult.getIndices`): every
+    /// vertex inside the pick box plus the lower end of each segment crossing
+    /// it, in index order, with their data coordinates.
+    CurvePoints {
+        indices: Vec<usize>,
+        x: Vec<f64>,
+        y: Vec<f64>,
     },
     /// An image pixel was picked: `(column, row)`.
     ImagePixel { col: u32, row: u32 },
