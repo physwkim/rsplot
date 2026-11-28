@@ -1103,16 +1103,23 @@ fn apply_value_text(
     }
 }
 
-/// A text cell: shows `shown`, keeps what the user types while the cell has
-/// focus, and returns the text when editing finishes with a change.
+/// A text cell: plain text like silx's table cells until it has focus (silx's
+/// editor), keeps what the user types meanwhile, and returns the text when
+/// editing finishes with a change.
 fn text_cell(ui: &mut egui::Ui, id: egui::Id, shown: &str) -> Option<String> {
     let buffer = id.with("buffer");
     let mut text = ui
         .data_mut(|d| d.get_temp::<String>(buffer))
         .unwrap_or_else(|| shown.to_string());
+    let editing = ui.memory(|m| m.has_focus(id));
     let response = ui.add(
         egui::TextEdit::singleline(&mut text)
             .id(id)
+            .frame(egui::Frame::NONE.fill(if editing {
+                ui.visuals().extreme_bg_color
+            } else {
+                egui::Color32::TRANSPARENT
+            }))
             .desired_width(ui.available_width()),
     );
     if response.has_focus() {
@@ -2490,6 +2497,29 @@ mod tests {
             (boxes[0].width() - boxes[1].width()).abs() <= 1.0,
             "{boxes:?}"
         );
+    }
+
+    /// silx's table cells are plain text until a double click opens the
+    /// editor: an idle Estimation cell draws no text-edit box.
+    #[test]
+    fn an_idle_estimation_cell_has_no_edit_box() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(200.0, 100.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            text_cell(ui, egui::Id::new("cell"), "       0");
+        });
+        out.textures_delta.clear();
+        let white = ctx.global_style().visuals.extreme_bg_color;
+        assert!(!out.shapes.iter().any(|c| matches!(
+            &c.shape,
+            egui::Shape::Rect(r) if r.fill == white
+        )));
     }
 
     /// silx `BgConfigureButton` is never disabled, whatever the background.
