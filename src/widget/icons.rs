@@ -813,36 +813,63 @@ pub(crate) fn lut_icon(ui: &Ui, key: &str, lut: &[[u8; 4]]) -> egui::Image<'stat
 
 /// A `QComboBox` whose entries carry an icon before their text, shown in the
 /// box and in the list. Returns the entry picked this frame, else `selected`.
-///
-/// The box is drawn as Fusion draws it, measured on silx's render (panel
-/// colour 239): a 25 px tall rounded box outlined at `darker(140)`, filled
-/// with a vertical gradient from 253 to 237, the icon 6 px in from the left,
-/// and the down arrow (7 px wide, text colour at alpha 160) centred 11.5 px
-/// in from the right edge.
 pub(crate) fn icon_combo(
     ui: &mut Ui,
     id_salt: &str,
     selected: usize,
     items: &[(&'static str, String)],
 ) -> usize {
+    let (icon, text) = &items[selected];
+    let mut picked = selected;
+    fusion_combo(ui, id_salt, None, Some(icon), text, |ui| {
+        for (index, (icon, text)) in items.iter().enumerate() {
+            let entry = match combo_icon(ui, icon) {
+                Some(image) => egui::Button::image_and_text(image, text.as_str()),
+                None => egui::Button::new(text.as_str()),
+            };
+            if ui.add(entry.selected(index == selected)).clicked() {
+                picked = index;
+                ui.close();
+            }
+        }
+    });
+    picked
+}
+
+/// A `QComboBox` box showing `text` (after `icon`), whose list `popup` fills;
+/// `width` is its width, else the natural one.
+///
+/// The box is drawn as Fusion draws it, measured on silx's render (panel
+/// colour 239): a 25 px tall rounded box outlined at `darker(140)`, filled
+/// with a vertical gradient from 253 to 237, the icon 6 px in from the left,
+/// and the down arrow (7 px wide, text colour at alpha 160) centred 11.5 px
+/// in from the right edge.
+pub(crate) fn fusion_combo(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    width: Option<f32>,
+    icon: Option<&'static str>,
+    text: &str,
+    popup: impl FnOnce(&mut Ui),
+) {
     const HEIGHT: f32 = 25.0;
     const PAD_LEFT: f32 = 6.0;
     const ICON_GAP: f32 = 4.0;
     const ARROW_AREA: f32 = 25.5;
-    let entry = |ui: &Ui, (icon, text): &(&'static str, String)| match combo_icon(ui, icon) {
-        Some(image) => egui::Button::image_and_text(image, text.as_str()),
-        None => egui::Button::new(text.as_str()),
-    };
-    let (icon, text) = &items[selected];
     let font = egui::TextStyle::Button.resolve(ui.style());
     let galley = ui
         .painter()
-        .layout_no_wrap(text.clone(), font, ui.visuals().text_color());
-    let width = PAD_LEFT + COMBO_ICON_PX + ICON_GAP + galley.size().x + ARROW_AREA;
+        .layout_no_wrap(text.to_owned(), font, ui.visuals().text_color());
+    let icon_w = if icon.is_some() {
+        COMBO_ICON_PX + ICON_GAP
+    } else {
+        0.0
+    };
+    let width = width.unwrap_or(PAD_LEFT + icon_w + galley.size().x + ARROW_AREA);
     let (rect, button) = ui.allocate_exact_size(vec2(width, HEIGHT), egui::Sense::click());
     ui.ctx().accesskit_node_builder(button.id, |node| {
         node.set_role(egui::accesskit::Role::ComboBox);
-        node.set_label(text.as_str());
+        node.set_label(text);
     });
     if ui.is_rect_visible(rect) {
         let bg = ui.visuals().panel_fill;
@@ -865,14 +892,14 @@ pub(crate) fn icon_combo(
         );
         let color = ui.visuals().text_color();
         let mut x = rect.min.x + PAD_LEFT;
-        if let Some(image) = combo_icon(ui, icon) {
+        if let Some(image) = icon.and_then(|name| combo_icon(ui, name)) {
             let icon_rect = Rect::from_min_size(
                 egui::pos2(x, rect.center().y - COMBO_ICON_PX / 2.0),
                 vec2(COMBO_ICON_PX, COMBO_ICON_PX),
             );
             image.paint_at(ui, icon_rect);
         }
-        x += COMBO_ICON_PX + ICON_GAP;
+        x += icon_w;
         ui.painter().galley(
             egui::pos2(x, rect.center().y - galley.size().y / 2.0),
             galley,
@@ -885,21 +912,9 @@ pub(crate) fn icon_combo(
             color,
         );
     }
-    let mut picked = selected;
     egui::Popup::menu(&button)
         .id(egui::Id::new(id_salt))
-        .show(|ui| {
-            for (index, item) in items.iter().enumerate() {
-                if ui
-                    .add(entry(ui, item).selected(index == selected))
-                    .clicked()
-                {
-                    picked = index;
-                    ui.close();
-                }
-            }
-        });
-    picked
+        .show(popup);
 }
 
 /// An icon button when silx shows an icon for this action, else the text

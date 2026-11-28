@@ -8,6 +8,7 @@ use crate::core::fitting::{
 };
 use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
+use crate::widget::icons;
 use std::collections::HashMap;
 
 /// Format a fitted parameter value together with its estimated error as
@@ -62,15 +63,19 @@ fn config_rows(
         .num_columns(4)
         .show(ui, |ui| {
             ui.label("Function");
-            egui::ComboBox::from_id_salt("fit_function_combo")
-                .width(COMBO_WIDTH)
-                .selected_text(choice.label())
-                .show_ui(ui, |ui| {
+            icons::fusion_combo(
+                ui,
+                "fit_function_combo",
+                Some(COMBO_WIDTH),
+                None,
+                choice.label(),
+                |ui| {
                     for c in FitModelChoice::ALL {
                         ui.selectable_value(choice, c, c.label())
                             .on_hover_text(c.description());
                     }
-                });
+                },
+            );
             let function = ui
                 .button("Configure")
                 .on_hover_text("Open a configuration dialog for the selected function")
@@ -79,15 +84,19 @@ fn config_rows(
             ui.end_row();
 
             ui.label("Background");
-            egui::ComboBox::from_id_salt("fit_background_combo")
-                .width(COMBO_WIDTH)
-                .selected_text(background_label(*background))
-                .show_ui(ui, |ui| {
+            icons::fusion_combo(
+                ui,
+                "fit_background_combo",
+                Some(COMBO_WIDTH),
+                None,
+                background_label(*background),
+                |ui| {
                     for (bg, label) in BACKGROUND_CHOICES {
                         ui.selectable_value(background, bg, label)
                             .on_hover_text(background_description(bg));
                     }
-                });
+                },
+            );
             let bg = ui
                 .button("Configure")
                 .on_hover_text("Open a configuration dialog for the selected background")
@@ -946,14 +955,18 @@ fn constraint_cell(
 ) -> bool {
     let current = constraint_kind(constraints[i]);
     let mut kind = current;
-    egui::ComboBox::from_id_salt(("fit_constraint_combo", i))
-        .width(ui.available_width())
-        .selected_text(constraint_kind_label(kind))
-        .show_ui(ui, |ui| {
+    icons::fusion_combo(
+        ui,
+        ("fit_constraint_combo", i),
+        Some(ui.available_width()),
+        None,
+        constraint_kind_label(kind),
+        |ui| {
             for choice in UI_CONSTRAINT_KINDS {
                 ui.selectable_value(&mut kind, choice, constraint_kind_label(choice));
             }
-        });
+        },
+    );
     if kind == ConstraintKind::Add {
         return true;
     }
@@ -2368,6 +2381,27 @@ mod tests {
         let (g1, g2) = (b.x0 - a.x1, c.x0 - b.x1);
         assert!(g1 > 20.0, "gap between buttons: {g1}");
         assert!((g1 - g2).abs() < 1.0, "equal gaps: {g1} vs {g2}");
+    }
+
+    /// silx `FitConfigWidget` Function and Background are `QComboBox`es, drawn
+    /// by Fusion 25 px tall.
+    #[test]
+    fn function_and_background_are_fusion_combos() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut choice = FitModelChoice::Gaussians;
+        let mut bg = Background::None;
+        let mut weight = false;
+        let h = row_harness(move |ui| {
+            config_rows(ui, &mut choice, &mut bg, &mut weight);
+        });
+        let heights: Vec<f64> = h
+            .get_all_by_role(egui::accesskit::Role::ComboBox)
+            .map(|n| {
+                let r = n.accesskit_node().raw_bounds().unwrap();
+                r.y1 - r.y0
+            })
+            .collect();
+        assert_eq!(heights, [25.0, 25.0]);
     }
 
     /// silx `BgConfigureButton` is never disabled, whatever the background.
