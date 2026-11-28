@@ -901,6 +901,9 @@ enum ToolbarKind {
     Window,
     Curves,
     Image,
+    /// `StackView`: a `PlotWindow` with the image tools, so no `Plot2D`
+    /// show-axis action.
+    Stack,
     /// `CompareImages`: interactive mode, `ImageToolBar`, then the compare
     /// buttons; everything else is in the "…" menu.
     Compare,
@@ -912,7 +915,7 @@ impl ToolbarKind {
     fn log_icons(self) -> (ToolbarIcon, ToolbarIcon) {
         match self {
             Self::Window => (ToolbarIcon::LogX, ToolbarIcon::LogY),
-            Self::Curves | Self::Image | Self::Compare => {
+            Self::Curves | Self::Image | Self::Stack | Self::Compare => {
                 (ToolbarIcon::ScaleX, ToolbarIcon::ScaleY)
             }
         }
@@ -932,6 +935,10 @@ impl ToolbarKind {
             Self::Image => &[
                 ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY,
                 Grid, CurveStyle, MinorGrid, Cursor,
+            ],
+            Self::Stack => &[
+                ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY,
+                Grid, CurveStyle, MinorGrid, Cursor, ShowAxis,
             ],
             Self::Compare => &[
                 ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY,
@@ -8126,6 +8133,12 @@ impl PlotWidget {
                 self.show_toolbar_item(ui, ToolbarItem::Fit, out);
             }
             ToolbarKind::Compare => image.draw(ui, self, out),
+            ToolbarKind::Stack => {
+                image.draw(ui, self, out);
+                for item in [ToolbarItem::Colorbar, ToolbarItem::Mask] {
+                    self.show_toolbar_item(ui, item, out);
+                }
+            }
             ToolbarKind::Image => {
                 image.draw(ui, self, out);
                 for item in [
@@ -19153,6 +19166,7 @@ impl StackView {
         inner.set_keep_data_aspect_ratio(true);
         inner.set_graph_cursor(true);
         inner.inner.image_profile_tools = false;
+        inner.inner.toolbar_kind = ToolbarKind::Stack;
         inner.set_default_colormap(Colormap::viridis(0.0, 1.0));
         let mut view = Self {
             inner,
