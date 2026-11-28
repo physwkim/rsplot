@@ -50,6 +50,15 @@ pub const CREATE_ROI_KINDS: [RoiDrawKind; 12] = [
     RoiDrawKind::Band,
 ];
 
+/// Icon size of the creation `QToolBar` (`setIconSize(QSize(16, 16))`).
+const TOOLBAR_ICON_PX: f32 = icons::FRAMED_ICON_PX;
+/// Left margin of a toolbar, from the panel's content edge. The first icon sits
+/// 14 px right of the table frame on silx's dock, and egui draws that frame 4
+/// px left of the content edge.
+const TOOLBAR_INSET: i8 = -1;
+/// Height of the mode-selector toolbar while it has no action to show.
+const EMPTY_TOOLBAR_HEIGHT: f32 = 24.0;
+
 impl Default for RoiManagerWidget {
     fn default() -> Self {
         Self {
@@ -93,17 +102,38 @@ impl RoiManagerWidget {
     }
 
     /// silx toolbar: one checkable "Add <ROI>" action per kind, then the
-    /// interaction-mode selector of the current ROI. Shared by [`Self::ui`] and
-    /// `PlotWidget::show_roi_manager`.
-    pub fn creation_toolbar(&mut self, ui: &mut egui::Ui, plot: &mut PlotWidget) {
+    /// interaction-mode selector of the current ROI.
+    fn creation_toolbar(&mut self, ui: &mut egui::Ui, plot: &mut PlotWidget) {
         let roi_created = std::mem::take(&mut self.roi_created);
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            for action in self.create_actions() {
-                action.ui(ui, plot, roi_created);
-            }
-        });
-        RoiModeSelectorAction::ui(ui, plot);
+        // The `QToolBar` of silx's dock: 2 px margins, 1 px between buttons.
+        egui::Frame::NONE
+            .inner_margin(egui::Margin {
+                left: TOOLBAR_INSET,
+                right: 0,
+                top: 2,
+                bottom: 2,
+            })
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(1.0, 0.0);
+                    for action in self.create_actions() {
+                        action.ui(ui, plot, roi_created);
+                    }
+                });
+            });
+        // The mode-selector toolbar (`AutoHideToolBar`) stays laid out even
+        // while it has nothing to show.
+        egui::Frame::NONE
+            .inner_margin(egui::Margin {
+                left: TOOLBAR_INSET,
+                right: 0,
+                top: 2,
+                bottom: 2,
+            })
+            .show(ui, |ui| {
+                ui.set_min_height(EMPTY_TOOLBAR_HEIGHT);
+                RoiModeSelectorAction::ui(ui, plot);
+            });
     }
 
     /// Show the ROI Manager floating window: a row per plot ROI (current-ROI
@@ -129,9 +159,18 @@ impl RoiManagerWidget {
     /// [`RegionOfInterestTableWidget`] rows, each followed by an "Appearance"
     /// cell with the colour, line and fill controls.
     pub fn ui(&mut self, ui: &mut egui::Ui, plot: &mut Plot2D) {
+        self.panel(ui, plot, true);
+    }
+
+    /// The one layout of silx's ROI dock, shared by [`Self::ui`] and
+    /// `PlotWidget::show_roi_manager`: creation toolbar, mode selector, table
+    /// (with the "Appearance" column when `appearance`), then "Clear all".
+    pub fn panel(&mut self, ui: &mut egui::Ui, plot: &mut PlotWidget, appearance: bool) {
+        self.creation_toolbar(ui, plot);
         // The plot owns the fallback colour; read it before the row loop.
         let default_color = plot.plot().roi_color;
-        RegionOfInterestTableWidget::ui_with(ui, plot, Some("Appearance"), |ui, i, r| {
+        let header = appearance.then_some("Appearance");
+        RegionOfInterestTableWidget::ui_with(ui, plot, header, |ui, i, r| {
             // Per-ROI color (defaults to the plot's ROI color).
             let mut color = r.color.unwrap_or(default_color);
             if ui.color_edit_button_srgba(&mut color).changed() {
@@ -146,10 +185,13 @@ impl RoiManagerWidget {
             )
             .on_hover_text("Line width");
             // Line style (silx setLineStyle).
-            egui::ComboBox::from_id_salt(("roi_line_style", i))
-                .selected_text(r.line_style.label())
-                .width(36.0)
-                .show_ui(ui, |ui| {
+            icons::fusion_combo(
+                ui,
+                ("roi_line_style", i),
+                None,
+                None,
+                r.line_style.label(),
+                |ui| {
                     for s in [
                         RoiLineStyle::Solid,
                         RoiLineStyle::Dashed,
@@ -157,7 +199,8 @@ impl RoiManagerWidget {
                     ] {
                         ui.selectable_value(&mut r.line_style, s, s.label());
                     }
-                });
+                },
+            );
             // Gap color for dashed/dotted outlines (silx setLineGapColor): a
             // checkbox enables it, then a swatch edits it. Only affects
             // non-solid line styles.
@@ -178,8 +221,6 @@ impl RoiManagerWidget {
             ui.checkbox(&mut r.fill, "fill")
                 .on_hover_text("Fill interior");
         });
-
-        self.creation_toolbar(ui, plot);
 
         if !plot.rois().is_empty() && ui.button("Clear all").clicked() {
             plot.clear_rois();
@@ -491,28 +532,25 @@ impl RegionOfInterestTableWidget {
             .expand2(egui::vec2(gap.x / 2.0, 2.0));
         let mut shapes = vec![egui::Shape::rect_filled(frame, 0.0, egui::Color32::WHITE)];
         let grid = egui::Stroke::new(1.0, GRID_COLOR);
-        // Fusion `QHeaderView` section: gradient, separators, darker bottom line.
         let bg = ui.visuals().panel_fill;
         let rule = (header_bottom - gap.y / 2.0).floor() + 0.5;
         let header = egui::Rect::from_min_max(
             frame.min + egui::vec2(1.0, 1.0),
             egui::pos2(frame.max.x - 1.0, rule),
         );
-        shapes.push(icons::vertical_gradient(
+        let separators: Vec<f32> = column_x
+            .iter()
+            .skip(1)
+            .map(|&x| (x - gap.x / 2.0).floor())
+            .collect();
+        shapes.extend(icons::header_view_shapes(
+            bg,
             header,
-            icons::scaled(bg, 105, 100),
-            icons::scaled(bg, 99, 100),
+            &separators,
+            rule,
+            frame.min.x..frame.max.x,
         ));
-        for &x in column_x.iter().skip(1) {
-            let x = (x - gap.x / 2.0).floor();
-            shapes.push(icons::vertical_gradient(
-                egui::Rect::from_min_max(
-                    egui::pos2(x, header.min.y),
-                    egui::pos2(x + 1.0, header.max.y),
-                ),
-                icons::scaled(bg, 88, 100),
-                icons::scaled(bg, 83, 100),
-            ));
+        for &x in &separators {
             shapes.push(egui::Shape::line_segment(
                 [egui::pos2(x + 0.5, rule), egui::pos2(x + 0.5, frame.max.y)],
                 grid,
@@ -525,10 +563,6 @@ impl RegionOfInterestTableWidget {
                 grid,
             ));
         }
-        shapes.push(egui::Shape::line_segment(
-            [egui::pos2(frame.min.x, rule), egui::pos2(frame.max.x, rule)],
-            egui::Stroke::new(1.0, icons::scaled(bg, 100, 140)),
-        ));
         shapes.push(egui::Shape::rect_stroke(
             frame,
             0.0,
@@ -568,9 +602,13 @@ impl RoiModeSelector {
         let mut picked = None;
         ui.horizontal(|ui| {
             ui.label("Mode:");
-            egui::ComboBox::from_id_salt(id_salt)
-                .selected_text(current.map_or("", RoiInteractionMode::label))
-                .show_ui(ui, |ui| {
+            icons::fusion_combo(
+                ui,
+                id_salt,
+                None,
+                None,
+                current.map_or("", RoiInteractionMode::label),
+                |ui| {
                     for &mode in roi.available_interaction_modes() {
                         if ui
                             .selectable_label(current == Some(mode), mode.label())
@@ -581,7 +619,8 @@ impl RoiModeSelector {
                             picked = Some(mode);
                         }
                     }
-                });
+                },
+            );
         });
         picked
     }
@@ -764,10 +803,19 @@ impl CreateRoiModeAction {
                 .apply(plot);
         }
         let checked = self.is_checked(plot.interaction_mode());
-        let icon = icons::svg_source(self.icon_name())
-            .is_some()
-            .then(|| self.icon_name());
-        let response = icons::icon_or_text_button(ui, icon, &self.text(), checked, &self.tooltip());
+        let response = if icons::svg_source(self.icon_name()).is_some() {
+            icons::icon_button_sized(
+                ui,
+                self.icon_name(),
+                TOOLBAR_ICON_PX,
+                checked,
+                true,
+                &self.tooltip(),
+            )
+        } else {
+            ui.add(egui::Button::new(self.text()).selected(checked))
+                .on_hover_text(self.tooltip())
+        };
         if response.clicked() {
             self.change_on_toggle(plot.interaction_mode(), !checked)
                 .apply(plot);
@@ -1147,6 +1195,43 @@ mod tests {
         PlotWidget::new(&rs, 0)
     }
 
+    /// Qt's Fusion `QComboBox`: the mode row's combo and the table's line-style
+    /// combo are the 25 px framed boxes the colormap dialog uses.
+    #[test]
+    fn roi_combos_are_25px_fusion_boxes() {
+        use egui_kittest::kittest::Queryable;
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        let mut plot = PlotWidget::new(&rs, 0);
+        let band = plot.add_roi(Roi::Band {
+            begin: (0.0, 0.0),
+            end: (4.0, 4.0),
+            width: 1.0,
+        });
+        plot.set_current_roi(Some(band));
+        let app = std::rc::Rc::new(std::cell::RefCell::new((RoiManagerWidget::new(), plot)));
+        let app_ui = app.clone();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(700.0, 300.0))
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+            .build_ui(move |ui| {
+                let (manager, plot) = &mut *app_ui.borrow_mut();
+                manager.panel(ui, plot, true);
+            });
+        harness.run();
+        let combos: Vec<_> = harness
+            .get_all_by_role(egui::accesskit::Role::ComboBox)
+            .map(|c| c.rect())
+            .collect();
+        assert_eq!(combos.len(), 2, "mode combo and line-style combo");
+        for c in combos {
+            assert_eq!(c.height(), 25.0, "{c:?}");
+        }
+    }
+
     #[test]
     fn table_rows_follow_the_silx_columns() {
         let mut plot = test_plot();
@@ -1274,6 +1359,56 @@ mod tests {
         harness.run();
         assert_eq!(app.borrow().1.current_roi(), None);
     }
+    /// silx `plotInteractiveImageROI.py`'s dock: a `QToolBar` of 16 px
+    /// creation actions in one row (24 x 23 buttons, 25 px apart) above the
+    /// `RegionOfInterestTableWidget`.
+    #[test]
+    fn creation_toolbar_is_one_row_of_16px_buttons_above_the_table() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        let mut plot = Plot2D::new(&rs, 0);
+        plot.add_roi(Roi::Rect {
+            x: (1.0, 2.0),
+            y: (1.0, 2.0),
+        });
+        let mut manager = RoiManagerWidget::new();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(400.0, 300.0))
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+            .build_ui(move |ui| manager.ui(ui, &mut plot));
+        harness.step();
+        harness
+            .render()
+            .unwrap()
+            .save("/tmp/claude-1000/roi_now.png")
+            .unwrap();
+        let label = harness
+            .get_by_label("Label")
+            .accesskit_node()
+            .raw_bounds()
+            .unwrap();
+        // 24 px wide buttons above the table header (its delete button is
+        // one too, but below).
+        let buttons: Vec<_> = harness
+            .get_all_by_role(egui::accesskit::Role::Button)
+            .map(|n| n.accesskit_node().raw_bounds().unwrap())
+            .filter(|r| r.x1 - r.x0 == 24.0 && r.y1 < label.y0)
+            .collect();
+        assert_eq!(buttons.len(), CREATE_ROI_KINDS.len());
+        // 53 px from the icon top to the table frame on silx's dock (icon box
+        // 3 px below its button, header text 4 px below the frame).
+        assert_eq!(label.y0 - buttons[0].y0, 60.5, "table below the toolbars");
+        for (i, r) in buttons.iter().enumerate() {
+            assert_eq!(r.y0, buttons[0].y0, "one row");
+            assert_eq!(r.y1 - r.y0, 23.0, "button height");
+            assert_eq!(r.x0 - buttons[0].x0, 25.0 * i as f64, "25 px pitch");
+        }
+    }
+
     /// The shapes `RegionOfInterestTableWidget::ui` paints for one ROI, light theme.
     fn table_shapes() -> Vec<egui::Shape> {
         table_shapes_at(500.0)
@@ -1286,9 +1421,7 @@ mod tests {
             y: (2.0, 3.0),
         });
         let ctx = egui::Context::default();
-        let mut visuals = egui::Visuals::light();
-        visuals.panel_fill = egui::Color32::from_gray(239);
-        ctx.set_visuals(visuals);
+        ctx.set_visuals(crate::widget::palette::fusion_visuals());
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

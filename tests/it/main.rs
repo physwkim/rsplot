@@ -146,6 +146,7 @@ mod scalar_field_pick;
 mod scalar_field_plane_pan;
 mod scalar_field_properties_render;
 mod scalar_field_view_render;
+mod scaled_vertex_render;
 mod scatter2d_triangulation;
 mod scatter_default_symbol_size_render;
 mod scatter_profile;

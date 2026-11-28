@@ -46,35 +46,17 @@ fn clear_wgsl_is_valid() {
 
 #[test]
 fn curve_wgsl_is_valid() {
-    validate_wgsl(
-        "curve.wgsl",
-        concat!(
-            include_str!("shaders/axis_scale.wgsl"),
-            include_str!("shaders/curve.wgsl")
-        ),
-    );
+    validate_wgsl("curve.wgsl", include_str!("shaders/curve.wgsl"));
 }
 
 #[test]
 fn errorbars_wgsl_is_valid() {
-    validate_wgsl(
-        "errorbars.wgsl",
-        concat!(
-            include_str!("shaders/axis_scale.wgsl"),
-            include_str!("shaders/errorbars.wgsl")
-        ),
-    );
+    validate_wgsl("errorbars.wgsl", include_str!("shaders/errorbars.wgsl"));
 }
 
 #[test]
 fn fill_wgsl_is_valid() {
-    validate_wgsl(
-        "fill.wgsl",
-        concat!(
-            include_str!("shaders/axis_scale.wgsl"),
-            include_str!("shaders/fill.wgsl")
-        ),
-    );
+    validate_wgsl("fill.wgsl", include_str!("shaders/fill.wgsl"));
 }
 
 #[test]
@@ -101,13 +83,7 @@ fn image_rgba_wgsl_is_valid() {
 
 #[test]
 fn markers_wgsl_is_valid() {
-    validate_wgsl(
-        "markers.wgsl",
-        concat!(
-            include_str!("shaders/axis_scale.wgsl"),
-            include_str!("shaders/markers.wgsl")
-        ),
-    );
+    validate_wgsl("markers.wgsl", include_str!("shaders/markers.wgsl"));
 }
 
 #[test]

@@ -966,7 +966,7 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
             vec2(BOX, BOX),
         );
         let painter = ui.painter();
-        painter.rect_filled(indicator, 2.0, Color32::WHITE);
+        painter.rect_filled(indicator, 2.0, ui.visuals().extreme_bg_color);
         painter.rect_filled(
             Rect::from_min_size(indicator.min + vec2(1.0, 1.0), vec2(BOX - 2.0, 1.0)),
             0.0,
@@ -1014,7 +1014,7 @@ pub(crate) fn read_only_line_edit(ui: &mut Ui, text: &str, width: f32) -> egui::
     if ui.is_rect_visible(rect) {
         let bg = ui.visuals().panel_fill;
         let painter = ui.painter();
-        painter.rect_filled(rect, 2.0, Color32::WHITE);
+        painter.rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
         painter.rect_filled(
             Rect::from_min_size(rect.min + vec2(2.0, 1.0), vec2(width - 4.0, 1.0)),
             0.0,
@@ -1036,6 +1036,62 @@ pub(crate) fn read_only_line_edit(ui: &mut Ui, text: &str, width: f32) -> egui::
         );
     }
     response
+}
+
+/// Fusion's horizontal `QHeaderView` over `header` (measured on silx's ROI and
+/// fit tables over window 239): a vertical gradient 251 to 236, a gradient
+/// separator (210 to 199) at each of `separators` (x of the section edges, the
+/// last section has none) and a darker line (171) along the bottom edge
+/// `rule`, drawn across `line` (the whole table width).
+pub(crate) fn header_view_shapes(
+    bg: Color32,
+    header: Rect,
+    separators: &[f32],
+    rule: f32,
+    line: std::ops::Range<f32>,
+) -> Vec<egui::Shape> {
+    let mut shapes = vec![vertical_gradient(
+        header,
+        scaled(bg, 105, 100),
+        scaled(bg, 99, 100),
+    )];
+    for &x in separators {
+        shapes.push(vertical_gradient(
+            Rect::from_min_max(pos2(x, header.min.y), pos2(x + 1.0, header.max.y)),
+            scaled(bg, 88, 100),
+            scaled(bg, 83, 100),
+        ));
+    }
+    shapes.push(egui::Shape::line_segment(
+        [pos2(line.start, rule), pos2(line.end, rule)],
+        egui::Stroke::new(1.0, scaled(bg, 100, 140)),
+    ));
+    shapes
+}
+
+/// A section of Fusion's vertical `QHeaderView` (a row number), measured on
+/// silx's fit table over window 239: a gradient 250 to 233 with the 171 outline
+/// along its right and bottom edges.
+pub(crate) fn row_header_shapes(bg: Color32, section: Rect) -> Vec<egui::Shape> {
+    let outline = egui::Stroke::new(1.0, scaled(bg, 100, 140));
+    let inner = Rect::from_min_max(section.min, section.max - vec2(1.0, 1.0));
+    vec![
+        vertical_gradient(inner, scaled(bg, 250, 239), scaled(bg, 233, 239)),
+        egui::Shape::line_segment(
+            [
+                pos2(section.max.x - 0.5, section.min.y),
+                pos2(section.max.x - 0.5, section.max.y),
+            ],
+            outline,
+        ),
+        egui::Shape::line_segment(
+            [
+                pos2(section.min.x, section.max.y - 0.5),
+                pos2(section.max.x, section.max.y - 0.5),
+            ],
+            outline,
+        ),
+    ]
 }
 
 /// Thickness of a Fusion scroll bar and of its end buttons.
@@ -1739,5 +1795,36 @@ mod tests {
     #[test]
     fn unknown_name_is_none() {
         assert!(rasterize("nope", 24, false, IconMode::Normal, BG).is_none());
+    }
+
+    /// The checkbox box and the read-only line edit fill with the palette's
+    /// Base role, not a literal white.
+    #[test]
+    fn base_fill_reads_extreme_bg_color() {
+        let base = Color32::from_rgb(10, 200, 30);
+        let ctx = Context::default();
+        let mut vis = egui::Visuals::light();
+        vis.extreme_bg_color = base;
+        ctx.set_visuals(vis);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+            ..Default::default()
+        };
+        let mut checked = false;
+        let mut out = ctx.run_ui(input, |ui| {
+            fusion_checkbox(ui, &mut checked, "c");
+            read_only_line_edit(ui, "t", 100.0);
+        });
+        out.textures_delta.clear();
+        let fills: Vec<Color32> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r) => Some(r.fill),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fills.iter().filter(|&&f| f == base).count(), 2, "{fills:?}");
+        assert!(!fills.contains(&Color32::WHITE), "{fills:?}");
     }
 }

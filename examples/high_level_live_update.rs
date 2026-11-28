@@ -105,6 +105,10 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "rsplot - high-level live update",
         options,
-        Box::new(|cc| Ok(Box::new(LiveUpdateApp::new(cc)) as Box<dyn eframe::App>)),
+        Box::new(|cc| {
+            cc.egui_ctx
+                .set_visuals(rsplot::widget::palette::fusion_visuals());
+            Ok(Box::new(LiveUpdateApp::new(cc)) as Box<dyn eframe::App>)
+        }),
     )
 }

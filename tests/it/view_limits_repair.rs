@@ -53,6 +53,22 @@ fn degenerate_positive_range_expands_by_ten_percent() {
     assert!((hi - 5.5).abs() < 1e-12, "hi {hi}");
 }
 
+/// Boundary: a span narrower than a normal float32 is degenerate even though
+/// `vmax != vmin` (silx `testAxisLimitOverflow`'s `(1e-300, 2e-300)`): kept
+/// raw, the f32 projection `2 / span` is infinite and nothing draws.
+#[test]
+fn span_narrower_than_a_normal_float32_is_widened() {
+    let mut plot = widget();
+    plot.set_limits(1e-300, 2e-300, 0.0, 1.0, None);
+    assert_eq!(plot.x_limits(), (-0.1, 0.1));
+    let area = rsplot::egui::Rect::from_min_size(
+        rsplot::egui::Pos2::ZERO,
+        rsplot::egui::vec2(400.0, 300.0),
+    );
+    let ortho = plot.plot().transform(area).ortho_matrix();
+    assert!(ortho.iter().flatten().all(|v| v.is_finite()), "{ortho:?}");
+}
+
 /// Boundary: bounds outside the float32-safe window are clipped to it
 /// (`panzoom.py:54-55`), on both axes, through the all-axis setter.
 #[test]

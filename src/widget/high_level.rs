@@ -20,7 +20,7 @@ use crate::core::backend::{
 };
 use crate::core::calibration::Calibration;
 use crate::core::colormap::{Colormap, ColormapName, Normalization};
-use crate::core::items::{Baseline, ErrorBars, LineStyle, ScalarMask, Symbol, points_to_px};
+use crate::core::items::{Baseline, ErrorBars, LineStyle, ScalarMask, Symbol};
 use crate::core::marker::{Marker, MarkerConstraint, MarkerFont, MarkerKind};
 use crate::core::plot::{DataMargins, DataRange, GraphCursor, GraphGrid, Plot, PlotId};
 use crate::core::roi::{ManagedRoi, Roi, RoiInteractionMode, RoiLineStyle};
@@ -44,8 +44,8 @@ use crate::widget::icons;
 use crate::widget::interaction::{DrawEvent, DrawMode, DrawParams, MouseButton, RoiDrawKind};
 use crate::widget::plot_widget::{PlotInteractionMode, PlotResponse, PlotView};
 use crate::widget::position_info::{
-    PICK_OFFSET, SNAP_THRESHOLD_DIST, Snap, SnapItem, SnapItemKind, SnappingMode,
-    pick_filled_histogram, pick_polyline_indices, snapping_candidates,
+    SNAP_THRESHOLD_DIST, Snap, SnapItem, SnapItemKind, SnappingMode, pick_filled_histogram,
+    snapping_candidates,
 };
 use crate::widget::profile_manager::{
     AxisLabels, ImageItem, ManagedGeometry, ManagedKind, PlotLimits, ProfileData, ProfileItem,
@@ -2878,7 +2878,8 @@ fn curve_data_from_spec_hl(spec: &CurveSpec<'_>) -> CurveData {
         .with_width(spec.line_width)
         .with_line_style(spec.line_style.clone())
         .with_marker_size(spec.symbol_size)
-        .with_y_axis(spec.y_axis);
+        .with_y_axis(spec.y_axis)
+        .with_precision(spec.precision);
     if let CurveColor::PerVertex(colors) = &spec.color {
         curve = curve.with_colors(colors.to_vec());
     }
@@ -3215,6 +3216,7 @@ fn curve_spec_from_data(curve: &CurveData, alpha: f32) -> CurveSpec<'_> {
         // record's labels are preserved across this re-application path.
         x_label: None,
         y_label: None,
+        precision: curve.precision,
     }
 }
 
@@ -9654,22 +9656,12 @@ impl PlotWidget {
         });
         // silx "Other tools" group box (_BaseMaskToolsWidget.py:946-956).
         crate::widget::mask_tools::group_box(ui, "Other tools", |ui| {
-            let width = ui.available_width();
-            if ui
-                .add_enabled_ui(matches, |ui| {
-                    crate::widget::icons::push_button_sized(
-                        ui,
-                        "Mask not finite values",
-                        None,
-                        false,
-                        false,
-                        width,
-                    )
-                })
-                .inner
-                .on_hover_text("Mask Not a Number and infinite values")
-                .clicked()
-            {
+            if crate::widget::mask_tools::column_push_button(
+                ui,
+                "Mask not finite values",
+                matches,
+                "Mask Not a Number and infinite values",
+            ) {
                 mask.mask_not_finite(&pixels);
                 mask.commit();
             }
@@ -10270,11 +10262,9 @@ impl PlotWidget {
     ///   and a picked histogram snaps to its bin centre + count with
     ///   *unconditional priority* (silx `break`, PositionInfo.py:246-258),
     ///   even over a nearer curve vertex.
-    /// - A curve or scatter engages through the `±`[`PICK_OFFSET`] pick box
-    ///   (enlarged to half the marker size / line width, silx `__pickCurves`,
-    ///   BackendOpenGL.py:1290-1330), clipped into the plot area and converted
-    ///   to its own axis' data space; only the picked vertices
-    ///   ([`pick_polyline_indices`]) compete on pixel distance. The nearest
+    /// - A curve or scatter engages through the backend's curve pick
+    ///   ([`Self::pick_item`], silx `__pickCurves` + `GLPlotCurve2D.pick`);
+    ///   only the picked vertices compete on pixel distance. The nearest
     ///   picked vertex (first minimum, silx `nanargmin`) must fall within the
     ///   live radius — [`SNAP_THRESHOLD_DIST`]` × pixels_per_point` (the
     ///   `devicePixelRatio` scaling of silx :229-237), shrinking to each
@@ -10288,8 +10278,7 @@ impl PlotWidget {
     /// [`PositionInfo::ui_snapped`](crate::widget::position_info::PositionInfo::ui_snapped)).
     /// Items whose data is not retained as vertices (images, triangles,
     /// shapes, markers) classify as [`SnapItemKind::Other`] and are never
-    /// candidates; a candidate with neither a line nor a symbol is unpickable
-    /// (silx GLPlotCurve2D.pick guard, GLPlotCurve.py:1409-1416).
+    /// candidates.
     ///
     /// Returns `None` when snapping is not engaged (no `CURVE`/`SCATTER` flag),
     /// nothing picks within the radius, or no frame has been rendered yet (the
@@ -10366,74 +10355,33 @@ impl PlotWidget {
                     }
                 }
                 Some(RetainedItemData::Curve { .. } | RetainedItemData::Scatter { .. }) => {
-                    let (x, y): (&[f64], &[f64]) = match &record.data {
-                        Some(RetainedItemData::Curve { x, y }) => (x, y),
-                        Some(RetainedItemData::Scatter { x, y, .. }) => (x, y),
-                        _ => unreachable!("matched above"),
-                    };
-                    let has_line = curve.line_style != LineStyle::None;
-                    let has_symbol = curve.symbol.is_some();
-                    if !has_line && !has_symbol {
-                        continue; // Unpickable (GLPlotCurve.py:1409-1416).
-                    }
-                    // Pick-box half-extent: max(_PICK_OFFSET, markerSize / 2,
-                    // lineWidth / 2) (silx __pickCurves, BackendOpenGL.py:1290-1304).
-                    let mut offset = PICK_OFFSET;
-                    if has_symbol {
-                        offset = offset.max(f64::from(points_to_px(curve.marker_size)) / 2.0);
-                    }
-                    if has_line {
-                        offset = offset.max(f64::from(curve.width) / 2.0);
-                    }
-                    // Box corners clipped into the plot area (silx
-                    // `_mouseInPlotArea`, BackendOpenGL.py:1269-1283), then
-                    // converted to this item's axis data space (:1306-1330).
-                    let corner = |px: f64, py: f64| {
-                        let p = match self.plot_bounds_in_pixels() {
-                            Some(rect) => egui::pos2(
-                                px.clamp(f64::from(rect.min.x), f64::from(rect.max.x) - 1.0) as f32,
-                                py.clamp(f64::from(rect.min.y), f64::from(rect.max.y) - 1.0) as f32,
-                            ),
-                            None => egui::pos2(px as f32, py as f32),
-                        };
-                        self.pixel_to_data(p, axis)
-                    };
-                    let (Some((bx0, by0)), Some((bx1, by1))) = (
-                        corner(cx - offset, cy - offset),
-                        corner(cx + offset, cy + offset),
-                    ) else {
+                    // silx `item.pick` (PositionInfo.py:270): the backend's
+                    // curve pick, so snapping and clicking pick the same vertices.
+                    let Some(PickResult::CurvePoints { indices, x, y }) =
+                        self.backend.pick_item(cursor_px, record.handle)
+                    else {
                         continue;
                     };
-                    let picked = pick_polyline_indices(
-                        x,
-                        y,
-                        has_line,
-                        bx0.min(bx1),
-                        bx0.max(bx1),
-                        by0.min(by1),
-                        by0.max(by1),
-                    );
-
                     // Nearest picked vertex: first minimum within the item
                     // (silx nanargmin, PositionInfo.py:283-286), then the live
                     // radius test with ties going to the later item (:286-292).
                     let mut item_best: Option<(usize, f64)> = None;
-                    for &pi in &picked {
-                        let Some(p) = self.data_to_pixel(x[pi], y[pi], axis) else {
+                    for (k, (&px, &py)) in x.iter().zip(&y).enumerate() {
+                        let Some(p) = self.data_to_pixel(px, py, axis) else {
                             continue;
                         };
                         let (dx, dy) = (f64::from(p.x) - cx, f64::from(p.y) - cy);
                         let sq = dx * dx + dy * dy;
                         if sq.is_finite() && item_best.is_none_or(|(_, b)| sq < b) {
-                            item_best = Some((pi, sq));
+                            item_best = Some((k, sq));
                         }
                     }
-                    if let Some((pi, sq)) = item_best
+                    if let Some((k, sq)) = item_best
                         && sq <= best_sq
                     {
                         best = Some(Snap {
-                            index: pi,
-                            data: [x[pi], y[pi]],
+                            index: indices[k],
+                            data: [x[k], y[k]],
                         });
                         best_sq = sq;
                     }
@@ -10828,26 +10776,18 @@ impl PlotWidget {
         self.roi_manager = std::mem::take(&mut self.roi_manager).with_single_shot(single_shot);
     }
 
-    /// Show a compact ROI manager panel: the silx
-    /// [`RegionOfInterestTableWidget`](crate::widget::roi_manager::RegionOfInterestTableWidget),
-    /// followed by the silx `CreateRoiModeAction` buttons, a
-    /// `RoiModeSelectorAction` for the current ROI and a clear-all button.
-    /// Row edits go through the plot's owner APIs.
+    /// Show a compact ROI manager panel in silx's dock order: the
+    /// `CreateRoiModeAction` toolbar, a `RoiModeSelectorAction` for the current
+    /// ROI, the
+    /// [`RegionOfInterestTableWidget`](crate::widget::roi_manager::RegionOfInterestTableWidget)
+    /// and a clear-all button. Row edits go through the plot's owner APIs.
     ///
-    /// ROIs are created by the silx creation actions below the table, which arm
-    /// a draw on the plot; the table shows each one as it is finalized.
+    /// The creation actions arm a draw on the plot; the table shows each ROI
+    /// as it is finalized.
     pub fn show_roi_manager(&mut self, ui: &mut egui::Ui) {
-        crate::widget::roi_manager::RegionOfInterestTableWidget::ui(ui, self);
-
-        // --- silx creation actions + current-ROI mode selector ---
         let mut manager = std::mem::take(&mut self.roi_manager);
-        manager.creation_toolbar(ui, self);
+        manager.panel(ui, self, false);
         self.roi_manager = manager;
-
-        // --- clear all ---
-        if !self.backend.plot().rois.is_empty() && ui.button("Clear all").clicked() {
-            self.clear_rois();
-        }
     }
 
     pub fn pick_item(&self, p: egui::Pos2, item: ItemHandle) -> Option<PickResult> {

@@ -318,3 +318,201 @@ fn the_percentile_spin_box_has_step_arrows() {
     );
     assert!(h.query_by_label("Decrease percentile").is_some());
 }
+
+fn combo_bounds(h: &egui_kittest::Harness<'_>) -> Vec<Rect> {
+    h.get_all_by_role(rsplot::egui::accesskit::Role::ComboBox)
+        .map(|n| n.accesskit_node().raw_bounds().unwrap())
+        .collect()
+}
+
+/// silx's colormap and normalization combos are Fusion `QComboBox`es 25 px
+/// high (measured on the 352 x 499 `QDialog` capture: 171-outline rows at
+/// y = 10 and 34).
+#[test]
+fn the_name_and_normalization_combos_are_25_px_high() {
+    let h = open_dialog();
+    for r in &combo_bounds(&h)[..2] {
+        assert_eq!(r.y1 - r.y0, 25.0, "{r:?}");
+    }
+}
+
+/// `QFormLayout` spacing is 6 px: the combo tops sit at y = 10 and 41.
+#[test]
+fn form_rows_are_6_px_apart() {
+    let h = open_dialog();
+    let combos = combo_bounds(&h);
+    assert_eq!(combos[1].y0 - combos[0].y1, 6.0, "{combos:?}");
+}
+
+/// The combos start 91 px right of the caption column's left edge (silx: 101
+/// against the 10 px margin) and stretch to the same right edge.
+#[test]
+fn the_combos_start_91_px_from_the_captions_and_share_a_right_edge() {
+    let h = open_dialog();
+    let combos = combo_bounds(&h);
+    let caption = bounds(&h, "Colormap:");
+    assert_eq!(combos[0].x0 - caption.x0, 91.0, "{combos:?} {caption:?}");
+    assert_eq!(combos[1].x0, combos[0].x0);
+    assert_eq!(combos[1].x1, combos[0].x1);
+}
+
+fn min_max_fields(h: &egui_kittest::Harness<'_>) -> [Rect; 2] {
+    // Each bound is a "Toggle auto scale" button followed by its text field:
+    // return the span of the pair (silx's `_BoundaryWidget`).
+    let toggles: Vec<_> = h
+        .get_all_by_label("Toggle auto scale")
+        .map(|n| n.accesskit_node().raw_bounds().unwrap())
+        .collect();
+    let inputs: Vec<_> = h
+        .get_all_by_role(rsplot::egui::accesskit::Role::TextInput)
+        .map(|n| n.accesskit_node().raw_bounds().unwrap())
+        .collect();
+    let span = |t: Rect, i: Rect| Rect {
+        x0: t.x0.min(i.x0),
+        y0: t.y0.min(i.y0),
+        x1: t.x1.max(i.x1),
+        y1: t.y1.max(i.y1),
+    };
+    [span(toggles[0], inputs[0]), span(toggles[1], inputs[1])]
+}
+
+/// silx `_BoundaryWidget.setMinimumWidth(140)`: each Min/Max field is 140 px
+/// wide and 25 px high.
+#[test]
+fn the_min_and_max_fields_are_140_by_25() {
+    let h = open_dialog();
+    for r in min_max_fields(&h) {
+        assert_eq!((r.x1 - r.x0, r.y1 - r.y0), (140.0, 25.0), "{r:?}");
+    }
+}
+
+/// The `QGridLayout` (column stretch 1:2:1:2:1, fields at their 140 px
+/// minimum) leaves three equal gaps: before Min, between the fields, and
+/// after Max (up to the content edge, where the button row ends).
+#[test]
+fn the_min_and_max_fields_leave_three_equal_gaps() {
+    let h = open_dialog();
+    let [min, max] = min_max_fields(&h);
+    let left = bounds(&h, "Colormap:").x0;
+    let right = bounds(&h, "Close").x1;
+    let gaps = [min.x0 - left, max.x0 - min.x1, right - max.x1];
+    for g in gaps {
+        assert!((g - gaps[0]).abs() <= 1.0, "gaps {gaps:?}");
+    }
+}
+
+/// The autoscale-mode combo is a 25 px `QComboBox` 6 px right of the
+/// Autoscale button (silx capture: button 100..179, combo 186..341), stretching
+/// to the same right edge as the other combos.
+#[test]
+fn the_autoscale_mode_combo_is_25_px_high_beside_the_button() {
+    let h = open_dialog();
+    let combos = combo_bounds(&h);
+    let (mode, button) = (combos[2], bounds(&h, "Autoscale"));
+    assert_eq!(mode.y1 - mode.y0, 25.0, "{mode:?}");
+    assert_eq!(mode.x0 - button.x1, 6.0, "{mode:?} {button:?}");
+    assert_eq!(mode.x1, combos[0].x1);
+}
+
+/// silx's `_plotToolbar` column is 20 px wide and 2 px from the histogram
+/// plot, which fills the rest of the row and is 200 px high (capture: plot at
+/// x = 32 with the dialog margin at 10, right edge flush with the combos).
+#[test]
+fn the_histogram_plot_sits_22_px_in_and_spans_to_the_right_edge() {
+    let h = open_dialog();
+    let plot = h
+        .get_all_by_role(rsplot::egui::accesskit::Role::Unknown)
+        .map(|n| n.accesskit_node().raw_bounds().unwrap())
+        .find(|r| r.y1 - r.y0 == 200.0)
+        .expect("histogram plot");
+    let caption = bounds(&h, "Colormap:");
+    assert_eq!(plot.x0 - caption.x0, 22.0, "{plot:?} {caption:?}");
+    assert_eq!(plot.x1, combo_bounds(&h)[0].x1, "{plot:?}");
+}
+
+/// silx's Reset/Close are 80 x 25 `QPushButton`s and the `QFormLayout` margin
+/// is 10 px, so the content is 352 - 20 = 332 px wide.
+#[test]
+fn the_buttons_are_80_by_25_in_a_332_px_content_width() {
+    let h = open_dialog();
+    let close = bounds(&h, "Close");
+    let reset = bounds(&h, "Reset");
+    assert_eq!(
+        (close.x1 - close.x0, close.y1 - close.y0),
+        (80.0, 25.0),
+        "{close:?}"
+    );
+    assert_eq!(reset.y0, close.y0);
+    assert_eq!(close.x1 - bounds(&h, "Colormap:").x0, 332.0, "{close:?}");
+}
+
+/// silx's combos and histogram plot end at x = 338 (inclusive) while Close
+/// ends at 341: the form's field column stops 3 px short of the content edge.
+#[test]
+fn the_combos_and_plot_end_3_px_short_of_the_content_edge() {
+    let h = open_dialog();
+    let edge = bounds(&h, "Close").x1;
+    for r in combo_bounds(&h) {
+        assert_eq!(edge - r.x1, 3.0, "{r:?}");
+    }
+    let plot = h
+        .get_all_by_role(rsplot::egui::accesskit::Role::Unknown)
+        .map(|n| n.accesskit_node().raw_bounds().unwrap())
+        .find(|r| r.y1 - r.y0 == 200.0)
+        .expect("histogram plot");
+    assert_eq!(edge - plot.x1, 3.0, "{plot:?}");
+}
+
+/// silx's percentile widget is a 42 px high row (slider, ticks, spin box)
+/// under the Scale row (capture: Close 78 px below the mode combo, slider
+/// centre 27 px below it), starting at the mode combo's left edge and ending
+/// 12 px short of the content edge.
+#[test]
+fn the_percentile_row_aligns_with_the_mode_combo_and_is_42_px_high() {
+    let h = open_dialog();
+    let close = bounds(&h, "Close");
+    let mode = combo_bounds(&h)[2];
+    let slider = h
+        .get_by_role(rsplot::egui::accesskit::Role::Slider)
+        .accesskit_node()
+        .raw_bounds()
+        .unwrap();
+    let up = bounds(&h, "Increase percentile");
+    assert_eq!(close.y0 - mode.y1, 78.0, "{close:?} {mode:?}");
+    assert_eq!(
+        (slider.y0 + slider.y1) / 2.0 - mode.y1,
+        27.0,
+        "{slider:?} {mode:?}"
+    );
+    assert_eq!(slider.x0, mode.x0, "{slider:?} {mode:?}");
+    // The spin frame ends 4 px (stroke + margin) past the up button.
+    assert_eq!(close.x1 - (up.x1 + 4.0), 12.0, "{up:?} {close:?}");
+}
+
+/// Without an item to scale to, silx keeps the "Fixed scale on:" label (ink
+/// centre 64 px below the mode combo) and hides both buttons.
+#[test]
+fn the_fixed_scale_row_keeps_its_label_and_hides_the_buttons() {
+    let h = open_dialog();
+    let mode = combo_bounds(&h)[2];
+    let label = bounds(&h, "Fixed scale on:");
+    let centre = (label.y0 + label.y1) / 2.0 - mode.y1;
+    assert!(
+        (centre - 64.0).abs() <= 1.0,
+        "label centre {centre} below the mode combo"
+    );
+    assert!(h.query_by_label("Visible Area").is_none());
+    assert!(h.query_by_label("Selection").is_none());
+}
+
+/// silx sets the Min/Max captions in a 8 px `miniFont`
+/// (`ColormapDialog.py:983`), so their text rows are about 9.6 px high
+/// against 15 px for body text.
+#[test]
+fn the_min_and_max_captions_use_an_8_px_font() {
+    let h = open_dialog();
+    for caption in ["Min", "Max"] {
+        let r = bounds(&h, caption);
+        assert!((r.y1 - r.y0 - 9.6).abs() <= 0.6, "{caption} {r:?}");
+    }
+}

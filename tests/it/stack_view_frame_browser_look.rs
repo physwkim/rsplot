@@ -154,7 +154,7 @@ fn row_is_exact(h: &Harness<'_>, width: f32) {
     let first = h.get_by_label("first").rect();
     let arrow = h.get_by_label("Play options").rect();
     assert!(
-        (slider.max.x + 8.0 - first.min.x).abs() < 1.0,
+        (slider.max.x + 2.0 - first.min.x).abs() < 1.0,
         "slider {slider:?} first {first:?}"
     );
     assert!(

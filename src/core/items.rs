@@ -7,6 +7,9 @@
 //! backend API can name curve styling without `core` depending on `render`
 //! (`doc/design.md` §9 `core/items.rs`).
 
+use crate::core::curve_pick::scale_array;
+use crate::core::transform::Scale;
+
 /// Line stroke style (silx `linestyle`). Dash lengths are silx's: the named
 /// styles are lengths in points (`--` 3.7/1.6, `-.` 6.4/1.6/1/1.6, `:` 1/1.65)
 /// multiplied by the line width, and a [`LineStyle::Custom`] pattern is scaled
@@ -409,12 +412,22 @@ pub enum Baseline {
 }
 
 impl Baseline {
-    /// The baseline y values for an `n`-vertex curve, broadcasting a scalar,
-    /// relative to the f64 origin `y_offset` (see `DataOffset`).
-    pub(crate) fn values(&self, n: usize, y_offset: f64) -> Vec<f32> {
+    /// The baseline y values for an `n`-vertex curve as silx GL fills to them
+    /// (GLPlotCurve.py:1209-1220, `_Fill2D`): a scalar broadcast, scaled by
+    /// the `scale` y axis, at -38 for a value at or below 0 on a log10 one,
+    /// relative to the f64 origin `y_offset` in float32.
+    pub(crate) fn values(&self, n: usize, scale: Scale, y_offset: f64) -> Vec<f32> {
+        let stored = |v: f64| {
+            let s = if scale == Scale::Log10 && v <= 0.0 {
+                -38.0
+            } else {
+                scale_array(scale, v)
+            };
+            (s - y_offset) as f32
+        };
         match self {
-            Baseline::Scalar(v) => vec![(*v - y_offset) as f32; n],
-            Baseline::PerPoint(vs) => vs.iter().map(|&v| (v - y_offset) as f32).collect(),
+            Baseline::Scalar(v) => vec![stored(*v); n],
+            Baseline::PerPoint(vs) => vs.iter().map(|&v| stored(v)).collect(),
         }
     }
 }
@@ -567,8 +580,7 @@ impl ErrorBars {
     /// `__minMaxDataWithError` bounds). A `NaN` magnitude is preserved (numpy
     /// `clip` leaves `NaN`), so a caller wanting silx's "NaN error ⇒ no error on
     /// that side" (`__minMaxDataWithError`, `:1642-1655`) must map `NaN` to the
-    /// bare data value itself. This `f64` result is the source of truth; the GPU
-    /// [`bounds`](Self::bounds) casts it to `f32`.
+    /// bare data value itself.
     pub(crate) fn magnitudes(&self, i: usize) -> (f64, f64) {
         let (lower, upper) = match self {
             ErrorBars::Symmetric(e) => (*e, *e),
@@ -576,14 +588,6 @@ impl ErrorBars {
             ErrorBars::Asymmetric { lower, upper } => (lower[i], upper[i]),
         };
         (clip_negative_error(lower), clip_negative_error(upper))
-    }
-
-    /// The `(lower, upper)` error magnitudes at point `i` as `f32` for the GPU
-    /// error-bar geometry. Delegates to [`magnitudes`](Self::magnitudes) (the
-    /// clip/NaN owner) and casts.
-    pub(crate) fn bounds(&self, i: usize) -> (f32, f32) {
-        let (lower, upper) = self.magnitudes(i);
-        (lower as f32, upper as f32)
     }
 
     /// Panic if a per-point/asymmetric array does not match the vertex count.
@@ -653,16 +657,22 @@ mod tests {
     #[test]
     fn error_bounds_clip_negative_magnitudes_to_zero() {
         // silx `_filterNegativeValues` clips error < 0 to 0 (numpy.clip(v, 0, None)).
-        assert_eq!(ErrorBars::Symmetric(-0.5).bounds(0), (0.0, 0.0));
-        assert_eq!(ErrorBars::PerPoint(vec![-0.1, 0.3]).bounds(0), (0.0, 0.0));
-        assert_eq!(ErrorBars::PerPoint(vec![-0.1, 0.3]).bounds(1), (0.3, 0.3));
+        assert_eq!(ErrorBars::Symmetric(-0.5).magnitudes(0), (0.0, 0.0));
+        assert_eq!(
+            ErrorBars::PerPoint(vec![-0.1, 0.3]).magnitudes(0),
+            (0.0, 0.0)
+        );
+        assert_eq!(
+            ErrorBars::PerPoint(vec![-0.1, 0.3]).magnitudes(1),
+            (0.3, 0.3)
+        );
         // Asymmetric: only the negative side is clipped; the other passes through.
         assert_eq!(
             ErrorBars::Asymmetric {
                 lower: vec![-2.0],
                 upper: vec![4.0],
             }
-            .bounds(0),
+            .magnitudes(0),
             (0.0, 4.0)
         );
     }
@@ -674,9 +684,9 @@ mod tests {
             lower: vec![f64::NAN],
             upper: vec![f64::INFINITY],
         }
-        .bounds(0);
+        .magnitudes(0);
         assert!(lo.is_nan());
-        assert_eq!(hi, f32::INFINITY);
+        assert_eq!(hi, f64::INFINITY);
     }
 
     #[test]

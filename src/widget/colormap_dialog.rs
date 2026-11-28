@@ -220,6 +220,10 @@ fn normalization_icon(norm: Normalization) -> &'static str {
 
 /// A combo box whose box and list entries carry an icon (a Qt `QComboBox` with
 /// item icons): the box text is shifted right to leave room for `icon`.
+/// The `QFormLayout` field column (combos, histogram plot) stops 3 px short
+/// of the content edge that the button row reaches (silx capture: 338 vs 341).
+const FIELD_COLUMN_INSET: f32 = 3.0;
+
 fn icon_combo_box(
     ui: &mut egui::Ui,
     id_salt: &str,
@@ -237,11 +241,17 @@ fn icon_combo_box(
             ui.visuals().text_color(),
         ),
     );
-    let response = egui::ComboBox::from_id_salt(id_salt)
-        .selected_text(job)
-        .width(ui.available_width())
-        .show_ui(ui, add_items)
-        .response;
+    // A Fusion `QComboBox` is 25 px high.
+    let response = ui
+        .scope(|ui| {
+            ui.spacing_mut().interact_size.y = 25.0;
+            egui::ComboBox::from_id_salt(id_salt)
+                .selected_text(job)
+                .width(ui.available_width() - FIELD_COLUMN_INSET)
+                .show_ui(ui, add_items)
+                .response
+        })
+        .inner;
     if let Some(icon) = icon {
         let at = egui::pos2(
             response.rect.left() + ui.spacing().button_padding.x,
@@ -353,7 +363,7 @@ pub(crate) fn gamma_from_marker(pos: f64, vmin: f64, vmax: f64) -> f32 {
 /// read-only while the bound autoscales. The text is kept while editing and
 /// committed on Enter or focus loss; returns the new value when it parsed to a
 /// finite number different from `value`.
-fn bound_field(ui: &mut egui::Ui, bound: Bound, auto: bool, value: f64) -> Option<f64> {
+fn bound_field(ui: &mut egui::Ui, bound: Bound, auto: bool, value: f64, width: f32) -> Option<f64> {
     let id = ui.id().with(("cmap_bound_field", bound as u8));
     let mut text = ui
         .data(|d| d.get_temp::<String>(id))
@@ -363,7 +373,8 @@ fn bound_field(ui: &mut egui::Ui, bound: Bound, auto: bool, value: f64) -> Optio
             .id(id)
             .interactive(!auto)
             .horizontal_align(egui::Align::RIGHT)
-            .desired_width(80.0),
+            .desired_width(width)
+            .min_size(egui::vec2(width, 25.0)),
     );
     if response.has_focus() {
         ui.data_mut(|d| d.insert_temp(id, text.clone()));
@@ -432,7 +443,7 @@ impl Default for ColormapDialog {
             was_open: false,
             win: crate::widget::detached::DetachedWindow::new(
                 egui::Id::new("colormap_dialog"),
-                egui::vec2(320.0, 420.0),
+                egui::vec2(352.0, 499.0),
             ),
             open: false,
             modal: false,
@@ -461,7 +472,7 @@ impl ColormapDialog {
         Self {
             win: crate::widget::detached::DetachedWindow::new(
                 egui::Id::new(("colormap_dialog", plot)),
-                egui::vec2(320.0, 420.0),
+                egui::vec2(352.0, 499.0),
             ),
             ..Self::default()
         }
@@ -863,355 +874,425 @@ impl ColormapDialog {
 
         let signals =
             crate::widget::detached::show_detached(ctx, id, "Colormap Dialog", size, pos, |ui| {
-                // Form rows (silx ColormapDialog is a QFormLayout): fixed
-                // label column, combos stretching to the dialog width.
-                const LABEL_W: f32 = 100.0;
-                if self.no_real_data {
-                    ui.colored_label(
-                        ui.visuals().warn_fg_color,
-                        "Image data does not contain any real value",
-                    );
-                }
-                // silx `_applyColormap`: every editing control follows
-                // `colormap.isEditable()`.
-                let editable = self.colormap.editable;
-                let mut edits: Vec<(Bound, f64)> = Vec::new();
-                ui.add_enabled_ui(editable, |ui| {
-                    ui.horizontal(|ui| {
-                        crate::widget::form::label(ui, LABEL_W, "Colormap:");
-                        let current = self.name();
-                        let mut picked = None;
-                        let lut_icon = |ui: &egui::Ui, name: Option<&str>| {
-                            let colormap = name
-                                .and_then(|n| Colormap::from_name(n, 0.0, 1.0))
-                                .unwrap_or_else(|| self.build_colormap(0.0, 1.0));
-                            icons::lut_icon(ui, name.unwrap_or("custom"), &colormap.n_colors(32))
-                        };
-                        icon_combo_box(
-                            ui,
-                            "cmap_name",
-                            colormap_choice_label(current.as_deref()),
-                            Some(lut_icon(ui, current.as_deref())),
-                            |ui| {
-                                for name in colormap_choices(current.as_deref()) {
-                                    let selected = current.as_deref() == Some(name.as_str());
-                                    let entry = egui::Button::image_and_text(
-                                        lut_icon(ui, Some(&name)),
-                                        colormap_choice_label(Some(&name)),
-                                    )
-                                    .selected(selected);
-                                    if ui.add(entry).clicked() && !selected {
-                                        picked = Some(name);
-                                    }
-                                }
-                            },
+                // The root panel leaves 7 px; `QFormLayout` margin is 10.
+                egui::Frame::new().inner_margin(3.0).show(ui, |ui| {
+                    // Form rows (silx ColormapDialog is a QFormLayout): fixed
+                    // label column, combos stretching to the dialog width.
+                    const LABEL_W: f32 = 85.0;
+                    // `QFormLayout` spacing.
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                    if self.no_real_data {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            "Image data does not contain any real value",
                         );
-                        if let Some(name) = picked
-                            && self.set_name(&name)
-                        {
-                            changed = true;
-                        }
-                    });
-
-                    ui.horizontal(|ui| {
-                        crate::widget::form::label(ui, LABEL_W, "Normalization:");
-                        let prev_norm = self.normalization;
-                        icon_combo_box(
-                            ui,
-                            "cmap_norm",
-                            normalization_label(self.normalization).to_owned(),
-                            icons::combo_icon(ui, normalization_icon(self.normalization)),
-                            |ui| {
-                                for (norm, label) in NORMALIZATIONS {
-                                    let entry =
-                                        match icons::combo_icon(ui, normalization_icon(norm)) {
-                                            Some(image) => {
-                                                egui::Button::image_and_text(image, label)
-                                            }
-                                            None => egui::Button::new(label),
-                                        };
-                                    if ui.add(entry.selected(self.normalization == norm)).clicked()
-                                    {
-                                        self.normalization = norm;
-                                    }
-                                }
-                            },
-                        );
-                        if self.normalization != prev_norm {
-                            changed = true;
-                        }
-                    });
-
-                    // silx `_gammaSpinBox`: always listed, enabled for Gamma only.
-                    ui.horizontal(|ui| {
-                        let caption = crate::widget::form::label(ui, LABEL_W, "Gamma:").id;
-                        let prev = self.gamma;
-                        ui.add_enabled_ui(self.normalization == Normalization::Gamma, |ui| {
-                            // silx _gammaSpinBox: setDecimals(4),
-                            // setRange(0.01, 100.0) (ColormapDialog.py:945-951).
-                            crate::widget::mask_tools::spin_box_by(
+                    }
+                    // silx `_applyColormap`: every editing control follows
+                    // `colormap.isEditable()`.
+                    let editable = self.colormap.editable;
+                    let mut edits: Vec<(Bound, f64)> = Vec::new();
+                    // Left edge of the autoscale-mode combo: the percentile
+                    // widget below starts there.
+                    let mut mode_left = 0.0;
+                    ui.add_enabled_ui(editable, |ui| {
+                        ui.horizontal(|ui| {
+                            crate::widget::form::label(ui, LABEL_W, "Colormap:");
+                            let current = self.name();
+                            let mut picked = None;
+                            let lut_icon = |ui: &egui::Ui, name: Option<&str>| {
+                                let colormap = name
+                                    .and_then(|n| Colormap::from_name(n, 0.0, 1.0))
+                                    .unwrap_or_else(|| self.build_colormap(0.0, 1.0));
+                                icons::lut_icon(
+                                    ui,
+                                    name.unwrap_or("custom"),
+                                    &colormap.n_colors(32),
+                                )
+                            };
+                            icon_combo_box(
                                 ui,
-                                &mut self.gamma,
-                                &crate::widget::mask_tools::SpinSpec {
-                                    range: GAMMA_RANGE.0..=GAMMA_RANGE.1,
-                                    decimals: Some(4),
-                                    step: gamma_step,
-                                    caption,
-                                    tooltip: "Gamma correction exponent",
-                                    up_label: "Increase gamma",
-                                    down_label: "Decrease gamma",
+                                "cmap_name",
+                                colormap_choice_label(current.as_deref()),
+                                Some(lut_icon(ui, current.as_deref())),
+                                |ui| {
+                                    for name in colormap_choices(current.as_deref()) {
+                                        let selected = current.as_deref() == Some(name.as_str());
+                                        let entry = egui::Button::image_and_text(
+                                            lut_icon(ui, Some(&name)),
+                                            colormap_choice_label(Some(&name)),
+                                        )
+                                        .selected(selected);
+                                        if ui.add(entry).clicked() && !selected {
+                                            picked = Some(name);
+                                        }
+                                    }
                                 },
                             );
-                        });
-                        if self.gamma != prev {
-                            changed = true;
-                        }
-                    });
-
-                    // NaN color picker (silx Colormap.setNaNColor): the RGBA shown
-                    // for Not-A-Number samples. The picker round-trips through an
-                    // egui Color32 (unmultiplied sRGBA) so the stored bytes match the
-                    // colormap's `nan_color` exactly.
-                    ui.horizontal(|ui| {
-                        crate::widget::form::label(ui, LABEL_W, "NaN color:");
-                        let [r, g, b, a] = self.nan_color;
-                        let mut color = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
-                        if ui.color_edit_button_srgba(&mut color).changed() {
-                            self.nan_color = color.to_array();
-                            changed = true;
-                        }
-                    });
-                });
-
-                // Data-distribution histogram behind the colormap range (silx
-                // ColormapDialog histogram mode). Only shown when a histogram is
-                // available (user-set or auto-derived from the active image).
-                if self.histogram.is_some() || self.data_range.is_some() {
-                    // silx `_plotToolbar`: a vertical toolbar of two exclusive
-                    // 8 px icon actions at the left of the histogram plot,
-                    // 2 px apart (`plotBoxLayout.setSpacing(2)`).
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            for (mode, icon, tooltip) in [
-                                (
-                                    DisplayMode::Range,
-                                    "colormap-range",
-                                    "Display the data range within the colormap range. \
-                                     A fast data processing have to be done.",
-                                ),
-                                (
-                                    DisplayMode::Histogram,
-                                    "colormap-histogram",
-                                    "Display the data histogram within the colormap range. \
-                                     A slow data processing have to be done. ",
-                                ),
-                            ] {
-                                let checked = self.display_mode == mode;
-                                if icons::icon_button_sized(ui, icon, 8.0, checked, true, tooltip)
-                                    .clicked()
-                                {
-                                    self.display_mode = mode;
-                                }
+                            if let Some(name) = picked
+                                && self.set_name(&name)
+                            {
+                                changed = true;
                             }
                         });
-                        changed |= self.draw_histogram_panel(ui);
-                    });
-                }
 
-                ui.add_enabled_ui(editable, |ui| {
-                    // silx range row: "Min" and "Max" captions over their
-                    // `_BoundaryWidget`s, side by side. Each bound has its own
-                    // toggle and a value field that is disabled while that bound
-                    // autoscales, so "pin vmax, let vmin track the data" and its
-                    // inverse are representable.
-                    ui.columns(2, |cols| {
-                        for (col, bound) in cols.iter_mut().zip([Bound::Min, Bound::Max]) {
-                            let (caption, auto, value) = if bound == Bound::Min {
-                                ("Min", &mut self.vmin_auto, self.vmin)
-                            } else {
-                                ("Max", &mut self.vmax_auto, self.vmax)
-                            };
-                            col.vertical_centered(|ui| ui.label(caption));
-                            col.horizontal(|ui| {
-                                // silx `_BoundaryWidget._autoToggleAction`: a leading
-                                // scale-auto / scale-fixed icon toggles the bound.
-                                let icon = if *auto { "scale-auto" } else { "scale-fixed" };
-                                if icons::icon_button_sized(
+                        ui.horizontal(|ui| {
+                            crate::widget::form::label(ui, LABEL_W, "Normalization:");
+                            let prev_norm = self.normalization;
+                            icon_combo_box(
+                                ui,
+                                "cmap_norm",
+                                normalization_label(self.normalization).to_owned(),
+                                icons::combo_icon(ui, normalization_icon(self.normalization)),
+                                |ui| {
+                                    for (norm, label) in NORMALIZATIONS {
+                                        let entry =
+                                            match icons::combo_icon(ui, normalization_icon(norm)) {
+                                                Some(image) => {
+                                                    egui::Button::image_and_text(image, label)
+                                                }
+                                                None => egui::Button::new(label),
+                                            };
+                                        if ui
+                                            .add(entry.selected(self.normalization == norm))
+                                            .clicked()
+                                        {
+                                            self.normalization = norm;
+                                        }
+                                    }
+                                },
+                            );
+                            if self.normalization != prev_norm {
+                                changed = true;
+                            }
+                        });
+
+                        // silx `_gammaSpinBox`: always listed, enabled for Gamma only.
+                        ui.horizontal(|ui| {
+                            let caption = crate::widget::form::label(ui, LABEL_W, "Gamma:").id;
+                            let prev = self.gamma;
+                            ui.add_enabled_ui(self.normalization == Normalization::Gamma, |ui| {
+                                // silx _gammaSpinBox: setDecimals(4),
+                                // setRange(0.01, 100.0) (ColormapDialog.py:945-951).
+                                crate::widget::mask_tools::spin_box_by(
                                     ui,
-                                    icon,
-                                    16.0,
-                                    false,
-                                    true,
-                                    "Toggle auto scale",
-                                )
-                                .clicked()
-                                {
-                                    *auto = !*auto;
-                                    changed = true;
-                                }
-                                if let Some(edited) = bound_field(ui, bound, *auto, value) {
-                                    edits.push((bound, edited));
+                                    &mut self.gamma,
+                                    &crate::widget::mask_tools::SpinSpec {
+                                        range: GAMMA_RANGE.0..=GAMMA_RANGE.1,
+                                        decimals: Some(4),
+                                        step: gamma_step,
+                                        caption,
+                                        tooltip: "Gamma correction exponent",
+                                        up_label: "Increase gamma",
+                                        down_label: "Decrease gamma",
+                                    },
+                                );
+                            });
+                            if self.gamma != prev {
+                                changed = true;
+                            }
+                        });
+
+                        // NaN color picker (silx Colormap.setNaNColor): the RGBA shown
+                        // for Not-A-Number samples. The picker round-trips through an
+                        // egui Color32 (unmultiplied sRGBA) so the stored bytes match the
+                        // colormap's `nan_color` exactly.
+                        ui.horizontal(|ui| {
+                            crate::widget::form::label(ui, LABEL_W, "NaN color:");
+                            let [r, g, b, a] = self.nan_color;
+                            let mut color = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+                            if ui.color_edit_button_srgba(&mut color).changed() {
+                                self.nan_color = color.to_array();
+                                changed = true;
+                            }
+                        });
+                    });
+
+                    // Data-distribution histogram behind the colormap range (silx
+                    // ColormapDialog histogram mode). Only shown when a histogram is
+                    // available (user-set or auto-derived from the active image).
+                    if self.histogram.is_some() || self.data_range.is_some() {
+                        // silx `_plotToolbar`: a vertical toolbar of two exclusive
+                        // 8 px icon actions at the left of the histogram plot,
+                        // 2 px apart (`plotBoxLayout.setSpacing(2)`).
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            ui.vertical(|ui| {
+                                ui.set_min_width(20.0);
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                for (mode, icon, tooltip) in [
+                                    (
+                                        DisplayMode::Range,
+                                        "colormap-range",
+                                        "Display the data range within the colormap range. \
+                                     A fast data processing have to be done.",
+                                    ),
+                                    (
+                                        DisplayMode::Histogram,
+                                        "colormap-histogram",
+                                        "Display the data histogram within the colormap range. \
+                                     A slow data processing have to be done. ",
+                                    ),
+                                ] {
+                                    let checked = self.display_mode == mode;
+                                    if icons::icon_button_sized(
+                                        ui, icon, 8.0, checked, true, tooltip,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.display_mode = mode;
+                                    }
                                 }
                             });
-                        }
-                    });
-                    for (bound, value) in edits.drain(..) {
-                        self.edit_bound(bound, value);
-                        changed = true;
+                            changed |= self.draw_histogram_panel(ui);
+                        });
                     }
 
-                    // silx "Scale:" row: the `_AutoScaleButton`, checked when both
-                    // bounds autoscale, beside the autoscale mode combo; the
-                    // percentile slider below is enabled for Percentile only.
-                    ui.horizontal(|ui| {
-                        crate::widget::form::label(ui, LABEL_W, "Scale:");
-                        let both = self.vmin_auto && self.vmax_auto;
-                        if icons::push_button(ui, "Autoscale", None, both, false)
-                            .on_hover_text("Enable/disable the autoscale for both min and max")
-                            .clicked()
-                        {
-                            self.set_all_auto(!both);
+                    ui.add_enabled_ui(editable, |ui| {
+                        // silx range row: "Min" and "Max" captions over their
+                        // `_BoundaryWidget`s, side by side. Each bound has its own
+                        // toggle and a value field that is disabled while that bound
+                        // autoscales, so "pin vmax, let vmin track the data" and its
+                        // inverse are representable.
+                        // The `QGridLayout` columns stretch 1:2:1:2:1 but each field
+                        // holds its 140 px minimum, so the rest splits into three
+                        // equal gaps.
+                        const FIELD_W: f32 = 140.0;
+                        let gap = ((ui.available_width() - 2.0 * FIELD_W) / 3.0).max(0.0);
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.add_space(gap);
+                            for bound in [Bound::Min, Bound::Max] {
+                                let (caption, auto, value) = if bound == Bound::Min {
+                                    ("Min", &mut self.vmin_auto, self.vmin)
+                                } else {
+                                    ("Max", &mut self.vmax_auto, self.vmax)
+                                };
+                                ui.add_space(if bound == Bound::Max { gap } else { 0.0 });
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(FIELD_W, 0.0),
+                                    egui::Layout::top_down(egui::Align::Center),
+                                    |ui| {
+                                        // silx `miniFont`: `setPixelSize(8)`.
+                                        ui.label(egui::RichText::new(caption).size(8.0));
+                                        ui.spacing_mut().interact_size.y = 25.0;
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                            // silx `_BoundaryWidget._autoToggleAction`: a leading
+                                            // scale-auto / scale-fixed icon toggles the bound.
+                                            let icon =
+                                                if *auto { "scale-auto" } else { "scale-fixed" };
+                                            let toggle = icons::icon_button_sized(
+                                                ui,
+                                                icon,
+                                                16.0,
+                                                false,
+                                                true,
+                                                "Toggle auto scale",
+                                            );
+                                            if toggle.clicked() {
+                                                *auto = !*auto;
+                                                changed = true;
+                                            }
+                                            let width = FIELD_W
+                                                - toggle.rect.width()
+                                                - ui.spacing().item_spacing.x;
+                                            if let Some(edited) =
+                                                bound_field(ui, bound, *auto, value, width)
+                                            {
+                                                edits.push((bound, edited));
+                                            }
+                                        });
+                                    },
+                                );
+                            }
+                        });
+                        for (bound, value) in edits.drain(..) {
+                            self.edit_bound(bound, value);
                             changed = true;
                         }
-                        let prev_mode = self.colormap.autoscale_mode;
-                        egui::ComboBox::from_id_salt("cmap_autoscale_mode")
-                            .selected_text(self.colormap.autoscale_mode.label())
-                            .width(ui.available_width())
-                            .show_ui(ui, |ui| {
-                                for mode in AutoscaleMode::ALL {
-                                    ui.selectable_value(
-                                        &mut self.colormap.autoscale_mode,
-                                        mode,
-                                        mode.label(),
-                                    );
-                                }
-                            })
-                            .response
-                            .on_hover_text(autoscale_mode_tooltip(self.colormap.autoscale_mode));
-                        if self.colormap.autoscale_mode != prev_mode {
-                            changed = true;
-                        }
-                    });
-                });
-                // silx `ColormapPercentilesWidget`: a slider with tracking
-                // off and tick marks below, beside a `QSpinBox` holding the
-                // same saturation; the colormap follows on release.
-                ui.add_enabled_ui(
-                    self.colormap.autoscale_mode == AutoscaleMode::Percentile,
-                    |ui| {
+
+                        // silx "Scale:" row: the `_AutoScaleButton`, checked when both
+                        // bounds autoscale, beside the autoscale mode combo; the
+                        // percentile slider below is enabled for Percentile only.
                         ui.horizontal(|ui| {
-                            ui.add_space(LABEL_W);
-                            let mut saturation = self.saturation_drag.unwrap_or(self.saturation());
-                            // Leave room for the spin box (measured 61 px) and its gap.
-                            ui.spacing_mut().slider_width =
-                                (ui.available_width() - 61.0 - ui.spacing().item_spacing.x)
-                                    .max(50.0);
-                            let slider = ui
-                                .vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 0.0;
-                                    let slider = ui.add(
-                                        egui::Slider::new(&mut saturation, 0..=100)
-                                            .show_value(false),
-                                    );
-                                    percentile_tick_marks(ui, slider.rect);
-                                    slider
+                            crate::widget::form::label(ui, LABEL_W, "Scale:");
+                            let both = self.vmin_auto && self.vmax_auto;
+                            if icons::push_button(ui, "Autoscale", None, both, false)
+                                .on_hover_text("Enable/disable the autoscale for both min and max")
+                                .clicked()
+                            {
+                                self.set_all_auto(!both);
+                                changed = true;
+                            }
+                            let prev_mode = self.colormap.autoscale_mode;
+                            // A Fusion `QComboBox` is 25 px high.
+                            let mode_response = ui
+                                .scope(|ui| {
+                                    ui.spacing_mut().interact_size.y = 25.0;
+                                    egui::ComboBox::from_id_salt("cmap_autoscale_mode")
+                                        .selected_text(self.colormap.autoscale_mode.label())
+                                        .width(ui.available_width() - FIELD_COLUMN_INSET)
+                                        .show_ui(ui, |ui| {
+                                            for mode in AutoscaleMode::ALL {
+                                                ui.selectable_value(
+                                                    &mut self.colormap.autoscale_mode,
+                                                    mode,
+                                                    mode.label(),
+                                                );
+                                            }
+                                        })
+                                        .response
                                 })
-                                .inner;
-                            // silx `ColormapPercentilesWidget._spinBox`: a QSpinBox.
-                            let spin = crate::widget::mask_tools::spin_box(
-                                ui,
-                                &mut saturation,
-                                0..=100,
-                                slider.id,
-                                "Percentile",
-                                "Increase percentile",
-                                "Decrease percentile",
-                            );
-                            if slider.dragged() {
-                                self.saturation_drag = Some(saturation);
-                            } else {
-                                let released = self.saturation_drag.take().is_some();
-                                if (released || slider.changed() || spin.changed())
-                                    && saturation != self.saturation()
-                                {
-                                    self.set_saturation(saturation);
-                                    changed = true;
+                                .inner
+                                .on_hover_text(autoscale_mode_tooltip(
+                                    self.colormap.autoscale_mode,
+                                ));
+                            mode_left = mode_response.rect.left();
+                            if self.colormap.autoscale_mode != prev_mode {
+                                changed = true;
+                            }
+                        });
+                    });
+                    // silx `ColormapPercentilesWidget`: a slider with tracking
+                    // off and tick marks below, beside a `QSpinBox` holding the
+                    // same saturation; the colormap follows on release.
+                    ui.add_enabled_ui(
+                        self.colormap.autoscale_mode == AutoscaleMode::Percentile,
+                        |ui| {
+                            // silx's percentile widget: a 42 px high row whose
+                            // slider centre is 21 px and spin box top 10 px
+                            // below the row top, ending 12 px short of the edge.
+                            ui.horizontal_top(|ui| {
+                                ui.add_space(mode_left - ui.cursor().left());
+                                let mut saturation =
+                                    self.saturation_drag.unwrap_or(self.saturation());
+                                // Leave room for the spin box (measured 61 px) and its gap.
+                                ui.spacing_mut().slider_width = (ui.available_width()
+                                    - 61.0
+                                    - ui.spacing().item_spacing.x
+                                    - 12.0)
+                                    .max(50.0);
+                                let slider = ui
+                                    .vertical(|ui| {
+                                        ui.set_min_height(42.0);
+                                        ui.spacing_mut().item_spacing.y = 0.0;
+                                        ui.add_space(12.0);
+                                        let slider = ui.add(
+                                            egui::Slider::new(&mut saturation, 0..=100)
+                                                .show_value(false),
+                                        );
+                                        percentile_tick_marks(ui, slider.rect);
+                                        slider
+                                    })
+                                    .inner;
+                                // silx `ColormapPercentilesWidget._spinBox`: a QSpinBox.
+                                let spin = ui
+                                    .vertical(|ui| {
+                                        ui.add_space(10.0);
+                                        ui.horizontal(|ui| {
+                                            crate::widget::mask_tools::spin_box(
+                                                ui,
+                                                &mut saturation,
+                                                0..=100,
+                                                slider.id,
+                                                "Percentile",
+                                                "Increase percentile",
+                                                "Decrease percentile",
+                                            )
+                                        })
+                                        .inner
+                                    })
+                                    .inner;
+                                if slider.dragged() {
+                                    self.saturation_drag = Some(saturation);
+                                } else {
+                                    let released = self.saturation_drag.take().is_some();
+                                    if (released || slider.changed() || spin.changed())
+                                        && saturation != self.saturation()
+                                    {
+                                        self.set_saturation(saturation);
+                                        changed = true;
+                                    }
                                 }
+                            });
+                        },
+                    );
+
+                    // "Fixed scale on:" (silx `_visibleAreaButton` /
+                    // `_selectedAreaButton`, ColormapDialog.py:1009-1028), shown
+                    // only with an item to scale to (`_syncScaleToButtonsEnabled`);
+                    // the `QFormLayout` label stays whatever the buttons do.
+                    let scale_to = source.visible_bounds.is_some()
+                        && source.pixels.is_some()
+                        && self.colormap.editable;
+                    ui.horizontal(|ui| {
+                        ui.label("Fixed scale on:");
+                        if scale_to {
+                            if icons::push_button(ui, "Visible Area", None, false, false).clicked()
+                            {
+                                scale_visible = true;
                             }
-                        });
-                    },
-                );
-
-                // "Fixed scale on:" (silx `_visibleAreaButton` /
-                // `_selectedAreaButton`, ColormapDialog.py:1009-1028), shown
-                // only with an item to scale to (`_syncScaleToButtonsEnabled`);
-                // the `QFormLayout` label stays whatever the buttons do.
-                let scale_to = source.visible_bounds.is_some()
-                    && source.pixels.is_some()
-                    && self.colormap.editable;
-                ui.horizontal(|ui| {
-                    ui.label("Fixed scale on:");
-                    if scale_to {
-                        if icons::push_button(ui, "Visible Area", None, false, false).clicked() {
-                            scale_visible = true;
-                        }
-                        let label = if self.selecting {
-                            "Draw Area..."
-                        } else {
-                            "Selection"
-                        };
-                        if icons::push_button(
-                            ui,
-                            label,
-                            Some("add-shape-rectangle"),
-                            self.selecting,
-                            false,
-                        )
-                        .clicked()
-                        {
-                            self.selecting = !self.selecting;
-                        }
-                    }
-                });
-                if !scale_to {
-                    self.selecting = false;
-                }
-
-                ui.horizontal(|ui| {
-                    if self.modal {
-                        if icons::push_button(ui, "OK", None, false, false).clicked() {
-                            self.accept();
-                        }
-                        if icons::push_button(ui, "Cancel", None, false, false).clicked() {
-                            changed |= self.reject();
-                        }
-                    } else {
-                        // silx `QDialogButtonBox(Close | Reset)`: Reset then
-                        // Close, each with its icon; Close is the default
-                        // button (`setDefault(True)`), so it takes the focus
-                        // when the dialog opens and Enter presses it.
-                        let modified = self.is_modified();
-                        let button =
-                            |ui: &mut egui::Ui, icon: &'static str, text: &str, default: bool| {
-                                icons::push_button(ui, text, Some(icon), false, default)
+                            let label = if self.selecting {
+                                "Draw Area..."
+                            } else {
+                                "Selection"
                             };
-                        ui.add_enabled_ui(modified && self.colormap.editable, |ui| {
-                            if button(ui, "dialog-reset", "Reset", false).clicked() {
-                                changed |= self.reset();
+                            if icons::push_button(
+                                ui,
+                                label,
+                                Some("add-shape-rectangle"),
+                                self.selecting,
+                                false,
+                            )
+                            .clicked()
+                            {
+                                self.selecting = !self.selecting;
                             }
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let close = button(ui, "dialog-close", "Close", true);
-                            if just_opened {
-                                close.request_focus();
-                            }
-                            if close.clicked() {
+                        }
+                    });
+                    if !scale_to {
+                        self.selecting = false;
+                    }
+
+                    ui.horizontal(|ui| {
+                        if self.modal {
+                            if icons::push_button(ui, "OK", None, false, false).clicked() {
                                 self.accept();
                             }
-                        });
-                    }
+                            if icons::push_button(ui, "Cancel", None, false, false).clicked() {
+                                changed |= self.reject();
+                            }
+                        } else {
+                            // silx `QDialogButtonBox(Close | Reset)`: Reset then
+                            // Close, each with its icon; Close is the default
+                            // button (`setDefault(True)`), so it takes the focus
+                            // when the dialog opens and Enter presses it.
+                            let modified = self.is_modified();
+                            let button = |ui: &mut egui::Ui,
+                                          icon: &'static str,
+                                          text: &str,
+                                          default: bool| {
+                                icons::push_button(ui, text, Some(icon), false, default)
+                            };
+                            ui.add_enabled_ui(modified && self.colormap.editable, |ui| {
+                                if button(ui, "dialog-reset", "Reset", false).clicked() {
+                                    changed |= self.reset();
+                                }
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let close = button(ui, "dialog-close", "Close", true);
+                                    if just_opened {
+                                        close.request_focus();
+                                    }
+                                    if close.clicked() {
+                                        self.accept();
+                                    }
+                                },
+                            );
+                        }
+                    });
                 });
             });
 
@@ -1396,13 +1477,16 @@ impl ColormapDialog {
         self.fill_histogram_plot(bars, edges, refit);
 
         let response = ui
-            .allocate_ui(egui::vec2(ui.available_width(), 200.0), |ui| {
-                PlotView::new().show_with_interaction(
-                    ui,
-                    &mut self.histogram_plot,
-                    PlotInteractionMode::Select,
-                )
-            })
+            .allocate_ui(
+                egui::vec2(ui.available_width() - FIELD_COLUMN_INSET, 200.0),
+                |ui| {
+                    PlotView::new().show_with_interaction(
+                        ui,
+                        &mut self.histogram_plot,
+                        PlotInteractionMode::Select,
+                    )
+                },
+            )
             .inner;
         self.histogram_height_px = f64::from(response.transform.area.height()).max(1.0);
         #[cfg(test)]
@@ -1773,6 +1857,15 @@ mod tests {
     use super::*;
 
     // ── Item 1: NaN color control ───────────────────────────────────────────
+
+    /// silx `ColormapDialog` opens at its layout size, 352 x 499 (measured on
+    /// the `QDialog` capture), for a standalone dialog and one built per plot.
+    #[test]
+    fn dialog_opens_at_silx_size() {
+        let want = egui::vec2(352.0, 499.0);
+        assert_eq!(ColormapDialog::new().win.size(), want);
+        assert_eq!(ColormapDialog::for_plot(1).win.size(), want);
+    }
 
     #[test]
     fn nan_color_defaults_to_silx_transparent_white() {
