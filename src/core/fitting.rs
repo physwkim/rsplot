@@ -1953,8 +1953,7 @@ fn largest_peak(seeds: &[f64]) -> Option<(f64, f64, f64)> {
 
 /// Seed for [`gaussian_model`]: `[height, centroid, fwhm]`.
 pub fn estimate_gaussian(x: &[f64], y: &[f64], flags: &FitConstraintFlags) -> Option<Vec<f64>> {
-    let (h, c, f) = estimate_height_position_fwhm_with(x, y, flags)?;
-    Some(vec![h, c, f])
+    PeakModel::Gaussian.estimate(x, y, flags)
 }
 
 /// Seed for [`gaussian_area_model`]: `[area, centroid, fwhm]`.
@@ -1966,9 +1965,7 @@ pub fn estimate_gaussian_area(
     y: &[f64],
     flags: &FitConstraintFlags,
 ) -> Option<Vec<f64>> {
-    let (h, c, f) = estimate_height_position_fwhm_with(x, y, flags)?;
-    let area = (2.0 * std::f64::consts::PI).sqrt() * h * f / fwhm_to_sigma_factor();
-    Some(vec![area, c, f])
+    PeakModel::GaussianArea.estimate(x, y, flags)
 }
 
 /// Seed for [`lorentzian_model`]: `[height, centroid, fwhm]`.
@@ -1976,16 +1973,14 @@ pub fn estimate_gaussian_area(
 /// Same height/position/fwhm seed as Gaussian (silx `estimate_lorentz` reuses
 /// `estimate_height_position_fwhm` without converting height).
 pub fn estimate_lorentzian(x: &[f64], y: &[f64], flags: &FitConstraintFlags) -> Option<Vec<f64>> {
-    let (h, c, f) = estimate_height_position_fwhm_with(x, y, flags)?;
-    Some(vec![h, c, f])
+    PeakModel::Lorentzian.estimate(x, y, flags)
 }
 
 /// Seed for [`pseudo_voigt_model`]: `[height, centroid, fwhm, eta]`.
 ///
 /// Eta seeds to 0.5, mirroring silx `estimate_pvoigt` (`newpar.append(0.5)`).
 pub fn estimate_pseudo_voigt(x: &[f64], y: &[f64], flags: &FitConstraintFlags) -> Option<Vec<f64>> {
-    let (h, c, f) = estimate_height_position_fwhm_with(x, y, flags)?;
-    Some(vec![h, c, f, 0.5])
+    PeakModel::PseudoVoigt.estimate(x, y, flags)
 }
 
 /// Seed for [`lorentzian_area_model`]: `[area, centroid, fwhm]`.
@@ -1996,9 +1991,7 @@ pub fn estimate_lorentzian_area(
     y: &[f64],
     flags: &FitConstraintFlags,
 ) -> Option<Vec<f64>> {
-    let (h, c, f) = estimate_height_position_fwhm_with(x, y, flags)?;
-    let area = h * f * 0.5 * std::f64::consts::PI;
-    Some(vec![area, c, f])
+    PeakModel::LorentzianArea.estimate(x, y, flags)
 }
 
 /// Seed for [`split_gaussian_model`]: `[height, centroid, fwhm1, fwhm2]`.
@@ -2009,8 +2002,7 @@ pub fn estimate_split_gaussian(
     y: &[f64],
     flags: &FitConstraintFlags,
 ) -> Option<Vec<f64>> {
-    let (h, c, f) = estimate_height_position_fwhm_with(x, y, flags)?;
-    Some(vec![h, c, f, f])
+    PeakModel::SplitGaussian.estimate(x, y, flags)
 }
 
 /// Seed for [`split_lorentzian_model`]: `[height, centroid, fwhm1, fwhm2]`.
@@ -2022,8 +2014,7 @@ pub fn estimate_split_lorentzian(
     y: &[f64],
     flags: &FitConstraintFlags,
 ) -> Option<Vec<f64>> {
-    let (h, c, f) = estimate_height_position_fwhm_with(x, y, flags)?;
-    Some(vec![h, c, f, f])
+    PeakModel::SplitLorentzian.estimate(x, y, flags)
 }
 
 /// Seed for [`pseudo_voigt_area_model`]: `[area, centroid, fwhm, eta]`.
@@ -2038,11 +2029,7 @@ pub fn estimate_pseudo_voigt_area(
     y: &[f64],
     flags: &FitConstraintFlags,
 ) -> Option<Vec<f64>> {
-    let (h, c, f) = estimate_height_position_fwhm_with(x, y, flags)?;
-    let lorentz_area = h * f * 0.5 * std::f64::consts::PI;
-    let gauss_area = (h * f / fwhm_to_sigma_factor()) * (2.0 * std::f64::consts::PI).sqrt();
-    let area = 0.5 * lorentz_area + 0.5 * gauss_area;
-    Some(vec![area, c, f, 0.5])
+    PeakModel::AreaPseudoVoigt.estimate(x, y, flags)
 }
 
 /// Seed for [`split_pseudo_voigt_model`]:
@@ -2054,8 +2041,7 @@ pub fn estimate_split_pseudo_voigt(
     y: &[f64],
     flags: &FitConstraintFlags,
 ) -> Option<Vec<f64>> {
-    let (h, c, f) = estimate_height_position_fwhm_with(x, y, flags)?;
-    Some(vec![h, c, f, f, 0.5])
+    PeakModel::SplitPseudoVoigt.estimate(x, y, flags)
 }
 
 /// Seed for [`split_pseudo_voigt2_model`]:
@@ -2067,8 +2053,7 @@ pub fn estimate_split_pseudo_voigt2(
     y: &[f64],
     flags: &FitConstraintFlags,
 ) -> Option<Vec<f64>> {
-    let (h, c, f) = estimate_height_position_fwhm_with(x, y, flags)?;
-    Some(vec![h, c, f, f, 0.5, 0.5])
+    PeakModel::SplitPseudoVoigt2.estimate(x, y, flags)
 }
 
 /// `numpy.convolve(y, kernel, mode="valid")`: the kernel is applied reversed,
@@ -2250,90 +2235,143 @@ pub fn estimate_slit(x: &[f64], y: &[f64], flags: &FitConstraintFlags) -> Option
     Some(vec![height, position, fwhm, beamfwhm])
 }
 
-/// Seed and constraints for [`hypermet_model`]: `[area, position, fwhm,
-/// st_area_r, st_slope_r, lt_area_r, lt_slope_r, step_height_r]`,
-/// as silx `estimate_ahypermet` (fittheories.py:823-980) for one peak.
-///
-/// A tail whose Gaussian area (height for the step), times `Yscaling`, is
-/// under its threshold — or whose `HypermetTails` bit is clear — is seeded 0
-/// and [`Constraint::Fixed`]; otherwise it is seeded at its `Initial*` ratio
-/// and [`Constraint::Quoted`] to `[Min*, Max*]`. Area and FWHM are positive
-/// under their switches and the position is quoted to the seed +- `delta`
-/// FWHMs. As in silx these hypermet constraints ignore `NoConstraintsFlag`.
-/// `Yscaling` takes its fixed value; automatic scaling counts as 1.
+/// Seed and constraints for [`hypermet_model`]: one `[area, position, fwhm,
+/// st_area_r, st_slope_r, lt_area_r, lt_slope_r, step_height_r]` group per
+/// peak found with the default search ([`estimate_hypermet_peaks`]).
 pub fn estimate_hypermet(
     x: &[f64],
     y: &[f64],
     flags: &FitConstraintFlags,
 ) -> Option<(Vec<f64>, Vec<Constraint>)> {
-    let (height, position, fwhm) = estimate_height_position_fwhm_with(x, y, flags)?;
-    let area = height * fwhm / fwhm_to_sigma_factor() * (2.0 * std::f64::consts::PI).sqrt();
+    let search_fwhm = crate::core::peaks::guess_fwhm(y);
+    estimate_hypermet_peaks(x, y, search_fwhm, DEFAULT_FIT_SENSITIVITY, flags)
+}
+
+/// silx `estimate_ahypermet` (fittheories.py:823-980) for every peak of
+/// [`estimate_multi_gaussian`].
+///
+/// A tail whose Gaussian area (height for the step), times `Yscaling`, is
+/// under its threshold — or whose `HypermetTails` bit is clear — is seeded 0
+/// and [`Constraint::Fixed`]; otherwise it is seeded at its `Initial*` ratio
+/// and [`Constraint::Quoted`] to `[Min*, Max*]`. Area and FWHM are positive
+/// under their switches. As in silx these constraints ignore
+/// `NoConstraintsFlag`, every peak but the main (highest) one has its tail
+/// ratios tied to the main peak's under `SameSlopeRatio`/`SameAreaRatio`, and
+/// the quoted position window is `delta` FWHMs of the *last* peak around each
+/// peak's seed (silx reuses its loop variable). `Yscaling` takes its fixed
+/// value; automatic scaling counts as 1.
+pub fn estimate_hypermet_peaks(
+    x: &[f64],
+    y: &[f64],
+    search_fwhm: f64,
+    sensitivity: f64,
+    flags: &FitConstraintFlags,
+) -> Option<(Vec<f64>, Vec<Constraint>)> {
+    if x.len() != y.len() || x.len() < 3 {
+        return None;
+    }
+    let (seeds, seed_cons) = estimate_multi_gaussian(x, y, search_fwhm, sensitivity, flags)?;
+    let npeaks = seeds.len() / 3;
     let cfg = &flags.hypermet;
     let yscaling = match flags.yscaling {
         crate::core::peaks::YScaling::Fixed(v) if v != 0.0 => v,
         _ => 1.0,
     };
+    // The peak whose FWHM stays free under SameFwhm, else the highest one.
+    let mut main_peak = 0;
+    if !flags.no_constraints && flags.same_fwhm {
+        for i in 0..npeaks {
+            if !matches!(seed_cons[3 * i + 2], Constraint::Factor { .. }) {
+                main_peak = i;
+            }
+        }
+    }
+    for i in 0..npeaks {
+        if seeds[3 * i] > seeds[3 * main_peak] {
+            main_peak = i;
+        }
+    }
     let enabled = |bit: u8| cfg.tails == 0 || cfg.tails & bit != 0;
     let (g_term, st_term, lt_term, step_term) = (enabled(1), enabled(2), enabled(4), enabled(8));
-    let mut p = vec![area, position, fwhm];
-    let mut c = vec![Constraint::Free; 8];
-    if !g_term {
-        c[..3].fill(Constraint::Fixed);
-    }
-    let ratio =
-        |c: &mut [Constraint], below: bool, t: &HypermetTail, step: bool, p: &mut Vec<f64>| {
+    let mut p = Vec::with_capacity(8 * npeaks);
+    let mut c = vec![Constraint::Free; 8 * npeaks];
+    for i in 0..npeaks {
+        let (height, position, fwhm) = (seeds[3 * i], seeds[3 * i + 1], seeds[3 * i + 2]);
+        let area = height * fwhm / fwhm_to_sigma_factor() * (2.0 * std::f64::consts::PI).sqrt();
+        p.extend([area, position, fwhm]);
+        let cons = &mut c[8 * i..8 * i + 8];
+        if !g_term {
+            cons[..3].fill(Constraint::Fixed);
+        }
+        let mut tail = |range: std::ops::Range<usize>, below: bool, t: &HypermetTail| {
+            let slope = range.len() == 2;
             if below {
-                p.extend(if step { vec![0.0] } else { vec![0.0, 0.0] });
-                c.fill(Constraint::Fixed);
+                p.extend(std::iter::repeat_n(0.0, range.len()));
+                cons[range].fill(Constraint::Fixed);
             } else {
                 p.push(t.initial_area_ratio);
-                c[0] = Constraint::Quoted {
+                cons[range.start] = Constraint::Quoted {
                     min: t.min_area_ratio,
                     max: t.max_area_ratio,
                 };
-                if !step {
+                if slope {
                     p.push(t.initial_slope_ratio);
-                    c[1] = Constraint::Quoted {
+                    cons[range.start + 1] = Constraint::Quoted {
                         min: t.min_slope_ratio,
                         max: t.max_slope_ratio,
                     };
                 }
             }
         };
-    ratio(
-        &mut c[3..5],
-        area * yscaling < cfg.short_tail.min_gauss || !st_term,
-        &cfg.short_tail,
-        false,
-        &mut p,
-    );
-    ratio(
-        &mut c[5..7],
-        area * yscaling < cfg.long_tail.min_gauss || !lt_term,
-        &cfg.long_tail,
-        false,
-        &mut p,
-    );
-    ratio(
-        &mut c[7..8],
-        height * yscaling < cfg.step_tail.min_gauss || !step_term,
-        &cfg.step_tail,
-        true,
-        &mut p,
-    );
+        tail(
+            3..5,
+            area * yscaling < cfg.short_tail.min_gauss || !st_term,
+            &cfg.short_tail,
+        );
+        tail(
+            5..7,
+            area * yscaling < cfg.long_tail.min_gauss || !lt_term,
+            &cfg.long_tail,
+        );
+        tail(
+            7..8,
+            height * yscaling < cfg.step_tail.min_gauss || !step_term,
+            &cfg.step_tail,
+        );
+    }
+    let tie = |reference: usize| Constraint::Factor {
+        reference,
+        factor: 1.0,
+    };
     if g_term {
-        if flags.positive_height_area {
-            c[0] = Constraint::Positive;
+        let last_fwhm = seeds[3 * npeaks - 1];
+        for i in 0..npeaks {
+            if flags.positive_height_area {
+                c[8 * i] = Constraint::Positive;
+            }
+            if flags.positive_fwhm {
+                c[8 * i + 2] = Constraint::Positive;
+            }
+            if flags.same_fwhm && i != main_peak {
+                c[8 * i + 2] = tie(8 * main_peak + 2);
+            }
+            if cfg.quoted_position {
+                let delta = cfg.delta_position_fwhm_units * last_fwhm;
+                c[8 * i + 1] = Constraint::Quoted {
+                    min: p[8 * i + 1] - delta,
+                    max: p[8 * i + 1] + delta,
+                };
+            }
         }
-        if flags.positive_fwhm {
-            c[2] = Constraint::Positive;
+    }
+    for i in (0..npeaks).filter(|&i| i != main_peak) {
+        if cfg.same_slope_ratio {
+            c[8 * i + 4] = tie(8 * main_peak + 4);
+            c[8 * i + 6] = tie(8 * main_peak + 6);
         }
-        if cfg.quoted_position {
-            let delta = cfg.delta_position_fwhm_units * fwhm;
-            c[1] = Constraint::Quoted {
-                min: position - delta,
-                max: position + delta,
-            };
+        if cfg.same_area_ratio {
+            c[8 * i + 3] = tie(8 * main_peak + 3);
+            c[8 * i + 5] = tie(8 * main_peak + 5);
         }
     }
     Some((p, c))
@@ -2341,7 +2379,7 @@ pub fn estimate_hypermet(
 
 /// Seed for [`hypermet_model`] ([`estimate_hypermet`]).
 pub fn estimate_ahypermet(x: &[f64], y: &[f64], flags: &FitConstraintFlags) -> Option<Vec<f64>> {
-    estimate_hypermet(x, y, flags).map(|(p, _)| p)
+    PeakModel::Hypermet.estimate(x, y, flags)
 }
 
 // ---------------------------------------------------------------------------
@@ -2405,12 +2443,30 @@ impl PeakModel {
         }
     }
 
-    /// The per-parameter constraints silx's estimators return for this model
-    /// under `flags` (fittheories.py:420-452 and the per-theory conversions):
-    /// height/area `Positive`, centre `Quoted` to the data's x range, every
-    /// FWHM `Positive`, eta `Quoted(0, 1)`; tails and polynomial
-    /// coefficients stay `Free`. `NoConstraintsFlag` frees all but
-    /// eta, which silx quotes regardless.
+    /// Whether the model is a sum of peaks, one parameter group per peak
+    /// found by the peak search (silx's peak theories: everything but the
+    /// step, slit, atan and polynomial ones).
+    pub fn is_multi_peak(self) -> bool {
+        !matches!(
+            self,
+            PeakModel::StepDown
+                | PeakModel::StepUp
+                | PeakModel::Slit
+                | PeakModel::AtanStepUp
+                | PeakModel::Polynomial2
+                | PeakModel::Polynomial3
+                | PeakModel::Polynomial4
+                | PeakModel::Polynomial5
+        )
+    }
+
+    /// The per-parameter constraints silx's estimators return for one
+    /// parameter group of this model under `flags` (fittheories.py:420-452
+    /// and the per-theory conversions): height/area `Positive`, centre
+    /// `Quoted` to the data's x range, every FWHM `Positive`, eta
+    /// `Quoted(0, 1)`; tails and polynomial coefficients stay `Free`.
+    /// `NoConstraintsFlag` frees all but eta, which silx quotes regardless.
+    /// [`Self::estimate_peaks`] gives the constraints of every found peak.
     pub fn estimate_constraints(
         self,
         flags: &FitConstraintFlags,
@@ -2444,6 +2500,90 @@ impl PeakModel {
                 _ => Constraint::Free,
             })
             .collect()
+    }
+
+    /// Initial parameters and constraints for this model (silx `estimate_*`).
+    ///
+    /// A multi-peak model runs the peak search once
+    /// ([`estimate_multi_gaussian`]) and expands each found `(height,
+    /// position, fwhm)` into the model's own parameter group, so the result
+    /// holds one group per peak. Height/area is `Positive`, the centre
+    /// `Quoted` to the data's x range, every FWHM `Positive` or tied to the
+    /// largest peak's under `SameFwhmFlag`, eta `Quoted(0, 1)` under
+    /// `QuotedEtaFlag` (even with `NoConstraintsFlag`, fittheories.py:620),
+    /// and everything else `Free`. The other models give their single group.
+    pub fn estimate_peaks(
+        self,
+        x: &[f64],
+        y: &[f64],
+        search_fwhm: f64,
+        sensitivity: f64,
+        flags: &FitConstraintFlags,
+    ) -> Option<(Vec<f64>, Vec<Constraint>)> {
+        if self == PeakModel::Hypermet {
+            return estimate_hypermet_peaks(x, y, search_fwhm, sensitivity, flags);
+        }
+        if !self.is_multi_peak() {
+            let p = self.estimate_single(x, y, flags)?;
+            let cons = self.estimate_constraints(flags, x, y);
+            return Some((p, cons));
+        }
+        if x.len() != y.len() || x.len() < 3 {
+            return None;
+        }
+        let (triples, tcons) = estimate_multi_gaussian(x, y, search_fwhm, sensitivity, flags)?;
+        let names = self.param_names();
+        let g = names.len();
+        let peaks = triples.len() / 3;
+        let mut params = Vec::with_capacity(g * peaks);
+        let mut cons = Vec::with_capacity(g * peaks);
+        for k in 0..peaks {
+            let (h, c, f) = (triples[3 * k], triples[3 * k + 1], triples[3 * k + 2]);
+            params.extend(self.peak_group(h, c, f));
+            for (j, name) in names.iter().enumerate() {
+                cons.push(match name.as_str() {
+                    "Height" | "Area" => tcons[3 * k],
+                    "Position" => tcons[3 * k + 1],
+                    "FWHM" | "LowFWHM" | "HighFWHM" => match tcons[3 * k + 2] {
+                        // The tie points at the same parameter of the
+                        // largest peak, whose group is `g` long.
+                        Constraint::Factor { reference, factor } => Constraint::Factor {
+                            reference: g * ((reference - 2) / 3) + j,
+                            factor,
+                        },
+                        other => other,
+                    },
+                    "Eta" | "LowEta" | "HighEta" if flags.quoted_eta => {
+                        Constraint::Quoted { min: 0.0, max: 1.0 }
+                    }
+                    _ => Constraint::Free,
+                });
+            }
+        }
+        Some((params, cons))
+    }
+
+    /// One peak's parameter group from the searched `(height, position,
+    /// fwhm)`: silx `estimate_agauss`/`alorentz`/`apvoigt` convert the height
+    /// to an area, the split models start both widths equal, eta starts 0.5.
+    fn peak_group(self, h: f64, c: f64, f: f64) -> Vec<f64> {
+        let pi = std::f64::consts::PI;
+        match self {
+            PeakModel::GaussianArea => {
+                vec![(2.0 * pi).sqrt() * h * f / fwhm_to_sigma_factor(), c, f]
+            }
+            PeakModel::LorentzianArea => vec![h * f * 0.5 * pi, c, f],
+            PeakModel::AreaPseudoVoigt => {
+                let lorentz = h * f * 0.5 * pi;
+                let gauss = (h * f / fwhm_to_sigma_factor()) * (2.0 * pi).sqrt();
+                vec![0.5 * lorentz + 0.5 * gauss, c, f, 0.5]
+            }
+            PeakModel::PseudoVoigt => vec![h, c, f, 0.5],
+            PeakModel::SplitGaussian | PeakModel::SplitLorentzian => vec![h, c, f, f],
+            PeakModel::SplitPseudoVoigt => vec![h, c, f, f, 0.5],
+            PeakModel::SplitPseudoVoigt2 => vec![h, c, f, f, 0.5, 0.5],
+            _ => vec![h, c, f],
+        }
     }
 
     /// Display name for this model.
@@ -2549,8 +2689,36 @@ impl PeakModel {
         }
     }
 
-    /// Evaluate this model over `x` with the given parameter vector.
+    /// Parameter names for a vector of `n` parameters: a multi-peak model's
+    /// group names repeat per peak with the 1-based peak number appended
+    /// (silx `Height1`, `Position1`, ..., `Height2`, ...).
+    pub fn param_names_for(self, n: usize) -> Vec<String> {
+        let group = self.param_names();
+        if !self.is_multi_peak() {
+            return group;
+        }
+        (0..n / group.len())
+            .flat_map(|k| group.iter().map(move |name| format!("{name}{}", k + 1)))
+            .collect()
+    }
+
+    /// Evaluate this model over `x` with the given parameter vector: the sum
+    /// of one kernel per peak group for a multi-peak model.
     pub fn eval(self, x: &[f64], params: &[f64]) -> Vec<f64> {
+        if !self.is_multi_peak() {
+            return self.eval_group(x, params);
+        }
+        let mut y = vec![0.0; x.len()];
+        for group in params.chunks_exact(self.param_names().len()) {
+            for (acc, v) in y.iter_mut().zip(self.eval_group(x, group)) {
+                *acc += v;
+            }
+        }
+        y
+    }
+
+    /// The kernel of one parameter group.
+    fn eval_group(self, x: &[f64], params: &[f64]) -> Vec<f64> {
         match self {
             PeakModel::Gaussian => gaussian_model(x, params),
             PeakModel::GaussianArea => gaussian_area_model(x, params),
@@ -2576,24 +2744,21 @@ impl PeakModel {
         }
     }
 
-    /// Estimate an initial parameter vector for this model from the data.
+    /// Estimate an initial parameter vector for this model from the data,
+    /// with the default peak search ([`Self::estimate_peaks`]).
     pub fn estimate(self, x: &[f64], y: &[f64], flags: &FitConstraintFlags) -> Option<Vec<f64>> {
+        let search_fwhm = crate::core::peaks::guess_fwhm(y);
+        self.estimate_peaks(x, y, search_fwhm, DEFAULT_FIT_SENSITIVITY, flags)
+            .map(|(p, _)| p)
+    }
+
+    /// The step, slit and polynomial estimators (one group, no peak search).
+    fn estimate_single(self, x: &[f64], y: &[f64], flags: &FitConstraintFlags) -> Option<Vec<f64>> {
         match self {
-            PeakModel::Gaussian => estimate_gaussian(x, y, flags),
-            PeakModel::GaussianArea => estimate_gaussian_area(x, y, flags),
-            PeakModel::SplitGaussian => estimate_split_gaussian(x, y, flags),
-            PeakModel::Lorentzian => estimate_lorentzian(x, y, flags),
-            PeakModel::LorentzianArea => estimate_lorentzian_area(x, y, flags),
-            PeakModel::SplitLorentzian => estimate_split_lorentzian(x, y, flags),
-            PeakModel::PseudoVoigt => estimate_pseudo_voigt(x, y, flags),
-            PeakModel::AreaPseudoVoigt => estimate_pseudo_voigt_area(x, y, flags),
-            PeakModel::SplitPseudoVoigt => estimate_split_pseudo_voigt(x, y, flags),
-            PeakModel::SplitPseudoVoigt2 => estimate_split_pseudo_voigt2(x, y, flags),
             PeakModel::StepDown => estimate_stepdown(x, y, flags),
             PeakModel::StepUp => estimate_stepup(x, y, flags),
             PeakModel::Slit => estimate_slit(x, y, flags),
             PeakModel::AtanStepUp => estimate_atan_stepup(x, y, flags),
-            PeakModel::Hypermet => estimate_ahypermet(x, y, flags),
             // silx `estimate_poly`: `numpy.polyfit(x, y, degree)`, coefficients
             // highest-power-first (exact least-squares; the LM then confirms it).
             PeakModel::Polynomial2
@@ -2603,6 +2768,7 @@ impl PeakModel {
                 let degree = self.poly_degree().expect("polynomial variant");
                 crate::core::background::polyfit(x, y, degree)
             }
+            _ => unreachable!("multi-peak models estimate through estimate_peaks"),
         }
     }
 }
@@ -2831,6 +2997,12 @@ pub struct HypermetConfig {
     pub quoted_position: bool,
     /// `DeltaPositionFwhmUnits`.
     pub delta_position_fwhm_units: f64,
+    /// `SameSlopeRatioFlag`: every other peak's tail slope ratios follow the
+    /// main peak's.
+    pub same_slope_ratio: bool,
+    /// `SameAreaRatioFlag`: every other peak's tail area ratios follow the
+    /// main peak's.
+    pub same_area_ratio: bool,
 }
 
 impl Default for HypermetConfig {
@@ -2866,6 +3038,8 @@ impl Default for HypermetConfig {
             },
             quoted_position: true,
             delta_position_fwhm_units: 0.5,
+            same_slope_ratio: true,
+            same_area_ratio: true,
         }
     }
 }
@@ -5867,28 +6041,39 @@ mod tests {
     }
 
     #[test]
-    fn single_peak_estimators_seed_the_largest_silx_peak() {
-        // silx FitTheories.estimate_* (ref15.py): the peak estimators return
-        // one triple per found peak; the single-peak models take the largest
-        // (height 15.07 @ 6.999); no background parameter.
+    fn peak_estimators_seed_every_silx_peak() {
+        // silx FitTheories.estimate_* (ref15.py): one group per found peak,
+        // the second (largest) being height 15.07 @ 6.999; no background.
         let (xs, ys, _, _) = silx_two_peak_data();
         let (h, c, f) = (15.066349056063551, 6.9992154871985255, 1.43084860303766);
         let got = estimate_height_position_fwhm(&xs, &ys).unwrap();
         assert_close(&[got.0, got.1, got.2], &[h, c, f]);
+        let flags = FitConstraintFlags::default();
+        let last = |p: Vec<f64>, n: usize| p[p.len() - n..].to_vec();
+        for (p, n) in [
+            (estimate_gaussian_area(&xs, &ys, &flags).unwrap(), 3),
+            (estimate_lorentzian_area(&xs, &ys, &flags).unwrap(), 3),
+            (estimate_pseudo_voigt_area(&xs, &ys, &flags).unwrap(), 4),
+            (estimate_split_pseudo_voigt2(&xs, &ys, &flags).unwrap(), 6),
+        ] {
+            assert_eq!(p.len(), 2 * n, "{p:?}");
+            assert!((p[1] - 3.0).abs() < 0.1, "{p:?}");
+            let _ = last(p, n);
+        }
         assert_close(
-            &estimate_gaussian_area(&xs, &ys, &FitConstraintFlags::default()).unwrap(),
+            &last(estimate_gaussian_area(&xs, &ys, &flags).unwrap(), 3),
             &[22.947422875943293, c, f],
         );
         assert_close(
-            &estimate_lorentzian_area(&xs, &ys, &FitConstraintFlags::default()).unwrap(),
+            &last(estimate_lorentzian_area(&xs, &ys, &flags).unwrap(), 3),
             &[33.86270021047822, c, f],
         );
         assert_close(
-            &estimate_pseudo_voigt_area(&xs, &ys, &FitConstraintFlags::default()).unwrap(),
+            &last(estimate_pseudo_voigt_area(&xs, &ys, &flags).unwrap(), 4),
             &[28.405061543210756, c, f, 0.5],
         );
         assert_close(
-            &estimate_split_pseudo_voigt2(&xs, &ys, &FitConstraintFlags::default()).unwrap(),
+            &last(estimate_split_pseudo_voigt2(&xs, &ys, &flags).unwrap(), 6),
             &[h, c, f, f, 0.5, 0.5],
         );
     }
