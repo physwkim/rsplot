@@ -453,3 +453,10 @@ fn naming_the_stack_leaves_the_title_until_the_next_update() {
     frame(&mut v, 0.2);
     assert_eq!(v.graph_title(), Some("scan z=1"));
 }
+
+/// silx `StackView` never turns `keepDataAspectRatio` on: the image fills the
+/// frame.
+#[test]
+fn the_image_fills_the_frame_by_default() {
+    assert!(!view().is_keep_data_aspect_ratio());
+}

@@ -19440,7 +19440,6 @@ impl StackView {
         let mut inner = Plot2D::new(render_state, id);
         // silx `StackView` passes `position=None` to its `PlotWindow`.
         inner.set_position_visible(false);
-        inner.set_keep_data_aspect_ratio(true);
         inner.set_graph_cursor(true);
         inner.inner.image_profile_tools = false;
         inner.inner.toolbar_kind = ToolbarKind::Stack;
