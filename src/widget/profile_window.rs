@@ -571,6 +571,14 @@ impl ProfileWindow {
         }
     }
 
+    /// The legends of the curves the window shows, in draw order.
+    pub fn curve_legends(&self) -> Vec<String> {
+        self.curve_handles
+            .iter()
+            .filter_map(|&h| self.plot.item_legend(h).map(str::to_string))
+            .collect()
+    }
+
     /// Is the window currently open?
     pub fn is_open(&self) -> bool {
         self.open

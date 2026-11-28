@@ -571,20 +571,32 @@ pub fn irregular_grid_triangles(
 /// `(px, py)`, mirroring silx `Scatter.pick`'s IRREGULAR_GRID branch
 /// (items/scatter.py:810-813: picked vertex `// 4`).
 ///
-/// `mesh` is the triangle mesh built by [`irregular_grid_triangles`]. The first
-/// triangle whose interior (with a tiny edge tolerance) contains the cursor maps
-/// to its source point via `triangle_index / 2` (each point owns two triangles).
+/// `mesh` is the triangle mesh built by [`irregular_grid_triangles`]. Among the
+/// vertices of every triangle containing the cursor, the one furthest from it
+/// (silx `GLPlotTriangles.pick`) maps to its source point via `vertex / 4`.
 /// Returns `None` when the cursor lies outside every cell.
 #[must_use]
 pub fn irregular_grid_pick(mesh: &Triangles, px: f64, py: f64) -> Option<usize> {
-    for (t, tri) in mesh.indices.iter().enumerate() {
-        let v = |i: usize| [mesh.x[i], mesh.y[i]];
-        let (a, b, c) = (v(tri[0] as usize), v(tri[1] as usize), v(tri[2] as usize));
+    let v = |i: u32| (mesh.x[i as usize], mesh.y[i as usize]);
+    let mut hit: Vec<u32> = Vec::new();
+    for tri in &mesh.indices {
+        let [a, b, c] = tri.map(|i| [mesh.x[i as usize], mesh.y[i as usize]]);
         if barycentric(a, b, c, [px, py]).is_some() {
-            return Some(t / 2);
+            hit.extend_from_slice(tri);
         }
     }
-    None
+    hit.sort_unstable();
+    hit.dedup();
+    // GLPlotTriangles.pick: furthest vertex first; numpy's flipped argsort
+    // gives ties to the later vertex.
+    let dist = |i: u32| {
+        let (x, y) = v(i);
+        (x - px).powi(2) + (y - py).powi(2)
+    };
+    let furthest = hit
+        .into_iter()
+        .reduce(|best, i| if dist(i) >= dist(best) { i } else { best })?;
+    Some(furthest as usize / 4)
 }
 
 /// Barycentric coordinates of point `p` within triangle `(a, b, c)`.
@@ -775,9 +787,9 @@ impl GridImage {
     }
 
     /// The grid cell `(row, col)` containing data coordinates `(x, y)`, or `None`
-    /// when the point falls outside the image. Mirrors a backend image pick:
-    /// `col = ⌊(x − ox) / sx⌋`, `row = ⌊(y − oy) / sy⌋`, bounds-checked against
-    /// the shape. A negative scale (a reversed-bounds regular grid) is handled —
+    /// when the point falls outside the image. Mirrors silx `GLPlotImage.pick`:
+    /// `col = int((x − ox) / sx)`, `row = int((y − oy) / sy)`, with the upper
+    /// edge included (so `col == cols` there). A negative scale (a reversed-bounds regular grid) is handled —
     /// numerator and scale flip sign together so the cell index stays in range.
     #[must_use]
     pub fn cell(&self, x: f64, y: f64) -> Option<(usize, usize)> {
@@ -788,7 +800,8 @@ impl GridImage {
 /// Map data coordinates `(x, y)` to the row-major grid cell `(row, col)` for a
 /// grid of `shape` (rows, cols) placed at `origin` with per-axis `scale`, or
 /// `None` when the point is outside the grid or `scale` is zero / non-finite.
-/// Shared by [`GridImage::cell`] and [`BinnedStatistic::pick`].
+/// The far edge is inside, as in silx `GLPlotImage.pick`, and maps to
+/// `row == rows` / `col == cols`. Shared by [`GridImage::cell`] and [`BinnedStatistic::pick`].
 fn grid_cell(
     shape: (usize, usize),
     origin: (f64, f64),
@@ -800,18 +813,23 @@ fn grid_cell(
     if sx == 0.0 || sy == 0.0 {
         return None;
     }
-    let cf = (x - origin.0) / sx;
-    let rf = (y - origin.1) / sy;
-    if !cf.is_finite() || !rf.is_finite() || cf < 0.0 || rf < 0.0 {
+    // GLPlotImage.pick: inclusive `xMin <= x <= xMax` bounds, then `int()`
+    // truncation, so the far edge yields row/col == shape.
+    let span = |o: f64, s: f64, n: usize| {
+        let far = o + s * n as f64;
+        (o.min(far), o.max(far))
+    };
+    let (x_min, x_max) = span(origin.0, sx, shape.1);
+    let (y_min, y_max) = span(origin.1, sy, shape.0);
+    if !(x_min..=x_max).contains(&x) || !(y_min..=y_max).contains(&y) {
         return None;
     }
-    let col = cf.floor() as usize;
-    let row = rf.floor() as usize;
-    if row < shape.0 && col < shape.1 {
-        Some((row, col))
-    } else {
-        None
+    let cf = ((x - origin.0) / sx).trunc();
+    let rf = ((y - origin.1) / sy).trunc();
+    if !cf.is_finite() || !rf.is_finite() {
+        return None;
     }
+    Some((rf as usize, cf as usize))
 }
 
 /// The scatter point index for a [`crate::core::scatter_viz`]
@@ -2123,6 +2141,31 @@ mod tests {
     // --- mode-specific picking (silx Scatter.pick) --------------------------
 
     #[test]
+    fn regular_grid_pick_includes_the_upper_edge_like_glplotimage() {
+        // GLPlotImage.pick accepts xMin <= x <= xMax and returns int((x-ox)/sx),
+        // so the right edge gives column == cols (row-major: the next row's
+        // first index) and an edge past the last point gives no pick.
+        let image = GridImage {
+            data: vec![0.0; 6],
+            shape: (2, 3),
+            origin: (0.0, 0.0),
+            scale: (1.0, 1.0),
+        };
+        assert_eq!(
+            regular_grid_pick(&image, GridMajorOrder::Row, 6, 3.0, 0.5),
+            Some(3)
+        );
+        assert_eq!(
+            regular_grid_pick(&image, GridMajorOrder::Row, 6, 2.5, 2.0),
+            None
+        );
+        assert_eq!(
+            regular_grid_pick(&image, GridMajorOrder::Row, 6, 3.5, 0.5),
+            None
+        );
+    }
+
+    #[test]
     fn regular_grid_pick_row_major_maps_cell_to_index() {
         // 2 rows x 3 cols, row-major, unit scale at origin (0,0); 6 points.
         let image = GridImage {
@@ -2341,6 +2384,20 @@ mod tests {
         assert_eq!(irregular_grid_pick(&mesh, 1.0, 1.0), Some(3));
         // Far outside every cell -> no pick.
         assert_eq!(irregular_grid_pick(&mesh, 10.0, 10.0), None);
+    }
+
+    #[test]
+    fn irregular_grid_pick_on_a_shared_edge_takes_the_furthest_vertex() {
+        // silx GLPlotTriangles.pick sorts the unique vertices of every hit
+        // triangle furthest first and Scatter.pick takes `// 4` of the first, so
+        // a cursor on the edge shared by cells 0 and 1 resolves by distance
+        // (here a tie, which numpy's flipped argsort gives to the later vertex),
+        // not by which triangle comes first.
+        let x = [0.0, 1.0, 0.0, 1.0];
+        let y = [0.0, 0.0, 1.0, 1.0];
+        let mesh = irregular_grid_triangles(&x, &y, &[Color32::RED; 4], &GridParameters::default())
+            .expect("buildable grid");
+        assert_eq!(irregular_grid_pick(&mesh, 0.5, 0.0), Some(1));
     }
 
     #[test]

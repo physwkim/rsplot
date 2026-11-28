@@ -119,6 +119,8 @@ pub enum PlotDataError {
     /// An extent or bounding box needs finite bounds with `min <= max` (silx
     /// `_BaseExtent.setRange` / `BoundingRect.setBounds`).
     InvalidRange { min: f64, max: f64 },
+    /// An RGB(A) image has 3 or 4 channels (silx `ImageRgba.setData`).
+    ImageChannels { channels: usize },
 }
 
 impl fmt::Display for PlotDataError {
@@ -146,6 +148,9 @@ impl fmt::Display for PlotDataError {
             }
             Self::InvalidRange { min, max } => {
                 write!(f, "range [{min}, {max}] is not finite with min <= max")
+            }
+            Self::ImageChannels { channels } => {
+                write!(f, "an RGB(A) image has 3 or 4 channels, got {channels}")
             }
         }
     }
@@ -594,49 +599,86 @@ pub enum PlotEvent {
     /// A draggable marker was moved, either by an on-screen drag or by
     /// [`PlotWidget::set_marker_position`] (silx `markerMoving` /
     /// `markerMoved`). `handle` identifies the moved marker; read its new
-    /// position with [`PlotWidget::marker_position`].
-    MarkerMoved { handle: ItemHandle },
+    /// position with [`PlotWidget::marker_position`]. `cursor` / `pixel` are the
+    /// pointer's data and pixel position of an on-screen drag (silx
+    /// `markerMoving` `x`, `y`, `xpixel`, `ypixel`); `None` for a programmatic
+    /// move.
+    MarkerMoved {
+        handle: ItemHandle,
+        cursor: Option<(f64, f64)>,
+        pixel: Option<(f32, f32)>,
+    },
     /// A draggable marker's drag began this frame (silx `beginDrag`). The drag
     /// lifecycle is `MarkerDragStarted` → `MarkerMoved`×N → `MarkerDragFinished`;
     /// the first [`Self::MarkerMoved`] arrives on the same frame. Read the
     /// position with [`PlotWidget::marker_position`].
     MarkerDragStarted { handle: ItemHandle },
     /// A draggable marker's drag ended this frame, i.e. the button was released
-    /// (silx `endDrag` `markerMoved`). The marker's final position is already
-    /// persisted; read it with [`PlotWidget::marker_position`].
-    MarkerDragFinished { handle: ItemHandle },
+    /// (silx `endDrag` `markerMoved`, `prepareMarkerSignal`): `label`, the
+    /// `draggable` / `selectable` flags and the final `marker` data position
+    /// (`None` on the axis a line marker leaves free).
+    MarkerDragFinished {
+        handle: ItemHandle,
+        label: Option<String>,
+        draggable: bool,
+        selectable: bool,
+        marker: (Option<f64>, Option<f64>),
+    },
+    /// A selectable marker was clicked (silx `markerClicked`,
+    /// `prepareMarkerSignal`). `label` is the marker's legend, `draggable` /
+    /// `selectable` its flags, `marker` its data position (`None` on the axis a
+    /// line marker does not constrain) and `pixel` the cursor position. silx's
+    /// `x` / `y` equal `marker` for this event, so they are not repeated.
+    MarkerClicked {
+        handle: ItemHandle,
+        button: MouseButton,
+        label: Option<String>,
+        draggable: bool,
+        selectable: bool,
+        marker: (Option<f64>, Option<f64>),
+        pixel: (f32, f32),
+    },
     /// A curve was clicked (silx `curveClicked`). `handle` identifies the
-    /// curve; `index`/`x`/`y` locate the nearest picked vertex; `button` is the
-    /// mouse button used.
+    /// curve; `indices` are all vertices picked (inside the pick box, or the
+    /// lower end of a crossing segment) with their data coordinates `xdata` /
+    /// `ydata`; `button` is the mouse button used. `cursor` / `pixel` are the
+    /// click position in data and pixel space (silx `x`, `y`, `xpixel`,
+    /// `ypixel`).
     CurveClicked {
         handle: ItemHandle,
-        index: usize,
-        x: f64,
-        y: f64,
+        indices: Vec<usize>,
+        xdata: Vec<f64>,
+        ydata: Vec<f64>,
         button: MouseButton,
+        cursor: (f64, f64),
+        pixel: (f32, f32),
     },
     /// An image was clicked (silx `imageClicked`). `col`/`row` are the picked
-    /// pixel column and row.
+    /// pixel column and row; `cursor` / `pixel` as for [`Self::CurveClicked`].
     ImageClicked {
         handle: ItemHandle,
         col: u32,
         row: u32,
         button: MouseButton,
+        cursor: (f64, f64),
+        pixel: (f32, f32),
     },
     /// A non-indexed overlay item (marker, scatter, or shape) was clicked (silx
     /// `markerClicked` and the generic item-pick path). Identify its kind with
-    /// [`PlotWidget::item_kind`].
+    /// [`PlotWidget::item_kind`]; markers report [`Self::MarkerClicked`]
+    /// instead. `cursor` / `pixel` as for
+    /// [`Self::CurveClicked`].
     ItemClicked {
         handle: ItemHandle,
         button: MouseButton,
+        cursor: (f64, f64),
+        pixel: (f32, f32),
     },
     /// The cursor hovered over a marker with no button held (silx `hover` signal,
     /// `prepareHoverSignal`). Mirrors silx's payload: `kind` is the item type,
     /// `label` its name, `x`/`y` the data-space cursor position, `xpixel`/`ypixel`
     /// the pixel cursor position, and `draggable` whether the item can be dragged
-    /// (true only for a draggable marker). silx's `selectable` flag is omitted: in
-    /// rsplot every pickable item is set active on click, so the flag would be
-    /// a constant `true` carrying no information.
+    /// (true only for a draggable marker), `selectable` whether it is selectable.
     ItemHovered {
         handle: ItemHandle,
         kind: PlotItemKind,
@@ -646,6 +688,7 @@ pub enum PlotEvent {
         xpixel: f32,
         ypixel: f32,
         draggable: bool,
+        selectable: bool,
     },
 }
 
@@ -935,9 +978,19 @@ enum ToolbarIcon {
 impl ToolbarIcon {
     /// Whether the silx action is checkable, so `selected` draws the
     /// checked background. The scale buttons swap their icon instead
-    /// (`XAxisScaleToolButton`).
+    /// (`XAxisScaleToolButton`); Reset Zoom, Zoom In/Out/Back and Curve style
+    /// are `checkable=False` in `actions/control.py`.
     fn is_checkable(self) -> bool {
-        !matches!(self, Self::ScaleX | Self::ScaleY)
+        !matches!(
+            self,
+            Self::ScaleX
+                | Self::ScaleY
+                | Self::Home
+                | Self::ZoomIn
+                | Self::ZoomOut
+                | Self::ZoomBack
+                | Self::CurveStyle
+        )
     }
 
     /// The icon of an X/Y scale button for the axis scale (silx
@@ -2952,6 +3005,7 @@ fn image_spec_from_data(image: &ImageData) -> ImageSpec<'_> {
             // The alpha map (if any) is already at the displayed resolution on
             // the `ImageData`, so it carries through 1:1 with the data.
             alpha_map: image.alpha_map.as_deref(),
+            alpha_channel: true,
         },
         ImagePixels::Rgba { data } => ImageSpec {
             pixels: ImagePixelsSpec::Rgba {
@@ -2966,6 +3020,7 @@ fn image_spec_from_data(image: &ImageData) -> ImageSpec<'_> {
             aggregation: AggregationMode::None,
             // Per-pixel alpha is scalar-only (silx `ImageData.setAlphaData`).
             alpha_map: None,
+            alpha_channel: true,
         },
     }
 }
@@ -3199,6 +3254,8 @@ impl RetainedItemData {
 #[derive(Clone, Debug)]
 struct RgbaImageState {
     data: Vec<[u8; 4]>,
+    /// The data had an alpha channel (see [`ImageSpec::alpha_channel`]).
+    alpha_channel: bool,
     width: u32,
     height: u32,
     attrs: ImageDisplayAttrs,
@@ -3216,6 +3273,7 @@ impl RgbaImageState {
         };
         Some(Self {
             data: data.to_vec(),
+            alpha_channel: spec.alpha_channel,
             width: *width,
             height: *height,
             attrs: ImageDisplayAttrs {
@@ -3614,6 +3672,7 @@ fn legend_row_response(
 ) -> LegendRowResult {
     let (rect, row_response) =
         ui.allocate_exact_size(egui::vec2(width, LEGEND_ROW_HEIGHT), egui::Sense::click());
+    row_response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
     let eye_rect = egui::Rect::from_min_max(
         egui::pos2(rect.right() - LEGEND_CHECK_WIDTH, rect.top()),
         rect.right_bottom(),
@@ -3953,7 +4012,7 @@ pub struct PlotWidget {
     dragged_marker: Option<ItemHandle>,
     /// Open legend rename popup: the item being renamed and its edit buffer
     /// (silx `RenameCurveDialog`). `None` when no rename is in progress.
-    rename_state: Option<(ItemHandle, String)>,
+    rename_state: Option<(ItemHandle, String, Option<String>)>,
     /// Printer-selection dialog opened by the toolbar Print button (silx
     /// `PrintAction`'s `QPrintDialog` analogue).
     print_dialog: crate::widget::print_dialog::PrintDialog,
@@ -4113,21 +4172,18 @@ impl PlotWidget {
         }
     }
 
-    /// silx action shortcuts: ZoomIn `Ctrl++`, ZoomOut `Ctrl+-` (window
-    /// context); Save `Ctrl+S`, Print `Ctrl+P`, Copy `Ctrl+C` are
-    /// `WidgetShortcut` actions, so they fire only while the plot has focus.
+    /// silx action shortcuts: ZoomIn `Ctrl++`, ZoomOut `Ctrl+-`, Save `Ctrl+S`,
+    /// Print `Ctrl+P`, Copy `Ctrl+C` are `WidgetShortcut` actions of the
+    /// PlotWindow, so they fire only while the plot has focus.
     fn handle_action_shortcuts(&mut self, ui: &mut egui::Ui, plot_focused: bool) {
         use egui::{Key, Modifiers};
-        if ui.ctx().egui_wants_keyboard_input() && !plot_focused {
+        if !plot_focused {
             return;
         }
         let (zoom_in, zoom_out, save, print, copy) = ui.input_mut(|i| {
             let m = Modifiers::COMMAND;
-            let zoom_in = i.consume_key(m, Key::Plus) || i.consume_key(m, Key::Equals);
+            let zoom_in = i.consume_key(m, Key::Plus);
             let zoom_out = i.consume_key(m, Key::Minus);
-            if !plot_focused {
-                return (zoom_in, zoom_out, false, false, false);
-            }
             let copy_event = i.events.iter().position(|e| matches!(e, egui::Event::Copy));
             if let Some(at) = copy_event {
                 i.events.remove(at);
@@ -4346,14 +4402,28 @@ impl PlotWidget {
                 .and_then(|index| plot.markers.get(index).cloned());
             if let Some(marker) = moved {
                 self.backend.update_marker(handle, marker);
-                self.events.push(PlotEvent::MarkerMoved { handle });
+                let cursor = response.marker_cursor;
+                self.events.push(PlotEvent::MarkerMoved {
+                    handle,
+                    cursor: cursor.map(|p| response.transform.pixel_to_data(p)),
+                    pixel: cursor.map(|p| (p.x, p.y)),
+                });
             }
         }
         // Drag finished on release (silx endDrag markerMoved): the final position
         // is already persisted by the preceding MarkerMoved frames.
         if let Some(handle) = response.marker_drag_finished {
             self.dragged_marker = None;
-            self.events.push(PlotEvent::MarkerDragFinished { handle });
+            if let Some(marker) = self.backend.marker(handle) {
+                let label = self.item_legend(handle).map(str::to_owned);
+                self.events.push(PlotEvent::MarkerDragFinished {
+                    handle,
+                    label,
+                    draggable: marker.is_draggable,
+                    selectable: marker.is_selectable,
+                    marker: (marker.x_position(), marker.y_position()),
+                });
+            }
         }
         response
     }
@@ -4504,6 +4574,17 @@ impl PlotWidget {
             self.events
                 .push(PlotEvent::PanWithArrowKeysChanged { enabled: pan });
         }
+    }
+
+    /// Colour of the box-zoom rubber band (silx `setInteractiveMode("zoom",
+    /// color=)`); `None` draws no selection area. Black by default.
+    pub fn set_zoom_color(&mut self, color: Option<Color32>) {
+        self.backend.plot_mut().zoom_color = color;
+    }
+
+    /// The box-zoom rubber band colour set by [`Self::set_zoom_color`].
+    pub fn zoom_color(&self) -> Option<Color32> {
+        self.backend.plot().zoom_color
     }
 
     /// Primary pointer interaction mode used by [`Self::show`].
@@ -4923,6 +5004,7 @@ impl PlotWidget {
         if let Some(mut rgba) = self.item_record(handle).and_then(|r| r.rgba.clone()) {
             rgba.attrs.origin = (rgba.attrs.origin.0 + dx, rgba.attrs.origin.1 + dy);
             let mut spec = ImageSpec::rgba(rgba.width, rgba.height, &rgba.data);
+            spec.alpha_channel = rgba.alpha_channel;
             rgba.attrs.apply(&mut spec);
             return self.update_image_spec(handle, spec);
         }
@@ -5045,24 +5127,52 @@ impl PlotWidget {
         handle: ItemHandle,
         pick: &PickResult,
         button: MouseButton,
+        cursor: (f64, f64),
+        pixel: (f32, f32),
     ) -> PlotEvent {
-        match *pick {
-            PickResult::CurvePoint { index, x, y, .. } => PlotEvent::CurveClicked {
+        match pick {
+            PickResult::CurvePoints { indices, x, y } => PlotEvent::CurveClicked {
                 handle,
-                index,
-                x,
-                y,
+                indices: indices.clone(),
+                xdata: x.clone(),
+                ydata: y.clone(),
                 button,
+                cursor,
+                pixel,
             },
             PickResult::ImagePixel { col, row } => PlotEvent::ImageClicked {
                 handle,
-                col,
-                row,
+                col: *col,
+                row: *row,
                 button,
+                cursor,
+                pixel,
             },
-            PickResult::Item { .. } | PickResult::TrianglePoints { .. } => {
-                PlotEvent::ItemClicked { handle, button }
-            }
+            PickResult::Item { .. } | PickResult::TrianglePoints { .. } => PlotEvent::ItemClicked {
+                handle,
+                button,
+                cursor,
+                pixel,
+            },
+        }
+    }
+
+    /// The silx `markerClicked` event for `marker` (`prepareMarkerSignal`).
+    fn marker_clicked_event(
+        handle: ItemHandle,
+        marker: &Marker,
+        label: Option<String>,
+        button: MouseButton,
+        pixel: (f32, f32),
+    ) -> PlotEvent {
+        PlotEvent::MarkerClicked {
+            handle,
+            button,
+            label,
+            draggable: marker.is_draggable,
+            selectable: marker.is_selectable,
+            marker: (marker.x_position(), marker.y_position()),
+            pixel,
         }
     }
 
@@ -5079,9 +5189,11 @@ impl PlotWidget {
         };
         match *event {
             // silx `ItemsInteraction._handleClick` runs for `LEFT_BTN` only.
-            PlotPointerEvent::Clicked { button, pixel, .. }
-                if button == crate::widget::interaction::MouseButton::Left =>
-            {
+            PlotPointerEvent::Clicked {
+                button,
+                pixel,
+                data,
+            } if button == crate::widget::interaction::MouseButton::Left => {
                 let pos = egui::pos2(pixel.0, pixel.1);
                 // silx `_pickTopMost(x, y, lambda i: i.isSelectable())`.
                 if let Some((handle, pick)) = self
@@ -5089,8 +5201,17 @@ impl PlotWidget {
                     .into_iter()
                     .next()
                 {
-                    self.events
-                        .push(Self::click_event_for_pick(handle, &pick, button));
+                    let event = match self.backend.marker(handle) {
+                        Some(marker) => Self::marker_clicked_event(
+                            handle,
+                            marker,
+                            self.item_legend(handle).map(str::to_owned),
+                            button,
+                            pixel,
+                        ),
+                        None => Self::click_event_for_pick(handle, &pick, button, data, pixel),
+                    };
+                    self.events.push(event);
                 }
             }
             PlotPointerEvent::Moved {
@@ -5107,6 +5228,7 @@ impl PlotWidget {
                     // draggable from the marker flag (false for non-marker items).
                     let label = self.item_legend(handle).map(str::to_owned);
                     let draggable = self.backend.marker(handle).is_some_and(|m| m.is_draggable);
+                    let selectable = self.backend.marker(handle).is_some_and(|m| m.is_selectable);
                     self.events.push(PlotEvent::ItemHovered {
                         handle,
                         kind,
@@ -5116,6 +5238,7 @@ impl PlotWidget {
                         xpixel: pixel.0,
                         ypixel: pixel.1,
                         draggable,
+                        selectable,
                     });
                 }
             }
@@ -6667,7 +6790,11 @@ impl PlotWidget {
         if moved {
             self.emit_item_changes(handle, [ItemChangedType::Position]);
         }
-        self.events.push(PlotEvent::MarkerMoved { handle });
+        self.events.push(PlotEvent::MarkerMoved {
+            handle,
+            cursor: None,
+            pixel: None,
+        });
         true
     }
 
@@ -7533,8 +7660,7 @@ impl PlotWidget {
                     // Right-click context menu (silx LegendListContextMenu).
                     // The closure both self-applies the action and records it.
                     result.row_response.context_menu(|ui| {
-                        if let Some(action) = self.legend_context_menu_ui(ui, handle, kind, active)
-                        {
+                        if let Some(action) = self.legend_context_menu_ui(ui, handle, kind) {
                             out.context_action = Some((handle, action));
                         }
                     });
@@ -7631,6 +7757,21 @@ impl PlotWidget {
         true
     }
 
+    /// silx `RenameCurveDialog.preAccept`: why `new` is not a valid legend for
+    /// `handle`: empty, or taken by another item of its kind.
+    pub fn validate_item_rename(&self, handle: ItemHandle, new: &str) -> Result<(), String> {
+        let Some(kind) = self.item_record(handle).map(|r| r.kind) else {
+            return Err("Invalid Curve Name".into());
+        };
+        let existing: Vec<String> = self
+            .item_records
+            .iter()
+            .filter(|r| r.kind == kind)
+            .map(|r| self.legend_label(r))
+            .collect();
+        crate::widget::legend_selector::validate_rename(new, &existing)
+    }
+
     /// Rename an item's legend. A curve goes through the legend action
     /// ([`Self::apply_legend_action`]'s `Rename`); other items only have
     /// their label replaced.
@@ -7715,55 +7856,35 @@ impl PlotWidget {
         ui: &mut egui::Ui,
         handle: ItemHandle,
         kind: PlotItemKind,
-        active: bool,
     ) -> Option<LegendAction> {
         let mut fired: Option<LegendAction> = None;
 
-        // Set Active: disabled when the item is already active (silx omits
-        // re-activating the active curve; we degrade to a disabled entry).
-        if ui
-            .add_enabled(!active, egui::Button::new("Set Active"))
-            .clicked()
-        {
+        // silx `LegendListContextMenu` enables every entry: Set Active on the
+        // active curve and Map to the axis the curve is already on do nothing.
+        if ui.button("Set Active").clicked() {
             self.set_active_item(Some(handle));
             fired = Some(LegendAction::SetActive);
             ui.close();
         }
 
-        if matches!(kind, PlotItemKind::Curve) {
-            // Read the live curve state for the checkable / current-axis marks.
-            let (y_axis, symbol_visible, line_visible) = self
+        let is_curve = matches!(kind, PlotItemKind::Curve);
+        if is_curve {
+            let (symbol_visible, line_visible) = self
                 .record_curve_data(handle)
-                .map(|data| {
-                    (
-                        data.y_axis,
-                        data.symbol.is_some(),
-                        data.line_style.draws_line(),
-                    )
-                })
-                .unwrap_or((YAxis::Left, false, false));
+                .map(|data| (data.symbol.is_some(), data.line_style.draws_line()))
+                .unwrap_or((false, false));
 
-            // Map to Y Left / Right: the current axis is disabled (it is already
-            // the target), matching silx's intent of moving to the *other* axis.
-            if ui
-                .add_enabled(y_axis != YAxis::Left, egui::Button::new("Map to Y Left"))
-                .clicked()
-            {
+            if ui.button("Map to left").clicked() {
                 self.set_curve_y_axis(handle, YAxis::Left);
                 fired = Some(LegendAction::MapToLeft);
                 ui.close();
             }
-            if ui
-                .add_enabled(y_axis != YAxis::Right, egui::Button::new("Map to Y Right"))
-                .clicked()
-            {
+            if ui.button("Map to right").clicked() {
                 self.set_curve_y_axis(handle, YAxis::Right);
                 fired = Some(LegendAction::MapToRight);
                 ui.close();
             }
 
-            // Checkable Points / Lines: the checkmark reflects current visibility
-            // read above; clicking toggles to the opposite state.
             let mut points = symbol_visible;
             if ui.checkbox(&mut points, "Points").clicked() {
                 self.set_curve_points_visible(handle, points);
@@ -7777,26 +7898,30 @@ impl PlotWidget {
                 ui.close();
             }
         }
-        // Non-curve items (Image/Scatter/Histogram/Mask/...) degrade gracefully:
-        // only Set Active / Rename / Remove are offered, since Points/Lines/Map-Y
-        // are curve-only (silx's legend is curve-centric).
+        // Non-curve items only offer Set Active / Remove / Rename: Points,
+        // Lines and Map-Y are curve-only (silx's legend is curve-centric).
 
-        ui.separator();
-
-        if ui.button("Rename").clicked() {
+        // silx order: Remove, then Rename.
+        if ui
+            .button(if is_curve { "Remove curve" } else { "Remove" })
+            .clicked()
+        {
+            self.remove(handle);
+            fired = Some(LegendAction::Remove);
+            ui.close();
+        }
+        if ui
+            .button(if is_curve { "Rename curve" } else { "Rename" })
+            .clicked()
+        {
             // Seed the edit buffer with the current label so the popup opens
             // pre-filled (silx RenameCurveDialog sets the line edit text).
             let current = self
                 .item_record(handle)
                 .map(|record| self.legend_label(record))
                 .unwrap_or_default();
-            self.rename_state = Some((handle, current));
+            self.rename_state = Some((handle, current, None));
             fired = Some(LegendAction::Rename);
-            ui.close();
-        }
-        if ui.button("Remove").clicked() {
-            self.remove(handle);
-            fired = Some(LegendAction::Remove);
             ui.close();
         }
 
@@ -7804,25 +7929,31 @@ impl PlotWidget {
     }
 
     /// Render the legend rename popup (silx `RenameCurveDialog`) when a rename
-    /// is in progress: a single-line text field with Apply / Cancel. Apply
-    /// commits the buffer via [`Self::set_item_legend`] and clears the state;
+    /// is in progress: a single-line text field with OK / Cancel. OK
+    /// commits a name [`Self::validate_item_rename`] accepts and clears the state;
     /// Cancel or Escape clears it without committing. No-op when no rename is
     /// pending.
     fn show_rename_popup(&mut self, ui: &mut egui::Ui) {
-        let Some((handle, mut buffer)) = self.rename_state.take() else {
+        let Some((handle, mut buffer, mut error)) = self.rename_state.take() else {
             return;
         };
         // `keep_open` decides whether the popup state survives this frame; any
-        // terminal action (Apply / Cancel / Escape / window close) leaves it
+        // terminal action (OK / Cancel / Escape / window close) leaves it
         // false so `rename_state` stays cleared.
         let mut keep_open = true;
         let mut apply = false;
+        let title = format!(
+            "Rename Curve {}",
+            self.item_record(handle)
+                .map(|r| self.legend_label(r))
+                .unwrap_or_default()
+        );
         let id = ui.id().with(("legend_rename", handle));
         let signals = crate::widget::detached::show_detached(
             ui.ctx(),
             id,
-            "Rename",
-            egui::vec2(260.0, 110.0),
+            &title,
+            egui::vec2(260.0, 130.0),
             None,
             |ui| {
                 // span the dialog width (a fixed width leaves a ragged gap)
@@ -7833,8 +7964,11 @@ impl PlotWidget {
                 if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     apply = true;
                 }
+                if let Some(e) = &error {
+                    ui.colored_label(egui::Color32::RED, e);
+                }
                 ui.horizontal(|ui| {
-                    if ui.button("Apply").clicked() {
+                    if ui.button("OK").clicked() {
                         apply = true;
                     }
                     if ui.button("Cancel").clicked() {
@@ -7847,15 +7981,22 @@ impl PlotWidget {
             keep_open = false;
         }
         if apply {
-            self.rename_item(handle, buffer.clone());
-            keep_open = false;
+            // silx `RenameCurveDialog.preAccept`: a rejected name keeps the
+            // dialog open with the reason.
+            match self.validate_item_rename(handle, &buffer) {
+                Ok(()) => {
+                    self.rename_item(handle, buffer.clone());
+                    keep_open = false;
+                }
+                Err(e) => error = Some(e),
+            }
         }
         // The detached window's own close button is a Cancel.
         if signals.close_requested {
             keep_open = false;
         }
         if keep_open {
-            self.rename_state = Some((handle, buffer));
+            self.rename_state = Some((handle, buffer, error));
         }
     }
 
@@ -7907,9 +8048,14 @@ impl PlotWidget {
         let labeled = self.stats_labeled_data(true);
         let inputs: Vec<(&str, crate::widget::stats_widget::StatsInput<'_>)> = labeled
             .iter()
-            .map(|(label, data)| (label.as_str(), retained_data_to_stats_input(data)))
+            .map(|(label, data, _)| (label.as_str(), retained_data_to_stats_input(data)))
             .collect();
-        stats.recompute(&inputs, viewport);
+        let hidden: Vec<&str> = labeled
+            .iter()
+            .filter(|(_, _, visible)| !visible)
+            .map(|(label, _, _)| label.as_str())
+            .collect();
+        stats.recompute(&inputs, &hidden, viewport);
         !inputs.is_empty()
     }
 
@@ -7930,17 +8076,24 @@ impl PlotWidget {
         let labeled = self.stats_labeled_data(false);
         let inputs: Vec<(&str, crate::widget::stats_widget::StatsInput<'_>)> = labeled
             .iter()
-            .map(|(label, data)| (label.as_str(), retained_data_to_stats_input(data)))
+            .map(|(label, data, _)| (label.as_str(), retained_data_to_stats_input(data)))
             .collect();
-        stats.recompute(&inputs, viewport);
-        inputs.len()
+        let hidden: Vec<&str> = labeled
+            .iter()
+            .filter(|(_, _, visible)| !visible)
+            .map(|(label, _, _)| label.as_str())
+            .collect();
+        stats.recompute(&inputs, &hidden, viewport);
+        inputs.len() - hidden.len()
     }
 
-    /// `(legend, retained data)` of the items a silx `StatsWidget` lists: with
-    /// `active_only` the active curve, scatter and image (`getSelectedItems`
-    /// over `_ACTIVE_ITEM_KINDS`), else every visible item (`getItems`) in item
-    /// order; only those with retained scalar data.
-    fn stats_labeled_data(&self, active_only: bool) -> Vec<(String, &RetainedItemData)> {
+    /// `(legend, retained data, visible)` of the items a silx `StatsWidget`
+    /// knows: with `active_only` the active curve, scatter and image
+    /// (`getSelectedItems` over `_ACTIVE_ITEM_KINDS`), else every item
+    /// (`getItems` lists the visible ones; the hidden ones let a manual-mode
+    /// table keep their row) in item order; only those with retained scalar
+    /// data.
+    fn stats_labeled_data(&self, active_only: bool) -> Vec<(String, &RetainedItemData, bool)> {
         let active = [self.active.curve, self.active.scatter, self.active.image];
         let records: Vec<&ItemRecord> = if active_only {
             active
@@ -7949,18 +8102,16 @@ impl PlotWidget {
                 .filter_map(|h| self.item_record(h))
                 .collect()
         } else {
-            self.item_records
-                .iter()
-                .filter(|r| self.backend.is_item_visible(r.handle))
-                .collect()
+            self.item_records.iter().collect()
         };
         records
             .into_iter()
             .filter_map(|record| {
+                let visible = active_only || self.backend.is_item_visible(record.handle);
                 record
                     .data
                     .as_ref()
-                    .map(|data| (self.legend_label(record), data))
+                    .map(|data| (self.legend_label(record), data, visible))
             })
             .collect()
     }
@@ -8329,9 +8480,14 @@ impl PlotWidget {
         let labeled = self.stats_labeled_data(true);
         let inputs: Vec<(&str, crate::widget::stats_widget::StatsInput<'_>)> = labeled
             .iter()
-            .map(|(label, data)| (label.as_str(), retained_data_to_stats_input(data)))
+            .map(|(label, data, _)| (label.as_str(), retained_data_to_stats_input(data)))
             .collect();
-        stats.ui(ui, &inputs, viewport);
+        let hidden: Vec<&str> = labeled
+            .iter()
+            .filter(|(_, _, visible)| !visible)
+            .map(|(label, _, _)| label.as_str())
+            .collect();
+        stats.ui(ui, &inputs, &hidden, viewport);
     }
 
     /// Feed *all* items with retained scalar data into a [`StatsWidget`](crate::StatsWidget) and
@@ -8349,9 +8505,14 @@ impl PlotWidget {
         let labeled = self.stats_labeled_data(false);
         let inputs: Vec<(&str, crate::widget::stats_widget::StatsInput<'_>)> = labeled
             .iter()
-            .map(|(label, data)| (label.as_str(), retained_data_to_stats_input(data)))
+            .map(|(label, data, _)| (label.as_str(), retained_data_to_stats_input(data)))
             .collect();
-        stats.ui(ui, &inputs, viewport);
+        let hidden: Vec<&str> = labeled
+            .iter()
+            .filter(|(_, _, visible)| !visible)
+            .map(|(label, _, _)| label.as_str())
+            .collect();
+        stats.ui(ui, &inputs, &hidden, viewport);
     }
 
     /// Draw an egui-native plot toolbar.
@@ -8598,15 +8759,20 @@ impl PlotWidget {
         out: &mut ToolbarResponse,
         dropdown: bool,
     ) {
-        let mut zoom_x = self.plot().zoom_x_enabled();
-        let mut zoom_y = self.plot().zoom_y_enabled();
+        let mut axes = self.plot().zoom_enabled_axes();
         let tooltip = "Choose which axes a box zoom affects";
         let zoom = self.interaction_mode() == PlotInteractionMode::Zoom;
         let mut menu = |ui: &mut egui::Ui| {
-            let cx = ui.checkbox(&mut zoom_x, "X axis").changed();
-            let cy = ui.checkbox(&mut zoom_y, "Y axis").changed();
-            if cx || cy {
-                self.plot_mut().set_zoom_enabled_axes(zoom_x, zoom_y);
+            ui.label(egui::RichText::new("Enabled axes").weak());
+            let cx = ui.checkbox(&mut axes.x, "X axis (Alt+Wheel)").changed();
+            let cy = ui
+                .checkbox(&mut axes.y, "Y left axis (Shift+Wheel)")
+                .changed();
+            let cy2 = ui
+                .checkbox(&mut axes.y2, "Y right axis (Shift+Wheel)")
+                .changed();
+            if cx || cy || cy2 {
+                self.plot_mut().set_zoom_enabled_axes(axes);
                 out.zoom_axes_changed = true;
             }
         };
@@ -8826,8 +8992,12 @@ impl PlotWidget {
                 .clicked()
                 {
                     cursor = !cursor;
-                    // Toggle only; keep the look the caller configured.
-                    let look = self.backend.plot().crosshair_style.clone();
+                    // silx PlotWindow.getCrosshairAction: CrosshairAction(color="red"),
+                    // which applies its own look on every trigger.
+                    let look = GraphCursor {
+                        color: Color32::RED,
+                        ..GraphCursor::default()
+                    };
                     self.set_graph_cursor_with(cursor, look);
                     out.cursor_changed = true;
                 }
@@ -8965,18 +9135,15 @@ impl PlotWidget {
                 }
             }
             ToolbarItem::CurveStyle => {
-                let has_curve = self.active_curve().is_some();
-                let curve_style_response = ui
-                    .add_enabled_ui(has_curve, |ui| {
-                        toolbar_icon_button(
-                            ui,
-                            ToolbarIcon::CurveStyle,
-                            false,
-                            ToolbarIcon::CurveStyle.tooltip(),
-                        )
-                    })
-                    .inner;
-                if curve_style_response.clicked() {
+                // silx CurveStyleAction is never disabled: it cycles the plot defaults.
+                if toolbar_icon_button(
+                    ui,
+                    ToolbarIcon::CurveStyle,
+                    false,
+                    ToolbarIcon::CurveStyle.tooltip(),
+                )
+                .clicked()
+                {
                     crate::widget::actions::control::curve_style_cycle(self);
                     out.curve_style_changed = true;
                 }
@@ -9512,7 +9679,7 @@ impl PlotWidget {
     /// Set the chrome background (silx `setBackgroundColor`); the data area
     /// follows it unless it was set on its own.
     pub fn set_background_color(&mut self, color: Color32) {
-        self.backend.plot_mut().background = Some(color);
+        self.backend.plot_mut().background = color;
         self.sync_data_background();
     }
 
@@ -9525,21 +9692,18 @@ impl PlotWidget {
 
     fn sync_data_background(&mut self) {
         let plot = self.backend.plot_mut();
-        plot.data_background = self
-            .data_background_override
-            .or(plot.background)
-            .unwrap_or(Color32::WHITE);
+        plot.data_background = self.data_background_override.unwrap_or(plot.background);
     }
 
-    /// The chrome background, `None` while it follows the egui theme.
-    pub fn background_color(&self) -> Option<Color32> {
+    /// The chrome background (white by default).
+    pub fn background_color(&self) -> Color32 {
         self.backend.plot().background
     }
 
     /// Set the foreground colour alone, keeping the grid colour (silx
     /// `setForegroundColor`).
     pub fn set_foreground_color(&mut self, color: Color32) {
-        self.backend.plot_mut().foreground = Some(color);
+        self.backend.plot_mut().foreground = color;
     }
 
     /// Set the grid colour, or `None` to follow the foreground (silx
@@ -9552,7 +9716,7 @@ impl PlotWidget {
         self.backend.plot().data_background
     }
 
-    pub fn foreground_color(&self) -> Option<Color32> {
+    pub fn foreground_color(&self) -> Color32 {
         self.backend.plot().foreground
     }
 
@@ -9693,8 +9857,8 @@ impl PlotWidget {
         let matches = image.is_some_and(|(_, w, h)| mask.width == w && mask.height == h);
         // silx "Mask not finite values" button (_BaseMaskToolsWidget.py:296-304).
         if ui
-            .add_enabled(matches, egui::Button::new("Mask not finite"))
-            .on_hover_text("Mask all NaN / infinite pixels at the current level")
+            .add_enabled(matches, egui::Button::new("Mask not finite values"))
+            .on_hover_text("Mask Not a Number and infinite values")
             .clicked()
         {
             mask.mask_not_finite(&pixels);
@@ -9984,6 +10148,21 @@ impl PlotWidget {
         .then_some(handle)
     }
 
+    /// The active image the profile tools read: a scalar image, or an RGB(A)
+    /// one (silx profiles `ImageRgba` through its value data).
+    fn active_profile_handle(&self) -> Option<ItemHandle> {
+        let handle = self.active.image?;
+        let colour = self
+            .item_record(handle)
+            .is_some_and(|r| r.complex.is_none() && r.rgba.is_some());
+        (colour
+            || matches!(
+                self.retained_data(handle),
+                Some(RetainedItemData::Image { .. })
+            ))
+        .then_some(handle)
+    }
+
     /// The active image's global opacity (silx `ActiveImageAlphaSlider`
     /// `getItem().getAlpha()` = `getActiveImage().getAlpha()`), or `None` when
     /// the active item is not a scalar image with retained data.
@@ -10240,6 +10419,11 @@ impl PlotWidget {
         }
 
         let cursor_px = self.data_to_pixel(cursor[0], cursor[1], YAxis::Left)?;
+        // silx `pickItem` picks nothing outside the plot area
+        // (BackendOpenGL.py:1366).
+        if !self.plot_bounds_in_pixels()?.contains(cursor_px) {
+            return None;
+        }
         let (cx, cy) = (f64::from(cursor_px.x), f64::from(cursor_px.y));
 
         // Live squared radius: (SNAP_THRESHOLD_DIST * devicePixelRatio)²
@@ -13501,7 +13685,28 @@ impl Plot2D {
 
     /// The active scalar image as the manager profiles it, or `None` without one.
     fn active_profile_image(inner: &PlotWidget) -> Option<ImageItem> {
-        let handle = inner.active_image_handle()?;
+        let handle = inner.active_profile_handle()?;
+        // silx `ImageRgba`: the profile adds the R, G, B (and A) channels.
+        if let Some(rgba) = inner
+            .item_record(handle)
+            .filter(|r| r.complex.is_none())
+            .and_then(|r| r.rgba.as_ref())
+        {
+            let channels = if rgba.alpha_channel { 4 } else { 3 };
+            let bytes: Vec<u8> = rgba
+                .data
+                .iter()
+                .flat_map(|p| p[..channels].iter().copied())
+                .collect();
+            return ImageItem::from_rgba(
+                rgba.width,
+                rgba.height,
+                &bytes,
+                channels,
+                rgba.attrs.origin,
+                rgba.attrs.scale,
+            );
+        }
         match inner.retained_data(handle)? {
             RetainedItemData::Image {
                 data,
@@ -13527,7 +13732,7 @@ impl Plot2D {
         let image = if self.profile.mode == ProfileMode::None && !self.profile.host.has_profile() {
             None
         } else {
-            let handle = self.inner.active_image_handle();
+            let handle = self.inner.active_profile_handle();
             handle.zip(handle.and_then(|h| self.inner.item_data_revision(h)))
         };
         let x_label = self.inner.graph_x_label().unwrap_or("Columns").to_string();
@@ -15880,6 +16085,11 @@ pub struct ImageView {
     sync_x: crate::widget::sync::SyncAxes,
     sync_y: crate::widget::sync::SyncAxes,
     image_handle: Option<ItemHandle>,
+    /// The image at `image_handle` is an RGB(A) one ([`ImageView::set_image_rgb`]).
+    /// What the retained image is: scalar data, or RGB / RGBA bytes.
+    image_kind: ImageKind,
+    /// The pixels of the RGB(A) image, kept to re-upload it when its alpha changes.
+    rgba_pixels: Vec<[u8; 4]>,
     histo_h_curve: Option<ItemHandle>,
     /// The profile curves shown in the side plots when
     /// [`ProfileWindowBehavior::Embedded`].
@@ -15887,6 +16097,8 @@ pub struct ImageView {
     histo_v_profile: Option<ItemHandle>,
     profile_behavior: ProfileWindowBehavior,
     histo_v_curve: Option<ItemHandle>,
+    /// Side sums over the visible range (silx `ImageView._cache`).
+    profile_sum: Option<ProfileSum>,
     width: u32,
     height: u32,
     pixels: Vec<f32>,
@@ -15996,6 +16208,54 @@ pub enum ImageHistogramAxis {
     Y,
 }
 
+/// What an [`ImageView`] currently shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ImageKind {
+    /// Scalar data through a colormap.
+    Scalar,
+    /// `(h, w, 3)` bytes, opaque.
+    Rgb,
+    /// `(h, w, 4)` bytes.
+    Rgba,
+}
+
+impl ImageKind {
+    fn is_colour(self) -> bool {
+        self != Self::Scalar
+    }
+}
+
+/// The data element under the cursor, as silx `ImageView.valueChanged` emits
+/// it: a scalar, or the RGB / RGBA bytes of a colour image.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PixelValue {
+    /// Value of a scalar image.
+    Scalar(f64),
+    /// `(r, g, b)` of an RGB image.
+    Rgb([u8; 3]),
+    /// `(r, g, b, a)` of an RGBA image.
+    Rgba([u8; 4]),
+}
+
+impl PixelValue {
+    /// The status-bar text silx `ImageViewMainWindow._formatValueToString`
+    /// shows: `Value: %g`, `RGB: r, g, b` or `RGBA: r, g, b, a` (`.3g`).
+    pub fn status_text(&self) -> String {
+        use crate::widget::stats_widget::format_g_python as g3;
+        let channels = |c: &[u8]| {
+            c.iter()
+                .map(|&v| g3(f64::from(v), 3))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        match self {
+            Self::Scalar(v) => format!("Value: {}", crate::widget::profile_window::format_g(*v)),
+            Self::Rgb(c) => format!("RGB: {}", channels(c)),
+            Self::Rgba(c) => format!("RGBA: {}", channels(c)),
+        }
+    }
+}
+
 /// A side-histogram profile and its index extent, mirroring the silx
 /// `ImageView.getHistogram` dict `{data, extent}`: `data` is the profile sum per
 /// column ([`ImageHistogramAxis::X`]) or per row ([`ImageHistogramAxis::Y`]), and
@@ -16007,22 +16267,6 @@ pub struct ImageProfileHistogram {
     pub data: Vec<f64>,
     /// `(start, end)` index extent; `end` is exclusive.
     pub extent: (f64, f64),
-}
-
-/// Per-column sums of a row-major `w×h` image (silx `histoH`):
-/// `out[col] = Σ_row pixels[row*w + col]`. Empty when `w == 0`.
-fn image_column_sums(pixels: &[f32], w: usize, h: usize) -> Vec<f64> {
-    (0..w)
-        .map(|col| (0..h).map(|row| pixels[row * w + col] as f64).sum())
-        .collect()
-}
-
-/// Per-row sums of a row-major `w×h` image (silx `histoV`):
-/// `out[row] = Σ_col pixels[row*w + col]`. Empty when `h == 0`.
-fn image_row_sums(pixels: &[f32], w: usize, h: usize) -> Vec<f64> {
-    (0..h)
-        .map(|row| (0..w).map(|col| pixels[row * w + col] as f64).sum())
-        .collect()
 }
 
 /// The `(col, row, value)` triple silx `ImageView.valueChanged` emits for a
@@ -16128,8 +16372,11 @@ impl ImageView {
             sync_x: crate::widget::sync::SyncAxes::new().with_sync_y(false),
             sync_y: crate::widget::sync::SyncAxes::new().with_sync_x(false),
             image_handle: None,
+            image_kind: ImageKind::Scalar,
+            rgba_pixels: Vec::new(),
             histo_h_curve: None,
             histo_v_curve: None,
+            profile_sum: None,
             histo_h_profile: None,
             histo_v_profile: None,
             profile_behavior: ProfileWindowBehavior::default(),
@@ -16209,6 +16456,7 @@ impl ImageView {
                 actual: pixels.len(),
             });
         }
+        self.drop_rgba_image();
         self.width = width;
         self.height = height;
         self.pixels = pixels.to_vec();
@@ -16233,8 +16481,91 @@ impl ImageView {
             .set_overlay_color_for_colormap(&self.colormap);
 
         self.upload_image();
-        self.rebuild_histograms();
+        self.profile_sum = None;
+        self.update_histograms();
         Ok(())
+    }
+
+    /// Display an RGB (`channels == 3`, opaque) or RGBA (`channels == 4`)
+    /// image from row-major interleaved bytes (silx `ImageView.setImage` with
+    /// an `(h, w, 3|4)` array). It carries no colormap, so the colorbar goes
+    /// empty; the side sums run over its intensity.
+    pub fn set_image_rgb(
+        &mut self,
+        width: u32,
+        height: u32,
+        channels: usize,
+        data: &[u8],
+    ) -> Result<(), PlotDataError> {
+        if channels != 3 && channels != 4 {
+            return Err(PlotDataError::ImageChannels { channels });
+        }
+        let count = (width as usize).saturating_mul(height as usize);
+        let expected = count.saturating_mul(channels);
+        if data.len() != expected {
+            return Err(PlotDataError::ImageDataLength {
+                expected,
+                actual: data.len(),
+            });
+        }
+        // silx `_convertImageToRgba32`: RGB gets alpha 255.
+        let rgba: Vec<[u8; 4]> = data
+            .chunks_exact(channels)
+            .map(|px| [px[0], px[1], px[2], px.get(3).copied().unwrap_or(255)])
+            .collect();
+        let pixels = rgba.as_slice();
+        self.rgba_pixels.clone_from(&rgba);
+        if !self.image_kind.is_colour()
+            && let Some(handle) = self.image_handle.take()
+        {
+            self.image_plot.remove(handle);
+        }
+        self.width = width;
+        self.height = height;
+        // silx `ImageRgba._getValueData`: the intensity (BT.601 luma scaled by
+        // alpha) is the image's value data, which the side sums run over.
+        self.pixels = pixels
+            .iter()
+            .map(|&[r, g, b, a]| {
+                (f32::from(r) * 0.299 + f32::from(g) * 0.587 + f32::from(b) * 0.114)
+                    * (f32::from(a) / 255.0)
+            })
+            .collect();
+        self.histogram_norm = None;
+        self.value_histogram = None;
+        self.image_kind = if channels == 3 {
+            ImageKind::Rgb
+        } else {
+            ImageKind::Rgba
+        };
+        self.upload_rgba_image();
+        self.profile_sum = None;
+        self.update_histograms();
+        Ok(())
+    }
+
+    /// Add or update the RGB(A) image with the slider's alpha (silx
+    /// `ImageRgba._addBackendRenderer` passes `alpha=self.getAlpha()`).
+    fn upload_rgba_image(&mut self) {
+        let mut spec = ImageSpec::rgba(self.width, self.height, &self.rgba_pixels);
+        spec.alpha_channel = self.image_kind == ImageKind::Rgba;
+        spec.alpha = self.alpha.alpha();
+        match self.image_handle {
+            Some(handle) => {
+                self.image_plot.update_image_spec(handle, spec);
+            }
+            None => self.image_handle = Some(self.image_plot.add_image_spec(spec)),
+        }
+    }
+
+    /// Remove an RGB(A) image so a scalar one takes its place.
+    fn drop_rgba_image(&mut self) {
+        if self.image_kind.is_colour() {
+            if let Some(handle) = self.image_handle.take() {
+                self.image_plot.remove(handle);
+            }
+            self.image_kind = ImageKind::Scalar;
+        }
     }
 
     /// Build the active image's [`ImageSpec`] from the retained colormap and
@@ -16242,6 +16573,10 @@ impl ImageView {
     /// through one spec keeps the alpha (silx `ActiveImageAlphaSlider`) in sync
     /// with the displayed image.
     fn upload_image(&mut self) {
+        if self.image_kind.is_colour() {
+            self.upload_rgba_image();
+            return;
+        }
         if self.width == 0 || self.pixels.is_empty() {
             return;
         }
@@ -16572,6 +16907,7 @@ impl ImageView {
         // the profile curve plus the sum-axis tick labels. When the side
         // histograms are hidden (silx `setSideHistogramDisplayed(False)`), the
         // strips reserve no space and the image reclaims the freed width/height.
+        self.update_histograms();
         self.sync_embedded_profile();
         let show_histos = self.show_side_histograms;
         let histo_h_h = side_histogram_extent(show_histos, histo_height.unwrap_or(200.0));
@@ -16661,7 +16997,9 @@ impl ImageView {
             }
             // Colorbar column, synced to the active image's colormap limits.
             if colorbar_w > 0.0 {
-                if self.interactive_colorbar {
+                // silx `_activeImageChanged`: no colormap (RGB(A) image or no
+                // image) leaves the plain empty bar, interactive or not.
+                if self.interactive_colorbar && self.image_plot.colorbar_colormap().is_some() {
                     // pyqtgraph-style histogram colorbar with draggable levels.
                     // Pin the strip to the image's data-area guides (top/bottom of
                     // `transform.area`) so it lines up with the image rather than
@@ -16778,12 +17116,14 @@ impl ImageView {
             &mut self.histo_h_profile,
             h,
             Color32::RED,
+            "profile",
         );
         sync_profile_curve(
             &mut self.histo_v,
             &mut self.histo_v_profile,
             v,
             Color32::RED,
+            "profile",
         );
     }
 
@@ -16854,16 +17194,17 @@ impl ImageView {
     /// exclusive). Returns `None` before an image is set — silx returns `None`
     /// when no histogram has been computed.
     pub fn histogram(&self, axis: ImageHistogramAxis) -> Option<ImageProfileHistogram> {
-        if self.width == 0 || self.height == 0 || self.pixels.is_empty() {
-            return None;
-        }
-        let w = self.width as usize;
-        let h = self.height as usize;
-        let (data, extent) = match axis {
-            ImageHistogramAxis::X => (image_column_sums(&self.pixels, w, h), (0.0, w as f64)),
-            ImageHistogramAxis::Y => (image_row_sums(&self.pixels, w, h), (0.0, h as f64)),
-        };
-        Some(ImageProfileHistogram { data, extent })
+        let sum = self.profile_sum.as_ref()?;
+        Some(match axis {
+            ImageHistogramAxis::X => ImageProfileHistogram {
+                data: sum.histo_h.clone(),
+                extent: (sum.x_range.0 as f64, sum.x_range.1 as f64),
+            },
+            ImageHistogramAxis::Y => ImageProfileHistogram {
+                data: sum.histo_v.clone(),
+                extent: (sum.y_range.0 as f64, sum.y_range.1 as f64),
+            },
+        })
     }
 
     /// The `(col, row, value)` under the live cursor, as silx
@@ -16872,56 +17213,151 @@ impl ImageView {
     /// index. Returns `None` when the cursor is off the image, before an image
     /// is set, or before any pointer move — silx emits nothing in those cases.
     /// The cursor is updated each frame by [`Self::show`] from the live pointer.
-    pub fn value_changed(&self) -> Option<(f64, f64, f64)> {
+    pub fn value_changed(&self) -> Option<(f64, f64, PixelValue)> {
         let [x, y] = self.cursor?;
-        image_value_at(
+        let (col, row, scalar) = image_value_at(
             x,
             y,
             &self.pixels,
             self.width as usize,
             self.height as usize,
-        )
+        )?;
+        // silx emits the raw data element: the colour for RGB(A) data.
+        let value = match self.image_kind {
+            ImageKind::Scalar => PixelValue::Scalar(scalar),
+            ImageKind::Rgb => {
+                let [r, g, b, _] =
+                    self.rgba_pixels[row as usize * self.width as usize + col as usize];
+                PixelValue::Rgb([r, g, b])
+            }
+            ImageKind::Rgba => PixelValue::Rgba(
+                self.rgba_pixels[row as usize * self.width as usize + col as usize],
+            ),
+        };
+        Some((col, row, value))
     }
 
-    fn rebuild_histograms(&mut self) {
-        if self.width == 0 || self.pixels.is_empty() {
+    /// silx `ImageView._updateHistograms`: sum the pixels inside the image
+    /// plot's current limits and show them as the side curves. Skipped while the
+    /// visible pixel range is unchanged.
+    fn update_histograms(&mut self) {
+        let (x0, x1) = self.image_plot.x_limits();
+        let (y0, y1) = self
+            .image_plot
+            .y_limits(YAxis::Left)
+            .unwrap_or((0.0, self.height as f64));
+        let sum = profile_sum_on_range(
+            &self.pixels,
+            self.width as usize,
+            self.height as usize,
+            (x0.min(x1), x0.max(x1)),
+            (y0.min(y1), y0.max(y1)),
+            self.profile_sum.as_ref(),
+        );
+        if sum == self.profile_sum {
             return;
         }
-        let w = self.width as usize;
-        let h = self.height as usize;
-
-        // Column sums: histo_h — x = column index, y = sum of that column.
-        // Row sums: histo_v — x = sum of that row, y = row index. Computed via
-        // the shared pure helpers (also serving `ImageView::histogram`); both
-        // sums are taken before any mutable `self.histo_*` borrow below.
-        let col_sums = image_column_sums(&self.pixels, w, h);
-        let row_sums = image_row_sums(&self.pixels, w, h);
-        let col_x: Vec<f64> = (0..w).map(|i| i as f64).collect();
-        let row_y: Vec<f64> = (0..h).map(|i| i as f64).collect();
-
-        if let Some(h) = self.histo_h_curve {
-            self.histo_h
-                .update_curve_data(h, &CurveData::new(col_x, col_sums, Color32::YELLOW));
-        } else {
-            let h =
-                self.histo_h
-                    .add_curve_with_legend(&col_x, &col_sums, Color32::YELLOW, "col sums");
-            self.histo_h_curve = Some(h);
-        }
-
-        if let Some(h) = self.histo_v_curve {
-            self.histo_v
-                .update_curve_data(h, &CurveData::new(row_sums, row_y, Color32::LIGHT_BLUE));
-        } else {
-            let h = self.histo_v.add_curve_with_legend(
-                &row_sums,
-                &row_y,
-                Color32::LIGHT_BLUE,
-                "row sums",
-            );
-            self.histo_v_curve = Some(h);
-        }
+        self.profile_sum = sum;
+        let (h_curve, v_curve) = match &self.profile_sum {
+            Some(sum) => (
+                Some((sum.x_coords.clone(), sum.x_data.clone())),
+                Some((sum.y_data.clone(), sum.y_coords.clone())),
+            ),
+            None => (None, None),
+        };
+        sync_profile_curve(
+            &mut self.histo_h,
+            &mut self.histo_h_curve,
+            h_curve,
+            Color32::YELLOW,
+            "profilesum",
+        );
+        sync_profile_curve(
+            &mut self.histo_v,
+            &mut self.histo_v_curve,
+            v_curve,
+            Color32::LIGHT_BLUE,
+            "profilesum",
+        );
     }
+}
+
+/// The side-histogram sums over the visible pixel range, silx
+/// `ProfileSumResult` (ImageView.py:65-88). `*_range` are the half-open pixel
+/// index subsets; `x_coords`/`x_data` and `y_coords`/`y_data` are the step
+/// curves drawn in the side plots.
+#[derive(Debug, Clone, PartialEq)]
+struct ProfileSum {
+    x_range: (usize, usize),
+    y_range: (usize, usize),
+    histo_h: Vec<f64>,
+    histo_v: Vec<f64>,
+    x_coords: Vec<f64>,
+    x_data: Vec<f64>,
+    y_coords: Vec<f64>,
+    y_data: Vec<f64>,
+}
+
+/// silx `computeProfileSumOnRange` for an image at origin `(0, 0)` and scale
+/// `(1, 1)`: limits truncate to pixel indices, the subset is
+/// `[max(min, 0), min(max, size) + 1)` clipped to the image, and `NaN`s sum as
+/// zero. `None` when the range misses the image. Returns `cache` unchanged
+/// when the subset equals the cached one.
+fn profile_sum_on_range(
+    pixels: &[f32],
+    w: usize,
+    h: usize,
+    x_range: (f64, f64),
+    y_range: (f64, f64),
+    cache: Option<&ProfileSum>,
+) -> Option<ProfileSum> {
+    if w == 0 || h == 0 || pixels.len() < w * h {
+        return None;
+    }
+    let (x_min, x_max) = (x_range.0 as i64, x_range.1 as i64);
+    let (y_min, y_max) = (y_range.0 as i64, y_range.1 as i64);
+    if x_min >= w as i64 || x_max < 0 || y_min >= h as i64 || y_max < 0 {
+        return None;
+    }
+    let x_sub = (x_min.max(0) as usize, (x_max.min(w as i64) + 1) as usize);
+    let y_sub = (y_min.max(0) as usize, (y_max.min(h as i64) + 1) as usize);
+    // `[min, size + 1)` over-runs by one at the far edge; clip to the data.
+    let x_sub = (x_sub.0, x_sub.1.min(w));
+    let y_sub = (y_sub.0, y_sub.1.min(h));
+    if let Some(cache) = cache
+        && cache.x_range == x_sub
+        && cache.y_range == y_sub
+    {
+        return Some(cache.clone());
+    }
+    let value = |row: usize, col: usize| {
+        let v = pixels[row * w + col] as f64;
+        if v.is_nan() { 0.0 } else { v }
+    };
+    let histo_h: Vec<f64> = (x_sub.0..x_sub.1)
+        .map(|col| (y_sub.0..y_sub.1).map(|row| value(row, col)).sum())
+        .collect();
+    let histo_v: Vec<f64> = (y_sub.0..y_sub.1)
+        .map(|row| (x_sub.0..x_sub.1).map(|col| value(row, col)).sum())
+        .collect();
+    let steps = |origin: usize, n: usize| -> (Vec<f64>, Vec<usize>) {
+        let coords = (0..2 * n)
+            .map(|k| (k.div_ceil(2) + origin) as f64)
+            .collect();
+        (coords, (0..2 * n).map(|k| k / 2).collect())
+    };
+    let (x_coords, x_take) = steps(x_sub.0, histo_h.len());
+    let (y_coords, y_take) = steps(y_sub.0, histo_v.len());
+    Some(ProfileSum {
+        x_range: x_sub,
+        y_range: y_sub,
+        x_data: x_take.iter().map(|&k| histo_h[k]).collect(),
+        y_data: y_take.iter().map(|&k| histo_v[k]).collect(),
+        histo_h,
+        histo_v,
+        x_coords,
+        y_coords,
+    })
 }
 
 /// Show `data` as the side plot's profile curve, creating, updating or
@@ -16931,13 +17367,14 @@ fn sync_profile_curve(
     slot: &mut Option<ItemHandle>,
     data: Option<(Vec<f64>, Vec<f64>)>,
     color: Color32,
+    legend: &str,
 ) {
     match (data, *slot) {
         (Some((x, y)), Some(handle)) => {
             plot.update_curve_data(handle, &CurveData::new(x, y, color));
         }
         (Some((x, y)), None) => {
-            *slot = Some(plot.add_curve_with_legend(&x, &y, color, "profile"));
+            *slot = Some(plot.add_curve_with_legend(&x, &y, color, legend));
         }
         (None, Some(handle)) => {
             plot.remove(handle);
@@ -17247,34 +17684,34 @@ fn nearest_candidate_in_data(
 pub fn scatter_position_info(
     pick: Option<ScatterPick>,
 ) -> crate::widget::position_info::PositionInfo {
-    use crate::widget::position_info::{Converter, PositionInfo, format_value};
+    use crate::widget::position_info::{Converter, PositionInfo};
     let columns: Vec<(String, Converter)> = vec![
         (
             "X".to_owned(),
             Box::new(move |x, _| match pick {
-                Some(p) => format_value(p.x),
-                None => format_value(x),
+                Some(p) => p.x.into(),
+                None => x.into(),
             }),
         ),
         (
             "Y".to_owned(),
             Box::new(move |_, y| match pick {
-                Some(p) => format_value(p.y),
-                None => format_value(y),
+                Some(p) => p.y.into(),
+                None => y.into(),
             }),
         ),
         (
             "Data".to_owned(),
             Box::new(move |_, _| match pick {
-                Some(p) => format_value(p.value),
-                None => "-".to_owned(),
+                Some(p) => p.value.into(),
+                None => "-".into(),
             }),
         ),
         (
             "Index".to_owned(),
             Box::new(move |_, _| match pick {
-                Some(p) => p.index.to_string(),
-                None => "-".to_owned(),
+                Some(p) => p.index.to_string().into(),
+                None => "-".into(),
             }),
         ),
     ];
@@ -19813,6 +20250,32 @@ fn marker_changes(old: &Marker, new: &Marker) -> Vec<ItemChangedType> {
 
 #[cfg(test)]
 mod tests {
+    /// silx `_initOtherToolsGroupBox`: the button reads "Mask not finite
+    /// values".
+    #[test]
+    fn mask_panel_names_the_not_finite_button_as_silx() {
+        use egui_kittest::kittest::Queryable;
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        let mut plot = super::Plot2D::new(&rs, 0);
+        plot.add_image_spec(super::ImageSpec::scalar(
+            4,
+            4,
+            &[0.0; 16],
+            super::Colormap::new(super::ColormapName::Gray, 0.0, 1.0),
+        ));
+        let state = plot.inner.mask_panel_state();
+        let mut mask = crate::widget::mask_tools::MaskToolsWidget::new(4, 4);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 400.0))
+            .build_ui(move |ui| plot.inner.show_mask_data_controls(ui, &mut mask, state));
+        h.run();
+        assert!(h.query_by_label("Mask not finite values").is_some());
+    }
+
     #[test]
     fn toolbar_tooltips_are_silx_action_tooltips() {
         use super::ToolbarIcon as I;
@@ -19901,6 +20364,17 @@ mod tests {
         }
         assert_eq!(ToolbarIcon::Grid.scale_icon(Scale::Asinh), None);
         assert!(!ToolbarIcon::ScaleX.is_checkable());
+        // silx control.py: these actions are `checkable=False`.
+        for icon in [
+            ToolbarIcon::Home,
+            ToolbarIcon::ZoomIn,
+            ToolbarIcon::ZoomOut,
+            ToolbarIcon::ZoomBack,
+            ToolbarIcon::CurveStyle,
+        ] {
+            assert!(!icon.is_checkable(), "{icon:?}");
+        }
+        assert!(ToolbarIcon::Grid.is_checkable());
         for kind in [ToolbarKind::Curves, ToolbarKind::Image] {
             assert_eq!(kind.log_icons(), (ToolbarIcon::ScaleX, ToolbarIcon::ScaleY));
         }
@@ -21038,33 +21512,37 @@ mod tests {
     // ── ImageView side-histogram profile sums (silx getHistogram data) ────────
 
     #[test]
-    fn image_column_and_row_sums_match_silx_profile() {
-        // 3×2 row-major image:
-        //   row 0: 1 2 3
-        //   row 1: 4 5 6
+    fn profile_sum_on_range_sums_the_visible_subset() {
+        // 3×2 row-major image: row 0 = 1 2 3, row 1 = 4 5 6.
         let pixels = [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0];
-        let (w, h) = (3usize, 2usize);
-        // histoH = per-column sums over rows: [1+4, 2+5, 3+6].
-        assert_eq!(image_column_sums(&pixels, w, h), vec![5.0, 7.0, 9.0]);
-        // histoV = per-row sums over columns: [1+2+3, 4+5+6].
-        assert_eq!(image_row_sums(&pixels, w, h), vec![6.0, 15.0]);
+        let all = profile_sum_on_range(&pixels, 3, 2, (-5.0, 9.0), (-5.0, 9.0), None).unwrap();
+        assert_eq!(all.histo_h, vec![5.0, 7.0, 9.0]);
+        assert_eq!(all.histo_v, vec![6.0, 15.0]);
+        assert_eq!((all.x_range, all.y_range), ((0, 3), (0, 2)));
+        // Step curve: each sum spans [i, i + 1].
+        assert_eq!(all.x_coords, vec![0.0, 1.0, 1.0, 2.0, 2.0, 3.0]);
+        assert_eq!(all.x_data, vec![5.0, 5.0, 7.0, 7.0, 9.0, 9.0]);
+        // Limits truncate toward zero: 1.9 → 1, so columns 1..=1, row 0..=0.
+        let part = profile_sum_on_range(&pixels, 3, 2, (1.2, 1.9), (0.0, 0.5), None).unwrap();
+        assert_eq!(part.histo_h, vec![2.0]);
+        assert_eq!(part.histo_v, vec![2.0]);
     }
 
     #[test]
-    fn image_profile_sums_have_one_entry_per_index() {
-        // The X profile has `width` entries, the Y profile `height` — matching
-        // the extent silx reports as (0, width) / (0, height).
-        let pixels = vec![1.0f32; 12]; // 4×3
-        let (w, h) = (4usize, 3usize);
-        assert_eq!(image_column_sums(&pixels, w, h).len(), w);
-        assert_eq!(image_row_sums(&pixels, w, h).len(), h);
-        // Uniform image: each column sums to h, each row to w.
-        assert!(
-            image_column_sums(&pixels, w, h)
-                .iter()
-                .all(|&s| s == h as f64)
-        );
-        assert!(image_row_sums(&pixels, w, h).iter().all(|&s| s == w as f64));
+    fn profile_sum_on_range_is_none_outside_the_image() {
+        let pixels = [1.0f32; 6];
+        // xMin >= width, xMax < 0 (truncation: -0.5 → 0 stays inside).
+        assert!(profile_sum_on_range(&pixels, 3, 2, (3.0, 4.0), (0.0, 1.0), None).is_none());
+        assert!(profile_sum_on_range(&pixels, 3, 2, (-2.0, -1.0), (0.0, 1.0), None).is_none());
+        assert!(profile_sum_on_range(&pixels, 3, 2, (0.0, 1.0), (2.0, 3.0), None).is_none());
+        assert!(profile_sum_on_range(&pixels, 3, 2, (-0.5, 1.0), (0.0, 1.0), None).is_some());
+    }
+
+    #[test]
+    fn profile_sum_on_range_treats_nan_as_zero() {
+        let pixels = [1.0f32, f32::NAN, 3.0, 4.0];
+        let sum = profile_sum_on_range(&pixels, 2, 2, (0.0, 1.0), (0.0, 1.0), None).unwrap();
+        assert_eq!(sum.histo_h, vec![4.0, 4.0]);
     }
 
     // ── ImageView valueChanged pixel-under-cursor (silx _imagePlotCB) ─────────
@@ -21923,24 +22401,27 @@ mod tests {
         // the GPU-bound pick_item cannot exercise headlessly.
         let handle: ItemHandle = 7;
 
-        // CurvePoint carries the picked vertex; distance_px is dropped.
+        // CurvePoints carries every picked vertex.
         assert_eq!(
             PlotWidget::click_event_for_pick(
                 handle,
-                &PickResult::CurvePoint {
-                    index: 4,
-                    x: 1.5,
-                    y: -2.0,
-                    distance_px: 3.0,
+                &PickResult::CurvePoints {
+                    indices: vec![4, 5],
+                    x: vec![1.5, 1.6],
+                    y: vec![-2.0, -2.1],
                 },
                 MouseButton::Left,
+                (1.6, -2.1),
+                (40.0, 50.0),
             ),
             PlotEvent::CurveClicked {
                 handle,
-                index: 4,
-                x: 1.5,
-                y: -2.0,
+                indices: vec![4, 5],
+                xdata: vec![1.5, 1.6],
+                ydata: vec![-2.0, -2.1],
                 button: MouseButton::Left,
+                cursor: (1.6, -2.1),
+                pixel: (40.0, 50.0),
             }
         );
 
@@ -21950,12 +22431,16 @@ mod tests {
                 handle,
                 &PickResult::ImagePixel { col: 12, row: 9 },
                 MouseButton::Middle,
+                (12.5, 9.5),
+                (7.0, 8.0),
             ),
             PlotEvent::ImageClicked {
                 handle,
                 col: 12,
                 row: 9,
                 button: MouseButton::Middle,
+                cursor: (12.5, 9.5),
+                pixel: (7.0, 8.0),
             }
         );
 
@@ -21965,10 +22450,14 @@ mod tests {
                 handle,
                 &PickResult::Item { handle: 99 },
                 MouseButton::Right,
+                (0.0, 1.0),
+                (2.0, 3.0),
             ),
             PlotEvent::ItemClicked {
                 handle,
                 button: MouseButton::Right,
+                cursor: (0.0, 1.0),
+                pixel: (2.0, 3.0),
             }
         );
     }
@@ -22496,7 +22985,7 @@ mod tests {
         let input = retained_data_to_stats_input(&data);
         let mut w = StatsWidget::new();
         w.set_update_mode(UpdateMode::Auto);
-        w.recompute(&[("curve", input)], None);
+        w.recompute(&[("curve", input)], &[], None);
         let rows = w.rows();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].0, "curve");
@@ -22529,7 +23018,7 @@ mod tests {
         let input = retained_data_to_stats_input(&data);
         let mut w = StatsWidget::new();
         w.set_update_mode(UpdateMode::Auto);
-        w.recompute(&[("image", input)], None);
+        w.recompute(&[("image", input)], &[], None);
         let rows = w.rows();
         assert_eq!(rows.len(), 1);
         let core = crate::core::stats::Stats::for_image(
@@ -22555,7 +23044,7 @@ mod tests {
         let input = retained_data_to_stats_input(&data);
         let mut w = StatsWidget::new();
         w.set_update_mode(UpdateMode::Auto);
-        w.recompute(&[("histogram", input)], None);
+        w.recompute(&[("histogram", input)], &[], None);
         let rows = w.rows();
         assert_eq!(rows.len(), 1);
         let s = &rows[0].1;
@@ -22659,7 +23148,7 @@ mod tests {
         let input = retained_data_to_stats_input(&data);
         let mut w = StatsWidget::new();
         w.set_update_mode(UpdateMode::Auto);
-        w.recompute(&[("scatter", input)], None);
+        w.recompute(&[("scatter", input)], &[], None);
         let rows = w.rows();
         assert_eq!(rows.len(), 1);
         let core = crate::core::stats::Stats::for_scatter(

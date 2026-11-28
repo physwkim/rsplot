@@ -12,10 +12,14 @@ use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{PlotWidget, YAxis};
 
 fn shown() -> (Rc<RefCell<PlotWidget>>, rsplot::ItemHandle) {
+    shown_with(&[0.0, 20.0, 20.0], &[0.0, 20.0, 0.0])
+}
+
+fn shown_with(x: &[f64], y: &[f64]) -> (Rc<RefCell<PlotWidget>>, rsplot::ItemHandle) {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
-    let c = plot.add_curve(&[0.0, 20.0, 20.0], &[0.0, 20.0, 0.0], Color32::RED);
+    let c = plot.add_curve(x, y, Color32::RED);
     plot.set_show_colorbar(false);
     plot.set_auto_reset_zoom(false);
     plot.set_graph_x_limits(0.0, 20.0);
@@ -47,7 +51,7 @@ fn a_line_curve_is_picked_between_its_vertices() {
     assert!(
         matches!(
             hit.as_slice(),
-            [(h, rsplot::PickResult::CurvePoint { index: 0, .. })] if *h == c
+            [(h, rsplot::PickResult::CurvePoints { indices, .. })] if *h == c && indices == &[0]
         ),
         "{hit:?}"
     );
@@ -64,4 +68,26 @@ fn a_curve_with_neither_line_nor_symbol_is_not_picked() {
         area.bottom() - 10.0 / 20.0 * area.height(),
     );
     assert!(p.pick_items(x, y).is_empty());
+}
+
+/// silx `PickingResult.getIndices`: every vertex inside the pick box, in index
+/// order, not only the nearest one.
+#[test]
+fn every_vertex_inside_the_pick_box_is_reported() {
+    let (app, c) = shown_with(&[5.0, 5.1, 5.2, 15.0], &[5.0, 5.0, 5.0, 15.0]);
+    let p = app.borrow();
+    let area = p.plot_bounds_in_pixels().expect("data area");
+    let (x, y) = (
+        area.left() + 5.1 / 20.0 * area.width(),
+        area.bottom() - 5.0 / 20.0 * area.height(),
+    );
+    let hit = p.pick_items(x, y);
+    match hit.as_slice() {
+        [(h, rsplot::PickResult::CurvePoints { indices, x, y })] if *h == c => {
+            assert_eq!(indices, &[0, 1, 2]);
+            assert_eq!(x, &[5.0, 5.1, 5.2]);
+            assert_eq!(y, &[5.0, 5.0, 5.0]);
+        }
+        other => panic!("{other:?}"),
+    }
 }

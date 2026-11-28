@@ -810,8 +810,11 @@ impl ComplexImageView {
             }
         });
         let mut info = PositionInfo::with_xy();
-        info.push("Data", Box::new(move |_, _| data.clone()));
-        info.push("Dims", Box::new(move |_, _| format!("{width}x{height}")));
+        info.push("Data", Box::new(move |_, _| data.clone().into()));
+        info.push(
+            "Dims",
+            Box::new(move |_, _| format!("{width}x{height}").into()),
+        );
         info
     }
 

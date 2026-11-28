@@ -455,9 +455,9 @@ pub struct Plot {
     /// Colour and style handed to curves added without them.
     pub curve_cycle: CurveColorCycle,
     /// Chrome background color — the surround behind the gutters, axes and
-    /// labels (silx `setBackgroundColors`' first colour). `None` (the default)
-    /// paints nothing there, so the host panel's fill shows through.
-    pub background: Option<Color32>,
+    /// labels (silx `setBackgroundColors`' first colour). Defaults to white,
+    /// whatever the host theme.
+    pub background: Color32,
     /// Data-space limits `(x_min, x_max, y_min, y_max)`.
     pub limits: (f64, f64, f64, f64),
     /// Margins reserving extra space inside the chrome gutters. Zero by default.
@@ -551,6 +551,9 @@ pub struct Plot {
     pub crosshair_readout: bool,
     /// Colour, width and style of the crosshair lines.
     pub crosshair_style: GraphCursor,
+    /// Colour of the box-zoom rubber band (silx `setInteractiveMode("zoom",
+    /// color=)`, default black); `None` draws no selection area.
+    pub zoom_color: Option<Color32>,
     /// Thin large monotonic-x curves to a per-column min/max envelope before
     /// drawing. Off by default: silx draws every vertex, and the envelope
     /// leaves a dense curve's interior sparse.
@@ -622,11 +625,11 @@ pub struct Plot {
     /// `Axis._currentLabel`). Set only when the active curve is bound to the right
     /// Y axis. See [`Self::active_x_label`].
     pub active_y2_label: Option<String>,
-    /// Foreground color override for axes/frame/ticks/labels (silx
-    /// `setForegroundColor`). `None` follows the egui theme's text color.
-    pub foreground: Option<Color32>,
-    /// Grid-line color override (silx `setGridColor`). `None` uses a faint tint
-    /// of the foreground color.
+    /// Foreground color of axes/frame/ticks/labels (silx `setForegroundColor`).
+    /// Defaults to black, whatever the host theme.
+    pub foreground: Color32,
+    /// Grid-line color (silx `setGridColor`); defaults to silx's grey 0.7.
+    /// `None` follows the foreground color.
     pub grid_color: Option<Color32>,
     /// Grid lines drawn in the data area (`setGraphGrid`).
     pub grid: GraphGrid,
@@ -710,17 +713,38 @@ pub struct Plot {
     /// widget ignores arrow-key presses (silx gates the same handler on
     /// `if self._panWithArrowKeys` in `PlotWidget._handleArrowKey`).
     pan_with_arrow_keys: bool,
-    /// Whether a box zoom changes the X axis (silx `ZoomEnabledAxesMenu` /
-    /// `Zoom.enabledAxes.xaxis`). Defaults to `true`. When `false` a box zoom
-    /// keeps the current X range, matching silx `Zoom._getAxesExtent`, which
-    /// replaces a disabled axis's selection extent with the full plot bounds so
-    /// that axis is left unchanged.
-    zoom_x_enabled: bool,
-    /// Whether a box zoom changes the (left) Y axis (silx
-    /// `Zoom.enabledAxes.yaxis`). Defaults to `true`. silx also tracks the right
-    /// (y2) axis here, but rsplot's box zoom operates on the left axes only, so
-    /// there is no y2 counterpart.
-    zoom_y_enabled: bool,
+    /// Which axes a box or wheel zoom changes (silx
+    /// `PlotInteraction.getZoomEnabledAxes`). A disabled axis keeps its range
+    /// (silx `Zoom._getAxesExtent` substitutes the full plot bounds).
+    zoom_enabled_axes: EnabledAxes,
+}
+
+/// Which axes a zoom changes (silx `_utils.panzoom.EnabledAxes`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EnabledAxes {
+    /// X axis.
+    pub x: bool,
+    /// Left Y axis.
+    pub y: bool,
+    /// Right Y axis.
+    pub y2: bool,
+}
+
+impl EnabledAxes {
+    pub const fn new(x: bool, y: bool, y2: bool) -> Self {
+        Self { x, y, y2 }
+    }
+
+    /// True only if every axis is disabled (silx `EnabledAxes.isDisabled`).
+    pub const fn is_disabled(self) -> bool {
+        !(self.x || self.y || self.y2)
+    }
+}
+
+impl Default for EnabledAxes {
+    fn default() -> Self {
+        Self::new(true, true, true)
+    }
 }
 
 /// One snapshot in [`Plot::limits_history`]: the left-axes limits plus the
@@ -802,7 +826,7 @@ impl Plot {
             id,
             data_background: Color32::WHITE,
             curve_cycle: CurveColorCycle::default(),
-            background: None,
+            background: Color32::WHITE,
             limits: (0.0, 1.0, 0.0, 1.0),
             margins: Margins::ZERO,
             colormap: None,
@@ -828,6 +852,7 @@ impl Plot {
             crosshair: false,
             crosshair_readout: false,
             crosshair_style: GraphCursor::default(),
+            zoom_color: Some(Color32::BLACK),
             decimate_curves: false,
             rois: StackList::new(),
             roi_color: DEFAULT_ROI_COLOR,
@@ -843,8 +868,8 @@ impl Plot {
             active_x_label: None,
             active_y_label: None,
             active_y2_label: None,
-            foreground: None,
-            grid_color: None,
+            foreground: Color32::BLACK,
+            grid_color: Some(Color32::from_gray(179)),
             grid: GraphGrid::None,
             x_constraints: AxisConstraints::default(),
             y_constraints: AxisConstraints::default(),
@@ -867,8 +892,7 @@ impl Plot {
             triangle_stack: Vec::new(),
             gpu_stack: Vec::new(),
             pan_with_arrow_keys: true,
-            zoom_x_enabled: true,
-            zoom_y_enabled: true,
+            zoom_enabled_axes: EnabledAxes::default(),
         }
     }
 
@@ -1124,15 +1148,9 @@ impl Plot {
         self.pan_with_arrow_keys = pan;
     }
 
-    /// Whether a box zoom changes the X axis (silx `Zoom.enabledAxes.xaxis`).
-    pub fn zoom_x_enabled(&self) -> bool {
-        self.zoom_x_enabled
-    }
-
-    /// Whether a box zoom changes the (left) Y axis (silx
-    /// `Zoom.enabledAxes.yaxis`).
-    pub fn zoom_y_enabled(&self) -> bool {
-        self.zoom_y_enabled
+    /// The axes enabled for zoom (silx `PlotInteraction.getZoomEnabledAxes`).
+    pub fn zoom_enabled_axes(&self) -> EnabledAxes {
+        self.zoom_enabled_axes
     }
 
     /// Choose which axes a box zoom affects (silx
@@ -1140,9 +1158,8 @@ impl Plot {
     /// range when a box zoom is applied. Like silx's setter this is a plain
     /// flag set: it does not mark the plot dirty (it only changes how a future
     /// box zoom is applied, not the current frame).
-    pub fn set_zoom_enabled_axes(&mut self, x_enabled: bool, y_enabled: bool) {
-        self.zoom_x_enabled = x_enabled;
-        self.zoom_y_enabled = y_enabled;
+    pub fn set_zoom_enabled_axes(&mut self, enabled: EnabledAxes) {
+        self.zoom_enabled_axes = enabled;
     }
 
     /// The current redraw-dirty state (silx `_getDirtyPlot`).
@@ -1425,7 +1442,7 @@ impl Plot {
     /// Set (or clear, with `None`) the grid-line color override (silx
     /// `setGridColor`). Marks the plot dirty on change, mirroring silx's
     /// `_foregroundColorsUpdated` -> `_setDirtyPlot()`. Wired: the widget passes
-    /// this through `chrome::Theme::with_overrides(foreground, grid_color)`
+    /// this through `chrome::Style::new(foreground, background, grid_color)`
     /// (`plot_widget.rs`), so the grid renders with this color independently of
     /// the foreground (axis/frame) color; see [`Self::effective_grid_color`].
     pub fn set_grid_color(&mut self, color: Option<Color32>) {
@@ -2220,11 +2237,17 @@ mod tests {
     }
 
     #[test]
-    fn grid_color_defaults_none_and_follows_foreground() {
+    fn grid_color_defaults_to_silx_grey() {
+        // silx PlotWidget `_gridColor = 0.7, 0.7, 0.7, 1.0`.
         let plot = Plot::new(0);
-        assert_eq!(plot.grid_color(), None);
+        assert_eq!(plot.grid_color(), Some(Color32::from_gray(179)));
+    }
+
+    #[test]
+    fn grid_color_none_follows_foreground() {
+        let mut plot = Plot::new(0);
+        plot.set_grid_color(None);
         let fg = Color32::from_rgb(200, 200, 200);
-        // No explicit grid color -> effective is the foreground.
         assert_eq!(plot.effective_grid_color(fg), fg);
     }
 
@@ -2242,8 +2265,8 @@ mod tests {
     #[test]
     fn set_grid_color_change_marks_full_dirty() {
         let mut plot = Plot::new(0);
-        // Setting to the same value (None) is a no-op for dirty.
-        plot.set_grid_color(None);
+        // Setting to the same value is a no-op for dirty.
+        plot.set_grid_color(plot.grid_color());
         assert_eq!(plot.dirty(), DirtyState::Clean);
         // A real change marks dirty (silx _foregroundColorsUpdated).
         plot.set_grid_color(Some(Color32::RED));
@@ -2405,19 +2428,22 @@ mod tests {
     fn zoom_enabled_axes_default_true_and_set_does_not_dirty() {
         let mut plot = Plot::new(0);
         // silx ZoomEnabledAxesMenu: all axes checked by default.
-        assert!(plot.zoom_x_enabled());
-        assert!(plot.zoom_y_enabled());
+        assert_eq!(plot.zoom_enabled_axes(), EnabledAxes::new(true, true, true));
 
         // setZoomEnabledAxes is a plain flag set (it only changes how a future
         // box zoom applies), so it must not mark the plot dirty.
-        plot.set_zoom_enabled_axes(true, false);
-        assert!(plot.zoom_x_enabled());
-        assert!(!plot.zoom_y_enabled());
+        plot.set_zoom_enabled_axes(EnabledAxes::new(true, false, true));
+        assert_eq!(
+            plot.zoom_enabled_axes(),
+            EnabledAxes::new(true, false, true)
+        );
         assert_eq!(plot.dirty(), DirtyState::Clean);
 
-        plot.set_zoom_enabled_axes(false, true);
-        assert!(!plot.zoom_x_enabled());
-        assert!(plot.zoom_y_enabled());
+        plot.set_zoom_enabled_axes(EnabledAxes::new(false, true, false));
+        assert_eq!(
+            plot.zoom_enabled_axes(),
+            EnabledAxes::new(false, true, false)
+        );
         assert_eq!(plot.dirty(), DirtyState::Clean);
     }
 

@@ -6,6 +6,7 @@
 //!
 //! [`Plot`]: crate::core::plot::Plot
 
+use crate::core::plot::EnabledAxes;
 use crate::core::transform::{Scale, YAxis};
 use crate::widget::high_level::{ImageView, PlotWidget, ScatterView};
 use crate::widget::interaction::{ViewLimits, zoom_view_about};
@@ -146,7 +147,7 @@ pub fn zoom_view_about_pixel_centre(
         cy2,
         x_scale,
         y_scale,
-        (true, true),
+        EnabledAxes::default(),
     )
 }
 

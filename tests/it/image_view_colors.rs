@@ -20,7 +20,7 @@ fn the_colors_reach_the_side_histograms() {
         view.histogram_plot(ImageHistogramAxis::X),
         view.histogram_plot(ImageHistogramAxis::Y),
     ] {
-        assert_eq!(plot.foreground_color(), Some(fg));
+        assert_eq!(plot.foreground_color(), fg);
         assert_eq!(plot.grid_color(), Some(grid));
         assert_eq!(plot.data_background_color(), data_bg);
     }
