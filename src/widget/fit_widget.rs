@@ -2200,17 +2200,11 @@ impl FitWidget {
                     let mut new_estimation: Option<Vec<f64>> = None;
                     let mut add_requested = false;
                     let table_height = (ui.available_height() - 90.0).max(120.0);
-                    ui.style_mut().spacing.scroll = egui::style::ScrollStyle {
-                        bar_width: 14.0,
-                        ..egui::style::ScrollStyle::solid()
-                    };
-                    egui::ScrollArea::both()
-                        .auto_shrink([false, false])
-                        .max_height(table_height)
-                        .scroll_bar_visibility(
-                            egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
-                        )
-                        .show(ui, |ui| {
+                    icons::fusion_scroll_area(
+                        ui,
+                        "fit_params_scroll",
+                        egui::vec2(ui.available_width(), table_height),
+                        |ui| {
                             egui::Grid::new("fit_params_grid")
                                 .num_columns(TABLE_COLUMNS.len() + 1)
                                 .spacing(egui::Vec2::ZERO)
@@ -2300,7 +2294,8 @@ impl FitWidget {
                                         ui.end_row();
                                     }
                                 });
-                        });
+                        },
+                    );
                     if new_estimation.is_some() {
                         self.initial_params = new_estimation;
                     }
