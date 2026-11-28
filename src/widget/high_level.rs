@@ -1403,6 +1403,34 @@ struct ToolbarOverflow {
     total: f32,
 }
 
+/// Height of the `QMainWindow` toolbar area under Fusion, measured on silx:
+/// a 250 line, a 248 to 239 gradient, a 183 line and a 245 line.
+const TOOLBAR_AREA_HEIGHT: f32 = 39.0;
+
+/// That area as one shape, set into a placeholder added before the buttons.
+fn toolbar_area_shape(ui: &egui::Ui, left: f32, right: f32, top: f32) -> egui::Shape {
+    let bg = ui.visuals().panel_fill;
+    let line = |y: f32, c: egui::Color32| {
+        egui::Shape::line_segment(
+            [
+                egui::pos2(left, top + y + 0.5),
+                egui::pos2(right, top + y + 0.5),
+            ],
+            egui::Stroke::new(1.0, c),
+        )
+    };
+    egui::Shape::Vec(vec![
+        line(0.0, icons::scaled(bg, 1008, 1000)),
+        icons::vertical_gradient(
+            egui::Rect::from_min_max(egui::pos2(left, top + 1.0), egui::pos2(right, top + 37.0)),
+            bg,
+            icons::scaled(bg, 964, 1000),
+        ),
+        line(37.0, icons::scaled(bg, 738, 1000)),
+        line(38.0, icons::scaled(bg, 988, 1000)),
+    ])
+}
+
 /// The row every plot toolbar lives in. Like a `QToolBar` it never wraps (Qt
 /// Fusion puts its buttons 1px apart): the items that do not fit are hidden
 /// and an extension button at the row's end opens them in a menu. `add` is
@@ -1422,6 +1450,7 @@ pub(crate) fn toolbar_row<R: Default + PartialEq>(
 
     let initial =
         egui::Rect::from_min_size(origin, egui::vec2(width, ui.spacing().interact_size.y));
+    let area = ui.painter().add(egui::Shape::Noop);
     let mut row = ui.new_child(egui::UiBuilder::new().max_rect(initial).layout(layout));
     row.spacing_mut().item_spacing.x = 1.0;
     let mut clip = ui.clip_rect();
@@ -1431,9 +1460,22 @@ pub(crate) fn toolbar_row<R: Default + PartialEq>(
     let row_result = add(&mut row);
     let grips = crate::widget::icons::ToolbarGrips::take(ui.ctx());
     let used = row.min_rect();
+    // Fusion's toolbar area: the next widget lands `TOOLBAR_AREA_HEIGHT` below
+    // the row's top, whatever the spacing between widgets.
+    let gap = ui.spacing().item_spacing.y;
     ui.allocate_rect(
-        egui::Rect::from_min_size(origin, egui::vec2(used.width().min(width), used.height())),
+        egui::Rect::from_min_size(
+            origin,
+            egui::vec2(
+                used.width().min(width),
+                used.height().max(TOOLBAR_AREA_HEIGHT - gap),
+            ),
+        ),
         egui::Sense::hover(),
+    );
+    ui.painter().set(
+        area,
+        toolbar_area_shape(ui, origin.x, origin.x + width, origin.y),
     );
 
     let overflowing = used.width() > width + 0.5;
@@ -21160,6 +21202,83 @@ mod tests {
             ToolbarKind::Window.log_icons(),
             (ToolbarIcon::LogX, ToolbarIcon::LogY)
         );
+    }
+
+    /// Shapes and the allocated height of one `toolbar_row` at the origin of a
+    /// window whose panel colour is 248 (as measured on silx).
+    fn toolbar_row_paint() -> (Vec<egui::Shape>, f32) {
+        let ctx = egui::Context::default();
+        let mut visuals = egui::Visuals::light();
+        visuals.panel_fill = egui::Color32::from_gray(248);
+        ctx.set_visuals(visuals);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let mut height = 0.0;
+        let mut out = ctx.run_ui(input, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.spacing_mut().window_margin = egui::Margin::ZERO;
+            let top = ui.next_widget_position().y;
+            toolbar_row(ui, |ui| {
+                icons::icon_button(ui, "remove", false, true, "t");
+            });
+            height = ui.next_widget_position().y - top;
+        });
+        out.textures_delta.clear();
+        fn flatten(shape: egui::Shape, out: &mut Vec<egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.into_iter().for_each(|s| flatten(s, out)),
+                other => out.push(other),
+            }
+        }
+        let mut flat = Vec::new();
+        for clipped in out.shapes {
+            flatten(clipped.shape, &mut flat);
+        }
+        (flat, height)
+    }
+
+    /// Fusion's `QMainWindow` toolbar area on silx (window 239): row 0 is 250,
+    /// rows 1..36 a gradient 248 to 239, row 37 a 183 line and row 38 a 245
+    /// line, so the plot starts at y=39.
+    #[test]
+    fn toolbar_row_is_the_silx_39px_toolbar_area() {
+        let (shapes, height) = toolbar_row_paint();
+        assert_eq!(height, 39.0);
+        let line = |y: f32, v: u8| {
+            shapes.iter().any(|s| match s {
+                egui::Shape::LineSegment { points, stroke } => {
+                    points[0].y == y
+                        && points[1].y == y
+                        && stroke.color.r().abs_diff(v) <= 1
+                        && points[1].x - points[0].x >= 399.0
+                }
+                _ => false,
+            })
+        };
+        assert!(line(0.5, 250), "top highlight");
+        assert!(line(37.5, 183), "dark line");
+        assert!(line(38.5, 245), "light line");
+        let gradient = shapes.iter().any(|s| match s {
+            egui::Shape::Mesh(m) => {
+                let b = m.calc_bounds();
+                let at = |y: f32| {
+                    m.vertices
+                        .iter()
+                        .find(|v| v.pos.y == y)
+                        .map(|v| v.color.r())
+                };
+                b.width() >= 399.0
+                    && at(1.0).is_some_and(|c| c.abs_diff(248) <= 1)
+                    && at(37.0).is_some_and(|c| c.abs_diff(239) <= 1)
+            }
+            _ => false,
+        });
+        assert!(gradient, "gradient rows 1..37");
     }
 
     #[test]
