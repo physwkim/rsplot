@@ -286,7 +286,8 @@ fn transparency_captions_are_silx_sized_bold_text() {
 }
 
 /// silx `QGroupBox` (Fusion, measured on its 230 px dock): the title box sits
-/// 30.5 px above the first widget and 19.5 px below the previous group's last widget;
+/// 28.5 px above the first widget and 21.5 px below the previous group's last widget
+/// (the ink position is pinned by `group_titles_sit_12_px_below_the_previous_frame_and_15_above_their_own`);
 /// the dock itself carries a "Mask" title above the groups.
 #[test]
 fn group_boxes_are_spaced_as_silx_and_the_dock_has_a_title() {
@@ -295,11 +296,11 @@ fn group_boxes_are_spaced_as_silx_and_the_dock_has_a_title() {
     let button = h.get_by_label("Mask not finite values").rect();
     let above = h.get_by_label("Mask below").rect();
     assert!(
-        (button.min.y - title.min.y - 30.5).abs() < 1.5,
+        (button.min.y - title.min.y - 28.5).abs() < 1.5,
         "{title:?} {button:?}"
     );
     assert!(
-        (title.min.y - above.max.y - 19.5).abs() < 1.5,
+        (title.min.y - above.max.y - 21.5).abs() < 1.5,
         "{above:?} {title:?}"
     );
     let masks: Vec<_> = h.get_all_by_label("Mask").map(|n| n.rect()).collect();
@@ -434,9 +435,52 @@ fn panel_rows_follow_silx_vertical_rhythm() {
         top("Mask below"),
         top("Mask not finite values"),
     ];
-    let want = [53.0, 80.0, 103.5, 137.0, 210.0, 345.0, 263.0, 293.0, 368.0];
+    // Title centres are label-box centres, 1.5 px below the ink centres.
+    let want = [53.0, 80.0, 103.5, 138.5, 211.5, 346.5, 263.0, 293.0, 368.0];
     assert_eq!(off, [0.0, 121.0, 148.0, 194.0, 221.0, 329.0, 356.0, 404.0]);
     for (g, w) in got.iter().zip(want) {
         assert!((g - w).abs() <= 1.0, "{got:?} vs {want:?}");
+    }
+}
+
+/// silx's group titles: the ink top is 12 px below the previous frame's bottom
+/// outline row and 15 px above its own frame's top outline row (measured on
+/// silx's capture: 208 / 220 / 235 and 281 / 293 / 308).
+#[test]
+fn group_titles_sit_12_px_below_the_previous_frame_and_15_above_their_own() {
+    let (mut h, _) = plot2d();
+    let img = h.render().expect("render");
+    let bg = h.ctx.global_style().visuals.panel_fill;
+    let f = |v: u8| ((u32::from(v) * 215 + 119) / 239).min(255) as u8;
+    let outline = [f(bg.r()), f(bg.g()), f(bg.b())];
+    let title = h.get_all_by_label("Draw tools").next().unwrap().rect();
+    let x = title.min.x as u32 + 10;
+    let mut frames: Vec<u32> = (40..img.height())
+        .filter(|&y| img.get_pixel(x, y).0[..3] == outline)
+        .collect();
+    frames.dedup_by(|b, a| *b == *a + 1);
+    let bg_px = img
+        .get_pixel(title.min.x as u32 - 4, title.center().y as u32)
+        .0;
+    let ink_top = |label: &str| {
+        let r = h.get_by_label(label).rect();
+        (r.min.y as u32..r.max.y as u32)
+            .find(|&y| {
+                (r.min.x as u32..r.max.x as u32).any(|x| {
+                    let p = img.get_pixel(x, y).0;
+                    let sum = |p: [u8; 4]| i32::from(p[0]) + i32::from(p[1]) + i32::from(p[2]);
+                    (sum(p) - sum(bg_px)).abs() > 150
+                })
+            })
+            .unwrap()
+    };
+    // frames = [Mask top, Mask bottom, Draw top, Draw bottom, Threshold top, ..]
+    for (label, prev_bottom, top) in [("Draw tools", 1, 2), ("Threshold", 3, 4)] {
+        let ink = ink_top(label);
+        assert_eq!(
+            (ink - frames[prev_bottom], frames[top] - ink),
+            (12, 15),
+            "{label} {frames:?} ink {ink}"
+        );
     }
 }
