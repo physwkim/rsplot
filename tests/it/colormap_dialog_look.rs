@@ -400,3 +400,16 @@ fn the_min_and_max_fields_leave_three_equal_gaps() {
         assert!((g - gaps[0]).abs() <= 1.0, "gaps {gaps:?}");
     }
 }
+
+/// The autoscale-mode combo is a 25 px `QComboBox` 6 px right of the
+/// Autoscale button (silx capture: button 100..179, combo 186..341), stretching
+/// to the same right edge as the other combos.
+#[test]
+fn the_autoscale_mode_combo_is_25_px_high_beside_the_button() {
+    let h = open_dialog();
+    let combos = combo_bounds(&h);
+    let (mode, button) = (combos[2], bounds(&h, "Autoscale"));
+    assert_eq!(mode.y1 - mode.y0, 25.0, "{mode:?}");
+    assert_eq!(mode.x0 - button.x1, 6.0, "{mode:?} {button:?}");
+    assert_eq!(mode.x1, combos[0].x1);
+}

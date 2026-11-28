@@ -1105,20 +1105,25 @@ impl ColormapDialog {
                             changed = true;
                         }
                         let prev_mode = self.colormap.autoscale_mode;
-                        egui::ComboBox::from_id_salt("cmap_autoscale_mode")
-                            .selected_text(self.colormap.autoscale_mode.label())
-                            .width(ui.available_width())
-                            .show_ui(ui, |ui| {
-                                for mode in AutoscaleMode::ALL {
-                                    ui.selectable_value(
-                                        &mut self.colormap.autoscale_mode,
-                                        mode,
-                                        mode.label(),
-                                    );
-                                }
-                            })
-                            .response
-                            .on_hover_text(autoscale_mode_tooltip(self.colormap.autoscale_mode));
+                        // A Fusion `QComboBox` is 25 px high.
+                        ui.scope(|ui| {
+                            ui.spacing_mut().interact_size.y = 25.0;
+                            egui::ComboBox::from_id_salt("cmap_autoscale_mode")
+                                .selected_text(self.colormap.autoscale_mode.label())
+                                .width(ui.available_width())
+                                .show_ui(ui, |ui| {
+                                    for mode in AutoscaleMode::ALL {
+                                        ui.selectable_value(
+                                            &mut self.colormap.autoscale_mode,
+                                            mode,
+                                            mode.label(),
+                                        );
+                                    }
+                                })
+                                .response
+                        })
+                        .inner
+                        .on_hover_text(autoscale_mode_tooltip(self.colormap.autoscale_mode));
                         if self.colormap.autoscale_mode != prev_mode {
                             changed = true;
                         }
