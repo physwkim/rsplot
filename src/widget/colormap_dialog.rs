@@ -677,12 +677,18 @@ impl ColormapDialog {
         self.store_state();
     }
 
+    /// Whether the dialog was opened since it last drew (silx `ColormapAction`
+    /// reloads the item's colormap on `show`).
+    pub(crate) fn opening(&self) -> bool {
+        self.open && !self.was_open
+    }
+
     /// Show the Colormap dialog for a plot: the plot's active image feeds the
     /// histogram and autoscale, and an edit is applied to that colormap in real time. A thin wrapper over [`Self::show_colormap`].
     pub fn show(&mut self, ctx: &egui::Context, plot: &mut Plot2D) {
         // silx `ColormapAction`: the dialog opens on the colormap the plot
         // shows (the active item's, else the plot default).
-        if self.open && !self.was_open {
+        if self.opening() {
             self.set_colormap(&plot.dialog_colormap());
         }
         let pixels = plot.get_image_pixels_raw();

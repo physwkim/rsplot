@@ -17662,6 +17662,8 @@ pub struct ScatterView {
     pixel_histogram: PixelHistogramWindow,
     /// Whether the mask panel is shown (silx `_maskDock`, hidden at start).
     mask_open: bool,
+    /// The dialog the toolbar's colormap button opens (silx `ColormapAction`).
+    colormap_dialog: crate::widget::colormap_dialog::ColormapDialog,
 }
 
 impl ScatterView {
@@ -17700,7 +17702,56 @@ impl ScatterView {
             profile_mode: false,
             pixel_histogram: PixelHistogramWindow::new(render_state, id),
             mask_open: false,
+            colormap_dialog: crate::widget::colormap_dialog::ColormapDialog::for_plot(id),
         }
+    }
+
+    /// Whether the colormap dialog is shown (silx `ColormapAction`, checked
+    /// while the dialog is visible).
+    pub fn colormap_dialog_open(&self) -> bool {
+        self.colormap_dialog.open
+    }
+
+    /// Show or hide the colormap dialog.
+    pub fn set_colormap_dialog_open(&mut self, open: bool) {
+        self.colormap_dialog.open = open;
+    }
+
+    /// The colormap dialog this view owns.
+    pub fn colormap_dialog(&self) -> &crate::widget::colormap_dialog::ColormapDialog {
+        &self.colormap_dialog
+    }
+
+    /// The colormap the scatter shows, else the plot default (silx
+    /// `ColormapAction._updateColormap` on the active scatter).
+    fn scatter_dialog_colormap(&self) -> Colormap {
+        self.colormap
+            .clone()
+            .unwrap_or_else(|| self.inner.default_colormap().clone())
+    }
+
+    /// Draw the colormap dialog over the scatter values; an edit goes to the
+    /// scatter's colormap (silx `ColormapDialog.setItem(scatter)`).
+    fn show_colormap_dialog(&mut self, ui: &mut egui::Ui) {
+        if !self.colormap_dialog.open {
+            return;
+        }
+        if self.colormap_dialog.opening() {
+            let colormap = self.scatter_dialog_colormap();
+            self.colormap_dialog.set_colormap(&colormap);
+        }
+        let values: Option<Vec<f64>> = self.points.as_ref().map(|(_, _, v)| v.to_vec());
+        let source = crate::widget::colormap_dialog::ColormapSource {
+            pixels: values.as_deref(),
+            image_width: values.as_ref().map_or(0, Vec::len),
+            ..Default::default()
+        };
+        let mut dialog = std::mem::take(&mut self.colormap_dialog);
+        let mut colormap = self.scatter_dialog_colormap();
+        if dialog.show_colormap(ui.ctx(), &mut colormap, &source) {
+            self.set_colormap(colormap);
+        }
+        self.colormap_dialog = dialog;
     }
 
     /// Whether the mask panel is shown (silx `_maskAction` checked state).
@@ -18658,6 +18709,7 @@ impl ScatterView {
         let points = &self.points;
         let scatter_handle = self.scatter_handle;
         let pixel_histogram = &mut self.pixel_histogram;
+        self.inner.tool_checked.colormap = self.colormap_dialog.open;
         let plot: &mut PlotWidget = &mut self.inner;
         toolbar_row(ui, |ui| {
             icons::toolbar_leading_grip(ui);
@@ -18742,6 +18794,10 @@ impl ScatterView {
         if let Some(change) = change {
             self.apply_tool_change(change);
         }
+        if out.colormap_clicked {
+            self.colormap_dialog.open = !self.colormap_dialog.open;
+        }
+        self.show_colormap_dialog(ui);
         out
     }
 
