@@ -63,8 +63,8 @@ pub use crate::core::fitting::{
 };
 pub use crate::core::items::{Baseline, ErrorBars, LineStyle, ScalarMask, Symbol};
 pub use crate::core::marker::{
-    DEFAULT_MARKER_SIZE, Marker, MarkerConstraint, MarkerFont, MarkerKind, TextAnchor,
-    apply_constraint,
+    DEFAULT_MARKER_SIZE, Marker, MarkerConstraint, MarkerFilter, MarkerFont, MarkerKind,
+    TextAnchor, apply_constraint,
 };
 pub use crate::core::peaks::{
     DEFAULT_PEAK_SENSITIVITY, Peak, YScaling, guess_fwhm, guess_yscaling, padded_peak_search,
@@ -170,16 +170,16 @@ pub use crate::widget::high_level::{
     ActiveCurveSelectionMode, CompareAlignment, CompareImages, CompareImagesEvent, CompareMode,
     CurveStats, CurveStyle, HistogramAlign, HistogramStatistics, HistogramWidget, ImageGeometry,
     ImageHistogramAxis, ImageProfileHistogram, ImageStats, ImageView, ImageViewEvent,
-    ItemChangedType, ItemStats, LegendAction, LegendResponse, MedianFilterParams, PixelValue,
-    Plot1D, Plot2D, PlotDataError, PlotEvent, PlotItemKind, PlotWidget, PlotWindow,
-    PlotWithToolbarResponse, ProfileMethod, ProfileMode, ProfileWindowBehavior, ScatterData,
-    ScatterPick, ScatterView, ScatterVisualization, StackCurrentView, StackPerspective,
-    StackProfile, StackProfileDimension, StackView, StackViewEvent, ToolbarResponse, ValueStats,
-    aligned_profile_values, compare_pixel_at, default_dimension_label, dimension_axis_labels,
-    histogram_edges, histogram_step_values, horizontal_profile_values, line_profile_band,
-    line_profile_values, pick_histogram, rect_profile_values, revert_compute_edges,
-    scatter_pick_pixels, scatter_position_info, stack_aligned_profile, stack_frame,
-    stack_frame_count, stack_line_profile, vertical_profile_values,
+    ItemChangedType, ItemStats, MedianFilterParams, PixelValue, Plot1D, Plot2D, PlotDataError,
+    PlotEvent, PlotItemKind, PlotWidget, PlotWindow, PlotWithToolbarResponse, ProfileMethod,
+    ProfileMode, ProfileWindowBehavior, ScatterData, ScatterPick, ScatterView,
+    ScatterVisualization, StackCurrentView, StackPerspective, StackProfile, StackProfileDimension,
+    StackView, StackViewEvent, ToolbarResponse, ValueStats, aligned_profile_values,
+    compare_pixel_at, default_dimension_label, dimension_axis_labels, histogram_edges,
+    histogram_step_values, horizontal_profile_values, line_profile_band, line_profile_values,
+    pick_histogram, rect_profile_values, revert_compute_edges, scatter_pick_pixels,
+    scatter_position_info, stack_aligned_profile, stack_frame, stack_frame_count,
+    stack_line_profile, vertical_profile_values,
 };
 pub use crate::widget::histogram_colorbar::{
     Handle as HistogramColorBarHandle, HistogramColorBar, HistogramColorBarResponse,

@@ -1006,7 +1006,7 @@ fn set_colormap_of(tree: &mut SceneTree, id: ItemId, cm: Colormap) {
 }
 
 /// Python `str.title()`.
-fn py_title(s: &str) -> String {
+pub(crate) fn py_title(s: &str) -> String {
     let mut out = String::new();
     let mut start = true;
     for c in s.chars() {

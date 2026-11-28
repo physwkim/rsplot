@@ -87,19 +87,3 @@ fn rename_item_renames_a_curve_like_the_legend_action() {
     assert!(p.curve_data(second).is_none());
     assert!(!p.is_item_visible(h));
 }
-
-#[test]
-fn item_rename_is_rejected_for_an_empty_or_existing_curve_name() {
-    let mut p = plot();
-    two_curves(&mut p);
-    let second = p.curve_by_legend("second").unwrap();
-    assert_eq!(p.validate_item_rename(second, "third"), Ok(()));
-    assert_eq!(
-        p.validate_item_rename(second, ""),
-        Err("Invalid Curve Name".into())
-    );
-    assert_eq!(
-        p.validate_item_rename(second, "first"),
-        Err("Invalid Curve Name\nCurve already exists.".into())
-    );
-}

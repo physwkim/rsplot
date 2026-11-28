@@ -10,6 +10,7 @@ use rsplot::{CurveSpec, GraphGrid, Plot1D, PlotWidget, Symbol};
 
 struct ClearActionApp {
     plot: Plot1D,
+    legend_selector: rsplot::LegendSelector,
 }
 
 impl ClearActionApp {
@@ -23,7 +24,10 @@ impl ClearActionApp {
         plot.set_graph_grid_mode(GraphGrid::MajorAndMinor);
         populate(&mut plot);
         plot.drain_events();
-        Self { plot }
+        Self {
+            plot,
+            legend_selector: rsplot::LegendSelector::new(),
+        }
     }
 }
 
@@ -34,7 +38,8 @@ impl eframe::App for ClearActionApp {
             .default_size(220.0)
             .show(ui, |ui| {
                 ui.heading("Legends");
-                self.plot.show_legend(ui);
+                self.plot
+                    .show_legend_selector(ui, &mut self.legend_selector);
                 ui.separator();
                 self.plot.show_active_stats(ui);
             });

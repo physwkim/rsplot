@@ -101,12 +101,13 @@ fn main() {
         plot.set_active_item(Some(handle));
         plot.drain_events();
 
+        let mut legend_selector = rsplot::LegendSelector::new();
         Box::new(move |ui: &mut egui::Ui| {
             egui::Panel::right("gallery_plot_widget_panel")
                 .default_size(220.0)
                 .show(ui, |ui| {
                     ui.heading("Legends");
-                    plot.show_legend(ui);
+                    plot.show_legend_selector(ui, &mut legend_selector);
                     ui.separator();
                     ui.heading("Active stats");
                     plot.show_active_stats(ui);
@@ -149,9 +150,6 @@ fn main() {
             egui::Panel::right("gallery_plot2d_panel")
                 .default_size(220.0)
                 .show(ui, |ui| {
-                    ui.heading("Legends");
-                    plot.show_legend(ui);
-                    ui.separator();
                     ui.heading("Active stats");
                     plot.show_active_stats(ui);
                 });
