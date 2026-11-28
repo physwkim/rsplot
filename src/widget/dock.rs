@@ -13,8 +13,6 @@ pub(crate) const CONTENT: f32 = 230.0;
 /// The height of a bottom dock's content area, below its title bar.
 const BOTTOM_CONTENT: f32 = 260.0;
 
-const BACKGROUND: Color32 = Color32::from_gray(239);
-
 /// Where a dock sits (`Qt.RightDockWidgetArea` / `Qt.BottomDockWidgetArea`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DockSide {
@@ -61,7 +59,7 @@ pub(crate) fn dock_widget(
             }
         }
     });
-    let frame = egui::Frame::NONE.fill(BACKGROUND);
+    let frame = egui::Frame::NONE.fill(ui.visuals().panel_fill);
     let size = match side {
         DockSide::Right => CONTENT + HANDLE,
         DockSide::Bottom => BOTTOM_CONTENT + TITLE_BAR + HANDLE,
@@ -196,7 +194,7 @@ fn title_button(ui: &mut Ui, rect: Rect, id: &str, label: &str, icon: TitleIcon)
         ));
     }
     let painter = ui.painter();
-    painter.rect_filled(rect.shrink(2.0), 0.0, BACKGROUND);
+    painter.rect_filled(rect.shrink(2.0), 0.0, ui.visuals().panel_fill);
     for (x, y, c) in pixels {
         painter.rect_filled(
             Rect::from_min_size(rect.min + vec2(x, y), vec2(1.0, 1.0)),

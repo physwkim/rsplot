@@ -53,3 +53,17 @@ fn the_title_bar_buttons_sit_at_the_right_edge_of_the_dock() {
     assert_eq!((close.min.x + margin, close.width()), (985.0, 10.0));
     assert_eq!(close.min.y - margin, 43.0);
 }
+
+#[test]
+fn the_dock_fill_is_the_visuals_panel_fill() {
+    let (mut h, _) = plot2d();
+    let mut v = rsplot::widget::palette::fusion_visuals();
+    v.panel_fill = egui::Color32::from_gray(100);
+    h.ctx.set_visuals(v);
+    h.run();
+    let img = h.render().expect("headless wgpu render");
+    let close = h.get_by_label("Close").rect();
+    // Inside the close button's 2 px shrunk face is the dock fill.
+    let p = img.get_pixel((close.min.x + 4.0) as u32, (close.min.y + 4.0) as u32);
+    assert_eq!([p[0], p[1], p[2]], [100; 3]);
+}
