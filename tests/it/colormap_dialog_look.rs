@@ -429,3 +429,19 @@ fn the_histogram_plot_sits_22_px_in_and_spans_to_the_right_edge() {
     assert_eq!(plot.x0 - caption.x0, 22.0, "{plot:?} {caption:?}");
     assert_eq!(plot.x1, combo_bounds(&h)[0].x1, "{plot:?}");
 }
+
+/// silx's Reset/Close are 80 x 25 `QPushButton`s and the `QFormLayout` margin
+/// is 10 px, so the content is 352 - 20 = 332 px wide.
+#[test]
+fn the_buttons_are_80_by_25_in_a_332_px_content_width() {
+    let h = open_dialog();
+    let close = bounds(&h, "Close");
+    let reset = bounds(&h, "Reset");
+    assert_eq!(
+        (close.x1 - close.x0, close.y1 - close.y0),
+        (80.0, 25.0),
+        "{close:?}"
+    );
+    assert_eq!(reset.y0, close.y0);
+    assert_eq!(close.x1 - bounds(&h, "Colormap:").x0, 332.0, "{close:?}");
+}
