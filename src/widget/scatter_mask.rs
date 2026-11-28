@@ -17,8 +17,9 @@ use egui::Color32;
 use crate::widget::icons;
 use crate::widget::interaction::{DrawEvent, DrawParams, DrawState, FillMode, SelectionStyle};
 use crate::widget::mask_tools::{
-    MaskEvent, MaskHistory, MaskTool, MultipleMasks, PENCIL_PREVIEW_SEGMENTS, ThresholdMode,
-    group_box, pencil_preview_circle, pencil_preview_cursor, pencil_steps,
+    MaskAction, MaskEvent, MaskHistory, MaskTool, MultipleMasks, PENCIL_PREVIEW_SEGMENTS,
+    ThresholdMode, group_box, mask_action_row, pencil_preview_circle, pencil_preview_cursor,
+    pencil_steps,
 };
 use crate::widget::plot_widget::{
     PlotResponse, feed_draw_state, paint_draw_preview, preview_outline_shapes,
@@ -597,7 +598,7 @@ impl ScatterMaskWidget {
         let enabled = !points.x.is_empty();
         ui.add_enabled_ui(enabled, |ui| {
             group_box(ui, "Mask", |ui| {
-                ui.horizontal(|ui| self.show_mask_actions(ui, points.x.len()));
+                self.show_mask_actions(ui, points.x.len());
                 if self.multiple_masks == MultipleMasks::Exclusive {
                     ui.horizontal(|ui| {
                         let caption = ui.label("Mask level:");
@@ -706,65 +707,39 @@ impl ScatterMaskWidget {
     /// The silx "Mask" group's action row: load, save, undo, redo, invert,
     /// clear, clear all.
     fn show_mask_actions(&mut self, ui: &mut egui::Ui, npoints: usize) {
-        if icons::icon_button(ui, "document-open", false, true, "Load mask from file").clicked() {
-            self.load_dialog(npoints);
-        }
-        if icons::icon_button(ui, "document-save", false, true, "Save mask to file").clicked() {
-            self.save_dialog();
-        }
-        if ui
-            .add_enabled(self.can_undo(), egui::Button::new("Undo"))
-            .on_hover_text("Undo last mask change Ctrl+Z")
-            .on_disabled_hover_text("Undo last mask change Ctrl+Z")
-            .clicked()
-        {
-            self.undo();
-        }
-        if ui
-            .add_enabled(self.can_redo(), egui::Button::new("Redo"))
-            .on_hover_text("Redo last undone mask change Ctrl+Y")
-            .on_disabled_hover_text("Redo last undone mask change Ctrl+Y")
-            .clicked()
-        {
-            self.redo();
-        }
-        let invert_key = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I));
-        if icons::icon_button(
-            ui,
-            "mask-invert",
-            false,
-            true,
-            "Invert current mask (Ctrl+I)",
-        )
-        .clicked()
-            || invert_key
-        {
-            self.invert();
-            self.commit();
-        }
         // silx `clearAction` shortcut `QKeySequence.Delete`; a focused text
         // field keeps its own Delete.
         let clear_key = !ui.ctx().egui_wants_keyboard_input()
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete));
-        if icons::icon_button(
+        let action = mask_action_row(
             ui,
-            "mask-clear",
-            false,
-            true,
-            "Clear current mask level (Del)",
+            self.can_undo(),
+            self.can_redo(),
+            self.multiple_masks == MultipleMasks::Exclusive,
         )
-        .clicked()
-            || clear_key
-        {
-            self.clear();
-            self.commit();
-        }
-        if self.multiple_masks == MultipleMasks::Exclusive
-            && icons::icon_button(ui, "mask-clear-all", false, true, "Clear all mask levels")
-                .clicked()
-        {
-            self.clear_all();
-            self.commit();
+        .or(clear_key.then_some(MaskAction::Clear));
+        match action {
+            Some(MaskAction::Load) => self.load_dialog(npoints),
+            Some(MaskAction::Save) => self.save_dialog(),
+            Some(MaskAction::Undo) => {
+                self.undo();
+            }
+            Some(MaskAction::Redo) => {
+                self.redo();
+            }
+            Some(MaskAction::Invert) => {
+                self.invert();
+                self.commit();
+            }
+            Some(MaskAction::Clear) => {
+                self.clear();
+                self.commit();
+            }
+            Some(MaskAction::ClearAll) => {
+                self.clear_all();
+                self.commit();
+            }
+            None => {}
         }
     }
 
@@ -1956,8 +1931,8 @@ mod tests {
         let xs: Vec<f32> = [
             "Load mask from file",
             "Save mask to file",
-            "Undo",
-            "Redo",
+            "Undo last mask change Ctrl+Z",
+            "Redo last undone mask change Ctrl+Y",
             "Invert current mask (Ctrl+I)",
             "Clear current mask level (Del)",
             "Clear all mask levels",
@@ -1966,14 +1941,6 @@ mod tests {
         .map(|t| h.get_by_label(t).rect().left())
         .collect();
         assert!(xs.windows(2).all(|p| p[0] < p[1]), "action order: {xs:?}");
-        for (button, tip) in [
-            ("Undo", "Undo last mask change Ctrl+Z"),
-            ("Redo", "Redo last undone mask change Ctrl+Y"),
-        ] {
-            h.get_by_label(button).hover();
-            h.run();
-            assert!(h.query_by_label(tip).is_some(), "{button}");
-        }
     }
 
     /// silx `levelSpinBox` tooltip and `_initTransparencyWidget` captions.

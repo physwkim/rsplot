@@ -659,6 +659,101 @@ pub(crate) fn spin_box_by<T: egui::emath::Numeric>(
     response
 }
 
+/// One of the `_BaseMaskToolsWidget` "Mask" group's actions.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum MaskAction {
+    Load,
+    Save,
+    Undo,
+    Redo,
+    Invert,
+    Clear,
+    ClearAll,
+}
+
+/// The "Mask" group's action row (silx `_initMaskGroupBox`): load, save, undo,
+/// redo, invert, clear and (with several levels) clear all, as Fusion tool
+/// buttons. Returns the action triggered by a click or by Ctrl+I.
+pub(crate) fn mask_action_row(
+    ui: &mut egui::Ui,
+    can_undo: bool,
+    can_redo: bool,
+    clear_all: bool,
+) -> Option<MaskAction> {
+    let out = std::cell::Cell::new(None);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = FRAMED_BUTTON_GAP;
+        let button = |ui: &mut egui::Ui, icon, enabled, tip, action| {
+            if icons::framed_icon_button(ui, icon, false, enabled, tip).clicked() {
+                out.set(Some(action));
+            }
+        };
+        button(
+            ui,
+            "document-open",
+            true,
+            "Load mask from file",
+            MaskAction::Load,
+        );
+        button(
+            ui,
+            "document-save",
+            true,
+            "Save mask to file",
+            MaskAction::Save,
+        );
+        ui.add_space(FRAMED_GROUP_GAP);
+        // silx `undoAction` / `redoAction`: the SP_ArrowBack / SP_ArrowForward
+        // standard icons, enabled by `sigUndoable` / `sigRedoable`.
+        button(
+            ui,
+            "mask-undo",
+            can_undo,
+            "Undo last mask change Ctrl+Z",
+            MaskAction::Undo,
+        );
+        button(
+            ui,
+            "mask-redo",
+            can_redo,
+            "Redo last undone mask change Ctrl+Y",
+            MaskAction::Redo,
+        );
+        ui.add_space(FRAMED_GROUP_GAP);
+        // `invertAction` Ctrl+I (`_BaseMaskToolsWidget.py:649`); `COMMAND` is
+        // Ctrl on Windows/Linux and Cmd on macOS, matching Qt's `Qt.CTRL`.
+        let invert_shortcut =
+            ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I));
+        button(
+            ui,
+            "mask-invert",
+            true,
+            "Invert current mask (Ctrl+I)",
+            MaskAction::Invert,
+        );
+        if invert_shortcut {
+            out.set(Some(MaskAction::Invert));
+        }
+        button(
+            ui,
+            "mask-clear",
+            true,
+            "Clear current mask level (Del)",
+            MaskAction::Clear,
+        );
+        if clear_all {
+            button(
+                ui,
+                "mask-clear-all",
+                true,
+                "Clear all mask levels",
+                MaskAction::ClearAll,
+            );
+        }
+    });
+    out.get()
+}
+
 /// A titled group box (silx Fusion `QGroupBox`, measured on its dock): the
 /// title 4 px below the top, a 1 px framed column starting 20 px below it with
 /// 11 px of padding, and 6 px before the next group.
@@ -1299,7 +1394,7 @@ impl MaskToolsWidget {
             }
         }
         group_box(ui, "Mask", |ui| {
-            ui.horizontal(|ui| self.show_mask_actions(ui));
+            self.show_mask_actions(ui);
             if self.multiple_masks == MultipleMasks::Exclusive {
                 ui.horizontal(|ui| {
                     let caption = ui.label("Mask level:");
@@ -1429,84 +1524,42 @@ impl MaskToolsWidget {
     /// The silx "Mask" group's action row: load, save, undo, redo, invert,
     /// clear, clear all.
     fn show_mask_actions(&mut self, ui: &mut egui::Ui) {
-        ui.spacing_mut().item_spacing.x = FRAMED_BUTTON_GAP;
         // Load.../Save... file actions (silx `loadAction`/`saveAction`,
         // _BaseMaskToolsWidget.py:631-643). The native rfd picker resolves
         // the file; for HDF5 the dataset choice then runs through the modal
         // below. Errors from the native shims are swallowed like silx's
         // QMessageBox warnings (no in-app caller to surface them to here).
-        if icons::framed_icon_button(ui, "document-open", false, true, "Load mask from file")
-            .clicked()
-        {
-            let _ = self.load_mask_dialog();
-        }
-        if icons::framed_icon_button(ui, "document-save", false, true, "Save mask to file")
-            .clicked()
-        {
-            let _ = self.save_mask_dialog();
-        }
-        ui.add_space(FRAMED_GROUP_GAP);
-        // silx `undoAction` / `redoAction`: the SP_ArrowBack / SP_ArrowForward
-        // standard icons, enabled by `sigUndoable` / `sigRedoable`.
-        if icons::framed_icon_button(
+        match mask_action_row(
             ui,
-            "mask-undo",
-            false,
             self.can_undo(),
-            "Undo last mask change Ctrl+Z",
-        )
-        .clicked()
-        {
-            self.undo();
-        }
-        if icons::framed_icon_button(
-            ui,
-            "mask-redo",
-            false,
             self.can_redo(),
-            "Redo last undone mask change Ctrl+Y",
-        )
-        .clicked()
-        {
-            self.redo();
-        }
-        ui.add_space(FRAMED_GROUP_GAP);
-        // Invert the current level, either by button or the silx Ctrl+I
-        // shortcut (`invertAction`, `_BaseMaskToolsWidget.py:649`). `COMMAND`
-        // is Ctrl on Windows/Linux and Cmd on macOS, matching Qt's `Qt.CTRL`.
-        let invert_shortcut =
-            ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I));
-        if icons::framed_icon_button(
-            ui,
-            "mask-invert",
-            false,
-            true,
-            "Invert current mask (Ctrl+I)",
-        )
-        .clicked()
-            || invert_shortcut
-        {
-            self.invert();
-            self.commit();
-        }
-        if icons::framed_icon_button(
-            ui,
-            "mask-clear",
-            false,
-            true,
-            "Clear current mask level (Del)",
-        )
-        .clicked()
-        {
-            self.clear();
-            self.commit();
-        }
-        if self.multiple_masks == MultipleMasks::Exclusive
-            && icons::framed_icon_button(ui, "mask-clear-all", false, true, "Clear all mask levels")
-                .clicked()
-        {
-            self.clear_all();
-            self.commit();
+            self.multiple_masks == MultipleMasks::Exclusive,
+        ) {
+            Some(MaskAction::Load) => {
+                let _ = self.load_mask_dialog();
+            }
+            Some(MaskAction::Save) => {
+                let _ = self.save_mask_dialog();
+            }
+            Some(MaskAction::Undo) => {
+                self.undo();
+            }
+            Some(MaskAction::Redo) => {
+                self.redo();
+            }
+            Some(MaskAction::Invert) => {
+                self.invert();
+                self.commit();
+            }
+            Some(MaskAction::Clear) => {
+                self.clear();
+                self.commit();
+            }
+            Some(MaskAction::ClearAll) => {
+                self.clear_all();
+                self.commit();
+            }
+            None => {}
         }
     }
 

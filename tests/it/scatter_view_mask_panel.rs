@@ -231,3 +231,24 @@ fn scatter_panel_docks_at_the_bottom_and_shrinks_the_plot() {
     let tools = h.get_by_label("Draw tools").rect();
     assert!(tools.min.y >= open.max.y, "{tools:?} {open:?}");
 }
+
+fn open_panel() -> Harness<'static> {
+    let (app, mut h) = harness();
+    app.borrow_mut().set_mask_tools_open(true);
+    h.step();
+    h.step();
+    h
+}
+
+/// `undoAction` / `redoAction` of `_BaseMaskToolsWidget` are icon actions in the
+/// same Fusion tool buttons as `MaskToolsWidget`, not text buttons.
+#[test]
+fn scatter_undo_and_redo_are_framed_icon_buttons() {
+    let h = open_panel();
+    assert!(h.query_by_label("Undo").is_none());
+    assert!(h.query_by_label("Redo").is_none());
+    let undo = h.get_by_label("Undo last mask change Ctrl+Z").rect();
+    let redo = h.get_by_label("Redo last undone mask change Ctrl+Y").rect();
+    assert!((undo.width() - 24.0).abs() < 1.5, "{undo:?}");
+    assert_eq!(redo.min.x - undo.min.x, 25.0);
+}
