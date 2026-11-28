@@ -303,10 +303,11 @@ impl PositionInfo {
                 for (label, value) in columns {
                     // silx `QLabel("<b>" + name + ":</b>")` (PositionInfo.py:128).
                     let size = ui.style().text_styles[&egui::TextStyle::Body].size;
+                    let text_color = ui.visuals().text_color();
                     ui.label(
                         egui::RichText::new(format!("{label}:"))
                             .font(crate::widget::plot_font::bold_font_id(ui.ctx(), size))
-                            .color(egui::Color32::BLACK),
+                            .color(text_color),
                     );
                     // `_PositionInfoLabel.sizeHint`: at least 14 `#` wide.
                     let font = egui::TextStyle::Body.resolve(ui.style());
