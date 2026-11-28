@@ -343,10 +343,16 @@ impl RangeSlider {
 
     // ---- widget ----
 
-    /// Draw the slider at its `sizeHint` and handle the pointer and keys.
+    /// Draw the slider across the available width (silx `sizeHint` when that
+    /// is unbounded) and handle the pointer and keys.
     /// The response is marked changed when the user moved a handle.
     pub fn show(&mut self, ui: &mut Ui) -> Response {
-        let width = (ui.available_width() as i32).clamp(MIN_WIDTH, SIZE_HINT_WIDTH);
+        let available = ui.available_width();
+        let width = if available.is_finite() {
+            (available as i32).max(MIN_WIDTH)
+        } else {
+            SIZE_HINT_WIDTH
+        };
         self.width = width;
         let (rect, mut response) = ui.allocate_exact_size(
             vec2(width as f32, HEIGHT as f32),
@@ -598,7 +604,9 @@ mod tests {
         let mut h = egui_kittest::Harness::builder()
             .with_size(vec2(300.0, 60.0))
             .build_ui(move |ui| {
-                let r = s2.borrow_mut().show(ui);
+                let r = ui
+                    .allocate_ui(vec2(200.0, 20.0), |ui| s2.borrow_mut().show(ui))
+                    .inner;
                 o2.set(r.rect.min);
             });
         h.run();
@@ -623,5 +631,21 @@ mod tests {
         h.run();
         assert_eq!(s.borrow().second_position(), moved - 1);
         assert_eq!(s.borrow().first_position(), 0);
+    }
+
+    /// silx `setMinimumSize(50, 20)` / `sizeHint` 200: in a layout a
+    /// `QWidget` grows with the available width, it is not capped at the hint.
+    #[test]
+    fn the_slider_grows_with_the_available_width() {
+        let width = std::rc::Rc::new(std::cell::Cell::new(0.0));
+        let w = width.clone();
+        let mut s = RangeSlider::new();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 100.0))
+            .build_ui(move |ui| {
+                w.set(s.show(ui).rect.width());
+            });
+        h.run();
+        assert!(width.get() > 500.0, "width {}", width.get());
     }
 }
