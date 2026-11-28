@@ -1072,7 +1072,8 @@ impl ColormapDialog {
                                     egui::vec2(FIELD_W, 0.0),
                                     egui::Layout::top_down(egui::Align::Center),
                                     |ui| {
-                                        ui.label(caption);
+                                        // silx `miniFont`: `setPixelSize(8)`.
+                                        ui.label(egui::RichText::new(caption).size(8.0));
                                         ui.spacing_mut().interact_size.y = 25.0;
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = 4.0;

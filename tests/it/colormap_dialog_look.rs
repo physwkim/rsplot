@@ -497,7 +497,22 @@ fn the_fixed_scale_row_keeps_its_label_and_hides_the_buttons() {
     let mode = combo_bounds(&h)[2];
     let label = bounds(&h, "Fixed scale on:");
     let centre = (label.y0 + label.y1) / 2.0 - mode.y1;
-    assert!((centre - 64.0).abs() <= 1.0, "label centre {centre} below the mode combo");
+    assert!(
+        (centre - 64.0).abs() <= 1.0,
+        "label centre {centre} below the mode combo"
+    );
     assert!(h.query_by_label("Visible Area").is_none());
     assert!(h.query_by_label("Selection").is_none());
+}
+
+/// silx sets the Min/Max captions in a 8 px `miniFont`
+/// (`ColormapDialog.py:983`), so their text rows are about 9.6 px high
+/// against 15 px for body text.
+#[test]
+fn the_min_and_max_captions_use_an_8_px_font() {
+    let h = open_dialog();
+    for caption in ["Min", "Max"] {
+        let r = bounds(&h, caption);
+        assert!((r.y1 - r.y0 - 9.6).abs() <= 0.6, "{caption} {r:?}");
+    }
 }
