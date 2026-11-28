@@ -165,3 +165,15 @@ fn the_display_mode_buttons_are_a_small_vertical_toolbar_at_the_left() {
     );
     assert!(range.x0 < caption.x0 + 30.0, "not at the left: {range:?}");
 }
+
+/// silx `_AutoScaleButton` is a `QPushButton`: it has a button face and
+/// frame even when unchecked, where a flat label has neither.
+#[test]
+fn autoscale_is_a_push_button() {
+    let mut h = open_dialog();
+    let img = image(&mut h);
+    let r = bounds(&h, "Autoscale");
+    let panel = darkest(&img, r.x0 - 8.0, r.x0 - 8.0, r.y0 + 4.0, r.y0 + 4.0);
+    let frame = darkest(&img, r.x0, r.x0 + 1.0, r.y0 + 4.0, r.y1 - 4.0);
+    assert!(frame + 30 < panel, "frame {frame} vs panel {panel}");
+}

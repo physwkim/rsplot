@@ -1015,7 +1015,7 @@ impl ColormapDialog {
                         crate::widget::form::label(ui, LABEL_W, "Scale:");
                         let both = self.vmin_auto && self.vmax_auto;
                         if ui
-                            .selectable_label(both, "Autoscale")
+                            .add(egui::Button::new("Autoscale").selected(both))
                             .on_hover_text("Enable/disable the autoscale for both min and max")
                             .clicked()
                         {
