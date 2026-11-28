@@ -20993,6 +20993,7 @@ mod tests {
         use crate::test_util::HeadlessRun;
         let bar = super::PositionBar::new();
         let ctx = egui::Context::default();
+        ctx.set_visuals(crate::widget::palette::fusion_visuals());
         let out = ctx.run_headless(egui::RawInput::default(), |ui| {
             bar.show(ui, 1, None, true, &[]);
         });
