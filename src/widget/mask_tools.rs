@@ -1089,7 +1089,12 @@ pub(crate) fn group_box<R>(
             .fill(icons::scaled(bg, 236, 239))
             .stroke(egui::Stroke::new(1.0, icons::scaled(bg, 215, 239)))
             .corner_radius(2.0)
-            .inner_margin(egui::Margin::same(11))
+            .inner_margin(egui::Margin {
+                left: 10,
+                right: 11,
+                top: 11,
+                bottom: 11,
+            })
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = spacing;
                 ui.spacing_mut().item_spacing.y = QT_LAYOUT_SPACING;

@@ -83,7 +83,12 @@ pub(crate) fn dock_widget(
             ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
                 let response = title_bar(ui, title);
                 egui::Frame::NONE
-                    .inner_margin(Margin::symmetric(8, 0))
+                    .inner_margin(Margin {
+                        left: 10,
+                        right: 9,
+                        top: 0,
+                        bottom: 0,
+                    })
                     .show(ui, add_contents);
                 response
             })
