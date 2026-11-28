@@ -176,57 +176,68 @@ impl RoiManagerWidget {
         } else {
             ui.spacing().interact_size.y + ui.spacing().item_spacing.y
         };
-        RegionOfInterestTableWidget::ui_with(ui, plot, header, below, |ui, i, r| {
-            // Per-ROI color (defaults to the plot's ROI color).
-            let mut color = r.color.unwrap_or(default_color);
-            if ui.color_edit_button_srgba(&mut color).changed() {
-                r.color = Some(color);
-            }
-            // Line width (silx setLineWidth).
-            ui.add(
-                egui::DragValue::new(&mut r.line_width)
-                    .speed(0.1)
-                    .range(0.1..=20.0)
-                    .prefix("w "),
-            )
-            .on_hover_text("Line width");
-            // Line style (silx setLineStyle).
-            icons::fusion_combo(
-                ui,
-                ("roi_line_style", i),
-                None,
-                None,
-                r.line_style.label(),
-                |ui| {
-                    for s in [
-                        RoiLineStyle::Solid,
-                        RoiLineStyle::Dashed,
-                        RoiLineStyle::Dotted,
-                    ] {
-                        ui.selectable_value(&mut r.line_style, s, s.label());
+        // silx's dock sits the table frame 9 px in from the left and 4 px
+        // from the right of the panel.
+        egui::Frame::NONE
+            .inner_margin(egui::Margin {
+                left: 9,
+                right: 4,
+                top: 0,
+                bottom: 0,
+            })
+            .show(ui, |ui| {
+                RegionOfInterestTableWidget::ui_with(ui, plot, header, below, |ui, i, r| {
+                    // Per-ROI color (defaults to the plot's ROI color).
+                    let mut color = r.color.unwrap_or(default_color);
+                    if ui.color_edit_button_srgba(&mut color).changed() {
+                        r.color = Some(color);
                     }
-                },
-            );
-            // Gap color for dashed/dotted outlines (silx setLineGapColor): a
-            // checkbox enables it, then a swatch edits it. Only affects
-            // non-solid line styles.
-            let mut has_gap = r.gap_color.is_some();
-            if ui
-                .checkbox(&mut has_gap, "gap")
-                .on_hover_text("Fill dash/dot gaps with a color")
-                .changed()
-            {
-                r.gap_color = has_gap.then_some(default_color);
-            }
-            if let Some(mut gap) = r.gap_color
-                && ui.color_edit_button_srgba(&mut gap).changed()
-            {
-                r.gap_color = Some(gap);
-            }
-            // Fill toggle (silx setFill).
-            ui.checkbox(&mut r.fill, "fill")
-                .on_hover_text("Fill interior");
-        });
+                    // Line width (silx setLineWidth).
+                    ui.add(
+                        egui::DragValue::new(&mut r.line_width)
+                            .speed(0.1)
+                            .range(0.1..=20.0)
+                            .prefix("w "),
+                    )
+                    .on_hover_text("Line width");
+                    // Line style (silx setLineStyle).
+                    icons::fusion_combo(
+                        ui,
+                        ("roi_line_style", i),
+                        None,
+                        None,
+                        r.line_style.label(),
+                        |ui| {
+                            for s in [
+                                RoiLineStyle::Solid,
+                                RoiLineStyle::Dashed,
+                                RoiLineStyle::Dotted,
+                            ] {
+                                ui.selectable_value(&mut r.line_style, s, s.label());
+                            }
+                        },
+                    );
+                    // Gap color for dashed/dotted outlines (silx setLineGapColor): a
+                    // checkbox enables it, then a swatch edits it. Only affects
+                    // non-solid line styles.
+                    let mut has_gap = r.gap_color.is_some();
+                    if ui
+                        .checkbox(&mut has_gap, "gap")
+                        .on_hover_text("Fill dash/dot gaps with a color")
+                        .changed()
+                    {
+                        r.gap_color = has_gap.then_some(default_color);
+                    }
+                    if let Some(mut gap) = r.gap_color
+                        && ui.color_edit_button_srgba(&mut gap).changed()
+                    {
+                        r.gap_color = Some(gap);
+                    }
+                    // Fill toggle (silx setFill).
+                    ui.checkbox(&mut r.fill, "fill")
+                        .on_hover_text("Fill interior");
+                });
+            });
 
         if !plot.rois().is_empty() && ui.button("Clear all").clicked() {
             plot.clear_rois();
@@ -297,6 +308,60 @@ impl RoiTableEdit {
 /// and of its frame, measured on silx's ROI table.
 const GRID_COLOR: egui::Color32 = egui::Color32::from_gray(188);
 const FRAME_COLOR: egui::Color32 = egui::Color32::from_gray(184);
+
+/// silx's Label column item: plain text, turned into a line edit by a
+/// double-click and back when it loses focus. Returns whether `name` changed.
+/// One table cell, vertically centred in silx's 30 px row (29 px content
+/// plus the grid line).
+fn row_cell<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let row = 30.0 - ui.spacing().item_spacing.y;
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), row),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_height(row);
+            add(ui)
+        },
+    )
+    .inner
+}
+
+fn roi_label_cell(ui: &mut egui::Ui, index: usize, name: &mut String, width: f32) -> bool {
+    let id = egui::Id::new(("roi_name_edit", index));
+    let height = ui.spacing().interact_size.y;
+    if ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
+        let edit = ui.add_sized(
+            [width, height],
+            egui::TextEdit::singleline(name).hint_text("(unnamed)"),
+        );
+        if !edit.has_focus() && !edit.gained_focus() {
+            edit.request_focus();
+        }
+        if edit.lost_focus() {
+            ui.data_mut(|d| d.insert_temp(id, false));
+        }
+        edit.changed()
+    } else {
+        let shown = if name.is_empty() { "(unnamed)" } else { name };
+        let label = ui
+            .allocate_ui_with_layout(
+                egui::vec2(width, height),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.add(
+                        egui::Label::new(shown)
+                            .truncate()
+                            .sense(egui::Sense::click()),
+                    )
+                },
+            )
+            .inner;
+        if label.double_clicked() {
+            ui.data_mut(|d| d.insert_temp(id, true));
+        }
+        false
+    }
+}
 
 /// A Fusion `QCheckBox` indicator as the ROI table shows it: a 13 px white box
 /// with a grey border and a black check mark, whatever its state.
@@ -463,25 +528,19 @@ impl RegionOfInterestTableWidget {
                         for (index, row) in rows.iter().enumerate() {
                             row_y.push(ui.cursor().min.y);
                             let (mut visible, mut name) = (row.visible, row.name.clone());
-                            let changed = ui
-                                .horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 2.0;
-                                    let a = table_checkbox(ui, &mut visible).changed();
-                                    let b = ui
-                                        .add_sized(
-                                            [
-                                                min_width[0]
-                                                    - ui.spacing().interact_size.y
-                                                    - ui.spacing().item_spacing.x,
-                                                ui.spacing().interact_size.y,
-                                            ],
-                                            egui::TextEdit::singleline(&mut name)
-                                                .hint_text("(unnamed)"),
-                                        )
-                                        .changed();
-                                    a || b
-                                })
-                                .inner;
+                            let changed = row_cell(ui, |ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                let a = table_checkbox(ui, &mut visible).changed();
+                                let b = roi_label_cell(
+                                    ui,
+                                    index,
+                                    &mut name,
+                                    min_width[0]
+                                        - ui.spacing().interact_size.y
+                                        - ui.spacing().item_spacing.x,
+                                );
+                                a || b
+                            });
                             if changed {
                                 edits.push(RoiTableEdit::Label {
                                     index,
@@ -490,27 +549,25 @@ impl RegionOfInterestTableWidget {
                                 });
                             }
                             let mut editable = row.editable;
-                            let edit = ui.scope(|ui| {
+                            let edit = row_cell(ui, |ui| {
                                 ui.set_min_width(min_width[1]);
                                 table_checkbox(ui, &mut editable)
                             });
-                            if edit.inner.changed() {
+                            if edit.changed() {
                                 edits.push(RoiTableEdit::Editable { index, editable });
                             }
-                            ui.label(&row.kind);
+                            row_cell(ui, |ui| ui.label(&row.kind));
                             // silx stretches this column and elides its text.
-                            let coordinates = ui
-                                .scope(|ui| {
-                                    ui.set_max_width(coordinates_width);
-                                    ui.add(
-                                        egui::Button::selectable(
-                                            current == Some(index),
-                                            &row.coordinates,
-                                        )
-                                        .truncate(),
+                            let coordinates = row_cell(ui, |ui| {
+                                ui.set_max_width(coordinates_width);
+                                ui.add(
+                                    egui::Button::selectable(
+                                        current == Some(index),
+                                        &row.coordinates,
                                     )
-                                })
-                                .inner;
+                                    .truncate(),
+                                )
+                            });
                             if coordinates.on_hover_text("Make current").clicked() {
                                 edits.push(if current == Some(index) {
                                     RoiTableEdit::ClearCurrent
@@ -518,19 +575,20 @@ impl RegionOfInterestTableWidget {
                                     RoiTableEdit::MakeCurrent { index }
                                 });
                             }
-                            if icons::framed_icon_button(
-                                ui,
-                                "remove",
-                                false,
-                                true,
-                                "Remove this ROI",
-                            )
-                            .clicked()
-                            {
+                            let remove = row_cell(ui, |ui| {
+                                icons::framed_icon_button(
+                                    ui,
+                                    "remove",
+                                    false,
+                                    true,
+                                    "Remove this ROI",
+                                )
+                            });
+                            if remove.clicked() {
                                 edits.push(RoiTableEdit::Delete { index });
                             }
                             if extra_header.is_some() {
-                                ui.horizontal(|ui| {
+                                row_cell(ui, |ui| {
                                     if let Some(r) = plot.rois_mut().get_mut(index) {
                                         extra(ui, index, r);
                                     }
@@ -1313,6 +1371,121 @@ mod tests {
             viewport.max.y > clear.min.y - 10.0,
             "viewport {viewport:?} stops short of Clear all {clear:?}"
         );
+    }
+
+    /// silx's dock puts the table frame 9 px further right and 4 px further
+    /// left than rsplot did when the frame (grid plus 4 px) ran 4 px outside
+    /// the panel on both sides.
+    #[test]
+    fn table_frame_is_inset_from_the_panel_edges() {
+        let mut plot = test_plot();
+        plot.add_roi(Roi::Rect {
+            x: (1.0, 4.0),
+            y: (2.0, 3.0),
+        });
+        let mut manager = RoiManagerWidget::new();
+        let ctx = egui::Context::default();
+        ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(420.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        let mut panel = egui::Rect::NOTHING;
+        let mut out = ctx.run_ui(input, |ui| {
+            manager.panel(ui, &mut plot, false);
+            panel = ui.min_rect();
+            panel.max.x = ui.max_rect().max.x;
+        });
+        out.textures_delta.clear();
+        fn flatten(shape: egui::Shape, out: &mut Vec<egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.into_iter().for_each(|s| flatten(s, out)),
+                other => out.push(other),
+            }
+        }
+        let mut flat = Vec::new();
+        for clipped in out.shapes {
+            flatten(clipped.shape, &mut flat);
+        }
+        let viewport = flat
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Rect(r)
+                    if r.fill == egui::Color32::WHITE && r.rect.width() > 200.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .expect("table viewport");
+        let (left, right) = (viewport.min.x - panel.min.x, panel.max.x - viewport.max.x);
+        assert!((left - 5.0).abs() <= 1.0, "left inset {left}");
+        assert!(right.abs() <= 1.0, "right inset {right}");
+    }
+
+    /// silx's Label column is plain item text (a `QTableWidgetItem` with a check
+    /// box), editable by double-click, not a permanent line edit.
+    #[test]
+    fn label_cell_is_plain_text_until_edited() {
+        use egui_kittest::kittest::Queryable;
+        let mut plot = test_plot();
+        let i = plot.add_roi(Roi::Rect {
+            x: (1.0, 4.0),
+            y: (2.0, 3.0),
+        });
+        plot.set_roi_name(i, "Initial ROI");
+        let app = std::rc::Rc::new(std::cell::RefCell::new((RoiManagerWidget::new(), plot)));
+        let app_ui = app.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(420.0, 300.0))
+            .build_ui(move |ui| {
+                let (manager, plot) = &mut *app_ui.borrow_mut();
+                manager.panel(ui, plot, false);
+            });
+        h.run();
+        assert!(h.query_by_label("Initial ROI").is_some());
+        assert_eq!(
+            h.query_all_by_role(egui::accesskit::Role::TextInput)
+                .count(),
+            0
+        );
+    }
+
+    /// Fusion metrics of silx's table: the 21 px header over rows 30 px apart
+    /// (a 25 px delete button plus its cell margins), so a row's text sits 25 px
+    /// below the header's.
+    #[test]
+    fn rows_are_25px_below_the_header_text() {
+        use egui_kittest::kittest::Queryable;
+        let mut plot = test_plot();
+        plot.add_roi(Roi::Rect {
+            x: (1.0, 4.0),
+            y: (2.0, 3.0),
+        });
+        plot.add_roi(Roi::Rect {
+            x: (1.0, 4.0),
+            y: (2.0, 3.0),
+        });
+        let app = std::rc::Rc::new(std::cell::RefCell::new((RoiManagerWidget::new(), plot)));
+        let app_ui = app.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(420.0, 300.0))
+            .build_ui(move |ui| {
+                let (manager, plot) = &mut *app_ui.borrow_mut();
+                manager.panel(ui, plot, false);
+            });
+        h.run();
+        let header = h.get_by_label("Kind").rect().center().y;
+        let rows: Vec<f32> = h
+            .get_all_by_label("Rectangle")
+            .map(|n| n.rect().center().y)
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert!((rows[0] - header - 25.0).abs() <= 1.0, "{header} {rows:?}");
+        assert!((rows[1] - rows[0] - 30.0).abs() <= 1.0, "{rows:?}");
     }
 
     #[test]

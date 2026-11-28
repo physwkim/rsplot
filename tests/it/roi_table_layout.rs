@@ -33,15 +33,11 @@ fn panel() -> Harness<'static> {
 }
 
 #[test]
-fn the_label_field_is_wide_enough_for_the_whole_name() {
+fn the_label_cell_is_wide_enough_for_the_whole_name() {
     let h = panel();
-    let field = h
-        .query_all(egui_kittest::kittest::by().role(egui::accesskit::Role::TextInput))
-        .next()
-        .expect("name field")
-        .rect();
-    // "Initial ROI" at 10 pt is about 66 px wide.
-    assert!(field.width() >= 66.0, "label field {field:?}");
+    let field = h.get_by_label("Initial ROI").rect();
+    // The plain-text cell shows "Initial ROI" whole: 56 px at 10 pt.
+    assert!(field.width() >= 55.0, "label field {field:?}");
 }
 
 #[test]
