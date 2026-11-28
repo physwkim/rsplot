@@ -6,7 +6,7 @@ use egui::{Color32, Id, Margin, Pos2, Rect, Sense, Shape, Ui, UiBuilder, vec2};
 /// Width of the splitter handle between the dock and the central widget.
 pub(crate) const HANDLE: f32 = 6.0;
 /// Height of the title bar, up to where the dock's contents start.
-pub(crate) const TITLE_BAR: f32 = 23.0;
+pub(crate) const TITLE_BAR: f32 = 21.0;
 /// Width of the dock's contents (silx `QDockWidget` of the mask tools).
 pub(crate) const CONTENT: f32 = 230.0;
 
@@ -83,7 +83,7 @@ pub(crate) fn dock_widget(
             ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
                 let response = title_bar(ui, title);
                 egui::Frame::NONE
-                    .inner_margin(Margin::symmetric(8, 2))
+                    .inner_margin(Margin::symmetric(8, 0))
                     .show(ui, add_contents);
                 response
             })
