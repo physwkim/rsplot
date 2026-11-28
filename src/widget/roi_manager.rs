@@ -1368,9 +1368,7 @@ mod tests {
             y: (2.0, 3.0),
         });
         let ctx = egui::Context::default();
-        let mut visuals = egui::Visuals::light();
-        visuals.panel_fill = egui::Color32::from_gray(239);
-        ctx.set_visuals(visuals);
+        ctx.set_visuals(crate::widget::palette::fusion_visuals());
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

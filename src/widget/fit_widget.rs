@@ -2559,6 +2559,7 @@ mod tests {
     #[test]
     fn weighted_fit_is_a_fusion_checkbox() {
         let ctx = egui::Context::default();
+        ctx.set_visuals(crate::widget::palette::fusion_visuals());
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -2586,6 +2587,7 @@ mod tests {
     #[test]
     fn status_fields_are_fusion_line_edits() {
         let ctx = egui::Context::default();
+        ctx.set_visuals(crate::widget::palette::fusion_visuals());
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -2648,8 +2650,8 @@ mod tests {
             )),
             ..Default::default()
         };
+        ctx.set_visuals(crate::widget::palette::fusion_visuals());
         let mut out = ctx.run_ui(input, |ui| {
-            ui.visuals_mut().panel_fill = egui::Color32::from_gray(239);
             parameters_tab(ui, "Fit", |ui| {
                 ui.label("x");
             });
@@ -2839,9 +2841,7 @@ mod tests {
     #[test]
     fn table_headers_are_fusion_header_views() {
         let ctx = egui::Context::default();
-        let mut visuals = egui::Visuals::light();
-        visuals.panel_fill = egui::Color32::from_gray(239);
-        ctx.set_visuals(visuals);
+        ctx.set_visuals(crate::widget::palette::fusion_visuals());
         let mut shapes = Vec::new();
         let mut out = ctx.run_ui(
             egui::RawInput {
