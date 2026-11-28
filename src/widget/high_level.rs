@@ -13511,6 +13511,7 @@ impl ProfileTool {
                         stroke: egui::Stroke::new(1.5_f32, color),
                         mode: self.mode,
                         name: &name,
+                        line_style: profile_line_style(true),
                     },
                 );
             }
@@ -16222,8 +16223,26 @@ fn draw_scatter_profile_overlay(
     name: &str,
 ) {
     use ProfileRoiKind as K;
-    let hline = |y: f64| painter.hline(t.area.x_range(), t.data_to_pixel(t.x.min, y).y, stroke);
-    let vline = |x: f64| painter.vline(t.data_to_pixel(x, t.y.min).x, t.area.y_range(), stroke);
+    // Only the slice ROIs follow `_DefaultScatterProfileSliceRoiMixIn._updateArea`.
+    let slice = matches!(
+        kind,
+        ManagedKind::Roi(K::ScatterSliceH | K::ScatterSliceV) | ManagedKind::ScatterSliceCross
+    );
+    let line_style = if slice {
+        profile_line_style(true)
+    } else {
+        LineStyle::Solid
+    };
+    let hline = |y: f64| {
+        let y = t.data_to_pixel(t.x.min, y).y;
+        let (a, b) = (egui::pos2(t.area.left(), y), egui::pos2(t.area.right(), y));
+        draw_profile_line(painter, [a, b], stroke, &line_style);
+    };
+    let vline = |x: f64| {
+        let x = t.data_to_pixel(x, t.y.min).x;
+        let (a, b) = (egui::pos2(x, t.area.top()), egui::pos2(x, t.area.bottom()));
+        draw_profile_line(painter, [a, b], stroke, &line_style);
+    };
     match (kind, geometry) {
         (ManagedKind::Roi(K::ScatterHLine | K::ScatterSliceH), ManagedGeometry::Position(y)) => {
             hline(y);
@@ -16251,6 +16270,38 @@ struct OverlayStyle<'a> {
     stroke: egui::Stroke,
     mode: ProfileMode,
     name: &'a str,
+    /// silx `__updateArea`: "--" once the ROI has a plot item, "-" without.
+    line_style: LineStyle,
+}
+
+/// Stroke one segment of a profile ROI in `line_style`, dashes in units of
+/// the stroke width.
+fn draw_profile_line(
+    painter: &egui::Painter,
+    path: [egui::Pos2; 2],
+    stroke: egui::Stroke,
+    line_style: &LineStyle,
+) {
+    match line_style.painter_dashes(stroke.width) {
+        None => {
+            painter.line_segment(path, stroke);
+        }
+        Some((dashes, gaps, offset)) => {
+            painter.extend(egui::Shape::dashed_line_with_offset(
+                &path, stroke, &dashes, &gaps, offset,
+            ));
+        }
+    }
+}
+
+/// The line style of a profile ROI that silx's `__updateArea` /
+/// `_updateArea` sets: dashed once the ROI has a plot item, solid before.
+fn profile_line_style(has_plot_item: bool) -> LineStyle {
+    if has_plot_item {
+        LineStyle::Dashed
+    } else {
+        LineStyle::Solid
+    }
 }
 
 /// The image an overlay is drawn over: the areas follow its pixels.
@@ -16397,14 +16448,19 @@ fn draw_profile_roi_overlay(
     line_width: u32,
     style: OverlayStyle<'_>,
 ) {
-    let OverlayStyle { stroke, mode, name } = style;
+    let OverlayStyle {
+        stroke,
+        mode,
+        name,
+        line_style,
+    } = style;
     crate::widget::chrome::draw_shapes(
         painter,
         t,
         &profile_area_shapes(roi, geom, line_width, stroke.color),
         true,
     );
-    draw_profile_roi_marks(painter, t, roi, stroke, mode);
+    draw_profile_roi_marks(painter, t, roi, stroke, mode, &line_style);
     draw_profile_roi_name(painter, t, roi, name, stroke.color);
 }
 
@@ -16438,35 +16494,22 @@ fn draw_profile_roi_marks(
     roi: &Roi,
     stroke: egui::Stroke,
     mode: ProfileMode,
+    line_style: &LineStyle,
 ) {
+    let line = |a, b| draw_profile_line(painter, [a, b], stroke, line_style);
+    let hline = |y: f32| line(egui::pos2(t.area.left(), y), egui::pos2(t.area.right(), y));
+    let vline = |x: f32| line(egui::pos2(x, t.area.top()), egui::pos2(x, t.area.bottom()));
     match roi {
-        Roi::HRange { y } => {
-            painter.hline(
-                t.area.x_range(),
-                t.data_to_pixel(t.x.min, (y.0 + y.1) * 0.5).y,
-                stroke,
-            );
-        }
-        Roi::VRange { x } => {
-            painter.vline(
-                t.data_to_pixel((x.0 + x.1) * 0.5, t.y.min).x,
-                t.area.y_range(),
-                stroke,
-            );
-        }
-        Roi::Line { start, end } => {
-            painter.line_segment(
-                [
-                    t.data_to_pixel(start.0, start.1),
-                    t.data_to_pixel(end.0, end.1),
-                ],
-                stroke,
-            );
-        }
+        Roi::HRange { y } => hline(t.data_to_pixel(t.x.min, (y.0 + y.1) * 0.5).y),
+        Roi::VRange { x } => vline(t.data_to_pixel((x.0 + x.1) * 0.5, t.y.min).x),
+        Roi::Line { start, end } => line(
+            t.data_to_pixel(start.0, start.1),
+            t.data_to_pixel(end.0, end.1),
+        ),
         Roi::Cross { center } => {
             let c = t.data_to_pixel(center.0, center.1);
-            painter.hline(t.area.x_range(), c.y, stroke);
-            painter.vline(c.x, t.area.y_range(), stroke);
+            hline(c.y);
+            vline(c.x);
         }
         Roi::Rect { x, y } => {
             let r = egui::Rect::from_two_pos(t.data_to_pixel(x.0, y.0), t.data_to_pixel(x.1, y.1));
@@ -18677,6 +18720,7 @@ impl ScatterView {
                         stroke: egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
                         mode: ProfileMode::Line,
                         name: self.profile.overlay_roi_name(),
+                        line_style: LineStyle::Solid,
                     },
                 );
             } else if let Some((_, kind)) = self.profile.roi
@@ -20422,6 +20466,7 @@ impl StackView {
                         stroke: egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
                         mode: self.profile_mode,
                         name: self.profile.overlay_roi_name(),
+                        line_style: profile_line_style(true),
                     },
                 );
             }
@@ -24579,6 +24624,7 @@ mod tests {
                 roi,
                 egui::Stroke::new(1.5_f32, egui::Color32::RED),
                 mode,
+                &LineStyle::Solid,
             );
         });
         out.textures_delta.clear();
@@ -24653,6 +24699,7 @@ mod tests {
                     &roi,
                     egui::Stroke::new(1.5_f32, egui::Color32::RED),
                     ProfileMode::Horizontal,
+                    &LineStyle::Solid,
                 );
             }
         });
@@ -24735,6 +24782,71 @@ mod tests {
                 texts[0]
             );
         }
+    }
+
+    /// A profile ROI with a plot item is dashed ("--"), one without solid ("-").
+    #[test]
+    fn profile_line_is_dashed_once_it_has_a_plot_item() {
+        assert_eq!(profile_line_style(true), LineStyle::Dashed);
+        assert_eq!(profile_line_style(false), LineStyle::Solid);
+        let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
+        let t = Transform::new(0.0, 10.0, 0.0, 100.0, area);
+        let lengths = |style: LineStyle| {
+            let ctx = egui::Context::default();
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                draw_profile_roi_marks(
+                    ui.painter(),
+                    &t,
+                    &Roi::HRange { y: (30.0, 30.0) },
+                    egui::Stroke::new(1.5_f32, egui::Color32::RED),
+                    ProfileMode::Horizontal,
+                    &style,
+                );
+            });
+            out.textures_delta.clear();
+            out.shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::LineSegment { points, .. } => {
+                        Some((points[1] - points[0]).length())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<f32>>()
+        };
+        assert_eq!(lengths(LineStyle::Solid), vec![100.0]);
+        let dashed = lengths(profile_line_style(true));
+        // silx's "--" is 3.7 on, 1.6 off, in units of the line width.
+        assert!(dashed.len() > 10, "{dashed:?}");
+        assert!((dashed[0] - 3.7 * 1.5).abs() < 1e-3, "{dashed:?}");
+    }
+
+    /// silx's slice ROIs are dashed once they have a scatter; the plain scatter
+    /// profile ROIs stay solid.
+    #[test]
+    fn scatter_slice_profile_lines_are_dashed_and_the_others_solid() {
+        let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
+        let t = Transform::new(0.0, 10.0, 0.0, 100.0, area);
+        let segments = |kind| {
+            let ctx = egui::Context::default();
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                draw_scatter_profile_overlay(
+                    ui.painter(),
+                    &t,
+                    kind,
+                    ManagedGeometry::Position(30.0),
+                    egui::Stroke::new(1.5_f32, egui::Color32::RED),
+                    "Profile",
+                );
+            });
+            out.textures_delta.clear();
+            out.shapes
+                .iter()
+                .filter(|s| matches!(s.shape, egui::Shape::LineSegment { .. }))
+                .count()
+        };
+        assert_eq!(segments(ManagedKind::Roi(ProfileRoiKind::ScatterHLine)), 1);
+        assert!(segments(ManagedKind::Roi(ProfileRoiKind::ScatterSliceH)) > 10);
     }
 
     const AREA_IMAGE: OverlayImage = OverlayImage {
@@ -24907,6 +25019,7 @@ mod tests {
                     stroke: egui::Stroke::new(1.5_f32, egui::Color32::RED),
                     mode: ProfileMode::Horizontal,
                     name: "Profile",
+                    line_style: LineStyle::Solid,
                 },
             );
         });
