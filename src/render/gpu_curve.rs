@@ -807,7 +807,7 @@ fn curve_geometry(curve: &CurveData, axis_scale: [Scale; 2]) -> Geometry {
         y: &curve.y,
         x_error: curve.x_error.as_ref(),
         y_error: curve.y_error.as_ref(),
-        precision: curve.precision,
+        precision: &curve.precision,
     };
     build_geometry(&data, curve.fill, &curve.baseline, axis_scale)
 }
@@ -1234,7 +1234,7 @@ impl GpuCurve {
             src_baseline: curve.baseline.clone(),
             src_x_error: curve.x_error.clone(),
             src_y_error: curve.y_error.clone(),
-            precision: curve.precision,
+            precision: curve.precision.clone(),
             origin: geometry.origin,
             stored: positions,
             axis_scale: [Scale::Linear; 2],
@@ -1310,7 +1310,7 @@ impl GpuCurve {
         self.src_baseline = curve.baseline.clone();
         self.src_x_error = curve.x_error.clone();
         self.src_y_error = curve.y_error.clone();
-        self.precision = curve.precision;
+        self.precision = curve.precision.clone();
         if !positions.is_empty() {
             queue.write_buffer(&self.points, 0, bytemuck::cast_slice(&positions));
         }
@@ -1362,7 +1362,7 @@ impl GpuCurve {
             y: &self.src_y,
             x_error: self.src_x_error.as_ref(),
             y_error: self.src_y_error.as_ref(),
-            precision: self.precision,
+            precision: &self.precision,
         };
         let g = build_geometry(&data, self.fill, &self.src_baseline, axis_scale);
         if !g.positions.is_empty() {
@@ -1966,7 +1966,7 @@ mod tests {
             y,
             x_error,
             y_error,
-            precision: DataPrecision::F64,
+            precision: &DataPrecision::F64,
         };
         let g = build_geometry(&data, false, &Baseline::Scalar(0.0), [Scale::Linear; 2]);
         (g.origin, g.segs)
@@ -2048,11 +2048,41 @@ mod tests {
             y: &x,
             x_error: None,
             y_error: None,
-            precision: DataPrecision::F64,
+            precision: &DataPrecision::F64,
         };
         let g = build_geometry(&data, false, &Baseline::Scalar(0.0), [Scale::Log10; 2]);
         assert_eq!(g.origin, DataOffset::new(6.0, 6.0));
         let far = ((1e6f64 + 30.0).log10() - 6.0) as f32;
         assert_eq!(g.positions, vec![[0.0, 0.0], [far, far]]);
+    }
+
+    #[test]
+    fn build_geometry_puts_float32_log_error_ends_at_the_host_store() {
+        // The host's store puts the vertex at log10 2 and its error ends at
+        // 2 - 0.5 and 2 + 0.25, where the data, 10 +/- 1, say log10 1 -0.05
+        // +0.04: the store's extents, not rsplot's, give the ends.
+        let precision = DataPrecision::F32 {
+            log10: [
+                None,
+                Some(crate::core::curve_pick::Log10Store {
+                    values: std::sync::Arc::from([2.0_f32]),
+                    extents: Some(std::sync::Arc::from([(0.5_f32, 0.25_f32)])),
+                    bounds: (1.5, 2.25),
+                }),
+            ],
+        };
+        let data = CurvePickData {
+            x: &[3.0],
+            y: &[10.0],
+            x_error: None,
+            y_error: Some(&ErrorBars::Symmetric(1.0)),
+            precision: &precision,
+        };
+        let axis_scale = [Scale::Linear, Scale::Log10];
+        let g = build_geometry(&data, false, &Baseline::Scalar(0.0), axis_scale);
+        assert_eq!(g.origin, DataOffset::new(3.0, 1.5));
+        assert_eq!(g.positions, vec![[0.0, 0.5]]);
+        // The bar from the low end to the high end, ahead of its caps.
+        assert_eq!(g.segs[..2], [[0.0, 0.0, 0.0, 0.0], [0.0, 0.75, 0.0, 0.0]]);
     }
 }
