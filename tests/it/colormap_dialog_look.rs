@@ -1,0 +1,95 @@
+//! How the colormap dialog looks against silx's `ColormapDialog`
+//! (gui/dialog/ColormapDialog.py).
+
+use std::{cell::RefCell, rc::Rc};
+
+use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use rsplot::egui::accesskit::Rect;
+use rsplot::egui_wgpu::RendererOptions;
+use rsplot::{Colormap, ColormapDialog, ColormapSource};
+
+static PIXELS: [f64; 4] = [1.0, 2.0, 3.0, 4.0];
+
+fn open_dialog() -> egui_kittest::Harness<'static> {
+    let dialog = Rc::new(RefCell::new(ColormapDialog::new()));
+    dialog.borrow_mut().open = true;
+    let mut cmap = Colormap::viridis(0.0, 1.0);
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(rsplot::egui::vec2(420.0, 640.0))
+        .with_theme(rsplot::egui::Theme::Light)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            let source = ColormapSource {
+                pixels: Some(&PIXELS),
+                image_width: 2,
+                stats_range: None,
+                visible_bounds: None,
+            };
+            dialog
+                .borrow_mut()
+                .show_colormap(ui.ctx(), &mut cmap, &source);
+        });
+    harness.run();
+    harness
+}
+
+fn bounds(h: &egui_kittest::Harness<'_>, label: &str) -> Rect {
+    h.get_by_label(label).accesskit_node().raw_bounds().unwrap()
+}
+
+fn image(h: &mut egui_kittest::Harness<'_>) -> rsplot::egui::ColorImage {
+    let img = h.render().expect("render");
+    rsplot::egui::ColorImage::from_rgba_unmultiplied(
+        [img.width() as usize, img.height() as usize],
+        img.as_raw(),
+    )
+}
+
+/// Luminance sum of the darkest pixel in the `[x0, x1] x [y0, y1]` box.
+fn darkest(img: &rsplot::egui::ColorImage, x0: f64, x1: f64, y0: f64, y1: f64) -> u32 {
+    let mut m = u32::MAX;
+    for y in y0.round() as usize..=y1.round() as usize {
+        for x in x0.round() as usize..=x1.round() as usize {
+            let c = img.pixels[y * img.width() + x];
+            m = m.min(u32::from(c.r()) + u32::from(c.g()) + u32::from(c.b()));
+        }
+    }
+    m
+}
+
+/// silx `QDialogButtonBox(Close | Reset)` lays them out Reset, then Close.
+#[test]
+fn the_buttons_read_reset_then_close() {
+    let h = open_dialog();
+    let (reset, close) = (bounds(&h, "Reset"), bounds(&h, "Close"));
+    assert!(reset.x1 <= close.x0, "reset {reset:?} close {close:?}");
+}
+
+/// Both standard buttons carry a 16 px icon before their text, so each is
+/// wider than its label alone (text is under 36 px at 10 pt).
+#[test]
+fn reset_and_close_have_icons() {
+    let mut h = open_dialog();
+    let img = image(&mut h);
+    for label in ["Reset", "Close"] {
+        let r = bounds(&h, label);
+        assert!(r.x1 - r.x0 >= 56.0, "{label} is {} px wide", r.x1 - r.x0);
+        if label == "Close" {
+            let ink = darkest(&img, r.x0 + 6.0, r.x0 + 20.0, r.y0 + 3.0, r.y1 - 3.0);
+            assert!(ink < 450, "no icon ink before the Close text: {ink}");
+        }
+    }
+}
+
+/// Close is the dialog's default button (`button.setDefault(True)`): Enter,
+/// with nothing focused, presses it.
+#[test]
+fn enter_presses_the_default_close_button() {
+    let mut h = open_dialog();
+    h.key_press(rsplot::egui::Key::Enter);
+    h.run();
+    assert!(h.query_by_label("Close").is_none(), "dialog still open");
+}

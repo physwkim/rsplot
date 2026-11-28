@@ -146,6 +146,8 @@ icon_table!(
     "side-histograms",
     "colormap-range",
     "colormap-histogram",
+    "dialog-close",
+    "dialog-reset",
 );
 
 pub(crate) fn svg_source(name: &str) -> Option<&'static str> {
@@ -515,7 +517,7 @@ fn toolbar_grip(ui: &mut Ui, width: f32) {
 /// Edge of the icon of a combo entry: Qt `PM_SmallIconSize`.
 const COMBO_ICON_PX: f32 = 16.0;
 
-fn combo_icon(ui: &Ui, name: &'static str) -> Option<egui::Image<'static>> {
+pub(crate) fn combo_icon(ui: &Ui, name: &'static str) -> Option<egui::Image<'static>> {
     let ppp = ui.ctx().pixels_per_point();
     let px = (COMBO_ICON_PX * ppp).round().max(1.0) as u32;
     let bg = ui.visuals().panel_fill.to_array();

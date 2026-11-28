@@ -1021,19 +1021,32 @@ impl ColormapDialog {
                             changed |= self.reject();
                         }
                     } else {
-                        if ui.button("Close").clicked() {
-                            self.accept();
-                        }
+                        // silx `QDialogButtonBox(Close | Reset)`: Reset then
+                        // Close, each with its icon; Close is the default
+                        // button (`setDefault(True)`), so it takes the focus
+                        // when the dialog opens and Enter presses it.
                         let modified = self.is_modified();
-                        if ui
-                            .add_enabled(
-                                modified && self.colormap.editable,
-                                egui::Button::new("Reset"),
-                            )
-                            .clicked()
-                        {
-                            changed |= self.reset();
-                        }
+                        let button = |ui: &mut egui::Ui, icon: &'static str, text: &str| {
+                            let button = match icons::combo_icon(ui, icon) {
+                                Some(image) => egui::Button::image_and_text(image, text),
+                                None => egui::Button::new(text),
+                            };
+                            ui.add(button)
+                        };
+                        ui.add_enabled_ui(modified && self.colormap.editable, |ui| {
+                            if button(ui, "dialog-reset", "Reset").clicked() {
+                                changed |= self.reset();
+                            }
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let close = button(ui, "dialog-close", "Close");
+                            if just_opened {
+                                close.request_focus();
+                            }
+                            if close.clicked() {
+                                self.accept();
+                            }
+                        });
                     }
                 });
             });
