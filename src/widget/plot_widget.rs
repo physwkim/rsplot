@@ -603,7 +603,7 @@ impl<'a> PlotView<'a> {
 
         // Chrome gutters depend only on which axes/colorbar/labels show, not on
         // limits.
-        let with_y2 = plot.y2.is_some();
+        let with_y2 = plot.has_right_axis();
         let axes_displayed = plot.axes_displayed();
         let chrome_request = chrome::ChromeRequest {
             colorbar: with_colorbar && interactive_bar,
@@ -659,12 +659,10 @@ impl<'a> PlotView<'a> {
         let transform_right = plot.transform_y2(area);
         let ortho_left = transform.ortho_matrix_f64();
         let axis_scale_left = transform.axis_scales();
-        // Right-axis matrices fall back to the left axis when there is no y2,
-        // so a stray right-bound curve still draws against the main axis.
-        let (ortho_right, axis_scale_right) = match &transform_right {
-            Some(t) => (t.ortho_matrix_f64(), t.axis_scales()),
-            None => (ortho_left, axis_scale_left),
-        };
+        let (ortho_right, axis_scale_right) = (
+            transform_right.ortho_matrix_f64(),
+            transform_right.axis_scales(),
+        );
         // Per-extra-axis transforms (parallel to plot.extra), reused below for
         // both the curve matrices and the stacked tick chrome. An axis with no
         // range yields `None`; bound curves then fall back to the left matrix.
@@ -816,8 +814,8 @@ impl<'a> PlotView<'a> {
                 plot.x_time_zone(),
                 plot.x_time_offset(),
             );
-            if let Some(t_right) = &transform_right {
-                chrome::draw_y2_ticks(painter, t_right, &style, plot.y_max_ticks);
+            if plot.has_right_axis() {
+                chrome::draw_y2_ticks(painter, &transform_right, &style, plot.y_max_ticks);
             }
             // Extra stacked axes: each draws against its own transform at the
             // slot the layout reserved. An axis with no range (no transform) is
@@ -885,7 +883,7 @@ impl<'a> PlotView<'a> {
         chrome::draw_overlay_items(
             painter,
             &transform,
-            transform_right.as_ref(),
+            Some(&transform_right),
             &chrome::OverlayItems {
                 shapes: &plot.shapes,
                 lines: plot.lines(),
@@ -1678,7 +1676,7 @@ fn apply_interaction(
                 // The y2 zoom centre is the same pixel mapped through the
                 // right-axis transform (silx `applyZoomToPlot`'s
                 // `pixelToData(cx, cy, axis="right")`, `_utils/panzoom.py:158-166`).
-                let cy2 = plot.transform_y2(area).map(|t| t.pixel_to_data(p).1);
+                let cy2 = plot.transform_y2(area).pixel_to_data(p).1;
                 let factor = interaction::wheel_zoom_factor(scroll);
                 // No history push here: silx pushes only from `Zoom._zoom`
                 // (the box-zoom commit, PlotInteraction.py:475-478), never
@@ -1808,7 +1806,7 @@ fn apply_interaction(
                         area,
                         plot.keeps_data_aspect(),
                         axes,
-                        plot.y2.is_some(),
+                        plot.has_right_axis(),
                     ));
                 }
             }
@@ -1860,13 +1858,13 @@ fn apply_interaction(
                     // silx `Zoom._zoom` also sets the right axis from the same
                     // pixel span (y2_0/y2_1, PlotInteraction.py:410-433); the y2
                     // flag governs it and applies only when keep-aspect is off.
-                    let next_y2 = match plot.transform_y2(area) {
-                        Some(t) if plot.keeps_data_aspect() || plot.zoom_enabled_axes().y2 => {
-                            let (_, ya) = t.pixel_to_data(start);
-                            let (_, yb) = t.pixel_to_data(end);
-                            Some((ya.min(yb), ya.max(yb)))
-                        }
-                        _ => plot.y2,
+                    let next_y2 = if plot.keeps_data_aspect() || plot.zoom_enabled_axes().y2 {
+                        let t = plot.transform_y2(area);
+                        let (_, ya) = t.pixel_to_data(start);
+                        let (_, yb) = t.pixel_to_data(end);
+                        (ya.min(yb), ya.max(yb))
+                    } else {
+                        plot.y2
                     };
                     commit(plot, next, next_y2);
                 }
@@ -2362,9 +2360,7 @@ fn arrow_pan(plot: &mut Plot, dir: interaction::PanDirection) {
             let (ny0, ny1) = interaction::apply_pan(plot.y_scale, y_min, y_max, y_factor);
             // y2 pans with the same factor (silx pans the right axis too), in
             // the same single-owner commit as the left axes.
-            let next_y2 = plot
-                .y2
-                .map(|(lo, hi)| interaction::apply_pan(y_scale, lo, hi, y_factor));
+            let next_y2 = interaction::apply_pan(y_scale, plot.y2.0, plot.y2.1, y_factor);
             commit(plot, (x_min, x_max, ny0, ny1), next_y2);
         }
     }
@@ -2380,9 +2376,9 @@ fn arrow_pan(plot: &mut Plot, dir: interaction::PanDirection) {
 /// zoom, arrow-key pan) writes the view, so the left, right, and X axes can
 /// never diverge across gesture paths — silx funnels all of them through
 /// `PlotWidget.setLimits(xmin, xmax, ymin, ymax, y2min, y2max)`. `next_y2` is
-/// the *full* next right-axis range (`None` = the plot has no y2 axis), so
-/// callers without a y2 gesture thread `plot.y2` through unchanged.
-fn commit(plot: &mut Plot, next: interaction::Limits, next_y2: Option<(f64, f64)>) {
+/// the *full* next right-axis range, so callers without a y2 gesture thread
+/// `plot.y2` through unchanged.
+fn commit(plot: &mut Plot, next: interaction::Limits, next_y2: (f64, f64)) {
     // Clamp first so an extreme pan/zoom cannot push a bound past the
     // float32-safe window (silx `PlotInteraction.py:241-250`).
     let next = interaction::clamp_limits(
@@ -2402,8 +2398,8 @@ fn commit(plot: &mut Plot, next: interaction::Limits, next_y2: Option<(f64, f64)
         // The right axis adopts its own checked range in the same write (silx
         // `setLimits` runs `_checkLimits` on y2 too, `PlotWidget.py:2705-2712`);
         // the left-Y log flag drives its log lower bound as in silx.
-        plot.y2 = next_y2
-            .map(|(lo, hi)| interaction::clamp_axis_limits(lo, hi, plot.y_scale == Scale::Log10));
+        plot.y2 =
+            interaction::clamp_axis_limits(next_y2.0, next_y2.1, plot.y_scale == Scale::Log10);
         plot.refit_aspect();
     }
 }
@@ -3102,7 +3098,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
-        plot.y2 = Some((0.0, 100.0));
+        plot.y2 = (0.0, 100.0);
         let screen = egui::vec2(200.0, 200.0);
 
         let (_r0, area) = run_frame(&ctx, &mut plot, screen_input(screen));
@@ -3122,7 +3118,7 @@ mod tests {
         let _ = run_frame(&ctx, &mut plot, f);
 
         let (_, _, y0, y1) = plot.limits;
-        let (a, b) = plot.y2.expect("y2 axis still present");
+        let (a, b) = plot.y2;
         assert_ne!((a, b), (0.0, 100.0), "wheel zoom must scale y2");
         // Same shrink ratio on both Y axes (the zoom factor is axis-agnostic).
         let ratio_left = (y1 - y0) / 10.0;
@@ -3176,13 +3172,13 @@ mod tests {
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
-        plot.y2 = Some((0.0, 100.0));
+        plot.y2 = (0.0, 100.0);
         plot.set_zoom_enabled_axes(EnabledAxes::new(true, false, false));
         drive_wheel_at_centre(&ctx, &mut plot, 7.0);
         let (x0, x1, y0, y1) = plot.limits;
         assert!(x1 - x0 < 10.0, "X zooms: {:?}", plot.limits);
         assert_eq!((y0, y1), (0.0, 10.0), "disabled Y keeps its range");
-        assert_eq!(plot.y2, Some((0.0, 100.0)), "y2 flag is off too");
+        assert_eq!(plot.y2, (0.0, 100.0), "y2 flag is off too");
     }
 
     #[test]
@@ -3191,22 +3187,22 @@ mod tests {
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
-        plot.y2 = Some((0.0, 100.0));
+        plot.y2 = (0.0, 100.0);
         plot.set_zoom_enabled_axes(EnabledAxes::new(true, false, true));
         drive_wheel_at_centre(&ctx, &mut plot, 7.0);
         let (_, _, y0, y1) = plot.limits;
         assert_eq!((y0, y1), (0.0, 10.0), "left Y off keeps its range");
-        let (lo, hi) = plot.y2.expect("y2");
+        let (lo, hi) = plot.y2;
         assert!(hi - lo < 100.0, "y2 on zooms: {:?}", plot.y2);
 
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
-        plot.y2 = Some((0.0, 100.0));
+        plot.y2 = (0.0, 100.0);
         plot.set_zoom_enabled_axes(EnabledAxes::new(true, true, false));
         drive_wheel_at_centre(&ctx, &mut plot, 7.0);
         let (_, _, y0, y1) = plot.limits;
         assert!(y1 - y0 < 10.0, "left Y on zooms: {:?}", plot.limits);
-        assert_eq!(plot.y2, Some((0.0, 100.0)), "y2 off keeps its range");
+        assert_eq!(plot.y2, (0.0, 100.0), "y2 off keeps its range");
     }
 
     #[test]
@@ -3256,7 +3252,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
-        plot.y2 = Some((0.0, 100.0));
+        plot.y2 = (0.0, 100.0);
         let mode = PlotInteractionMode::Pan;
         let screen = egui::vec2(200.0, 200.0);
 
@@ -3269,10 +3265,13 @@ mod tests {
         let _ = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, end));
 
         let (_, _, y0, y1) = plot.limits;
-        let (a, b) = plot.y2.expect("y2 axis still present");
+        let (a, b) = plot.y2;
         assert_ne!((a, b), (0.0, 100.0), "drag pan must shift y2");
         // Spans preserved, both axes shifted by the same fraction.
-        assert!((b - a - 100.0).abs() <= 1e-9, "y2 span preserved: {a} {b}");
+        assert!(
+            (b - a - 100.0_f64).abs() <= 1e-9,
+            "y2 span preserved: {a} {b}"
+        );
         assert!((y1 - y0 - 10.0).abs() <= 1e-9, "left span preserved");
         let frac_left = y0 / 10.0;
         let frac_y2 = a / 100.0;
@@ -4762,7 +4761,7 @@ mod tests {
             let ctx = egui::Context::default();
             let mut plot = Plot::new(0);
             plot.limits = (0.0, 10.0, 0.0, 10.0);
-            plot.y2 = Some((0.0, 100.0));
+            plot.y2 = (0.0, 100.0);
             plot.set_zoom_enabled_axes(flags);
             let mode = PlotInteractionMode::Zoom;
             let screen = egui::vec2(200.0, 200.0);
@@ -4774,7 +4773,7 @@ mod tests {
             let _ = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, b));
             let (_, _, y0, y1) = plot.limits;
             assert_eq!(y1 - y0 < 10.0, left_zooms, "{flags:?} {:?}", plot.limits);
-            let (lo, hi) = plot.y2.expect("y2");
+            let (lo, hi) = plot.y2;
             assert_eq!(hi - lo < 100.0, right_zooms, "{flags:?} {:?}", plot.y2);
         }
     }
@@ -4852,7 +4851,7 @@ mod tests {
         // zoomed area is drawn full height even though the left Y is enabled.
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
-        plot.y2 = Some((0.0, 100.0));
+        plot.y2 = (0.0, 100.0);
         assert_eq!(zoomed_area_strokes_mid_drag(&mut plot), 0, "all on");
         plot.set_zoom_enabled_axes(EnabledAxes::new(true, true, false));
         assert_ne!(zoomed_area_strokes_mid_drag(&mut plot), 0, "y2 off");
@@ -4893,7 +4892,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
-        plot.y2 = Some((0.0, 100.0));
+        plot.y2 = (0.0, 100.0);
         let mode = PlotInteractionMode::Zoom;
         let screen = egui::vec2(200.0, 200.0);
 
@@ -4905,7 +4904,7 @@ mod tests {
         let _ = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, b));
 
         let (_, _, y0, y1) = plot.limits;
-        let (r0, r1) = plot.y2.unwrap();
+        let (r0, r1) = plot.y2;
         // y2 spans 10x the left range, so the zoomed ranges keep that ratio.
         assert!(
             (r0 - 10.0 * y0).abs() < 1e-6 && (r1 - 10.0 * y1).abs() < 1e-6,

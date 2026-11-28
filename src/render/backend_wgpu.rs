@@ -728,7 +728,17 @@ impl WgpuBackend {
         set_draw_order(&self.render_state, self.plot.id, &order);
     }
 
+    /// silx `BackendOpenGL` `_plotFrame.isY2Axis`: the right axis is drawn while
+    /// a shown curve is bound to it.
+    fn refresh_right_axis(&mut self) {
+        let on = self.visible_items_sorted_by_z().iter().any(
+            |item| matches!(item, BackendItem::Curve { data, .. } if data.y_axis == YAxis::Right),
+        );
+        self.plot.set_right_axis(on);
+    }
+
     fn sync_plot_items(&mut self) {
+        self.refresh_right_axis();
         // Collect cloned overlay data first so there is no outstanding borrow on
         // `self` when `self.plot.*` fields are assigned below.
         let mut triangles: Vec<Triangles> = Vec::new();
@@ -787,7 +797,7 @@ impl WgpuBackend {
         let area = self.last_data_area?;
         match axis {
             YAxis::Left => Some(self.plot.transform(area)),
-            YAxis::Right => self.plot.transform_y2(area),
+            YAxis::Right => Some(self.plot.transform_y2(area)),
             YAxis::Extra(n) => self.plot.transform_extra(n, area),
         }
     }
@@ -809,6 +819,7 @@ impl WgpuBackend {
             handle,
             data: curve_data_from_spec(curve),
         };
+        self.refresh_right_axis();
         self.scene_dirty.set(true);
         true
     }
@@ -956,7 +967,9 @@ impl Backend for WgpuBackend {
         keep: Option<KeepDim>,
     ) {
         self.plot.limits = (xmin, xmax, ymin, ymax);
-        self.plot.y2 = y2;
+        if let Some(y2) = y2 {
+            self.plot.y2 = y2;
+        }
         self.plot.refit_aspect_keeping(keep);
     }
 
@@ -967,7 +980,7 @@ impl Backend for WgpuBackend {
     fn y_limits(&self, axis: YAxis) -> Option<(f64, f64)> {
         match axis {
             YAxis::Left => Some((self.plot.limits.2, self.plot.limits.3)),
-            YAxis::Right => self.plot.y2,
+            YAxis::Right => Some(self.plot.y2),
             YAxis::Extra(n) => self.plot.extra.get(n).and_then(|a| a.range),
         }
     }
@@ -1743,8 +1756,7 @@ pub(crate) struct DataCallback {
     pub ortho_left: OrthoMatrix,
     /// Per-axis scale `[x, y]` for the left axis.
     pub axis_scale_left: [Scale; 2],
-    /// Right (y2) axis data→NDC matrix; used by `YAxis::Right` curves. Equals
-    /// `ortho_left` when the plot has no y2 axis.
+    /// Right (y2) axis data→NDC matrix; used by `YAxis::Right` curves.
     pub ortho_right: OrthoMatrix,
     /// Per-axis scale `[x, y]` for the right axis.
     pub axis_scale_right: [Scale; 2],
@@ -1774,8 +1786,7 @@ impl DataCallback {
         match y_axis {
             YAxis::Left => (self.ortho_left, self.axis_scale_left),
             YAxis::Right => (self.ortho_right, self.axis_scale_right),
-            // Past-the-end / no-range extra axes fall back to the left matrix,
-            // mirroring the right axis' y2-absent fallback.
+            // Past-the-end / no-range extra axes fall back to the left matrix.
             YAxis::Extra(n) => match (self.ortho_extra.get(n), self.axis_scale_extra.get(n)) {
                 (Some(&o), Some(&l)) => (o, l),
                 _ => (self.ortho_left, self.axis_scale_left),

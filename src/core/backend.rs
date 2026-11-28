@@ -292,7 +292,8 @@ pub trait Backend {
     fn remove(&mut self, item: ItemHandle) -> bool;
 
     /// `keep` is the dimension a keep-aspect fit leaves alone (silx
-    /// `_setPlotBounds(keepDim)`); `None` picks it from the data range.
+    /// `_setPlotBounds(keepDim)`); `None` picks it from the data range. A
+    /// `None` `y2` keeps the right-axis limits (silx `setLimits`).
     fn set_limits(
         &mut self,
         xmin: f64,

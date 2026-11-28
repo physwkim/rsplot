@@ -7,7 +7,10 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui;
 use rsplot::egui_wgpu::{RenderState, RendererOptions};
-use rsplot::{ImageView, Plot1D, Plot2D, PlotInteractionMode, PlotWidget, ScatterView, StackView};
+use rsplot::{
+    CompareAlignment, CompareImages, CompareMode, ImageView, Plot1D, Plot2D, PlotInteractionMode,
+    PlotWidget, ScatterView, StackView,
+};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -206,6 +209,73 @@ fn scatter_view_order_is_interactive_scatter_extras_output() {
     );
     assert!(l[8].starts_with("Set scatter visualization"), "{l:?}");
     assert_eq!(&l[l.len() - 3..], &OUTPUT, "{l:?}");
+}
+
+#[test]
+fn scatter_view_has_no_colorbar_button() {
+    // silx ScatterView has no ColorBarAction: its colorbar is always shown.
+    let (h, _) = harness(
+        |rs| ScatterView::new(rs, 0),
+        |ui, v| {
+            v.show_toolbar(ui);
+        },
+    );
+    let l = main_row(&h);
+    assert!(l.iter().all(|s| !s.contains("colorbar")), "{l:?}");
+}
+
+#[test]
+fn scatter_view_profile_group_sits_before_output_and_arms_the_tool() {
+    // silx ScatterProfileToolBar (profile tool, its modes, clear) precedes the
+    // OutputToolBar; the tool button arms the line profile.
+    let (mut h, w) = harness(
+        |rs| ScatterView::new(rs, 0),
+        |ui, v| {
+            v.show_toolbar(ui);
+        },
+    );
+    let l = main_row(&h);
+    let n = l.len();
+    assert_eq!(
+        &l[n - 6..n - 3],
+        &["Profile tool", "Profile modes", "Clear the profiles"],
+        "{l:?}"
+    );
+    assert!(!w.borrow().profile_mode());
+    click(&mut h, &w, "Profile tool");
+    assert!(w.borrow().profile_mode());
+    click(&mut h, &w, "Profile tool");
+    assert!(!w.borrow().profile_mode());
+}
+
+#[test]
+fn compare_images_modes_are_silx_dropdown_buttons_and_a_keypoints_toggle() {
+    // silx CompareImagesToolBar: VisualizationModeToolButton,
+    // AlignmentModeToolButton and the keypoints action, each one button.
+    let (mut h, w) = harness(
+        |rs| CompareImages::new(rs, 0),
+        |ui, v| {
+            v.show_toolbar(ui);
+        },
+    );
+    let l = main_row(&h);
+    for want in [
+        "Vertical compare mode",
+        "Align images on their upper-left pixel",
+        "Display/hide alignment keypoints",
+    ] {
+        assert!(l.iter().any(|s| s == want), "{want}: {l:?}");
+    }
+    assert!(l.iter().all(|s| s != "A-B" && s != "½"), "{l:?}");
+    click(&mut h, &w, "Vertical compare mode");
+    click(&mut h, &w, "Horizontal compare mode");
+    assert_eq!(w.borrow().mode(), CompareMode::SplitHorizontal);
+    click(&mut h, &w, "Align images on their upper-left pixel");
+    click(&mut h, &w, "Center images");
+    assert_eq!(w.borrow().alignment(), CompareAlignment::Center);
+    assert!(!w.borrow().keypoints_visible());
+    click(&mut h, &w, "Display/hide alignment keypoints");
+    assert!(w.borrow().keypoints_visible());
 }
 
 #[test]

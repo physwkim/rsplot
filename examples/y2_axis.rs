@@ -52,7 +52,8 @@ impl Y2App {
 
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 100.0);
-        plot.y2 = Some((0.0, 1.0));
+        plot.y2 = (0.0, 1.0);
+        plot.set_right_axis(true);
 
         Self { plot }
     }

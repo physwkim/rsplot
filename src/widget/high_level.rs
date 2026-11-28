@@ -491,12 +491,11 @@ pub enum PlotEvent {
     SelectedItemsChanged,
     /// The display limits changed (pan, zoom, or programmatic update), carrying
     /// the new ranges (silx `limitsChanged`, `PlotEvents.py:176-184`): `x` and
-    /// `y` are the left axes' `(min, max)`, `y2` the right axis' `(min, max)` or
-    /// `None` when no right axis is in use.
+    /// `y` are the left axes' `(min, max)`, `y2` the right axis' `(min, max)`.
     LimitsChanged {
         x: (f64, f64),
         y: (f64, f64),
-        y2: Option<(f64, f64)>,
+        y2: (f64, f64),
     },
     /// A ROI was added to the collection at `index` (silx `sigRoiAdded`),
     /// whether programmatically ([`PlotWidget::add_roi`] /
@@ -3495,7 +3494,7 @@ fn current_curve_style(base: &CurveData, highlight: &CurveStyle, highlighted: bo
     resolved
 }
 
-type LimitsSnapshot = ((f64, f64, f64, f64), Option<(f64, f64)>);
+type LimitsSnapshot = ((f64, f64, f64, f64), (f64, f64));
 
 /// High-level plot widget matching silx `PlotWidget`'s role.
 ///
@@ -8574,7 +8573,7 @@ impl PlotWidget {
         let (_, _, ymin, ymax) = self.backend.plot().limits;
         self.set_limits_internal(
             (xmin, xmax, ymin, ymax),
-            self.backend.plot().y2,
+            Some(self.backend.plot().y2),
             Some(KeepDim::X),
             None,
         );
@@ -8598,7 +8597,7 @@ impl PlotWidget {
                 let (xmin, xmax, _, _) = self.backend.plot().limits;
                 self.set_limits_internal(
                     (xmin, xmax, ymin, ymax),
-                    self.backend.plot().y2,
+                    Some(self.backend.plot().y2),
                     Some(KeepDim::Y),
                     None,
                 );
@@ -11136,7 +11135,7 @@ impl PlotWidget {
         let fixed = FixedAxes {
             x: (!x_auto).then_some((plot.limits.0, plot.limits.1)),
             y_left: (!y_auto).then_some((plot.limits.2, plot.limits.3)),
-            y_right: plot.y2.filter(|_| !y2_auto),
+            y_right: (!y2_auto).then_some(plot.y2),
         };
         if !fixed.any() {
             let mut range = raw_data_range_from_bounds(&self.data_bounds);
@@ -13953,15 +13952,16 @@ impl CompareMode {
         }
     }
 
-    fn label(self) -> &'static str {
+    /// The silx icon of the mode's menu action.
+    fn icon(self) -> &'static str {
         match self {
-            Self::OnlyA => "A",
-            Self::OnlyB => "B",
-            Self::HalfHalf => "½",
-            Self::SplitHorizontal => "═",
-            Self::RedBlueGray => "R/B",
-            Self::RedBlueGrayNeg => "R/B⁻",
-            Self::Subtract => "A-B",
+            Self::OnlyA => "compare-mode-a",
+            Self::OnlyB => "compare-mode-b",
+            Self::HalfHalf => "compare-mode-vline",
+            Self::SplitHorizontal => "compare-mode-hline",
+            Self::RedBlueGray => "compare-mode-rb-channel",
+            Self::RedBlueGrayNeg => "compare-mode-rbneg-channel",
+            Self::Subtract => "compare-mode-a-minus-b",
         }
     }
 }
@@ -13997,6 +13997,31 @@ pub enum CompareAlignment {
     /// `getTransformation`). If fewer than three keypoints match, the widget
     /// falls back to [`Origin`](Self::Origin) (silx `__setDefaultAlignmentMode`).
     Auto,
+}
+
+impl CompareAlignment {
+    /// The modes in the order of silx's `AlignmentModeToolButton` menu.
+    const MENU: [CompareAlignment; 4] = [Self::Origin, Self::Center, Self::Stretch, Self::Auto];
+
+    /// The menu action's text and tooltip in silx.
+    fn tooltip(self) -> &'static str {
+        match self {
+            Self::Origin => "Align images on their upper-left pixel",
+            Self::Center => "Center images",
+            Self::Stretch => "Stretch the second image on the first one",
+            Self::Auto => "Auto-alignment of the second image",
+        }
+    }
+
+    /// The silx icon of the mode's menu action.
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Origin => "compare-align-origin",
+            Self::Center => "compare-align-center",
+            Self::Stretch => "compare-align-stretch",
+            Self::Auto => "compare-align-auto",
+        }
+    }
 }
 
 /// Colour of the matched-keypoint scatter overlay (silx renders the keypoints
@@ -14092,6 +14117,8 @@ impl CompareImages {
         inner.set_keep_data_aspect_ratio(true);
         // silx `CompareImages.__init__`.
         inner.set_axes_displayed(false);
+        // silx `CompareImages` has no `ColorBarWidget`.
+        inner.set_show_colorbar(false);
         inner.set_graph_x_label("Columns");
         inner.set_graph_y_label("Rows", YAxis::Left);
         let dialog = crate::widget::colormap_dialog::ColormapDialog::for_plot(inner.plot().id);
@@ -14445,53 +14472,42 @@ impl CompareImages {
         let _ = self.inner.show_toolbar_with(ui, |ui, plot| {
             // silx `ImageToolBar` colormap action.
             plot.show_toolbar_item(ui, ToolbarItem::Colormap, &mut colormap_out);
-            for m in CompareMode::MENU {
-                if ui
-                    .selectable_label(mode == m, m.label())
-                    .on_hover_text(format!("{} ({:?})", m.tooltip(), m.shortcut()))
-                    .clicked()
-                {
-                    mode = m;
+            // silx `VisualizationModeToolButton` (InstantPopup).
+            let face = icons::icon_button(ui, mode.icon(), false, true, mode.tooltip());
+            egui::Popup::menu(&face).show(|ui| {
+                for m in CompareMode::MENU {
+                    if ui
+                        .selectable_label(mode == m, m.tooltip())
+                        .on_hover_text(format!("{:?}", m.shortcut()))
+                        .clicked()
+                    {
+                        mode = m;
+                        ui.close();
+                    }
                 }
-            }
-
-            ui.add_space(8.0);
-            ui.label("align:");
-            for (label, tooltip, a) in [
-                (
-                    "orig",
-                    "Align both images at the top-left origin",
-                    CompareAlignment::Origin,
-                ),
-                (
-                    "ctr",
-                    "Center both images on the common grid",
-                    CompareAlignment::Center,
-                ),
-                (
-                    "fit",
-                    "Stretch image B to image A's shape (bilinear)",
-                    CompareAlignment::Stretch,
-                ),
-                (
-                    "auto",
-                    "Auto-align image B to A by SIFT keypoint registration",
-                    CompareAlignment::Auto,
-                ),
-            ] {
-                if ui
-                    .selectable_label(alignment == a, label)
-                    .on_hover_text(tooltip)
-                    .clicked()
-                {
-                    alignment = a;
+            });
+            // silx `AlignmentModeToolButton` (InstantPopup).
+            let face = icons::icon_button(ui, alignment.icon(), false, true, alignment.tooltip());
+            egui::Popup::menu(&face).show(|ui| {
+                for a in CompareAlignment::MENU {
+                    if ui.selectable_label(alignment == a, a.tooltip()).clicked() {
+                        alignment = a;
+                        ui.close();
+                    }
                 }
+            });
+            // silx keypoints action (`setKeypointsVisible`).
+            if icons::icon_button(
+                ui,
+                "compare-keypoints",
+                keypoints,
+                true,
+                "Display/hide alignment keypoints",
+            )
+            .clicked()
+            {
+                keypoints = !keypoints;
             }
-
-            // Keypoint-overlay toggle (silx `setKeypointsVisible`).
-            ui.add_space(8.0);
-            ui.checkbox(&mut keypoints, "kp")
-                .on_hover_text("Show the alignment keypoints");
         });
         if colormap_out.colormap_clicked {
             self.colormap_dialog.open = !self.colormap_dialog.open;
@@ -17414,6 +17430,8 @@ impl ScatterView {
     pub fn new(render_state: &RenderState, id: PlotId) -> Self {
         let mut inner = PlotWidget::new(render_state, id);
         inner.set_graph_cursor(true);
+        inner.set_graph_x_label("X");
+        inner.set_graph_y_label("Y", YAxis::Left);
         // silx `__createEmptyScatter`: the scatter item always exists.
         let scatter_handle =
             inner.add_scatter_with_legend(&[], &[], &[], None, SCATTER_VIEW_LEGEND);
@@ -18356,16 +18374,18 @@ impl ScatterView {
     }
 
     /// Draw silx `ScatterView`'s toolbars in one row: interactive mode, the
-    /// `ScatterToolBar`, the colorbar toggle (silx `ColorBarAction`, which
-    /// flips whether [`Self::show`] reserves the side colorbar column) and
+    /// `ScatterToolBar`, the mask tools toggle and
     /// the pixel-intensity histogram (`PixelIntensitiesHistoAction`,
     /// ScatterView.py:128), then output.
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
         use crate::widget::toolbars::{InteractiveModeToolBar, OutputToolBar};
-        let show_colorbar = self.inner.show_colorbar();
         let mask_open = self.mask_open;
-        let mut toggle = false;
+        let profile_armed = self.profile_mode;
+        let profile_clearable = profile_armed || self.profile.has_profile();
         let mut toggle_mask = false;
+        let mut toggle_profile = false;
+        let mut arm_profile = false;
+        let mut clear_profile = false;
         let mut change = None;
         let mut out = ToolbarResponse::default();
         let mut scatter_toolbar = self.scatter_toolbar;
@@ -18378,17 +18398,6 @@ impl ScatterView {
             InteractiveModeToolBar::new().draw(ui, plot, &mut out);
             icons::toolbar_separator(ui);
             change = scatter_toolbar.draw(ui, plot, &mut out);
-            if icons::icon_button(
-                ui,
-                "colorbar",
-                show_colorbar,
-                true,
-                "Show/hide the colorbar",
-            )
-            .clicked()
-            {
-                toggle = true;
-            }
             if icons::icon_button(ui, "image-mask", mask_open, true, "Display/hide mask tools")
                 .clicked()
             {
@@ -18401,12 +18410,65 @@ impl ScatterView {
                 )
             });
             icons::toolbar_separator(ui);
+            // silx `ScatterProfileToolBar`: the profile tool with its mode
+            // menu, then clear.
+            if icons::icon_button(
+                ui,
+                profile_mode_icon(ProfileMode::Line),
+                profile_armed,
+                true,
+                "Profile tool",
+            )
+            .clicked()
+            {
+                toggle_profile = true;
+            }
+            let arrow = icons::dropdown_arrow_button(
+                ui,
+                profile_armed,
+                "Profile modes",
+                "Choose the profile mode",
+            );
+            egui::Popup::menu(&arrow).show(|ui| {
+                if let Some((text, tooltip)) = profile_mode_texts(ProfileMode::Line)
+                    && icons::icon_or_text_button(
+                        ui,
+                        Some(profile_mode_icon(ProfileMode::Line)),
+                        text,
+                        profile_armed,
+                        tooltip,
+                    )
+                    .clicked()
+                {
+                    arm_profile = true;
+                    ui.close();
+                }
+            });
+            if icons::icon_button(
+                ui,
+                "profile-clear",
+                false,
+                profile_clearable,
+                "Clear the profiles",
+            )
+            .clicked()
+            {
+                clear_profile = true;
+            }
+            icons::toolbar_separator(ui);
             OutputToolBar::new().draw(ui, plot, &mut out);
         });
         plot.pump_print_dialog(ui);
         self.scatter_toolbar = scatter_toolbar;
-        if toggle {
-            crate::widget::actions::control::scatter_colorbar_toggle(self);
+        if toggle_profile {
+            self.set_profile_mode(!profile_armed);
+        }
+        if arm_profile {
+            self.set_profile_mode(true);
+        }
+        if clear_profile {
+            self.set_profile_mode(false);
+            self.profile.clear();
         }
         if toggle_mask {
             self.mask_open = !self.mask_open;
@@ -20982,7 +21044,7 @@ mod tests {
     fn widget_reset_with_all_autoscale_off_is_noop() {
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 1.0, 0.0, 1.0);
-        plot.y2 = Some((0.0, 2.0));
+        plot.y2 = (0.0, 2.0);
         plot.set_x_autoscale(false);
         plot.set_y_autoscale(false);
         plot.set_y2_autoscale(false);
@@ -20991,7 +21053,7 @@ mod tests {
             data_bounds((10.0, 20.0), (-5.0, 5.0), Some((-1.0, 1.0))),
         );
         assert_eq!(plot.limits, (0.0, 1.0, 0.0, 1.0));
-        assert_eq!(plot.y2, Some((0.0, 2.0)));
+        assert_eq!(plot.y2, (0.0, 2.0));
     }
 
     #[test]
@@ -21230,8 +21292,8 @@ mod tests {
 
     #[test]
     fn colorbar_toggle_frees_and_restores_the_column() {
-        // image_colorbar_toggle / scatter_colorbar_toggle (actions::control) are
-        // `set_show_colorbar(!show_colorbar())` on an ImageView/ScatterView, which
+        // image_colorbar_toggle (actions::control) is
+        // `set_show_colorbar(!show_colorbar())` on an ImageView, which
         // require a RenderState to construct. Their observable effect — whether the
         // side colorbar column is reserved — is the show_colorbar transition fed to
         // colorbar_column_width, exercised here without a GPU (the analog of
@@ -22175,7 +22237,7 @@ mod tests {
         let limits = PlotPointerEvent::LimitsChanged {
             x: (0.0, 1.0),
             y: (0.0, 1.0),
-            y2: None,
+            y2: (0.0, 1.0),
         };
         assert_eq!(cursor_from_pointer_event(Some(&limits)), None);
         assert_eq!(cursor_from_pointer_event(None), None);

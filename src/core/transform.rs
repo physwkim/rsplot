@@ -113,7 +113,7 @@ pub enum YAxis {
     /// curves bound here plot against `Plot::extra[index]` and its ticks/label
     /// are drawn stacked outward in the configured [`AxisSide`] gutter. A curve
     /// bound to an unknown index (or an axis with no range yet) falls back to the
-    /// left transform, mirroring the right axis' `y2 == None` fallback.
+    /// left transform.
     Extra(usize),
 }
 
@@ -215,12 +215,12 @@ pub fn find_dim_to_keep(
 /// `keep` comes from the data range, not the limits, so the result is a
 /// function of `(limits, area, keep)` that a resize can re-apply without the
 /// range drifting.
-/// `(x_min, x_max, y_min, y_max)` and the optional right-axis range.
-pub type AspectFit = ((f64, f64, f64, f64), Option<(f64, f64)>);
+/// `(x_min, x_max, y_min, y_max)` and the right-axis range.
+pub type AspectFit = ((f64, f64, f64, f64), (f64, f64));
 
 pub fn ensure_aspect_ratio(
     (x_min, x_max, y_min, y_max): (f64, f64, f64, f64),
-    y2: Option<(f64, f64)>,
+    y2: (f64, f64),
     area: Rect,
     keep: KeepDim,
 ) -> AspectFit {
@@ -237,10 +237,8 @@ pub fn ensure_aspect_ratio(
         KeepDim::X => {
             let data_h = (x_max - x_min) * h / w;
             let c = 0.5 * (y_min + y_max);
-            let y2 = y2.map(|(lo, hi)| {
-                let c2 = 0.5 * (lo + hi);
-                (c2 - 0.5 * data_h, c2 + 0.5 * data_h)
-            });
+            let c2 = 0.5 * (y2.0 + y2.1);
+            let y2 = (c2 - 0.5 * data_h, c2 + 0.5 * data_h);
             ((x_min, x_max, c - 0.5 * data_h, c + 0.5 * data_h), y2)
         }
     }
@@ -753,22 +751,23 @@ mod tests {
     fn ensure_aspect_ratio_rewrites_the_other_dimension_about_its_centre() {
         // silx `ensureAspectRatio` on a 200x100 plot, square limits.
         let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 100.0));
-        let (l, y2) =
-            ensure_aspect_ratio((0.0, 10.0, 0.0, 10.0), Some((0.0, 4.0)), area, KeepDim::Y);
-        assert_eq!((l, y2), ((-5.0, 15.0, 0.0, 10.0), Some((0.0, 4.0))));
-        let (l, y2) =
-            ensure_aspect_ratio((0.0, 10.0, 0.0, 10.0), Some((0.0, 4.0)), area, KeepDim::X);
-        assert_eq!((l, y2), ((0.0, 10.0, 2.5, 7.5), Some((-0.5, 4.5))));
+        let (l, y2) = ensure_aspect_ratio((0.0, 10.0, 0.0, 10.0), (0.0, 4.0), area, KeepDim::Y);
+        assert_eq!((l, y2), ((-5.0, 15.0, 0.0, 10.0), (0.0, 4.0)));
+        let (l, y2) = ensure_aspect_ratio((0.0, 10.0, 0.0, 10.0), (0.0, 4.0), area, KeepDim::X);
+        assert_eq!((l, y2), ((0.0, 10.0, 2.5, 7.5), (-0.5, 4.5)));
     }
 
     #[test]
     fn ensure_aspect_ratio_is_idempotent_and_skips_tiny_plots() {
         let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(150.0, 300.0));
-        let once = ensure_aspect_ratio((0.0, 4.0, -2.0, 2.0), None, area, KeepDim::X);
-        assert_eq!(ensure_aspect_ratio(once.0, None, area, KeepDim::X), once);
+        let once = ensure_aspect_ratio((0.0, 4.0, -2.0, 2.0), (0.0, 1.0), area, KeepDim::X);
+        assert_eq!(
+            ensure_aspect_ratio(once.0, (0.0, 1.0), area, KeepDim::X),
+            once
+        );
         let tiny = Rect::from_min_max(pos2(0.0, 0.0), pos2(2.0, 100.0));
         assert_eq!(
-            ensure_aspect_ratio((0.0, 1.0, 0.0, 1.0), None, tiny, KeepDim::X).0,
+            ensure_aspect_ratio((0.0, 1.0, 0.0, 1.0), (0.0, 1.0), tiny, KeepDim::X).0,
             (0.0, 1.0, 0.0, 1.0)
         );
     }
