@@ -59,6 +59,11 @@ impl BackgroundWidget {
         self.curves.as_ref()
     }
 
+    /// The X range `set_data` was given to display.
+    pub fn xlimits(&self) -> Option<(f64, f64)> {
+        self.xlimits
+    }
+
     fn update(&mut self) {
         self.curves = self
             .data
@@ -195,6 +200,10 @@ pub enum BackgroundDialogResult {
 impl BackgroundDialog {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn widget(&self) -> &BackgroundWidget {
+        &self.widget
     }
 
     pub fn widget_mut(&mut self) -> &mut BackgroundWidget {

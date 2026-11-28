@@ -713,3 +713,16 @@ fn fitted_all(fit: &FitWidget) -> Vec<f64> {
         .parameters
         .clone()
 }
+
+#[test]
+fn background_dialog_previews_the_fit_range() {
+    // silx `FitWidget.setData` hands `xmin`/`xmax` to every `BackgroundDialog`.
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let (plot, handle) = zoomed_line_plot(&rs);
+    let mut fit = FitWidget::new(&rs, 1);
+    assert!(plot.set_fit_target(&mut fit, handle));
+    let range = fit.fit_range().expect("range seeded from the view window");
+    fit.open_background_dialog();
+    assert_eq!(fit.background_dialog().widget().xlimits(), Some(range));
+}

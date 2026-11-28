@@ -1694,7 +1694,7 @@ impl FitWidget {
             self.background,
             &self.background_config,
         ));
-        widget.set_data(self.x_data.clone(), self.y_data.clone(), None);
+        widget.set_data(self.x_data.clone(), self.y_data.clone(), self.fit_range);
         dialog.open();
     }
 
@@ -1739,6 +1739,11 @@ impl FitWidget {
             Some(false) => self.config_dialog = None,
             None => {}
         }
+    }
+
+    /// The strip/snip parameter dialog.
+    pub fn background_dialog(&self) -> &crate::widget::background_widget::BackgroundDialog {
+        &self.background_dialog
     }
 
     /// Whether the strip/snip parameter dialog is open.
