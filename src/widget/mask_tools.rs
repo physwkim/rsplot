@@ -754,6 +754,52 @@ pub(crate) fn display_rows(ui: &mut egui::Ui, alpha: &mut f32) -> bool {
     changed
 }
 
+/// silx `drawActionGroup` and `maskStateGroup` (`_BaseMaskToolsWidget.py:
+/// 760-815`): the tool buttons, then the Mask / Unmask radios once a tool is
+/// active. Ctrl inverts the direction during a draw (silx `_isMasking()`).
+pub(crate) fn draw_tool_rows(ui: &mut egui::Ui, tool: &mut MaskTool, mask_state: &mut bool) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = FRAMED_BUTTON_GAP;
+        for (t, icon, tip) in [
+            (MaskTool::None, "pan", "Disable masking"),
+            (
+                MaskTool::Rectangle,
+                "shape-rectangle",
+                "Rectangle selection tool: (Un)Mask a rectangular region R",
+            ),
+            (
+                MaskTool::Ellipse,
+                "shape-ellipse",
+                "Elipse selection tool: (Un)Mask a elipse region R",
+            ),
+            (
+                MaskTool::Polygon,
+                "shape-polygon",
+                "Polygon selection tool: (Un)Mask a polygonal region S\n\
+                 Left-click to place new polygon corners\n\
+                 Left-click on first corner to close the polygon",
+            ),
+            (
+                MaskTool::Pencil,
+                "draw-pencil",
+                "Pencil tool: (Un)Mask using a pencil P",
+            ),
+        ] {
+            if icons::framed_icon_button(ui, icon, *tool == t, true, tip).clicked() {
+                *tool = t;
+            }
+        }
+    });
+    if *tool != MaskTool::None {
+        ui.horizontal(|ui| {
+            ui.selectable_value(mask_state, true, "Mask")
+                .on_hover_text("Drawing masks with current level. Press Ctrl to unmask");
+            ui.selectable_value(mask_state, false, "Unmask")
+                .on_hover_text("Drawing unmasks with current level. Press Ctrl to mask");
+        });
+    }
+}
+
 /// One of the `_BaseMaskToolsWidget` "Mask" group's actions.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum MaskAction {
@@ -1365,28 +1411,6 @@ impl MaskToolsWidget {
         plot.update_image_spec(handle, spec)
     }
 
-    /// A tool toggle: silx's icon (`drawActionGroup` / `browseAction`) when
-    /// silx has one for the tool, else its text.
-    fn tool_button(
-        &mut self,
-        ui: &mut egui::Ui,
-        tool: MaskTool,
-        icon: Option<&'static str>,
-        text: &str,
-        tooltip: &str,
-    ) {
-        let checked = self.active_tool == tool;
-        let response = match icon {
-            Some(name) => icons::framed_icon_button(ui, name, checked, true, tooltip),
-            None => ui
-                .add(egui::Button::new(text).selected(checked))
-                .on_hover_text(tooltip),
-        };
-        if response.clicked() {
-            self.active_tool = tool;
-        }
-    }
-
     /// The "Threshold" group box (silx `_initThresholdGroupBox`): Below /
     /// Between / Above buttons, the Min / Max fields the mode uses, the apply
     /// button, and "Set min-max from colormap". `pixels` are the active
@@ -1506,51 +1530,7 @@ impl MaskToolsWidget {
         });
 
         group_box(ui, "Draw tools", |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = FRAMED_BUTTON_GAP;
-                self.tool_button(ui, MaskTool::None, Some("pan"), "○", "Disable masking");
-                self.tool_button(
-                    ui,
-                    MaskTool::Rectangle,
-                    Some("shape-rectangle"),
-                    "Rectangle",
-                    "Rectangle selection tool: (Un)Mask a rectangular region R",
-                );
-                self.tool_button(
-                    ui,
-                    MaskTool::Ellipse,
-                    Some("shape-ellipse"),
-                    "Ellipse",
-                    "Elipse selection tool: (Un)Mask a elipse region R",
-                );
-                self.tool_button(
-                    ui,
-                    MaskTool::Polygon,
-                    Some("shape-polygon"),
-                    "Polygon",
-                    "Polygon selection tool: (Un)Mask a polygonal region S\n\
-                     Left-click to place new polygon corners\n\
-                     Left-click on first corner to close the polygon",
-                );
-                self.tool_button(
-                    ui,
-                    MaskTool::Pencil,
-                    Some("draw-pencil"),
-                    "Pencil",
-                    "Pencil tool: (Un)Mask using a pencil P",
-                );
-            });
-            // Mask vs. unmask direction for the shape draws (silx
-            // `maskStateGroup`); Ctrl inverts it during a draw (silx
-            // `_isMasking()`). The hover texts mirror silx's radio tooltips.
-            if self.active_tool != MaskTool::None {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.mask_state, true, "Mask")
-                        .on_hover_text("Drawing masks with current level. Press Ctrl to unmask");
-                    ui.selectable_value(&mut self.mask_state, false, "Unmask")
-                        .on_hover_text("Drawing unmasks with current level. Press Ctrl to mask");
-                });
-            }
+            draw_tool_rows(ui, &mut self.active_tool, &mut self.mask_state);
             if self.active_tool == MaskTool::Pencil {
                 pencil_rows(ui, &mut self.brush_size);
             }

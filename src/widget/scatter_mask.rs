@@ -18,8 +18,8 @@ use crate::widget::icons;
 use crate::widget::interaction::{DrawEvent, DrawParams, DrawState, FillMode, SelectionStyle};
 use crate::widget::mask_tools::{
     MaskAction, MaskEvent, MaskHistory, MaskTool, MultipleMasks, PENCIL_PREVIEW_SEGMENTS,
-    ThresholdMode, display_rows, group_box, level_row, mask_action_row, pencil_preview_circle,
-    pencil_preview_cursor, pencil_rows, pencil_steps,
+    ThresholdMode, display_rows, draw_tool_rows, group_box, level_row, mask_action_row,
+    pencil_preview_circle, pencil_preview_cursor, pencil_rows, pencil_steps,
 };
 use crate::widget::plot_widget::{
     PlotResponse, feed_draw_state, paint_draw_preview, preview_outline_shapes,
@@ -581,19 +581,6 @@ impl ScatterMaskWidget {
         self.show_panel(ui, points);
     }
 
-    fn tool_button(
-        &mut self,
-        ui: &mut egui::Ui,
-        tool: MaskTool,
-        icon: Option<&'static str>,
-        text: &str,
-        tip: &str,
-    ) {
-        if icons::icon_or_text_button(ui, icon, text, self.tool == tool, tip).clicked() {
-            self.tool = tool;
-        }
-    }
-
     pub(crate) fn show_panel(&mut self, ui: &mut egui::Ui, points: &ScatterPoints<'_>) {
         let enabled = !points.x.is_empty();
         ui.add_enabled_ui(enabled, |ui| {
@@ -611,51 +598,7 @@ impl ScatterMaskWidget {
                 }
             });
             group_box(ui, "Draw tools", |ui| {
-                ui.horizontal(|ui| {
-                    self.tool_button(ui, MaskTool::None, Some("pan"), "○", "Disable masking");
-                    self.tool_button(
-                        ui,
-                        MaskTool::Rectangle,
-                        Some("shape-rectangle"),
-                        "Rectangle",
-                        "Rectangle selection tool: (Un)Mask a rectangular region R",
-                    );
-                    self.tool_button(
-                        ui,
-                        MaskTool::Ellipse,
-                        Some("shape-ellipse"),
-                        "Ellipse",
-                        "Elipse selection tool: (Un)Mask a elipse region R",
-                    );
-                    self.tool_button(
-                        ui,
-                        MaskTool::Polygon,
-                        Some("shape-polygon"),
-                        "Polygon",
-                        "Polygon selection tool: (Un)Mask a polygonal region S\n\
-                         Left-click to place new polygon corners\n\
-                         Left-click on first corner to close the polygon",
-                    );
-                    self.tool_button(
-                        ui,
-                        MaskTool::Pencil,
-                        Some("draw-pencil"),
-                        "Pencil",
-                        "Pencil tool: (Un)Mask using a pencil P",
-                    );
-                });
-                if self.tool != MaskTool::None {
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.mask_state, true, "Mask")
-                            .on_hover_text(
-                                "Drawing masks with current level. Press Ctrl to unmask",
-                            );
-                        ui.selectable_value(&mut self.mask_state, false, "Unmask")
-                            .on_hover_text(
-                                "Drawing unmasks with current level. Press Ctrl to mask",
-                            );
-                    });
-                }
+                draw_tool_rows(ui, &mut self.tool, &mut self.mask_state);
                 if self.tool == MaskTool::Pencil {
                     pencil_rows(ui, &mut self.brush_size);
                 }
@@ -1899,7 +1842,7 @@ mod tests {
     fn mask_actions_follow_the_silx_order() {
         use egui_kittest::kittest::Queryable;
         let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
-        let mut h = panel_harness(&m);
+        let h = panel_harness(&m);
         assert!(h.query_by_label("Save...").is_none(), "Save is icon-only");
         let xs: Vec<f32> = [
             "Load mask from file",

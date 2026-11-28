@@ -287,3 +287,21 @@ fn scatter_sliders_fill_the_groove_and_captions_are_bold() {
     let t = h.get_by_label("Transparent").rect().width();
     assert!((t - 61.2).abs() < 1.5, "Transparent {t}");
 }
+
+/// The draw tool buttons are Fusion tool buttons, 24x23 at a 25 px pitch.
+#[test]
+fn scatter_draw_tools_are_framed_tool_buttons() {
+    let h = open_panel();
+    let rects: Vec<_> = [
+        "Disable masking",
+        "Rectangle selection tool: (Un)Mask a rectangular region R",
+        "Pencil tool: (Un)Mask using a pencil P",
+    ]
+    .iter()
+    .map(|t| h.get_by_label(t).rect())
+    .collect();
+    for r in &rects {
+        assert_eq!((r.width(), r.height()), (24.0, 23.0), "{r:?}");
+    }
+    assert_eq!(rects[1].min.x - rects[0].min.x, 25.0);
+}
