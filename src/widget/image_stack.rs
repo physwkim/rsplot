@@ -645,6 +645,66 @@ fn nav_icon_button(ui: &mut egui::Ui, name: &'static str, tooltip: &str) -> egui
     response
 }
 
+/// silx `_playButton`: a checkable `QToolButton` in `MenuButtonPopup` mode.
+/// Fusion frames it at rest (it is not auto-raised): the camera button, then
+/// the 12px arrow part glued to its right, both sunken while `playing`.
+fn play_split_button(ui: &mut egui::Ui, playing: bool) -> (egui::Response, egui::Response) {
+    let px = ui.text_style_height(&egui::TextStyle::Body);
+    let size = egui::vec2(px, px) + egui::vec2(8.0, 7.0);
+    let enabled = ui.is_enabled();
+    let spacing = std::mem::take(&mut ui.spacing_mut().item_spacing.x);
+    let (rect, button) = ui.allocate_exact_size(size, egui::Sense::click());
+    let (arrow_rect, arrow) =
+        ui.allocate_exact_size(egui::vec2(12.0, size.y), egui::Sense::click());
+    ui.spacing_mut().item_spacing.x = spacing;
+    let button = button.on_hover_text("Display dataset movie.");
+    let arrow = arrow.on_hover_text("");
+    button.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Button,
+            enabled,
+            playing,
+            "Display dataset movie.",
+        )
+    });
+    arrow.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, playing, "Play options")
+    });
+    if ui.is_rect_visible(rect) {
+        for (r, resp) in [(rect, &button), (arrow_rect, &arrow)] {
+            paint_push_frame(
+                ui,
+                r,
+                playing || resp.is_pointer_button_down_on(),
+                resp.hovered(),
+            );
+        }
+        let mode = if enabled {
+            icons::IconMode::Normal
+        } else {
+            icons::IconMode::Disabled
+        };
+        icons::paint_icon(
+            ui,
+            egui::Rect::from_center_size(rect.center(), egui::vec2(px, px)),
+            "camera",
+            mode,
+        );
+        let color = ui.visuals().text_color().gamma_multiply(160.0 / 255.0);
+        let (cx, y) = (arrow_rect.center().x, arrow_rect.min.y + 13.0);
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(cx - 4.0, y),
+                egui::pos2(cx + 4.0, y),
+                egui::pos2(cx, y + 4.5),
+            ],
+            color,
+            egui::Stroke::NONE,
+        ));
+    }
+    (button, arrow)
+}
+
 fn navigation_toolbar_ui(
     ui: &mut egui::Ui,
     current: usize,
@@ -699,19 +759,10 @@ pub(crate) fn navigation_controls(
             action = Some(NavAction::Last);
         }
         // silx `_playButton`: a checkable camera button with a popup menu.
-        let px = ui.text_style_height(&egui::TextStyle::Body);
-        let button = icons::icon_button_sized(
-            ui,
-            "camera",
-            px,
-            play.playing,
-            true,
-            "Display dataset movie.",
-        );
+        let (button, arrow) = play_split_button(ui, play.playing);
         if button.clicked() {
             play.set_playing(!play.playing);
         }
-        let arrow = icons::dropdown_arrow_button(ui, play.playing, "Play options", "");
         egui::Popup::menu(&arrow).show(|ui| {
             ui.horizontal(|ui| {
                 ui.label("FPS:")

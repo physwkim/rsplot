@@ -45,8 +45,28 @@ fn first_previous_next_last_are_framed_push_buttons() {
     let img = h.render().unwrap();
     for name in ["first", "previous", "next", "last"] {
         let r = h.get_by_label(name).rect();
-        let bg = pixel!(img, r.center().x, r.min.y - 3.0);
-        let edge = pixel!(img, r.center().x, r.min.y);
-        assert!(luma(edge) != luma(bg), "{name}: edge {edge:?} bg {bg:?}");
+        let bg = pixel!(img, r.min.x + 5.0, r.min.y + 2.0);
+        let edge = pixel!(img, r.min.x + 5.0, r.min.y);
+        assert!(
+            luma(edge) != luma(bg),
+            "{name}: edge {edge:?} inside {bg:?}"
+        );
+    }
+}
+
+/// Qt frames a `QToolButton` that is not auto-raised, so the play button and
+/// its dropdown arrow carry an outline at rest.
+#[test]
+fn the_play_button_and_its_dropdown_arrow_are_framed() {
+    let mut h = harness();
+    let img = h.render().unwrap();
+    for name in ["Display dataset movie.", "Play options"] {
+        let r = h.get_by_label(name).rect();
+        let bg = pixel!(img, r.min.x + 5.0, r.min.y + 2.0);
+        let edge = pixel!(img, r.min.x + 5.0, r.min.y);
+        assert!(
+            luma(edge) != luma(bg),
+            "{name}: edge {edge:?} inside {bg:?}"
+        );
     }
 }
