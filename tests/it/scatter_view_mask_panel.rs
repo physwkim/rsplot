@@ -27,12 +27,14 @@ fn harness() -> (Rc<RefCell<ScatterView>>, Harness<'static>) {
     let app_ui = app.clone();
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let mut h = Harness::builder()
-        .with_size(egui::vec2(900.0, 500.0))
+        .with_size(egui::vec2(900.0, 800.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
         .build_ui(move |ui| {
             let mut v = app_ui.borrow_mut();
-            let response = v.show(ui);
+            let response = ui
+                .allocate_ui(egui::vec2(900.0, 500.0), |ui| v.show(ui))
+                .inner;
             v.show_mask_panel(ui, &response);
         });
     h.step();
@@ -89,7 +91,8 @@ fn the_mask_scatter_is_drawn_one_above_the_data_scatter() {
 #[test]
 fn the_pencil_masks_the_points_it_is_dragged_over() {
     let (app, mut h) = harness();
-    h.get_by_label("Pencil").click();
+    h.get_by_label("Pencil tool: (Un)Mask using a pencil P")
+        .click();
     h.step();
     h.step();
     let p0 = app
