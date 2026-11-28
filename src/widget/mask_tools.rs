@@ -621,77 +621,85 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
         .fill(ui.visuals().extreme_bg_color)
         .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
         .corner_radius(3.0);
-    let mut response = frame
-        .show(ui, |ui| {
-            ui.set_width(width - 2.0);
-            ui.set_min_height(22.0);
-            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            ui.spacing_mut().interact_size.x = 0.0;
-            ui.horizontal_centered(|ui| {
-                ui.add_space(5.0);
-                let widgets = &mut ui.visuals_mut().widgets;
-                for w in [
-                    &mut widgets.inactive,
-                    &mut widgets.hovered,
-                    &mut widgets.active,
-                ] {
-                    w.weak_bg_fill = egui::Color32::TRANSPARENT;
-                    w.bg_fill = egui::Color32::TRANSPARENT;
-                    w.bg_stroke = egui::Stroke::NONE;
-                }
-                let mut drag = egui::DragValue::new(value).range(range.clone());
-                if let Some(d) = *decimals {
-                    drag = drag.fixed_decimals(d);
-                }
-                if ui
-                    .add(drag)
-                    .labelled_by(*caption)
-                    .on_hover_text(*tooltip)
-                    .changed()
-                {
-                    changed = true;
-                }
-                let arrow = egui::vec2(11.0, 11.0);
-                let pad = ui.available_width() - arrow.x;
-                ui.add_space(pad.max(0.0));
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    for (up, label) in [(true, *up_label), (false, *down_label)] {
-                        let (rect, r) = ui.allocate_exact_size(arrow, egui::Sense::click());
-                        r.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
-                        });
-                        let enabled = if up {
-                            value.to_f64() < range.end().to_f64()
-                        } else {
-                            value.to_f64() > range.start().to_f64()
-                        };
-                        let color = if enabled {
-                            ui.visuals().text_color()
-                        } else {
-                            ui.visuals().weak_text_color()
-                        };
-                        let c = rect.center();
-                        let (a, b) = if up { (-2.0, 2.0) } else { (2.0, -2.0) };
-                        ui.painter().add(egui::Shape::convex_polygon(
-                            vec![
-                                c + egui::vec2(0.0, a),
-                                c + egui::vec2(3.0, b),
-                                c + egui::vec2(-3.0, b),
-                            ],
-                            color,
-                            egui::Stroke::NONE,
-                        ));
-                        if r.clicked() && enabled {
-                            let to = step(*value, up).to_f64();
-                            let to = to.clamp(range.start().to_f64(), range.end().to_f64());
-                            *value = T::from_f64(to);
+    // An exact 24 px high slot, whatever the parent layout's available height.
+    let slot = egui::vec2(width, 24.0);
+    let mut response = ui
+        .allocate_ui_with_layout(
+            slot,
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                frame.show(ui, |ui| {
+                    ui.set_width(width - 2.0);
+                    ui.set_height(22.0);
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    ui.spacing_mut().interact_size.x = 0.0;
+                    ui.horizontal_centered(|ui| {
+                        ui.add_space(5.0);
+                        let widgets = &mut ui.visuals_mut().widgets;
+                        for w in [
+                            &mut widgets.inactive,
+                            &mut widgets.hovered,
+                            &mut widgets.active,
+                        ] {
+                            w.weak_bg_fill = egui::Color32::TRANSPARENT;
+                            w.bg_fill = egui::Color32::TRANSPARENT;
+                            w.bg_stroke = egui::Stroke::NONE;
+                        }
+                        let mut drag = egui::DragValue::new(value).range(range.clone());
+                        if let Some(d) = *decimals {
+                            drag = drag.fixed_decimals(d);
+                        }
+                        if ui
+                            .add(drag)
+                            .labelled_by(*caption)
+                            .on_hover_text(*tooltip)
+                            .changed()
+                        {
                             changed = true;
                         }
-                    }
-                });
-            });
-        })
+                        let arrow = egui::vec2(11.0, 11.0);
+                        let pad = ui.available_width() - arrow.x;
+                        ui.add_space(pad.max(0.0));
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            for (up, label) in [(true, *up_label), (false, *down_label)] {
+                                let (rect, r) = ui.allocate_exact_size(arrow, egui::Sense::click());
+                                r.widget_info(|| {
+                                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+                                });
+                                let enabled = if up {
+                                    value.to_f64() < range.end().to_f64()
+                                } else {
+                                    value.to_f64() > range.start().to_f64()
+                                };
+                                let color = if enabled {
+                                    ui.visuals().text_color()
+                                } else {
+                                    ui.visuals().weak_text_color()
+                                };
+                                let c = rect.center();
+                                let (a, b) = if up { (-2.0, 2.0) } else { (2.0, -2.0) };
+                                ui.painter().add(egui::Shape::convex_polygon(
+                                    vec![
+                                        c + egui::vec2(0.0, a),
+                                        c + egui::vec2(3.0, b),
+                                        c + egui::vec2(-3.0, b),
+                                    ],
+                                    color,
+                                    egui::Stroke::NONE,
+                                ));
+                                if r.clicked() && enabled {
+                                    let to = step(*value, up).to_f64();
+                                    let to = to.clamp(range.start().to_f64(), range.end().to_f64());
+                                    *value = T::from_f64(to);
+                                    changed = true;
+                                }
+                            }
+                        });
+                    });
+                })
+            },
+        )
         .response;
     if changed {
         response.mark_changed();
@@ -3433,7 +3441,7 @@ mod tests {
     /// silx `levelSpinBox` tooltip and `_initTransparencyWidget` captions.
     #[test]
     fn spin_box_by_width_sets_the_outer_width_and_spin_box_by_keeps_its_own() {
-        let widths = std::rc::Rc::new(std::cell::Cell::new((0.0f32, 0.0f32, 0.0f32)));
+        let widths = std::rc::Rc::new(std::cell::Cell::new((0.0f32, 0.0f32, 0.0f32, 0.0f32)));
         let w = widths.clone();
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(600.0, 200.0))
@@ -3448,15 +3456,14 @@ mod tests {
                     down_label: "down",
                 };
                 let (mut a, mut b) = (1.0f64, 1.0f64);
-                ui.horizontal(|ui| {
-                    let wide = spin_box_by_width(ui, &mut a, &spec, 242.0).rect;
-                    let own = spin_box_by(ui, &mut b, &spec).rect;
-                    w.set((wide.width(), wide.height(), own.width()));
-                });
+                let wide = spin_box_by_width(ui, &mut a, &spec, 242.0).rect;
+                let own = spin_box_by(ui, &mut b, &spec).rect;
+                w.set((wide.width(), wide.height(), own.width(), own.height()));
             });
         h.run();
-        let (wide, high, own) = widths.get();
-        assert_eq!((wide, high), (242.0, 24.0));
+        let (wide, high, own, own_high) = widths.get();
+        // In a plain vertical layout, not only inside `ui.horizontal`.
+        assert_eq!((wide, high, own_high), (242.0, 24.0, 24.0));
         // "100.0000" is 8 characters: 24 + 7 * 8.
         assert_eq!(own, 80.0);
     }
