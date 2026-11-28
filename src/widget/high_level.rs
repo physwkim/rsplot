@@ -13913,15 +13913,16 @@ impl CompareMode {
         }
     }
 
-    fn label(self) -> &'static str {
+    /// The silx icon of the mode's menu action.
+    fn icon(self) -> &'static str {
         match self {
-            Self::OnlyA => "A",
-            Self::OnlyB => "B",
-            Self::HalfHalf => "½",
-            Self::SplitHorizontal => "═",
-            Self::RedBlueGray => "R/B",
-            Self::RedBlueGrayNeg => "R/B⁻",
-            Self::Subtract => "A-B",
+            Self::OnlyA => "compare-mode-a",
+            Self::OnlyB => "compare-mode-b",
+            Self::HalfHalf => "compare-mode-vline",
+            Self::SplitHorizontal => "compare-mode-hline",
+            Self::RedBlueGray => "compare-mode-rb-channel",
+            Self::RedBlueGrayNeg => "compare-mode-rbneg-channel",
+            Self::Subtract => "compare-mode-a-minus-b",
         }
     }
 }
@@ -13957,6 +13958,31 @@ pub enum CompareAlignment {
     /// `getTransformation`). If fewer than three keypoints match, the widget
     /// falls back to [`Origin`](Self::Origin) (silx `__setDefaultAlignmentMode`).
     Auto,
+}
+
+impl CompareAlignment {
+    /// The modes in the order of silx's `AlignmentModeToolButton` menu.
+    const MENU: [CompareAlignment; 4] = [Self::Origin, Self::Center, Self::Stretch, Self::Auto];
+
+    /// The menu action's text and tooltip in silx.
+    fn tooltip(self) -> &'static str {
+        match self {
+            Self::Origin => "Align images on their upper-left pixel",
+            Self::Center => "Center images",
+            Self::Stretch => "Stretch the second image on the first one",
+            Self::Auto => "Auto-alignment of the second image",
+        }
+    }
+
+    /// The silx icon of the mode's menu action.
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Origin => "compare-align-origin",
+            Self::Center => "compare-align-center",
+            Self::Stretch => "compare-align-stretch",
+            Self::Auto => "compare-align-auto",
+        }
+    }
 }
 
 /// Colour of the matched-keypoint scatter overlay (silx renders the keypoints
@@ -14407,53 +14433,42 @@ impl CompareImages {
         let _ = self.inner.show_toolbar_with(ui, |ui, plot| {
             // silx `ImageToolBar` colormap action.
             plot.show_toolbar_item(ui, ToolbarItem::Colormap, &mut colormap_out);
-            for m in CompareMode::MENU {
-                if ui
-                    .selectable_label(mode == m, m.label())
-                    .on_hover_text(format!("{} ({:?})", m.tooltip(), m.shortcut()))
-                    .clicked()
-                {
-                    mode = m;
+            // silx `VisualizationModeToolButton` (InstantPopup).
+            let face = icons::icon_button(ui, mode.icon(), false, true, mode.tooltip());
+            egui::Popup::menu(&face).show(|ui| {
+                for m in CompareMode::MENU {
+                    if ui
+                        .selectable_label(mode == m, m.tooltip())
+                        .on_hover_text(format!("{:?}", m.shortcut()))
+                        .clicked()
+                    {
+                        mode = m;
+                        ui.close();
+                    }
                 }
-            }
-
-            ui.add_space(8.0);
-            ui.label("align:");
-            for (label, tooltip, a) in [
-                (
-                    "orig",
-                    "Align both images at the top-left origin",
-                    CompareAlignment::Origin,
-                ),
-                (
-                    "ctr",
-                    "Center both images on the common grid",
-                    CompareAlignment::Center,
-                ),
-                (
-                    "fit",
-                    "Stretch image B to image A's shape (bilinear)",
-                    CompareAlignment::Stretch,
-                ),
-                (
-                    "auto",
-                    "Auto-align image B to A by SIFT keypoint registration",
-                    CompareAlignment::Auto,
-                ),
-            ] {
-                if ui
-                    .selectable_label(alignment == a, label)
-                    .on_hover_text(tooltip)
-                    .clicked()
-                {
-                    alignment = a;
+            });
+            // silx `AlignmentModeToolButton` (InstantPopup).
+            let face = icons::icon_button(ui, alignment.icon(), false, true, alignment.tooltip());
+            egui::Popup::menu(&face).show(|ui| {
+                for a in CompareAlignment::MENU {
+                    if ui.selectable_label(alignment == a, a.tooltip()).clicked() {
+                        alignment = a;
+                        ui.close();
+                    }
                 }
+            });
+            // silx keypoints action (`setKeypointsVisible`).
+            if icons::icon_button(
+                ui,
+                "compare-keypoints",
+                keypoints,
+                true,
+                "Display/hide alignment keypoints",
+            )
+            .clicked()
+            {
+                keypoints = !keypoints;
             }
-
-            // Keypoint-overlay toggle (silx `setKeypointsVisible`).
-            ui.add_space(8.0);
-            ui.checkbox(&mut keypoints, "kp")
-                .on_hover_text("Show the alignment keypoints");
         });
         if colormap_out.colormap_clicked {
             self.colormap_dialog.open = !self.colormap_dialog.open;
