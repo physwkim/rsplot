@@ -1407,6 +1407,9 @@ struct ToolbarOverflow {
 /// a 250 line, a 248 to 239 gradient, a 183 line and a 245 line.
 const TOOLBAR_AREA_HEIGHT: f32 = 39.0;
 
+/// Where the buttons start inside that area (frame rows 4..34 on silx).
+const TOOLBAR_BUTTON_TOP: f32 = 4.0;
+
 /// That area as one shape, set into a placeholder added before the buttons.
 fn toolbar_area_shape(ui: &egui::Ui, left: f32, right: f32, top: f32) -> egui::Shape {
     let bg = ui.visuals().panel_fill;
@@ -1448,8 +1451,10 @@ pub(crate) fn toolbar_row<R: Default + PartialEq>(
     let prev: Option<ToolbarOverflow> = ui.data(|d| d.get_temp(state_id));
     let layout = egui::Layout::left_to_right(egui::Align::Center);
 
-    let initial =
-        egui::Rect::from_min_size(origin, egui::vec2(width, ui.spacing().interact_size.y));
+    let initial = egui::Rect::from_min_size(
+        origin + egui::vec2(0.0, TOOLBAR_BUTTON_TOP),
+        egui::vec2(width, ui.spacing().interact_size.y),
+    );
     let area = ui.painter().add(egui::Shape::Noop);
     let mut row = ui.new_child(egui::UiBuilder::new().max_rect(initial).layout(layout));
     row.spacing_mut().item_spacing.x = 1.0;
@@ -1468,7 +1473,7 @@ pub(crate) fn toolbar_row<R: Default + PartialEq>(
             origin,
             egui::vec2(
                 used.width().min(width),
-                used.height().max(TOOLBAR_AREA_HEIGHT - gap),
+                (used.max.y - origin.y).max(TOOLBAR_AREA_HEIGHT - gap),
             ),
         ),
         egui::Sense::hover(),
@@ -21345,6 +21350,24 @@ mod tests {
             _ => false,
         });
         assert!(gradient, "gradient rows 1..37");
+    }
+
+    /// silx plot2d_image: the checked button's frame spans y=4..34 of the
+    /// toolbar area (rsplot drew it at 0..30), the handle dots start at y=11.
+    #[test]
+    fn toolbar_buttons_sit_4px_into_the_area() {
+        let top = std::cell::Cell::new(f32::NAN);
+        let _ = icons::textured_meshes(|ui| {
+            toolbar_row(ui, |ui| {
+                top.set(
+                    icons::icon_button(ui, "remove", false, true, "t")
+                        .rect
+                        .min
+                        .y,
+                );
+            });
+        });
+        assert_eq!(top.get(), TOOLBAR_BUTTON_TOP);
     }
 
     #[test]
