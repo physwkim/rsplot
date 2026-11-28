@@ -488,3 +488,16 @@ fn the_percentile_row_aligns_with_the_mode_combo_and_is_42_px_high() {
     // The spin frame ends 4 px (stroke + margin) past the up button.
     assert_eq!(close.x1 - (up.x1 + 4.0), 12.0, "{up:?} {close:?}");
 }
+
+/// Without an item to scale to, silx keeps the "Fixed scale on:" label (ink
+/// centre 64 px below the mode combo) and hides both buttons.
+#[test]
+fn the_fixed_scale_row_keeps_its_label_and_hides_the_buttons() {
+    let h = open_dialog();
+    let mode = combo_bounds(&h)[2];
+    let label = bounds(&h, "Fixed scale on:");
+    let centre = (label.y0 + label.y1) / 2.0 - mode.y1;
+    assert!((centre - 64.0).abs() <= 1.0, "label centre {centre} below the mode combo");
+    assert!(h.query_by_label("Visible Area").is_none());
+    assert!(h.query_by_label("Selection").is_none());
+}
