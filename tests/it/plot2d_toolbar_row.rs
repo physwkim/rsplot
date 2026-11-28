@@ -141,3 +141,27 @@ fn the_image_and_stack_view_toolbars_fit_700_px_without_an_extension_button() {
     }
     assert!(h.query_by_label("»").is_none(), "StackView overflows");
 }
+
+/// silx `ImageView` is a `PlotWindow` (`ImageView.py:420`): its toolbar has
+/// neither the `Plot2D` show-axis button nor a colorbar button.
+#[test]
+fn the_image_view_toolbar_has_no_show_axis_or_colorbar_button() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let iv = Rc::new(RefCell::new(rsplot::ImageView::new(&rs, 0)));
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1400.0, 200.0))
+        .with_pixels_per_point(1.0)
+        .build_ui(move |ui| {
+            iv.borrow_mut().show_toolbar(ui);
+        });
+    for _ in 0..4 {
+        h.step();
+    }
+    assert!(
+        h.query_by_label("Show plot axis when checked, otherwise hide them")
+            .is_none()
+    );
+    assert!(h.query_by_label("Show/Hide the colorbar").is_none());
+    assert!(h.query_by_label("Show/hide side histogram").is_some());
+}
