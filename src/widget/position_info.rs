@@ -275,7 +275,12 @@ impl PositionInfo {
                 .zip(values)
                 .chain(extra.iter().map(|(label, value)| (*label, value.clone())));
             for (label, value) in columns {
-                ui.strong(format!("{label}:"));
+                // silx `QLabel("<b>" + name + ":</b>")` (PositionInfo.py:128).
+                let size = ui.style().text_styles[&egui::TextStyle::Body].size;
+                ui.label(
+                    egui::RichText::new(format!("{label}:"))
+                        .font(crate::widget::plot_font::bold_font_id(ui.ctx(), size)),
+                );
                 if snapped {
                     ui.label(value);
                 } else {
@@ -1132,5 +1137,46 @@ mod converter_error_tests {
         bar.push("Boom", Box::new(|_, _| panic!("converter bug")));
         assert_eq!(bar.values(Some([1.0, 2.0])), ["1", "2", "Error"]);
         assert_eq!(bar.values(None), ["------", "------", "------"]);
+    }
+
+    /// Shapes of the second pass: the plot fonts register after the first.
+    fn bar_shapes(extra: &[(&str, String)]) -> Vec<egui::epaint::ClippedShape> {
+        use crate::test_util::HeadlessRun;
+        let bar = PositionInfo::with_xy();
+        let ctx = egui::Context::default();
+        let mut out = None;
+        for _ in 0..2 {
+            out = Some(ctx.run_headless(egui::RawInput::default(), |ui| {
+                bar.ui_with_extra(ui, None, true, extra);
+            }));
+        }
+        out.unwrap().shapes
+    }
+
+    fn label_format(shapes: &[egui::epaint::ClippedShape], text: &str) -> egui::TextFormat {
+        shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    Some(t.galley.job.sections[0].format.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no {text:?} text"))
+    }
+
+    #[test]
+    fn field_names_are_bold() {
+        // PositionInfo.py:128: `QLabel("<b>" + name + ":</b>")`.
+        let shapes = bar_shapes(&[("Data", "1".into())]);
+        for name in ["X:", "Y:", "Data:"] {
+            let f = label_format(&shapes, name);
+            assert_eq!(f.font_id.family, crate::widget::plot_font::bold_family());
+        }
+        let value = label_format(&shapes, "------");
+        assert_ne!(
+            value.font_id.family,
+            crate::widget::plot_font::bold_family()
+        );
     }
 }
