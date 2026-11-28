@@ -155,6 +155,7 @@ mod scatter_view_colormap_dialog;
 mod scatter_view_data;
 mod scatter_view_mask_panel;
 mod scatter_view_position_info;
+mod scatter_view_position_row;
 mod scatter_view_selection_mask;
 mod scene3d_blend_render;
 mod scene3d_cutplane_render;

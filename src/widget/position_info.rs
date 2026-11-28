@@ -256,6 +256,26 @@ impl PositionInfo {
         self.ui_with_extra(ui, cursor, snapped, &[]);
     }
 
+    /// The silx status row as a bottom panel: window-grey, full width and
+    /// exactly one row tall, drawn before the widget it sits under so that
+    /// widget gets the rest (silx `PositionInfo` in a `QVBoxLayout` below the
+    /// plot). Every widget that has the row goes through here.
+    pub(crate) fn show_bar(
+        &self,
+        ui: &mut egui::Ui,
+        id: egui::Id,
+        cursor: Option<[f64; 2]>,
+        snapped: bool,
+        extra: &[(&str, String)],
+    ) {
+        // `QWidget` background, no rule and no margin (PositionInfo.py:123).
+        egui::Panel::bottom(id)
+            .frame(egui::Frame::NONE.fill(egui::Color32::from_gray(239)))
+            .show_separator_line(false)
+            .exact_size(ROW_HEIGHT)
+            .show(ui, |ui| self.ui_with_extra(ui, cursor, snapped, extra));
+    }
+
     /// [`Self::ui_snapped`] with `extra` `(label, value)` columns after the
     /// converter columns, for fields that read plot state the converters
     /// cannot borrow (silx `PlotWindow` `Plot2D`'s `Data` / `Dims`).
@@ -315,7 +335,7 @@ impl PositionInfo {
 
 /// Height of a `QLabel` line in silx's 9 pt Fusion font, which is the whole
 /// row (measured on w5/plot2d_image.silx.png: 17 px).
-pub(crate) const ROW_HEIGHT: f32 = 17.0;
+const ROW_HEIGHT: f32 = 17.0;
 
 /// Gap between the layout's widgets (Qt `QHBoxLayout` default spacing).
 const LAYOUT_SPACING: f32 = 6.0;

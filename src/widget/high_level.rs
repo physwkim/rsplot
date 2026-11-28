@@ -11818,16 +11818,13 @@ impl PositionBar {
         snapped: bool,
         extra: &[(&str, String)],
     ) {
-        // The strip is the window grey (silx `QWidget` background) with no
-        // rule and no margin (`PositionInfo.py:123` zero contents margins).
-        let frame = egui::Frame::NONE.fill(egui::Color32::from_gray(239));
-        egui::Panel::bottom(egui::Id::new(plot_id).with("position_bar"))
-            .frame(frame)
-            .show_separator_line(false)
-            .exact_size(crate::widget::position_info::ROW_HEIGHT)
-            .show(ui, |ui| {
-                self.info.ui_with_extra(ui, shown, snapped, extra);
-            });
+        self.info.show_bar(
+            ui,
+            egui::Id::new(plot_id).with("position_bar"),
+            shown,
+            snapped,
+            extra,
+        );
     }
 
     /// Remember the pointer's data position for the next frame (silx
@@ -18364,6 +18361,9 @@ pub struct ScatterView {
     /// `ScatterView._positionInfo`, updated on `sigMouseMoved`); `None` until the
     /// pointer has moved over the data area.
     cursor: Option<[f64; 2]>,
+    /// The plot's display transform of the previous frame, which the bar
+    /// (drawn before the plot) picks the point under the cursor with.
+    last_transform: Option<Transform>,
     /// The profile manager and its windows (silx `ScatterProfileToolBar`).
     profile: ProfileHost,
     /// Whether the interactive line-profile tool is armed. While armed, a
@@ -18412,6 +18412,7 @@ impl ScatterView {
             mask: crate::widget::scatter_mask::ScatterMaskWidget::new(0),
             alpha: None,
             cursor: None,
+            last_transform: None,
             profile: ProfileHost::new(render_state, id),
             profile_mode: false,
             profile_scatter_mode: ScatterProfileMode::default(),
@@ -19210,10 +19211,7 @@ impl ScatterView {
     /// `SCATTER_PICK_RADIUS_PX` of the cursor, `X`/`Y` snap to it and
     /// `Data`/`Index` show its value/index; otherwise `X`/`Y` show the cursor
     /// coordinates and `Data`/`Index` show `"-"`.
-    fn show_position_info(&mut self, ui: &mut egui::Ui, response: &PlotResponse) {
-        if let Some(cursor) = cursor_from_pointer_event(response.pointer_event.as_ref()) {
-            self.cursor = Some(cursor);
-        }
+    fn show_position_info(&mut self, ui: &mut egui::Ui) {
         let pick = self.cursor.and_then(|[cx, cy]| {
             use crate::core::scatter_viz;
             let (xs, ys, vs) = self.points.as_ref()?;
@@ -19248,12 +19246,13 @@ impl ScatterView {
                 // POINTS/SOLID: top-most point under the cursor (scatter.py base
                 // pick → `indices[-1]`).
                 ScatterVisualization::Points | ScatterVisualization::Solid => {
-                    let cursor_px = response.transform.data_to_pixel(cx, cy);
+                    let transform = self.last_transform?;
+                    let cursor_px = transform.data_to_pixel(cx, cy);
                     let points_px: Vec<(f32, f32)> = xs
                         .iter()
                         .zip(ys.iter())
                         .map(|(&x, &y)| {
-                            let p = response.transform.data_to_pixel(x, y);
+                            let p = transform.data_to_pixel(x, y);
                             (p.x, p.y)
                         })
                         .collect();
@@ -19271,7 +19270,8 @@ impl ScatterView {
                 value: vs[i],
             })
         });
-        scatter_position_info(pick).ui(ui, self.cursor);
+        let id = egui::Id::new(self.inner.plot().id).with("position_bar");
+        scatter_position_info(pick).show_bar(ui, id, self.cursor, true, &[]);
     }
 
     /// Mask (or unmask) the scatter points inside the data-space rectangle with
@@ -19591,14 +19591,14 @@ impl ScatterView {
     /// width below both (silx `ScatterView`'s grid layout, ScatterView.py:109).
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
         self.show_mask_dock(ui);
-        let info_h = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
-        let plot_h = (ui.available_height() - info_h).max(0.0);
-        let response = ui
-            .allocate_ui(egui::vec2(ui.available_width(), plot_h), |ui| {
-                self.inner.show(ui)
-            })
-            .inner;
-        self.show_position_info(ui, &response);
+        // The bar is drawn first, from the previous frame's cursor and
+        // transform, so the plot takes the rest.
+        self.show_position_info(ui);
+        let response = self.inner.show(ui);
+        if let Some(cursor) = cursor_from_pointer_event(response.pointer_event.as_ref()) {
+            self.cursor = Some(cursor);
+        }
+        self.last_transform = Some(response.transform);
         // Sample the line profile when the profile tool is armed and the user is
         // dragging across the scatter (silx `ScatterProfileToolBar`).
         self.show_profile(ui, &response);
