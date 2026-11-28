@@ -2612,6 +2612,34 @@ mod tests {
         assert_eq!(fit.constraints, vec![Constraint::Free; 6]);
     }
 
+    /// silx `FitManager.runfit` writes `fitresult` and `sigma` for the ignored
+    /// rows too (the table's integer code never equals `"IGNORE"`): leastsq
+    /// returns 0 for both. The Fit Value and Sigma cells of an ignored peak
+    /// read 0.
+    #[test]
+    fn an_ignored_peak_has_fit_value_and_sigma_zero_after_a_fit() {
+        let x: Vec<f64> = (0..200).map(f64::from).collect();
+        let y: Vec<f64> = x
+            .iter()
+            .map(|&x| {
+                10.0 * (-((x - 60.0) / 8.0).powi(2) / 2.0).exp()
+                    + 6.0 * (-((x - 140.0) / 8.0).powi(2) / 2.0).exp()
+            })
+            .collect();
+        let mut fit = FitWidget::new(1);
+        fit.set_data(&x, &y);
+        fit.set_selected_choice(FitModelChoice::Gaussians);
+        fit.estimate();
+        assert_eq!(fit.parameter_names().len(), 6, "two peaks estimated");
+        fit.constraints[3..].fill(Constraint::Ignored);
+        fit.start_fit();
+        let values = fit.fitted_parameters().expect("fitted");
+        assert_eq!(&values[3..], &[0.0; 3]);
+        let sigmas = fit.iterative_result.as_ref().unwrap().uncertainties();
+        assert_eq!(&sigmas[3..], &[0.0; 3]);
+        assert!(values[..3].iter().all(|&v| v != 0.0));
+    }
+
     /// Before any estimate the table holds one peak of zeros; ADD makes two.
     #[test]
     fn add_before_any_estimate_adds_a_zero_group() {
