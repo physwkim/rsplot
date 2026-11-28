@@ -16463,9 +16463,8 @@ impl ImageView {
         image_plot.set_default_colormap(colormap.clone());
 
         // Side profile plots mirror silx `_SideHistogram` (ImageView.py:168): a
-        // bare plot with no graph title, no axis labels, and no grid so the full
-        // strip is the profile curve — `Plot1D::new` defaults a title-less plot
-        // with "X"/"Y" labels and a major grid, so those are cleared here. A 10%
+        // bare `PlotWidget` that keeps the default "X"/"Y" axis labels
+        // (PlotWidget.py:445-449) but has no grid, so the grid is cleared. A 10%
         // data margin is set on the independent "sum" axis (silx `setDataMargins`,
         // ImageView.py:464/477) so the profile peak does not touch the frame
         // edge. The "sum" axis is histo_h's Y and histo_v's X; the other axis is
@@ -16473,8 +16472,6 @@ impl ImageView {
         let mut histo_h = Plot1D::new(render_state, image_id + 2);
         // silx `_SideHistogram` is a bare `PlotWidget`: no position bar.
         histo_h.set_position_visible(false);
-        histo_h.clear_graph_x_label();
-        histo_h.clear_graph_y_label(YAxis::Left);
         histo_h.set_graph_grid(false);
         histo_h.plot_mut().set_data_margins(DataMargins {
             x_min: 0.0,
@@ -16486,8 +16483,6 @@ impl ImageView {
         let mut histo_v = Plot1D::new(render_state, image_id + 3);
         // silx `_SideHistogram` is a bare `PlotWidget`: no position bar.
         histo_v.set_position_visible(false);
-        histo_v.clear_graph_x_label();
-        histo_v.clear_graph_y_label(YAxis::Left);
         histo_v.set_graph_grid(false);
         histo_v.plot_mut().set_data_margins(DataMargins {
             x_min: 0.1,
@@ -22861,6 +22856,16 @@ mod tests {
             info.values(None),
             vec!["------".to_owned(), "------".to_owned()]
         );
+    }
+
+    #[test]
+    fn image_view_side_histograms_keep_the_default_axis_labels() {
+        let rs = histogram_render_state();
+        let view = ImageView::new(&rs, 0);
+        for plot in [&view.histo_h, &view.histo_v] {
+            assert_eq!(plot.graph_x_label(), Some("X"));
+            assert_eq!(plot.graph_y_label(YAxis::Left), Some("Y"));
+        }
     }
 
     #[test]
