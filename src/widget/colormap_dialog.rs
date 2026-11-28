@@ -1425,14 +1425,20 @@ fn histogram_strip_triangles(
         return None;
     }
     let (y0, y1) = (HISTOGRAM_Y_MIN + 0.01, HISTOGRAM_Y_MIN + 0.09);
+    // Linear: the image's 256 equal cells. Otherwise 256 ticks on
+    // `linspace`/`geomspace` (`i / 255`), each drawn up to the midpoints to
+    // its neighbours.
+    let tick = |i: usize| histogram_axis_value(i as f64 / (STEPS - 1) as f64, vmin, vmax, norm);
+    let edge = |i: usize| match norm {
+        Normalization::Linear => vmin + (vmax - vmin) * i as f64 / STEPS as f64,
+        _ if i == 0 => vmin,
+        _ if i == STEPS => vmax,
+        _ => 0.5 * (tick(i - 1) + tick(i)),
+    };
     let (mut x, mut y, mut colors, mut indices) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for s in 0..STEPS {
-        let t = |k: usize| k as f64 / STEPS as f64;
-        let (a, b) = (
-            histogram_axis_value(t(s), vmin, vmax, norm),
-            histogram_axis_value(t(s + 1), vmin, vmax, norm),
-        );
-        let c = histogram_strip_color(lut, norm, gamma, (s as f64 + 0.5) / STEPS as f64);
+        let (a, b) = (edge(s), edge(s + 1));
+        let c = histogram_strip_color(lut, norm, gamma, s as f64);
         let n = x.len() as u32;
         x.extend([a, b, b, a]);
         y.extend([y0, y0, y1, y1]);
@@ -1451,10 +1457,10 @@ fn histogram_axis_value(t: f64, lo: f64, hi: f64, norm: Normalization) -> f64 {
     }
 }
 
-/// Colour of the strip under the histogram at `t` (`0..=1`) across the colormap
+/// Colour of the strip under the histogram for ramp entry `value` (`0..=255`) across the colormap
 /// range — silx `_updateLutItem`: a 0..255 LUT on the axis, keeping the
 /// dialog's normalization except Linear and Log, whose axis already carries it.
-fn histogram_strip_color(lut: &[[u8; 4]], norm: Normalization, gamma: f32, t: f64) -> [u8; 4] {
+fn histogram_strip_color(lut: &[[u8; 4]], norm: Normalization, gamma: f32, value: f64) -> [u8; 4] {
     let norm = match norm {
         Normalization::Linear | Normalization::Log => Normalization::Linear,
         other => other,
@@ -1463,7 +1469,7 @@ fn histogram_strip_color(lut: &[[u8; 4]], norm: Normalization, gamma: f32, t: f6
         .with_normalization(norm)
         .with_gamma(gamma);
     cmap.lut = lut.to_vec();
-    cmap.color_at(t * 255.0)
+    cmap.color_at(value)
 }
 
 /// The auto-histogram data range for a normalization — silx
@@ -2189,6 +2195,46 @@ mod tests {
     }
 
     #[test]
+    fn histogram_strip_cell_i_is_the_colormap_of_value_i_as_silx() {
+        // silx `_updateLutItem` colours entry `i` of a 0..255 ramp through the
+        // 0..255 colormap (the normalization too, except Linear/Log): the cell
+        // for tick `i` has exactly `color_at(i)`; ticks sit on `linspace`
+        // (`geomspace` under Log) and the strip spans `[vmin, vmax]`.
+        let lut = Colormap::new(ColormapName::Viridis, 0.0, 1.0).lut;
+        for norm in [
+            Normalization::Linear,
+            Normalization::Log,
+            Normalization::Sqrt,
+        ] {
+            let strip = histogram_strip_triangles(&lut, norm, 2.0, 1.0, 100.0).unwrap();
+            let cmap_norm = if norm == Normalization::Log {
+                Normalization::Linear
+            } else {
+                norm
+            };
+            let mut cmap =
+                Colormap::new(ColormapName::Viridis, 0.0, 255.0).with_normalization(cmap_norm);
+            cmap.lut = lut.clone();
+            for i in 0..256 {
+                let c = strip.colors[4 * i];
+                assert_eq!(
+                    [c.r(), c.g(), c.b()],
+                    cmap.color_at(i as f64)[..3],
+                    "{norm:?} cell {i}"
+                );
+            }
+            if norm == Normalization::Log {
+                // tick 128 of geomspace(1, 100, 256) lies inside its cell
+                let tick = 100f64.powf(128.0 / 255.0);
+                assert!(
+                    strip.x[4 * 128] <= tick && tick <= strip.x[4 * 128 + 1],
+                    "{tick}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn histogram_strip_applies_the_normalization_over_the_lut() {
         // silx `_updateLutItem`: the strip is a 0..255 colormap that keeps the
         // dialog's normalization, except LINEAR and LOGARITHM which use a
@@ -2198,12 +2244,12 @@ mod tests {
         let linear = Colormap::new(name, 0.0, 255.0);
         let sqrt = Colormap::new(name, 0.0, 255.0).with_normalization(Normalization::Sqrt);
         let at = |norm, t| histogram_strip_color(&lut, norm, 2.0, t);
-        assert_eq!(at(Normalization::Linear, 0.25), linear.color_at(63.75));
-        assert_eq!(at(Normalization::Log, 0.25), linear.color_at(63.75));
-        assert_eq!(at(Normalization::Sqrt, 0.25), sqrt.color_at(63.75));
+        assert_eq!(at(Normalization::Linear, 63.75), linear.color_at(63.75));
+        assert_eq!(at(Normalization::Log, 63.75), linear.color_at(63.75));
+        assert_eq!(at(Normalization::Sqrt, 63.75), sqrt.color_at(63.75));
         assert_ne!(
-            at(Normalization::Sqrt, 0.25),
-            at(Normalization::Linear, 0.25)
+            at(Normalization::Sqrt, 63.75),
+            at(Normalization::Linear, 63.75)
         );
     }
 
