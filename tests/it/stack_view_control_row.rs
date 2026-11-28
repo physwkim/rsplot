@@ -85,3 +85,27 @@ fn frames_loaded_with_set_stack_are_a_volume_with_the_plane_combo() {
     assert_eq!(app.borrow().browser_label(), "Image index (Dim2):");
     assert_eq!(app.borrow().frame_count(), 3);
 }
+
+/// silx `HorizontalSliderWithBrowser._updateState`: while the play button is
+/// checked, each timer tick moves the slider on by the step, and the stack
+/// view follows; at the last frame the button unchecks.
+#[test]
+fn playing_advances_the_stack_view_frame_until_the_last_one() {
+    let (mut h, app) = harness();
+    h.get_by_label("Display dataset movie.").click();
+    h.step();
+    assert_eq!(app.borrow().frame(), 0);
+    for _ in 0..40 {
+        h.step();
+    }
+    let reached = app.borrow().frame();
+    assert!(reached > 0, "no frame was played");
+    for _ in 0..2000 {
+        h.step();
+    }
+    assert_eq!(app.borrow().frame(), 9);
+    for _ in 0..40 {
+        h.step();
+    }
+    assert_eq!(app.borrow().frame(), 9);
+}
