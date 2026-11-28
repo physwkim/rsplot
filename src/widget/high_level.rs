@@ -11472,9 +11472,16 @@ impl PositionBar {
         snapped: bool,
         extra: &[(&str, String)],
     ) {
-        egui::Panel::bottom(egui::Id::new(plot_id).with("position_bar")).show(ui, |ui| {
-            self.info.ui_with_extra(ui, shown, snapped, extra);
-        });
+        // The strip is the window grey (silx `QWidget` background) with no rule.
+        let frame = egui::Frame::side_top_panel(ui.style())
+            .fill(egui::Color32::from_gray(239))
+            .stroke(egui::Stroke::NONE);
+        egui::Panel::bottom(egui::Id::new(plot_id).with("position_bar"))
+            .frame(frame)
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                self.info.ui_with_extra(ui, shown, snapped, extra);
+            });
     }
 
     /// Remember the pointer's data position for the next frame (silx
@@ -20343,6 +20350,31 @@ fn marker_changes(old: &Marker, new: &Marker) -> Vec<ItemChangedType> {
 
 #[cfg(test)]
 mod tests {
+    /// silx's position strip is the window grey (239) with no rule above it.
+    #[test]
+    fn the_position_strip_is_window_grey_without_a_top_rule() {
+        use crate::test_util::HeadlessRun;
+        let bar = super::PositionBar::new();
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            bar.show(ui, 1, None, true, &[]);
+        });
+        let grey = egui::Color32::from_gray(239);
+        assert!(
+            out.shapes.iter().any(|s| matches!(
+                &s.shape,
+                egui::Shape::Rect(r) if r.fill == grey && r.stroke.width == 0.0
+            )),
+            "no stroke-less 239 strip"
+        );
+        assert!(
+            !out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::LineSegment { .. })),
+            "a rule is drawn"
+        );
+    }
+
     /// A QToolBar's extension menu starts at the first item that did not fit:
     /// a separator right after the last visible button stays behind the cut.
     #[test]
