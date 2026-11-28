@@ -1010,6 +1010,10 @@ enum ToolbarKind {
     /// `StackView`: a `PlotWindow` with the image tools, so no `Plot2D`
     /// show-axis action.
     Stack,
+    /// `ImageView`: a `PlotWindow` with the image tools and the mask button; the
+    /// show-axis and colorbar actions are `Plot2D`'s only, so they sit in the
+    /// "…" menu.
+    ImageView,
     /// `CompareImages`: interactive mode, `ImageToolBar`, then the compare
     /// buttons; everything else is in the "…" menu.
     Compare,
@@ -1021,7 +1025,7 @@ impl ToolbarKind {
     fn log_icons(self) -> (ToolbarIcon, ToolbarIcon) {
         match self {
             Self::Window => (ToolbarIcon::LogX, ToolbarIcon::LogY),
-            Self::Curves | Self::Image | Self::Stack | Self::Compare => {
+            Self::Curves | Self::Image | Self::Stack | Self::ImageView | Self::Compare => {
                 (ToolbarIcon::ScaleX, ToolbarIcon::ScaleY)
             }
         }
@@ -1042,7 +1046,7 @@ impl ToolbarKind {
                 ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY,
                 Grid, CurveStyle, MinorGrid, Cursor,
             ],
-            Self::Stack => &[
+            Self::Stack | Self::ImageView => &[
                 ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY,
                 Grid, CurveStyle, MinorGrid, Cursor, ShowAxis,
             ],
@@ -8259,6 +8263,10 @@ impl PlotWidget {
                     self.show_toolbar_item(ui, item, out);
                 }
             }
+            ToolbarKind::ImageView => {
+                image.draw(ui, self, out);
+                self.show_toolbar_item(ui, ToolbarItem::Mask, out);
+            }
             ToolbarKind::Image => {
                 image.draw(ui, self, out);
                 for item in [
@@ -8279,7 +8287,7 @@ impl PlotWidget {
             icons::toolbar_separator(ui);
             tools(ui);
         }
-        if kind == ToolbarKind::Image && self.image_profile_tools {
+        if matches!(kind, ToolbarKind::Image | ToolbarKind::ImageView) && self.image_profile_tools {
             icons::toolbar_separator(ui);
             for item in [
                 ToolbarItem::Profile,
@@ -16444,6 +16452,7 @@ impl ImageView {
     /// the same egui frame.
     pub fn new(render_state: &RenderState, image_id: PlotId) -> Self {
         let mut image_plot = Plot2D::new(render_state, image_id);
+        image_plot.inner.toolbar_kind = ToolbarKind::ImageView;
         image_plot.set_graph_cursor(true);
         // silx `ImageView` is a `PlotWindow`, which keeps the PlotWidget default
         // "X"/"Y" axis labels.
