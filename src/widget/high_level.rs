@@ -2862,7 +2862,8 @@ fn curve_data_from_spec_hl(spec: &CurveSpec<'_>) -> CurveData {
         .with_width(spec.line_width)
         .with_line_style(spec.line_style.clone())
         .with_marker_size(spec.symbol_size)
-        .with_y_axis(spec.y_axis);
+        .with_y_axis(spec.y_axis)
+        .with_precision(spec.precision);
     if let CurveColor::PerVertex(colors) = &spec.color {
         curve = curve.with_colors(colors.to_vec());
     }
@@ -3199,6 +3200,7 @@ fn curve_spec_from_data(curve: &CurveData, alpha: f32) -> CurveSpec<'_> {
         // record's labels are preserved across this re-application path.
         x_label: None,
         y_label: None,
+        precision: curve.precision,
     }
 }
 

@@ -11,6 +11,7 @@ use std::path::Path;
 use egui::{Color32, Pos2, Rect};
 
 use crate::core::colormap::Colormap;
+use crate::core::curve_pick::DataPrecision;
 use crate::core::items::{Baseline, DEFAULT_PLOT_SYMBOL_SIZE, ErrorBars, LineStyle, Symbol};
 use crate::core::marker::MarkerConstraint;
 use crate::core::shape::ShapeKind;
@@ -55,6 +56,9 @@ pub struct CurveSpec<'a> {
     /// `addCurve(ylabel=...)` / `Curve.setYLabel`). Routed to the left or right
     /// (y2) axis by [`Self::y_axis`]. `None` keeps the graph's default Y label.
     pub y_label: Option<&'a str>,
+    /// The float width of the caller's data (silx `_castArrayTo`), which the
+    /// curve pick stores the vertices by.
+    pub precision: DataPrecision,
 }
 
 impl<'a> CurveSpec<'a> {
@@ -77,6 +81,7 @@ impl<'a> CurveSpec<'a> {
             baseline: Baseline::Scalar(0.0),
             x_label: None,
             y_label: None,
+            precision: DataPrecision::F64,
         }
     }
 

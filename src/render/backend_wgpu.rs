@@ -16,6 +16,7 @@ use crate::core::backend::{
     Backend, CurveColor, CurveSpec, ImagePixelsSpec, ImageSpec, ItemHandle, MarkerSpec, PickResult,
     ShapeSpec, TriangleSpec,
 };
+use crate::core::curve_pick::CurvePickData;
 use crate::core::marker::Marker;
 use crate::core::plot::{Plot, PlotId};
 use crate::core::shape::{DrawSeq, Shape, ShapeKind};
@@ -1158,7 +1159,8 @@ fn curve_data_from_spec(spec: CurveSpec<'_>) -> CurveData {
         .with_width(spec.line_width)
         .with_line_style(spec.line_style)
         .with_marker_size(spec.symbol_size)
-        .with_y_axis(spec.y_axis);
+        .with_y_axis(spec.y_axis)
+        .with_precision(spec.precision);
     if let CurveColor::PerVertex(colors) = spec.color {
         curve = curve.with_colors(
             colors
@@ -1295,8 +1297,13 @@ fn marker_from_spec(spec: MarkerSpec<'_>) -> Marker {
 /// with the picked vertices' data coordinates.
 fn pick_curve(data: &CurveData, transform: &Transform, cursor: Pos2) -> Option<PickResult> {
     let indices = crate::core::curve_pick::pick_curve_indices(
-        &data.x,
-        &data.y,
+        &CurvePickData {
+            x: &data.x,
+            y: &data.y,
+            x_error: data.x_error.as_ref(),
+            y_error: data.y_error.as_ref(),
+            precision: data.precision,
+        },
         data.line_style.draws_line(),
         data.symbol.is_some().then_some(data.marker_size),
         data.width,
@@ -1804,6 +1811,7 @@ mod tests {
     use egui::{Color32, Rect, pos2};
 
     use crate::core::colormap::Colormap;
+    use crate::core::curve_pick::DataPrecision;
     use crate::core::items::{Baseline, ErrorBars, LineStyle, Symbol};
     use crate::core::marker::{MarkerConstraint, MarkerKind};
     use crate::render::gpu_image::{ImagePixels, InterpolationMode};
@@ -1834,9 +1842,11 @@ mod tests {
             baseline: Baseline::PerPoint(vec![1.0, 1.5, 2.0]),
             x_label: None,
             y_label: None,
+            precision: DataPrecision::F32,
         };
 
         let curve = curve_data_from_spec(spec);
+        assert_eq!(curve.precision, DataPrecision::F32);
         assert_eq!(curve.x, x);
         assert_eq!(curve.y, y);
         assert_eq!(curve.color, apply_alpha(colors[0], 0.5));

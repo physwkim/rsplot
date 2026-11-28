@@ -19,6 +19,7 @@ use std::num::NonZeroU64;
 use egui::Color32;
 use egui_wgpu::wgpu;
 
+use crate::core::curve_pick::DataPrecision;
 use crate::core::items::{
     Baseline, DEFAULT_PLOT_SYMBOL_SIZE, ErrorBars, LineStyle, Symbol, points_to_px,
 };
@@ -209,6 +210,9 @@ pub struct CurveData {
     pub marker_size: f32,
     /// Which Y axis this curve is plotted against (left by default).
     pub y_axis: YAxis,
+    /// The float width of the caller's data, which decides the vertices the
+    /// silx curve pick compares; [`DataPrecision::F64`] by default.
+    pub precision: DataPrecision,
 }
 
 impl CurveData {
@@ -231,6 +235,7 @@ impl CurveData {
             symbol: None,
             marker_size: DEFAULT_PLOT_SYMBOL_SIZE,
             y_axis: YAxis::Left,
+            precision: DataPrecision::F64,
         }
     }
 
@@ -314,6 +319,12 @@ impl CurveData {
     /// Bind this curve to the given Y axis (left or right/y2).
     pub fn with_y_axis(mut self, y_axis: YAxis) -> Self {
         self.y_axis = y_axis;
+        self
+    }
+
+    /// Mark the caller's data as float32 or float64 (see [`Self::precision`]).
+    pub fn with_precision(mut self, precision: DataPrecision) -> Self {
+        self.precision = precision;
         self
     }
 }

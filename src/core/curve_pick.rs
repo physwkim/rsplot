@@ -2,12 +2,10 @@
 //! `GLPlotCurve2D.pick` (the vertices it picks), shared by the backend's
 //! `pick_item` and the cursor snapping that goes through it.
 
-use std::borrow::Cow;
-
 use egui::Pos2;
 
-use crate::core::items::points_to_px;
-use crate::core::transform::{Scale, Transform};
+use crate::core::items::{ErrorBars, points_to_px};
+use crate::core::transform::{DataOffset, Scale, Transform};
 
 /// Pick-box half-extent in logical pixels — silx `BackendOpenGL._PICK_OFFSET`
 /// (BackendOpenGL.py:1267).
@@ -24,18 +22,177 @@ const PICK_BOTTOM: u8 = 1 << 2;
 const PICK_RIGHT: u8 = 1 << 1;
 const PICK_LEFT: u8 = 1 << 0;
 
-/// Pick the vertices of a polyline against a data-space box, porting
-/// `GLPlotCurve2D.pick` (GLPlotCurve.py:1396-1494).
+/// The float width silx keeps a curve's data in, chosen from the source arrays
+/// by `BackendOpenGL.addCurve` (`_castArrayTo`, BackendOpenGL.py:961-970).
 ///
-/// The box and the vertices are in the axes' *scaled* data space: silx
-/// stores a curve log10-scaled on a log axis (BackendOpenGL `addCurve`) and
-/// puts the box corners through `applyScale` (`__pickCurves`), so segment
-/// crossings interpolate along the rendered segment.
+/// It decides the vertices picking compares (GLPlotCurve.py:1194-1208): float64
+/// data is stored as float32 offsets from its minimum, float32 data as is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DataPrecision {
+    /// Float64 data, or integers wider than 16 bits, on either axis.
+    #[default]
+    F64,
+    /// Floats of at most 32 bits or integers of at most 16 bits, on both axes.
+    F32,
+}
+
+/// A curve's data as [`pick_curve_indices`] reads it.
+#[derive(Clone, Copy, Debug)]
+pub struct CurvePickData<'a> {
+    pub x: &'a [f64],
+    pub y: &'a [f64],
+    pub x_error: Option<&'a ErrorBars>,
+    pub y_error: Option<&'a ErrorBars>,
+    pub precision: DataPrecision,
+}
+
+/// silx `axis_scale.apply` on an array: a non-finite log10 becomes NaN
+/// (axis_scale.py:42-45).
+fn scale_array(scale: Scale, v: f64) -> f64 {
+    let s = scale.apply(v);
+    if scale == Scale::Log10 && !s.is_finite() {
+        f64::NAN
+    } else {
+        s
+    }
+}
+
+/// The least low and greatest high of `bounds`, ignoring NaN, and NaN when
+/// all are (silx `min_max`, `numpy.nanmin` / `nanmax`).
+fn nan_bounds(bounds: impl Iterator<Item = (f64, f64)>) -> (f64, f64) {
+    bounds.fold((f64::NAN, f64::NAN), |(lo, hi), (l, h)| {
+        (lo.min(l), hi.max(h))
+    })
+}
+
+/// One axis of a float64 curve scaled as `addCurve` does, with its bounds
+/// (GLPlotCurve.py:1170-1192). `addCurve` casts the error bars to float32 and,
+/// on a non-linear axis, turns them into float32 scaled extents
+/// (BackendOpenGL.py:973-1021).
+fn scaled_f64(raw: &[f64], error: Option<&ErrorBars>, scale: Scale) -> (Vec<f64>, (f64, f64)) {
+    let scaled: Vec<f64> = raw.iter().map(|&v| scale_array(scale, v)).collect();
+    let bounds = nan_bounds(scaled.iter().enumerate().map(|(i, &s)| {
+        let Some(error) = error else { return (s, s) };
+        let (minus, plus) = error.magnitudes(i);
+        let (minus, plus) = (f64::from(minus as f32), f64::from(plus as f32));
+        if scale == Scale::Linear {
+            (s - minus, s + plus)
+        } else {
+            let minus = (s - scale_array(scale, raw[i] - minus)) as f32;
+            let plus = (scale_array(scale, raw[i] + plus) - s) as f32;
+            (s - f64::from(minus), s + f64::from(plus))
+        }
+    }));
+    (scaled, bounds)
+}
+
+/// [`scaled_f64`] for a float32 curve, whose data, scaling and bounds stay in
+/// float32. numpy's float32 log10 is not reproduced: this rounds the f64 one.
+fn scaled_f32(raw: &[f64], error: Option<&ErrorBars>, scale: Scale) -> (Vec<f32>, (f64, f64)) {
+    let apply = |v: f32| scale_array(scale, f64::from(v)) as f32;
+    let scaled: Vec<f32> = raw.iter().map(|&v| apply(v as f32)).collect();
+    let bounds = nan_bounds(scaled.iter().enumerate().map(|(i, &s)| {
+        let (lo, hi) = match error {
+            None => (s, s),
+            Some(error) => {
+                let (minus, plus) = error.magnitudes(i);
+                let (minus, plus) = (minus as f32, plus as f32);
+                if scale == Scale::Linear {
+                    (s - minus, s + plus)
+                } else {
+                    let r = raw[i] as f32;
+                    (s - (s - apply(r - minus)), s + (apply(r + plus) - s))
+                }
+            }
+        };
+        (f64::from(lo), f64::from(hi))
+    }));
+    (scaled, bounds)
+}
+
+/// A curve as silx `GLPlotCurve2D` stores it (GLPlotCurve.py:1170-1208): the
+/// bounds of its scaled data, error bars included, and its vertices in float32
+/// relative to `offset` — the scaled minimum for float64 data, zero for
+/// float32 data.
+struct StoredCurve {
+    xs: Vec<f32>,
+    ys: Vec<f32>,
+    offset: DataOffset,
+    x_bounds: (f64, f64),
+    y_bounds: (f64, f64),
+}
+
+impl StoredCurve {
+    fn new(data: &CurvePickData<'_>, [x_scale, y_scale]: [Scale; 2]) -> Self {
+        match data.precision {
+            DataPrecision::F64 => {
+                let (x, x_bounds) = scaled_f64(data.x, data.x_error, x_scale);
+                let (y, y_bounds) = scaled_f64(data.y, data.y_error, y_scale);
+                let offset = DataOffset::new(x_bounds.0, y_bounds.0);
+                let (xs, ys) = x
+                    .iter()
+                    .zip(&y)
+                    .map(|(&x, &y)| {
+                        let [x, y] = offset.relative(x, y);
+                        (x, y)
+                    })
+                    .unzip();
+                Self {
+                    xs,
+                    ys,
+                    offset,
+                    x_bounds,
+                    y_bounds,
+                }
+            }
+            DataPrecision::F32 => {
+                let (xs, x_bounds) = scaled_f32(data.x, data.x_error, x_scale);
+                let (ys, y_bounds) = scaled_f32(data.y, data.y_error, y_scale);
+                Self {
+                    xs,
+                    ys,
+                    offset: DataOffset::new(0.0, 0.0),
+                    x_bounds,
+                    y_bounds,
+                }
+            }
+        }
+    }
+
+    /// `GLPlotCurve2D.pick` (GLPlotCurve.py:1373-1399) for a box in scaled
+    /// data space: a box clear of the data bounds picks nothing, otherwise
+    /// it is shifted by `offset` onto the stored vertices.
+    fn pick(&self, has_line: bool, x_min: f64, x_max: f64, y_min: f64, y_max: f64) -> Vec<usize> {
+        let ((data_x_min, data_x_max), (data_y_min, data_y_max)) = (self.x_bounds, self.y_bounds);
+        if data_x_min > x_max || x_min > data_x_max || data_y_min > y_max || y_min > data_y_max {
+            return Vec::new();
+        }
+        let DataOffset { x: ox, y: oy } = self.offset;
+        pick_polyline_indices(
+            &self.xs,
+            &self.ys,
+            has_line,
+            x_min - ox,
+            x_max - ox,
+            y_min - oy,
+            y_max - oy,
+        )
+    }
+}
+
+/// Pick the vertices of a polyline against a box, porting `GLPlotCurve2D.pick`
+/// past its box offset (GLPlotCurve.py:1401-1470).
+///
+/// The vertices are the curve's stored float32 ones and the box is in their
+/// frame: the axes' scaled data space shifted by the curve's offset. Under
+/// NumPy's promotion each vertex is widened to the float64 box for the
+/// comparisons, while a segment crossing takes its coordinate differences in
+/// float32, as silx's float32 scalars do.
 ///
 /// Returns the sorted indices of the picked vertices:
 ///
-/// - every finite vertex inside the box (a NaN coordinate compares false on
-///   every bound so its outcode is 0, but silx's `notNaN` mask drops it,
+/// - every vertex inside the box with no NaN coordinate (a NaN compares false
+///   on every bound so its outcode is 0, but silx's `notNaN` mask drops it,
 ///   :1434-1439);
 /// - with `has_line`, the *lower* endpoint of every segment that crosses the
 ///   box with neither endpoint inside (:1441-1481) — silx tests the crossing
@@ -50,8 +207,8 @@ const PICK_LEFT: u8 = 1 << 0;
 /// with neither a line nor markers is unpickable in silx (:1409-1416) — the
 /// caller skips it before reaching here.
 pub fn pick_polyline_indices(
-    xs: &[f64],
-    ys: &[f64],
+    xs: &[f32],
+    ys: &[f32],
     has_line: bool,
     x_min: f64,
     x_max: f64,
@@ -60,18 +217,19 @@ pub fn pick_polyline_indices(
 ) -> Vec<usize> {
     let n = xs.len().min(ys.len());
     // Outcode per vertex (GLPlotCurve.py:1427-1432); NaN compares false on
-    // every bound → code 0, excluded from the inside set by the finite test.
+    // every bound → code 0, excluded from the inside set by the NaN test.
     let codes: Vec<u8> = (0..n)
         .map(|i| {
-            u8::from(ys[i] > y_max) << 3
-                | u8::from(ys[i] < y_min) << 2
-                | u8::from(xs[i] > x_max) << 1
-                | u8::from(xs[i] < x_min)
+            let (x, y) = (f64::from(xs[i]), f64::from(ys[i]));
+            u8::from(y > y_max) << 3
+                | u8::from(y < y_min) << 2
+                | u8::from(x > x_max) << 1
+                | u8::from(x < x_min)
         })
         .collect();
 
     let mut indices: Vec<usize> = (0..n)
-        .filter(|&i| codes[i] == 0 && xs[i].is_finite() && ys[i].is_finite())
+        .filter(|&i| codes[i] == 0 && !xs[i].is_nan() && !ys[i].is_nan())
         .collect();
 
     if has_line {
@@ -81,16 +239,18 @@ pub fn pick_polyline_indices(
             if codes[i] == 0 || codes[i + 1] == 0 || codes[i] & codes[i + 1] != 0 {
                 continue;
             }
-            let (x0, y0, x1, y1) = (xs[i], ys[i], xs[i + 1], ys[i + 1]);
+            let dx = f64::from(xs[i + 1] - xs[i]);
+            let dy = f64::from(ys[i + 1] - ys[i]);
+            let (x0, y0) = (f64::from(xs[i]), f64::from(ys[i]));
             let code1 = codes[i + 1];
 
             // Crossing with the horizontal bound flagged in code1 (y0 == y1
             // cannot happen: both endpoints in one vertical band would share
             // an outcode bit, silx :1455-1457).
             let x = if code1 & PICK_TOP != 0 {
-                Some(x0 + (x1 - x0) * (y_max - y0) / (y1 - y0))
+                Some(x0 + dx * (y_max - y0) / dy)
             } else if code1 & PICK_BOTTOM != 0 {
-                Some(x0 + (x1 - x0) * (y_min - y0) / (y1 - y0))
+                Some(x0 + dx * (y_min - y0) / dy)
             } else {
                 None
             };
@@ -103,9 +263,9 @@ pub fn pick_polyline_indices(
 
             // Otherwise the vertical bound flagged in code1 (silx :1468-1480).
             let y = if code1 & PICK_RIGHT != 0 {
-                Some(y0 + (y1 - y0) * (x_max - x0) / (x1 - x0))
+                Some(y0 + dy * (x_max - x0) / dx)
             } else if code1 & PICK_LEFT != 0 {
-                Some(y0 + (y1 - y0) * (x_min - x0) / (x1 - x0))
+                Some(y0 + dy * (x_min - x0) / dx)
             } else {
                 None
             };
@@ -126,11 +286,11 @@ pub fn pick_polyline_indices(
 ///
 /// The box is `cursor ± max(PICK_OFFSET, symbol size / 2, line width / 2)`,
 /// the sizes converted from points. Its corners are clipped into the data
-/// area as `_mouseInPlotArea` does, to `right - 1` and `bottom - 1`. A curve
-/// with neither line nor symbol picks nothing.
+/// area as `_mouseInPlotArea` does, to `right - 1` and `bottom - 1`. The box
+/// and the curve, stored as silx stores it, meet in the axes' scaled data
+/// space. A curve with neither line nor symbol picks nothing.
 pub fn pick_curve_indices(
-    xs: &[f64],
-    ys: &[f64],
+    data: &CurvePickData<'_>,
     has_line: bool,
     symbol_size_pt: Option<f32>,
     line_width_pt: f32,
@@ -157,20 +317,7 @@ pub fn pick_curve_indices(
         (transform.x.scale.apply(x), transform.y.scale.apply(y))
     };
     let ((x0, y0), (x1, y1)) = (corner(-offset), corner(offset));
-    let scaled = |values: &[f64], scale: Scale| -> Vec<f64> {
-        values.iter().map(|&v| scale.apply(v)).collect()
-    };
-    let xs: Cow<'_, [f64]> = match transform.x.scale {
-        Scale::Linear => Cow::Borrowed(xs),
-        scale => Cow::Owned(scaled(xs, scale)),
-    };
-    let ys: Cow<'_, [f64]> = match transform.y.scale {
-        Scale::Linear => Cow::Borrowed(ys),
-        scale => Cow::Owned(scaled(ys, scale)),
-    };
-    pick_polyline_indices(
-        &xs,
-        &ys,
+    StoredCurve::new(data, [transform.x.scale, transform.y.scale]).pick(
         has_line,
         x0.min(x1),
         x0.max(x1),
@@ -241,8 +388,8 @@ mod tests {
         // A NaN coordinate outcodes to 0 ("inside") but the finite mask drops
         // it (silx notNaN, :1434-1439), and a segment touching a NaN vertex is
         // never crossing-tested (outcode 0 fails the both-outside gate).
-        let xs = [0.0, f64::NAN, 10.0];
-        let ys = [0.0, f64::NAN, 10.0];
+        let xs = [0.0, f32::NAN, 10.0];
+        let ys = [0.0, f32::NAN, 10.0];
         assert_eq!(
             pick_polyline_indices(&xs, &ys, true, 2.0, 3.0, 2.0, 3.0),
             Vec::<usize>::new()
@@ -252,6 +399,17 @@ mod tests {
             pick_polyline_indices(&xs, &ys, true, -1.0, 1.0, -1.0, 1.0),
             vec![0]
         );
+    }
+
+    /// Float64 data with no error bars.
+    fn curve<'a>(x: &'a [f64], y: &'a [f64]) -> CurvePickData<'a> {
+        CurvePickData {
+            x,
+            y,
+            x_error: None,
+            y_error: None,
+            precision: DataPrecision::F64,
+        }
     }
 
     /// x and y over [0, 100] in a 101 × 101 px area at the origin: one data
@@ -274,17 +432,16 @@ mod tests {
         let ys = [50.0, 50.0];
         let cursor = Pos2::new(50.0, 50.0);
         // No symbol, thin line: 3 px, neither vertex is inside.
-        assert!(pick_curve_indices(&xs, &ys, false, Some(1.0), 1.0, &t, cursor).is_empty());
+        assert!(pick_curve_indices(&curve(&xs, &ys), false, Some(1.0), 1.0, &t, cursor).is_empty());
         // A 6 pt symbol is 8 px: half-extent 4 px picks the nearer vertex.
         assert_eq!(
-            pick_curve_indices(&xs, &ys, false, Some(6.0), 1.0, &t, cursor),
+            pick_curve_indices(&curve(&xs, &ys), false, Some(6.0), 1.0, &t, cursor),
             vec![0]
         );
         // A 6 pt line is 8 px wide: the same 4 px.
         assert_eq!(
             pick_curve_indices(
-                &[53.5, 54.5, 54.5],
-                &[50.0, 50.0, 90.0],
+                &curve(&[53.5, 54.5, 54.5], &[50.0, 50.0, 90.0]),
                 true,
                 None,
                 6.0,
@@ -302,19 +459,126 @@ mod tests {
         // to x <= 99, as silx `_mouseInPlotArea` clips it.
         let cursor = Pos2::new(99.0, 50.0);
         assert!(
-            pick_curve_indices(&[100.0], &[50.0], false, Some(6.0), 1.0, &t, cursor).is_empty()
+            pick_curve_indices(&curve(&[100.0], &[50.0]), false, Some(6.0), 1.0, &t, cursor)
+                .is_empty()
         );
         assert_eq!(
-            pick_curve_indices(&[99.0], &[50.0], false, Some(6.0), 1.0, &t, cursor),
+            pick_curve_indices(&curve(&[99.0], &[50.0]), false, Some(6.0), 1.0, &t, cursor),
             vec![0]
         );
+    }
+
+    #[test]
+    fn a_vertex_past_the_box_edge_in_f64_is_inside_once_stored_as_offset_f32() {
+        // Cursor (50, 50), 3 px box: x in [47, 53]. The x minimum puts the box
+        // edge at offset x 2^25, where f32 steps by 2, so the vertex at 53.5
+        // is stored as 2^25 and silx picks it (GLPlotCurve.py:1194-1208, :1396-1399).
+        let t = unit_transform();
+        let cursor = Pos2::new(50.0, 50.0);
+        let min = 53.0 - 33_554_432.0;
+        assert_eq!(
+            pick_curve_indices(
+                &curve(&[min, 53.5], &[50.0, 50.0]),
+                false,
+                Some(1.0),
+                1.0,
+                &t,
+                cursor
+            ),
+            vec![1]
+        );
+    }
+
+    #[test]
+    fn a_vertex_inside_the_box_edge_in_f64_is_outside_once_stored_as_offset_f32() {
+        // The x minimum puts the low box edge at offset x 2^25 + 1, between the
+        // f32 values 2^25 and 2^25 + 4: the vertex at 47.5 is stored as 2^25,
+        // below the edge, and silx leaves it out.
+        let t = unit_transform();
+        let cursor = Pos2::new(50.0, 50.0);
+        let min = 47.0 - 33_554_433.0;
+        assert!(
+            pick_curve_indices(
+                &curve(&[min, 47.5], &[50.0, 50.0]),
+                false,
+                Some(1.0),
+                1.0,
+                &t,
+                cursor
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_box_clear_of_the_data_bounds_picks_nothing_before_the_offset() {
+        // The vertex at 46.5 is left of the box [47, 53]; offset by a minimum
+        // that puts the box edge at 2^25 it would round onto the edge, but
+        // silx rejects the box against the float64 bounds first (:1385-1393).
+        let t = unit_transform();
+        let cursor = Pos2::new(50.0, 50.0);
+        let min = 47.0 - 33_554_432.0;
+        assert!(
+            pick_curve_indices(
+                &curve(&[min, 46.5], &[50.0, 50.0]),
+                false,
+                Some(1.0),
+                1.0,
+                &t,
+                cursor
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn float32_data_is_stored_without_an_offset() {
+        // The first case's vertex, as float32 data: kept as 53.5 with a zero
+        // offset (GLPlotCurve.py:1205-1208), it stays past the edge at 53.
+        let t = unit_transform();
+        let cursor = Pos2::new(50.0, 50.0);
+        let xs = [53.0 - 33_554_432.0, 53.5];
+        let data = CurvePickData {
+            precision: DataPrecision::F32,
+            ..curve(&xs, &[50.0, 50.0])
+        };
+        assert!(pick_curve_indices(&data, false, Some(1.0), 1.0, &t, cursor).is_empty());
+    }
+
+    #[test]
+    fn error_bars_extend_the_offset_and_the_bounds() {
+        // Without the error the minimum is 1 and 53.5 is stored exactly, past
+        // the edge at 53. A lower x error of 2^25 - 52 at the vertex at 1 moves
+        // the minimum to 53 - 2^25 (GLPlotCurve.py:1173-1180), and 53.5 then
+        // rounds onto the edge as in the first case.
+        let t = unit_transform();
+        let cursor = Pos2::new(50.0, 50.0);
+        let error = ErrorBars::Asymmetric {
+            lower: vec![33_554_380.0, 0.0],
+            upper: vec![0.0, 0.0],
+        };
+        let data = CurvePickData {
+            x_error: Some(&error),
+            ..curve(&[1.0, 53.5], &[50.0, 50.0])
+        };
+        assert_eq!(
+            pick_curve_indices(&data, false, Some(1.0), 1.0, &t, cursor),
+            vec![1]
+        );
+        let data = CurvePickData {
+            x_error: None,
+            ..data
+        };
+        assert!(pick_curve_indices(&data, false, Some(1.0), 1.0, &t, cursor).is_empty());
     }
 
     #[test]
     fn a_curve_with_neither_line_nor_symbol_picks_nothing() {
         let t = unit_transform();
         let cursor = Pos2::new(50.0, 50.0);
-        assert!(pick_curve_indices(&[50.0], &[50.0], false, None, 1.0, &t, cursor).is_empty());
+        assert!(
+            pick_curve_indices(&curve(&[50.0], &[50.0]), false, None, 1.0, &t, cursor).is_empty()
+        );
     }
 
     #[test]
@@ -332,7 +596,14 @@ mod tests {
         // y ≈ 5000 there, far outside the box.
         let cursor = t.data_to_pixel(50.0, 1e2);
         assert_eq!(
-            pick_curve_indices(&[0.0, 100.0], &[1.0, 1e4], true, None, 1.0, &t, cursor),
+            pick_curve_indices(
+                &curve(&[0.0, 100.0], &[1.0, 1e4]),
+                true,
+                None,
+                1.0,
+                &t,
+                cursor
+            ),
             vec![0]
         );
     }
