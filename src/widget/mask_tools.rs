@@ -379,6 +379,12 @@ pub enum MaskEvent {
 }
 
 pub struct MaskToolsWidget {
+    /// Whether the plot is in pan mode, which is what checks silx's `browseAction`
+    /// button; the owning plot sets it each frame. A widget without a plot
+    /// treats "no draw tool" as pan.
+    pub(crate) pan_checked: bool,
+    /// The pan button was clicked; the owning plot takes it and switches mode.
+    pub(crate) pan_requested: bool,
     /// Per-pixel mask level in image (row, col) order: `0` is unmasked,
     /// `1..=255` is a mask level.
     pub mask: Vec<u8>,
@@ -657,45 +663,78 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
                         {
                             changed = true;
                         }
-                        let arrow = egui::vec2(11.0, 11.0);
-                        let pad = ui.available_width() - arrow.x;
-                        ui.add_space(pad.max(0.0));
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            for (up, label) in [(true, *up_label), (false, *down_label)] {
-                                let (rect, r) = ui.allocate_exact_size(arrow, egui::Sense::click());
-                                r.widget_info(|| {
-                                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
-                                });
-                                let enabled = if up {
-                                    value.to_f64() < range.end().to_f64()
-                                } else {
-                                    value.to_f64() > range.start().to_f64()
-                                };
-                                let color = if enabled {
-                                    ui.visuals().text_color()
-                                } else {
-                                    ui.visuals().weak_text_color()
-                                };
-                                let c = rect.center();
-                                let (a, b) = if up { (-2.0, 2.0) } else { (2.0, -2.0) };
-                                ui.painter().add(egui::Shape::convex_polygon(
-                                    vec![
-                                        c + egui::vec2(0.0, a),
-                                        c + egui::vec2(3.0, b),
-                                        c + egui::vec2(-3.0, b),
-                                    ],
-                                    color,
-                                    egui::Stroke::NONE,
-                                ));
-                                if r.clicked() && enabled {
-                                    let to = step(*value, up).to_f64();
-                                    let to = to.clamp(range.start().to_f64(), range.end().to_f64());
-                                    *value = T::from_f64(to);
-                                    changed = true;
-                                }
+                        // Fusion's button column: a 1 px separator and a vertical
+                        // gradient, 13 px wide, then the arrows over it.
+                        let arrow = egui::vec2(13.0, 11.0);
+                        let inner = ui.max_rect();
+                        let column = egui::Rect::from_min_max(
+                            egui::pos2(inner.right() - arrow.x, inner.top()),
+                            inner.right_bottom(),
+                        );
+                        let bg = ui.visuals().panel_fill;
+                        let (top, bottom) =
+                            (icons::scaled(bg, 254, 239), icons::scaled(bg, 237, 239));
+                        let mut mesh = egui::Mesh::default();
+                        for (x, y, c) in [
+                            (column.left(), column.top(), top),
+                            (column.right(), column.top(), top),
+                            (column.right(), column.bottom(), bottom),
+                            (column.left(), column.bottom(), bottom),
+                        ] {
+                            mesh.colored_vertex(egui::pos2(x, y), c);
+                        }
+                        mesh.add_triangle(0, 1, 2);
+                        mesh.add_triangle(0, 2, 3);
+                        ui.painter().add(egui::Shape::mesh(mesh));
+                        ui.painter().vline(
+                            column.left() - 0.5,
+                            column.y_range(),
+                            egui::Stroke::new(1.0, icons::scaled(bg, 100, 140)),
+                        );
+                        let id = caption.with("spin_arrows");
+                        for (i, (up, label)) in [(true, *up_label), (false, *down_label)]
+                            .into_iter()
+                            .enumerate()
+                        {
+                            // Placed on the column rather than laid out, so
+                            // the digits never widen the box.
+                            let rect = egui::Rect::from_min_size(
+                                column.min + egui::vec2(0.0, arrow.y * i as f32),
+                                arrow,
+                            );
+                            let r = ui.interact(rect, id.with(i), egui::Sense::click());
+                            r.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+                            });
+                            let enabled = if up {
+                                value.to_f64() < range.end().to_f64()
+                            } else {
+                                value.to_f64() > range.start().to_f64()
+                            };
+                            // Fusion paints the arrow in the window text colour
+                            // at alpha 160, or 80 when the step is unavailable.
+                            let [red, green, blue, _] = ui.visuals().text_color().to_array();
+                            let alpha = if enabled { 160 } else { 80 };
+                            let color =
+                                egui::Color32::from_rgba_unmultiplied(red, green, blue, alpha);
+                            let c = rect.center() - egui::vec2(0.5, 0.0);
+                            let (a, b) = if up { (-2.0, 2.0) } else { (2.0, -2.0) };
+                            ui.painter().add(egui::Shape::convex_polygon(
+                                vec![
+                                    c + egui::vec2(0.0, a),
+                                    c + egui::vec2(3.0, b),
+                                    c + egui::vec2(-3.0, b),
+                                ],
+                                color,
+                                egui::Stroke::NONE,
+                            ));
+                            if r.clicked() && enabled {
+                                let to = step(*value, up).to_f64();
+                                let to = to.clamp(range.start().to_f64(), range.end().to_f64());
+                                *value = T::from_f64(to);
+                                changed = true;
                             }
-                        });
+                        }
                     });
                 })
             },
@@ -722,6 +761,8 @@ pub(crate) fn form_row<R>(
 /// silx `levelSpinBox` row (`_BaseMaskToolsWidget.py:588`): returns whether
 /// `level` changed.
 pub(crate) fn level_row(ui: &mut egui::Ui, level: &mut u8) -> bool {
+    // silx's row is 1 px lower than the layout spacing alone puts it.
+    ui.add_space(1.0);
     form_row(ui, 24.0, |ui| {
         let caption = ui.label("Mask level:");
         spin_box(
@@ -863,6 +904,7 @@ pub(crate) fn fusion_slider<N: egui::emath::Numeric>(
 /// "Opaque" captions under its ends. Returns whether `alpha` changed.
 pub(crate) fn display_rows(ui: &mut egui::Ui, alpha: &mut f32) -> bool {
     let mut changed = false;
+    ui.add_space(1.0);
     let mut label_width = 0.0;
     ui.horizontal(|ui| {
         label_width = ui.label("Display:").rect.width() + ui.spacing().item_spacing.x;
@@ -873,7 +915,7 @@ pub(crate) fn display_rows(ui: &mut egui::Ui, alpha: &mut f32) -> bool {
     });
     // The labels sit under the slider's two ends (grid columns 1 and 3), in a
     // 12 px row 9 px below the slider's.
-    ui.add_space(3.0);
+    ui.add_space(1.0);
     ui.scope(|ui| {
         ui.spacing_mut().interact_size.y = 12.0;
         ui.horizontal(|ui| {
@@ -897,7 +939,13 @@ pub(crate) fn display_rows(ui: &mut egui::Ui, alpha: &mut f32) -> bool {
 /// silx `drawActionGroup` and `maskStateGroup` (`_BaseMaskToolsWidget.py:
 /// 760-815`): the tool buttons, then the Mask / Unmask radios once a tool is
 /// active. Ctrl inverts the direction during a draw (silx `_isMasking()`).
-pub(crate) fn draw_tool_rows(ui: &mut egui::Ui, tool: &mut MaskTool, mask_state: &mut bool) {
+pub(crate) fn draw_tool_rows(
+    ui: &mut egui::Ui,
+    tool: &mut MaskTool,
+    mask_state: &mut bool,
+    pan_checked: bool,
+) -> bool {
+    let mut pan_clicked = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = QT_LAYOUT_SPACING;
         for (t, icon, tip) in [
@@ -925,8 +973,14 @@ pub(crate) fn draw_tool_rows(ui: &mut egui::Ui, tool: &mut MaskTool, mask_state:
                 "Pencil tool: (Un)Mask using a pencil P",
             ),
         ] {
-            if icons::framed_icon_button(ui, icon, *tool == t, true, tip).clicked() {
+            let checked = if t == MaskTool::None {
+                *tool == t && pan_checked
+            } else {
+                *tool == t
+            };
+            if icons::framed_icon_button(ui, icon, checked, true, tip).clicked() {
                 *tool = t;
+                pan_clicked |= t == MaskTool::None;
             }
         }
     });
@@ -938,6 +992,7 @@ pub(crate) fn draw_tool_rows(ui: &mut egui::Ui, tool: &mut MaskTool, mask_state:
                 .on_hover_text("Drawing unmasks with current level. Press Ctrl to mask");
         });
     }
+    pan_clicked
 }
 
 /// A `QPushButton` stretched over the group column (silx `applyMaskBtn`,
@@ -1080,7 +1135,7 @@ pub(crate) fn mask_action_row(
 }
 
 /// A titled group box (silx Fusion `QGroupBox`, measured on its dock): the
-/// title 6 px below the top, a 1 px framed column starting 23 px below it with
+/// title 5 px below the top, a 1 px framed column starting 23 px below it with
 /// 11 px of padding on every side and the layout's 6 px between its rows. The
 /// next group's title follows directly, 27 px between the frames.
 pub(crate) fn group_box<R>(
@@ -1092,7 +1147,7 @@ pub(crate) fn group_box<R>(
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let top = ui.cursor().min.y;
-        ui.add_space(6.0);
+        ui.add_space(5.0);
         ui.label(title);
         ui.add_space((top + 23.0 - ui.cursor().min.y).max(0.0));
         let bg = ui.visuals().panel_fill;
@@ -1137,6 +1192,8 @@ impl MaskToolsWidget {
             // silx `_defaultColors` all True -> no per-level override yet.
             overrides: vec![None; 256],
             active_tool: MaskTool::None,
+            pan_checked: true,
+            pan_requested: false,
             brush_size: 1,
             origin: (0.0, 0.0),
             scale: (1.0, 1.0),
@@ -1680,7 +1737,12 @@ impl MaskToolsWidget {
         });
 
         group_box(ui, "Draw tools", |ui| {
-            draw_tool_rows(ui, &mut self.active_tool, &mut self.mask_state);
+            self.pan_requested |= draw_tool_rows(
+                ui,
+                &mut self.active_tool,
+                &mut self.mask_state,
+                self.pan_checked,
+            );
             if self.active_tool == MaskTool::Pencil {
                 pencil_rows(ui, &mut self.brush_size);
             }
