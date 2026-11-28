@@ -524,6 +524,51 @@ pub(crate) fn spin_box(
     up_label: &str,
     down_label: &str,
 ) -> egui::Response {
+    let spec = SpinSpec {
+        range,
+        decimals: None,
+        step: |v: u8, up| {
+            if up {
+                v.saturating_add(1)
+            } else {
+                v.saturating_sub(1)
+            }
+        },
+        caption,
+        tooltip,
+        up_label,
+        down_label,
+    };
+    spin_box_by(ui, value, &spec)
+}
+
+/// What [`spin_box_by`] shows: `decimals` fixes the digits, `step(value, up)`
+/// is the value one arrow press moves to (clamped to `range`).
+pub(crate) struct SpinSpec<'a, T> {
+    pub range: std::ops::RangeInclusive<T>,
+    pub decimals: Option<usize>,
+    pub step: fn(T, bool) -> T,
+    pub caption: egui::Id,
+    pub tooltip: &'a str,
+    pub up_label: &'a str,
+    pub down_label: &'a str,
+}
+
+/// [`spin_box`] over any numeric value.
+pub(crate) fn spin_box_by<T: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    spec: &SpinSpec<'_, T>,
+) -> egui::Response {
+    let SpinSpec {
+        range,
+        decimals,
+        step,
+        caption,
+        tooltip,
+        up_label,
+        down_label,
+    } = spec;
     let mut changed = false;
     let frame = egui::Frame::new()
         .fill(ui.visuals().extreme_bg_color)
@@ -543,21 +588,30 @@ pub(crate) fn spin_box(
                 w.bg_fill = egui::Color32::TRANSPARENT;
                 w.bg_stroke = egui::Stroke::NONE;
             }
-            ui.add(egui::DragValue::new(value).range(range.clone()))
-                .labelled_by(caption)
-                .on_hover_text(tooltip);
+            let mut drag = egui::DragValue::new(value).range(range.clone());
+            if let Some(d) = *decimals {
+                drag = drag.fixed_decimals(d);
+            }
+            if ui
+                .add(drag)
+                .labelled_by(*caption)
+                .on_hover_text(*tooltip)
+                .changed()
+            {
+                changed = true;
+            }
             let arrow = egui::vec2(11.0, 9.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                for (up, label) in [(true, up_label), (false, down_label)] {
+                for (up, label) in [(true, *up_label), (false, *down_label)] {
                     let (rect, r) = ui.allocate_exact_size(arrow, egui::Sense::click());
                     r.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
                     });
                     let enabled = if up {
-                        *value < *range.end()
+                        value.to_f64() < range.end().to_f64()
                     } else {
-                        *value > *range.start()
+                        value.to_f64() > range.start().to_f64()
                     };
                     let color = if enabled {
                         ui.visuals().text_color()
@@ -576,7 +630,9 @@ pub(crate) fn spin_box(
                         egui::Stroke::NONE,
                     ));
                     if r.clicked() && enabled {
-                        *value = if up { *value + 1 } else { *value - 1 };
+                        let to = step(*value, up).to_f64();
+                        let to = to.clamp(range.start().to_f64(), range.end().to_f64());
+                        *value = T::from_f64(to);
                         changed = true;
                     }
                 }

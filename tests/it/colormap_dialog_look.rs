@@ -254,3 +254,67 @@ fn the_histogram_plot_has_left_tick_marks() {
         "no column with six tick marks"
     );
 }
+
+/// Qt Fusion `QPushButton` (measured over window 239): 25 px high, 80 px at
+/// least, a `darker(140)` outline around a gradient running from 1.059 to
+/// 0.992 of the window colour; the default button's outline is the highlight
+/// colour darkened (38, 112, 158).
+#[test]
+fn the_dialog_buttons_are_fusion_push_buttons() {
+    let mut h = open_dialog();
+    let img = image(&mut h);
+    let px = |x: f64, y: f64| img.pixels[y.round() as usize * img.width() + x.round() as usize];
+    for label in ["Autoscale", "Reset", "Close"] {
+        let r = bounds(&h, label);
+        assert!((r.y1 - r.y0 - 25.0).abs() < 0.6, "{label} {r:?}");
+        assert!(r.x1 - r.x0 >= 79.5, "{label} {r:?}");
+        let mid = (r.y0 + r.y1) / 2.0;
+        let edge = px(r.x0, mid);
+        if label == "Close" {
+            assert_eq!([edge.r(), edge.g(), edge.b()], [38, 112, 158], "{label}");
+            continue;
+        }
+        let window = f64::from(px(r.x0 - 3.0, mid).r());
+        let near = |got: u8, want: f64, tol: f64, what: &str| {
+            assert!(
+                (f64::from(got) - want).abs() <= tol,
+                "{label} {what} {got} vs {want}"
+            );
+        };
+        // The disabled Reset keeps the frame, in a lighter outline.
+        if label == "Autoscale" {
+            near(edge.r(), window / 1.4, 2.0, "outline");
+        }
+        let cx = (r.x0 + r.x1) / 2.0 - 20.0;
+        near(
+            px(cx, r.y0 + 1.5).r(),
+            (window * 1.0586).min(255.0),
+            5.0,
+            "top",
+        );
+        near(px(cx, r.y1 - 2.5).r(), window * 0.9916, 4.0, "bottom");
+    }
+}
+
+/// silx `_gammaSpinBox` is a `QDoubleSpinBox`: step arrows beside the field,
+/// each press moving the value by the adaptive decimal step (2.0 -> 2.1).
+#[test]
+fn gamma_is_a_spin_box_with_step_arrows() {
+    let h = open_dialog();
+    assert!(
+        h.query_by_label("Increase gamma").is_some(),
+        "no gamma step arrows"
+    );
+    assert!(h.query_by_label("Decrease gamma").is_some());
+}
+
+/// silx `ColormapPercentilesWidget._spinBox` is a `QSpinBox`: step arrows.
+#[test]
+fn the_percentile_spin_box_has_step_arrows() {
+    let h = open_dialog();
+    assert!(
+        h.query_by_label("Increase percentile").is_some(),
+        "no percentile step arrows"
+    );
+    assert!(h.query_by_label("Decrease percentile").is_some());
+}

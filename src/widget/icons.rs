@@ -391,7 +391,25 @@ pub(crate) fn paint_frame(ui: &Ui, rect: Rect, checked: bool, hovered: bool, pre
 /// `lighter(101)`.
 fn paint_idle_frame(ui: &Ui, rect: Rect, enabled: bool) {
     let bg = ui.visuals().panel_fill;
-    let (top, bottom) = (scaled(bg, 107, 100), scaled(bg, 101, 100));
+    paint_gradient_frame(
+        ui,
+        rect,
+        enabled,
+        scaled(bg, 107, 100),
+        scaled(bg, 101, 100),
+        scaled(bg, 100, 140),
+    );
+}
+
+/// A rounded `outline` frame over a vertical gradient from `top` to `bottom`.
+fn paint_gradient_frame(
+    ui: &Ui,
+    rect: Rect,
+    enabled: bool,
+    top: Color32,
+    bottom: Color32,
+    outline: Color32,
+) {
     let inner = rect.shrink(1.0);
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(inner.left_top(), top);
@@ -402,7 +420,6 @@ fn paint_idle_frame(ui: &Ui, rect: Rect, enabled: bool) {
     mesh.add_triangle(0, 2, 3);
     let painter = ui.painter();
     painter.add(mesh);
-    let outline = scaled(bg, 100, 140);
     let outline = if enabled {
         outline
     } else {
@@ -414,6 +431,93 @@ fn paint_idle_frame(ui: &Ui, rect: Rect, enabled: bool) {
         egui::Stroke::new(1.0, outline),
         egui::StrokeKind::Inside,
     );
+}
+
+/// A `QPushButton` in Qt Fusion, measured over window 239: 25 px high and 80
+/// wide at least, 14 px of padding around the text (and a 16 px icon with 4 px
+/// before the text); a `darker(140)` outline over a gradient 253 to 237, or the
+/// sunken fill of a checked or pressed button. The default button's outline is
+/// the highlight colour darkened (38, 112, 158) and its gradient leans blue.
+pub(crate) fn push_button(
+    ui: &mut Ui,
+    text: &str,
+    icon: Option<&'static str>,
+    checked: bool,
+    default: bool,
+) -> egui::Response {
+    const ICON_PX: f32 = 16.0;
+    const ICON_GAP: f32 = 4.0;
+    let enabled = ui.is_enabled();
+    let color = if enabled {
+        ui.visuals().text_color()
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let icon_w = if icon.is_some() {
+        ICON_PX + ICON_GAP
+    } else {
+        0.0
+    };
+    let content = icon_w + galley.size().x;
+    let size = vec2((content + 14.0).max(80.0).ceil(), 25.0);
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, checked, text)
+    });
+    if ui.is_rect_visible(rect) {
+        let bg = ui.visuals().panel_fill;
+        if checked || response.is_pointer_button_down_on() {
+            paint_frame(ui, rect, true, false, false);
+        } else {
+            let lean = |c: Color32, dr: i16, dg: i16, db: i16| {
+                let f = |v: u8, d: i16| (i16::from(v) + d).clamp(0, 255) as u8;
+                Color32::from_rgb(f(c.r(), dr), f(c.g(), dg), f(c.b(), db))
+            };
+            let (top, bottom, outline) = (
+                scaled(bg, 1059, 1000),
+                scaled(bg, 992, 1000),
+                scaled(bg, 100, 140),
+            );
+            if default {
+                paint_gradient_frame(
+                    ui,
+                    rect,
+                    enabled,
+                    lean(top, 0, 0, 1),
+                    lean(bottom, -10, -2, 4),
+                    Color32::from_rgb(38, 112, 158),
+                );
+            } else {
+                paint_gradient_frame(ui, rect, enabled, top, bottom, outline);
+            }
+        }
+        let x = rect.center().x - content / 2.0;
+        if let Some(name) = icon {
+            let mode = if enabled {
+                IconMode::Normal
+            } else {
+                IconMode::Disabled
+            };
+            let icon_rect = Rect::from_min_size(
+                pos2(x, rect.center().y - ICON_PX / 2.0),
+                vec2(ICON_PX, ICON_PX),
+            );
+            paint_icon(ui, icon_rect, name, mode);
+        }
+        ui.painter().galley(
+            pos2(x + icon_w, rect.center().y - galley.size().y / 2.0),
+            galley,
+            color,
+        );
+    }
+    response
 }
 
 /// The shared button frame: size, hover/checked highlight, disabled mode and

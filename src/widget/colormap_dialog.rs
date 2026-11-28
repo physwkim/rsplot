@@ -307,6 +307,19 @@ fn normalization_label(norm: Normalization) -> &'static str {
         .map_or("", |(_, label)| label)
 }
 
+/// Qt `AdaptiveDecimalStepType`, as measured on silx's `_gammaSpinBox`: an
+/// arrow press moves by a hundredth of the value's power of ten (2.0 -> 2.1,
+/// 10 -> 11), and down from an exact power of ten by a tenth of that (1 ->
+/// 0.99); results keep the box's 4 decimals.
+pub(crate) fn gamma_step(value: f32, up: bool) -> f32 {
+    let lg = f64::from(value).log10();
+    let exact = (lg - lg.round()).abs() < 1e-6;
+    let exp = (lg + 1e-6).floor() as i32;
+    let step = 10f64.powi(exp - if exact && !up { 2 } else { 1 });
+    let next = f64::from(value) + if up { step } else { -step };
+    ((next * 1e4).round() / 1e4) as f32
+}
+
 /// Limits of the gamma spin box (silx `_gammaSpinBox.setRange(0.01, 100.0)`).
 const GAMMA_RANGE: (f32, f32) = (0.01, 100.0);
 
@@ -931,18 +944,25 @@ impl ColormapDialog {
 
                     // silx `_gammaSpinBox`: always listed, enabled for Gamma only.
                     ui.horizontal(|ui| {
-                        crate::widget::form::label(ui, LABEL_W, "Gamma:");
+                        let caption = crate::widget::form::label(ui, LABEL_W, "Gamma:").id;
                         let prev = self.gamma;
-                        ui.add_enabled(
-                            self.normalization == Normalization::Gamma,
-                            egui::DragValue::new(&mut self.gamma)
-                                .speed(0.1)
-                                // silx _gammaSpinBox.setDecimals(4).
-                                .fixed_decimals(4)
-                                // silx _gammaSpinBox.setRange(0.01, 100.0)
-                                // (ColormapDialog.py:947).
-                                .range(0.01..=100.0),
-                        );
+                        ui.add_enabled_ui(self.normalization == Normalization::Gamma, |ui| {
+                            // silx _gammaSpinBox: setDecimals(4),
+                            // setRange(0.01, 100.0) (ColormapDialog.py:945-951).
+                            crate::widget::mask_tools::spin_box_by(
+                                ui,
+                                &mut self.gamma,
+                                &crate::widget::mask_tools::SpinSpec {
+                                    range: GAMMA_RANGE.0..=GAMMA_RANGE.1,
+                                    decimals: Some(4),
+                                    step: gamma_step,
+                                    caption,
+                                    tooltip: "Gamma correction exponent",
+                                    up_label: "Increase gamma",
+                                    down_label: "Decrease gamma",
+                                },
+                            );
+                        });
                         if self.gamma != prev {
                             changed = true;
                         }
@@ -1048,8 +1068,7 @@ impl ColormapDialog {
                     ui.horizontal(|ui| {
                         crate::widget::form::label(ui, LABEL_W, "Scale:");
                         let both = self.vmin_auto && self.vmax_auto;
-                        if ui
-                            .add(egui::Button::new("Autoscale").selected(both))
+                        if icons::push_button(ui, "Autoscale", None, both, false)
                             .on_hover_text("Enable/disable the autoscale for both min and max")
                             .clicked()
                         {
@@ -1085,7 +1104,10 @@ impl ColormapDialog {
                         ui.horizontal(|ui| {
                             ui.add_space(LABEL_W);
                             let mut saturation = self.saturation_drag.unwrap_or(self.saturation());
-                            ui.spacing_mut().slider_width = (ui.available_width() - 56.0).max(50.0);
+                            // Leave room for the spin box (measured 61 px) and its gap.
+                            ui.spacing_mut().slider_width =
+                                (ui.available_width() - 61.0 - ui.spacing().item_spacing.x)
+                                    .max(50.0);
                             let slider = ui
                                 .vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -1097,7 +1119,16 @@ impl ColormapDialog {
                                     slider
                                 })
                                 .inner;
-                            let spin = ui.add(egui::DragValue::new(&mut saturation).range(0..=100));
+                            // silx `ColormapPercentilesWidget._spinBox`: a QSpinBox.
+                            let spin = crate::widget::mask_tools::spin_box(
+                                ui,
+                                &mut saturation,
+                                0..=100,
+                                slider.id,
+                                "Percentile",
+                                "Increase percentile",
+                                "Decrease percentile",
+                            );
                             if slider.dragged() {
                                 self.saturation_drag = Some(saturation);
                             } else {
@@ -1115,14 +1146,15 @@ impl ColormapDialog {
 
                 // "Fixed scale on:" (silx `_visibleAreaButton` /
                 // `_selectedAreaButton`, ColormapDialog.py:1009-1028), shown
-                // only with an item to scale to (`_syncScaleToButtonsEnabled`).
-                if source.visible_bounds.is_some()
+                // only with an item to scale to (`_syncScaleToButtonsEnabled`);
+                // the `QFormLayout` label stays whatever the buttons do.
+                let scale_to = source.visible_bounds.is_some()
                     && source.pixels.is_some()
-                    && self.colormap.editable
-                {
-                    ui.horizontal(|ui| {
-                        ui.label("Fixed scale on:");
-                        if ui.button("Visible Area").clicked() {
+                    && self.colormap.editable;
+                ui.horizontal(|ui| {
+                    ui.label("Fixed scale on:");
+                    if scale_to {
+                        if icons::push_button(ui, "Visible Area", None, false, false).clicked() {
                             scale_visible = true;
                         }
                         let label = if self.selecting {
@@ -1130,20 +1162,29 @@ impl ColormapDialog {
                         } else {
                             "Selection"
                         };
-                        if ui.selectable_label(self.selecting, label).clicked() {
+                        if icons::push_button(
+                            ui,
+                            label,
+                            Some("add-shape-rectangle"),
+                            self.selecting,
+                            false,
+                        )
+                        .clicked()
+                        {
                             self.selecting = !self.selecting;
                         }
-                    });
-                } else {
+                    }
+                });
+                if !scale_to {
                     self.selecting = false;
                 }
 
                 ui.horizontal(|ui| {
                     if self.modal {
-                        if ui.button("OK").clicked() {
+                        if icons::push_button(ui, "OK", None, false, false).clicked() {
                             self.accept();
                         }
-                        if ui.button("Cancel").clicked() {
+                        if icons::push_button(ui, "Cancel", None, false, false).clicked() {
                             changed |= self.reject();
                         }
                     } else {
@@ -1152,20 +1193,17 @@ impl ColormapDialog {
                         // button (`setDefault(True)`), so it takes the focus
                         // when the dialog opens and Enter presses it.
                         let modified = self.is_modified();
-                        let button = |ui: &mut egui::Ui, icon: &'static str, text: &str| {
-                            let button = match icons::combo_icon(ui, icon) {
-                                Some(image) => egui::Button::image_and_text(image, text),
-                                None => egui::Button::new(text),
+                        let button =
+                            |ui: &mut egui::Ui, icon: &'static str, text: &str, default: bool| {
+                                icons::push_button(ui, text, Some(icon), false, default)
                             };
-                            ui.add(button)
-                        };
                         ui.add_enabled_ui(modified && self.colormap.editable, |ui| {
-                            if button(ui, "dialog-reset", "Reset").clicked() {
+                            if button(ui, "dialog-reset", "Reset", false).clicked() {
                                 changed |= self.reset();
                             }
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let close = button(ui, "dialog-close", "Close");
+                            let close = button(ui, "dialog-close", "Close", true);
                             if just_opened {
                                 close.request_focus();
                             }
@@ -2122,6 +2160,25 @@ mod tests {
         );
     }
 
+    /// Measured on a PySide6 Fusion `QDoubleSpinBox(0.01..100, 4 decimals,
+    /// AdaptiveDecimalStepType)`.
+    #[test]
+    fn gamma_steps_adaptively_like_qt() {
+        for (v, up, down) in [
+            (0.05, 0.051, 0.049),
+            (0.1, 0.11, 0.099),
+            (1.0, 1.1, 0.99),
+            (2.0, 2.1, 1.9),
+            (9.9, 10.0, 9.8),
+            (10.0, 11.0, 9.9),
+            (50.0, 51.0, 49.0),
+            (99.0, 100.0, 98.0),
+        ] {
+            assert_eq!(gamma_step(v, true), up, "{v} up");
+            assert_eq!(gamma_step(v, false), down, "{v} down");
+        }
+    }
+
     #[test]
     fn gamma_marker_maps_to_and_from_gamma_like_silx() {
         // gammaPos = vmin + range * 0.5 ** (1 / gamma)
@@ -3022,7 +3079,7 @@ mod tests {
     #[test]
     fn fixed_scale_row_needs_an_item_to_scale_to() {
         use egui_kittest::kittest::Queryable;
-        let show = |pixels: Option<&'static [f64]>, bounds| {
+        let show = |pixels: Option<&'static [f64]>, bounds| -> (bool, bool) {
             let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
             dialog.borrow_mut().open = true;
             let mut cmap = Colormap::autoscale(ColormapName::Gray);
@@ -3040,13 +3097,17 @@ mod tests {
                         .show_colormap(ui.ctx(), &mut cmap, &source);
                 });
             h.run();
-            h.query_by_label("Visible Area").is_some()
+            (
+                h.query_by_label("Fixed scale on:").is_some(),
+                h.query_by_label("Visible Area").is_some(),
+            )
         };
         let px: &'static [f64] = &[1.0, 2.0, 3.0, 4.0];
         let bounds = Some((0.0, 2.0, 0.0, 2.0));
-        assert!(show(Some(px), bounds));
-        assert!(!show(Some(px), None), "no view rectangle");
-        assert!(!show(None, bounds), "no image");
+        assert_eq!(show(Some(px), bounds), (true, true));
+        // The `QFormLayout` label is its own widget: only the buttons hide.
+        assert_eq!(show(Some(px), None), (true, false), "no view rectangle");
+        assert_eq!(show(None, bounds), (true, false), "no image");
     }
 
     /// silx `_updateDisplayMode` draws the range bar from `setDataRange`
