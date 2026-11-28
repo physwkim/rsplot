@@ -10036,30 +10036,37 @@ impl PlotWidget {
         self.update_image_spec(handle, spec)
     }
 
-    /// The global opacity of the scalar image at `handle` (silx image
-    /// `getAlpha`, `AlphaMixIn`), or `None` when the item is not a scalar image
-    /// with retained data.
+    /// The global opacity of the image at `handle` (silx image `getAlpha`,
+    /// `AlphaMixIn`; scalar, RGBA, mask or complex), or `None` when the item
+    /// is not an image.
     ///
     /// This is the read side of the [`AlphaSlider`](crate::widget::alpha_slider::AlphaSlider)
     /// item bindings ([`ActiveImageAlphaSlider`]/[`NamedItemAlphaSlider`]):
-    /// `getItem().getAlpha()`. Only images carry a retained, re-applicable
-    /// alpha — curves bake opacity into their color and scatters retain no
-    /// data, so neither is addressable here (the bindings disable for them,
-    /// mirroring silx's "no item → disabled" rule).
+    /// `getItem().getAlpha()`.
     ///
     /// [`ActiveImageAlphaSlider`]: crate::widget::alpha_slider::ActiveImageAlphaSlider
     /// [`NamedItemAlphaSlider`]: crate::widget::alpha_slider::NamedItemAlphaSlider
     pub fn image_alpha(&self, handle: ItemHandle) -> Option<f32> {
-        match self.retained_data(handle) {
-            Some(RetainedItemData::Image { alpha, .. }) => Some(*alpha),
-            _ => None,
+        self.image_display_attrs(handle).map(|attrs| attrs.alpha)
+    }
+
+    /// The display attributes a re-upload of the image at `handle` carries
+    /// over: those of its RGBA state, else of its retained scalar data.
+    fn image_display_attrs(&self, handle: ItemHandle) -> Option<ImageDisplayAttrs> {
+        let record = self.item_record(handle)?;
+        match &record.rgba {
+            Some(rgba) => Some(rgba.attrs.clone()),
+            None => record
+                .data
+                .as_ref()
+                .and_then(RetainedItemData::image_display_attrs),
         }
     }
 
-    /// Set the global opacity of the scalar image at `handle`, re-uploading it
-    /// with the new alpha and the same pixels / geometry / colormap (silx image
-    /// `setAlpha`, `AlphaMixIn`). Returns `true` when a scalar image with
-    /// retained data was updated, `false` otherwise.
+    /// Set the global opacity of the image at `handle` (scalar, RGBA, mask or
+    /// complex), re-uploading it with the new alpha and the same pixels /
+    /// geometry / colormap (silx image `setAlpha`, `AlphaMixIn`). Returns
+    /// `true` when an image was updated, `false` otherwise.
     ///
     /// `alpha` is clamped to `[0, 1]` (silx `AlphaMixIn.setAlpha`). This is the
     /// write side of the [`ActiveImageAlphaSlider`]/[`NamedItemAlphaSlider`]
@@ -10068,27 +10075,29 @@ impl PlotWidget {
     /// [`ActiveImageAlphaSlider`]: crate::widget::alpha_slider::ActiveImageAlphaSlider
     /// [`NamedItemAlphaSlider`]: crate::widget::alpha_slider::NamedItemAlphaSlider
     pub fn set_image_alpha(&mut self, handle: ItemHandle, alpha: f32) -> bool {
-        let (data, width, height, cm, mut attrs) = match self.retained_data(handle) {
-            Some(
-                retained @ RetainedItemData::Image {
-                    data,
-                    width,
-                    height,
-                    colormap,
-                    ..
-                },
-            ) => (
-                data.clone(),
-                *width,
-                *height,
-                (**colormap).clone(),
-                retained.image_display_attrs().expect("image has attrs"),
-            ),
-            _ => return false,
+        let Some(mut attrs) = self.image_display_attrs(handle) else {
+            return false;
         };
         // Override only the opacity; every other display attribute is carried
         // over unchanged (silx setAlpha leaves interpolation/aggregation intact).
         attrs.alpha = alpha.clamp(0.0, 1.0);
+        if let Some(rgba) = self.item_record(handle).and_then(|r| r.rgba.clone()) {
+            let mut spec = ImageSpec::rgba(rgba.width, rgba.height, &rgba.data);
+            spec.alpha_channel = rgba.alpha_channel;
+            attrs.apply(&mut spec);
+            return self.update_image_spec(handle, spec);
+        }
+        let Some(RetainedItemData::Image {
+            data,
+            width,
+            height,
+            colormap,
+            ..
+        }) = self.retained_data(handle)
+        else {
+            return false;
+        };
+        let (width, height, cm) = (*width, *height, (**colormap).clone());
         let pixels: Vec<f32> = data.iter().map(|&v| v as f32).collect();
         let mut spec = ImageSpec::scalar(width as u32, height as u32, &pixels, cm);
         attrs.apply(&mut spec);
@@ -10133,19 +10142,14 @@ impl PlotWidget {
         self.update_image_spec(handle, spec)
     }
 
-    /// The active item's handle when it is a scalar image with retained data,
-    /// else `None` (silx `getActiveImage()` restricted to images that carry an
-    /// addressable alpha). Used by [`ActiveImageAlphaSlider`] to detect when the
+    /// The active image's handle (silx `getActiveImage()`), or `None` when
+    /// there is none. Used by [`ActiveImageAlphaSlider`] to detect when the
     /// active-image binding changes and re-seed the slider from the new item.
     ///
     /// [`ActiveImageAlphaSlider`]: crate::widget::alpha_slider::ActiveImageAlphaSlider
     pub fn active_image_handle(&self) -> Option<ItemHandle> {
         let handle = self.active.image?;
-        matches!(
-            self.retained_data(handle),
-            Some(RetainedItemData::Image { .. })
-        )
-        .then_some(handle)
+        self.image_display_attrs(handle).map(|_| handle)
     }
 
     /// The active image the profile tools read: a scalar image, or an RGB(A)
