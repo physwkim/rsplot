@@ -15251,8 +15251,10 @@ impl CompareImages {
     /// the tests.
     pub fn show_status_bar(&self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            // silx `layout().setSpacing(0)`: the panels touch.
+            // silx `layout().setSpacing(0)`; QStatusBar's own 2 px margin and 6 px gap
+            // are added around the fields.
             ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(2.0);
             let (a_text, b_text) = self.status_bar_texts(self.cursor);
             let (a_tip, b_tip) = self.status_bar_tooltips(self.cursor);
             sunken_panel(ui, a_text, Some(a_tip).filter(|t| !t.is_empty()));
@@ -15787,27 +15789,45 @@ fn isclose(a: f64, b: f64, atol: f64) -> bool {
 }
 
 /// A status-bar field in a sunken `QFrame.WinPanel` (silx
-/// `CompareImagesStatusBar`): the text inside a two-tone bevel, dark on the
-/// top and left edges, light on the bottom and right.
+/// `CompareImagesStatusBar`): a 21 px tall, 2 px frame in Qt's four colours
+/// (measured on a 239 panel: outer top/left 2/3, inner top/left 100/202,
+/// inner bottom/right 100/118, outer bottom/right `lighter(150)`), Qt painting
+/// the bottom/right polyline last.
 fn sunken_panel(ui: &mut egui::Ui, text: String, tooltip: Option<String>) {
-    let visuals = &ui.visuals().widgets.noninteractive;
-    let dark = egui::Stroke::new(1.0, visuals.bg_stroke.color);
-    let light = egui::Stroke::new(1.0, visuals.bg_fill.gamma_multiply(1.6));
+    let bg = ui.visuals().panel_fill;
+    let scale = |num: u32, den: u32| {
+        let f = |v: u8| ((u32::from(v) * num + den / 2) / den).min(255) as u8;
+        egui::Color32::from_rgb(f(bg.r()), f(bg.g()), f(bg.b()))
+    };
     let inner = egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(4, 2))
+        .inner_margin(egui::Margin::symmetric(6, 0))
         .show(ui, |ui| {
-            let response = ui.label(text);
-            match tooltip {
-                Some(tip) => response.on_hover_text(tip),
-                None => response,
-            }
+            ui.set_min_height(21.0);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let response = ui.label(text);
+                match tooltip {
+                    Some(tip) => response.on_hover_text(tip),
+                    None => response,
+                }
+            })
         });
     let r = inner.response.rect;
     let p = ui.painter();
-    p.line_segment([r.left_top(), r.right_top()], dark);
-    p.line_segment([r.left_top(), r.left_bottom()], dark);
-    p.line_segment([r.left_bottom(), r.right_bottom()], light);
-    p.line_segment([r.right_top(), r.right_bottom()], light);
+    for (inset, tl, br) in [
+        (0.0, scale(2, 3), scale(3, 2)),
+        (1.0, scale(100, 202), scale(100, 118)),
+    ] {
+        let q = r.shrink(inset);
+        let strip = |min: egui::Pos2, max: egui::Pos2, c| {
+            p.rect_filled(egui::Rect::from_min_max(min, max), 0.0, c);
+        };
+        strip(q.left_top(), egui::pos2(q.right(), q.top() + 1.0), tl);
+        strip(q.left_top(), egui::pos2(q.left() + 1.0, q.bottom()), tl);
+        strip(egui::pos2(q.left(), q.bottom() - 1.0), q.right_bottom(), br);
+        strip(egui::pos2(q.right() - 1.0, q.top()), q.right_bottom(), br);
+    }
+    // The 6 px QStatusBar item gap between fields.
+    ui.add_space(6.0);
 }
 
 /// The status-bar "Align:" summary of a SIFT affine, mirroring silx
