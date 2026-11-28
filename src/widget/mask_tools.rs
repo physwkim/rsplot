@@ -1313,10 +1313,13 @@ impl MaskToolsWidget {
             ui.horizontal(|ui| {
                 label_width = ui.label("Display:").rect.width() + ui.spacing().item_spacing.x;
                 ui.spacing_mut().slider_width = ui.available_width();
+                // Fusion fills the groove with the highlight colour left of the handle.
+                ui.visuals_mut().selection.bg_fill = egui::Color32::from_rgb(67, 163, 224);
                 if ui
                     .add(
                         egui::Slider::new(&mut alpha, 0.3..=1.0)
                             .step_by(0.1)
+                            .trailing_fill(true)
                             .show_value(false),
                     )
                     .on_hover_text("Set the transparency of the mask display")

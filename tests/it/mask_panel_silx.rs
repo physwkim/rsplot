@@ -257,3 +257,19 @@ fn threshold_min_is_a_framed_line_edit() {
         "{ring:?} want {want}"
     );
 }
+
+/// Fusion fills the slider groove with the highlight colour left of the
+/// handle (silx `transparencySlider`, measured on its dock): blue at the
+/// slider's left quarter, plain groove at its right end.
+#[test]
+fn display_slider_groove_is_filled_blue_left_of_the_handle() {
+    let (mut h, _) = plot2d();
+    let img = h.render().expect("render");
+    let r = h.get_by_role(egui::accesskit::Role::Slider).rect();
+    let y = r.center().y.round() as u32;
+    let at = |x: f32| img.get_pixel(x.round() as u32, y).0;
+    let left = at(r.min.x + r.width() * 0.2);
+    let right = at(r.max.x - 3.0);
+    assert!(i32::from(left[2]) - i32::from(left[0]) > 80, "{left:?}");
+    assert!(i32::from(right[2]) - i32::from(right[0]) < 30, "{right:?}");
+}
