@@ -19954,10 +19954,11 @@ impl StackView {
     }
 
     /// Show a perspective selector — a combo box choosing which volume
-    /// dimension the frame slider browses (silx `PlaneSelectionWidget`). A no-op
-    /// while no stack is loaded. Typically called before [`Self::show_frame_controls`].
+    /// dimension the frame slider browses (silx `PlaneSelectionWidget`), shown
+    /// even while no stack is loaded. Typically called before
+    /// [`Self::show_frame_controls`].
     pub fn perspective_ui(&mut self, ui: &mut egui::Ui) {
-        if !self.options_visible || self.volume.is_none() {
+        if !self.options_visible {
             return;
         }
         ui.horizontal(|ui| self.plane_selection_ui(ui));
@@ -19966,9 +19967,6 @@ impl StackView {
     /// silx `PlaneSelectionWidget`: "Axes selection:" and the plane combo, whose
     /// entries name the two displayed dimensions (`Dim1-Dim2` browses Dim0).
     fn plane_selection_ui(&mut self, ui: &mut egui::Ui) {
-        if self.volume.is_none() {
-            return;
-        }
         let first = self.first_stack_dimension;
         let name = |p: StackPerspective| {
             let (y, x) = p.display_axes();
@@ -20015,17 +20013,19 @@ impl StackView {
         }
     }
 
-    /// Show the silx `StackView` control row: the "Axes selection" plane combo
-    /// (volumes only), the browser label, then the slider with the
-    /// `FrameBrowser` and the play button (`HorizontalSliderWithBrowser`).
+    /// Show the silx `StackView` control row: the "Axes selection" plane combo,
+    /// the browser label, then the slider with the `FrameBrowser` and the play
+    /// button (`HorizontalSliderWithBrowser`). With no stack the browser stays
+    /// on the range 0..0, disabled, as silx `clear` leaves it.
     ///
     /// Typically called before [`Self::show`].
     pub fn show_frame_controls(&mut self, ui: &mut egui::Ui) {
-        if !self.options_visible || self.frames.is_empty() {
+        if !self.options_visible {
             return;
         }
-        let n = self.frames.len();
-        if self.play.playing {
+        let loaded = !self.frames.is_empty();
+        let n = self.frames.len().max(1);
+        if loaded && self.play.playing {
             let dt = ui.input(|i| i.unstable_dt);
             if let Some(next) = self.play.tick(dt, self.current_frame, n - 1) {
                 self.goto_frame(next);
@@ -20040,7 +20040,10 @@ impl StackView {
             .horizontal(|ui| {
                 self.plane_selection_ui(ui);
                 ui.label(label);
-                crate::widget::image_stack::navigation_controls(ui, current, n, &mut play)
+                ui.add_enabled_ui(loaded, |ui| {
+                    crate::widget::image_stack::navigation_controls(ui, current, n, &mut play)
+                })
+                .inner
             })
             .inner;
         self.play = play;
