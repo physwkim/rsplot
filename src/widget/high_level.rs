@@ -15950,7 +15950,8 @@ impl ImageView {
             events: Vec::new(),
             cursor: None,
             radar: crate::widget::radar_view::RadarView::default(),
-            show_colorbar: true,
+            // silx `PlotWindow` hides the colorbar (PlotWindow.py:221); only `Plot2D` shows it.
+            show_colorbar: false,
             show_side_histograms: true,
             interactive_colorbar: false,
             value_histogram: None,

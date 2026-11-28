@@ -11,6 +11,7 @@ mod fit_root_exports;
 mod image_aggregation_item;
 mod image_level_of_detail;
 mod image_view_colors;
+mod image_view_silx_defaults;
 mod item_changed_event;
 mod item_visible_bounds;
 mod line_item_setters;

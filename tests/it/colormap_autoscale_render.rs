@@ -222,6 +222,7 @@ fn interactive_bar_colours(rgba_image: bool) -> usize {
             .add_image_spec(rsplot::ImageSpec::rgba(1, 1, &[[255, 0, 0, 255]]));
         view.image_plot_mut().set_active_image(Some(rgba));
     }
+    view.set_show_colorbar(true);
     view.set_interactive_colorbar(true);
     let app = Rc::new(RefCell::new(view));
     let app_ui = app.clone();
