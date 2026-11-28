@@ -487,22 +487,22 @@ fn estimate_fills_the_table_then_start_fit_reports_chisq() {
         .set_selected_choice(rsplot::FitModelChoice::Gaussians);
     let mut h = open_fit_window(fit.clone());
     assert!(h.query_by_label("Status:").is_some());
-    assert!(h.query_by_label("Ready").is_some());
+    assert!(h.query_all_by_value("Ready").next().is_some());
     assert!(h.query_by_label("Reduced chisq:").is_some());
 
     h.get_by_label("Estimate").click();
     h.run();
     assert!(fit.borrow().initial_params().is_some(), "estimation filled");
     assert!(fit.borrow().fit_curve().is_none(), "estimate does not fit");
-    assert!(h.query_by_label("Ready to Fit").is_some());
+    assert!(h.query_all_by_value("Ready to Fit").next().is_some());
 
     h.get_by_label("Start Fit").click();
     h.run();
     assert!(fit.borrow().fit_curve().is_some(), "fit ran");
     let chisq = fit.borrow().iterative_result().unwrap().reduced_chisq();
     let text = rsplot::format_reduced_chisq(chisq);
-    assert!(h.query_all_by_label(&text).next().is_some(), "{text:?}");
-    assert!(h.query_by_label("Ready").is_some());
+    assert!(h.query_all_by_value(&text).next().is_some(), "{text:?}");
+    assert!(h.query_all_by_value("Ready").next().is_some());
 }
 
 /// silx `Parameters` is one table: Parameter, Estimation, Fit Value, Sigma and

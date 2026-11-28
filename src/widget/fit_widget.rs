@@ -46,33 +46,65 @@ fn total_curve(bp: BackgroundPeakFit) -> IterativeFitResult {
     peak
 }
 
-/// silx `FitConfigWidget` "Function" row: the combo and the always-enabled
-/// Configure button; true when Configure was clicked.
-fn function_row(ui: &mut egui::Ui, choice: &mut FitModelChoice) -> bool {
-    ui.horizontal(|ui| {
-        ui.label("Function");
-        egui::ComboBox::from_id_salt("fit_function_combo")
-            .selected_text(choice.label())
-            .show_ui(ui, |ui| {
-                for c in FitModelChoice::ALL {
-                    ui.selectable_value(choice, c, c.label())
-                        .on_hover_text(c.description());
-                }
-            });
-        ui.button("Configure…")
-            .on_hover_text("Open a configuration dialog for the selected function")
-            .clicked()
-    })
-    .inner
+/// Width of the Function and Background combos, so both rows line up.
+const COMBO_WIDTH: f32 = 220.0;
+
+/// silx `FitConfigWidget`: Function and Background rows share the label,
+/// combo and Configure columns; "Weighted fit" sits right of the first
+/// Configure button. Returns `(function Configure, background Configure)`.
+fn config_rows(
+    ui: &mut egui::Ui,
+    choice: &mut FitModelChoice,
+    background: &mut Background,
+    weight_flag: &mut bool,
+) -> (bool, bool) {
+    egui::Grid::new("fit_config_grid")
+        .num_columns(4)
+        .show(ui, |ui| {
+            ui.label("Function");
+            egui::ComboBox::from_id_salt("fit_function_combo")
+                .width(COMBO_WIDTH)
+                .selected_text(choice.label())
+                .show_ui(ui, |ui| {
+                    for c in FitModelChoice::ALL {
+                        ui.selectable_value(choice, c, c.label())
+                            .on_hover_text(c.description());
+                    }
+                });
+            let function = ui
+                .button("Configure…")
+                .on_hover_text("Open a configuration dialog for the selected function")
+                .clicked();
+            weight_checkbox(ui, weight_flag);
+            ui.end_row();
+
+            ui.label("Background");
+            egui::ComboBox::from_id_salt("fit_background_combo")
+                .width(COMBO_WIDTH)
+                .selected_text(background_label(*background))
+                .show_ui(ui, |ui| {
+                    for (bg, label) in BACKGROUND_CHOICES {
+                        ui.selectable_value(background, bg, label)
+                            .on_hover_text(background_description(bg));
+                    }
+                });
+            let bg = ui
+                .button("Configure…")
+                .on_hover_text("Open a configuration dialog for the selected background")
+                .clicked();
+            ui.end_row();
+            (function, bg)
+        })
+        .inner
 }
 
-/// silx `FitStatusLines`: the read-only "Status:" and "Reduced chisq:" lines.
+/// silx `FitStatusLines`: the read-only "Status:" and "Reduced chisq:" fields.
 fn status_row(ui: &mut egui::Ui, status: &str, chisq: &str) {
     ui.horizontal(|ui| {
         ui.label("Status:");
-        ui.label(status);
+        ui.add(egui::TextEdit::singleline(&mut status.to_owned()).interactive(false));
         ui.label("Reduced chisq:");
-        ui.label(chisq);
+        ui.add(egui::TextEdit::singleline(&mut chisq.to_owned()).interactive(false));
     });
 }
 
@@ -87,33 +119,18 @@ struct ActionClicks {
 /// silx `FitActionsButtons`: Estimate and Start Fit need data, Dismiss is
 /// always enabled.
 fn action_buttons(ui: &mut egui::Ui, has_data: bool) -> ActionClicks {
+    let width = (ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0;
+    let size = egui::vec2(width, ui.spacing().interact_size.y);
     ui.horizontal(|ui| ActionClicks {
         estimate: ui
-            .add_enabled(has_data, egui::Button::new("Estimate"))
+            .add_enabled(has_data, egui::Button::new("Estimate").min_size(size))
             .clicked(),
         start_fit: ui
-            .add_enabled(has_data, egui::Button::new("Start Fit"))
+            .add_enabled(has_data, egui::Button::new("Start Fit").min_size(size))
             .clicked(),
-        dismiss: ui.button("Dismiss").clicked(),
-    })
-    .inner
-}
-
-/// silx `FitConfigWidget` "Background" row; true when Configure was clicked.
-fn background_row(ui: &mut egui::Ui, background: &mut Background) -> bool {
-    ui.horizontal(|ui| {
-        ui.label("Background");
-        egui::ComboBox::from_id_salt("fit_background_combo")
-            .selected_text(background_label(*background))
-            .show_ui(ui, |ui| {
-                for (bg, label) in BACKGROUND_CHOICES {
-                    ui.selectable_value(background, bg, label)
-                        .on_hover_text(background_description(bg));
-                }
-            });
-        ui.button("Configure…")
-            .on_hover_text("Open a configuration dialog for the selected background")
-            .clicked()
+        dismiss: ui
+            .add(egui::Button::new("Dismiss").min_size(size))
+            .clicked(),
     })
     .inner
 }
@@ -1248,7 +1265,8 @@ impl FitWidget {
                 .fit_result
                 .as_ref()
                 .map(|r| r.param_names.clone())
-                .unwrap_or_default(),
+                // silx lists one peak's rows before any estimate.
+                .unwrap_or_else(|| multi_gaussian_param_names(3)),
         }
     }
 
@@ -1678,19 +1696,17 @@ impl FitWidget {
         let signals =
             crate::widget::detached::show_detached(ctx, id, &self.title.clone(), size, pos, |ui| {
                 let mut choice = self.selected_choice;
-                let configure = function_row(ui, &mut choice);
+                let mut background = self.background;
+                let mut weight = self.weight_flag;
+                let (configure_function, configure_background) =
+                    config_rows(ui, &mut choice, &mut background, &mut weight);
+                self.weight_flag = weight;
                 self.set_selected_choice(choice);
-                if configure {
+                if configure_function {
                     self.open_config_dialog(ConfigTab::Constraints);
                 }
-
-                // Background theory (silx `FitWidget` background combo). Applies
-                // to the iterative peak models; the analytical Linear /
-                // Gaussian-estimate choices ignore it.
-                let mut background = self.background;
-                let configure = background_row(ui, &mut background);
                 self.set_fit_background(background);
-                if configure {
+                if configure_background {
                     // silx: Strip and Snip have the BackgroundDialog, every
                     // other theory the FitConfig dialog.
                     if matches!(self.background, Background::Strip | Background::Snip) {
@@ -1700,8 +1716,11 @@ impl FitWidget {
                     }
                 }
 
-                // silx `FitConfig` WeightFlag: weight by sqrt(y) uncertainties.
-                weight_checkbox(ui, &mut self.weight_flag);
+                // silx tab widget: the parameter table lives on the "Fit" tab.
+                ui.horizontal(|ui| {
+                    let _ = ui.selectable_label(true, "Fit");
+                });
+                ui.separator();
 
                 // silx `Parameters`: one table, Parameter / Estimation / Fit Value
                 // / Sigma / Constraints. Estimation is the editable start of the
@@ -1714,7 +1733,7 @@ impl FitWidget {
                     self.sync_table_len(model);
                 }
                 let names = self.parameter_names();
-                if !names.is_empty() {
+                {
                     // With a background theory the fit's parameter vector is
                     // the background's parameters first; the table lists the
                     // function's, which are the tail.
@@ -1810,9 +1829,9 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut choice = FitModelChoice::Gaussians;
         let mut bg = Background::None;
+        let mut weight = false;
         let mut h = row_harness(move |ui| {
-            function_row(ui, &mut choice);
-            background_row(ui, &mut bg);
+            config_rows(ui, &mut choice, &mut bg, &mut weight);
         });
         let combos = |h: &egui_kittest::Harness<'_>| {
             h.get_all_by_role(egui::accesskit::Role::ComboBox).count()
@@ -1850,9 +1869,7 @@ mod tests {
         let mut bg = Background::Strip;
         let mut weight = false;
         let mut h = row_harness(move |ui| {
-            function_row(ui, &mut choice);
-            background_row(ui, &mut bg);
-            weight_checkbox(ui, &mut weight);
+            config_rows(ui, &mut choice, &mut bg, &mut weight);
         });
         assert!(h.query_by_label("Function").is_some());
         assert!(h.query_by_label("Background").is_some());
@@ -1871,11 +1888,16 @@ mod tests {
     #[test]
     fn background_configure_is_enabled_for_every_background() {
         use egui_kittest::kittest::{NodeT, Queryable};
+        let mut choice = FitModelChoice::Gaussians;
         let mut bg = Background::None;
+        let mut weight = false;
         let h = row_harness(move |ui| {
-            background_row(ui, &mut bg);
+            config_rows(ui, &mut choice, &mut bg, &mut weight);
         });
-        assert!(!h.get_by_label("Configure…").accesskit_node().is_disabled());
+        assert!(
+            h.get_all_by_label("Configure…")
+                .all(|n| !n.accesskit_node().is_disabled())
+        );
     }
 
     fn labels_of(add: impl FnMut(&mut egui::Ui) + 'static) -> egui_kittest::Harness<'static> {

@@ -3103,14 +3103,14 @@ pub fn fit_multi_gaussian(
     fit_multi_gaussian_full(x, y, search_fwhm, sensitivity, flags, opts).map(|r| r.solver)
 }
 
-/// `Height i` / `Center i` / `FWHM i` (1-based) for `n_params / 3` peaks.
+/// `Height<i>` / `Position<i>` / `FWHM<i>` (1-based, silx `fittheories` names) for `n_params / 3` peaks.
 pub(crate) fn multi_gaussian_param_names(n_params: usize) -> Vec<String> {
     (1..=n_params / 3)
         .flat_map(|i| {
             [
-                format!("Height {i}"),
-                format!("Center {i}"),
-                format!("FWHM {i}"),
+                format!("Height{i}"),
+                format!("Position{i}"),
+                format!("FWHM{i}"),
             ]
         })
         .collect()
@@ -4856,9 +4856,9 @@ mod tests {
         assert_eq!(ir.std_errors().len(), n);
         assert_eq!(ir.fit.y_fit.len(), xs.len());
         // Per-peak naming is 1-based Height/Center/FWHM triples.
-        assert_eq!(ir.fit.param_names[0], "Height 1");
-        assert_eq!(ir.fit.param_names[1], "Center 1");
-        assert_eq!(ir.fit.param_names[2], "FWHM 1");
+        assert_eq!(ir.fit.param_names[0], "Height1");
+        assert_eq!(ir.fit.param_names[1], "Position1");
+        assert_eq!(ir.fit.param_names[2], "FWHM1");
         // The packaged curve equals the model evaluated at the fitted params.
         assert_eq!(ir.fit.y_fit, multi_gaussian_model(&xs, &ir.fit.parameters));
         // Both peaks recovered.

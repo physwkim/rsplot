@@ -32,3 +32,66 @@ mod titled {
         );
     }
 }
+
+mod layout {
+    use egui_kittest::kittest::Queryable;
+    use rsplot::FitWidget;
+    use std::{cell::RefCell, rc::Rc};
+
+    fn window() -> egui_kittest::Harness<'static> {
+        let mut fit = FitWidget::new(1);
+        fit.set_data(&[0.0, 1.0, 2.0, 3.0], &[1.0, 3.0, 5.0, 7.0]);
+        fit.set_open(true);
+        let fit = Rc::new(RefCell::new(fit));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(rsplot::egui::vec2(700.0, 900.0))
+            .build_ui(move |ui| fit.borrow_mut().show(ui.ctx()));
+        h.run();
+        h
+    }
+
+    #[test]
+    fn the_fit_tab_lists_the_default_gaussians_parameters_before_any_estimate() {
+        let h = window();
+        assert!(h.query_by_label("Fit").is_some(), "the Fit tab");
+        for name in ["Height1", "Position1", "FWHM1"] {
+            assert!(h.query_by_label(name).is_some(), "{name}");
+        }
+        assert!(h.query_by_label("Fit range").is_none());
+    }
+
+    #[test]
+    fn weighted_fit_sits_right_of_the_configure_buttons() {
+        let h = window();
+        let configure_right = h
+            .query_all_by_label("Configure…")
+            .map(|n| n.rect().max.x)
+            .fold(f32::MIN, f32::max);
+        let weighted = h.get_by_label("Weighted fit").rect();
+        assert!(weighted.min.x >= configure_right, "{weighted:?}");
+    }
+
+    #[test]
+    fn status_and_reduced_chisq_are_fields() {
+        let h = window();
+        assert!(
+            h.query_all_by_value("Ready").next().is_some(),
+            "Status field"
+        );
+        assert_eq!(
+            h.query_all_by_role(rsplot::egui::accesskit::Role::TextInput)
+                .count(),
+            2,
+            "Status and Reduced chisq"
+        );
+    }
+
+    #[test]
+    fn estimate_start_fit_and_dismiss_share_one_row() {
+        let h = window();
+        let [e, s, d] = ["Estimate", "Start Fit", "Dismiss"].map(|l| h.get_by_label(l).rect());
+        assert_eq!(e.center().y, s.center().y);
+        assert_eq!(s.center().y, d.center().y);
+        assert!(e.max.x <= s.min.x && s.max.x <= d.min.x);
+    }
+}
