@@ -52,7 +52,9 @@ use crate::widget::profile_manager::{
     ProfileManager, ProfileParams, ProfileRoiId, ProfileRoiKind, ProfileWindows, ScatterItem,
     StackItem,
 };
-use crate::widget::tool_buttons::{AxisScaleToolButton, ProfileOptionToolButton};
+use crate::widget::tool_buttons::{
+    AxisScaleToolButton, ProfileOptionToolButton, ProfileToolButton,
+};
 
 /// Live profile extraction mode (silx profile toolbar).
 ///
@@ -871,6 +873,8 @@ pub struct ToolbarResponse {
     pub profile_width: Option<u32>,
     /// The band method the profile editor asked for.
     pub profile_method: Option<ProfileMethod>,
+    /// The 1D/2D profile type the stack profile editor asked for.
+    pub profile_dimension: Option<StackProfileDimension>,
     /// Curve-style cycle button was clicked (silx `CurveStyleAction`).
     pub curve_style_changed: bool,
     /// Zoom-in button was clicked (silx `ZoomInAction`).
@@ -966,6 +970,8 @@ impl Default for ToolChecks {
             stats: false,
             profile: ProfileMode::None,
             profile_chosen: ProfileMode::Horizontal,
+            profile_modes: IMAGE_PROFILE_MODES,
+            profile_dimension: None,
             profile_clearable: false,
             profile_editable: false,
             profile_available: false,
@@ -988,6 +994,12 @@ struct ToolChecks {
     /// The active profile mode, and the one the profile button toggles back to.
     profile: ProfileMode,
     profile_chosen: ProfileMode,
+    /// The modes the profile menu offers: those of the ROIs the host's profile
+    /// actions create (silx `ProfileToolBar._createProfileActions`).
+    profile_modes: &'static [ProfileMode],
+    /// The profile type the editor edits, for a stack profile only (silx
+    /// `_DefaultImageStackProfileRoiEditor`).
+    profile_dimension: Option<StackProfileDimension>,
     /// Whether there is a profile to clear.
     profile_clearable: bool,
     /// Whether a profile ROI exists for the editor to edit.
@@ -998,6 +1010,24 @@ struct ToolChecks {
     profile_width: u32,
     profile_method: ProfileOptionToolButton,
 }
+
+/// The profile modes of silx `ProfileToolBar` (`_createProfileActions`).
+const IMAGE_PROFILE_MODES: &[ProfileMode] = &[
+    ProfileMode::Horizontal,
+    ProfileMode::Vertical,
+    ProfileMode::Line,
+    ProfileMode::DirectedLine,
+    ProfileMode::Cross,
+];
+
+/// The profile modes of silx `Profile3DToolBar` (`_createProfileActions`): no
+/// directed line.
+const STACK_PROFILE_MODES: &[ProfileMode] = &[
+    ProfileMode::Horizontal,
+    ProfileMode::Vertical,
+    ProfileMode::Line,
+    ProfileMode::Cross,
+];
 
 /// Actions a window appends to its plot toolbar; they may read the plot.
 type PlotToolsSlot<'a> = &'a mut dyn FnMut(&mut egui::Ui, &PlotWidget);
@@ -1301,21 +1331,6 @@ fn reset_zoom_affordance(x_autoscale: bool, y_autoscale: bool) -> (bool, &'stati
         _ => "Auto-scale the graph",
     };
     (x_autoscale || y_autoscale, tooltip)
-}
-
-/// One profile-mode toggle: the silx ROI icon when silx has one for the mode
-/// (`shape-horizontal`/`-vertical`/`-diagonal`), else its text.
-fn profile_mode_button(
-    ui: &mut egui::Ui,
-    mode: &mut ProfileMode,
-    this: ProfileMode,
-    icon: Option<&'static str>,
-    text: &str,
-    tooltip: &str,
-) {
-    if icons::icon_or_text_button(ui, icon, text, *mode == this, tooltip).clicked() {
-        *mode = this;
-    }
 }
 
 /// The silx icon of the profile mode the profile button shows (silx
@@ -3859,9 +3874,6 @@ pub struct PlotWidget {
     image_toolbar: crate::widget::toolbars::ImageToolBar,
     /// Which silx window's toolbar layout [`Self::show_toolbar`] follows.
     toolbar_kind: ToolbarKind,
-    /// Whether the image toolbar draws the profile tools; a host with its own
-    /// profile toolbar (silx `Profile3DToolBar` on `StackView`) turns them off.
-    image_profile_tools: bool,
     /// silx `ZoomModeAction.isAxesMenuEnabled` (default off; `Plot1D` turns it on).
     axes_menu_enabled: bool,
     /// The save dialog's registered name filters (silx `SaveAction._filters`).
@@ -3971,7 +3983,6 @@ impl PlotWidget {
             last_pixels_per_point: 1.0,
             image_toolbar: crate::widget::toolbars::ImageToolBar::new(),
             toolbar_kind: ToolbarKind::default(),
-            image_profile_tools: true,
             axes_menu_enabled: false,
             file_filters: Default::default(),
             tool_checked: ToolChecks::default(),
@@ -8113,17 +8124,16 @@ impl PlotWidget {
         out
     }
 
-    /// [`Self::show_toolbar_inserting`] with `plot_tools` appended to the plot
-    /// toolbar, ahead of the output toolbar.
+    /// The standard toolbar with `plot_tools` appended to the plot toolbar,
+    /// ahead of the output toolbar.
     pub(crate) fn show_toolbar_stacked(
         &mut self,
         ui: &mut egui::Ui,
         plot_tools: PlotToolsSlot<'_>,
-        tools: &mut dyn FnMut(&mut egui::Ui),
     ) -> ToolbarResponse {
         let mut out = ToolbarResponse::default();
         toolbar_row(ui, |ui| {
-            self.show_toolbar_controls(ui, &mut out, Some(plot_tools), Some(tools), None)
+            self.show_toolbar_controls(ui, &mut out, Some(plot_tools), None, None)
         });
         out
     }
@@ -8309,12 +8319,13 @@ impl PlotWidget {
             icons::toolbar_separator(ui);
             tools(ui);
         }
-        if kind == ToolbarKind::Image && self.image_profile_tools {
+        if matches!(kind, ToolbarKind::Image | ToolbarKind::Stack) {
             icons::toolbar_separator(ui);
+            // silx `ProfileToolBar`: the mode menu, the editor, then clear.
             for item in [
                 ToolbarItem::Profile,
-                ToolbarItem::ProfileClear,
                 ToolbarItem::ProfileEditor,
+                ToolbarItem::ProfileClear,
             ] {
                 self.show_toolbar_item(ui, item, out);
             }
@@ -8708,13 +8719,7 @@ impl PlotWidget {
                     .inner;
                 egui::Popup::menu(&arrow).show(|ui| {
                     ui.horizontal(|ui| {
-                        for mode in [
-                            ProfileMode::Horizontal,
-                            ProfileMode::Vertical,
-                            ProfileMode::Line,
-                            ProfileMode::DirectedLine,
-                            ProfileMode::Cross,
-                        ] {
+                        for &mode in self.tool_checked.profile_modes {
                             let Some((text, tooltip)) = profile_mode_texts(mode) else {
                                 continue;
                             };
@@ -8759,6 +8764,17 @@ impl PlotWidget {
                         let mut button = self.tool_checked.profile_method;
                         if let Some(method) = button.ui(ui) {
                             out.profile_method = Some(method);
+                        }
+                        if let Some(dimension) = self.tool_checked.profile_dimension {
+                            let mut button = ProfileToolButton::new();
+                            button.set_dimension(match dimension {
+                                StackProfileDimension::OneD => 1,
+                                StackProfileDimension::TwoD => 2,
+                            });
+                            out.profile_dimension = button.ui(ui).map(|dim| match dim {
+                                2 => StackProfileDimension::TwoD,
+                                _ => StackProfileDimension::OneD,
+                            });
                         }
                     });
                 }
@@ -13894,6 +13910,8 @@ impl Plot2D {
             stats: false,
             profile: self.profile.mode,
             profile_chosen: self.profile.chosen,
+            profile_modes: IMAGE_PROFILE_MODES,
+            profile_dimension: None,
             profile_clearable: self.profile.mode != ProfileMode::None
                 || self.profile.host.has_profile(),
             profile_editable: self.profile.host.has_profile(),
@@ -13936,24 +13954,22 @@ impl Plot2D {
         }
     }
 
-    /// [`PlotWidget::show_toolbar_stacked`] with the tool checks refreshed.
+    /// [`PlotWidget::show_toolbar_stacked`] with the tool checks refreshed and
+    /// then adjusted by `checks` (a host with a profile tool of its own).
     fn show_toolbar_stacked(
         &mut self,
         ui: &mut egui::Ui,
         plot_tools: &mut dyn FnMut(&mut egui::Ui),
-        tools: &mut dyn FnMut(&mut egui::Ui),
+        checks: impl FnOnce(&mut ToolChecks),
     ) -> ToolbarResponse {
         self.inner.tool_checked = self.tool_checks();
+        checks(&mut self.inner.tool_checked);
         // silx `StackView` shows `PixelIntensitiesHistoAction` after the mask.
         let histogram = &mut self.pixel_histogram;
-        let out = self.inner.show_toolbar_stacked(
-            ui,
-            &mut |ui, plot| {
-                histogram.toolbar_button(ui, true, |widget| widget.set_selected_item(plot));
-                plot_tools(ui);
-            },
-            tools,
-        );
+        let out = self.inner.show_toolbar_stacked(ui, &mut |ui, plot| {
+            histogram.toolbar_button(ui, true, |widget| widget.set_selected_item(plot));
+            plot_tools(ui);
+        });
         self.finish_toolbar(ui, &out);
         out
     }
@@ -18837,18 +18853,18 @@ impl ScatterView {
         self.cursor
     }
 
-    /// Show the silx `ScatterView` position-info bar below the plot: the `X`,
+    /// Draw the silx `ScatterView` position-info bar below the plot: the `X`,
     /// `Y`, `Data`, `Index` columns, snapping to the scatter point under the
     /// cursor (silx ScatterView.py:90-101 + `_pickScatterData`).
     ///
-    /// Pass the [`PlotResponse`] returned by [`Self::show`] this frame: the
-    /// cursor is updated from its pointer event and the pick is done in pixel
-    /// space through its display [`Transform`](crate::Transform) (so the snap radius is constant on
+    /// `response` is this frame's plot response: the cursor is updated from its
+    /// pointer event and the pick is done in pixel space through its display
+    /// [`Transform`](crate::Transform) (so the snap radius is constant on
     /// screen regardless of zoom). When a point is within
     /// `SCATTER_PICK_RADIUS_PX` of the cursor, `X`/`Y` snap to it and
     /// `Data`/`Index` show its value/index; otherwise `X`/`Y` show the cursor
     /// coordinates and `Data`/`Index` show `"-"`.
-    pub fn show_position_info(&mut self, ui: &mut egui::Ui, response: &PlotResponse) {
+    fn show_position_info(&mut self, ui: &mut egui::Ui, response: &PlotResponse) {
         if let Some(cursor) = cursor_from_pointer_event(response.pointer_event.as_ref()) {
             self.cursor = Some(cursor);
         }
@@ -19217,11 +19233,19 @@ impl ScatterView {
         }
     }
 
-    /// Render the scatter plot; its side colorbar is the plot's own, following
-    /// the scatter item (silx `ScatterView`'s `ColorBarWidget` on the plot).
+    /// Render the scatter plot with its side colorbar (the plot's own,
+    /// following the scatter item) and the position-info bar spanning the full
+    /// width below both (silx `ScatterView`'s grid layout, ScatterView.py:109).
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
         self.show_mask_dock(ui);
-        let response = self.inner.show(ui);
+        let info_h = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+        let plot_h = (ui.available_height() - info_h).max(0.0);
+        let response = ui
+            .allocate_ui(egui::vec2(ui.available_width(), plot_h), |ui| {
+                self.inner.show(ui)
+            })
+            .inner;
+        self.show_position_info(ui, &response);
         // Sample the line profile when the profile tool is armed and the user is
         // dragging across the scatter (silx `ScatterProfileToolBar`).
         self.show_profile(ui, &response);
@@ -19599,6 +19623,10 @@ pub struct StackView {
     /// `setFirstStackDimension`); numbers the default labels and the frame
     /// browser label.
     first_stack_dimension: usize,
+    /// The dimension the frame browser's label names (silx `_browser_label`
+    /// text): set by a perspective change and by `set_first_stack_dimension`,
+    /// whichever came last.
+    browser_dimension: usize,
     /// Per-dimension axis calibrations (silx `calibrations3D`, array order
     /// `[d0, d1, d2]`). Default identity. They place the displayed image
     /// (origin + scale) and compute the per-frame Z value.
@@ -19612,6 +19640,9 @@ pub struct StackView {
     /// `Profile3DToolBar`'s `ProfileImageStack*ROI` actions); [`ProfileMode::None`]
     /// when no profile tool is active.
     profile_mode: ProfileMode,
+    /// The mode the toolbar's profile button toggles back to (silx multi-mode
+    /// action).
+    profile_chosen: ProfileMode,
     /// Changes since the last [`StackView::drain_stack_events`].
     stack_events: Vec<StackViewEvent>,
     /// The next image add keeps the current limits (silx `setStack(reset=False)`).
@@ -19639,9 +19670,7 @@ impl StackView {
         let mut inner = Plot2D::new(render_state, id);
         // silx `StackView` passes `position=None` to its `PlotWindow`.
         inner.set_position_visible(false);
-        inner.set_keep_data_aspect_ratio(true);
         inner.set_graph_cursor(true);
-        inner.inner.image_profile_tools = false;
         inner.inner.toolbar_kind = ToolbarKind::Stack;
         inner.set_default_colormap(Colormap::viridis(0.0, 1.0));
         let mut view = Self {
@@ -19661,9 +19690,11 @@ impl StackView {
                 default_dimension_label(2),
             ],
             first_stack_dimension: 0,
+            browser_dimension: 0,
             calibrations: [Calibration::None; 3],
             aggregation: AggregationMode::None,
             profile_mode: ProfileMode::None,
+            profile_chosen: ProfileMode::Horizontal,
             stack_events: Vec::new(),
             keep_view_on_add: false,
             stack_name: None,
@@ -19761,6 +19792,7 @@ impl StackView {
             && perspective != self.perspective
         {
             self.perspective = perspective;
+            self.browser_dimension = self.first_stack_dimension + perspective.axis();
             // silx `setStack(perspective=)` goes through `setPerspective`.
             self.stack_events
                 .push(StackViewEvent::PlaneSelectionChanged(perspective));
@@ -19795,6 +19827,7 @@ impl StackView {
             return;
         }
         self.perspective = perspective;
+        self.browser_dimension = self.first_stack_dimension + perspective.axis();
         let size = self.volume.as_ref().map(|(_, [d0, d1, d2])| d0 * d1 * d2);
         if size.is_some() {
             let on_first_frame = self.current_frame == 0;
@@ -19906,15 +19939,13 @@ impl StackView {
     /// [`Self::browser_label`] shift by it.
     pub fn set_first_stack_dimension(&mut self, first: usize) {
         self.first_stack_dimension = first;
+        self.browser_dimension = first;
     }
 
     /// The label of the frame browser, `"Image index (Dim<n>):"` for the
     /// browsed dimension `n` (silx `_browser_label`).
     pub fn browser_label(&self) -> String {
-        format!(
-            "Image index (Dim{}):",
-            self.first_stack_dimension + self.perspective.axis()
-        )
+        format!("Image index (Dim{}):", self.browser_dimension)
     }
 
     /// Set the plot axis labels for the current perspective from the resolved
@@ -20065,6 +20096,9 @@ impl StackView {
     /// disables the tool and removes the profile and its windows.
     pub fn set_profile_mode(&mut self, mode: ProfileMode) {
         self.profile_mode = mode;
+        if mode != ProfileMode::None {
+            self.profile_chosen = mode;
+        }
         if mode == ProfileMode::None {
             self.profile.clear();
             // The profile no longer owns the primary drag: return the plot to
@@ -20175,37 +20209,46 @@ impl StackView {
         }
     }
 
-    /// Show the Profile3D toolbar — the profile-ROI tool buttons plus the 1D/2D
-    /// dimension toggle (silx `Profile3DToolBar`: the `ProfileImageStack*ROI`
-    /// actions over a [`StackView`]). The selected tool/dimension drives the
-    /// interactive drag in [`show`](Self::show).
-    pub fn show_profile3d_toolbar(&mut self, ui: &mut egui::Ui) {
-        let (mut mode, mut dimension) = (self.profile_mode, self.profile_dimension());
-        ui.horizontal(|ui| profile3d_controls(ui, &mut mode, &mut dimension));
-        self.apply_profile3d(mode, dimension);
-    }
-
-    fn apply_profile3d(&mut self, mode: ProfileMode, dimension: StackProfileDimension) {
-        if mode != self.profile_mode {
-            self.set_profile_mode(mode);
-        }
-        if dimension != self.profile_dimension() {
-            self.set_profile_dimension(dimension);
-        }
-    }
-
     /// The silx StackView toolbar: the Plot2D toolbar with the aggregation
-    /// action and `Profile3DToolBar` in place of the image profile tools.
+    /// action and `Profile3DToolBar` (one multi-mode profile button, its
+    /// editor with the 1D/2D choice, and clear) in place of the image profile
+    /// tools.
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
-        let (mut mode, mut dimension) = (self.profile_mode, self.profile_dimension());
         let mut aggregation = self.aggregation;
+        let (mode, chosen) = (self.profile_mode, self.profile_chosen);
+        let params = self.profile.params;
+        let (available, editable) = (self.frame_count() > 0, self.profile.has_profile());
         let out = self.inner.show_toolbar_stacked(
             ui,
             &mut |ui| aggregation_action(ui, &mut aggregation),
-            &mut |ui| profile3d_controls(ui, &mut mode, &mut dimension),
+            |checks| {
+                checks.profile = mode;
+                checks.profile_chosen = chosen;
+                checks.profile_modes = STACK_PROFILE_MODES;
+                checks.profile_clearable = mode != ProfileMode::None || editable;
+                checks.profile_editable = editable;
+                checks.profile_available = available;
+                checks.profile_width = params.line_width;
+                checks.profile_method.set_method(params.method);
+                checks.profile_dimension = Some(params.profile_type);
+            },
         );
         self.set_aggregation(aggregation);
-        self.apply_profile3d(mode, dimension);
+        if out.profile_clear_clicked {
+            self.set_profile_mode(ProfileMode::None);
+        }
+        if let Some(mode) = out.profile_mode {
+            self.set_profile_mode(mode);
+        }
+        if let Some(width) = out.profile_width {
+            self.profile.edit_params(|p| p.line_width = width);
+        }
+        if let Some(method) = out.profile_method {
+            self.profile.edit_params(|p| p.method = method);
+        }
+        if let Some(dimension) = out.profile_dimension {
+            self.set_profile_dimension(dimension);
+        }
         out
     }
 
@@ -20547,68 +20590,6 @@ impl StackView {
     }
 }
 
-/// silx `Profile3DToolBar`: the profile ROI buttons and the 1D/2D profile type.
-fn profile3d_controls(
-    ui: &mut egui::Ui,
-    profile_mode: &mut ProfileMode,
-    profile_dimension: &mut StackProfileDimension,
-) {
-    let mut mode = *profile_mode;
-    profile_mode_button(ui, &mut mode, ProfileMode::None, None, "○", "No profile");
-    profile_mode_button(
-        ui,
-        &mut mode,
-        ProfileMode::Horizontal,
-        Some("shape-horizontal"),
-        "H",
-        "Horizontal line profile over the stack",
-    );
-    profile_mode_button(
-        ui,
-        &mut mode,
-        ProfileMode::Vertical,
-        Some("shape-vertical"),
-        "V",
-        "Vertical line profile over the stack",
-    );
-    profile_mode_button(
-        ui,
-        &mut mode,
-        ProfileMode::Line,
-        Some("shape-diagonal"),
-        "L",
-        "Line profile over the stack (draw a line)",
-    );
-    *profile_mode = mode;
-
-    ui.separator();
-    ui.label("Profile:");
-    let mut dimension = *profile_dimension;
-    if icons::icon_button(
-        ui,
-        "profile1D",
-        dimension == StackProfileDimension::OneD,
-        true,
-        "Profile of the current frame",
-    )
-    .clicked()
-    {
-        dimension = StackProfileDimension::OneD;
-    }
-    if icons::icon_button(
-        ui,
-        "profile2D",
-        dimension == StackProfileDimension::TwoD,
-        true,
-        "Profile stacked over all frames",
-    )
-    .clicked()
-    {
-        dimension = StackProfileDimension::TwoD;
-    }
-    *profile_dimension = dimension;
-}
-
 /// silx `AggregationModeAction`: a menu button choosing the pixel filter.
 fn aggregation_action(ui: &mut egui::Ui, aggregation: &mut AggregationMode) {
     let button = icons::icon_button(
@@ -20939,8 +20920,7 @@ mod tests {
         // Profile modes: silx has icons for H/V/L, none for the rectangle mode.
         let mode_button = |this, icon, text| {
             textured_meshes(|ui| {
-                let mut mode = ProfileMode::None;
-                profile_mode_button(ui, &mut mode, this, icon, text, "tip");
+                icons::icon_or_text_button(ui, icon, text, this == ProfileMode::None, "tip");
             })
         };
         assert_eq!(

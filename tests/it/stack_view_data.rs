@@ -309,6 +309,20 @@ fn first_stack_dimension_shifts_the_default_labels_and_the_browser_label() {
     assert_eq!(v.browser_label(), "Image index (Dim5):");
 }
 
+/// silx `setFirstStackDimension` writes "Dim<first>" whatever the perspective.
+#[test]
+fn set_first_stack_dimension_names_the_first_dimension_in_the_browser_label() {
+    use rsplot::StackPerspective;
+    let mut v = view();
+    let data: Vec<f32> = (0..24).map(|i| i as f32).collect();
+    v.set_volume(data, [2, 3, 4], Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    v.set_perspective(StackPerspective::Axis2);
+    assert_eq!(v.browser_label(), "Image index (Dim2):");
+    v.set_first_stack_dimension(4);
+    assert_eq!(v.browser_label(), "Image index (Dim4):");
+}
+
 #[test]
 fn current_data_has_the_frame_index_first_in_the_displayed_perspective() {
     use rsplot::StackPerspective;
@@ -452,4 +466,11 @@ fn naming_the_stack_leaves_the_title_until_the_next_update() {
     v.set_frame(1);
     frame(&mut v, 0.2);
     assert_eq!(v.graph_title(), Some("scan z=1"));
+}
+
+/// silx `StackView` never turns `keepDataAspectRatio` on: the image fills the
+/// frame.
+#[test]
+fn the_image_fills_the_frame_by_default() {
+    assert!(!view().is_keep_data_aspect_ratio());
 }

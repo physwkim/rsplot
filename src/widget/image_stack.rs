@@ -548,7 +548,8 @@ impl Default for PlayState {
 impl PlayState {
     /// Seconds between two ticks (silx `int(1 / framerate * 1e3)` ms).
     pub fn interval(&self) -> f32 {
-        1.0 / self.fps.max(1) as f32
+        // QTimer takes whole milliseconds: 30 fps is 33 ms, not 33.3.
+        ((1.0 / f64::from(self.fps.max(1)) * 1e3) as u32) as f32 / 1e3
     }
 
     /// Start or stop the movie (silx `_playButtonToggled`).
@@ -586,11 +587,214 @@ impl PlayState {
 /// [`Plot2D`]), so the toolbar's button/slider behaviour is unit-testable with
 /// a headless egui context. [`ImageStack::navigation_ui`] applies the returned
 /// [`NavAction`] to its [`FrameNav`].
-/// A frame-browser button: silx `FrameBrowser` sets the icon (`first`,
-/// `previous`, `next`, `last`) with an icon size of the font height.
+/// Scales each channel by `num/den` (Qt `QColor::darker`/`lighter`).
+fn scaled(c: egui::Color32, num: u32, den: u32) -> egui::Color32 {
+    let f = |v: u8| ((u32::from(v) * num + den / 2) / den).min(255) as u8;
+    egui::Color32::from_rgb(f(c.r()), f(c.g()), f(c.b()))
+}
+
+/// Qt Fusion's push-button frame, drawn even at rest (unlike a toolbar
+/// button): a `darker(140)` outline, a slightly raised fill, sunken while
+/// pressed.
+fn paint_push_frame(ui: &egui::Ui, rect: egui::Rect, pressed: bool, hovered: bool) {
+    let bg = ui.visuals().panel_fill;
+    let fill = if pressed {
+        scaled(bg, 100, 109)
+    } else if hovered {
+        scaled(bg, 108, 100)
+    } else {
+        scaled(bg, 104, 100)
+    };
+    ui.painter().add(egui::epaint::RectShape::new(
+        rect,
+        2.0,
+        fill,
+        egui::Stroke::new(1.0, scaled(bg, 100, 140)),
+        egui::StrokeKind::Inside,
+    ));
+}
+
+/// A frame-browser button: silx `FrameBrowser` uses a `QPushButton` with the
+/// icon (`first`, `previous`, `next`, `last`) at the font height, spacing 0.
 fn nav_icon_button(ui: &mut egui::Ui, name: &'static str, tooltip: &str) -> egui::Response {
     let px = ui.text_style_height(&egui::TextStyle::Body);
-    icons::icon_button_sized(ui, name, px, false, true, tooltip)
+    let size = egui::vec2(px, px) + egui::vec2(12.0, 10.0);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let response = response.on_hover_text(tooltip);
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), name));
+    if ui.is_rect_visible(rect) {
+        paint_push_frame(
+            ui,
+            rect,
+            response.is_pointer_button_down_on(),
+            response.hovered(),
+        );
+        let mode = if ui.is_enabled() {
+            icons::IconMode::Normal
+        } else {
+            icons::IconMode::Disabled
+        };
+        icons::paint_icon(
+            ui,
+            egui::Rect::from_center_size(rect.center(), egui::vec2(px, px)),
+            name,
+            mode,
+        );
+    }
+    response
+}
+
+/// silx `_playButton`: a checkable `QToolButton` in `MenuButtonPopup` mode.
+/// Fusion frames it at rest (it is not auto-raised): the camera button, then
+/// the 12px arrow part glued to its right, both sunken while `playing`.
+fn play_split_button(ui: &mut egui::Ui, playing: bool) -> (egui::Response, egui::Response) {
+    let px = ui.text_style_height(&egui::TextStyle::Body);
+    let size = egui::vec2(px, px) + egui::vec2(8.0, 7.0);
+    let enabled = ui.is_enabled();
+    let spacing = std::mem::take(&mut ui.spacing_mut().item_spacing.x);
+    let (rect, button) = ui.allocate_exact_size(size, egui::Sense::click());
+    let (arrow_rect, arrow) =
+        ui.allocate_exact_size(egui::vec2(12.0, size.y), egui::Sense::click());
+    ui.spacing_mut().item_spacing.x = spacing;
+    let button = button.on_hover_text("Display dataset movie.");
+    let arrow = arrow.on_hover_text("");
+    button.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Button,
+            enabled,
+            playing,
+            "Display dataset movie.",
+        )
+    });
+    arrow.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, playing, "Play options")
+    });
+    if ui.is_rect_visible(rect) {
+        for (r, resp) in [(rect, &button), (arrow_rect, &arrow)] {
+            paint_push_frame(
+                ui,
+                r,
+                playing || resp.is_pointer_button_down_on(),
+                resp.hovered(),
+            );
+        }
+        let mode = if enabled {
+            icons::IconMode::Normal
+        } else {
+            icons::IconMode::Disabled
+        };
+        icons::paint_icon(
+            ui,
+            egui::Rect::from_center_size(rect.center(), egui::vec2(px, px)),
+            "camera",
+            mode,
+        );
+        let color = ui.visuals().text_color().gamma_multiply(160.0 / 255.0);
+        let (cx, y) = (arrow_rect.center().x, arrow_rect.min.y + 13.0);
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(cx - 4.0, y),
+                egui::pos2(cx + 4.0, y),
+                egui::pos2(cx, y + 4.5),
+            ],
+            color,
+            egui::Stroke::NONE,
+        ));
+    }
+    (button, arrow)
+}
+
+/// silx `_HorizontalSlider`: a Fusion `QSlider`, an outlined 4px groove with a
+/// raised, framed 11x18 handle. Returns whether the user moved it.
+fn frame_slider(ui: &mut egui::Ui, value: &mut usize, last: usize) -> bool {
+    const HANDLE: egui::Vec2 = egui::vec2(11.0, 18.0);
+    let enabled = ui.is_enabled();
+    let size = egui::vec2(ui.spacing().slider_width, HANDLE.y);
+    let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+    let travel = (rect.width() - HANDLE.x).max(1.0);
+    let before = *value;
+    if let Some(p) = response.interact_pointer_pos() {
+        let t = ((p.x - rect.min.x - HANDLE.x / 2.0) / travel).clamp(0.0, 1.0);
+        *value = (t * last as f32).round() as usize;
+    }
+    if response.has_focus() {
+        let (left, right) = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::ArrowLeft),
+                i.key_pressed(egui::Key::ArrowRight),
+            )
+        });
+        if left {
+            *value = value.saturating_sub(1);
+        }
+        if right {
+            *value = (*value + 1).min(last);
+        }
+    }
+    let changed = *value != before;
+    if changed {
+        response.mark_changed();
+    }
+    response.widget_info(|| egui::WidgetInfo::slider(enabled, *value as f64, "Image index slider"));
+    if ui.is_rect_visible(rect) {
+        let bg = ui.visuals().panel_fill;
+        let groove = egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width(), 4.0));
+        ui.painter().add(egui::epaint::RectShape::new(
+            groove,
+            2.0,
+            scaled(bg, 100, 110),
+            egui::Stroke::new(1.0, scaled(bg, 100, 140)),
+            egui::StrokeKind::Inside,
+        ));
+        let frac = if last == 0 {
+            0.0
+        } else {
+            *value as f32 / last as f32
+        };
+        let x = rect.min.x + frac * travel;
+        let handle = egui::Rect::from_min_size(egui::pos2(x, rect.min.y), HANDLE);
+        paint_push_frame(
+            ui,
+            handle,
+            response.is_pointer_button_down_on(),
+            response.hovered(),
+        );
+    }
+    changed
+}
+
+/// silx `FrameBrowser._textInput`: a `QLineEdit`, filled with the palette's
+/// Base colour and outlined `darker(140)`, fixed to the width of
+/// `"%05d" % last`.
+fn index_edit(ui: &mut egui::Ui, value: &mut usize, last: usize) -> bool {
+    let bg = ui.visuals().panel_fill;
+    let base = ui.visuals().extreme_bg_color;
+    let outline = egui::Stroke::new(1.0, scaled(bg, 100, 140));
+    let digits = last.to_string().len().max(5);
+    let width = ui.fonts_mut(|f| {
+        f.layout_no_wrap(
+            "0".repeat(digits),
+            egui::TextStyle::Body.resolve(ui.style()),
+            egui::Color32::WHITE,
+        )
+        .size()
+        .x
+    });
+    ui.scope(|ui| {
+        let spacing = ui.spacing_mut();
+        spacing.interact_size.x = width + 2.0 * spacing.button_padding.x;
+        let w = &mut ui.visuals_mut().widgets;
+        for s in [&mut w.inactive, &mut w.hovered, &mut w.active] {
+            s.weak_bg_fill = base;
+            s.bg_fill = base;
+            s.bg_stroke = outline;
+            s.corner_radius = 2.0.into();
+        }
+        ui.add(egui::DragValue::new(value).range(0..=last))
+            .changed()
+    })
+    .inner
 }
 
 fn navigation_toolbar_ui(
@@ -620,10 +824,7 @@ pub(crate) fn navigation_controls(
         // `FrameBrowser` (first, previous, 0-based index edit, limits label,
         // next, last).
         let mut idx = current;
-        if ui
-            .add(egui::Slider::new(&mut idx, 0..=len - 1).show_value(false))
-            .changed()
-        {
+        if frame_slider(ui, &mut idx, len - 1) {
             action = Some(NavAction::Goto(idx));
         }
         if nav_icon_button(ui, "first", "").clicked() {
@@ -633,10 +834,7 @@ pub(crate) fn navigation_controls(
             action = Some(NavAction::Previous);
         }
         let mut edited = current;
-        if ui
-            .add(egui::DragValue::new(&mut edited).range(0..=len - 1))
-            .changed()
-        {
+        if index_edit(ui, &mut edited, len - 1) {
             action = Some(NavAction::Goto(edited));
         }
         ui.label(format!(" limits: 0, {} ", len - 1));
@@ -647,19 +845,10 @@ pub(crate) fn navigation_controls(
             action = Some(NavAction::Last);
         }
         // silx `_playButton`: a checkable camera button with a popup menu.
-        let px = ui.text_style_height(&egui::TextStyle::Body);
-        let button = icons::icon_button_sized(
-            ui,
-            "camera",
-            px,
-            play.playing,
-            true,
-            "Display dataset movie.",
-        );
+        let (button, arrow) = play_split_button(ui, play.playing);
         if button.clicked() {
             play.set_playing(!play.playing);
         }
-        let arrow = icons::dropdown_arrow_button(ui, play.playing, "Play options", "");
         egui::Popup::menu(&arrow).show(|ui| {
             ui.horizontal(|ui| {
                 ui.label("FPS:")
@@ -1352,6 +1541,17 @@ fn shows_waiting_overlay(nav: &FrameNav, schedule: &LoadSchedule) -> bool {
 mod tests {
     use super::*;
     use crate::test_util::HeadlessRun;
+
+    #[test]
+    fn the_play_interval_is_truncated_to_whole_milliseconds() {
+        let play = |fps| PlayState {
+            fps,
+            ..PlayState::default()
+        };
+        assert_eq!(play(30).interval(), 0.033);
+        assert_eq!(play(7).interval(), 0.142);
+        assert_eq!(play(10).interval(), 0.1);
+    }
 
     fn frame(label: &str) -> Option<Frame> {
         Some(Frame::new(
