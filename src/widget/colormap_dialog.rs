@@ -1212,8 +1212,9 @@ impl ColormapDialog {
         let bars_bottom = rect.bottom() - strip_h - 2.0;
         let bars_h = (bars_bottom - rect.top()).max(1.0);
         let norm = self.normalization;
+        let (lo, hi) = histogram_view_range(dmin, dmax, vmin, vmax, norm);
         let x_of = |value: f64| -> f32 {
-            let t = histogram_axis_fraction(value, dmin, dmax, norm).unwrap_or(0.0);
+            let t = histogram_axis_fraction(value, lo, hi, norm).unwrap_or(0.0);
             rect.left() + t as f32 * rect.width()
         };
 
@@ -1242,7 +1243,7 @@ impl ColormapDialog {
         for s in 0..n {
             let fx0 = rect.left() + (s as f32 / n as f32) * rect.width();
             let fx1 = rect.left() + ((s + 1) as f32 / n as f32) * rect.width();
-            let value = histogram_axis_value((s as f64 + 0.5) / n as f64, dmin, dmax, norm);
+            let value = histogram_axis_value((s as f64 + 0.5) / n as f64, lo, hi, norm);
             let frac = histogram_axis_fraction(value, vmin, vmax, norm)
                 .unwrap_or(0.0)
                 .clamp(0.0, 1.0);
@@ -1260,7 +1261,7 @@ impl ColormapDialog {
         // vmin / vmax markers where they fall within the data range.
         let marker = egui::Stroke::new(1.0_f32, ui.visuals().text_color());
         for v in [vmin, vmax] {
-            if v >= dmin && v <= dmax {
+            if histogram_axis_fraction(v, lo, hi, norm).is_some() {
                 let x = x_of(v);
                 painter.line_segment(
                     [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
@@ -1272,8 +1273,7 @@ impl ColormapDialog {
         let gamma_pos = (self.normalization == Normalization::Gamma)
             .then(|| gamma_marker_position(vmin, vmax, self.gamma));
         if let Some(v) = gamma_pos
-            && v >= dmin
-            && v <= dmax
+            && histogram_axis_fraction(v, lo, hi, norm).is_some()
         {
             let x = x_of(v);
             painter.line_segment(
@@ -1286,7 +1286,7 @@ impl ColormapDialog {
         // marker follows the pointer and becomes a pinned bound.
         let value_at = |x: f32| {
             let t = f64::from(((x - rect.left()) / rect.width()).clamp(0.0, 1.0));
-            histogram_axis_value(t, dmin, dmax, norm)
+            histogram_axis_value(t, lo, hi, norm)
         };
         if response.drag_started()
             && let Some(p) = response.interact_pointer_pos()
@@ -1350,6 +1350,27 @@ fn histogram_axis_fraction(value: f64, lo: f64, hi: f64, norm: Normalization) ->
     }
     let span = hi - lo;
     Some(if span > 0.0 { (value - lo) / span } else { 0.0 })
+}
+
+/// The X extent of the histogram plot: the data range widened to the displayable
+/// colormap bounds (silx `_bound` over `_getDisplayableRange`), so a marker
+/// outside the histogram stays visible.
+fn histogram_view_range(
+    dmin: f64,
+    dmax: f64,
+    vmin: f64,
+    vmax: f64,
+    norm: Normalization,
+) -> (f64, f64) {
+    let displayable = |v: f64| v.is_finite() && (norm != Normalization::Log || v > 0.0);
+    let (mut lo, mut hi) = (dmin, dmax);
+    for v in [vmin, vmax] {
+        if displayable(v) {
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+    }
+    (lo, hi)
 }
 
 /// Inverse of [`histogram_axis_fraction`] over `[lo, hi]`.
@@ -1889,6 +1910,18 @@ mod tests {
         let again = ColormapDialog::new().with_colormap(&cmap);
         assert_eq!(again.name().as_deref(), Some("reversed gray"));
         assert!(!d.set_name("no such colormap"));
+    }
+
+    #[test]
+    fn histogram_view_spans_the_data_and_the_displayable_range() {
+        // silx `_bound` extends the plot to `[posMin, posMax]`, so a marker
+        // outside the histogram stays visible and draggable.
+        let v = |vmin, vmax, norm| histogram_view_range(2.0, 8.0, vmin, vmax, norm);
+        assert_eq!(v(4.0, 6.0, Normalization::Linear), (2.0, 8.0));
+        assert_eq!(v(-5.0, 20.0, Normalization::Linear), (-5.0, 20.0));
+        // A position <= 0 is not displayable on the log axis.
+        assert_eq!(v(-5.0, 20.0, Normalization::Log), (2.0, 20.0));
+        assert_eq!(v(0.5, 6.0, Normalization::Log), (0.5, 8.0));
     }
 
     #[test]
