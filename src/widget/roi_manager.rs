@@ -46,7 +46,7 @@ pub const CREATE_ROI_KINDS: [RoiDrawKind; 12] = [
     RoiDrawKind::HLine,
     RoiDrawKind::VLine,
     RoiDrawKind::Arc,
-    RoiDrawKind::HRange,
+    RoiDrawKind::VRange,
     RoiDrawKind::Band,
 ];
 
@@ -1456,5 +1456,17 @@ mod tests {
             coordinates < 120.0,
             "Coordinates takes what is left: {coordinates}"
         );
+    }
+    /// Every creation action carries a silx `ROI_CLASSES` icon (roi.py:373-386),
+    /// never the `add-shape-unknown` fallback.
+    #[test]
+    fn every_create_kind_has_a_silx_class_icon() {
+        for kind in CREATE_ROI_KINDS {
+            assert_ne!(
+                CreateRoiModeAction::new(kind).icon_name(),
+                "add-shape-unknown",
+                "{kind:?}"
+            );
+        }
     }
 }
