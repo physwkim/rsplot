@@ -46,7 +46,7 @@ pub const CREATE_ROI_KINDS: [RoiDrawKind; 12] = [
     RoiDrawKind::HLine,
     RoiDrawKind::VLine,
     RoiDrawKind::Arc,
-    RoiDrawKind::HRange,
+    RoiDrawKind::VRange,
     RoiDrawKind::Band,
 ];
 
@@ -294,9 +294,10 @@ impl RegionOfInterestTableWidget {
     /// The column headers (`RegionOfInterestTableWidget.__init__`).
     pub const HEADERS: [&'static str; 5] = ["Label", "Edit", "Kind", "Coordinates", ""];
 
-    /// Width of the Label column's name field (silx's Interactive section,
-    /// default 100 px with its checkbox).
-    const LABEL_WIDTH: f32 = 110.0;
+    /// Section widths of silx's table: Label is `Interactive` (the 100 px
+    /// default) and Edit / delete `ResizeToContents` (38 px measured).
+    const LABEL_SECTION: f32 = 100.0;
+    const BUTTON_SECTION: f32 = 38.0;
 
     /// The width left for the Coordinates column (silx `Stretch`): the panel's
     /// width minus the other columns, which size to their content.
@@ -312,17 +313,18 @@ impl RegionOfInterestTableWidget {
                 .x
         };
         let spacing = ui.spacing();
-        let (gap, check) = (spacing.item_spacing.x, spacing.interact_size.x);
+        let gap = spacing.item_spacing.x;
+        let edit = Self::BUTTON_SECTION - gap;
         let column = |header: &str, cells: &dyn Fn(&RoiTableRow) -> f32| {
             rows.iter().map(cells).fold(text_width(header), f32::max)
         };
         let kind = column("Kind", &|r| text_width(&r.kind));
-        let label = check + gap + Self::LABEL_WIDTH;
-        let remove = ui.spacing().interact_size.y;
+        let label = Self::LABEL_SECTION - gap;
+        let remove = Self::BUTTON_SECTION - gap;
         let gaps = gap * (Self::HEADERS.len() - 1) as f32;
         let bar = ui.spacing().scroll.allocated_width();
         let extra = if has_extra { 160.0 } else { 0.0 };
-        (ui.available_width() - label - check - kind - remove - gaps - bar - extra).max(40.0)
+        (ui.available_width() - label - edit - kind - remove - gaps - bar - extra).max(40.0)
     }
 
     /// The table content for `plot`'s ROIs.
@@ -369,6 +371,15 @@ impl RegionOfInterestTableWidget {
         // Cell origins per column / row, to draw the grid once the Grid has
         // laid its cells out.
         let (mut column_x, mut row_y) = (Vec::new(), Vec::new());
+        let mut header_bottom = 0.0;
+        let gap_x = ui.spacing().item_spacing.x;
+        let min_width = [
+            Self::LABEL_SECTION - gap_x,
+            Self::BUTTON_SECTION - gap_x,
+            0.0,
+            0.0,
+            Self::BUTTON_SECTION - gap_x,
+        ];
         let background = ui.painter().add(egui::Shape::Noop);
         let table = egui::ScrollArea::vertical()
             .max_height(200.0)
@@ -376,24 +387,36 @@ impl RegionOfInterestTableWidget {
                 egui::Grid::new("roi_manager_table")
                     .num_columns(Self::HEADERS.len() + usize::from(extra_header.is_some()))
                     .striped(true)
+                    .min_col_width(0.0)
                     .show(ui, |ui| {
                         row_y.push(ui.cursor().min.y);
-                        for h in Self::HEADERS {
-                            column_x.push(ui.label(h).rect.min.x);
+                        for (c, h) in Self::HEADERS.into_iter().enumerate() {
+                            let label = ui.scope(|ui| {
+                                ui.set_min_width(min_width[c]);
+                                ui.label(h)
+                            });
+                            column_x.push(label.response.rect.min.x);
                         }
                         if let Some(h) = extra_header {
                             column_x.push(ui.label(h).rect.min.x);
                         }
                         ui.end_row();
+                        header_bottom = ui.cursor().min.y;
                         for (index, row) in rows.iter().enumerate() {
                             row_y.push(ui.cursor().min.y);
                             let (mut visible, mut name) = (row.visible, row.name.clone());
                             let changed = ui
                                 .horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 2.0;
                                     let a = table_checkbox(ui, &mut visible).changed();
                                     let b = ui
                                         .add_sized(
-                                            [Self::LABEL_WIDTH, ui.spacing().interact_size.y],
+                                            [
+                                                min_width[0]
+                                                    - ui.spacing().interact_size.y
+                                                    - ui.spacing().item_spacing.x,
+                                                ui.spacing().interact_size.y,
+                                            ],
                                             egui::TextEdit::singleline(&mut name)
                                                 .hint_text("(unnamed)"),
                                         )
@@ -409,7 +432,11 @@ impl RegionOfInterestTableWidget {
                                 });
                             }
                             let mut editable = row.editable;
-                            if table_checkbox(ui, &mut editable).changed() {
+                            let edit = ui.scope(|ui| {
+                                ui.set_min_width(min_width[1]);
+                                table_checkbox(ui, &mut editable)
+                            });
+                            if edit.inner.changed() {
                                 edits.push(RoiTableEdit::Editable { index, editable });
                             }
                             ui.label(&row.kind);
@@ -464,10 +491,30 @@ impl RegionOfInterestTableWidget {
             .expand2(egui::vec2(gap.x / 2.0, 2.0));
         let mut shapes = vec![egui::Shape::rect_filled(frame, 0.0, egui::Color32::WHITE)];
         let grid = egui::Stroke::new(1.0, GRID_COLOR);
+        // Fusion `QHeaderView` section: gradient, separators, darker bottom line.
+        let bg = ui.visuals().panel_fill;
+        let rule = (header_bottom - gap.y / 2.0).floor() + 0.5;
+        let header = egui::Rect::from_min_max(
+            frame.min + egui::vec2(1.0, 1.0),
+            egui::pos2(frame.max.x - 1.0, rule),
+        );
+        shapes.push(icons::vertical_gradient(
+            header,
+            icons::scaled(bg, 105, 100),
+            icons::scaled(bg, 99, 100),
+        ));
         for &x in column_x.iter().skip(1) {
-            let x = (x - gap.x / 2.0).floor() + 0.5;
+            let x = (x - gap.x / 2.0).floor();
+            shapes.push(icons::vertical_gradient(
+                egui::Rect::from_min_max(
+                    egui::pos2(x, header.min.y),
+                    egui::pos2(x + 1.0, header.max.y),
+                ),
+                icons::scaled(bg, 88, 100),
+                icons::scaled(bg, 83, 100),
+            ));
             shapes.push(egui::Shape::line_segment(
-                [egui::pos2(x, frame.min.y), egui::pos2(x, frame.max.y)],
+                [egui::pos2(x + 0.5, rule), egui::pos2(x + 0.5, frame.max.y)],
                 grid,
             ));
         }
@@ -478,6 +525,10 @@ impl RegionOfInterestTableWidget {
                 grid,
             ));
         }
+        shapes.push(egui::Shape::line_segment(
+            [egui::pos2(frame.min.x, rule), egui::pos2(frame.max.x, rule)],
+            egui::Stroke::new(1.0, icons::scaled(bg, 100, 140)),
+        ));
         shapes.push(egui::Shape::rect_stroke(
             frame,
             0.0,
@@ -1225,6 +1276,10 @@ mod tests {
     }
     /// The shapes `RegionOfInterestTableWidget::ui` paints for one ROI, light theme.
     fn table_shapes() -> Vec<egui::Shape> {
+        table_shapes_at(500.0)
+    }
+
+    fn table_shapes_at(width: f32) -> Vec<egui::Shape> {
         let mut plot = test_plot();
         plot.add_roi(Roi::Rect {
             x: (1.0, 4.0),
@@ -1237,7 +1292,7 @@ mod tests {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(500.0, 300.0),
+                egui::vec2(width, 300.0),
             )),
             ..Default::default()
         };
@@ -1304,10 +1359,114 @@ mod tests {
     fn delete_button_is_framed() {
         let gradients = table_shapes()
             .into_iter()
-            .filter(
-                |s| matches!(s, egui::Shape::Mesh(m) if m.texture_id == egui::TextureId::default()),
-            )
+            .filter(|s| {
+                matches!(s, egui::Shape::Mesh(m)
+                    if m.texture_id == egui::TextureId::default()
+                        && m.calc_bounds().width() < 30.0
+                        && m.calc_bounds().width() > 10.0)
+            })
             .count();
         assert_eq!(gradients, 1);
+    }
+    /// Fusion's `QHeaderView` section, measured on silx's ROI table over window
+    /// 239: a vertical gradient (251 to 236), a gradient separator after every
+    /// section but the last (210 to 199) and a darker line (171) below.
+    #[test]
+    fn table_header_is_a_fusion_header_view() {
+        let shapes = table_shapes();
+        let meshes: Vec<_> = shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Mesh(m) if m.texture_id == egui::TextureId::default() => Some(m),
+                _ => None,
+            })
+            .collect();
+        let near = |c: egui::Color32, v: u8| c.r().abs_diff(v) <= 2;
+        let ends = |m: &egui::Mesh| {
+            let b = m.calc_bounds();
+            let at = |y: f32| {
+                m.vertices
+                    .iter()
+                    .find(|v| (v.pos.y - y).abs() < 0.01)
+                    .map(|v| v.color)
+                    .unwrap()
+            };
+            (at(b.min.y), at(b.max.y), b)
+        };
+        let sections: Vec<_> = meshes
+            .iter()
+            .map(|m| ends(m))
+            .filter(|(top, bottom, b)| b.width() > 100.0 && near(*top, 251) && near(*bottom, 236))
+            .collect();
+        assert_eq!(sections.len(), 1, "the header gradient");
+        let separators = meshes
+            .iter()
+            .map(|m| ends(m))
+            .filter(|(top, bottom, b)| b.width() < 2.0 && near(*top, 210) && near(*bottom, 199))
+            .count();
+        assert_eq!(separators, 4);
+        let under = shapes.iter().any(|s| match s {
+            egui::Shape::LineSegment { points, stroke } => {
+                stroke.color.r().abs_diff(171) <= 2
+                    && points[0].y == points[1].y
+                    && (points[1].x - points[0].x) > 100.0
+            }
+            _ => false,
+        });
+        assert!(under, "the line below the header");
+    }
+    /// silx `RegionOfInterestTableWidget` sections: Label Interactive (100 px),
+    /// Edit and the delete column sized to their content (38 px measured), Kind
+    /// to its text, Coordinates stretched over what is left.
+    #[test]
+    fn table_columns_have_the_silx_widths() {
+        let shapes = table_shapes_at(306.0);
+        let xs: Vec<f32> = shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::LineSegment { points, stroke }
+                    if stroke.color.r().abs_diff(188) <= 2 && points[0].x == points[1].x =>
+                {
+                    Some(points[0].x)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(xs.len(), 4);
+        let frame = shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Rect(r) if r.rect.width() > 100.0 && r.stroke.width > 0.0 => {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .unwrap();
+        let label = xs[0] - frame.min.x - 1.0;
+        let edit = xs[1] - xs[0];
+        let kind = xs[2] - xs[1];
+        let coordinates = xs[3] - xs[2];
+        let delete = frame.max.x - xs[3];
+        assert_eq!(
+            (label.round(), edit.round(), delete.round()),
+            (100.0, 38.0, 38.0)
+        );
+        assert!((40.0..90.0).contains(&kind), "{kind}");
+        assert!(
+            coordinates < 120.0,
+            "Coordinates takes what is left: {coordinates}"
+        );
+    }
+    /// Every creation action carries a silx `ROI_CLASSES` icon (roi.py:373-386),
+    /// never the `add-shape-unknown` fallback.
+    #[test]
+    fn every_create_kind_has_a_silx_class_icon() {
+        for kind in CREATE_ROI_KINDS {
+            assert_ne!(
+                CreateRoiModeAction::new(kind).icon_name(),
+                "add-shape-unknown",
+                "{kind:?}"
+            );
+        }
     }
 }
