@@ -2619,6 +2619,29 @@ mod tests {
         assert!((combo.width() - 98.0).abs() <= 0.5, "{combo:?}");
     }
 
+    /// The table is as wide as its columns (11 + 69 + 69 + 100 + 41 + 100 +
+    /// 78 + 108), so the horizontal scroll range reaches silx's last column.
+    #[test]
+    fn value_columns_follow_the_constraints_column_at_silx_offsets() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .build_ui(move |ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        let x = |label: &str| h.get_by_label(label).rect().min.x;
+        let min = x("Min/Parame") - x("Constraints");
+        let max = x("Max/Factor/Delta") - x("Min/Parame");
+        assert!((min - 100.0).abs() <= 1.5, "{min}");
+        assert!((max - 78.0).abs() <= 1.5, "{max}");
+    }
+
     /// silx's `FitConfigWidget` grid spaces its rows 6 px (Fusion layout
     /// spacing): the Function and Background labels are 31 px apart.
     #[test]
