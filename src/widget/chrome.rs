@@ -102,11 +102,6 @@ const EXTRA_AXIS_W: f32 = 52.0;
 const CBAR_INTERACTIVE_WIDTH: f32 = 175.0;
 // Width of a rotated axis label beside an extra axis.
 const LABEL_H: f32 = 16.0;
-// Least distance from the data area's top edge at which a Rect/HRange/VRange
-// ROI's name label is anchored: the 11 pt label row plus its 3 px padding, so
-// the label (drawn above its anchor) stays inside the area instead of over the
-// title gutter. See [`draw_roi`].
-const ROI_LABEL_INSET: f32 = 16.0;
 
 /// What the chrome lays out around the data area: the plot's margins, plus the
 /// interactive colorbar column and the extra axes.
@@ -1172,6 +1167,9 @@ pub struct RoiAppearance<'a> {
     /// Whether this ROI is the highlighted/current one: drawn with a thicker
     /// outline (silx highlight style `linewidth=2` vs the default `1`).
     pub selected: bool,
+    /// Whether the ROI is editable (silx `isEditable`); a range ROI hangs its
+    /// name from a different marker then.
+    pub editable: bool,
     /// Outline width in logical points; `None` uses the default (silx
     /// `RegionOfInterest.getLineWidth`). A `selected` ROI uses `max(width, 2)`
     /// (silx highlight `linewidth=2`).
@@ -1245,6 +1243,7 @@ fn roi_appearance(managed: &ManagedRoi, default_color: Color32) -> RoiAppearance
         color: Some(managed.color.unwrap_or(default_color)),
         name: (!managed.text().is_empty()).then_some(managed.text()),
         selected: managed.selected,
+        editable: managed.editable,
         line_width: Some(managed.line_width),
         line_style: Some(managed.line_style.to_line_style()),
         gap_color: managed.gap_color,
@@ -1402,15 +1401,13 @@ fn draw_roi_with_handles(
         }
     };
 
-    // A representative anchor (in screen pixels) used to place the name label.
-    let label_anchor: Option<Pos2> = match roi {
+    match roi {
         Roi::Point { x, y } => {
             let p = overlay_px(painter, t, *x, *y);
             if let Some(fc) = fill {
                 painter.circle_filled(p, 5.0, fc);
             }
             painter.circle_stroke(p, 5.0, Stroke::new(points_to_px(width), color));
-            Some(p)
         }
         Roi::Cross { center } => {
             // Full-span cross-hairs through the center (silx CrossROI markers).
@@ -1432,13 +1429,11 @@ fn draw_roi_with_handles(
                 &line_style,
                 gap_color,
             );
-            Some(p)
         }
         Roi::Line { start, end } => {
             let a = overlay_px(painter, t, start.0, start.1);
             let b = overlay_px(painter, t, end.0, end.1);
             draw_styled_line(painter, vec![a, b], color, width, &line_style, gap_color);
-            Some(a)
         }
         // Single full-span horizontal/vertical line (silx Horizontal/VerticalLineROI).
         Roi::HLine { y } => {
@@ -1452,7 +1447,6 @@ fn draw_roi_with_handles(
                 &line_style,
                 gap_color,
             );
-            Some(pos2(area.center().x, py))
         }
         Roi::VLine { x } => {
             let area = t.area;
@@ -1465,7 +1459,6 @@ fn draw_roi_with_handles(
                 &line_style,
                 gap_color,
             );
-            Some(pos2(px, area.top()))
         }
         Roi::Polygon { vertices } if !vertices.is_empty() => {
             let pts: Vec<Pos2> = vertices
@@ -1475,11 +1468,9 @@ fn draw_roi_with_handles(
             if let Some(fc) = fill {
                 fill_polygon(painter, &pts, fc);
             }
-            let anchor = pts.first().copied();
             outline(pts);
-            anchor
         }
-        Roi::Polygon { .. } => None, // empty polygon, skip
+        Roi::Polygon { .. } => {} // empty polygon, skip
         Roi::Circle { center, radius } => {
             // Center pixel and an X-axis perimeter pixel give the screen radius
             // (the transform may differ per axis, so derive from data points).
@@ -1499,9 +1490,8 @@ fn draw_roi_with_handles(
                 })
                 .collect();
             outline(pts);
-            Some(egui::pos2(c.x, c.y - rpx))
         }
-        Roi::Ellipse { center, .. } => {
+        Roi::Ellipse { .. } => {
             // silx's 27-point outline, mapped through the data→pixel transform
             // so non-uniform axis scaling is honored.
             let pts: Vec<Pos2> = roi
@@ -1513,14 +1503,7 @@ fn draw_roi_with_handles(
             if let Some(fc) = fill {
                 painter.add(egui::Shape::convex_polygon(pts.clone(), fc, Stroke::NONE));
             }
-            // Label anchor at the visual-top (min-y pixel) outline point.
-            let anchor = pts
-                .iter()
-                .copied()
-                .min_by(|a, b| a.y.total_cmp(&b.y))
-                .unwrap_or_else(|| overlay_px(painter, t, center.0, center.1));
             outline(pts);
-            Some(anchor)
         }
         Roi::Arc {
             center,
@@ -1542,8 +1525,6 @@ fn draw_roi_with_handles(
                 .map(|(x, y)| overlay_px(painter, t, x, y))
                 .collect();
             outline(pts);
-            // Label anchor at the top of the outer circle.
-            Some(overlay_px(painter, t, center.0, center.1 + outer))
         }
         Roi::Band {
             begin,
@@ -1565,8 +1546,6 @@ fn draw_roi_with_handles(
                         draw_styled_line(painter, line, color, width, &line_style, gap_color);
                     }
                 }
-                // Label anchor at the begin handle.
-                Some(overlay_px(painter, t, begin.0, begin.1))
             } else {
                 // BoundedMode (default): the four band corners form a convex
                 // quadrilateral (rotated rect).
@@ -1578,9 +1557,7 @@ fn draw_roi_with_handles(
                 if let Some(fc) = fill {
                     painter.add(egui::Shape::convex_polygon(pts.clone(), fc, Stroke::NONE));
                 }
-                let anchor = pts.first().copied();
                 outline(pts);
-                anchor
             }
         }
         _ => {
@@ -1595,14 +1572,8 @@ fn draw_roi_with_handles(
                 r.right_bottom(),
                 r.left_bottom(),
             ]);
-            // The label sits above the top edge, so a rect whose top is at the
-            // data area's top — every VRange, which spans the full height —
-            // would put it in the title gutter, over the title. Keep the anchor
-            // at least one label height inside the area.
-            let y = r.top().max(t.area.top() + ROI_LABEL_INSET);
-            Some(egui::pos2(r.center().x, y))
         }
-    };
+    }
 
     // Handle glyphs (silx `HandleBasedROI` markers): one per `roi.handles()`.
     // A PointROI's own symbol doubles as its handle (silx `PointROI` is a single
@@ -1611,24 +1582,70 @@ fn draw_roi_with_handles(
         draw_handle_glyphs(painter, t, handles, color, &[]);
     }
 
-    // silx puts the label on the ROI's label handle (`Roi::label_position`).
-    let label_anchor = roi
-        .label_position()
-        .map(|(x, y)| overlay_px(painter, t, x, y))
-        .or(label_anchor);
-    if let (Some(name), Some(anchor)) = (appearance.name.filter(|s| !s.is_empty()), label_anchor) {
+    // silx draws the name as the plain-text label of a marker in the ROI colour
+    // (no background), at the ROI's label handle or its line marker.
+    if let (Some(name), Some((attach, anchor))) = (
+        appearance.name.filter(|s| !s.is_empty()),
+        roi_label_placement(painter, roi, appearance.editable, t),
+    ) {
         draw_marker_label(
             painter,
             &MarkerLabel {
-                attach: anchor,
-                anchor: TextAnchor::Bottom,
+                attach,
+                anchor,
                 text: name,
                 color,
-                bg: Some(style.readout_bg),
+                bg: None,
                 font: None,
             },
-            (0.0, 3.0),
+            (3.0, 3.0),
         );
+    }
+}
+
+/// Where silx puts a ROI's name and how the text hangs from that point
+/// (`BackendOpenGL._renderItems` marker text): a label handle or point marker
+/// hangs below-right of its point (above-right when the Y axis is inverted); a
+/// horizontal line's marker sits above its right end; a vertical line's, and a
+/// vertical range's (`HorizontalRangeROI._updateText`: the min marker, or the
+/// centre marker while editable), at the right of its top end.
+fn roi_label_placement(
+    painter: &Painter,
+    roi: &Roi,
+    editable: bool,
+    t: &Transform,
+) -> Option<(Pos2, TextAnchor)> {
+    let area = t.area;
+    let px = |x: f64| overlay_px(painter, t, x, t.y.min).x;
+    let py = |y: f64| overlay_px(painter, t, t.x.min, y).y;
+    if let Some((x, y)) = roi.label_position() {
+        let anchor = if t.y.inverted {
+            TextAnchor::BottomLeft
+        } else {
+            TextAnchor::TopLeft
+        };
+        return Some((pos2(px(x), py(y)), anchor));
+    }
+    match roi {
+        Roi::HLine { y } => Some((pos2(area.right(), py(*y)), TextAnchor::BottomRight)),
+        Roi::VLine { x } => Some((pos2(px(*x), area.top()), TextAnchor::TopLeft)),
+        Roi::VRange { x } => {
+            let x = if editable {
+                (x.0 + x.1) * 0.5
+            } else {
+                x.0.min(x.1)
+            };
+            Some((pos2(px(x), area.top()), TextAnchor::TopLeft))
+        }
+        Roi::HRange { y } => {
+            let y = if editable {
+                (y.0 + y.1) * 0.5
+            } else {
+                y.0.min(y.1)
+            };
+            Some((pos2(area.right(), py(y)), TextAnchor::BottomRight))
+        }
+        _ => None,
     }
 }
 
@@ -3437,6 +3454,92 @@ mod tests {
             "silx draws no handle on a non-editable ROI"
         );
         assert!(squares(true) > 0);
+    }
+
+    #[test]
+    fn roi_name_is_plain_text_right_of_and_below_its_label_point() {
+        use crate::core::roi::ManagedRoi;
+        let mut m = ManagedRoi::new(Roi::Rect {
+            x: (0.2, 0.6),
+            y: (0.2, 0.5),
+        });
+        m.name = "Initial ROI".into();
+        let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+        let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+        let ctx = egui::Context::default();
+        let bg = Color32::from_gray(27);
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_rois(
+                ui.painter(),
+                &t,
+                std::slice::from_ref(&m),
+                Color32::RED,
+                &Style::new(Color32::WHITE, bg, None),
+            )
+        });
+        // Bottom-left corner of the rectangle on screen.
+        let (cx, cy) = (60.0 + 0.2 * 400.0, 320.0 - 0.2 * 300.0);
+        let text = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) => Some(t.pos),
+                _ => None,
+            })
+            .expect("label text");
+        assert!(
+            text.x >= cx + 3.0 && text.y >= cy + 3.0,
+            "{text:?} vs ({cx}, {cy})"
+        );
+        assert!(
+            !out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::epaint::Shape::Rect(r) if r.fill == bg)),
+            "silx's ROI label marker has no background"
+        );
+    }
+
+    #[test]
+    fn roi_label_placement_follows_each_silx_marker() {
+        let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+        let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+        let ctx = egui::Context::default();
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+            let at = |roi: Roi, editable: bool, t: &Transform| {
+                roi_label_placement(ui.painter(), &roi, editable, t)
+            };
+            assert_eq!(
+                at(Roi::HLine { y: 0.5 }, false, &t),
+                Some((pos2(460.0, 170.0), TextAnchor::BottomRight))
+            );
+            assert_eq!(
+                at(Roi::VLine { x: 0.5 }, false, &t),
+                Some((pos2(260.0, 20.0), TextAnchor::TopLeft))
+            );
+            let range = Roi::VRange { x: (0.5, 0.25) };
+            assert_eq!(
+                at(range.clone(), false, &t),
+                Some((pos2(160.0, 20.0), TextAnchor::TopLeft))
+            );
+            assert_eq!(
+                at(range, true, &t),
+                Some((pos2(210.0, 20.0), TextAnchor::TopLeft))
+            );
+            let rect = Roi::Rect {
+                x: (0.2, 0.6),
+                y: (0.2, 0.5),
+            };
+            assert_eq!(
+                at(rect.clone(), false, &t).map(|p| p.1),
+                Some(TextAnchor::TopLeft)
+            );
+            let mut inv = t;
+            inv.y.inverted = true;
+            assert_eq!(
+                at(rect, false, &inv).map(|p| p.1),
+                Some(TextAnchor::BottomLeft)
+            );
+        });
     }
 
     #[test]
