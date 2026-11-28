@@ -824,3 +824,28 @@ fn table_shows_zero_before_estimate_and_fit() {
         "estimation, fit value and sigma are 0 on every row"
     );
 }
+
+/// silx `Parameters` is a `QTableWidget` whose row header numbers the rows
+/// 1..n; the first column of the rsplot table does the same.
+#[test]
+fn table_numbers_its_rows_from_one() {
+    use egui_kittest::kittest::Queryable;
+    use std::{cell::RefCell, rc::Rc};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let fit = Rc::new(RefCell::new(FitWidget::new(1)));
+    let (x, y) = gaussian_curve();
+    fit.borrow_mut().set_data(&x, &y);
+    fit.borrow_mut()
+        .set_selected_choice(rsplot::FitModelChoice::Gaussians);
+    let rows = fit.borrow().parameter_names().len();
+    let h = open_fit_window(fit.clone());
+    for n in 1..=rows {
+        assert_eq!(
+            h.query_all_by_label(&n.to_string()).count(),
+            1,
+            "row header {n}"
+        );
+    }
+    assert_eq!(h.query_all_by_label(&(rows + 1).to_string()).count(), 0);
+}

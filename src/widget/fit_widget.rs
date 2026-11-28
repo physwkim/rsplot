@@ -265,6 +265,8 @@ const TABLE_COLUMNS: [usize; 5] = [0, 1, 2, 3, 4];
 
 /// One header row of a parameter table, then `end_row`.
 fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
+    // Corner above the row-number header.
+    ui.label("");
     for &c in columns {
         let (label, tip) = PARAMETER_HEADERS[c];
         ui.label(label).on_hover_text(tip);
@@ -1724,10 +1726,11 @@ impl FitWidget {
                         (u.len() >= n).then(|| &u[u.len() - n..])
                     });
                     egui::Grid::new("fit_params_grid")
-                        .num_columns(TABLE_COLUMNS.len())
+                        .num_columns(TABLE_COLUMNS.len() + 1)
                         .show(ui, |ui| {
                             parameters_header(ui, &TABLE_COLUMNS);
                             for (i, name) in names.iter().enumerate() {
+                                ui.label((i + 1).to_string());
                                 ui.label(name);
                                 match self.initial_params.as_mut() {
                                     Some(p0) if p0.len() == n => {
