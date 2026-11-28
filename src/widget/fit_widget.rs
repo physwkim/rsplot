@@ -2840,6 +2840,20 @@ mod tests {
         }
     }
 
+    /// silx `estimate_height_position_fwhm` forces a peak on flat data and its
+    /// quick `leastsq` refine raises LinAlgError "Singular matrix".
+    #[test]
+    fn estimate_on_flat_data_reports_the_singular_matrix() {
+        let mut fit = FitWidget::new(1);
+        let x: Vec<f64> = (0..100).map(f64::from).collect();
+        fit.set_data(&x, &[3.0; 100]);
+        fit.set_selected_choice(FitModelChoice::Gaussians);
+        fit.estimate_clicked();
+        assert_eq!(fit.status, "Estimate failed");
+        assert_eq!(fit.message_title(), Some("Estimate Error"));
+        assert_eq!(fit.message(), Some("Error on estimate: Singular matrix"));
+    }
+
     /// silx `leastsq` reports a singular normal matrix as LinAlgError.
     #[test]
     fn fit_from_zero_estimates_reports_the_singular_matrix() {

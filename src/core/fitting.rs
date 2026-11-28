@@ -3221,7 +3221,7 @@ pub fn estimate_multi_gaussian(
     // Forward Jacobian: the estimation micro-fit calls leastsq with silx's
     // default derivative mode (fittheories.py:411-419), unlike the runfit path.
     let yw: Vec<f64> = y.iter().zip(bg.iter()).map(|(&a, &b)| a - b).collect();
-    let fittedpar = leastsq_constrained(
+    let refined = leastsq_constrained(
         multi_gaussian_model,
         x,
         &yw,
@@ -3233,9 +3233,13 @@ pub fn estimate_multi_gaussian(
             sigma: None,
             left_derivative: false,
         },
-    )
-    .map(|r| r.parameters)
-    .unwrap_or(param);
+    );
+    let fittedpar = match refined {
+        Ok(r) => r.parameters,
+        // silx lets the LinAlgError of the refine's `inv` escape.
+        Err(FitError::SingularMatrix) => return None,
+        Err(_) => param,
+    };
 
     // Final constraints from the config flags (fittheories.py:420-452).
     let mut cons: Vec<Constraint> = Vec::with_capacity(fittedpar.len());
@@ -5240,10 +5244,20 @@ mod tests {
             estimate_multi_gaussian(&xs, &ys, 8.0, DEFAULT_FIT_SENSITIVITY, &off),
             Some((Vec::new(), Vec::new()))
         );
-        assert!(
-            estimate_multi_gaussian(&xs, &ys, 8.0, DEFAULT_FIT_SENSITIVITY, &Default::default())
-                .is_some()
-        );
+        // Forced peak on flat data: silx's quick refine raises "Singular
+        // matrix" (flat 1.0/3.0, zeros and a ramp all do).
+        for ys in [ys.clone(), vec![3.0; 100], vec![0.0; 100], xs.clone()] {
+            assert!(
+                estimate_multi_gaussian(
+                    &xs,
+                    &ys,
+                    8.0,
+                    DEFAULT_FIT_SENSITIVITY,
+                    &Default::default()
+                )
+                .is_none()
+            );
+        }
     }
 
     #[test]
@@ -5265,37 +5279,42 @@ mod tests {
 
     #[test]
     fn estimate_multi_gaussian_seeds_an_edge_adjacent_peak() {
-        // The estimator searches with silx's edge-padded FitTheories
-        // peak_search (fittheories.py:280-313): a peak whose apex sits on the
-        // last sample is seeded alongside the interior peak (the raw unpadded
-        // search never sees it fall, so it seeded only 1 peak before).
+        // Edge-padded peak_search (fittheories.py:280-313) seeds the peak near
+        // the last sample. Values are silx's FitTheories estimate (auto fwhm)
+        // for 100/40/8 + 80/c/8 on arange(100); c=99 and a fixed fwhm of 8 at
+        // c=98 raise LinAlgError "Singular matrix" in silx's quick refine.
         let xs = grid(100);
-        let ys: Vec<f64> = xs
-            .iter()
-            .map(|&x| {
-                gaussian_model(&[x], &[100.0, 40.0, 8.0, 0.0])[0]
-                    + gaussian_model(&[x], &[80.0, 99.0, 8.0, 0.0])[0]
-            })
-            .collect();
-        let (seeds, _) = estimate_multi_gaussian(
-            &xs,
-            &ys,
-            8.0,
-            DEFAULT_FIT_SENSITIVITY,
-            &FitConstraintFlags::default(),
-        )
-        .unwrap();
-        assert_eq!(seeds.len(), 6, "both peaks seeded, got {seeds:?}");
-        // One refined centre near 40, one near the right edge.
-        let centers: Vec<f64> = seeds.chunks(3).map(|c| c[1]).collect();
-        assert!(
-            centers.iter().any(|&c| (c - 40.0).abs() < 2.0),
-            "{centers:?}"
+        let make = |c: f64| -> Vec<f64> {
+            xs.iter()
+                .map(|&x| {
+                    gaussian_model(&[x], &[100.0, 40.0, 8.0, 0.0])[0]
+                        + gaussian_model(&[x], &[80.0, c, 8.0, 0.0])[0]
+                })
+                .collect()
+        };
+        let flags = FitConstraintFlags::default();
+        let estimate = |c: f64, fwhm: Option<f64>| {
+            let ys = make(c);
+            let f = fwhm.unwrap_or_else(|| crate::core::peaks::guess_fwhm(&ys));
+            estimate_multi_gaussian(&xs, &ys, f, DEFAULT_FIT_SENSITIVITY, &flags).map(|r| r.0)
+        };
+        let close = |got: Option<Vec<f64>>, want: [f64; 6]| {
+            let got = got.expect("estimate succeeds");
+            assert_eq!(got.len(), 6, "{got:?}");
+            for (g, w) in got.iter().zip(want) {
+                assert!((g - w).abs() < 1e-3, "{got:?} vs {want:?}");
+            }
+        };
+        close(
+            estimate(97.0, None),
+            [100.0, 40.0, 8.0, 23.583, 95.575, 3.725],
         );
-        assert!(
-            centers.iter().any(|&c| (c - 99.0).abs() < 2.0),
-            "{centers:?}"
+        close(
+            estimate(98.0, None),
+            [100.0, 40.0, 8.0, 13.206, 96.231, 2.931],
         );
+        assert!(estimate(99.0, None).is_none());
+        assert!(estimate(98.0, Some(8.0)).is_none());
     }
 
     #[test]
