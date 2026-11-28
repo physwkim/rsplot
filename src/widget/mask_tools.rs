@@ -737,8 +737,8 @@ pub(crate) fn pencil_rows(ui: &mut egui::Ui, size: &mut u32) {
     fusion_slider(ui, size, 1..=50, None).on_hover_text(TIP);
 }
 
-/// silx's Fusion `QSlider`: the groove is filled with the highlight colour
-/// left of the handle.
+/// silx's Fusion `QSlider`: a 6 px groove with a 1 px outline, grey right of
+/// the handle and filled with the highlight colour left of it.
 pub(crate) fn fusion_slider<N: egui::emath::Numeric>(
     ui: &mut egui::Ui,
     value: &mut N,
@@ -746,14 +746,56 @@ pub(crate) fn fusion_slider<N: egui::emath::Numeric>(
     step: Option<f64>,
 ) -> egui::Response {
     ui.scope(|ui| {
+        let (lo, hi) = (range.start().to_f64(), range.end().to_f64());
+        let bg = ui.visuals().panel_fill;
+        ui.spacing_mut().slider_rail_height = 6.0;
         ui.visuals_mut().selection.bg_fill = egui::Color32::from_rgb(67, 163, 224);
+        ui.visuals_mut().widgets.inactive.bg_fill = icons::scaled(bg, 217, 236);
         let mut slider = egui::Slider::new(value, range)
             .trailing_fill(true)
             .show_value(false);
         if let Some(step) = step {
             slider = slider.step_by(step);
         }
-        ui.add(slider)
+        let response = ui.add(slider);
+        let rect = response.rect;
+        let radius = rect.height() / 2.5;
+        let half_handle = match ui.visuals().handle_shape {
+            egui::style::HandleShape::Circle => radius,
+            egui::style::HandleShape::Rect { aspect_ratio } => radius * aspect_ratio,
+        };
+        let t = if hi > lo {
+            ((value.to_f64() - lo) / (hi - lo)) as f32
+        } else {
+            0.0
+        };
+        let handle_x = egui::lerp(
+            (rect.left() + half_handle)..=(rect.right() - half_handle),
+            t,
+        );
+        let cy = rect.center().y.round();
+        let rail = egui::Rect::from_min_max(
+            egui::pos2(rect.left(), cy - 3.0),
+            egui::pos2(rect.right(), cy + 3.0),
+        );
+        let outline = |color, clip: egui::Rect| {
+            ui.painter().with_clip_rect(clip).rect_stroke(
+                rail,
+                3.0,
+                egui::Stroke::new(1.0, color),
+                egui::StrokeKind::Inside,
+            );
+        };
+        let rail_y = rail.y_range();
+        outline(
+            icons::scaled(bg, 171, 236),
+            egui::Rect::from_x_y_ranges(handle_x..=rect.right(), rail_y),
+        );
+        outline(
+            egui::Color32::from_rgb(59, 143, 195),
+            egui::Rect::from_x_y_ranges(rect.left()..=handle_x, rail_y),
+        );
+        response
     })
     .inner
 }

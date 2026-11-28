@@ -367,3 +367,30 @@ fn mask_level_spin_box_is_45_by_24_with_left_text() {
         "{rows:?}"
     );
 }
+
+/// silx's Fusion slider groove is 6 px thick with a 1 px outline, grey right of
+/// the handle and blue left of it (measured on silx's mask dock).
+#[test]
+fn display_slider_groove_is_six_px_with_an_outline() {
+    let (mut h, _) = plot2d();
+    let img = h.render().expect("render");
+    let r = h
+        .get_all_by_role(egui::accesskit::Role::Slider)
+        .next()
+        .unwrap()
+        .rect();
+    let bg = img.get_pixel(r.min.x as u32 - 4, r.center().y as u32).0;
+    let rows_at = |x: u32| -> Vec<[u8; 4]> {
+        (r.center().y as u32 - 10..r.center().y as u32 + 10)
+            .map(|y| img.get_pixel(x, y).0)
+            .filter(|p| p != &bg)
+            .collect()
+    };
+    let right = rows_at((r.max.x - 12.0) as u32);
+    assert_eq!(right.len(), 6, "{right:?}");
+    // The outline row is darker than the groove interior.
+    assert!(right[0][0] < right[2][0], "{right:?}");
+    let left = rows_at((r.min.x + r.width() * 0.2) as u32);
+    assert_eq!(left.len(), 6, "{left:?}");
+    assert!(left[2][2] > left[2][0] + 80, "{left:?}");
+}
