@@ -277,6 +277,354 @@ impl PrintDialog {
     }
 }
 
+/// What the user chose in the geometry dialog (silx `QDialog.exec` result
+/// plus `getPrintGeometry`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PrintGeometryAction {
+    /// "Accept": the geometry the fields hold.
+    Accept(PrintGeometry),
+    /// "Dismiss" or the window close button.
+    Dismiss,
+}
+
+/// silx `PrintGeometryDialog`: units, offsets, size and the aspect-ratio
+/// check box, with Accept / Dismiss. The dialog only reports the choice; the
+/// owner validates and stores the geometry (silx `_setPrintConfiguration`).
+pub struct PrintGeometryDialog {
+    open: bool,
+    units: PrintUnits,
+    x_offset: String,
+    y_offset: String,
+    width: String,
+    height: String,
+    keep_aspect_ratio: bool,
+    win: crate::widget::detached::DetachedWindow,
+}
+
+impl Default for PrintGeometryDialog {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Python's `"%s" % float(v)`.
+fn float_text(v: f32) -> String {
+    format!("{v:?}")
+}
+
+/// silx `FloatEdit.value`: unparsable text is 0.0 (and is rewritten as such).
+fn float_value(text: &mut String) -> f32 {
+    let v = text.trim().parse::<f32>().ok().filter(|v| v.is_finite());
+    let v = v.unwrap_or(0.0);
+    if text.trim().parse::<f32>() != Ok(v) {
+        *text = float_text(v);
+    }
+    v
+}
+
+impl PrintGeometryDialog {
+    /// A closed dialog holding silx's default geometry.
+    pub fn new() -> Self {
+        let mut dlg = Self {
+            open: false,
+            units: PrintUnits::Page,
+            x_offset: String::new(),
+            y_offset: String::new(),
+            width: String::new(),
+            height: String::new(),
+            keep_aspect_ratio: true,
+            win: crate::widget::detached::DetachedWindow::new(
+                egui::Id::new("rsplot_print_geometry_dialog"),
+                vec2(300.0, 150.0),
+            ),
+        };
+        dlg.set_print_geometry(&PrintGeometry::default());
+        dlg
+    }
+
+    /// Whether the dialog is open.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Open the dialog on `geometry` (silx `setPrintGeometry` then `exec`).
+    pub fn open_with(&mut self, geometry: &PrintGeometry) {
+        self.set_print_geometry(geometry);
+        self.open = true;
+    }
+
+    /// silx `setPrintGeometry`; a missing width or height shows 0.0.
+    pub fn set_print_geometry(&mut self, g: &PrintGeometry) {
+        self.units = g.units;
+        self.x_offset = float_text(g.x_offset);
+        self.y_offset = float_text(g.y_offset);
+        self.width = float_text(g.width.unwrap_or(0.0));
+        self.height = float_text(g.height.unwrap_or(0.0));
+        self.keep_aspect_ratio = g.keep_aspect_ratio;
+    }
+
+    /// silx `getPrintGeometry`: the width and height are always set.
+    pub fn print_geometry(&mut self) -> PrintGeometry {
+        PrintGeometry {
+            x_offset: float_value(&mut self.x_offset),
+            y_offset: float_value(&mut self.y_offset),
+            width: Some(float_value(&mut self.width)),
+            height: Some(float_value(&mut self.height)),
+            units: self.units,
+            keep_aspect_ratio: self.keep_aspect_ratio,
+        }
+    }
+
+    /// The dialog's fields and buttons; the choice made this frame.
+    fn ui(&mut self, ui: &mut egui::Ui) -> Option<PrintGeometryAction> {
+        ui.vertical_centered(|ui| ui.label("Units"));
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut self.units, PrintUnits::Page, "Page");
+            ui.radio_value(&mut self.units, PrintUnits::Inch, "Inches");
+            ui.radio_value(&mut self.units, PrintUnits::Cm, "Centimeters");
+        });
+        egui::Grid::new("print_geometry_fields").show(ui, |ui| {
+            for (label, text) in [
+                ("X Offset:", &mut self.x_offset),
+                ("Y Offset:", &mut self.y_offset),
+            ] {
+                ui.label(label);
+                ui.add(egui::TextEdit::singleline(text).desired_width(70.0));
+            }
+            ui.end_row();
+            for (label, text) in [("Width:", &mut self.width), ("Height:", &mut self.height)] {
+                ui.label(label);
+                ui.add(egui::TextEdit::singleline(text).desired_width(70.0));
+            }
+            ui.end_row();
+        });
+        ui.checkbox(&mut self.keep_aspect_ratio, "Keep screen aspect ratio");
+        let mut action = None;
+        ui.horizontal(|ui| {
+            if ui.button("Accept").clicked() {
+                action = Some(PrintGeometryAction::Accept(self.print_geometry()));
+            }
+            if ui.button("Dismiss").clicked() {
+                action = Some(PrintGeometryAction::Dismiss);
+            }
+        });
+        action
+    }
+
+    /// Render the dialog (when open) and report the choice this frame.
+    /// Accept, Dismiss and the window close button all close it.
+    pub fn show(&mut self, ctx: &egui::Context) -> Option<PrintGeometryAction> {
+        if !self.open {
+            return None;
+        }
+        let mut action = None;
+        let pos = self.win.position(ctx);
+        let id = self.win.id();
+        let size = self.win.size();
+        let signals = crate::widget::detached::show_detached(
+            ctx,
+            id,
+            "Set print size preferences",
+            size,
+            pos,
+            |ui| action = self.ui(ui),
+        );
+        let mut open = self.open;
+        self.win.apply_signals(&signals, &mut open);
+        if !open && action.is_none() {
+            action = Some(PrintGeometryAction::Dismiss);
+        }
+        self.open = open && action.is_none();
+        action
+    }
+}
+
+const INVALID_PRINT_SIZE: &str = "Invalid print size";
+/// rsplot only: silx's `saveGraph` has no failure path.
+const GRAB_FAILED: &str = "Unable to grab the plot";
+
+/// A print preview several tool buttons feed (silx
+/// `SingletonPrintPreviewDialog`).
+pub type SharedPrintPreview = std::rc::Rc<std::cell::RefCell<crate::PrintPreview>>;
+
+thread_local! {
+    static SINGLETON_PREVIEW: SharedPrintPreview = SharedPrintPreview::default();
+}
+
+/// silx `PrintPreviewToolButton`: a menu with "Print geometry" (opens the
+/// [`PrintGeometryDialog`]) and "Print preview" (sends the plot to the
+/// preview). [`Self::singleton`] is silx `SingletonPrintPreviewToolButton`:
+/// every such button feeds one shared preview.
+///
+/// The page is the preview's own; silx's `ensurePrinterIsSet` (a Qt printer
+/// chooser) has no analogue, the preview's page preset plays that part.
+pub struct PrintPreviewToolButton {
+    preview: SharedPrintPreview,
+    geometry: PrintGeometry,
+    geometry_dialog: PrintGeometryDialog,
+    title: Option<String>,
+    comment: Option<(String, crate::CommentPosition)>,
+    /// The "Invalid print size" message box, while shown.
+    warning: Option<(&'static str, String)>,
+}
+
+impl Default for PrintPreviewToolButton {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PrintPreviewToolButton {
+    /// A button with its own preview.
+    pub fn new() -> Self {
+        Self::with_preview(SharedPrintPreview::default())
+    }
+
+    /// A button feeding the preview shared by all singleton buttons.
+    pub fn singleton() -> Self {
+        Self::with_preview(SINGLETON_PREVIEW.with(SharedPrintPreview::clone))
+    }
+
+    fn with_preview(preview: SharedPrintPreview) -> Self {
+        Self {
+            preview,
+            geometry: PrintGeometry::default(),
+            geometry_dialog: PrintGeometryDialog::new(),
+            title: None,
+            comment: None,
+            warning: None,
+        }
+    }
+
+    /// The preview this button sends to.
+    pub fn preview(&self) -> &SharedPrintPreview {
+        &self.preview
+    }
+
+    /// The geometry the plot is placed with (silx `_printGeometry`).
+    pub fn print_geometry(&self) -> &PrintGeometry {
+        &self.geometry
+    }
+
+    /// silx `getTitle`: the title printed above the plot.
+    pub fn set_title(&mut self, title: Option<String>) {
+        self.title = title;
+    }
+
+    /// silx `getCommentAndPosition`: the legend printed below the plot.
+    pub fn set_comment(&mut self, comment: Option<(String, crate::CommentPosition)>) {
+        self.comment = comment;
+    }
+
+    /// The text of the "Invalid print size" message box, while it is shown.
+    pub fn warning(&self) -> Option<&str> {
+        self.warning.as_ref().map(|(_, text)| text.as_str())
+    }
+
+    /// The title of the message box [`Self::warning`] is shown in.
+    pub fn warning_title(&self) -> Option<&'static str> {
+        self.warning.as_ref().map(|(title, _)| *title)
+    }
+
+    /// The tail of silx `_setPrintConfiguration`: keep `geometry` only when
+    /// the page fits it, else show the "Invalid print size" warning.
+    pub fn apply_print_geometry(&mut self, geometry: PrintGeometry) {
+        match self.preview.borrow().check_print_geometry(&geometry) {
+            Ok(()) => self.geometry = geometry,
+            Err(e) => self.warning = Some((INVALID_PRINT_SIZE, e)),
+        }
+    }
+
+    /// silx `_plotToPrintPreview`: snapshot `plot`, add it to the preview in
+    /// this button's geometry and show the preview. A geometry the page does
+    /// not fit shows the warning instead.
+    pub fn send_plot(&mut self, plot: &crate::widget::high_level::PlotWidget) {
+        let size = plot.plot_bounds_in_pixels().map_or(
+            crate::widget::high_level::DEFAULT_SAVE_SIZE,
+            |r| {
+                (
+                    r.width().round().max(1.0) as u32,
+                    r.height().round().max(1.0) as u32,
+                )
+            },
+        );
+        let (w, h, rgba) = match plot.grab_rgba(size) {
+            Ok(img) => img,
+            Err(e) => {
+                self.warning = Some((GRAB_FAILED, format!("Unable to grab the plot: {e}")));
+                return;
+            }
+        };
+        let (comment, position) = self
+            .comment
+            .clone()
+            .unwrap_or((String::new(), crate::CommentPosition::Center));
+        let mut preview = self.preview.borrow_mut();
+        let sent = preview.add_plot_image(
+            rgba,
+            w,
+            h,
+            (self.title.clone().unwrap_or_default(), comment, position),
+            &self.geometry,
+        );
+        match sent {
+            Ok(()) => preview.set_open(true),
+            Err(e) => self.warning = Some((INVALID_PRINT_SIZE, e)),
+        }
+    }
+
+    /// The button with its menu, and the dialogs it opens.
+    pub fn ui(&mut self, ui: &mut egui::Ui, plot: &crate::widget::high_level::PlotWidget) {
+        let mut send = false;
+        let mut configure = false;
+        ui.menu_button("Print preview", |ui| {
+            if ui
+                .button("Print geometry")
+                .on_hover_text(
+                    "Define a print geometry prior to sending the plot to the print preview dialog",
+                )
+                .clicked()
+            {
+                configure = true;
+                ui.close();
+            }
+            if ui
+                .button("Print preview")
+                .on_hover_text("Send plot to the print preview dialog")
+                .clicked()
+            {
+                send = true;
+                ui.close();
+            }
+        });
+        if configure {
+            self.geometry_dialog.open_with(&self.geometry);
+        }
+        if send {
+            self.send_plot(plot);
+        }
+        if let Some(PrintGeometryAction::Accept(g)) = self.geometry_dialog.show(ui.ctx()) {
+            self.apply_print_geometry(g);
+        }
+        if let Some((title, text)) = self.warning.clone() {
+            let mut open = true;
+            egui::Window::new(title)
+                .open(&mut open)
+                .collapsible(false)
+                .show(ui.ctx(), |ui| {
+                    ui.label(text);
+                    if ui.button("OK").clicked() {
+                        self.warning = None;
+                    }
+                });
+            if !open {
+                self.warning = None;
+            }
+        }
+        self.preview.borrow_mut().show(ui.ctx());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,6 +716,177 @@ mod tests {
             let r = vb(g, (800.0, 1000.0), 0.5).unwrap();
             assert_eq!(r.size(), vec2(720.0, 900.0));
         }
+    }
+
+    #[test]
+    fn geometry_dialog_round_trips_and_reads_text_like_floatedit() {
+        let mut d = PrintGeometryDialog::new();
+        assert_eq!(d.print_geometry(), PrintGeometry::default());
+        let g = PrintGeometry {
+            x_offset: 1.5,
+            y_offset: 2.0,
+            width: Some(3.0),
+            height: Some(4.25),
+            units: PrintUnits::Cm,
+            keep_aspect_ratio: false,
+        };
+        d.set_print_geometry(&g);
+        assert_eq!(d.x_offset, "1.5");
+        assert_eq!(d.y_offset, "2.0");
+        assert_eq!(d.print_geometry(), g);
+        d.width = "abc".into();
+        assert_eq!(d.print_geometry().width, Some(0.0));
+        assert_eq!(d.width, "0.0");
+        // A missing size shows as 0.0, which print_view_box treats as unset.
+        d.set_print_geometry(&PrintGeometry { width: None, ..g });
+        assert_eq!(d.print_geometry().width, Some(0.0));
+    }
+
+    fn click_in_geometry_dialog(d: &mut PrintGeometryDialog, label: &str) -> PrintGeometryAction {
+        use egui_kittest::kittest::Queryable;
+        let mut got = None;
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            if let Some(a) = d.ui(ui) {
+                got = Some(a);
+            }
+        });
+        h.get_by_label(label).click();
+        h.run();
+        drop(h);
+        got.expect("the button reports its choice")
+    }
+
+    #[test]
+    fn geometry_dialog_accept_reports_the_edited_geometry() {
+        let mut d = PrintGeometryDialog::new();
+        d.open_with(&PrintGeometry::default());
+        d.x_offset = "0.25".into();
+        d.units = PrintUnits::Inch;
+        let want = PrintGeometry {
+            x_offset: 0.25,
+            units: PrintUnits::Inch,
+            ..PrintGeometry::default()
+        };
+        assert_eq!(
+            click_in_geometry_dialog(&mut d, "Accept"),
+            PrintGeometryAction::Accept(want)
+        );
+    }
+
+    #[test]
+    fn geometry_dialog_dismiss_and_closed_state() {
+        let mut d = PrintGeometryDialog::new();
+        assert!(d.show(&egui::Context::default()).is_none());
+        d.open_with(&PrintGeometry::default());
+        assert_eq!(
+            click_in_geometry_dialog(&mut d, "Dismiss"),
+            PrintGeometryAction::Dismiss
+        );
+    }
+
+    fn plot_widget() -> crate::widget::high_level::PlotWidget {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        let mut plot = crate::widget::high_level::PlotWidget::new(&rs, 0);
+        plot.add_curve(&[1.0, 2.0, 3.0], &[10.0, 20.0, 30.0], egui::Color32::RED);
+        // One frame, so the scene is on the GPU for the readback.
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            plot.show(ui);
+        });
+        h.run();
+        drop(h);
+        plot
+    }
+
+    #[test]
+    fn send_plot_adds_it_to_the_preview_in_the_buttons_geometry() {
+        let plot = plot_widget();
+        let mut b = PrintPreviewToolButton::new();
+        b.set_title(Some("T".into()));
+        b.apply_print_geometry(PrintGeometry {
+            keep_aspect_ratio: false,
+            ..PrintGeometry::default()
+        });
+        b.send_plot(&plot);
+        assert_eq!(b.warning(), None);
+        let preview = b.preview().borrow();
+        assert_eq!(preview.item_count(), 1);
+        assert!(preview.is_open());
+        assert!(!preview.item_keeps_ratio(0));
+    }
+
+    #[test]
+    fn the_print_geometry_entry_opens_the_geometry_dialog() {
+        use egui_kittest::kittest::Queryable;
+        let plot = plot_widget();
+        let mut b = PrintPreviewToolButton::new();
+        let mut h = egui_kittest::Harness::new_ui(|ui| b.ui(ui, &plot));
+        h.get_by_label("Print preview").click();
+        h.run();
+        h.get_by_label("Print geometry").click();
+        h.run();
+        drop(h);
+        assert!(b.geometry_dialog.is_open());
+    }
+
+    #[test]
+    fn a_failed_grab_is_not_an_invalid_print_size() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        // Never drawn: no GPU data, so the readback fails.
+        let plot = crate::widget::high_level::PlotWidget::new(&rs, 0);
+        let mut b = PrintPreviewToolButton::new();
+        b.send_plot(&plot);
+        assert!(b.warning().unwrap().starts_with("Unable to grab"));
+        assert_eq!(b.warning_title(), Some("Unable to grab the plot"));
+    }
+
+    #[test]
+    fn an_unfit_geometry_warns_and_is_not_kept() {
+        let mut b = PrintPreviewToolButton::new();
+        b.apply_print_geometry(PrintGeometry {
+            width: Some(0.95),
+            ..PrintGeometry::default()
+        });
+        assert!(b.warning().unwrap().starts_with("Available width"));
+        assert_eq!(*b.print_geometry(), PrintGeometry::default());
+    }
+
+    #[test]
+    fn a_stale_geometry_warns_when_sending_after_a_page_change() {
+        let plot = plot_widget();
+        let mut b = PrintPreviewToolButton::new();
+        b.apply_print_geometry(PrintGeometry {
+            width: Some(8.0),
+            height: Some(10.0),
+            units: PrintUnits::Inch,
+            keep_aspect_ratio: false,
+            x_offset: 0.0,
+            y_offset: 0.0,
+        });
+        assert_eq!(b.warning(), None);
+        b.preview().borrow_mut().set_page_size(400, 500);
+        b.send_plot(&plot);
+        assert!(b.warning().is_some());
+        assert_eq!(b.preview().borrow().item_count(), 0);
+    }
+
+    #[test]
+    fn singleton_buttons_share_one_preview_and_plain_ones_do_not() {
+        let (a, b) = (
+            PrintPreviewToolButton::singleton(),
+            PrintPreviewToolButton::singleton(),
+        );
+        assert!(std::rc::Rc::ptr_eq(a.preview(), b.preview()));
+        let (c, d) = (PrintPreviewToolButton::new(), PrintPreviewToolButton::new());
+        assert!(!std::rc::Rc::ptr_eq(c.preview(), d.preview()));
+        assert!(!std::rc::Rc::ptr_eq(a.preview(), c.preview()));
     }
 
     #[test]

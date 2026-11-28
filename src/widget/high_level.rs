@@ -789,7 +789,7 @@ pub type RulerFormat = Box<dyn Fn([f64; 2], [f64; 2]) -> String>;
 /// Default figure resolution used by the toolbar Save button when no explicit
 /// size is supplied (silx saves at the widget's pixel size; the toolbar has no
 /// data-area handle here, so it uses a fixed default).
-const DEFAULT_SAVE_SIZE: (u32, u32) = (1024, 768);
+pub(crate) const DEFAULT_SAVE_SIZE: (u32, u32) = (1024, 768);
 
 /// Order two axis bounds so the result is `(min, max)`, mirroring silx
 /// `LimitsToolBar._xFloatEditChanged`'s swap when the user types `max < min`.
@@ -10907,6 +10907,20 @@ impl PlotWidget {
         Ok(true)
     }
 
+    /// A `size` pixel snapshot of the figure as `(width, height, RGBA8)`: the
+    /// one owner of the figure-to-pixels readback behind the clipboard copy
+    /// and the print preview (silx `PlotWidget.grab`).
+    pub fn grab_rgba(&self, size: (u32, u32)) -> Result<(u32, u32, Vec<u8>), SaveError> {
+        // save_graph is the only public figure-encoding entry point (it
+        // writes a PNG file).
+        let mut path = std::env::temp_dir();
+        path.push(format!("rsplot-grab-{}.png", std::process::id()));
+        let saved = self.save_graph(&path, size);
+        let png = saved.and_then(|()| Ok(std::fs::read(&path)?));
+        let _ = std::fs::remove_file(&path);
+        Ok(crate::widget::actions::io::decode_png_to_rgba(&png?)?)
+    }
+
     /// Copy a `size` pixel snapshot of the figure to the system clipboard as an
     /// image (silx `CopyAction`, which renders the plot to a bitmap and calls
     /// `QApplication.clipboard().setImage`).
@@ -10920,17 +10934,9 @@ impl PlotWidget {
     /// untested native shims; the PNG-decode and RGBA-shaping logic between them
     /// is unit-tested.
     pub fn copy_to_clipboard(&self, size: (u32, u32)) -> Result<bool, SaveError> {
-        use crate::widget::actions::io::{decode_png_to_rgba, rgba_to_clipboard_image};
+        use crate::widget::actions::io::rgba_to_clipboard_image;
 
-        // Render the figure to a temp PNG, then read it back. save_graph is the
-        // only public figure-encoding entry point (it writes a PNG file).
-        let mut path = std::env::temp_dir();
-        path.push(format!("rsplot-copy-{}.png", std::process::id()));
-        self.save_graph(&path, size)?;
-        let png = std::fs::read(&path)?;
-        let _ = std::fs::remove_file(&path);
-
-        let (w, h, rgba) = decode_png_to_rgba(&png)?;
+        let (w, h, rgba) = self.grab_rgba(size)?;
         let Some(image) = rgba_to_clipboard_image(&rgba, w, h) else {
             return Err(SaveError::Readback("clipboard image shaping failed".into()));
         };

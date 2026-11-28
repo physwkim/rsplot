@@ -713,3 +713,64 @@ fn fitted_all(fit: &FitWidget) -> Vec<f64> {
         .parameters
         .clone()
 }
+
+#[test]
+fn background_dialog_previews_the_fit_range() {
+    // silx `FitWidget.setData` hands `xmin`/`xmax` to every `BackgroundDialog`.
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let (plot, handle) = zoomed_line_plot(&rs);
+    let mut fit = FitWidget::new(&rs, 1);
+    assert!(plot.set_fit_target(&mut fit, handle));
+    let range = fit.fit_range().expect("range seeded from the view window");
+    fit.open_background_dialog();
+    assert_eq!(fit.background_dialog().widget().xlimits(), Some(range));
+}
+
+/// silx `FitWidget.__configureGui` ends in `__initialParameters`, so closing
+/// a configuration dialog empties the parameter table whichever button did it.
+#[test]
+fn closing_a_configuration_dialog_empties_the_parameter_table() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let fit = Rc::new(RefCell::new(FitWidget::new(&rs, 1)));
+    fit.borrow_mut().set_open(true);
+    let ui_fit = fit.clone();
+    let mut harness = Harness::builder()
+        .with_size(rsplot::egui::vec2(700.0, 900.0))
+        .build_ui(move |ui| ui_fit.borrow_mut().show(ui.ctx()));
+    harness.run();
+
+    for (nth, button) in [(0, "Cancel"), (0, "OK")] {
+        fit.borrow_mut().set_initial_params(Some(vec![1.0, 2.0]));
+        harness
+            .query_all_by_label("Configure…")
+            .nth(nth)
+            .unwrap()
+            .click();
+        harness.run();
+        harness.get_by_label(button).click();
+        harness.run();
+        assert_eq!(fit.borrow().initial_params(), None, "{button} on FitConfig");
+    }
+
+    fit.borrow_mut()
+        .set_fit_background(rsplot::Background::Strip);
+    for button in ["Cancel", "OK"] {
+        fit.borrow_mut().set_initial_params(Some(vec![1.0, 2.0]));
+        harness
+            .query_all_by_label("Configure…")
+            .nth(1)
+            .unwrap()
+            .click();
+        harness.run();
+        assert!(fit.borrow().background_dialog_is_open());
+        harness.get_by_label(button).click();
+        harness.run();
+        assert_eq!(fit.borrow().initial_params(), None, "{button} on Strip");
+    }
+}

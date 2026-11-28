@@ -819,7 +819,7 @@ impl<T> std::ops::DerefMut for StackList<T> {
 }
 
 impl Plot {
-    /// Create a plot with the given id, silx's white data background, unit limits,
+    /// Create a plot with the given id, silx's white data background, silx's 0..100 limits,
     /// no margins, and no colorbar.
     pub fn new(id: PlotId) -> Self {
         Self {
@@ -827,7 +827,7 @@ impl Plot {
             data_background: Color32::WHITE,
             curve_cycle: CurveColorCycle::default(),
             background: Color32::WHITE,
-            limits: (0.0, 1.0, 0.0, 1.0),
+            limits: (0.0, 100.0, 0.0, 100.0),
             margins: Margins::ZERO,
             colormap: None,
             colorbar_empty: false,
@@ -1925,6 +1925,12 @@ mod tests {
         // no grid until the user toggles `GridAction`.
         assert_eq!(Plot::new(0).grid, GraphGrid::None);
         assert_eq!(GraphGrid::default(), GraphGrid::None);
+    }
+
+    #[test]
+    fn a_new_plot_starts_at_silx_default_limits() {
+        // silx PlotWidget.__init__: setGraphXLimits(0, 100), setGraphYLimits(0, 100).
+        assert_eq!(Plot::new(0).limits, (0.0, 100.0, 0.0, 100.0));
     }
 
     #[test]

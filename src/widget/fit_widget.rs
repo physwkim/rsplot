@@ -1694,7 +1694,7 @@ impl FitWidget {
             self.background,
             &self.background_config,
         ));
-        widget.set_data(self.x_data.clone(), self.y_data.clone(), None);
+        widget.set_data(self.x_data.clone(), self.y_data.clone(), self.fit_range);
         dialog.open();
     }
 
@@ -1735,10 +1735,19 @@ impl FitWidget {
                 self.fit_flags = draft.flags;
                 self.background_config = draft.background;
                 self.config_dialog = None;
+                self.clear_estimate();
             }
-            Some(false) => self.config_dialog = None,
+            Some(false) => {
+                self.config_dialog = None;
+                self.clear_estimate();
+            }
             None => {}
         }
+    }
+
+    /// The strip/snip parameter dialog.
+    pub fn background_dialog(&self) -> &crate::widget::background_widget::BackgroundDialog {
+        &self.background_dialog
     }
 
     /// Whether the strip/snip parameter dialog is open.
@@ -1749,8 +1758,13 @@ impl FitWidget {
     /// Draw the dialog and adopt its parameters when accepted.
     fn show_background_dialog(&mut self, ctx: &egui::Context) {
         use crate::widget::background_widget::BackgroundDialogResult;
-        if let Some(BackgroundDialogResult::Accepted(p)) = self.background_dialog.show(ctx) {
-            self.background = adopt_background_params(p, &mut self.background_config);
+        match self.background_dialog.show(ctx) {
+            Some(BackgroundDialogResult::Accepted(p)) => {
+                self.background = adopt_background_params(p, &mut self.background_config);
+                self.clear_estimate();
+            }
+            Some(BackgroundDialogResult::Rejected) => self.clear_estimate(),
+            None => {}
         }
     }
 
