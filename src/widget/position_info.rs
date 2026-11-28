@@ -309,13 +309,8 @@ impl PositionInfo {
                             .font(crate::widget::plot_font::bold_font_id(ui.ctx(), size))
                             .color(text_color),
                     );
-                    // `_PositionInfoLabel.sizeHint`: at least 14 `#` wide.
                     let font = egui::TextStyle::Body.resolve(ui.style());
-                    let min_width = ui
-                        .painter()
-                        .layout_no_wrap("#".repeat(14), font, egui::Color32::BLACK)
-                        .size()
-                        .x;
+                    let min_width = value_box_width(ui, &font, &value);
                     let size = egui::vec2(min_width, ui.spacing().interact_size.y);
                     ui.allocate_ui_with_layout(
                         size,
@@ -333,6 +328,26 @@ impl PositionInfo {
             });
         });
     }
+}
+
+/// `_PositionInfoLabel.sizeHint` (PositionInfo.py:36): the wider of the
+/// text and `QFontMetrics.boundingRect("##############")`, which is the ink
+/// extent of 14 `#`, not their advance.
+pub(crate) fn value_box_width(ui: &egui::Ui, font: &egui::FontId, value: &str) -> f32 {
+    let layout = |text: String| {
+        ui.painter()
+            .layout_no_wrap(text, font.clone(), egui::Color32::BLACK)
+    };
+    let hashes = layout("#".repeat(14));
+    let glyphs = &hashes.rows[0].glyphs;
+    let ink = glyphs
+        .last()
+        .zip(glyphs.first())
+        .map_or(0.0, |(last, first)| {
+            last.pos.x + last.uv_rect.offset.x + last.uv_rect.size.x
+                - (first.pos.x + first.uv_rect.offset.x)
+        });
+    layout(value.to_owned()).size().x.max(ink)
 }
 
 /// Height of a `QLabel` line in silx's 9 pt Fusion font, which is the whole
