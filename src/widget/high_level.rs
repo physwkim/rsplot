@@ -18809,8 +18809,13 @@ impl StackView {
         self.height = height;
         self.frames = frames;
         self.colormap = colormap;
-        if let Some(perspective) = perspective {
+        if let Some(perspective) = perspective
+            && perspective != self.perspective
+        {
             self.perspective = perspective;
+            // silx `setStack(perspective=)` goes through `setPerspective`.
+            self.stack_events
+                .push(StackViewEvent::PlaneSelectionChanged(perspective));
         }
         if let Some(calibrations) = calibrations {
             self.calibrations = calibrations;
@@ -18868,8 +18873,13 @@ impl StackView {
         }
         self.volume = Some((data, shape));
         self.colormap = colormap;
-        if let Some(perspective) = perspective {
+        if let Some(perspective) = perspective
+            && perspective != self.perspective
+        {
             self.perspective = perspective;
+            // silx `setStack(perspective=)` goes through `setPerspective`.
+            self.stack_events
+                .push(StackViewEvent::PlaneSelectionChanged(perspective));
         }
         if let Some(calibrations) = calibrations {
             self.calibrations = calibrations;

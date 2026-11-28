@@ -48,3 +48,32 @@ fn set_perspective_reports_frame_zero_even_when_the_frame_was_already_zero() {
         ]
     );
 }
+
+#[test]
+fn set_volume_with_a_new_perspective_reports_the_plane_change_once() {
+    let mut v = view();
+    v.set_volume_with(
+        (0..24).map(|i| i as f32).collect(),
+        [2, 3, 4],
+        Colormap::viridis(0.0, 1.0),
+        Some(StackPerspective::Axis2),
+        true,
+        None,
+    )
+    .unwrap();
+    let events = v.drain_stack_events();
+    assert!(
+        events.contains(&StackViewEvent::PlaneSelectionChanged(
+            StackPerspective::Axis2
+        )),
+        "{events:?}"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, StackViewEvent::StackChanged(_)))
+            .count(),
+        1,
+        "{events:?}"
+    );
+}

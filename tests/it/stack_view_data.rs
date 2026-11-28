@@ -164,7 +164,10 @@ fn set_volume_with_applies_perspective_and_calibrations_in_one_load() {
     // One load reports one stack change, not one per applied option.
     assert_eq!(
         v.drain_stack_events(),
-        vec![StackViewEvent::StackChanged(24)]
+        vec![
+            StackViewEvent::PlaneSelectionChanged(StackPerspective::Axis2),
+            StackViewEvent::StackChanged(24)
+        ]
     );
 }
 
@@ -236,7 +239,10 @@ fn set_stack_with_applies_perspective_calibrations_and_reset_in_one_load() {
     assert_eq!(v.calibrations()[0], cal[0]);
     assert_eq!(
         v.drain_stack_events(),
-        vec![StackViewEvent::StackChanged(12)]
+        vec![
+            StackViewEvent::PlaneSelectionChanged(StackPerspective::Axis1),
+            StackViewEvent::StackChanged(12)
+        ]
     );
     // None keeps what is set.
     v.set_stack_with(
