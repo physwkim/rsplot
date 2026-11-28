@@ -1080,7 +1080,7 @@ pub(crate) fn mask_action_row(
 }
 
 /// A titled group box (silx Fusion `QGroupBox`, measured on its dock): the
-/// title 6 px below the top, a 1 px framed column starting 23 px below it with
+/// title 5 px below the top, a 1 px framed column starting 23 px below it with
 /// 11 px of padding on every side and the layout's 6 px between its rows. The
 /// next group's title follows directly, 27 px between the frames.
 pub(crate) fn group_box<R>(
@@ -1092,7 +1092,7 @@ pub(crate) fn group_box<R>(
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let top = ui.cursor().min.y;
-        ui.add_space(6.0);
+        ui.add_space(5.0);
         ui.label(title);
         ui.add_space((top + 23.0 - ui.cursor().min.y).max(0.0));
         let bg = ui.visuals().panel_fill;

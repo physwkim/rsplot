@@ -286,8 +286,8 @@ fn transparency_captions_are_silx_sized_bold_text() {
 }
 
 /// silx `QGroupBox` (Fusion, measured on its 230 px dock): the title box sits
-/// 28.5 px above the first widget and 21.5 px below the previous group's last widget
-/// (the ink position is pinned by `group_titles_sit_12_px_below_the_previous_frame_and_15_above_their_own`);
+/// 29.5 px above the first widget and 20.5 px below the previous group's last widget
+/// (the ink position is pinned by `group_title_ink_sits_20_px_below_the_previous_frame_and_7_above_their_own`);
 /// the dock itself carries a "Mask" title above the groups.
 #[test]
 fn group_boxes_are_spaced_as_silx_and_the_dock_has_a_title() {
@@ -296,11 +296,11 @@ fn group_boxes_are_spaced_as_silx_and_the_dock_has_a_title() {
     let button = h.get_by_label("Mask not finite values").rect();
     let above = h.get_by_label("Mask below").rect();
     assert!(
-        (button.min.y - title.min.y - 28.5).abs() < 1.5,
+        (button.min.y - title.min.y - 29.5).abs() < 1.5,
         "{title:?} {button:?}"
     );
     assert!(
-        (title.min.y - above.max.y - 21.5).abs() < 1.5,
+        (title.min.y - above.max.y - 20.5).abs() < 1.5,
         "{above:?} {title:?}"
     );
     let masks: Vec<_> = h.get_all_by_label("Mask").map(|n| n.rect()).collect();
@@ -443,11 +443,12 @@ fn panel_rows_follow_silx_vertical_rhythm() {
     }
 }
 
-/// silx's group titles: the ink top is 12 px below the previous frame's bottom
-/// outline row and 15 px above its own frame's top outline row (measured on
-/// silx's capture: 208 / 220 / 235 and 281 / 293 / 308).
+/// silx's group titles: the ink bottom is 20 px below the previous frame's
+/// bottom outline row and 7 px above its own frame's top outline row (measured
+/// on silx's capture: 208 / 228 / 235 and 281 / 301 / 308). The ink bottom is
+/// the baseline; rsplot's glyphs are one row taller at the top.
 #[test]
-fn group_titles_sit_12_px_below_the_previous_frame_and_15_above_their_own() {
+fn group_title_ink_sits_20_px_below_the_previous_frame_and_7_above_their_own() {
     let (mut h, _) = plot2d();
     let img = h.render().expect("render");
     let bg = h.ctx.global_style().visuals.panel_fill;
@@ -462,9 +463,10 @@ fn group_titles_sit_12_px_below_the_previous_frame_and_15_above_their_own() {
     let bg_px = img
         .get_pixel(title.min.x as u32 - 4, title.center().y as u32)
         .0;
-    let ink_top = |label: &str| {
+    let ink_bottom = |label: &str| {
         let r = h.get_by_label(label).rect();
         (r.min.y as u32..r.max.y as u32)
+            .rev()
             .find(|&y| {
                 (r.min.x as u32..r.max.x as u32).any(|x| {
                     let p = img.get_pixel(x, y).0;
@@ -476,10 +478,10 @@ fn group_titles_sit_12_px_below_the_previous_frame_and_15_above_their_own() {
     };
     // frames = [Mask top, Mask bottom, Draw top, Draw bottom, Threshold top, ..]
     for (label, prev_bottom, top) in [("Draw tools", 1, 2), ("Threshold", 3, 4)] {
-        let ink = ink_top(label);
+        let ink = ink_bottom(label);
         assert_eq!(
             (ink - frames[prev_bottom], frames[top] - ink),
-            (12, 15),
+            (20, 7),
             "{label} {frames:?} ink {ink}"
         );
     }
