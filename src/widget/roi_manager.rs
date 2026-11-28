@@ -170,7 +170,13 @@ impl RoiManagerWidget {
         // The plot owns the fallback colour; read it before the row loop.
         let default_color = plot.plot().roi_color;
         let header = appearance.then_some("Appearance");
-        RegionOfInterestTableWidget::ui_with(ui, plot, header, |ui, i, r| {
+        // "Clear all" is pinned under the table, which takes the rest.
+        let below = if plot.rois().is_empty() {
+            0.0
+        } else {
+            ui.spacing().interact_size.y + ui.spacing().item_spacing.y
+        };
+        RegionOfInterestTableWidget::ui_with(ui, plot, header, below, |ui, i, r| {
             // Per-ROI color (defaults to the plot's ROI color).
             let mut color = r.color.unwrap_or(default_color);
             if ui.color_edit_button_srgba(&mut color).changed() {
@@ -394,15 +400,19 @@ impl RegionOfInterestTableWidget {
     /// coordinates makes the row's ROI current (highlighted while it is);
     /// clicking the current one again clears the selection.
     pub fn ui(ui: &mut egui::Ui, plot: &mut PlotWidget) {
-        Self::ui_with(ui, plot, None, |_, _, _| {});
+        Self::ui_with(ui, plot, None, 0.0, |_, _, _| {});
     }
 
     /// [`Self::ui`] with one extra column after the delete button, titled
     /// `extra_header`, whose cell `extra` fills for each ROI (given its index).
+    /// Like silx's `QTableView` the framed viewport takes the height the host
+    /// has, less `below` for what the caller draws underneath (200 px when the
+    /// host's height is unbounded).
     pub fn ui_with(
         ui: &mut egui::Ui,
         plot: &mut PlotWidget,
         extra_header: Option<&str>,
+        below: f32,
         mut extra: impl FnMut(&mut egui::Ui, usize, &mut ManagedRoi),
     ) {
         let rows = Self::rows(plot);
@@ -422,8 +432,15 @@ impl RegionOfInterestTableWidget {
             Self::BUTTON_SECTION - gap_x,
         ];
         let background = ui.painter().add(egui::Shape::Noop);
+        let available = ui.available_height();
+        let table_height = if available.is_finite() && available < 1.0e6 {
+            (available - below).max(0.0)
+        } else {
+            200.0
+        };
         let table = egui::ScrollArea::vertical()
-            .max_height(200.0)
+            .max_height(table_height)
+            .auto_shrink([false, false])
             .show(ui, |ui| {
                 egui::Grid::new("roi_manager_table")
                     .num_columns(Self::HEADERS.len() + usize::from(extra_header.is_some()))
@@ -525,10 +542,8 @@ impl RegionOfInterestTableWidget {
             });
         // Qt `QTableView`: white viewport, a line between cells, a frame.
         let gap = ui.spacing().item_spacing;
-        let frame = table
-            .inner
-            .response
-            .rect
+        let grid_rect = table.inner.response.rect;
+        let frame = egui::Rect::from_x_y_ranges(grid_rect.x_range(), table.inner_rect.y_range())
             .expand2(egui::vec2(gap.x / 2.0, 2.0));
         let mut shapes = vec![egui::Shape::rect_filled(frame, 0.0, egui::Color32::WHITE)];
         let grid = egui::Stroke::new(1.0, GRID_COLOR);
@@ -550,9 +565,11 @@ impl RegionOfInterestTableWidget {
             rule,
             frame.min.x..frame.max.x,
         ));
+        // Column lines run through the rows only, not the empty viewport.
+        let rows_bottom = table.inner.response.rect.max.y.min(frame.max.y);
         for &x in &separators {
             shapes.push(egui::Shape::line_segment(
-                [egui::pos2(x + 0.5, rule), egui::pos2(x + 0.5, frame.max.y)],
+                [egui::pos2(x + 0.5, rule), egui::pos2(x + 0.5, rows_bottom)],
                 grid,
             ));
         }
@@ -1230,6 +1247,72 @@ mod tests {
         for c in combos {
             assert_eq!(c.height(), 25.0, "{c:?}");
         }
+    }
+
+    /// silx's `RegionOfInterestTableWidget` takes all the height the dock
+    /// leaves: its white viewport and frame run to the bottom, with "Clear all"
+    /// (an rsplot extra) pinned under it.
+    #[test]
+    fn table_viewport_fills_the_height_above_clear_all() {
+        use egui_kittest::kittest::Queryable;
+        let mut plot = test_plot();
+        plot.add_roi(Roi::Rect {
+            x: (1.0, 4.0),
+            y: (2.0, 3.0),
+        });
+        let height = 400.0;
+        let app = std::rc::Rc::new(std::cell::RefCell::new((RoiManagerWidget::new(), plot)));
+        let app_ui = app.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(420.0, height))
+            .build_ui(move |ui| {
+                let (manager, plot) = &mut *app_ui.borrow_mut();
+                manager.panel(ui, plot, false);
+            });
+        h.run();
+        let clear = h.get_by_label("Clear all").rect();
+        assert!(clear.max.y > height - 10.0, "Clear all {clear:?}");
+        drop(h);
+
+        let (manager, mut plot) = std::rc::Rc::try_unwrap(app).ok().unwrap().into_inner();
+        let mut manager = manager;
+        let ctx = egui::Context::default();
+        ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(420.0, height),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| manager.panel(ui, &mut plot, false));
+        out.textures_delta.clear();
+        fn flatten(shape: egui::Shape, out: &mut Vec<egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.into_iter().for_each(|s| flatten(s, out)),
+                other => out.push(other),
+            }
+        }
+        let mut flat = Vec::new();
+        for clipped in out.shapes {
+            flatten(clipped.shape, &mut flat);
+        }
+        let viewport = flat
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r)
+                    if r.fill == egui::Color32::WHITE && r.rect.width() > 200.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .next()
+            .expect("table viewport");
+        assert!(
+            viewport.max.y > clear.min.y - 10.0,
+            "viewport {viewport:?} stops short of Clear all {clear:?}"
+        );
     }
 
     #[test]

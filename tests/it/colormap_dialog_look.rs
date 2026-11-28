@@ -11,7 +11,8 @@ use rsplot::{Colormap, ColormapDialog, ColormapSource};
 
 static PIXELS: [f64; 4] = [1.0, 2.0, 3.0, 4.0];
 
-fn open_dialog() -> egui_kittest::Harness<'static> {
+/// The dialog in its window (`show_colormap`), for what only the window does.
+fn open_window() -> egui_kittest::Harness<'static> {
     let mut cmap = Colormap::viridis(0.0, 1.0);
     let dialog = Rc::new(RefCell::new(ColormapDialog::new().with_colormap(&cmap)));
     dialog.borrow_mut().open = true;
@@ -31,6 +32,39 @@ fn open_dialog() -> egui_kittest::Harness<'static> {
             dialog
                 .borrow_mut()
                 .show_colormap(ui.ctx(), &mut cmap, &source);
+        });
+    harness.run();
+    harness
+}
+
+/// The dialog's content in a 352 x 499 `ui`: silx's `ColormapDialog` client
+/// area.
+fn open_dialog() -> egui_kittest::Harness<'static> {
+    let mut cmap = Colormap::viridis(0.0, 1.0);
+    let dialog = Rc::new(RefCell::new(ColormapDialog::new().with_colormap(&cmap)));
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(rsplot::egui::vec2(380.0, 560.0))
+        .with_theme(rsplot::egui::Theme::Light)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            let source = ColormapSource {
+                pixels: Some(&PIXELS),
+                image_width: 2,
+                stats_range: None,
+                visible_bounds: None,
+            };
+            // Exactly silx's client area, whatever frame the harness adds.
+            let client = rsplot::egui::Rect::from_min_size(
+                rsplot::egui::Pos2::ZERO,
+                rsplot::egui::vec2(352.0, 499.0),
+            );
+            // A viewport's backdrop is the host's: the window colour.
+            ui.painter()
+                .rect_filled(ui.ctx().content_rect(), 0.0, ui.visuals().panel_fill);
+            let mut client_ui = ui.new_child(rsplot::egui::UiBuilder::new().max_rect(client));
+            dialog.borrow_mut().ui(&mut client_ui, &mut cmap, &source);
         });
     harness.run();
     harness
@@ -88,7 +122,7 @@ fn reset_and_close_have_icons() {
 /// with nothing focused, presses it.
 #[test]
 fn enter_presses_the_default_close_button() {
-    let mut h = open_dialog();
+    let mut h = open_window();
     h.key_press(rsplot::egui::Key::Enter);
     h.run();
     assert!(h.query_by_label("Close").is_none(), "dialog still open");
@@ -344,15 +378,16 @@ fn form_rows_are_6_px_apart() {
     assert_eq!(combos[1].y0 - combos[0].y1, 6.0, "{combos:?}");
 }
 
-/// The combos start 91 px right of the caption column's left edge (silx: 101
-/// against the 10 px margin) and stretch to the same right edge.
+/// The combos start 90 px right of the caption column's left edge (silx: 100
+/// against the 10 px margin; the 85.7 px "Normalization:" text widens its own
+/// row by under 1 px) and stretch to the same right edge.
 #[test]
-fn the_combos_start_91_px_from_the_captions_and_share_a_right_edge() {
+fn the_combos_start_90_px_from_the_captions_and_share_a_right_edge() {
     let h = open_dialog();
     let combos = combo_bounds(&h);
     let caption = bounds(&h, "Colormap:");
-    assert_eq!(combos[0].x0 - caption.x0, 91.0, "{combos:?} {caption:?}");
-    assert_eq!(combos[1].x0, combos[0].x0);
+    assert_eq!(combos[0].x0 - caption.x0, 90.0, "{combos:?} {caption:?}");
+    assert!((combos[1].x0 - combos[0].x0).abs() < 1.0, "{combos:?}");
     assert_eq!(combos[1].x1, combos[0].x1);
 }
 
@@ -446,21 +481,21 @@ fn the_buttons_are_80_by_25_in_a_332_px_content_width() {
     assert_eq!(close.x1 - bounds(&h, "Colormap:").x0, 332.0, "{close:?}");
 }
 
-/// silx's combos and histogram plot end at x = 338 (inclusive) while Close
-/// ends at 341: the form's field column stops 3 px short of the content edge.
+/// silx's combos (outline rounded, so its top edge ends at 338) and histogram
+/// plot (white to x = 341) reach x = 341, the content edge where Close ends.
 #[test]
-fn the_combos_and_plot_end_3_px_short_of_the_content_edge() {
+fn the_combos_and_plot_end_at_the_content_edge() {
     let h = open_dialog();
     let edge = bounds(&h, "Close").x1;
     for r in combo_bounds(&h) {
-        assert_eq!(edge - r.x1, 3.0, "{r:?}");
+        assert_eq!(edge, r.x1, "{r:?}");
     }
     let plot = h
         .get_all_by_role(rsplot::egui::accesskit::Role::Unknown)
         .map(|n| n.accesskit_node().raw_bounds().unwrap())
         .find(|r| r.y1 - r.y0 == 200.0)
         .expect("histogram plot");
-    assert_eq!(edge - plot.x1, 3.0, "{plot:?}");
+    assert_eq!(edge, plot.x1, "{plot:?}");
 }
 
 /// silx's percentile widget is a 42 px high row (slider, ticks, spin box)
@@ -485,8 +520,8 @@ fn the_percentile_row_aligns_with_the_mode_combo_and_is_42_px_high() {
         "{slider:?} {mode:?}"
     );
     assert_eq!(slider.x0, mode.x0, "{slider:?} {mode:?}");
-    // The spin frame ends 4 px (stroke + margin) past the up button.
-    assert_eq!(close.x1 - (up.x1 + 4.0), 12.0, "{up:?} {close:?}");
+    // The spin frame ends 1 px (stroke) past the up button.
+    assert_eq!(close.x1 - (up.x1 + 1.0), 12.0, "{up:?} {close:?}");
 }
 
 /// Without an item to scale to, silx keeps the "Fixed scale on:" label (ink
@@ -515,4 +550,63 @@ fn the_min_and_max_captions_use_an_8_px_font() {
         let r = bounds(&h, caption);
         assert!((r.y1 - r.y0 - 9.6).abs() <= 0.6, "{caption} {r:?}");
     }
+}
+
+fn spin_frame(h: &egui_kittest::Harness<'_>, role_index: usize, up_label: &str) -> Rect {
+    let text = h
+        .get_all_by_role(rsplot::egui::accesskit::Role::SpinButton)
+        .nth(role_index)
+        .expect("spin box")
+        .accesskit_node()
+        .raw_bounds()
+        .unwrap();
+    let up = bounds(h, up_label);
+    // 1 px stroke + 5 px pad left of the text, 1 px stroke right of the arrows.
+    Rect {
+        x0: text.x0 - 6.0,
+        y0: text.y0,
+        x1: up.x1 + 1.0,
+        y1: text.y1,
+    }
+}
+
+/// silx's gamma `QDoubleSpinBox` is 242 px wide and the percentile `QSpinBox`
+/// 42 px (capture: outline runs 242 and 42 wide).
+#[test]
+fn the_gamma_spin_is_242_px_wide_and_the_percentile_spin_42() {
+    let h = open_dialog();
+    let gamma = spin_frame(&h, 0, "Increase gamma");
+    let percentile = spin_frame(&h, 1, "Increase percentile");
+    assert_eq!(gamma.x1 - gamma.x0, 242.0, "{gamma:?}");
+    // The field column starts 90 px right of the caption (silx x = 100) and
+    // the gamma spin fills it up to the content edge.
+    assert_eq!(gamma.x0 - bounds(&h, "Colormap:").x0, 90.0, "{gamma:?}");
+    assert_eq!(gamma.x1, bounds(&h, "Close").x1, "{gamma:?}");
+    assert_eq!(percentile.x1 - percentile.x0, 42.0, "{percentile:?}");
+}
+
+/// Laid out in silx's 352 x 499 client area, the content keeps the 10 px
+/// `QFormLayout` margin: captions start at x = 10, the first combo at y = 10,
+/// Close ends at x = 342 and 10 px above the bottom (capture: Close at
+/// y = 464..488). rsplot's extra NaN colour row pushes everything below the
+/// plot down by its height (the histogram plot is 105 px from the top in
+/// silx); the remaining rows are within 4 px of silx's.
+#[test]
+fn the_content_fills_the_352_by_499_client_area() {
+    let h = open_dialog();
+    let close = bounds(&h, "Close");
+    let caption = bounds(&h, "Colormap:");
+    assert_eq!(caption.x0, 10.0, "{caption:?}");
+    assert_eq!(combo_bounds(&h)[0].y0, 10.0);
+    assert_eq!(close.x1, 342.0, "{close:?}");
+    let plot = h
+        .get_all_by_role(rsplot::egui::accesskit::Role::Unknown)
+        .map(|n| n.accesskit_node().raw_bounds().unwrap())
+        .find(|r| r.y1 - r.y0 == 200.0)
+        .expect("histogram plot");
+    let extra = plot.y0 - 105.0;
+    assert!(
+        (close.y1 - 489.0 - extra).abs() <= 4.0,
+        "{close:?} plot {plot:?}"
+    );
 }

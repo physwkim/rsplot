@@ -800,14 +800,16 @@ impl ProfileWindow {
         self.plot.reset_zoom_to_data();
     }
 
-    /// The window's content: silx's `Plot1D` toolbar, whose options menu also
+    /// The window's content, laid out in `ui` (silx's 640 x 536 client area):
+    /// a host can embed it anywhere, and [`Self::show`] draws exactly this in
+    /// its viewport. It is silx's `Plot1D` toolbar, whose options menu also
     /// holds the width/method controls (not in silx's window; its image
     /// toolbar owns them), then the plot.
     ///
     /// Each edit routes through `set_line_width`/`set_method`, which recompute
     /// the profile at once from the retained source (silx
     /// `setProfileLineWidth`/`setProfileMethod` -> `invalidateProfile`).
-    fn show_contents(&mut self, ui: &mut egui::Ui) {
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
         let mut width = self.line_width;
         let mut method = self.method;
         let options_shown = self.options_shown;
@@ -881,7 +883,7 @@ impl ProfileWindow {
         let mut close_requested = false;
         let mut live_pos = None;
         ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
-            self.show_contents(ui);
+            self.ui(ui);
             ui.ctx().input(|i| {
                 let vp = i.viewport();
                 if vp.close_requested() {
@@ -933,7 +935,7 @@ mod tests {
     fn window_shows_the_plot1d_toolbar() {
         use egui_kittest::kittest::Queryable;
         let mut w = window();
-        let mut h = egui_kittest::Harness::new_ui(|ui| w.show_contents(ui));
+        let mut h = egui_kittest::Harness::new_ui(|ui| w.ui(ui));
         h.run();
         assert!(h.query_by_label("Open a fit dialog").is_some());
     }
@@ -942,12 +944,29 @@ mod tests {
     fn width_and_method_live_in_the_overflow_menu() {
         use egui_kittest::kittest::Queryable;
         let mut w = window();
-        let mut h = egui_kittest::Harness::new_ui(|ui| w.show_contents(ui));
+        let mut h = egui_kittest::Harness::new_ui(|ui| w.ui(ui));
         h.run();
         assert!(h.query_by_label("Width:").is_none());
         h.get_by_label("Plot options").click();
         h.run();
         assert!(h.query_by_label("Width:").is_some());
+    }
+
+    #[test]
+    fn the_content_fills_the_640_by_536_client_area() {
+        let mut w = window();
+        let used = std::cell::Cell::new(egui::Rect::NOTHING);
+        let client = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 536.0));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(700.0, 600.0))
+            .build_ui(|ui| {
+                let mut c = ui.new_child(egui::UiBuilder::new().max_rect(client));
+                w.ui(&mut c);
+                used.set(c.min_rect());
+            });
+        h.run();
+        let r = used.get();
+        assert_eq!((r.min, r.max), (client.min, client.max), "{r:?}");
     }
 
     #[test]
