@@ -277,6 +277,168 @@ impl PrintDialog {
     }
 }
 
+/// What the user chose in the geometry dialog (silx `QDialog.exec` result
+/// plus `getPrintGeometry`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PrintGeometryAction {
+    /// "Accept": the geometry the fields hold.
+    Accept(PrintGeometry),
+    /// "Dismiss" or the window close button.
+    Dismiss,
+}
+
+/// silx `PrintGeometryDialog`: units, offsets, size and the aspect-ratio
+/// check box, with Accept / Dismiss. The dialog only reports the choice; the
+/// owner validates and stores the geometry (silx `_setPrintConfiguration`).
+pub struct PrintGeometryDialog {
+    open: bool,
+    units: PrintUnits,
+    x_offset: String,
+    y_offset: String,
+    width: String,
+    height: String,
+    keep_aspect_ratio: bool,
+    win: crate::widget::detached::DetachedWindow,
+}
+
+impl Default for PrintGeometryDialog {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Python's `"%s" % float(v)`.
+fn float_text(v: f32) -> String {
+    format!("{v:?}")
+}
+
+/// silx `FloatEdit.value`: unparsable text is 0.0 (and is rewritten as such).
+fn float_value(text: &mut String) -> f32 {
+    let v = text.trim().parse::<f32>().ok().filter(|v| v.is_finite());
+    let v = v.unwrap_or(0.0);
+    if text.trim().parse::<f32>() != Ok(v) {
+        *text = float_text(v);
+    }
+    v
+}
+
+impl PrintGeometryDialog {
+    /// A closed dialog holding silx's default geometry.
+    pub fn new() -> Self {
+        let mut dlg = Self {
+            open: false,
+            units: PrintUnits::Page,
+            x_offset: String::new(),
+            y_offset: String::new(),
+            width: String::new(),
+            height: String::new(),
+            keep_aspect_ratio: true,
+            win: crate::widget::detached::DetachedWindow::new(
+                egui::Id::new("rsplot_print_geometry_dialog"),
+                vec2(300.0, 150.0),
+            ),
+        };
+        dlg.set_print_geometry(&PrintGeometry::default());
+        dlg
+    }
+
+    /// Whether the dialog is open.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Open the dialog on `geometry` (silx `setPrintGeometry` then `exec`).
+    pub fn open_with(&mut self, geometry: &PrintGeometry) {
+        self.set_print_geometry(geometry);
+        self.open = true;
+    }
+
+    /// silx `setPrintGeometry`; a missing width or height shows 0.0.
+    pub fn set_print_geometry(&mut self, g: &PrintGeometry) {
+        self.units = g.units;
+        self.x_offset = float_text(g.x_offset);
+        self.y_offset = float_text(g.y_offset);
+        self.width = float_text(g.width.unwrap_or(0.0));
+        self.height = float_text(g.height.unwrap_or(0.0));
+        self.keep_aspect_ratio = g.keep_aspect_ratio;
+    }
+
+    /// silx `getPrintGeometry`: the width and height are always set.
+    pub fn print_geometry(&mut self) -> PrintGeometry {
+        PrintGeometry {
+            x_offset: float_value(&mut self.x_offset),
+            y_offset: float_value(&mut self.y_offset),
+            width: Some(float_value(&mut self.width)),
+            height: Some(float_value(&mut self.height)),
+            units: self.units,
+            keep_aspect_ratio: self.keep_aspect_ratio,
+        }
+    }
+
+    /// The dialog's fields and buttons; the choice made this frame.
+    fn ui(&mut self, ui: &mut egui::Ui) -> Option<PrintGeometryAction> {
+        ui.vertical_centered(|ui| ui.label("Units"));
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut self.units, PrintUnits::Page, "Page");
+            ui.radio_value(&mut self.units, PrintUnits::Inch, "Inches");
+            ui.radio_value(&mut self.units, PrintUnits::Cm, "Centimeters");
+        });
+        egui::Grid::new("print_geometry_fields").show(ui, |ui| {
+            for (label, text) in [
+                ("X Offset:", &mut self.x_offset),
+                ("Y Offset:", &mut self.y_offset),
+            ] {
+                ui.label(label);
+                ui.add(egui::TextEdit::singleline(text).desired_width(70.0));
+            }
+            ui.end_row();
+            for (label, text) in [("Width:", &mut self.width), ("Height:", &mut self.height)] {
+                ui.label(label);
+                ui.add(egui::TextEdit::singleline(text).desired_width(70.0));
+            }
+            ui.end_row();
+        });
+        ui.checkbox(&mut self.keep_aspect_ratio, "Keep screen aspect ratio");
+        let mut action = None;
+        ui.horizontal(|ui| {
+            if ui.button("Accept").clicked() {
+                action = Some(PrintGeometryAction::Accept(self.print_geometry()));
+            }
+            if ui.button("Dismiss").clicked() {
+                action = Some(PrintGeometryAction::Dismiss);
+            }
+        });
+        action
+    }
+
+    /// Render the dialog (when open) and report the choice this frame.
+    /// Accept, Dismiss and the window close button all close it.
+    pub fn show(&mut self, ctx: &egui::Context) -> Option<PrintGeometryAction> {
+        if !self.open {
+            return None;
+        }
+        let mut action = None;
+        let pos = self.win.position(ctx);
+        let id = self.win.id();
+        let size = self.win.size();
+        let signals = crate::widget::detached::show_detached(
+            ctx,
+            id,
+            "Set print size preferences",
+            size,
+            pos,
+            |ui| action = self.ui(ui),
+        );
+        let mut open = self.open;
+        self.win.apply_signals(&signals, &mut open);
+        if !open && action.is_none() {
+            action = Some(PrintGeometryAction::Dismiss);
+        }
+        self.open = open && action.is_none();
+        action
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,6 +530,72 @@ mod tests {
             let r = vb(g, (800.0, 1000.0), 0.5).unwrap();
             assert_eq!(r.size(), vec2(720.0, 900.0));
         }
+    }
+
+    #[test]
+    fn geometry_dialog_round_trips_and_reads_text_like_floatedit() {
+        let mut d = PrintGeometryDialog::new();
+        assert_eq!(d.print_geometry(), PrintGeometry::default());
+        let g = PrintGeometry {
+            x_offset: 1.5,
+            y_offset: 2.0,
+            width: Some(3.0),
+            height: Some(4.25),
+            units: PrintUnits::Cm,
+            keep_aspect_ratio: false,
+        };
+        d.set_print_geometry(&g);
+        assert_eq!(d.x_offset, "1.5");
+        assert_eq!(d.y_offset, "2.0");
+        assert_eq!(d.print_geometry(), g);
+        d.width = "abc".into();
+        assert_eq!(d.print_geometry().width, Some(0.0));
+        assert_eq!(d.width, "0.0");
+        // A missing size shows as 0.0, which print_view_box treats as unset.
+        d.set_print_geometry(&PrintGeometry { width: None, ..g });
+        assert_eq!(d.print_geometry().width, Some(0.0));
+    }
+
+    fn click_in_geometry_dialog(d: &mut PrintGeometryDialog, label: &str) -> PrintGeometryAction {
+        use egui_kittest::kittest::Queryable;
+        let mut got = None;
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            if let Some(a) = d.ui(ui) {
+                got = Some(a);
+            }
+        });
+        h.get_by_label(label).click();
+        h.run();
+        drop(h);
+        got.expect("the button reports its choice")
+    }
+
+    #[test]
+    fn geometry_dialog_accept_reports_the_edited_geometry() {
+        let mut d = PrintGeometryDialog::new();
+        d.open_with(&PrintGeometry::default());
+        d.x_offset = "0.25".into();
+        d.units = PrintUnits::Inch;
+        let want = PrintGeometry {
+            x_offset: 0.25,
+            units: PrintUnits::Inch,
+            ..PrintGeometry::default()
+        };
+        assert_eq!(
+            click_in_geometry_dialog(&mut d, "Accept"),
+            PrintGeometryAction::Accept(want)
+        );
+    }
+
+    #[test]
+    fn geometry_dialog_dismiss_and_closed_state() {
+        let mut d = PrintGeometryDialog::new();
+        assert!(d.show(&egui::Context::default()).is_none());
+        d.open_with(&PrintGeometry::default());
+        assert_eq!(
+            click_in_geometry_dialog(&mut d, "Dismiss"),
+            PrintGeometryAction::Dismiss
+        );
     }
 
     #[test]
