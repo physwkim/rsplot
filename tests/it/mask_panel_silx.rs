@@ -200,3 +200,12 @@ fn panel_tool_buttons_are_framed_24_by_23() {
     let redo = h.get_by_label("Redo last undone mask change Ctrl+Y").rect();
     assert_eq!(redo.min.x - undo.min.x, 25.0);
 }
+
+/// silx's mask dock is about 230 px wide; the group content is the panel less
+/// the panel and group margins (2 x 15 px).
+#[test]
+fn mask_panel_is_about_230_px_wide() {
+    let (h, _) = plot2d();
+    let w = h.get_by_label("Mask below").rect().width();
+    assert!((196.0..=204.0).contains(&w), "{w}");
+}

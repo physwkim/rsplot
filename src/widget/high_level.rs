@@ -13418,7 +13418,7 @@ impl Plot2D {
         );
         egui::Panel::right(egui::Id::new(self.inner.plot().id).with("mask_tools_dock"))
             .resizable(true)
-            .default_size(260.0)
+            .default_size(230.0)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     let state = self.inner.mask_panel_state();
