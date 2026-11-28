@@ -44,3 +44,59 @@ fn the_side_histogram_curves_are_blue() {
         assert_eq!(color, Color32::from_rgb(0, 0, 255), "{axis:?}");
     }
 }
+
+#[test]
+fn the_grid_is_image_histograms_radar_with_spacing_zero() {
+    use rsplot::YAxis;
+    let (app, _h) = harness();
+    let view = app.borrow();
+    let px = |p: &rsplot::Plot1D, x: f64, y: f64| p.data_to_pixel(x, y, YAxis::Left).unwrap();
+    let img = view
+        .image_plot()
+        .data_to_pixel(0.0, 0.0, YAxis::Left)
+        .unwrap();
+    let img_far = view
+        .image_plot()
+        .data_to_pixel(8.0, 6.0, YAxis::Left)
+        .unwrap();
+    let (img_top, img_bottom) = (img.y.min(img_far.y), img.y.max(img_far.y));
+    let (img_left, img_right) = (img.x.min(img_far.x), img.x.max(img_far.x));
+    let (hx0, hx1) = view
+        .histogram_plot(ImageHistogramAxis::X)
+        .y_limits(YAxis::Left)
+        .unwrap();
+    let histo_h = px(
+        view.histogram_plot(ImageHistogramAxis::X),
+        3.0,
+        (hx0 + hx1) / 2.0,
+    );
+    let (vx0, vx1) = view.histogram_plot(ImageHistogramAxis::Y).x_limits();
+    let histo_v = px(
+        view.histogram_plot(ImageHistogramAxis::Y),
+        (vx0 + vx1) / 2.0,
+        3.0,
+    );
+    assert!(
+        histo_h.y > img_bottom,
+        "horizontal histogram below the image"
+    );
+    assert!((img_left..=img_right).contains(&histo_h.x));
+    assert!(
+        histo_v.x > img_right,
+        "vertical histogram right of the image"
+    );
+    assert!((img_top..=img_bottom).contains(&histo_v.y));
+
+    // Radar (1,1) spans columns 1-2: right of the horizontal histogram's column,
+    // 200 px tall, reaching the window's right edge; no gap (spacing 0).
+    let radar = view.radar().rect();
+    assert_eq!(radar.height(), 200.0);
+    assert_eq!(
+        radar.right(),
+        692.0,
+        "window edge less the 8 px panel margin"
+    );
+    assert_eq!(radar.bottom(), 692.0);
+    assert_eq!(radar.width(), 200.0, "histogram column, colorbar hidden");
+    assert!(radar.top() > histo_h.y - 100.0);
+}

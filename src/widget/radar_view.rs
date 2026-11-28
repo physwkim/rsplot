@@ -358,6 +358,8 @@ pub struct RadarView {
     active_bounds: [Option<DataRect>; 3],
     /// Where the visible rect was grabbed, relative to its top-left, while dragged.
     grab: Option<(f64, f64)>,
+    /// The pixel rect [`Self::ui`] last allocated (silx `QWidget.geometry`).
+    rect: Rect,
 }
 
 impl Default for RadarView {
@@ -371,6 +373,7 @@ impl Default for RadarView {
             active_item_color: Color32::BLACK,
             active_bounds: [None; 3],
             grab: None,
+            rect: Rect::ZERO,
         }
     }
 }
@@ -384,6 +387,11 @@ impl RadarView {
             viewport: data_extent,
             ..Self::default()
         }
+    }
+
+    /// The pixel rect the widget occupied in the last [`Self::ui`] call.
+    pub fn rect(&self) -> Rect {
+        self.rect
     }
 
     /// The outline colour of the active-item rects (silx
@@ -502,6 +510,7 @@ impl RadarView {
     pub fn ui(&mut self, ui: &mut egui::Ui, desired_size: Vec2) -> RadarResponse {
         let (rect, response) = ui.allocate_exact_size(desired_size, Sense::drag());
         let response = response.on_hover_text(TOOLTIP);
+        self.rect = rect;
 
         let mut dragged_limits = None;
 

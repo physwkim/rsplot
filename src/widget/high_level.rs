@@ -15737,16 +15737,6 @@ fn colorbar_column_width(show: bool, has_colorbar: bool) -> f32 {
     }
 }
 
-/// Width left for the flexible (plot/image) child of a `ui.horizontal` row
-/// after the fixed-width side columns: subtracts the columns AND the
-/// `item_spacing.x` gap egui inserts before each of the `gaps` trailing
-/// children. Sizing the flexible child to `avail.x - columns` without the
-/// gaps overflowed the row past the window's right edge, visually clipping
-/// the last column (e.g. the colorbar's value labels).
-fn row_content_width(avail_x: f32, side_columns: f32, gaps: u32, spacing: f32) -> f32 {
-    (avail_x - side_columns - gaps as f32 * spacing).max(0.0)
-}
-
 /// Finite `(min, max)` of a slice, or `None` when no value is finite. Used to
 /// derive the interactive colorbar's axis from the active image's pixels.
 fn finite_minmax(data: &[f64]) -> Option<(f64, f64)> {
@@ -16506,48 +16496,16 @@ impl ImageView {
             self.ensure_value_histogram();
         }
 
-        // The image (and histo_h, which must share its width so the x-synced
-        // pair stays aligned) gets what is left after the side columns AND the
-        // inter-child gaps `ui.horizontal` inserts — one gap per trailing
-        // bottom-row child (histo_v, colorbar). Without the gap term the row
-        // overflowed the window and the colorbar's value labels clipped at the
-        // window's right edge.
-        let spacing = ui.spacing().item_spacing.x;
-        let row_gaps = u32::from(show_histos) + u32::from(colorbar_w > 0.0);
-        let img_w = row_content_width(avail.x, histo_v_w + colorbar_w, row_gaps, spacing);
+        // silx `__setCentralWidget` (ImageView.py:507): a grid with spacing 0 —
+        // image (0,0), vertical histogram (0,1), colorbar (0,2), horizontal
+        // histogram (1,0) below the image and the radar (1,1) spanning columns 1
+        // and 2. The image column takes what the side columns leave.
+        let img_w = (avail.x - histo_v_w - colorbar_w).max(0.0);
+        let img_h = (avail.y - histo_h_h).max(0.0);
+        let saved_spacing = mem::replace(&mut ui.spacing_mut().item_spacing, egui::Vec2::ZERO);
 
-        // Top row: horizontal histogram on the left, radar overview filling the
-        // top-right corner (the histoV + colorbar column band above the image).
-        // Both are skipped when side histograms are hidden.
-        if show_histos {
-            ui.horizontal(|ui| {
-                // The histogram keeps the image's width (aligned above the
-                // image, x-axes synced); the radar takes the rest minus this
-                // row's single inter-child gap.
-                ui.allocate_ui(egui::vec2(img_w, histo_h_h), |ui| {
-                    self.histo_h.show(ui);
-                });
-
-                // The radar follows the image plot itself (silx
-                // `RadarView.setPlotWidget`), then draws in the previously
-                // empty top-right corner. A drag pans/zooms the image plot
-                // (silx `plot.setLimits`, RadarView.py:326).
-                self.radar.follow_plot(&self.image_plot);
-                let radar = self.radar.ui(
-                    ui,
-                    egui::vec2((avail.x - img_w - spacing).max(0.0), histo_h_h),
-                );
-                if let Some((rx0, rx1, ry0, ry1)) = radar.dragged_limits {
-                    self.image_plot.set_limits(rx0, rx1, ry0, ry1, None);
-                }
-            });
-        }
-
-        // Bottom row: image + vertical histogram + colorbar side by side.
-        let img_h = avail.y - histo_h_h;
         // New colormap levels from an interactive-colorbar handle drag this frame,
-        // applied to the image after the row is laid out (single-owner pattern,
-        // mirroring the radar drag above).
+        // applied to the image after the row is laid out (single-owner pattern).
         let mut dragged_levels: Option<(f64, f64)> = None;
         let mut dragged_gamma: Option<f64> = None;
         let response = ui.horizontal(|ui| {
@@ -16588,6 +16546,28 @@ impl ImageView {
             }
             response
         });
+
+        // Row 1: horizontal histogram under the image, radar under the vertical
+        // histogram and the colorbar. Both are skipped when side histograms are
+        // hidden.
+        if show_histos {
+            ui.horizontal(|ui| {
+                ui.allocate_ui(egui::vec2(img_w, histo_h_h), |ui| {
+                    self.histo_h.show(ui);
+                });
+                // The radar follows the image plot itself (silx
+                // `RadarView.setPlotWidget`); a drag pans/zooms the image plot
+                // (silx `plot.setLimits`, RadarView.py:326).
+                self.radar.follow_plot(&self.image_plot);
+                let radar = self
+                    .radar
+                    .ui(ui, egui::vec2(histo_v_w + colorbar_w, histo_h_h));
+                if let Some((rx0, rx1, ry0, ry1)) = radar.dragged_limits {
+                    self.image_plot.set_limits(rx0, rx1, ry0, ry1, None);
+                }
+            });
+        }
+        ui.spacing_mut().item_spacing = saved_spacing;
 
         // Apply a level drag: update the colormap and re-render the image (silx
         // `Colormap.setVRange`). vmin/vmax are GPU uniforms, so this is a colormap
@@ -21055,20 +21035,6 @@ mod tests {
         assert_eq!(colorbar_column_width(true, false), 0.0);
         // Hidden and unavailable: none.
         assert_eq!(colorbar_column_width(false, false), 0.0);
-    }
-
-    #[test]
-    fn row_content_width_subtracts_columns_and_gaps() {
-        // ImageView bottom row: histo_v + colorbar -> two gaps. The flexible
-        // child plus columns plus gaps must exactly fill the available width
-        // (sizing without the gaps overflowed the window and clipped the
-        // colorbar labels).
-        let w = row_content_width(1000.0, 200.0 + 175.0, 2, 8.0);
-        assert_eq!(w + 200.0 + 175.0 + 2.0 * 8.0, 1000.0);
-        // ScatterView row with the colorbar hidden: no columns, no gaps.
-        assert_eq!(row_content_width(1000.0, 0.0, 0, 8.0), 1000.0);
-        // Never negative, even when the columns exceed the available width.
-        assert_eq!(row_content_width(100.0, 375.0, 2, 8.0), 0.0);
     }
 
     #[test]
