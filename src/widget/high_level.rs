@@ -19099,6 +19099,12 @@ impl StackView {
         self.apply_axis_labels();
     }
 
+    /// silx `StackView.setLabels(None)`: every dimension label back to its
+    /// default.
+    pub fn reset_dimension_labels(&mut self) {
+        self.set_dimension_labels([""; 3]);
+    }
+
     /// The first dimension of the n-D array the stack was cut from (silx
     /// `setFirstStackDimension`).
     pub fn first_stack_dimension(&self) -> usize {

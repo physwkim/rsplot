@@ -393,6 +393,19 @@ fn a_load_colormap_is_the_plot_default_colormap() {
     assert_eq!(v.interaction_mode(), PlotInteractionMode::Pan);
 }
 
+/// silx `setLabels(None)`: every dimension label goes back to its default.
+#[test]
+fn reset_dimension_labels_restores_the_defaults() {
+    let mut v = view();
+    v.set_dimension_labels(["a", "b", "c"]);
+    assert_eq!(v.dimension_labels(), &["a", "b", "c"]);
+    v.reset_dimension_labels();
+    assert_eq!(
+        v.dimension_labels(),
+        &["Dimension 0", "Dimension 1", "Dimension 2"]
+    );
+}
+
 #[test]
 fn set_colormap_named_builds_a_colormap_from_the_arguments() {
     use rsplot::{ColormapName, Normalization};
