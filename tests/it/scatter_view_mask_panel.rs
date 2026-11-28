@@ -194,7 +194,7 @@ fn scatter_panel_groups_follow_silx_order() {
 }
 
 #[test]
-fn scatter_panel_docks_right_and_shrinks_the_plot() {
+fn scatter_panel_docks_at_the_bottom_and_shrinks_the_plot() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let mut v = ScatterView::new(&rs, 0);
@@ -223,7 +223,11 @@ fn scatter_panel_docks_right_and_shrinks_the_plot() {
     app.borrow_mut().set_mask_tools_open(true);
     h.run();
     let open = area.get();
-    assert!(open.width() < closed.width() - 100.0, "{closed:?} {open:?}");
+    assert!(
+        open.height() < closed.height() - 100.0,
+        "{closed:?} {open:?}"
+    );
+    assert!(open.width() > closed.width() - 1.0, "{closed:?} {open:?}");
     let tools = h.get_by_label("Draw tools").rect();
-    assert!(tools.min.x >= open.max.x, "{tools:?} {open:?}");
+    assert!(tools.min.y >= open.max.y, "{tools:?} {open:?}");
 }

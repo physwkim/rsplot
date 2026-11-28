@@ -18626,7 +18626,7 @@ impl ScatterView {
         }
     }
 
-    /// The mask panel docked on the right of the plot, shrinking it (silx
+    /// The mask panel docked at the bottom of the plot, shrinking it (silx
     /// `ScatterView` mask dock); drawn before the plot by [`Self::show`].
     fn show_mask_dock(&mut self, ui: &mut egui::Ui) {
         if !self.mask_open {
@@ -18644,7 +18644,7 @@ impl ScatterView {
             values: &values,
             colormap_range,
         };
-        egui::Panel::right(egui::Id::new(self.inner.plot().id).with("scatter_mask_dock"))
+        egui::Panel::bottom(egui::Id::new(self.inner.plot().id).with("scatter_mask_dock"))
             .resizable(true)
             .default_size(260.0)
             .show(ui, |ui| {
