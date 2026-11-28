@@ -207,6 +207,10 @@ impl LoadSchedule {
         }
     }
 
+    fn is_failed(&self, i: usize) -> bool {
+        matches!(self.state.get(i), Some(LoadState::Failed))
+    }
+
     fn mark_failed(&mut self, i: usize) {
         if let Some(s) = self.state.get_mut(i) {
             *s = LoadState::Failed;
@@ -1183,7 +1187,7 @@ impl ImageStack {
         }
 
         let response = self.plot.show(ui).response;
-        if !self.nav.current_is_displayable() && !self.nav.is_empty() {
+        if shows_waiting_overlay(&self.nav, &self.schedule) {
             Self::paint_waiting_overlay(ui, response.rect);
         }
         response
@@ -1297,6 +1301,13 @@ impl ImageStack {
     }
 }
 
+/// The waiting overlay shows while the current slot has nothing to display,
+/// except once its load failed: silx `_urlLoaded` hides it whatever the load
+/// returned.
+fn shows_waiting_overlay(nav: &FrameNav, schedule: &LoadSchedule) -> bool {
+    !nav.is_empty() && !nav.current_is_displayable() && !schedule.is_failed(nav.current)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1315,6 +1326,18 @@ mod tests {
         let mut n = FrameNav::default();
         n.set_frames(frames);
         n
+    }
+
+    #[test]
+    fn waiting_overlay_stops_once_the_current_load_failed() {
+        let mut n = nav(vec![None, None]);
+        let mut s = LoadSchedule::default();
+        s.reset(2);
+        assert!(shows_waiting_overlay(&n, &s));
+        s.mark_failed(0);
+        assert!(!shows_waiting_overlay(&n, &s));
+        n.set_current(1);
+        assert!(shows_waiting_overlay(&n, &s));
     }
 
     // ── Per-frame autoscale (R2-1) ──────────────────────────────────────────
