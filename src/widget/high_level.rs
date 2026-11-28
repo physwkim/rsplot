@@ -9654,22 +9654,12 @@ impl PlotWidget {
         });
         // silx "Other tools" group box (_BaseMaskToolsWidget.py:946-956).
         crate::widget::mask_tools::group_box(ui, "Other tools", |ui| {
-            let width = ui.available_width();
-            if ui
-                .add_enabled_ui(matches, |ui| {
-                    crate::widget::icons::push_button_sized(
-                        ui,
-                        "Mask not finite values",
-                        None,
-                        false,
-                        false,
-                        width,
-                    )
-                })
-                .inner
-                .on_hover_text("Mask Not a Number and infinite values")
-                .clicked()
-            {
+            if crate::widget::mask_tools::column_push_button(
+                ui,
+                "Mask not finite values",
+                matches,
+                "Mask Not a Number and infinite values",
+            ) {
                 mask.mask_not_finite(&pixels);
                 mask.commit();
             }
