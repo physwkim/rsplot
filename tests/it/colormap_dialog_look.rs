@@ -125,3 +125,14 @@ fn the_colormap_and_normalization_combos_show_icons() {
         assert!(spread > 60, "{what} combo has no icon: spread {spread}");
     }
 }
+
+/// silx `_gammaSpinBox.setDecimals(4)`: Gamma reads "2.0000", not "2.0".
+#[test]
+fn gamma_shows_four_decimals() {
+    let h = open_dialog();
+    let gamma = h
+        .get_all_by_role(rsplot::egui::accesskit::Role::SpinButton)
+        .next()
+        .expect("gamma spin box");
+    assert_eq!(gamma.accesskit_node().value().as_deref(), Some("2.0000"));
+}

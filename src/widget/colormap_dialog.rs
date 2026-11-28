@@ -900,7 +900,8 @@ impl ColormapDialog {
                             self.normalization == Normalization::Gamma,
                             egui::DragValue::new(&mut self.gamma)
                                 .speed(0.1)
-                                .max_decimals(4)
+                                // silx _gammaSpinBox.setDecimals(4).
+                                .fixed_decimals(4)
                                 // silx _gammaSpinBox.setRange(0.01, 100.0)
                                 // (ColormapDialog.py:947).
                                 .range(0.01..=100.0),
