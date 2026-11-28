@@ -802,7 +802,7 @@ impl ScatterMaskWidget {
                 }
                 if ui
                     .button("Mask not finite values")
-                    .on_hover_text("Mask NaNs and infinite values")
+                    .on_hover_text("Mask Not a Number and infinite values")
                     .clicked()
                 {
                     self.mask_not_finite(points.values);
@@ -1993,6 +1993,22 @@ mod tests {
                 "Choose which mask level is edited.\nA mask can have up to 255 non-overlapping levels."
             )
             .is_some()
+        );
+    }
+
+    /// silx `maskNanBtn` tooltip.
+    #[test]
+    fn mask_not_finite_button_has_the_silx_tooltip() {
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        let mut h = panel_harness(&m);
+        h.get_by_label("Threshold").click();
+        h.run();
+        h.get_by_label("Mask not finite values").hover();
+        h.run();
+        assert!(
+            h.query_by_label("Mask Not a Number and infinite values")
+                .is_some()
         );
     }
 
