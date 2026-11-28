@@ -1213,6 +1213,7 @@ impl ColormapDialog {
         let bars_h = (bars_bottom - rect.top()).max(1.0);
         let norm = self.normalization;
         let (lo, hi) = histogram_view_range(dmin, dmax, vmin, vmax, norm);
+        let (lo, hi) = histogram_view_margins(lo, hi, norm);
         let x_of = |value: f64| -> f32 {
             let t = histogram_axis_fraction(value, lo, hi, norm).unwrap_or(0.0);
             rect.left() + t as f32 * rect.width()
@@ -1387,6 +1388,20 @@ fn histogram_view_range(
         }
     }
     (lo, hi)
+}
+
+/// Pad `[lo, hi]` by silx's histogram plot data margin (`setDataMargins(0.125,
+/// 0.125, ..)`) on each side, measured in axis space (log10 on a log axis).
+fn histogram_view_margins(lo: f64, hi: f64, norm: Normalization) -> (f64, f64) {
+    const MARGIN: f64 = 0.125;
+    if norm == Normalization::Log && lo > 0.0 {
+        let (a, b) = (lo.log10(), hi.log10());
+        let pad = (b - a) * MARGIN;
+        (10f64.powf(a - pad), 10f64.powf(b + pad))
+    } else {
+        let pad = (hi - lo) * MARGIN;
+        (lo - pad, hi + pad)
+    }
 }
 
 /// Inverse of [`histogram_axis_fraction`] over `[lo, hi]`.
@@ -1934,6 +1949,22 @@ mod tests {
         assert_eq!(histogram_marker_label(Bound::Min), ("Min", 0));
         assert_eq!(histogram_marker_label(Bound::Gamma), ("Gamma", 1));
         assert_eq!(histogram_marker_label(Bound::Max), ("Max", 2));
+    }
+
+    #[test]
+    fn histogram_view_adds_silx_side_margins_in_axis_space() {
+        // silx `setDataMargins(0.125, 0.125, ...)`: a fraction of the span on
+        // each side, in log space on a log axis.
+        let (lo, hi) = histogram_view_margins(0.0, 8.0, Normalization::Linear);
+        assert_eq!((lo, hi), (-1.0, 9.0));
+        let (lo, hi) = histogram_view_margins(1.0, 10_000.0, Normalization::Log);
+        assert!((lo - 10f64.powf(-0.5)).abs() < 1e-9, "{lo}");
+        assert!((hi - 10f64.powf(4.5)).abs() < 1e-6, "{hi}");
+        // A degenerate span has nothing to pad.
+        assert_eq!(
+            histogram_view_margins(3.0, 3.0, Normalization::Linear),
+            (3.0, 3.0)
+        );
     }
 
     #[test]
