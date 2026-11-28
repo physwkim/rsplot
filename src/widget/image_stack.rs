@@ -598,20 +598,49 @@ fn scaled(c: egui::Color32, num: u32, den: u32) -> egui::Color32 {
 /// pressed.
 fn paint_push_frame(ui: &egui::Ui, rect: egui::Rect, pressed: bool, hovered: bool) {
     let bg = ui.visuals().panel_fill;
-    let fill = if pressed {
-        scaled(bg, 100, 109)
+    let stroke = egui::Stroke::new(1.0, scaled(bg, 100, 140));
+    let flat = if pressed {
+        Some(scaled(bg, 100, 109))
     } else if hovered {
-        scaled(bg, 108, 100)
+        Some(scaled(bg, 108, 100))
     } else {
-        scaled(bg, 104, 100)
+        None
     };
-    ui.painter().add(egui::epaint::RectShape::new(
-        rect,
-        2.0,
-        fill,
-        egui::Stroke::new(1.0, scaled(bg, 100, 140)),
-        egui::StrokeKind::Inside,
-    ));
+    let painter = ui.painter();
+    if let Some(fill) = flat {
+        painter.add(egui::epaint::RectShape::new(
+            rect,
+            2.0,
+            fill,
+            stroke,
+            egui::StrokeKind::Inside,
+        ));
+        return;
+    }
+    // Fusion's resting button: a vertical gradient from `bg + 14` under the
+    // top border to `bg - 2` (the last row is `bg - 1`), measured from silx.
+    painter.rect_filled(rect, 2.0, scaled(bg, 100, 100));
+    let rows = (rect.height() - 2.0).max(1.0) as usize;
+    for row in 0..rows {
+        let t = (row as f32 / (rows as f32 - 3.0)).min(1.0);
+        let offset = if row + 1 == rows {
+            -1.0
+        } else {
+            14.0 - 16.0 * t
+        };
+        let shade = |c: u8| (f32::from(c) + offset).round().clamp(0.0, 255.0) as u8;
+        let [r, g, b, a] = bg.to_array();
+        let y = rect.min.y + 1.0 + row as f32;
+        painter.rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(rect.min.x + 1.0, y),
+                egui::pos2(rect.max.x - 1.0, y + 1.0),
+            ),
+            0.0,
+            egui::Color32::from_rgba_unmultiplied(shade(r), shade(g), shade(b), a),
+        );
+    }
+    painter.rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
 }
 
 /// A frame-browser button: silx `FrameBrowser` uses a `QPushButton` with the

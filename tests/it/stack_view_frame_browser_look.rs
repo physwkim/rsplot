@@ -269,3 +269,17 @@ fn browser_widgets_have_the_silx_sizes() {
     );
     assert_eq!(play.width(), 24.0, "play {play:?}");
 }
+
+/// Fusion paints a resting `QPushButton` as a vertical gradient: 253 under the
+/// top border down to 237 near the bottom (`w5/stack_view.silx.png`, x=425).
+#[test]
+fn the_browser_buttons_are_a_top_to_bottom_gradient() {
+    let mut h = harness();
+    h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
+    h.run();
+    let img = h.render().expect("headless wgpu render");
+    let r = h.get_by_label("first").rect();
+    let x = r.min.x + 3.0;
+    let at = |dy: f32| pixel!(img, x, r.min.y + dy)[0];
+    assert_eq!((at(1.0), at(10.0), at(20.0)), (253, 245, 237), "{r:?}");
+}
