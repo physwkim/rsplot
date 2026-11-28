@@ -1140,12 +1140,16 @@ impl MaskToolsWidget {
             }
             if ui
                 .add_enabled(self.can_undo(), egui::Button::new("Undo"))
+                .on_hover_text("Undo last mask change Ctrl+Z")
+                .on_disabled_hover_text("Undo last mask change Ctrl+Z")
                 .clicked()
             {
                 self.undo();
             }
             if ui
                 .add_enabled(self.can_redo(), egui::Button::new("Redo"))
+                .on_hover_text("Redo last undone mask change Ctrl+Y")
+                .on_disabled_hover_text("Redo last undone mask change Ctrl+Y")
                 .clicked()
             {
                 self.redo();
@@ -2967,6 +2971,25 @@ mod tests {
             .map(|t| h.get_by_label(t).rect().left())
             .collect();
         assert!(xs.windows(2).all(|p| p[0] < p[1]), "tool order: {xs:?}");
+    }
+
+    /// silx `undoAction` / `redoAction` tooltips.
+    #[test]
+    fn undo_and_redo_have_the_silx_tooltips() {
+        use egui_kittest::kittest::Queryable;
+        for (button, tip) in [
+            ("Undo", "Undo last mask change Ctrl+Z"),
+            ("Redo", "Redo last undone mask change Ctrl+Y"),
+        ] {
+            let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(4, 4)));
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(900.0, 300.0))
+                .build_ui(move |ui| w.borrow_mut().show_toolbar(ui));
+            h.run();
+            h.get_by_label(button).hover();
+            h.run();
+            assert!(h.query_by_label(tip).is_some(), "{button}");
+        }
     }
 
     /// silx `_saveMask` / `_loadMask` dialog filters.
