@@ -428,7 +428,9 @@ const HEADER_HEIGHT: f32 = 24.0;
 const ROW_HEIGHT: f32 = 30.0;
 
 /// One cell of silx's `QTableWidget`: `col` wide, with its right and bottom
-/// edges drawn as the grid line; header cells get a raised fill.
+/// edges drawn as the grid line. Header cells draw nothing of their own (the
+/// header strip is painted by `parameters_header`); column 0 of a body row is
+/// a row-header section.
 fn table_cell<R>(
     ui: &mut egui::Ui,
     col: usize,
@@ -440,45 +442,74 @@ fn table_cell<R>(
         ui.allocate_exact_size(egui::vec2(COLUMN_WIDTHS[col], height), egui::Sense::hover());
     let visuals = ui.visuals();
     let line = visuals.widgets.noninteractive.bg_stroke;
-    if header {
-        let fill = visuals.widgets.inactive.weak_bg_fill;
-        ui.painter().rect_filled(rect, 0, fill);
-    }
+    let bg = visuals.panel_fill;
+    let chrome = if header {
+        Vec::new()
+    } else if col == 0 {
+        icons::row_header_shapes(bg, rect)
+    } else {
+        let half = line.width / 2.0;
+        vec![
+            egui::Shape::line_segment(
+                [
+                    egui::pos2(rect.right() - half, rect.top()),
+                    egui::pos2(rect.right() - half, rect.bottom()),
+                ],
+                line,
+            ),
+            egui::Shape::line_segment(
+                [
+                    egui::pos2(rect.left(), rect.bottom() - half),
+                    egui::pos2(rect.right(), rect.bottom() - half),
+                ],
+                line,
+            ),
+        ]
+    };
+    ui.painter().extend(chrome);
     let mut cell = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(rect.shrink2(egui::vec2(4.0, 0.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    let out = add(&mut cell);
-    let half = line.width / 2.0;
-    let painter = ui.painter();
-    painter.line_segment(
-        [
-            egui::pos2(rect.right() - half, rect.top()),
-            egui::pos2(rect.right() - half, rect.bottom()),
-        ],
-        line,
-    );
-    painter.line_segment(
-        [
-            egui::pos2(rect.left(), rect.bottom() - half),
-            egui::pos2(rect.right(), rect.bottom() - half),
-        ],
-        line,
-    );
-    out
+    add(&mut cell)
 }
 
 /// One header row of a parameter table, then `end_row`.
 fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
-    // Corner above the row-number header.
-    table_cell(ui, 0, HEADER_HEIGHT, true, |_| {});
+    let strip = ui.painter().add(egui::Shape::Noop);
+    let widths: Vec<f32> = std::iter::once(0)
+        .chain(columns.iter().map(|c| c + 1))
+        .map(|c| COLUMN_WIDTHS[c])
+        .collect();
+    // Corner above the row-number header; its cell gives the table origin.
+    let origin = table_cell(ui, 0, HEADER_HEIGHT, true, |cell| {
+        cell.max_rect().min - egui::vec2(4.0, 0.0)
+    });
     for &c in columns {
         let (label, tip) = PARAMETER_HEADERS[c];
         table_cell(ui, c + 1, HEADER_HEIGHT, true, |ui| {
             ui.label(label).on_hover_text(tip);
         });
     }
+    let total: f32 = widths.iter().sum();
+    let mut edge = origin.x;
+    let separators: Vec<f32> = widths[..widths.len() - 1]
+        .iter()
+        .map(|w| {
+            edge += w;
+            edge - 1.0
+        })
+        .collect();
+    let header = egui::Rect::from_min_size(origin, egui::vec2(total, HEADER_HEIGHT - 1.0));
+    let shapes = icons::header_view_shapes(
+        ui.visuals().panel_fill,
+        header,
+        &separators,
+        origin.y + HEADER_HEIGHT - 0.5,
+        origin.x..origin.x + total,
+    );
+    ui.painter().set(strip, egui::Shape::Vec(shapes));
     ui.end_row();
 }
 
@@ -2208,6 +2239,7 @@ impl FitWidget {
                             egui::Grid::new("fit_params_grid")
                                 .num_columns(TABLE_COLUMNS.len() + 1)
                                 .spacing(egui::Vec2::ZERO)
+                                .min_col_width(0.0)
                                 .show(ui, |ui| {
                                     parameters_header(ui, &TABLE_COLUMNS);
                                     for (i, name) in names.iter().enumerate() {
@@ -2740,6 +2772,89 @@ mod tests {
                 .accesskit_node()
                 .is_disabled()
         );
+    }
+
+    /// The fit table's header and row numbers are the same Fusion `QHeaderView`
+    /// the ROI table paints: header gradient 251 to 236 with separators and a
+    /// 171 rule, row sections 250 to 233.
+    #[test]
+    fn table_headers_are_fusion_header_views() {
+        let ctx = egui::Context::default();
+        let mut visuals = egui::Visuals::light();
+        visuals.panel_fill = egui::Color32::from_gray(239);
+        ctx.set_visuals(visuals);
+        let mut shapes = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 400.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::Grid::new("g")
+                    .spacing(egui::Vec2::ZERO)
+                    .show(ui, |ui| {
+                        parameters_header(ui, &TABLE_COLUMNS);
+                        table_cell(ui, 0, ROW_HEIGHT, false, |_| {});
+                    });
+            },
+        );
+        out.textures_delta.clear();
+        for clipped in out.shapes {
+            shapes.push(clipped.shape);
+        }
+        let mut meshes = Vec::new();
+        let mut lines = Vec::new();
+        fn walk<'a>(
+            s: &'a egui::Shape,
+            meshes: &mut Vec<&'a egui::Mesh>,
+            lines: &mut Vec<([egui::Pos2; 2], egui::Stroke)>,
+        ) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, meshes, lines)),
+                egui::Shape::Mesh(m) => meshes.push(m),
+                egui::Shape::LineSegment { points, stroke } => lines.push((*points, *stroke)),
+                _ => {}
+            }
+        }
+        shapes.iter().for_each(|s| walk(s, &mut meshes, &mut lines));
+        let near = |c: egui::Color32, v: u8| c.r().abs_diff(v) <= 2;
+        let ends = |m: &egui::Mesh| {
+            let b = m.calc_bounds();
+            let at = |y: f32| {
+                m.vertices
+                    .iter()
+                    .find(|v| (v.pos.y - y).abs() < 0.01)
+                    .map(|v| v.color)
+                    .unwrap()
+            };
+            (at(b.min.y), at(b.max.y), b)
+        };
+        let count = |top: u8, bottom: u8, wide: bool| {
+            meshes
+                .iter()
+                .map(|m| ends(m))
+                .filter(|(t, b, r)| {
+                    (r.width() > 100.0) == wide && near(*t, top) && near(*b, bottom)
+                })
+                .count()
+        };
+        assert_eq!(count(251, 236, true), 1, "the header gradient");
+        assert_eq!(count(210, 199, false), TABLE_COLUMNS.len(), "separators");
+        assert!(
+            lines
+                .iter()
+                .any(|(p, s)| near(s.color, 171) && p[0].y == p[1].y && p[1].x - p[0].x > 100.0),
+            "the line below the header"
+        );
+        let row = meshes
+            .iter()
+            .map(|m| ends(m))
+            .filter(|(t, b, r)| near(*t, 250) && near(*b, 233) && r.width() < 30.0)
+            .count();
+        assert_eq!(row, 1, "the row-number section");
     }
 
     /// silx `ParametersTab` column headers and tooltips.

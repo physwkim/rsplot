@@ -491,28 +491,25 @@ impl RegionOfInterestTableWidget {
             .expand2(egui::vec2(gap.x / 2.0, 2.0));
         let mut shapes = vec![egui::Shape::rect_filled(frame, 0.0, egui::Color32::WHITE)];
         let grid = egui::Stroke::new(1.0, GRID_COLOR);
-        // Fusion `QHeaderView` section: gradient, separators, darker bottom line.
         let bg = ui.visuals().panel_fill;
         let rule = (header_bottom - gap.y / 2.0).floor() + 0.5;
         let header = egui::Rect::from_min_max(
             frame.min + egui::vec2(1.0, 1.0),
             egui::pos2(frame.max.x - 1.0, rule),
         );
-        shapes.push(icons::vertical_gradient(
+        let separators: Vec<f32> = column_x
+            .iter()
+            .skip(1)
+            .map(|&x| (x - gap.x / 2.0).floor())
+            .collect();
+        shapes.extend(icons::header_view_shapes(
+            bg,
             header,
-            icons::scaled(bg, 105, 100),
-            icons::scaled(bg, 99, 100),
+            &separators,
+            rule,
+            frame.min.x..frame.max.x,
         ));
-        for &x in column_x.iter().skip(1) {
-            let x = (x - gap.x / 2.0).floor();
-            shapes.push(icons::vertical_gradient(
-                egui::Rect::from_min_max(
-                    egui::pos2(x, header.min.y),
-                    egui::pos2(x + 1.0, header.max.y),
-                ),
-                icons::scaled(bg, 88, 100),
-                icons::scaled(bg, 83, 100),
-            ));
+        for &x in &separators {
             shapes.push(egui::Shape::line_segment(
                 [egui::pos2(x + 0.5, rule), egui::pos2(x + 0.5, frame.max.y)],
                 grid,
@@ -525,10 +522,6 @@ impl RegionOfInterestTableWidget {
                 grid,
             ));
         }
-        shapes.push(egui::Shape::line_segment(
-            [egui::pos2(frame.min.x, rule), egui::pos2(frame.max.x, rule)],
-            egui::Stroke::new(1.0, icons::scaled(bg, 100, 140)),
-        ));
         shapes.push(egui::Shape::rect_stroke(
             frame,
             0.0,

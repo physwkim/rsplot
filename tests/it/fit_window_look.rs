@@ -86,7 +86,8 @@ fn the_parameter_table_has_grid_lines() {
     assert!(col_line + 60 < blank, "column line {col_line} vs {blank}");
 }
 
-/// silx header sections are framed cells.
+/// silx header sections are separated by Fusion's thin gradient line (210 to
+/// 194 over a 251 to 236 section).
 #[test]
 fn the_parameter_headers_are_framed_cells() {
     let mut h = open_fit_window();
@@ -98,7 +99,7 @@ fn the_parameter_headers_are_framed_cells() {
     let (a, b) = (bounds(&h, "Parameter"), bounds(&h, "Estimation"));
     let blank = darkest(&img, a.x0 - 3.0, a.x0 - 3.0, a.y0, a.y0);
     let line = darkest(&img, b.x0 - 6.0, b.x0 - 3.0, a.y0, a.y0);
-    assert!(line + 60 < blank, "header edge {line} vs {blank}");
+    assert!(line + 25 < blank, "header edge {line} vs {blank}");
 }
 
 /// silx's table scroll bars are Fusion bars: the groove is darker than the
