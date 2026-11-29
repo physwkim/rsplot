@@ -24,7 +24,7 @@ use crate::widget::palette::FusionEnabled;
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 
 use crate::widget::detached::{DetachedWindow, show_detached};
-use crate::widget::icons::{push_button, push_button_width};
+use crate::widget::icons::{fusion_scroll_area, push_button, push_button_width};
 use crate::widget::print_dialog::{PrintGeometry, print_view_box};
 
 /// Comment-text alignment under a page item (silx `commentPosition`).
@@ -111,6 +111,32 @@ pub fn resize_item_rect(rect: Rect, delta: Vec2, keep_ratio: bool) -> Rect {
 /// silx `fitInView(page, KeepAspectRatio)` in [`FIT_AREA`].
 fn fit_scale(page: Vec2) -> f32 {
     (FIT_AREA / page).min_elem()
+}
+
+/// The page item's outline: `QPen`'s default 1 unit of black along `page`'s
+/// edges. Qt's aliased raster draws a pen thinner than a pixel one pixel wide
+/// with the width as its opacity.
+fn page_outline(page: Rect, scale: f32) -> egui::Shape {
+    let width = scale.round().max(1.0);
+    let color = Color32::from_black_alpha((scale.min(1.0) * 255.0).round() as u8);
+    let outer = Rect::from_min_size(page.min, page.size() + Vec2::splat(width));
+    let inner = outer.shrink(width);
+    let mut mesh = egui::Mesh::default();
+    for side in [
+        Rect::from_min_max(outer.min, pos2(outer.max.x, inner.min.y)),
+        Rect::from_min_max(pos2(outer.min.x, inner.max.y), outer.max),
+        Rect::from_min_max(
+            pos2(outer.min.x, inner.min.y),
+            pos2(inner.min.x, inner.max.y),
+        ),
+        Rect::from_min_max(
+            pos2(inner.max.x, inner.min.y),
+            pos2(outer.max.x, inner.max.y),
+        ),
+    ] {
+        mesh.add_colored_rect(side, color);
+    }
+    mesh.into()
 }
 
 /// `geometry`'s view box on `page` for an image of pixel size `img`.
@@ -241,6 +267,8 @@ pub struct PrintPreview {
     hovered_handle: Option<usize>,
     /// On-screen zoom of the page view (silx `_viewScale`).
     view_scale: f32,
+    /// Scroll the view to the page's centre on the next draw (`fitInView`).
+    recentre: bool,
     /// Whether the window is open.
     open: bool,
     /// The egui pass [`Self::show`] last drew in.
@@ -298,6 +326,7 @@ impl PrintPreview {
             selected: None,
             hovered_handle: None,
             view_scale: fit_scale(DEFAULT_PAGE),
+            recentre: true,
             open: false,
             last_shown_pass: None,
             win: DetachedWindow::new(egui::Id::new("rsplot_print_preview"), vec2(560.0, 500.0)),
@@ -317,6 +346,7 @@ impl PrintPreview {
     pub fn set_page_size(&mut self, width: u32, height: u32) {
         self.page_size = vec2(width.max(1) as f32, height.max(1) as f32);
         self.view_scale = fit_scale(self.page_size);
+        self.recentre = true;
     }
 
     /// Whether the window is currently open.
@@ -529,7 +559,12 @@ impl PrintPreview {
     fn ui(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.horizontal(|ui| self.toolbar_ui(ui));
-        egui::ScrollArea::both().show(ui, |ui| self.page_ui(ui));
+        let size = ui.available_size();
+        // silx's `QGraphicsView`; the page is centred in the width inside the
+        // frame even when a vertical scroll bar narrows the viewport.
+        fusion_scroll_area(ui, "print_preview_view", size, None, |ui| {
+            self.page_ui(ui, size.x - 2.0)
+        });
     }
 
     /// silx `_buildToolbar`: `QPushButton`s without spacing, the zoom pair at
@@ -613,20 +648,34 @@ impl PrintPreview {
         }
     }
 
-    /// The page area: backdrop, white page, items, and pointer interaction.
-    fn page_ui(&mut self, ui: &mut egui::Ui) {
-        let view = self.page_size * self.view_scale;
-        let (resp, painter) = ui.allocate_painter(view, egui::Sense::click_and_drag());
-        let origin = resp.rect.min;
+    /// The page area: backdrop, page, items, and pointer interaction.
+    fn page_ui(&mut self, ui: &mut egui::Ui, frame_width: f32) {
         let scale = self.view_scale;
-        let to_screen = |p: Pos2| origin + (p.to_vec2() * scale);
-
-        painter.rect_filled(resp.rect, egui::CornerRadius::ZERO, Color32::from_gray(150));
-        painter.rect_filled(
-            Rect::from_min_size(origin, view),
-            egui::CornerRadius::ZERO,
-            Color32::WHITE,
+        let view = (self.page_size * scale).round();
+        let port = ui.available_size().floor();
+        let (resp, painter) = ui.allocate_painter(
+            (view + Vec2::splat(1.0)).max(port),
+            egui::Sense::click_and_drag(),
         );
+        let margin = vec2(
+            ((frame_width - view.x) / 2.0).min(port.x - view.x),
+            (port.y - view.y) / 2.0,
+        );
+        let origin = resp.rect.min + margin.max(Vec2::ZERO).floor();
+        let to_screen = |p: Pos2| origin + (p.to_vec2() * scale);
+        if std::mem::take(&mut self.recentre) {
+            ui.scroll_to_rect_animation(
+                Rect::from_min_size(origin, view),
+                Some(egui::Align::Center),
+                egui::style::ScrollAnimation::none(),
+            );
+        }
+
+        // silx `setBackgroundBrush(Qt.lightGray)`.
+        painter.rect_filled(resp.rect, egui::CornerRadius::ZERO, Color32::from_gray(192));
+        let page = Rect::from_min_size(origin, view);
+        painter.rect_filled(page, egui::CornerRadius::ZERO, Color32::WHITE);
+        painter.add(page_outline(page, scale));
 
         // Upload each item's texture lazily on its first frame.
         for it in &mut self.items {
@@ -1136,6 +1185,55 @@ mod tests {
         let w = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
         let h = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
         assert_eq!((w, h), (16, 24));
+    }
+
+    /// `pv`'s dialog contents rendered at silx's 560x500.
+    fn render(mut pv: PrintPreview) -> impl Fn(usize, usize) -> u8 {
+        use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+        let rs = create_render_state(default_wgpu_setup(), Default::default());
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(560.0, 500.0))
+            .with_pixels_per_point(1.0)
+            .with_theme(egui::Theme::Light)
+            .renderer(WgpuTestRenderer::from_render_state(rs))
+            .build_ui(move |ui| {
+                let r = ui.ctx().content_rect();
+                ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
+                    ui.set_clip_rect(r);
+                    ui.painter().rect_filled(r, 0.0, ui.visuals().panel_fill);
+                    pv.ui(ui);
+                });
+            });
+        harness
+            .ctx
+            .set_visuals(crate::widget::palette::fusion_visuals());
+        harness.run();
+        let img = harness.render().expect("render");
+        let red: Vec<u8> = img.pixels().map(|p| p.0[0]).collect();
+        move |x, y| red[y * 560 + x]
+    }
+
+    /// silx's view is a framed `QGraphicsView` on `Qt.lightGray`; the page is
+    /// a white rect item with the default 1-unit black pen, which a view
+    /// scaled below 1 draws one pixel wide at that opacity. Values from
+    /// silx's grab of an empty A4 dialog.
+    #[test]
+    fn the_page_sits_centred_and_outlined_on_light_gray() {
+        let at = render(PrintPreview::new().with_page_size(793, 1122));
+        for (x, want) in [
+            (0, 184),
+            (1, 192),
+            (116, 192),
+            (117, 152),
+            (118, 255),
+            (441, 255),
+            (442, 114),
+            (443, 192),
+        ] {
+            let got = at(x, 200);
+            assert!(got.abs_diff(want) <= 2, "x {x}: {got} {want}");
+        }
+        assert_eq!(at(300, 25), 184, "the view's frame under the toolbar");
     }
 
     /// silx `_updatePrinter` fits the page in the `QGraphicsView` it has just
