@@ -134,6 +134,23 @@ fn darkest(img: &rsplot::egui::ColorImage, x0: f64, x1: f64, y0: f64, y1: f64) -
     m
 }
 
+/// `QComboBox::sizeHint` is the font height plus 8, which each combo takes in
+/// its layout.
+#[test]
+fn the_combos_are_as_tall_as_their_size_hint_in_a_17_px_font() {
+    let mut h = open_dialog();
+    h.ctx.all_styles_mut(|style| {
+        for font in style.text_styles.values_mut() {
+            font.size = 17.0;
+        }
+    });
+    h.run();
+    let font = rsplot::egui::TextStyle::Button.resolve(&h.ctx.global_style());
+    let hint = f64::from(rsplot::widget::form::font_height(&h.ctx, &font).ceil()) + 8.0;
+    let heights: Vec<f64> = combo_bounds(&h).iter().map(|c| c.height()).collect();
+    assert_eq!(heights, [hint; 3]);
+}
+
 /// silx `QDialogButtonBox(Close | Reset)` lays them out Reset, then Close.
 #[test]
 fn the_buttons_read_reset_then_close() {
@@ -404,7 +421,9 @@ fn combo_bounds(h: &egui_kittest::Harness<'_>) -> Vec<Rect> {
 /// y = 10 and 34).
 #[test]
 fn the_name_and_normalization_combos_are_25_px_high() {
-    let h = open_dialog();
+    let Some(h) = open_noto_dialog() else {
+        return;
+    };
     for r in &combo_bounds(&h)[..2] {
         assert_eq!(r.y1 - r.y0, 25.0, "{r:?}");
     }
@@ -516,7 +535,9 @@ fn the_min_and_max_fields_sit_15_and_21_px_apart_as_in_silx() {
 /// to the same right edge as the other combos.
 #[test]
 fn the_autoscale_mode_combo_is_25_px_high_beside_the_button() {
-    let h = open_dialog();
+    let Some(h) = open_noto_dialog() else {
+        return;
+    };
     let combos = combo_bounds(&h);
     let (mode, button) = (combos[2], bounds(&h, "Autoscale"));
     assert_eq!(mode.y1 - mode.y0, 25.0, "{mode:?}");
@@ -579,7 +600,9 @@ fn the_combos_and_plot_end_at_the_content_edge() {
 /// 9 px short of the content edge (the widget's layout margins).
 #[test]
 fn the_percentile_row_aligns_with_the_mode_combo_and_is_42_px_high() {
-    let h = open_dialog();
+    let Some(h) = open_noto_dialog() else {
+        return;
+    };
     let close = bounds(&h, "Close");
     let mode = combo_bounds(&h)[2];
     let slider = h
@@ -606,7 +629,9 @@ fn the_percentile_row_aligns_with_the_mode_combo_and_is_42_px_high() {
 /// centre 64 px below the mode combo) and hides both buttons.
 #[test]
 fn the_fixed_scale_row_keeps_its_label_and_hides_the_buttons() {
-    let h = open_dialog();
+    let Some(h) = open_noto_dialog() else {
+        return;
+    };
     let mode = combo_bounds(&h)[2];
     let label = bounds(&h, "Fixed scale on:");
     let centre = (label.y0 + label.y1) / 2.0 - mode.y1;
@@ -739,7 +764,9 @@ fn the_percentile_slider_draws_a_groove_and_a_handle() {
 /// top, centred 11.5 px in from its right edge; the tip row stays that light.
 #[test]
 fn the_combo_arrow_is_fusions_small_triangle() {
-    let mut h = open_dialog();
+    let Some(mut h) = open_noto_dialog() else {
+        return;
+    };
     let img = image(&mut h);
     for combo in combo_bounds(&h) {
         let px =
@@ -810,7 +837,9 @@ fn the_captions_are_centred_on_their_rows() {
 /// right edge.
 #[test]
 fn the_normalization_combo_is_the_shared_fusion_combo() {
-    let h = open_dialog();
+    let Some(h) = open_noto_dialog() else {
+        return;
+    };
     let node = h.get_by_label("Linear");
     assert_eq!(
         node.accesskit_node().role(),
@@ -857,7 +886,9 @@ fn the_rows_under_the_scale_row_follow_the_widget_heights() {
 /// gradient) fills the 16 px at 6 px in, its text starting 4 px after it.
 #[test]
 fn the_colormap_combo_matches_the_normalization_combo_geometry() {
-    let mut h = open_dialog();
+    let Some(mut h) = open_noto_dialog() else {
+        return;
+    };
     let name = h.get_by_label("Viridis");
     assert_eq!(
         name.accesskit_node().role(),
@@ -885,7 +916,9 @@ fn the_colormap_combo_matches_the_normalization_combo_geometry() {
 /// Autoscale button).
 #[test]
 fn the_autoscale_mode_combo_is_the_shared_fusion_combo() {
-    let h = open_dialog();
+    let Some(h) = open_noto_dialog() else {
+        return;
+    };
     let node = h.get_by_label("Min/max");
     assert_eq!(
         node.accesskit_node().role(),
@@ -923,7 +956,9 @@ fn the_disabled_gamma_spin_box_is_text_190_on_base_239() {
 /// (ends 385); the Gamma row is as tall as its 26 px spin box.
 #[test]
 fn the_percentile_spin_box_sits_one_layout_margin_below_its_row() {
-    let h = open_dialog();
+    let Some(h) = open_noto_dialog() else {
+        return;
+    };
     let mode = combo_bounds(&h)[2];
     // The 26 px slot holds a 1 px frame whose buttons are 22 px high.
     let slot_top = |label| bounds(&h, label).y0 - 2.0;
