@@ -379,10 +379,17 @@ impl RoiTableEdit {
     }
 }
 
-/// Colour of the lines between the cells of a Qt `QTableView` (`showGrid`),
-/// and of its frame, measured on silx's ROI table.
-const GRID_COLOR: egui::Color32 = egui::Color32::from_gray(188);
-const FRAME_COLOR: egui::Color32 = egui::Color32::from_gray(184);
+/// The colour of a Qt `QTableView`'s grid (`showGrid`) over the window colour
+/// `window`, measured on silx's ROI table across window colours: `darker(120)`.
+fn grid_color(window: egui::Color32) -> egui::Color32 {
+    icons::scaled(window, 100, 120)
+}
+
+/// The colour of the `QTableView`'s frame over `window`, measured likewise:
+/// Fusion's outline (`darker(140)`) `lighter(108)`.
+fn frame_color(window: egui::Color32) -> egui::Color32 {
+    icons::scaled(window, 108, 140)
+}
 /// Fusion `PM_DefaultFrameWidth` of the `QTableView` frame.
 const FRAME_WIDTH: f32 = 1.0;
 /// The cosmetic pen `QTableView` draws its grid with.
@@ -827,8 +834,8 @@ impl RegionOfInterestTableWidget {
             });
         // Qt `QTableView`: white viewport, a line after each section, a frame.
         let mut shapes = vec![egui::Shape::rect_filled(frame, 0.0, egui::Color32::WHITE)];
-        let grid = egui::Stroke::new(1.0, GRID_COLOR);
         let bg = ui.visuals().panel_fill;
+        let grid = egui::Stroke::new(1.0, grid_color(bg));
         // A section's grid line, and the header's bottom line, is its last pixel.
         let last_pixel = |end: f32| (end - GRID_LINE_WIDTH).floor() + GRID_LINE_WIDTH / 2.0;
         let rule = last_pixel(header_bottom);
@@ -873,7 +880,7 @@ impl RegionOfInterestTableWidget {
         shapes.push(egui::Shape::rect_stroke(
             frame,
             0.0,
-            egui::Stroke::new(1.0, FRAME_COLOR),
+            egui::Stroke::new(1.0, frame_color(bg)),
             egui::StrokeKind::Inside,
         ));
         ui.painter().set(background, egui::Shape::Vec(shapes));
@@ -1644,7 +1651,9 @@ mod tests {
         let frame = shapes
             .iter()
             .find_map(|s| match s {
-                egui::Shape::Rect(r) if r.stroke.color == FRAME_COLOR && r.rect.width() > 100.0 => {
+                egui::Shape::Rect(r)
+                    if r.stroke.color == fusion_frame() && r.rect.width() > 100.0 =>
+                {
                     Some(r.rect)
                 }
                 _ => None,
@@ -1675,7 +1684,7 @@ mod tests {
             .iter()
             .filter_map(|s| match s {
                 egui::Shape::LineSegment { points, stroke }
-                    if stroke.color == GRID_COLOR && points[0].x == points[1].x =>
+                    if stroke.color == fusion_grid() && points[0].x == points[1].x =>
                 {
                     Some(points[0].x + 0.5)
                 }
@@ -1937,6 +1946,15 @@ mod tests {
         table_shapes_of(width, 1, &egui::Context::default())
     }
 
+    /// [`grid_color`] and [`frame_color`] under `palette::fusion_visuals`.
+    fn fusion_grid() -> egui::Color32 {
+        grid_color(crate::widget::palette::fusion_visuals().panel_fill)
+    }
+
+    fn fusion_frame() -> egui::Color32 {
+        frame_color(crate::widget::palette::fusion_visuals().panel_fill)
+    }
+
     /// The shapes the table paints for `rois` ROIs in `ctx`'s fonts.
     fn table_shapes_of(width: f32, rois: usize, ctx: &egui::Context) -> Vec<egui::Shape> {
         table_shapes_in(width, rois, ctx, crate::widget::palette::fusion_visuals())
@@ -1979,23 +1997,55 @@ mod tests {
         flat
     }
 
+    /// The grid and frame colours of silx's ROI table, measured over these
+    /// window colours, which the table takes from the panel fill.
+    #[test]
+    fn grid_and_frame_colours_follow_the_window_colour() {
+        for (window, grid, frame) in [
+            (239, 199, 184),
+            (200, 167, 154),
+            (120, 100, 93),
+            (30, 25, 23),
+        ] {
+            let mut visuals = crate::widget::palette::fusion_visuals();
+            visuals.panel_fill = egui::Color32::from_gray(window);
+            let shapes = table_shapes_in(500.0, 1, &egui::Context::default(), visuals);
+            let lines: std::collections::BTreeSet<u8> = shapes
+                .iter()
+                .filter_map(|s| match s {
+                    egui::Shape::LineSegment { stroke, .. } => Some(stroke.color.r()),
+                    _ => None,
+                })
+                .collect();
+            assert!(lines.contains(&grid), "{window}: {lines:?}");
+            let outline = shapes.iter().find_map(|s| match s {
+                egui::Shape::Rect(r) if r.rect.width() > 100.0 && r.stroke.width > 0.0 => {
+                    Some(r.stroke.color.r())
+                }
+                _ => None,
+            });
+            assert_eq!(outline, Some(frame), "{window}");
+        }
+    }
+
     /// Qt's `QTableView` grid (`showGrid`) and frame: a line between every
     /// pair of columns and rows, inside an outline.
     #[test]
     fn table_has_a_grid_and_a_frame() {
         let shapes = table_shapes();
-        let gray = |c: egui::Color32, v: u8| c.r().abs_diff(v) <= 2 && c.r() == c.g();
         let (mut vertical, mut horizontal, mut frame) = (0, 0, 0);
         for shape in &shapes {
             match shape {
-                egui::Shape::LineSegment { points, stroke } if gray(stroke.color, 188) => {
+                egui::Shape::LineSegment { points, stroke } if stroke.color == fusion_grid() => {
                     if points[0].x == points[1].x {
                         vertical += 1;
                     } else {
                         horizontal += 1;
                     }
                 }
-                egui::Shape::Rect(r) if gray(r.stroke.color, 184) && r.rect.width() > 100.0 => {
+                egui::Shape::Rect(r)
+                    if r.stroke.color == fusion_frame() && r.rect.width() > 100.0 =>
+                {
                     frame += 1;
                 }
                 _ => {}
@@ -2115,7 +2165,7 @@ mod tests {
             .iter()
             .filter_map(|s| match s {
                 egui::Shape::LineSegment { points, stroke }
-                    if stroke.color.r().abs_diff(188) <= 2 && points[0].x == points[1].x =>
+                    if stroke.color == fusion_grid() && points[0].x == points[1].x =>
                 {
                     Some(points[0].x)
                 }
@@ -2219,7 +2269,7 @@ mod tests {
                 .iter()
                 .find_map(|s| match s {
                     egui::Shape::Rect(r)
-                        if r.stroke.color == FRAME_COLOR && r.rect.width() > 100.0 =>
+                        if r.stroke.color == fusion_frame() && r.rect.width() > 100.0 =>
                     {
                         Some(r.rect)
                     }
@@ -2259,7 +2309,7 @@ mod tests {
                 .collect();
             assert_eq!(rule, [rows_start - GRID_LINE_WIDTH / 2.0], "{font:?}");
             let ends = [rows_start + ROW_SECTION, rows_start + 2.0 * ROW_SECTION];
-            let row_lines: Vec<f32> = lines(GRID_COLOR)
+            let row_lines: Vec<f32> = lines(fusion_grid())
                 .filter(|p| p[0].y == p[1].y)
                 .map(|p| p[0].y)
                 .collect();
@@ -2268,7 +2318,7 @@ mod tests {
                 ends.map(|end| end - GRID_LINE_WIDTH / 2.0),
                 "{font:?}"
             );
-            for p in lines(GRID_COLOR).filter(|p| p[0].x == p[1].x) {
+            for p in lines(fusion_grid()).filter(|p| p[0].x == p[1].x) {
                 assert_eq!((p[0].y, p[1].y), (rows_start, ends[1]), "{font:?}");
             }
             let mut buttons: Vec<egui::Rect> = meshes
@@ -2277,7 +2327,7 @@ mod tests {
                 .collect();
             buttons.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
             assert_eq!(buttons.len(), 2, "{font:?}");
-            let mut columns: Vec<f32> = lines(GRID_COLOR)
+            let mut columns: Vec<f32> = lines(fusion_grid())
                 .filter(|p| p[0].x == p[1].x)
                 .map(|p| p[0].x + GRID_LINE_WIDTH / 2.0)
                 .collect();
@@ -2438,7 +2488,9 @@ mod tests {
         let frame = flat
             .iter()
             .find_map(|(_, s)| match s {
-                egui::Shape::Rect(r) if r.stroke.width > 0.0 && r.stroke.color == FRAME_COLOR => {
+                egui::Shape::Rect(r)
+                    if r.stroke.width > 0.0 && r.stroke.color == fusion_frame() =>
+                {
                     Some(r.rect)
                 }
                 _ => None,
@@ -2452,7 +2504,7 @@ mod tests {
             .iter()
             .filter_map(|(_, s)| match s {
                 egui::Shape::LineSegment { points, stroke }
-                    if stroke.color == GRID_COLOR && points[0].x == points[1].x =>
+                    if stroke.color == fusion_grid() && points[0].x == points[1].x =>
                 {
                     Some(points[0].x)
                 }
@@ -2574,10 +2626,11 @@ mod tests {
         for clipped in &harness.output().shapes {
             flatten(&clipped.shape, &mut flat);
         }
+        let frame = frame_color(harness.ctx.global_style().visuals.panel_fill);
         let frame = flat
             .iter()
             .find_map(|s| match s {
-                egui::Shape::Rect(r) if r.stroke.color == FRAME_COLOR && r.rect.width() > 100.0 => {
+                egui::Shape::Rect(r) if r.stroke.color == frame && r.rect.width() > 100.0 => {
                     Some(at(r.rect))
                 }
                 _ => None,
