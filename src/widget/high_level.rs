@@ -1445,6 +1445,45 @@ fn qt_line_edit<T: PartialEq>(
     response
 }
 
+/// silx `_DefaultScatterProfileRoiEditor` (tools/profile/editors.py:118-148):
+/// "Samples:" and its 1..9999 spin box. Returns an edited count.
+fn samples_editor(ui: &mut egui::Ui, mut count: usize) -> Option<usize> {
+    const TOOLTIP: &str = "Number of sample points of the profile";
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let width = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, "Samples:");
+        let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+        let caption = toolbar_centred(ui, egui::vec2(width, font_height), |ui| {
+            ui.label("Samples:")
+        })
+        .on_hover_text(TOOLTIP)
+        .id;
+        let size = egui::vec2(
+            crate::widget::form::spin_box_width(ui.ctx(), &font, "1", "9999"),
+            crate::widget::form::spin_box_height(font_height),
+        );
+        let spin = toolbar_centred(ui, size, |ui| {
+            qt_spin_box(
+                ui,
+                &mut count,
+                1..=9999,
+                |v, up| {
+                    if up {
+                        v.saturating_add(1)
+                    } else {
+                        v.saturating_sub(1)
+                    }
+                },
+                caption,
+                TOOLTIP,
+            )
+        });
+        spin.changed().then_some(count)
+    })
+    .inner
+}
+
 /// A silx `QSpinBox` over `value` of the Qt size for its range.
 fn qt_spin_box<T: egui::emath::Numeric>(
     ui: &mut egui::Ui,
@@ -13531,6 +13570,21 @@ impl ProfileHost {
         }
     }
 
+    /// The sample count the toolbar edits: of a scatter profile ROI the
+    /// pointer positioned, slices excepted (silx `getEditorClass`).
+    fn sample_count(&self) -> Option<usize> {
+        use ProfileRoiKind as K;
+        let (id, kind) = self.roi?;
+        matches!(
+            kind,
+            ManagedKind::ScatterCross
+                | ManagedKind::Roi(K::ScatterHLine | K::ScatterVLine | K::ScatterLine)
+        )
+        .then(|| self.manager.params(id))
+        .flatten()
+        .map(|p| p.n_points)
+    }
+
     /// Remove every profile and close its windows (silx `clearProfile`).
     fn clear(&mut self) {
         self.manager.clear_profile();
@@ -19836,6 +19890,8 @@ impl ScatterView {
         let mut arm_profile = None;
         let profile_scatter_mode = self.profile_scatter_mode;
         let mut clear_profile = false;
+        let samples = self.profile.sample_count();
+        let mut new_samples = None;
         let mut change = None;
         let mut out = ToolbarResponse::default();
         let mut scatter_toolbar = self.scatter_toolbar;
@@ -19910,12 +19966,18 @@ impl ScatterView {
             {
                 clear_profile = true;
             }
-            icons::toolbar_empty_slot(ui);
+            match samples {
+                Some(n) => new_samples = samples_editor(ui, n),
+                None => icons::toolbar_empty_slot(ui),
+            }
             icons::toolbar_separator(ui);
             OutputToolBar::new().draw(ui, plot, &mut out);
         });
         plot.pump_print_dialog(ui);
         self.scatter_toolbar = scatter_toolbar;
+        if let Some(n) = new_samples {
+            self.profile.edit_params(|p| p.n_points = n);
+        }
         if toggle_profile {
             self.set_profile_mode(!profile_armed);
         }
