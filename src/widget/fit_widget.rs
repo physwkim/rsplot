@@ -2019,9 +2019,10 @@ impl FitWidget {
     }
 
     /// silx `FitWidget.__initialParameters`: a new theory or background
-    /// empties the parameter table and the previous fit.
+    /// empties the parameter table. It emits nothing, so the fit curve stays.
     fn clear_estimate(&mut self) {
-        self.clear_fit();
+        self.fit_result = None;
+        self.iterative_result = None;
         self.initial_params = None;
         self.estimation_names.clear();
         self.constraints.clear();
@@ -2092,13 +2093,6 @@ impl FitWidget {
 
         self.fit_points = None;
         self.seeded = false;
-    }
-
-    /// Drop the previous fit's results.
-    fn clear_fit(&mut self) {
-        self.fit_result = None;
-        self.fit_points = None;
-        self.iterative_result = None;
     }
 
     /// Restrict the data to the configured fit range, if any, keeping only
@@ -4831,6 +4825,35 @@ mod tests {
                     .all(|&c| c == Constraint::Free)
             );
         }
+    }
+
+    /// silx `__initialParameters` refills the table without a signal, so
+    /// FitAction's curve stays on the plot (actions/fit.py:429-451).
+    #[test]
+    fn a_new_theory_keeps_the_fit_curve() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(gaussian_fit_widget()));
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(430.0, 393.0))
+            .build_ui(move |ui| host.borrow_mut().ui(ui));
+        h.run();
+        h.get_by_label("Estimate").click();
+        h.run();
+        h.get_by_label("Start Fit").click();
+        h.run();
+        assert!(fit.borrow().fit_curve().is_some());
+        h.get_all_by_role(egui::accesskit::Role::ComboBox)
+            .next()
+            .unwrap()
+            .click();
+        h.run();
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Lorentz")
+            .click();
+        h.run();
+        assert_eq!(fit.borrow().initial_params(), None);
+        assert!(fit.borrow().iterative_result().is_none());
+        assert!(fit.borrow().fit_curve().is_some());
     }
 
     /// silx `startFit` on the zeros the table shows before any estimate:
