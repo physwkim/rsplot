@@ -134,8 +134,22 @@ fn darkest(img: &rsplot::egui::ColorImage, x0: f64, x1: f64, y0: f64, y1: f64) -
     m
 }
 
-/// `QComboBox::sizeHint` is the font height plus 8, which each combo takes in
-/// its layout.
+/// `QComboBox::sizeHint` height in the dialog's font: from a 16 px font up, the
+/// font height plus 8 (qcombobox.cpp:633, qcommonstyle.cpp:4941,
+/// qfusionstyle.cpp:2689).
+fn combo_hint_height(h: &egui_kittest::Harness<'_>) -> f64 {
+    let font = rsplot::egui::TextStyle::Button.resolve(&h.ctx.global_style());
+    f64::from(rsplot::widget::form::font_height(&h.ctx, &font).ceil()) + 8.0
+}
+
+/// `QLineEdit::sizeHint` height in the dialog's font.
+fn line_edit_hint_height(h: &egui_kittest::Harness<'_>) -> f64 {
+    let font = rsplot::egui::TextStyle::Body.resolve(&h.ctx.global_style());
+    let font_height = rsplot::widget::form::font_height(&h.ctx, &font);
+    f64::from(rsplot::widget::form::line_edit_height(font_height))
+}
+
+/// Each combo takes its size hint in the layout.
 #[test]
 fn the_combos_are_as_tall_as_their_size_hint_in_a_17_px_font() {
     let mut h = open_dialog();
@@ -145,10 +159,8 @@ fn the_combos_are_as_tall_as_their_size_hint_in_a_17_px_font() {
         }
     });
     h.run();
-    let font = rsplot::egui::TextStyle::Button.resolve(&h.ctx.global_style());
-    let hint = f64::from(rsplot::widget::form::font_height(&h.ctx, &font).ceil()) + 8.0;
     let heights: Vec<f64> = combo_bounds(&h).iter().map(|c| c.height()).collect();
-    assert_eq!(heights, [hint; 3]);
+    assert_eq!(heights, [combo_hint_height(&h); 3]);
 }
 
 /// silx `QDialogButtonBox(Close | Reset)` lays them out Reset, then Close.
@@ -416,16 +428,15 @@ fn combo_bounds(h: &egui_kittest::Harness<'_>) -> Vec<Rect> {
         .collect()
 }
 
-/// silx's colormap and normalization combos are Fusion `QComboBox`es 25 px
-/// high (measured on the 352 x 499 `QDialog` capture: 171-outline rows at
-/// y = 10 and 34).
+/// silx's colormap and normalization combos are Fusion `QComboBox`es at their
+/// size hint in silx's font.
 #[test]
-fn the_name_and_normalization_combos_are_25_px_high() {
+fn the_name_and_normalization_combos_take_their_size_hint() {
     let Some(h) = open_noto_dialog() else {
         return;
     };
     for r in &combo_bounds(&h)[..2] {
-        assert_eq!(r.y1 - r.y0, 25.0, "{r:?}");
+        assert_eq!(r.y1 - r.y0, combo_hint_height(&h), "{r:?}");
     }
 }
 
@@ -471,15 +482,16 @@ fn min_max_fields(h: &egui_kittest::Harness<'_>) -> [Rect; 2] {
 }
 
 /// silx `_BoundaryWidget.setMinimumWidth(140)`: each Min/Max field is 140 px
-/// wide and 25 px high.
+/// wide, around a `QLineEdit` at its size hint's height.
 #[test]
-fn the_min_and_max_fields_are_140_by_25() {
+fn the_min_and_max_fields_are_140_px_wide_line_edits() {
     let Some(h) = open_noto_dialog() else {
         eprintln!("Noto Sans is not installed; skipped");
         return;
     };
     for r in min_max_fields(&h) {
-        assert_eq!((r.x1 - r.x0, r.y1 - r.y0), (140.0, 25.0), "{r:?}");
+        let want = (140.0, line_edit_hint_height(&h));
+        assert_eq!((r.x1 - r.x0, r.y1 - r.y0), want, "{r:?}");
     }
 }
 
@@ -530,17 +542,17 @@ fn the_min_and_max_fields_sit_15_and_21_px_apart_as_in_silx() {
     }
 }
 
-/// The autoscale-mode combo is a 25 px `QComboBox` 6 px right of the
+/// The autoscale-mode combo is a `QComboBox` 6 px right of the
 /// Autoscale button (silx capture: button 100..179, combo 186..341), stretching
 /// to the same right edge as the other combos.
 #[test]
-fn the_autoscale_mode_combo_is_25_px_high_beside_the_button() {
+fn the_autoscale_mode_combo_sits_beside_the_button() {
     let Some(h) = open_noto_dialog() else {
         return;
     };
     let combos = combo_bounds(&h);
     let (mode, button) = (combos[2], bounds(&h, "Autoscale"));
-    assert_eq!(mode.y1 - mode.y0, 25.0, "{mode:?}");
+    assert_eq!(mode.y1 - mode.y0, combo_hint_height(&h), "{mode:?}");
     assert_eq!(mode.x0 - button.x1, 6.0, "{mode:?} {button:?}");
     assert_eq!(mode.x1, combos[0].x1);
 }
@@ -688,9 +700,9 @@ fn spin_frame(h: &egui_kittest::Harness<'_>, role_index: usize, up_label: &str) 
 }
 
 /// silx's gamma `QDoubleSpinBox` is 242 px wide and the percentile `QSpinBox`
-/// 48 px (qtgeom: QSpinBox hint 48 x 26).
+/// as wide as its size hint for 0..100.
 #[test]
-fn the_gamma_spin_is_242_px_wide_and_the_percentile_spin_48() {
+fn the_gamma_spin_is_242_px_wide_and_the_percentile_spin_takes_its_hint() {
     let Some(h) = open_noto_dialog() else {
         eprintln!("Noto Sans is not installed; skipped");
         return;
@@ -702,8 +714,13 @@ fn the_gamma_spin_is_242_px_wide_and_the_percentile_spin_48() {
     // the gamma spin fills it up to the content edge.
     assert_eq!(gamma.x0 - bounds(&h, "Colormap:").x0, 90.0, "{gamma:?}");
     assert_eq!(gamma.x1, bounds(&h, "Close").x1, "{gamma:?}");
-    // Qt's hint is the advance of "100 " + 24.
-    assert_eq!(percentile.x1 - percentile.x0, 48.0, "{percentile:?}");
+    let font = rsplot::egui::TextStyle::Body.resolve(&h.ctx.global_style());
+    let hint = rsplot::widget::form::spin_box_width(&h.ctx, &font, "0", "100");
+    assert_eq!(
+        percentile.x1 - percentile.x0,
+        f64::from(hint),
+        "{percentile:?}"
+    );
 }
 
 /// Laid out in silx's 352 x 499 client area, the content keeps the 10 px
@@ -843,8 +860,8 @@ fn the_captions_are_centred_on_their_rows() {
 }
 
 /// The Normalization combo is the shared Fusion combo given its grid cell
-/// (qtgeom: x=100 w=242 h=25): it is named by its text and ends at the cell's
-/// right edge.
+/// (qtgeom: x=100 w=242): it is named by its text, ends at the cell's right
+/// edge and takes its size hint's height.
 #[test]
 fn the_normalization_combo_is_the_shared_fusion_combo() {
     let Some(h) = open_noto_dialog() else {
@@ -856,7 +873,7 @@ fn the_normalization_combo_is_the_shared_fusion_combo() {
         rsplot::egui::accesskit::Role::ComboBox
     );
     let b = node.accesskit_node().raw_bounds().unwrap();
-    assert_eq!((b.x1, b.y1 - b.y0), (342.0, 25.0), "{b:?}");
+    assert_eq!((b.x1, b.y1 - b.y0), (342.0, combo_hint_height(&h)), "{b:?}");
 }
 
 /// silx's `FormGridLayout` holds a 1 x 1 fixed `QSpacerItem` row before the
@@ -908,7 +925,11 @@ fn the_colormap_combo_matches_the_normalization_combo_geometry() {
         name.accesskit_node().raw_bounds().unwrap(),
         bounds(&h, "Linear"),
     );
-    assert_eq!((name.x1, name.y1 - name.y0), (norm.x1, 25.0), "{name:?}");
+    assert_eq!(
+        (name.x1, name.y1 - name.y0),
+        (norm.x1, combo_hint_height(&h)),
+        "{name:?}"
+    );
     let img = image(&mut h);
     let cy = ((name.y0 + name.y1) / 2.0) as usize;
     let at = |x: f64| img.pixels[cy * img.width() + x as usize];
@@ -922,7 +943,7 @@ fn the_colormap_combo_matches_the_normalization_combo_geometry() {
 
 /// The autoscale-mode combo is drawn by the same shared Fusion combo as the
 /// other two: named by its text, in the Scale row's second column (qtgeom:
-/// _AutoscaleModeComboBox x=186 y=360 w=156 h=25, 6 px after the 80 px
+/// _AutoscaleModeComboBox x=186 y=360 w=156, 6 px after the 80 px
 /// Autoscale button).
 #[test]
 fn the_autoscale_mode_combo_is_the_shared_fusion_combo() {
@@ -938,7 +959,7 @@ fn the_autoscale_mode_combo_is_the_shared_fusion_combo() {
     let button = bounds(&h, "Autoscale");
     assert_eq!(
         (b.x0 - button.x1, b.x1, b.y1 - b.y0, b.y0),
-        (6.0, 342.0, 25.0, button.y0),
+        (6.0, 342.0, combo_hint_height(&h), button.y0),
         "{b:?}"
     );
 }
