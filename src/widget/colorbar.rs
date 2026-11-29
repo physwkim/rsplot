@@ -575,13 +575,18 @@ impl ColorBarWidget {
                     stroke,
                 );
                 if let Some(label) = label {
-                    // A tick at the bar edge (frac 0/1) would center its label
-                    // on the clip boundary and lose half the glyph; clamp the
-                    // text center into the bar span (chrome::clamp_label_center).
+                    // silx `_paintTick`: the baseline sits at `int(tick + fm.height() / 2)`.
+                    // egui's galley top is that baseline less the glyph offset. A tick
+                    // at the bar edge (frac 0/1) would lose half the glyph to the clip,
+                    // so the box is clamped into the bar span (chrome::clamp_label_center).
                     let galley = painter.layout_no_wrap(label, font.clone(), fg);
+                    let baseline =
+                        (y + crate::widget::qt_font_metrics::height(painter.ctx(), font) / 2.0)
+                            .floor();
+                    let top = baseline - galley.rows[0].glyphs[0].pos.y;
                     let half_h = galley.size().y * 0.5;
                     let cy = crate::widget::chrome::clamp_label_center(
-                        y,
+                        top + half_h,
                         bar_rect.top(),
                         bar_rect.bottom(),
                         half_h,
@@ -1080,6 +1085,50 @@ mod tests {
             }
         }
         assert!(texts > 0);
+    }
+
+    #[test]
+    fn vertical_tick_label_baseline_is_the_tick_plus_half_the_font_height() {
+        // `_TickBar._paintTick`: drawText(QPoint(0, int(height + fm.height() / 2))).
+        let w = ColorBarWidget::new(Colormap::viridis(0.0, 1.0));
+        let column = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(COLORBAR_WIDTH, 300.0));
+        let ctx = egui::Context::default();
+        let mut out = None;
+        for _ in 0..3 {
+            out = Some(ctx.run_headless(egui::RawInput::default(), |ui| {
+                w.show_column(ui, column);
+            }));
+        }
+        let fm_height =
+            crate::widget::qt_font_metrics::height(&ctx, &app_font(&ctx, TICK_FONT_SIZE));
+        let shapes: Vec<_> = out.unwrap().shapes.into_iter().map(|s| s.shape).collect();
+        let bar = w.bar_rect(column);
+        // Ticks near the bar ends are clamped into the bar span, not placed by the rule.
+        let mut checked = 0;
+        for shape in &shapes {
+            let egui::Shape::LineSegment { points, .. } = shape else {
+                continue;
+            };
+            let y = points[0].y;
+            let is_major = (points[1].x - points[0].x - LINE_WIDTH).abs() < 1e-3;
+            if !is_major || y < bar.top() + 2.0 * fm_height || y > bar.bottom() - 2.0 * fm_height {
+                continue;
+            }
+            let baseline = (y + fm_height / 2.0).floor();
+            let found = shapes.iter().any(|s| match s {
+                egui::Shape::Text(t) => {
+                    t.pos.x < points[0].x
+                        && (t.pos.y + t.galley.rows[0].glyphs[0].pos.y - baseline).abs() < 1e-3
+                }
+                _ => false,
+            });
+            assert!(
+                found,
+                "no label with baseline {baseline} for the tick at {y}"
+            );
+            checked += 1;
+        }
+        assert!(checked >= 2, "{checked} interior ticks");
     }
 
     /// Window-relative outline of the gradient when the colorbar fills silx's
