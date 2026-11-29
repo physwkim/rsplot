@@ -100,7 +100,7 @@ impl LineStyle {
     /// phase offset)`, or `None` for a solid (un-dashed) line. `unit_px` is the
     /// line width in framebuffer pixels (silx `width / 72 * dpi`). The boundaries
     /// encode up to two on/off pairs: a fragment at phase `p` is "on" when
-    /// `p < cum[0]` or `cum[1] <= p < cum[2]`; `cum[3]` is the period.
+    /// `p <= cum[0]` or `cum[1] <= p <= cum[2]`; `cum[3]` is the period.
     fn dash_spec(&self, unit_px: f32) -> Option<([f32; 4], f32)> {
         let (offset, p) = self.dash_lengths(unit_px)?;
         let cum = [
@@ -1985,6 +1985,108 @@ mod tests {
             .with_gap_color(Color32::BLACK);
         assert_eq!(c.line_style, LineStyle::Dashed);
         assert_eq!(c.gap_color, Some(Color32::BLACK));
+    }
+
+    /// Run `curve.wgsl`'s `dash_on` on the GPU for each phase.
+    fn dash_on_gpu(cum: [f32; 4], phases: &[f32]) -> Vec<bool> {
+        use wgpu::util::DeviceExt as _;
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let source = format!(
+            "{}{}
+            @group(0) @binding(10) var<storage, read> phases: array<f32>;
+            @group(0) @binding(11) var<storage, read_write> on: array<u32>;
+            @compute @workgroup_size(1)
+            fn probe(@builtin(global_invocation_id) id: vec3<u32>) {{
+                let cum = vec4<f32>({:?}, {:?}, {:?}, {:?});
+                on[id.x] = u32(dash_on(phases[id.x], cum));
+            }}",
+            include_str!("shaders/gl_line.wgsl"),
+            include_str!("shaders/curve.wgsl"),
+            cum[0],
+            cum[1],
+            cum[2],
+            cum[3],
+        );
+        let module = rs
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None,
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+        let pipeline = rs
+            .device
+            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: None,
+                layout: None,
+                module: &module,
+                entry_point: Some("probe"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                cache: None,
+            });
+        let input = rs
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: bytemuck::cast_slice(phases),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+        let size = std::mem::size_of_val(phases) as u64;
+        let buffer = |usage| {
+            rs.device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let output = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+        let read = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+        let bind_group = rs.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: input.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: output.as_entire_binding(),
+                },
+            ],
+        });
+        let mut encoder = rs
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.dispatch_workgroups(phases.len() as u32, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&output, 0, &read, 0, size);
+        rs.queue.submit([encoder.finish()]);
+        read.slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let data = read.slice(..).get_mapped_range().unwrap();
+        bytemuck::cast_slice::<u8, u32>(&data)
+            .iter()
+            .map(|&v| v != 0)
+            .collect()
+    }
+
+    /// silx's gap is `(dist > dash.x && dist < dash.y) || dist > dash.z`
+    /// (GLPlotCurve.py:342), so a phase on a dash's end is still drawn.
+    #[test]
+    fn a_dash_includes_both_of_its_boundaries() {
+        assert_eq!(
+            dash_on_gpu([2.0, 3.0, 5.0, 8.0], &[0.0, 2.0, 2.5, 3.0, 4.0, 5.0, 5.5],),
+            [true, true, false, true, true, true, false],
+        );
     }
 
     #[test]
