@@ -23,6 +23,7 @@
 
 use crate::core::scene3d::mat4::Vec3;
 use crate::render::gpu_scene3d::ImageInterpolation;
+use crate::widget::form::{LineEditSpec, float_edit};
 use crate::widget::palette::FusionEnabled;
 use crate::widget::scene_param_tree::colour_dialog_button;
 use egui::Color32;
@@ -331,31 +332,23 @@ impl ScalarFieldProperties {
             changed = true;
         }
 
-        // Value range, editable only in User mode (silx disables the rows in Auto).
-        let (mut vmin, mut vmax) = {
-            let cm = view.cut_plane().colormap();
-            (cm.vmin, cm.vmax)
-        };
+        // Value range, editable only in User mode (silx disables the rows in
+        // Auto); silx `PlaneMinRangeItem` / `PlaneMaxRangeItem` edit each bound
+        // in a `FloatEdit` (SFViewParamTree.py:1156-1231).
         ui.fusion_enabled_ui(!auto, |ui| {
-            let r_min = ui
-                .horizontal(|ui| {
-                    ui.label("Min");
-                    ui.add(egui::DragValue::new(&mut vmin).speed(0.01))
-                })
-                .inner;
-            let r_max = ui
-                .horizontal(|ui| {
-                    ui.label("Max");
-                    ui.add(egui::DragValue::new(&mut vmax).speed(0.01))
-                })
-                .inner;
-            let cm = view.cut_plane_mut().colormap_mut();
-            if r_min.changed() {
-                set_range_bound(cm, vmin, true);
-                changed = true;
-            } else if r_max.changed() {
-                set_range_bound(cm, vmax, false);
-                changed = true;
+            for (label, salt, lower) in [("Min", "vmin", true), ("Max", "vmax", false)] {
+                let cm = view.cut_plane().colormap();
+                let bound = if lower { cm.vmin } else { cm.vmax };
+                let committed = ui
+                    .horizontal(|ui| {
+                        ui.label(label);
+                        float_edit(ui, salt, bound, LineEditSpec::FLOAT_EDIT.at_size_hint(ui)).1
+                    })
+                    .inner;
+                if let Some(value) = committed {
+                    set_range_bound(view.cut_plane_mut().colormap_mut(), value, lower);
+                    changed = true;
+                }
             }
         });
 
@@ -439,13 +432,13 @@ impl ScalarFieldProperties {
                 if ui.checkbox(&mut vis, "").on_hover_text("Visible").changed() {
                     visible_edits.push((i, vis));
                 }
-                let mut lvl = *level;
-                if ui
-                    .add(egui::DragValue::new(&mut lvl).speed(0.01))
-                    .on_hover_text("Iso-level")
-                    .changed()
-                {
-                    level_edits.push((i, lvl));
+                // silx `IsoSurfaceLevelItem`: a `FloatEdit` (SFViewParamTree.py:762-784).
+                let spec = LineEditSpec::FLOAT_EDIT.at_size_hint(ui);
+                let salt = format!("iso_level{i}");
+                let (field, lvl) = float_edit(ui, &salt, f64::from(*level), spec);
+                field.on_hover_text("Iso-level");
+                if let Some(lvl) = lvl {
+                    level_edits.push((i, lvl as f32));
                 }
                 if *auto_level {
                     ui.label("auto");
@@ -733,6 +726,83 @@ mod tests {
         assert!(cm.vmin_auto && cm.vmax_auto);
         set_range_auto(&mut cm, false, None);
         assert!(cm.is_autoscale(), "no data: stays auto, as silx");
+    }
+
+    /// The panel and a 5×5×5 ramp whose cut plane maps 1..5 in User mode, with
+    /// one iso-surface at 10.
+    type PanelRun = (
+        ScalarFieldProperties,
+        ScalarFieldView,
+        egui_wgpu::RenderState,
+    );
+
+    fn panel_harness() -> egui_kittest::Harness<'static, PanelRun> {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut view = ScalarFieldView::new(&rs, 90);
+        let data: Vec<f32> = (0..5 * 5 * 5).map(|i| i as f32).collect();
+        assert!(view.set_data(&rs, &data, 5, 5, 5));
+        view.cut_plane_mut().colormap_mut().set_vrange(1.0, 5.0);
+        view.add_isosurface(10.0, DEFAULT_NEW_ISO_COLOR);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1000.0, 1400.0))
+            .build_ui_state(
+                |ui, (panel, view, _): &mut PanelRun| {
+                    panel.ui(ui, view);
+                },
+                (ScalarFieldProperties::new(), view, rs),
+            );
+        h.run();
+        h
+    }
+
+    fn vrange(h: &egui_kittest::Harness<'_, PanelRun>) -> (f64, f64) {
+        let cm = h.state().1.cut_plane().colormap();
+        (cm.vmin, cm.vmax)
+    }
+
+    /// silx `PlaneMinRangeItem`, `PlaneMaxRangeItem` and `IsoSurfaceLevelItem`
+    /// set what their `FloatEdit` reads once its edit is finished.
+    #[test]
+    fn range_and_level_fields_commit_typed_values() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        let mut h = panel_harness();
+        type_into(&mut h, 0, "2");
+        assert_eq!(vrange(&h), (1.0, 5.0));
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(vrange(&h), (2.0, 5.0));
+        type_into(&mut h, 1, "1e3");
+        h.key_press(egui::Key::Tab);
+        h.run();
+        h.run();
+        assert_eq!(vrange(&h), (2.0, 1000.0));
+        assert_eq!(shown(&h, 1), "1,000");
+        type_into(&mut h, 2, "60.5");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state().1.isosurfaces()[0].level(), 60.5);
+    }
+
+    /// `QDoubleValidator` undoes a letter, and holds `-` as Intermediate:
+    /// Enter sets nothing and focus leaving shows the bound again.
+    #[test]
+    fn range_field_rejects_an_invalid_entry() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        let mut h = panel_harness();
+        type_into(&mut h, 0, "x");
+        assert_eq!(shown(&h, 0), "1");
+        type_into(&mut h, 0, "-");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(shown(&h, 0), "-");
+        h.key_press(egui::Key::Tab);
+        h.run();
+        h.run();
+        assert_eq!(shown(&h, 0), "1");
+        assert_eq!(vrange(&h), (1.0, 5.0));
     }
 
     #[test]

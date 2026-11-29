@@ -74,49 +74,51 @@ pub fn dock_widget(
     hint: egui::Vec2,
     add_contents: impl FnOnce(&mut Ui),
 ) -> DockResponse {
-    let side = side.unwrap_or_else(|| {
-        let key = id.with("dock_side");
-        match ui.data(|d| d.get_temp::<DockSide>(key)) {
-            Some(side) => side,
-            None => {
-                let side = DockSide::for_central(ui.available_size());
-                ui.data_mut(|d| d.insert_temp(key, side));
-                side
+    crate::widget::qt_font_metrics::whole_ppem(ui, |ui| {
+        let side = side.unwrap_or_else(|| {
+            let key = id.with("dock_side");
+            match ui.data(|d| d.get_temp::<DockSide>(key)) {
+                Some(side) => side,
+                None => {
+                    let side = DockSide::for_central(ui.available_size());
+                    ui.data_mut(|d| d.insert_temp(key, side));
+                    side
+                }
             }
-        }
-    });
-    let frame = egui::Frame::NONE.fill(ui.visuals().panel_fill);
-    let font = crate::widget::form::body_text_font(ui);
-    let title_h = title_height(crate::widget::qt_font_metrics::height(ui.ctx(), &font));
-    let size = match side {
-        DockSide::Right => hint.x + HANDLE,
-        DockSide::Bottom => hint.y + title_h + HANDLE,
-    };
-    let panel = match side {
-        DockSide::Right => egui::Panel::right(id),
-        DockSide::Bottom => egui::Panel::bottom(id),
-    };
-    panel
-        .frame(frame)
-        .show_separator_line(false)
-        .resizable(true)
-        .default_size(size)
-        .show(ui, |ui| {
-            let rect = ui.max_rect();
-            paint_handle(ui, rect, side);
-            let inner = match side {
-                DockSide::Right => Rect::from_min_max(rect.min + vec2(HANDLE, 0.0), rect.max),
-                DockSide::Bottom => Rect::from_min_max(rect.min + vec2(0.0, HANDLE), rect.max),
-            };
-            let (bar, content) = inner.split_top_bottom_at_y(inner.min.y + title_h);
-            // The panel shrinks to what its ui covers; the title bar spans the
-            // dock whatever the contents' width.
-            ui.expand_to_include_rect(bar);
-            let response = title_bar(ui, bar, &font, title);
-            ui.scope_builder(UiBuilder::new().max_rect(content), add_contents);
-            response
-        })
-        .inner
+        });
+        let frame = egui::Frame::NONE.fill(ui.visuals().panel_fill);
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let title_h = title_height(crate::widget::qt_font_metrics::height(ui.ctx(), &font));
+        let size = match side {
+            DockSide::Right => hint.x + HANDLE,
+            DockSide::Bottom => hint.y + title_h + HANDLE,
+        };
+        let panel = match side {
+            DockSide::Right => egui::Panel::right(id),
+            DockSide::Bottom => egui::Panel::bottom(id),
+        };
+        panel
+            .frame(frame)
+            .show_separator_line(false)
+            .resizable(true)
+            .default_size(size)
+            .show(ui, |ui| {
+                let rect = ui.max_rect();
+                paint_handle(ui, rect, side);
+                let inner = match side {
+                    DockSide::Right => Rect::from_min_max(rect.min + vec2(HANDLE, 0.0), rect.max),
+                    DockSide::Bottom => Rect::from_min_max(rect.min + vec2(0.0, HANDLE), rect.max),
+                };
+                let (bar, content) = inner.split_top_bottom_at_y(inner.min.y + title_h);
+                // The panel shrinks to what its ui covers; the title bar spans the
+                // dock whatever the contents' width.
+                ui.expand_to_include_rect(bar);
+                let response = title_bar(ui, bar, &font, title);
+                ui.scope_builder(UiBuilder::new().max_rect(content), add_contents);
+                response
+            })
+            .inner
+    })
 }
 
 /// `QDockWidgetLayout::titleHeight` for a title font `font_height` high: the
@@ -433,6 +435,42 @@ mod tests {
             texts(&clipped.shape, &mut sizes);
         }
         assert_eq!(sizes, [("Tools".to_owned(), drawn.size)]);
+    }
+
+    /// The dock's contents draw at the whole ppem too, an egui `Label` in a
+    /// 12.5 px host Body, and the host's own text after the dock keeps its size.
+    #[test]
+    fn the_contents_draw_at_the_whole_ppem_and_the_host_keeps_its_size() {
+        use crate::test_util::HeadlessRun;
+        let ctx = egui::Context::default();
+        let host = egui::FontId::proportional(12.5);
+        ctx.all_styles_mut(|s| {
+            s.text_styles.insert(egui::TextStyle::Body, host.clone());
+        });
+        let mut out = egui::FullOutput::default();
+        for _ in 0..2 {
+            out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                dock_widget(
+                    ui,
+                    Id::new("d"),
+                    "Tools",
+                    Some(DockSide::Right),
+                    vec2(325.0, 31.0),
+                    |ui| {
+                        ui.label("inside");
+                    },
+                );
+                ui.label("after");
+            });
+        }
+        let drawn = qt_font_metrics::text_font(&ctx, &host);
+        assert_ne!(drawn.size, host.size, "Body must be a fractional ppem here");
+        let sizes = qt_font_metrics::drawn_text_sizes(&out);
+        let of = |text: &str| sizes.iter().find(|(t, _)| t == text).map(|(_, s)| *s);
+        assert_eq!(
+            (of("inside"), of("after")),
+            (Some(drawn.size), Some(host.size))
+        );
     }
 
     /// `dock_widget` in the pixel fonts of the five sizes, with a 20 px item

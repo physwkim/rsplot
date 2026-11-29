@@ -167,7 +167,7 @@ fn panel_toggles_bounding_box_and_axes_indicator() {
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
     let mut harness = Harness::builder()
-        .with_size(egui::vec2(WIN, WIN))
+        .with_size(egui::vec2(WIN, 1200.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
         .build_ui(move |ui| app_ui.borrow_mut().ui(ui));

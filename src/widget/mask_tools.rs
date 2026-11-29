@@ -1,7 +1,7 @@
 use crate::widget::palette::FusionEnabled;
 use std::io::{self, Read, Write};
 
-use crate::widget::form::{SpinSpec, float_edit, spin_box, spin_box_by_width};
+use crate::widget::form::{LineEditSpec, SpinSpec, float_edit, spin_box, spin_box_by_width};
 use crate::widget::fusion_slider::FusionSlider;
 use crate::widget::icons;
 use egui::Color32;
@@ -584,15 +584,18 @@ pub(crate) fn panel_hint(ui: &egui::Ui) -> egui::Vec2 {
 pub(crate) struct MaskPanel<'u>(&'u mut egui::Ui);
 
 impl MaskPanel<'_> {
-    /// A new panel in `ui` holding the items `add` lays out.
+    /// A new panel in `ui` holding the items `add` lays out, its text at the
+    /// whole ppem.
     pub(crate) fn show<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut MaskPanel<'_>) -> R) -> R {
-        egui::Frame::NONE
-            .inner_margin(PANEL_MARGIN)
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = QT_LAYOUT_SPACING;
-                add(&mut MaskPanel(ui))
-            })
-            .inner
+        crate::widget::qt_font_metrics::whole_ppem(ui, |ui| {
+            egui::Frame::NONE
+                .inner_margin(PANEL_MARGIN)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = QT_LAYOUT_SPACING;
+                    add(&mut MaskPanel(ui))
+                })
+                .inner
+        })
     }
 
     /// The items `add` lays out, in Fusion's disabled palette unless `enabled`.
@@ -627,7 +630,7 @@ impl MaskPanel<'_> {
         let ui = &mut *self.0;
         let spacing = ui.spacing().item_spacing;
         let frame_top = group_box_frame_top(ui);
-        let font = crate::widget::form::body_text_font(ui);
+        let font = egui::TextStyle::Body.resolve(ui.style());
         let (ascent, _) = crate::widget::qt_font_metrics::font_metrics(ui.ctx(), &font);
         let title = egui::WidgetText::from(title).into_galley(
             ui,
@@ -780,11 +783,15 @@ fn qt_small_px(body_px: f32) -> f32 {
     (body_px / PX_PER_PT * 0.8).round().max(1.0) * PX_PER_PT
 }
 
-/// A form row's caption: Qt's `QLabel::sizeHint` width is the text advance in
-/// whole pixels, so the field after it starts a whole number of pixels on.
+/// A form row's caption in its `QLabel::sizeHint` box, the text's bounding
+/// width rounded up ([`crate::widget::qt_font_metrics::text_width`]), so the
+/// field after it starts where Qt's does; the response's rect is that box.
 pub(crate) fn form_caption(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let response = ui.label(text);
-    ui.add_space(response.rect.width().round() - response.rect.width());
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let width = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text);
+    let mut response = ui.label(text);
+    ui.add_space(width - response.rect.width());
+    response.rect.set_width(width);
     response
 }
 
@@ -839,7 +846,7 @@ pub(crate) fn pencil_rows(ui: &mut egui::Ui, size: &mut u32) {
                 };
                 let width = ui.available_width();
                 spin_box_by_width(ui, size, &spec, width);
-                caption.rect.width().round() + ui.spacing().item_spacing.x
+                caption.rect.width() + ui.spacing().item_spacing.x
             });
             let thickness = crate::widget::fusion_slider::cross(false).thickness;
             form_row(ui, thickness, |ui| {
@@ -858,8 +865,7 @@ pub(crate) fn display_rows(ui: &mut egui::Ui, alpha: &mut f32) -> bool {
     let mut changed = false;
     let mut label_width = 0.0;
     form_row(ui, DISPLAY_SLIDER_ROW, |ui| {
-        label_width =
-            form_caption(ui, "Display:").rect.width().round() + ui.spacing().item_spacing.x;
+        label_width = form_caption(ui, "Display:").rect.width() + ui.spacing().item_spacing.x;
         let length = ui.available_width();
         changed = ui
             .add(FusionSlider::new(alpha, 0.3..=1.0).step(0.1).length(length))
@@ -871,7 +877,7 @@ pub(crate) fn display_rows(ui: &mut egui::Ui, alpha: &mut f32) -> bool {
     ui.add_space(QT_LAYOUT_SPACING - ui.spacing().item_spacing.y);
     form_row(ui, DISPLAY_CAPTION_ROW, |ui| {
         ui.add_space(label_width);
-        let body = egui::TextStyle::Body.resolve(ui.style()).size;
+        let body = crate::widget::qt_font_metrics::point_size_body(ui.style()).size;
         let font = crate::widget::plot_font::bold_font_id(ui.ctx(), qt_small_px(body));
         let caption = |t| egui::RichText::new(t).font(font.clone());
         ui.label(caption("Transparent"));
@@ -1586,13 +1592,23 @@ impl MaskToolsWidget {
             if mode.shows_min() {
                 form_row(ui, line_edit_height, |ui| {
                     form_caption(ui, "Min:");
-                    float_edit(ui, "threshold_min", &mut self.threshold_min);
+                    let value = f64::from(self.threshold_min);
+                    if let Some(v) =
+                        float_edit(ui, "threshold_min", value, LineEditSpec::FLOAT_EDIT).1
+                    {
+                        self.threshold_min = v as f32;
+                    }
                 });
             }
             if mode.shows_max() {
                 form_row(ui, line_edit_height, |ui| {
                     form_caption(ui, "Max:");
-                    float_edit(ui, "threshold_max", &mut self.threshold_max);
+                    let value = f64::from(self.threshold_max);
+                    if let Some(v) =
+                        float_edit(ui, "threshold_max", value, LineEditSpec::FLOAT_EDIT).1
+                    {
+                        self.threshold_max = v as f32;
+                    }
                 });
             }
             if column_push_button(ui, mode.apply_label(), applicable, mode.tooltip()) {
@@ -4563,6 +4579,62 @@ mod tests {
         assert_eq!(m.borrow().threshold_mode, ThresholdMode::Above);
     }
 
+    /// A harness over the threshold group of `m` and the pixels `data`.
+    fn threshold_harness(
+        m: &std::rc::Rc<std::cell::RefCell<MaskToolsWidget>>,
+        data: &'static [f32],
+    ) -> egui_kittest::Harness<'static> {
+        let m2 = m.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(400.0, 300.0))
+            .build_ui(move |ui| {
+                MaskPanel::show(ui, |p| {
+                    m2.borrow_mut()
+                        .show_threshold_group(p, data, true, (0.0, 1.0));
+                });
+            });
+        h.run();
+        h
+    }
+
+    /// silx `_maskBtnClicked` reads the Min and Max `FloatEdit`s: values typed
+    /// in them reach the threshold once the edit is finished.
+    #[test]
+    fn threshold_fields_commit_typed_values() {
+        use crate::widget::form::line_edit_keys::type_into;
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(5, 1)));
+        m.borrow_mut().threshold_mode = ThresholdMode::Between;
+        let mut h = threshold_harness(&m, &[0.0, 1.0, 2.0, 3.0, 4.0]);
+        type_into(&mut h, 0, "1");
+        type_into(&mut h, 1, "3");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        h.get_by_label("Mask between").click();
+        h.run();
+        let w = m.borrow();
+        assert_eq!((w.threshold_min, w.threshold_max), (1.0, 3.0));
+        assert_eq!(w.mask, vec![0, 1, 1, 1, 0]);
+    }
+
+    /// The `FloatEdit` validator turns an Invalid keystroke down and commits
+    /// no unfinished number: the threshold keeps its value.
+    #[test]
+    fn threshold_field_rejects_an_invalid_entry() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 1)));
+        let mut h = threshold_harness(&m, &[-1.0, 1.0]);
+        type_into(&mut h, 0, "x");
+        assert_eq!(shown(&h, 0), "0");
+        type_into(&mut h, 0, "1e");
+        h.get_by_label("Mask below").click();
+        h.run();
+        let w = m.borrow();
+        assert_eq!(w.threshold_min, 0.0);
+        assert_eq!(w.mask, vec![1, 0]);
+    }
+
     #[test]
     fn mask_panel_state_follows_the_active_image() {
         // silx __imageUpdated: enabled iff the image is visible and non-empty;
@@ -5607,6 +5679,29 @@ pub(crate) mod panel_hint_tests {
         assert_eq!(hint, egui::vec2(230.0, 443.0));
     }
 
+    /// egui's own widgets in the panel draw at the whole ppem too: the "Mask
+    /// level:" caption is an egui `Label`, here in a 12.5 px host Body.
+    #[test]
+    fn egui_labels_in_the_panel_draw_at_the_whole_ppem() {
+        use crate::test_util::HeadlessRun;
+        let ctx = egui::Context::default();
+        let host = egui::FontId::proportional(12.5);
+        ctx.all_styles_mut(|s| {
+            s.text_styles.insert(egui::TextStyle::Body, host.clone());
+        });
+        let mut out = egui::FullOutput::default();
+        for _ in 0..2 {
+            out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                MaskPanel::show(ui, |p| p.group_box("Mask", |ui| level_row(ui, &mut 1)));
+            });
+        }
+        let drawn = crate::widget::qt_font_metrics::text_font(&ctx, &host);
+        assert_ne!(drawn.size, host.size, "Body must be a fractional ppem here");
+        let sizes = crate::widget::qt_font_metrics::drawn_text_sizes(&out);
+        let caption: Vec<_> = sizes.iter().filter(|(t, _)| t == "Mask level:").collect();
+        assert_eq!(caption, [&("Mask level:".to_owned(), drawn.size)]);
+    }
+
     /// Qt draws a group box title at the whole ppem its frame top is measured
     /// at: an 11 pt (14.67 px) Body draws at
     /// [`crate::widget::qt_font_metrics::text_font`]'s size.
@@ -5733,6 +5828,37 @@ pub(crate) mod panel_hint_tests {
         }
     }
 
+    /// `QLabel::sizeHint` is `QFontMetrics::boundingRect`'s aligned rect, its
+    /// float advance rounded up (`qlabel.cpp:609`, `qfontmetrics.cpp:746`):
+    /// offscreen at Noto 9 pt "Display:" advances 44.08 px and its label is
+    /// 45 px, so silx's slider starts 51 px into a 188 px row, 137 px long.
+    #[test]
+    fn the_display_slider_starts_after_the_rounded_up_caption() {
+        use egui_kittest::kittest::Queryable;
+        let origin = std::rc::Rc::new(std::cell::Cell::new(egui::Pos2::ZERO));
+        let o = origin.clone();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(260.0, 200.0))
+            .build_ui(move |ui| {
+                ui.set_width(188.0);
+                o.set(ui.cursor().min);
+                let mut alpha = 0.8;
+                display_rows(ui, &mut alpha);
+            });
+        if with_noto(&h.ctx).is_none() {
+            return;
+        }
+        set_body_pt(&h.ctx, 9.0);
+        h.run();
+        let origin = origin.get();
+        let slider = h.get_by_role(egui::accesskit::Role::Slider).rect();
+        assert_eq!(
+            (slider.min.x - origin.x, slider.max.x - origin.x),
+            (51.0, 188.0),
+            "{slider:?}"
+        );
+    }
+
     /// silx `_createPencilSettings`' `QGridLayout` at Noto 9 pt: Qt's 9 px
     /// child margins, "Pencil size:" in column 0, and the slider in column 1
     /// under the 26 px spin box, 6 px below it and out to the grid's right edge.
@@ -5759,7 +5885,9 @@ pub(crate) mod panel_hint_tests {
         let caption = h.get_by_role(Role::Label).rect();
         let slider = h.get_by_role(Role::Slider).rect();
         assert_eq!(caption.min.x - origin.x, 9.0, "{caption:?}");
-        let column = 9.0 + caption.width().round() + 6.0;
+        let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
+        let column =
+            9.0 + crate::widget::qt_font_metrics::text_width(&h.ctx, &font, "Pencil size:") + 6.0;
         assert_eq!(
             (
                 slider.min.x - origin.x,

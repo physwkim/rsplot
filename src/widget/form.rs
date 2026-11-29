@@ -141,44 +141,27 @@ pub(crate) fn body_line_edit_height(ui: &Ui) -> f32 {
     line_edit_height(body_font_height(ui))
 }
 
-/// silx `FloatEdit` over `value`, keyed by `salt`: the text is kept while the
-/// field has focus and `value` takes it whenever it parses to a finite number.
-pub(crate) fn float_edit(ui: &mut Ui, salt: &str, value: &mut f32) {
-    let id = ui.make_persistent_id(salt);
-    let editing = ui.memory(|m| m.has_focus(id));
-    let mut text = ui
-        .data_mut(|d| d.get_temp::<String>(id))
-        .filter(|_| editing)
-        .unwrap_or_else(|| crate::widget::profile_window::format_g(f64::from(*value)));
-    let response = line_edit(ui, id, &mut text);
-    if response.changed()
-        && let Ok(v) = text.trim().parse::<f32>()
-        && v.is_finite()
-    {
-        *value = v;
-    }
-    if response.has_focus() {
-        ui.data_mut(|d| d.insert_temp(id, text));
-    } else {
-        ui.data_mut(|d| d.remove_temp::<String>(id));
-    }
-}
-
 /// The field of silx's `FloatEdit` and `IntEdit`, a right-aligned Fusion
 /// `QLineEdit` as wide as `ui`: [`body_line_edit_height`] high with a
 /// `darker(140)` outline, the text line [`line_edit_text_top`] below its top
-/// and 4 px in from its right edge.
+/// and right-aligned as `QLineEdit` aligns it.
 pub(crate) fn line_edit(ui: &mut Ui, id: egui::Id, text: &mut String) -> egui::Response {
     line_edit_with(ui, id, text, LineEditSpec::FLOAT_EDIT)
 }
 
-/// The text's inset from a framed [`line_edit`]'s left edge, inside its
-/// outline: Fusion's 2 px frame and `QLineEditPrivate::horizontalMargin`.
+/// The text origin's inset from a framed [`line_edit`]'s left edge: Fusion's
+/// 1 px frame and the 2 px `QLineEditPrivate::horizontalMargin`.
 pub(crate) const LINE_EDIT_TEXT_INSET: i8 = 3;
 
-/// The text's inset from a frameless line edit's left edge:
+/// The text origin's inset from a frameless line edit's left edge:
 /// `QLineEditPrivate::horizontalMargin` alone.
 pub(crate) const FRAMELESS_LINE_EDIT_TEXT_INSET: i8 = 2;
+
+/// How much further in from the right edge right-aligned text ends than
+/// left-aligned text starts: `QLineEdit::paintEvent` takes the text as its
+/// whole-pixel advance plus 1 wide and scrolls it 1 px further, putting its
+/// origin at `width - 5 - round(advance)` in a framed field.
+const RIGHT_ALIGNED_TEXT_SLACK: i8 = 2;
 
 /// How [`line_edit_with`] draws its `QLineEdit`.
 #[derive(Clone, Copy)]
@@ -191,8 +174,8 @@ pub(crate) struct LineEditSpec {
     /// `QLineEdit::hasFrame`: Fusion's frame with a `darker(140)` outline, or
     /// none, with only the Base fill.
     pub frame: bool,
-    /// The text's inset from the left edge (room for a side widget the
-    /// caller paints), inside the outline.
+    /// The text origin's inset from the left edge, outline included (room
+    /// for a side widget the caller paints).
     pub left_inset: i8,
     /// Off for a read-only field.
     pub editable: bool,
@@ -209,13 +192,46 @@ impl LineEditSpec {
     };
 }
 
+impl LineEditSpec {
+    /// `self` at `QLineEdit::sizeHint` in `ui`'s Body font
+    /// (qlineedit.cpp:664-669, qcommonstyle.cpp:4968-4971,
+    /// qfusionstyle.cpp:2691-2692): 17 `x` advances, the 2 px
+    /// `horizontalMargin` a side and the 1 px frame a side when framed;
+    /// [`body_line_edit_height`] high, 2 px less when frameless.
+    pub(crate) fn at_size_hint(self, ui: &Ui) -> Self {
+        let x =
+            crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &body_text_font(ui), "x");
+        let frameless = if self.frame { 0.0 } else { 2.0 };
+        Self {
+            size: Some(egui::vec2(
+                17.0 * x + 6.0 - frameless,
+                body_line_edit_height(ui) - frameless,
+            )),
+            ..self
+        }
+    }
+}
+
 /// A Fusion `QLineEdit` as `spec` sets it up, its text line
 /// [`line_edit_text_top`] below its top as `QLineEdit::paintEvent` centres it.
+/// Enter ends the edit, the field giving up focus.
 pub(crate) fn line_edit_with(
     ui: &mut Ui,
     id: egui::Id,
     text: &mut String,
     spec: LineEditSpec,
+) -> egui::Response {
+    let enter = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::Enter);
+    text_edit(ui, id, text, spec, Some(enter))
+}
+
+/// [`line_edit_with`], Enter ending the edit only when it is `return_key`.
+fn text_edit(
+    ui: &mut Ui,
+    id: egui::Id,
+    text: &mut String,
+    spec: LineEditSpec,
+    return_key: Option<egui::KeyboardShortcut>,
 ) -> egui::Response {
     let font = body_text_font(ui);
     let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
@@ -224,24 +240,34 @@ pub(crate) fn line_edit_with(
         .unwrap_or_else(|| egui::vec2(ui.available_width(), line_edit_height(font_height)));
     let text_top = line_edit_text_top(size.y, font_height)
         + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
-    // The outline counts in the frame's margin.
+    // Every inset counts from the outer edge, while the frame's margin lies
+    // inside its outline.
     let (outline, right_inset, corner_radius) = if spec.frame {
         let color = crate::widget::icons::scaled(ui.visuals().panel_fill, 100, 140);
-        (egui::Stroke::new(1.0, color), LINE_EDIT_TEXT_INSET, 2.0)
+        (
+            egui::Stroke::new(1.0, color),
+            LINE_EDIT_TEXT_INSET + RIGHT_ALIGNED_TEXT_SLACK,
+            2.0,
+        )
     } else {
-        (egui::Stroke::NONE, FRAMELESS_LINE_EDIT_TEXT_INSET, 0.0)
+        (
+            egui::Stroke::NONE,
+            FRAMELESS_LINE_EDIT_TEXT_INSET + RIGHT_ALIGNED_TEXT_SLACK,
+            0.0,
+        )
     };
+    let outline_width = outline.width as i8;
     let frame = egui::Frame::new()
         .fill(ui.visuals().extreme_bg_color)
         .stroke(outline)
         .corner_radius(corner_radius)
         .inner_margin(egui::Margin {
-            left: spec.left_inset,
-            right: right_inset,
+            left: spec.left_inset - outline_width,
+            right: right_inset - outline_width,
             top: (text_top - outline.width) as i8,
             bottom: 0,
         });
-    ui.add_sized(
+    let response = ui.add_sized(
         size,
         egui::TextEdit::singleline(text)
             .id(id)
@@ -249,9 +275,427 @@ pub(crate) fn line_edit_with(
             .interactive(spec.editable)
             .frame(frame)
             .horizontal_align(spec.align)
+            .return_key(return_key)
             .desired_width(f32::INFINITY)
             .min_size(egui::vec2(0.0, size.y)),
-    )
+    );
+    if spec.frame {
+        // `PE_FrameLineEdit`'s inner shadow, over its outline
+        // (qfusionstyle.cpp:553-554, 562-564).
+        paint_top_shadow(ui, response.rect);
+    }
+    response
+}
+
+/// Fusion's inner shadow `topShadow` (black at alpha 18) in the frame `r`:
+/// Qt's `drawLine` from `r.left() + 2` to `r.right() - 2` on `r.top() + 1`,
+/// its square cap ending on whole pixels.
+fn paint_top_shadow(ui: &Ui, r: egui::Rect) {
+    let mut shadow = egui::Mesh::default();
+    shadow.add_colored_rect(
+        egui::Rect::from_min_max(
+            r.min + egui::vec2(2.0, 1.0),
+            egui::pos2(r.right() - 2.0, r.top() + 2.0),
+        ),
+        egui::Color32::from_black_alpha(18),
+    );
+    ui.painter().add(egui::Shape::mesh(shadow));
+}
+
+/// `QValidator::State`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ValidatorState {
+    Invalid,
+    Intermediate,
+    Acceptable,
+}
+
+/// The `QValidator` of a [`committed_line_edit`]. Numbers read as in Qt's
+/// en_US locale: `,` groups digits, `.` is the decimal point, `E` the
+/// exponent.
+pub(crate) trait LineEditValidator {
+    /// What a commit yields.
+    type Value;
+    /// `QValidator::validate`.
+    fn validate(&self, text: &str) -> ValidatorState;
+    /// `QValidator::fixup`: `text` rewritten as the locale writes the number
+    /// it reads as, or unchanged when it reads as none.
+    fn fixup(&self, text: &str) -> String;
+    /// The value of Acceptable `text`.
+    fn value(&self, text: &str) -> Option<Self::Value>;
+}
+
+/// `QDoubleValidator` in its default `ScientificNotation`, any number of
+/// decimals, `top` +inf: silx `FloatEdit` (FloatEdit.py:55), with a `bottom`
+/// where silx sets one (ComplexImageView.py:75-89).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DoubleValidator {
+    pub bottom: f64,
+}
+
+impl DoubleValidator {
+    /// Without `setBottom`.
+    pub(crate) const UNBOUNDED: Self = Self {
+        bottom: f64::NEG_INFINITY,
+    };
+}
+
+impl LineEditValidator for DoubleValidator {
+    type Value = f64;
+
+    /// `QDoubleValidatorPrivate::validateWithLocale` (qvalidator.cpp:657-690).
+    fn validate(&self, text: &str) -> ValidatorState {
+        let parsed =
+            match initial_result_check(text, NumberMode::Scientific, self.bottom >= 0.0, false) {
+                Ok(parsed) => parsed,
+                Err(state) => return state,
+            };
+        match locale_number(text, &parsed.buff, c_to_double) {
+            Some(v) if v >= self.bottom => ValidatorState::Acceptable,
+            _ => ValidatorState::Intermediate,
+        }
+    }
+
+    /// `QDoubleValidatorPrivate::fixupWithLocale` (qvalidator.cpp:724-765):
+    /// `QLocale::toString(v, 'E', FloatingPointShortest)`, in `e` when `text`
+    /// has one.
+    fn fixup(&self, text: &str) -> String {
+        let Some(v) =
+            validate_chars(text, NumberMode::Scientific).and_then(|p| c_to_double(&p.buff))
+        else {
+            return text.to_owned();
+        };
+        // `{:E}` prints the shortest digits that read back as `v`.
+        let printed = format!("{:E}", if v == 0.0 { 0.0 } else { v });
+        let (mantissa, exponent) = printed.split_once('E').expect("`{:E}` prints an exponent");
+        let exponent: i32 = exponent.parse().expect("`{:E}` prints an integer exponent");
+        let e = if text.contains('e') { 'e' } else { 'E' };
+        format!("{mantissa}{e}{exponent:+03}")
+    }
+
+    fn value(&self, text: &str) -> Option<f64> {
+        locale_to_double(text)
+    }
+}
+
+/// en_US `QLocale::toDouble`, what silx `FloatEdit.value` reads
+/// (`numberToCLocale`, qlocale.cpp:4860-5014, and `qt_asciiToDouble`,
+/// qlocale_tools.cpp:256-295): `text` trimmed, then a number as
+/// [`DoubleValidator`] reads one, or `inf` or `nan` in any case, `inf` signed.
+pub(crate) fn locale_to_double(text: &str) -> Option<f64> {
+    let text = text.trim();
+    match text.to_ascii_lowercase().as_str() {
+        "inf" | "+inf" => return Some(f64::INFINITY),
+        "-inf" => return Some(f64::NEG_INFINITY),
+        "nan" => return Some(f64::NAN),
+        _ => {}
+    }
+    let parsed = validate_chars(text, NumberMode::Scientific)
+        .filter(|p| p.complete && !p.buff.is_empty())?;
+    locale_number(text, &parsed.buff, c_to_double)
+}
+
+/// `QIntValidator(bottom, top)`: silx `FrameBrowser`'s index field
+/// (FrameBrowser.py:102, its range set by `setRange`, :172-184).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct IntValidator {
+    pub bottom: i32,
+    pub top: i32,
+}
+
+impl LineEditValidator for IntValidator {
+    type Value = i32;
+
+    /// `QIntValidator::validate` (qvalidator.cpp:386-424): a value out of
+    /// range is Intermediate while more digits or a sign could still bring it
+    /// in.
+    fn validate(&self, text: &str) -> ValidatorState {
+        let (b, t) = (i64::from(self.bottom), i64::from(self.top));
+        let parsed = match initial_result_check(text, NumberMode::Integer, b >= 0, t < 0) {
+            Ok(parsed) => parsed,
+            Err(state) => return state,
+        };
+        let Ok(entered) = parsed.buff.parse::<i64>() else {
+            return ValidatorState::Invalid;
+        };
+        if (b..=t).contains(&entered) {
+            return match locale_number(text, &parsed.buff, |_| Some(())) {
+                Some(()) => ValidatorState::Acceptable,
+                None => ValidatorState::Intermediate,
+            };
+        }
+        let too_long = || {
+            let digits = parsed.buff.trim_start_matches('+').len();
+            digits > t.unsigned_abs().max(1).ilog10() as usize + 1
+        };
+        if (entered >= 0 && entered > t && -entered < b && too_long())
+            || (entered < 0 && entered < b)
+        {
+            ValidatorState::Invalid
+        } else {
+            ValidatorState::Intermediate
+        }
+    }
+
+    /// `QIntValidator::fixup` (qvalidator.cpp:426-438): `QLocale::toString`,
+    /// thousands grouped.
+    fn fixup(&self, text: &str) -> String {
+        let Some(v) =
+            validate_chars(text, NumberMode::Integer).and_then(|p| p.buff.parse::<i64>().ok())
+        else {
+            return text.to_owned();
+        };
+        let sign = if v < 0 { "-" } else { "" };
+        format!("{sign}{}", group_thousands(&v.unsigned_abs().to_string()))
+    }
+
+    fn value(&self, text: &str) -> Option<i32> {
+        let parsed = validate_chars(text, NumberMode::Integer)?;
+        locale_number(text, &parsed.buff, |buff| buff.parse().ok())
+    }
+}
+
+/// The `QLocaleData::NumberMode`s the validators here parse in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NumberMode {
+    Integer,
+    Scientific,
+}
+
+/// `QLocaleData::ParsingResult`: the number in C-locale characters, group
+/// separators dropped, and whether it is complete or still needs a digit.
+struct ParsedChars {
+    buff: String,
+    complete: bool,
+}
+
+/// `QLocaleData::validateChars` (qlocale.cpp:5022-5114) over en_US's
+/// `NumericTokenizer` (qlocale.cpp:4478-4620); `None` is Invalid.
+fn validate_chars(text: &str, mode: NumberMode) -> Option<ParsedChars> {
+    #[derive(PartialEq)]
+    enum Part {
+        Whole,
+        Fractional,
+        Exponent,
+    }
+    let mut part = Part::Whole;
+    let mut last = '\0';
+    let mut buff = String::with_capacity(text.len());
+    let scientific = mode == NumberMode::Scientific;
+    for ch in text.chars() {
+        let c = match ch {
+            '0'..='9' | '+' | '-' | ',' => ch,
+            '\u{2212}' => '-',
+            '.' if scientific => '.',
+            'e' | 'E' if scientific => 'e',
+            // Invisible marks the tokenizer skips.
+            '\u{061C}' | '\u{200E}' | '\u{200F}' => continue,
+            _ => return None,
+        };
+        let valid = match c {
+            '.' => part == Part::Whole,
+            '+' | '-' => last == '\0' || (scientific && last == 'e'),
+            ',' => part == Part::Whole && last.is_ascii_digit(),
+            'e' => part != Part::Exponent,
+            _ => true,
+        };
+        if !valid {
+            return None;
+        }
+        match c {
+            '.' => part = Part::Fractional,
+            'e' => part = Part::Exponent,
+            _ => {}
+        }
+        last = c;
+        if c != ',' {
+            buff.push(c);
+        }
+    }
+    Some(ParsedChars {
+        buff,
+        complete: !matches!(last, ',' | '-' | '+' | 'e'),
+    })
+}
+
+/// `initialResultCheck` (qvalidator.cpp:363-384): the parsed text when the
+/// validator must look at its value, or the state it already has. A sign
+/// the range has no numbers of is Invalid.
+fn initial_result_check(
+    text: &str,
+    mode: NumberMode,
+    no_negatives: bool,
+    no_positives: bool,
+) -> Result<ParsedChars, ValidatorState> {
+    let parsed = validate_chars(text, mode).ok_or(ValidatorState::Invalid)?;
+    if parsed.buff.is_empty() {
+        return Err(ValidatorState::Intermediate);
+    }
+    if (no_negatives && parsed.buff.starts_with('-'))
+        || (no_positives && parsed.buff.starts_with('+'))
+    {
+        return Err(ValidatorState::Invalid);
+    }
+    if !parsed.complete {
+        return Err(ValidatorState::Intermediate);
+    }
+    Ok(parsed)
+}
+
+/// en_US's `QLocale::toDouble`/`toInt` over `text`, whose C-locale `buff`
+/// `parse` reads: `None` also when its digit groups are not en_US's
+/// (`numberToCLocale`, qlocale.cpp:4860-5014), a first group of 1 to 3 digits
+/// and then groups of 3, up to the decimal point or exponent.
+fn locale_number<T>(text: &str, buff: &str, parse: impl FnOnce(&str) -> Option<T>) -> Option<T> {
+    let whole = text.split(['.', 'e', 'E']).next().unwrap_or_default();
+    let mut groups = whole
+        .split(',')
+        .map(|group| group.chars().filter(char::is_ascii_digit).count());
+    let first = groups.next().unwrap_or_default();
+    let mut rest = groups.peekable();
+    let grouped = rest.peek().is_some();
+    if grouped && !((1..=3).contains(&first) && rest.all(|digits| digits == 3)) {
+        return None;
+    }
+    parse(buff)
+}
+
+/// `qt_asciiToDouble` (qlocale_tools.cpp:256-368) over a C-locale number:
+/// `None` on garbage, on overflow, and on underflow to zero of a number with
+/// a non-zero digit before its exponent.
+fn c_to_double(buff: &str) -> Option<f64> {
+    let v: f64 = buff.parse().ok()?;
+    let mantissa = buff.split(['e', 'E']).next().unwrap_or_default();
+    let underflow = v == 0.0 && mantissa.bytes().any(|b| matches!(b, b'1'..=b'9'));
+    (v.is_finite() && !underflow).then_some(v)
+}
+
+/// The text and value `editingFinished` commits: `text` when Acceptable,
+/// otherwise its fixup when that is (`QWidgetLineControl::fixup`,
+/// qwidgetlinecontrol.cpp:421-436).
+fn finished<V: LineEditValidator>(validator: &V, text: &str) -> Option<(String, V::Value)> {
+    let text = if validator.validate(text) == ValidatorState::Acceptable {
+        text.to_owned()
+    } else {
+        Some(validator.fixup(text))
+            .filter(|f| validator.validate(f) == ValidatorState::Acceptable)?
+    };
+    let value = validator.value(&text)?;
+    Some((text, value))
+}
+
+/// silx's `FloatEdit` and `FrameBrowser` index field: a [`line_edit_with`]
+/// whose `QValidator` vets every edit and which commits on
+/// `editingFinished`. `value` is the model's text,
+/// shown while the field is not being edited; once it has focus the field
+/// keeps its own text, starting from `value`.
+///
+/// An edit that turns the text Invalid is undone (`QWidgetLineControl::
+/// finishChange`, qwidgetlinecontrol.cpp:675-700). Enter commits when the
+/// text, or its fixup, is Acceptable, and keeps focus and that text
+/// (qwidgetlinecontrol.cpp:1634-1644). Losing focus commits the same when
+/// the text was edited since the last commit (qlineedit.cpp:1870); the field
+/// then shows `value`, also over unacceptable text, which Qt would keep. The
+/// committed text and its value come back once, with the response marked
+/// changed: a model that keeps the text shows what Qt's field keeps.
+pub(crate) fn committed_line_edit<V: LineEditValidator>(
+    ui: &mut Ui,
+    id: egui::Id,
+    value: &str,
+    validator: &V,
+    spec: LineEditSpec,
+) -> (egui::Response, Option<(String, V::Value)>) {
+    /// The text being edited, and whether an edit changed it since focus came
+    /// or the last commit (`QLineEditPrivate::edited`).
+    #[derive(Clone)]
+    struct Editing {
+        text: String,
+        edited: bool,
+    }
+    let ctx = ui.ctx().clone();
+    let held = ui.data(|d| d.get_temp::<Editing>(id));
+    let mut editing = held.clone().unwrap_or_else(|| Editing {
+        text: value.to_owned(),
+        edited: false,
+    });
+    let (before, cursor) = (editing.text.clone(), egui::TextEdit::load_state(&ctx, id));
+    let mut response = text_edit(ui, id, &mut editing.text, spec, None);
+    response.flags.remove(egui::response::Flags::CHANGED);
+    if editing.text != before {
+        let invalid = |text: &str| validator.validate(text) == ValidatorState::Invalid;
+        if invalid(&editing.text) && !invalid(&before) {
+            editing.text = before;
+            if let Some(cursor) = cursor {
+                egui::TextEdit::store_state(&ctx, id, cursor);
+            }
+            ctx.request_discard("an Invalid edit is undone");
+        } else {
+            editing.edited = true;
+        }
+    }
+    let mut committed = None;
+    if response.has_focus() {
+        if ui.input(|i| i.key_pressed(egui::Key::Enter))
+            && let Some((text, v)) = finished(validator, &editing.text)
+        {
+            editing = Editing {
+                text: text.clone(),
+                edited: false,
+            };
+            committed = Some((text, v));
+        }
+        ui.data_mut(|d| d.insert_temp(id, editing));
+    } else if held.is_some() {
+        ui.data_mut(|d| d.remove::<Editing>(id));
+        if editing.edited {
+            committed = finished(validator, &editing.text);
+        }
+    }
+    if committed.is_some() {
+        response.mark_changed();
+    }
+    (response, committed)
+}
+
+/// The text silx `FloatEdit.setValue` gives `v`, `QLocale::toString(v, 'g')`
+/// in en_US (FloatEdit.py:70-82): `%g`, the whole part's thousands grouped
+/// and zero unsigned.
+pub(crate) fn float_edit_text(v: f64) -> String {
+    let g = crate::widget::profile_window::format_g(if v == 0.0 { 0.0 } else { v });
+    if g.contains(|c: char| !matches!(c, '0'..='9' | '-' | '.')) {
+        return g;
+    }
+    let (sign, unsigned) = g.strip_prefix('-').map_or(("", g.as_str()), |u| ("-", u));
+    let (whole, fraction) = unsigned.split_at(unsigned.find('.').unwrap_or(unsigned.len()));
+    format!("{sign}{}{fraction}", group_thousands(whole))
+}
+
+/// `digits` with a `,` before each group of three from the right, as en_US
+/// groups a number's whole part.
+fn group_thousands(digits: &str) -> String {
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
+
+/// silx `FloatEdit` over `value`, keyed by `salt`: a [`committed_line_edit`]
+/// showing `value` as [`float_edit_text`], and the value a commit reads.
+pub(crate) fn float_edit(
+    ui: &mut Ui,
+    salt: &str,
+    value: f64,
+    spec: LineEditSpec,
+) -> (egui::Response, Option<f64>) {
+    let id = ui.make_persistent_id(salt);
+    let shown = float_edit_text(value);
+    let validator = DoubleValidator::UNBOUNDED;
+    let (response, committed) = committed_line_edit(ui, id, &shown, &validator, spec);
+    (response, committed.map(|(_, v)| v))
 }
 
 /// silx `QSpinBox`: a white rounded field holding the value, with a pair of
@@ -344,12 +788,18 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
             |ui| {
                 ui.set_min_size(slot);
                 let bounds = egui::Rect::from_min_size(ui.max_rect().min, slot);
-                // The frame, 1 px inside the box top and bottom
-                // (qfusionstyle.cpp:1770, 1796).
-                ui.painter().add(egui::epaint::RectShape::new(
-                    bounds.shrink2(egui::vec2(0.0, 1.0)),
+                // The frame, 1 px inside the box top and bottom: the Base, the
+                // inner shadow, then the outline over both; the button column
+                // covers the shadow's right end (qfusionstyle.cpp:1770,
+                // 1793-1800, 1834-1836).
+                let frame = bounds.shrink2(egui::vec2(0.0, 1.0));
+                let base = ui.visuals().extreme_bg_color;
+                ui.painter()
+                    .add(egui::epaint::RectShape::filled(frame, 3.0, base));
+                paint_top_shadow(ui, frame);
+                ui.painter().add(egui::epaint::RectShape::stroke(
+                    frame,
                     3.0,
-                    ui.visuals().extreme_bg_color,
                     ui.visuals().widgets.noninteractive.bg_stroke,
                     egui::StrokeKind::Inside,
                 ));
@@ -465,11 +915,7 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
                     } else {
                         rect
                     };
-                    ui.painter().add(egui::Shape::convex_polygon(
-                        fusion_arrow(arrow_rect, up).to_vec(),
-                        color,
-                        egui::Stroke::NONE,
-                    ));
+                    crate::widget::icons::qt_fusion_draw_arrow(ui.painter(), arrow_rect, up, color);
                     if r.clicked() && enabled {
                         let to = step(*value, up).to_f64();
                         let to = to.clamp(range.start().to_f64(), range.end().to_f64());
@@ -501,29 +947,6 @@ fn spin_box_buttons(rect: egui::Rect) -> [egui::Rect; 2] {
         at(FRAME, center - FRAME),
         at(center, rect.height() - FRAME - center),
     ]
-}
-
-/// `qt_fusion_draw_arrow`'s up or down triangle in `rect`: Fusion's 14 x 8
-/// arrow scaled down to the rect's shorter side, at most 8 px, its height
-/// truncated to whole pixels, centred (qfusionstyle.cpp:148-193).
-fn fusion_arrow(rect: egui::Rect, up: bool) -> [egui::Pos2; 3] {
-    const ARROW: egui::Vec2 = egui::vec2(14.0, 8.0);
-    let size = ARROW.min_elem().min(rect.size().min_elem());
-    let arrow = egui::vec2(size, (ARROW.y * size / ARROW.x).floor());
-    let r = egui::Rect::from_min_size(rect.min + (rect.size() - arrow) / 2.0, arrow);
-    if up {
-        [
-            r.left_bottom(),
-            r.right_bottom(),
-            egui::pos2(r.center().x, r.top()),
-        ]
-    } else {
-        [
-            r.left_top(),
-            r.right_top(),
-            egui::pos2(r.center().x, r.bottom()),
-        ]
-    }
 }
 
 /// silx's `QSpacerItem(1, 1, Fixed, Fixed)` between form rows
@@ -579,6 +1002,42 @@ pub fn group<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> egui::I
         ui.set_width(ui.available_width());
         add_contents(ui)
     })
+}
+
+/// Typing into the line edits of a kittest harness.
+#[cfg(test)]
+pub(crate) mod line_edit_keys {
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    /// Selects all text of the `field`th line edit and types `text` into it.
+    pub(crate) fn type_into<S>(h: &mut egui_kittest::Harness<'_, S>, field: usize, text: &str) {
+        h.get_all_by_role(egui::accesskit::Role::TextInput)
+            .nth(field)
+            .expect("line edit")
+            .click();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run();
+        for ch in text.chars() {
+            h.get_all_by_role(egui::accesskit::Role::TextInput)
+                .nth(field)
+                .expect("line edit")
+                .type_text(&ch.to_string());
+            h.run();
+        }
+    }
+
+    /// The text the `field`th line edit shows.
+    pub(crate) fn shown<S>(h: &egui_kittest::Harness<'_, S>, field: usize) -> String {
+        let node = h
+            .get_all_by_role(egui::accesskit::Role::TextInput)
+            .nth(field)
+            .expect("line edit");
+        node.accesskit_node()
+            .value()
+            .unwrap_or_default()
+            .to_string()
+    }
 }
 
 #[cfg(test)]
@@ -671,6 +1130,8 @@ mod tests {
         buttons: [egui::Rect; 2],
         /// The value's `DragValue` rect.
         value: egui::Rect,
+        /// The rendered harness's red channel by row, at 1 px per point.
+        red: Vec<Vec<u8>>,
     }
 
     /// silx's profile `W:` spin box (1-1000, at 1) at `pt` in Noto Sans under
@@ -681,6 +1142,7 @@ mod tests {
         let o = out.clone();
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(200.0, 60.0))
+            .wgpu()
             .build_ui(move |ui| {
                 ui.ctx()
                     .set_visuals(crate::widget::palette::fusion_visuals());
@@ -706,17 +1168,25 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         // By role: the value's `labelled_by` names no node here, which a
         // label query trips on.
-        let mut buttons = h
-            .query_all_by_role(egui::accesskit::Role::Button)
-            .map(|n| n.rect());
-        let buttons = [buttons.next()?, buttons.next()?];
+        let buttons = {
+            let mut rects = h
+                .query_all_by_role(egui::accesskit::Role::Button)
+                .map(|n| n.rect());
+            [rects.next()?, rects.next()?]
+        };
         let value = h.get_by_role(egui::accesskit::Role::SpinButton).rect();
         let shapes = h.output().shapes.iter().map(|c| c.shape.clone()).collect();
+        let image = h.render().expect("headless wgpu render");
+        let red = image
+            .rows()
+            .map(|row| row.map(|p| p[0]).collect())
+            .collect();
         Some(ProfileSpinBox {
             rect: out.get(),
             shapes,
             buttons,
             value,
+            red,
         })
     }
 
@@ -779,19 +1249,25 @@ mod tests {
                 visuals.extreme_bg_color,
                 visuals.widgets.noninteractive.bg_stroke,
             );
-            let frames: Vec<egui::Rect> = shapes
+            // The Base, then the outline over the inner shadow.
+            let frames: Vec<(&str, egui::Rect)> = shapes
                 .iter()
                 .filter_map(|shape| match shape {
-                    egui::Shape::Rect(r) if r.fill == base && r.stroke == outline => Some(r.rect),
+                    // Not the typed value's `TextEdit`, filled as well.
+                    egui::Shape::Rect(r) if r.fill == base && r.stroke.is_empty() => {
+                        Some(("base", r.rect))
+                    }
+                    egui::Shape::Rect(r) if r.stroke == outline => Some(("outline", r.rect)),
                     _ => None,
                 })
                 .collect();
+            let frame = egui::Rect::from_min_max(
+                rect.min + egui::vec2(0.0, 1.0),
+                rect.max - egui::vec2(0.0, 1.0),
+            );
             assert_eq!(
                 frames,
-                [egui::Rect::from_min_max(
-                    rect.min + egui::vec2(0.0, 1.0),
-                    rect.max - egui::vec2(0.0, 1.0)
-                )],
+                [("base", frame), ("outline", frame)],
                 "{pt} pt, typing {typing}"
             );
             let edit = egui::Rect::from_min_size(
@@ -811,34 +1287,84 @@ mod tests {
     /// triangle (14 x 8 scaled to fit) centred in the up rect, 1 px taller,
     /// and in the down rect (qfusionstyle.cpp:148-193, 1888-1891). Offscreen
     /// at Noto 9 and 14 pt the up rects are (w-15, 3, 14, 10) and (w-15, 3,
-    /// 14, 14), the down rects (w-15, 13, 14, 10) and (w-15, 17, 14, 15).
+    /// 14, 14), the down rects (w-15, 13, 14, 10) and (w-15, 17, 14, 15); the
+    /// arrows' pixels, 12 to 4 px in from the right, are Qt's grab of such a
+    /// `QSpinBox` there.
     #[test]
     fn the_spin_box_arrows_are_fusions_on_its_buttons() {
-        type Tri = [(f32, f32); 3];
-        let mut got: Vec<([egui::Rect; 2], Vec<Tri>)> = Vec::new();
-        for pt in [9.0, 14.0] {
+        // Per pt, each arrow's first row and Qt's red channel from there on.
+        type Arrow = (usize, &'static [[u8; 8]]);
+        const QT: [(f32, [Arrow; 2]); 2] = [
+            (
+                9.0,
+                [
+                    (
+                        6,
+                        &[
+                            [251, 251, 251, 231, 231, 251, 251, 251],
+                            [250, 250, 230, 112, 112, 230, 250, 250],
+                            [249, 229, 111, 93, 93, 111, 229, 249],
+                            [229, 111, 93, 93, 93, 93, 111, 229],
+                            [190, 170, 170, 170, 170, 170, 170, 190],
+                        ],
+                    ),
+                    (
+                        16,
+                        &[
+                            [205, 166, 166, 166, 166, 166, 166, 205],
+                            [242, 204, 165, 165, 165, 165, 204, 242],
+                            [241, 241, 203, 165, 165, 203, 241, 241],
+                            [240, 240, 240, 203, 203, 240, 240, 240],
+                        ],
+                    ),
+                ],
+            ),
+            (
+                14.0,
+                [
+                    (
+                        8,
+                        &[
+                            [251, 251, 251, 231, 231, 251, 251, 251],
+                            [250, 250, 230, 112, 112, 230, 250, 250],
+                            [250, 230, 112, 93, 93, 112, 230, 250],
+                            [229, 111, 93, 93, 93, 93, 111, 229],
+                            [190, 171, 171, 171, 171, 171, 171, 190],
+                        ],
+                    ),
+                    (
+                        22,
+                        &[
+                            [214, 205, 205, 205, 205, 205, 205, 214],
+                            [232, 174, 165, 165, 165, 165, 174, 232],
+                            [242, 232, 174, 165, 165, 174, 232, 242],
+                            [241, 241, 231, 174, 174, 231, 241, 241],
+                            [240, 240, 240, 230, 230, 240, 240, 240],
+                        ],
+                    ),
+                ],
+            ),
+        ];
+        let mut got = Vec::new();
+        for (pt, arrows) in QT {
             let Some(ProfileSpinBox {
-                rect,
-                shapes,
-                buttons,
-                ..
+                rect, buttons, red, ..
             }) = profile_width_spin_box(pt, false)
             else {
                 return;
             };
-            // From the box's top right.
-            let at = |p: egui::Pos2| (p.x - rect.max.x, p.y - rect.min.y);
-            let corner = rect.right_top().to_vec2();
-            let triangles = shapes
-                .iter()
-                .filter_map(|shape| match shape {
-                    egui::Shape::Path(p) if p.closed && p.points.len() == 3 => {
-                        Some([at(p.points[0]), at(p.points[1]), at(p.points[2])])
-                    }
-                    _ => None,
-                })
-                .collect();
-            got.push((buttons.map(|b| b.translate(-corner)), triangles));
+            got.push(buttons.map(|b| b.translate(-rect.right_top().to_vec2())));
+            let (right, top) = (rect.max.x as usize, rect.min.y as usize);
+            for (first, rows) in arrows {
+                for (dy, want) in rows.iter().enumerate() {
+                    let row = first + dy;
+                    let px = &red[top + row][right - 12..right - 4];
+                    assert!(
+                        px.iter().zip(want).all(|(p, w)| p.abs_diff(*w) <= 2),
+                        "{pt} pt, row {row}: {px:?}, Qt {want:?}"
+                    );
+                }
+            }
         }
         let r = |x: f32, y: f32, w: f32, h: f32| {
             egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
@@ -846,22 +1372,36 @@ mod tests {
         assert_eq!(
             got,
             [
-                (
-                    [r(-15.0, 3.0, 14.0, 10.0), r(-15.0, 13.0, 14.0, 10.0)],
-                    vec![
-                        [(-12.0, 10.5), (-4.0, 10.5), (-8.0, 6.5)],
-                        [(-12.0, 16.0), (-4.0, 16.0), (-8.0, 20.0)],
-                    ]
-                ),
-                (
-                    [r(-15.0, 3.0, 14.0, 14.0), r(-15.0, 17.0, 14.0, 15.0)],
-                    vec![
-                        [(-12.0, 12.5), (-4.0, 12.5), (-8.0, 8.5)],
-                        [(-12.0, 22.5), (-4.0, 22.5), (-8.0, 26.5)],
-                    ]
-                ),
+                [r(-15.0, 3.0, 14.0, 10.0), r(-15.0, 13.0, 14.0, 10.0)],
+                [r(-15.0, 3.0, 14.0, 14.0), r(-15.0, 17.0, 14.0, 15.0)],
             ]
         );
+    }
+
+    /// Fusion's inner shadow: `topShadow` over the Base on the row inside the
+    /// frame's top, from 2 px in to the button column, under the outline
+    /// (qfusionstyle.cpp:1793-1800, 1834-1836). Qt's offscreen grab at Noto 9
+    /// and 14 pt reads 237 there and the Base's 255 on the row below. From
+    /// 3 px in: the outline's corner covers 2 px in.
+    #[test]
+    fn the_spin_box_has_fusions_inner_top_shadow() {
+        for pt in [9.0, 14.0] {
+            let Some(ProfileSpinBox { rect, red, .. }) = profile_width_spin_box(pt, false) else {
+                return;
+            };
+            let (left, right) = (rect.min.x as usize + 3, rect.max.x as usize - 15);
+            let top = rect.min.y as usize;
+            assert_eq!(
+                red[top + 2][left..right],
+                vec![237; right - left],
+                "{pt} pt"
+            );
+            assert_eq!(
+                red[top + 3][left..right],
+                vec![255; right - left],
+                "{pt} pt"
+            );
+        }
     }
 
     /// The caption is centred on its row's field whatever the field's height.
@@ -978,6 +1518,112 @@ mod tests {
         );
     }
 
+    /// Fusion's inner shadow: `PE_FrameLineEdit` draws `topShadow` over its
+    /// outline on the row inside the top, from 2 px in on either side
+    /// (qfusionstyle.cpp:553-554, 562-564). Qt's offscreen grab of a
+    /// `QLineEdit` and of silx's `FloatEdit` at Noto 9 pt reads 237 there and
+    /// the Base's 255 on the row below. From 3 px in: egui's outline corner
+    /// reaches 2 px in (236).
+    #[test]
+    fn a_framed_line_edit_has_fusions_inner_top_shadow() {
+        use crate::widget::mask_tools::panel_hint_tests::{set_body_pt, with_noto};
+        let out = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
+        let o = out.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(160.0, 40.0))
+            .wgpu()
+            .build_ui(move |ui| {
+                ui.ctx()
+                    .set_visuals(crate::widget::palette::fusion_visuals());
+                let mut text = "12".to_owned();
+                let spec = LineEditSpec::FLOAT_EDIT.at_size_hint(ui);
+                o.set(line_edit_with(ui, egui::Id::new("edit"), &mut text, spec).rect);
+            });
+        if with_noto(&h.ctx).is_none() {
+            return;
+        }
+        set_body_pt(&h.ctx, 9.0);
+        h.run();
+        let rect = out.get();
+        let img = h.render().expect("headless wgpu render");
+        let (left, right, top) = (rect.min.x as u32, rect.max.x as u32, rect.min.y as u32);
+        let row = |y: u32| -> Vec<u8> {
+            (left + 3..right - 3)
+                .map(|x| img.get_pixel(x, top + y).0[0])
+                .collect()
+        };
+        let n = (right - left - 6) as usize;
+        assert_eq!(row(1), vec![237; n]);
+        assert_eq!(row(2), vec![255; n]);
+    }
+
+    /// `QLineEdit` starts left-aligned text 3 px in from a framed field's left
+    /// edge and right-aligned text at `width - 5 - round(advance)`, ending it
+    /// within half a pixel of 5 px in from the right edge; 1 px less of each
+    /// frameless. Offscreen, Fusion draws the cursor at 0 of "1,000" (advance
+    /// 30.64 and 40.84) at Noto 9 and 12 pt in a 120 px field in columns 3,
+    /// 84, 2, 85 and 3, 74, 2, 75. egui snaps each glyph to a pixel, so its
+    /// right-aligned text is held to that end.
+    #[test]
+    fn line_edit_text_starts_where_qlineedit_draws_it() {
+        use crate::widget::mask_tools::panel_hint_tests::{set_body_pt, with_noto};
+        let mut got = Vec::new();
+        for pt in [9.0, 12.0] {
+            let ctx = egui::Context::default();
+            if with_noto(&ctx).is_none() {
+                return;
+            }
+            set_body_pt(&ctx, pt);
+            let mut rects = Vec::new();
+            let mut out = egui::FullOutput::default();
+            for _ in 0..2 {
+                rects.clear();
+                out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                    for (i, (align, frame, left_inset)) in [
+                        (egui::Align::LEFT, true, LINE_EDIT_TEXT_INSET),
+                        (egui::Align::RIGHT, true, LINE_EDIT_TEXT_INSET),
+                        (egui::Align::LEFT, false, FRAMELESS_LINE_EDIT_TEXT_INSET),
+                        (egui::Align::RIGHT, false, FRAMELESS_LINE_EDIT_TEXT_INSET),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let spec = LineEditSpec {
+                            size: Some(egui::vec2(120.0, 25.0)),
+                            align,
+                            frame,
+                            left_inset,
+                            editable: true,
+                        };
+                        let mut text = "1,000".to_owned();
+                        let id = egui::Id::new(("edit", i));
+                        rects.push(line_edit_with(ui, id, &mut text, spec).rect);
+                    }
+                });
+            }
+            let spans = out.shapes.iter().filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => {
+                    let row = &t.galley.rows[0];
+                    let (first, last) = (row.glyphs.first()?, row.glyphs.last()?);
+                    let x = t.pos.x + row.pos.x;
+                    Some((x + first.pos.x, x + last.pos.x + last.advance_width))
+                }
+                _ => None,
+            });
+            // The origin's inset left-aligned, the end's right-aligned.
+            got.push(
+                spans
+                    .zip(&rects)
+                    .zip([true, false, true, false])
+                    .map(|(((start, end), r), left)| {
+                        if left { start - r.min.x } else { r.max.x - end }.round()
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
+        assert_eq!(got, [[3.0, 5.0, 2.0, 4.0]; 2]);
+    }
+
     /// silx `levelSpinBox` tooltip and `_initTransparencyWidget` captions.
     #[test]
     fn spin_box_by_width_sets_the_outer_width_and_spin_box_by_keeps_its_own() {
@@ -1055,5 +1701,329 @@ mod tests {
         assert!((v[3] - v[2] - digit).abs() <= 1.0, "{v:?}");
         // "-100" is as wide as "100" plus the minus sign, wider than "255".
         assert!(v[4] > v[2] && v[4] < v[3], "{v:?}");
+    }
+
+    fn assert_states<V: LineEditValidator>(validator: &V, state: ValidatorState, texts: &[&str]) {
+        for text in texts {
+            assert_eq!(validator.validate(text), state, "{text:?}");
+        }
+    }
+
+    const AT_LEAST_ONE: DoubleValidator = DoubleValidator { bottom: 1.0 };
+    const NON_NEGATIVE: DoubleValidator = DoubleValidator { bottom: 0.0 };
+
+    /// Acceptable as `QDoubleValidator` reads it in en_US, measured with
+    /// offscreen PySide6 6.12.0: group separators where en_US puts them, a
+    /// trailing point, `U+2212` as minus, an invisible direction mark.
+    #[test]
+    fn double_validator_accepts_what_qt_accepts() {
+        let doubles = [
+            "1.",
+            ".5",
+            "1e3",
+            "1E3",
+            "1,000",
+            "12,345,678",
+            "1.5e-3",
+            "\u{2212}1",
+            "0",
+            "-0",
+            "-1",
+            "\u{200e}1",
+        ];
+        assert_states(
+            &DoubleValidator::UNBOUNDED,
+            ValidatorState::Acceptable,
+            &doubles,
+        );
+        let at_least_one = ["1.", "1e3", "1,000"];
+        assert_states(&AT_LEAST_ONE, ValidatorState::Acceptable, &at_least_one);
+    }
+
+    /// Intermediate, measured as above: a lone sign or point, an exponent
+    /// without digits, misplaced groups, a number below `bottom`, overflow
+    /// and underflow.
+    #[test]
+    fn double_validator_holds_what_qt_holds_as_intermediate() {
+        let doubles = [
+            "", "+", "-", ".", "-.", "1e", "1e+", "e5", "1,00", "1,", "1234,567", "1,2345",
+            "1e999", "1e-999",
+        ];
+        assert_states(
+            &DoubleValidator::UNBOUNDED,
+            ValidatorState::Intermediate,
+            &doubles,
+        );
+        let below = [".5", "1.5e-3", "0"];
+        assert_states(&AT_LEAST_ONE, ValidatorState::Intermediate, &below);
+    }
+
+    /// Invalid, measured as above: characters no number has, a sign neither
+    /// first nor after the exponent, a second point or exponent, and a minus
+    /// where `bottom` allows no negatives.
+    #[test]
+    fn double_validator_rejects_what_qt_rejects() {
+        let doubles = [
+            ",1", "--1", "+-1", "1-", "nan", "inf", "a", " 1", "1 ", "1.2.3", "1e5e", "1e1.5",
+            "0x10", "1_000",
+        ];
+        assert_states(
+            &DoubleValidator::UNBOUNDED,
+            ValidatorState::Invalid,
+            &doubles,
+        );
+        let negatives = ["-", "-.", "\u{2212}1", "-0", "-1"];
+        assert_states(&NON_NEGATIVE, ValidatorState::Invalid, &negatives);
+    }
+
+    /// `QDoubleValidator::fixup` as measured above: the shortest `E` form, in
+    /// `e` when the text has one; text that reads as no number unchanged.
+    #[test]
+    fn double_fixup_writes_the_number_as_qt_does() {
+        for (text, fixed) in [
+            ("1,00", "1E+02"),
+            ("1234,567", "1.234567E+06"),
+            ("1,", "1E+00"),
+            ("-0", "0E+00"),
+            ("\u{2212}1", "-1E+00"),
+            ("1e3", "1e+03"),
+            (".5", "5E-01"),
+            ("1e999", "1e999"),
+            ("-.", "-."),
+        ] {
+            assert_eq!(DoubleValidator::UNBOUNDED.fixup(text), fixed, "{text:?}");
+        }
+    }
+
+    const INDEX: IntValidator = IntValidator {
+        bottom: 10,
+        top: 200,
+    };
+    const DIGIT: IntValidator = IntValidator { bottom: 0, top: 9 };
+    const SIGNED: IntValidator = IntValidator { bottom: -5, top: 5 };
+
+    /// Acceptable as `QIntValidator` reads it in en_US, measured with
+    /// offscreen PySide6 6.12.0: a number in range, with a leading `+` or
+    /// zeros.
+    #[test]
+    fn int_validator_accepts_what_qt_accepts() {
+        assert_states(&INDEX, ValidatorState::Acceptable, &["10", "200"]);
+        assert_states(&DIGIT, ValidatorState::Acceptable, &["5", "+5", "005"]);
+        assert_states(&SIGNED, ValidatorState::Acceptable, &["-5", "5"]);
+    }
+
+    /// Intermediate, measured as above: a lone sign the range has numbers
+    /// of, a number below range, misplaced groups, and a number above range
+    /// with no more digits than `top`.
+    #[test]
+    fn int_validator_holds_what_qt_holds_as_intermediate() {
+        let index = ["", "+", "5", "+5", "005", "201", "999", "1,00"];
+        assert_states(&INDEX, ValidatorState::Intermediate, &index);
+        assert_states(&DIGIT, ValidatorState::Intermediate, &["", "+"]);
+        assert_states(&SIGNED, ValidatorState::Intermediate, &["", "+", "-"]);
+    }
+
+    /// Invalid, measured as above: a point or exponent, a sign the range has
+    /// no numbers of, a number below a negative-free range, and a number above
+    /// range with more digits than `top`.
+    #[test]
+    fn int_validator_rejects_what_qt_rejects() {
+        let index = ["-", ".", "1000", "0201", "-5", "1,000", "1e2", "a", " 5"];
+        assert_states(&INDEX, ValidatorState::Invalid, &index);
+        assert_states(&DIGIT, ValidatorState::Invalid, &["10", "200", "1,00", "-"]);
+        assert_states(&SIGNED, ValidatorState::Invalid, &["10", "1000", "."]);
+    }
+
+    /// `QIntValidator::fixup` as measured above: the number with its thousands
+    /// grouped; text that reads as no number unchanged.
+    #[test]
+    fn int_fixup_writes_the_number_as_qt_does() {
+        for (text, fixed) in [
+            ("1000", "1,000"),
+            ("1,00", "100"),
+            ("+5", "5"),
+            ("0201", "201"),
+            ("", ""),
+            ("1e2", "1e2"),
+        ] {
+            assert_eq!(INDEX.fixup(text), fixed, "{text:?}");
+        }
+    }
+
+    /// en_US `QLocale::toDouble` measured with offscreen PySide6 6.12.0.
+    #[test]
+    fn locale_to_double_reads_as_qlocale_to_double() {
+        for (text, v) in [
+            (" 1 ", Some(1.0)),
+            ("1,000", Some(1000.0)),
+            ("\u{2212}1", Some(-1.0)),
+            ("1.", Some(1.0)),
+            ("1e3", Some(1000.0)),
+            ("\u{200e}1", Some(1.0)),
+            ("Inf", Some(f64::INFINITY)),
+            (" +inf", Some(f64::INFINITY)),
+            ("-INF", Some(f64::NEG_INFINITY)),
+            ("1,00", None),
+            (".", None),
+            ("1e", None),
+            ("", None),
+            ("-nan", None),
+            ("infinity", None),
+        ] {
+            assert_eq!(locale_to_double(text), v, "{text:?}");
+        }
+        assert!(locale_to_double("NaN").is_some_and(f64::is_nan));
+    }
+
+    /// `FloatEdit.setValue` measured with offscreen PySide6 6.12.0 in en_US.
+    #[test]
+    fn float_edit_text_prints_as_float_edit_set_value() {
+        for (v, text) in [
+            (0.0, "0"),
+            (-0.0, "0"),
+            (2.0, "2"),
+            (999.0, "999"),
+            (1000.0, "1,000"),
+            (123456.0, "123,456"),
+            (999999.0, "999,999"),
+            (1234567.0, "1.23457e+06"),
+            (1e15, "1e+15"),
+            (1e-5, "1e-05"),
+            (0.00012345, "0.00012345"),
+            (-2500.5, "-2,500.5"),
+            (-1234.5678, "-1,234.57"),
+            (f64::NAN, "nan"),
+            (f64::NEG_INFINITY, "-inf"),
+        ] {
+            assert_eq!(float_edit_text(v), text, "{v}");
+        }
+    }
+
+    /// The model behind a [`committed_line_edit`] in tests: its value's text
+    /// and the values committed so far.
+    struct Field {
+        value: String,
+        commits: Vec<f64>,
+    }
+
+    /// A [`committed_line_edit`] over an unbounded double and an `Elsewhere`
+    /// button to take its focus.
+    fn field_harness(value: &str) -> egui_kittest::Harness<'static, Field> {
+        egui_kittest::Harness::builder()
+            .with_size(egui::vec2(200.0, 80.0))
+            .build_ui_state(
+                |ui, field: &mut Field| {
+                    ui.set_width(120.0);
+                    let id = egui::Id::new("field");
+                    let spec = LineEditSpec::FLOAT_EDIT;
+                    let validator = DoubleValidator::UNBOUNDED;
+                    let (response, v) = committed_line_edit(ui, id, &field.value, &validator, spec);
+                    assert_eq!(response.changed(), v.is_some());
+                    if let Some((text, v)) = v {
+                        field.commits.push(v);
+                        field.value = text;
+                    }
+                    let _ = ui.button("Elsewhere");
+                },
+                Field {
+                    value: value.to_owned(),
+                    commits: Vec::new(),
+                },
+            )
+    }
+
+    fn type_into(h: &mut egui_kittest::Harness<'static, Field>, text: &str) {
+        line_edit_keys::type_into(h, 0, text);
+    }
+
+    fn shown(h: &egui_kittest::Harness<'static, Field>) -> String {
+        line_edit_keys::shown(h, 0)
+    }
+
+    fn click_elsewhere(h: &mut egui_kittest::Harness<'static, Field>) {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_label("Elsewhere").click();
+        h.run();
+    }
+
+    /// Enter commits Acceptable text, or its fixup when that is Acceptable,
+    /// and keeps focus and that text (qwidgetlinecontrol.cpp:1634-1644): `1,00`
+    /// commits 100 and shows `1E+02`. Enter commits again unedited, since it
+    /// checks no `edited`.
+    #[test]
+    fn enter_commits_the_text_or_its_fixup() {
+        let mut h = field_harness("0");
+        type_into(&mut h, "2.5");
+        assert!(h.state().commits.is_empty(), "typing commits nothing");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state().commits, [2.5]);
+        type_into(&mut h, "1,00");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state().commits, [2.5, 100.0]);
+        assert_eq!(shown(&h), "1E+02");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state().commits, [2.5, 100.0, 100.0]);
+    }
+
+    /// Losing focus commits text edited since focus came or since the last
+    /// commit (qlineedit.cpp:1870), and the field shows the model's value.
+    #[test]
+    fn focus_out_commits_an_edit() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = field_harness("0");
+        type_into(&mut h, "7");
+        click_elsewhere(&mut h);
+        assert_eq!(h.state().commits, [7.0]);
+        assert_eq!(shown(&h), "7");
+        h.get_by_role(egui::accesskit::Role::TextInput).click();
+        h.run();
+        click_elsewhere(&mut h);
+        assert_eq!(h.state().commits, [7.0], "focus in and out, no edit");
+        type_into(&mut h, "8");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        click_elsewhere(&mut h);
+        assert_eq!(h.state().commits, [7.0, 8.0], "Enter took the edit");
+    }
+
+    /// The commit hands back the text with its value, so a model keeping the
+    /// text shows `1,000` and `1e3` as Qt's field keeps them.
+    #[test]
+    fn a_commit_hands_back_its_text() {
+        let mut h = field_harness("0");
+        type_into(&mut h, "1,000");
+        click_elsewhere(&mut h);
+        type_into(&mut h, "1e3");
+        click_elsewhere(&mut h);
+        assert_eq!(h.state().commits, [1000.0, 1000.0]);
+        assert_eq!(shown(&h), "1e3");
+    }
+
+    /// Unacceptable text commits nothing, on Enter or focus-out, and losing
+    /// focus shows the model's value again.
+    #[test]
+    fn focus_out_reverts_unacceptable_text() {
+        let mut h = field_harness("3");
+        type_into(&mut h, "1e");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(shown(&h), "1e");
+        click_elsewhere(&mut h);
+        assert!(h.state().commits.is_empty());
+        assert_eq!(shown(&h), "3");
+    }
+
+    /// An edit that turns the text Invalid is undone as it is typed
+    /// (qwidgetlinecontrol.cpp:675-700): `1` then `-` leaves `1`.
+    #[test]
+    fn an_invalid_edit_is_undone() {
+        let mut h = field_harness("3");
+        type_into(&mut h, "1-");
+        assert_eq!(shown(&h), "1");
+        type_into(&mut h, "x");
+        assert_eq!(shown(&h), "1", "select-all and an Invalid character");
     }
 }

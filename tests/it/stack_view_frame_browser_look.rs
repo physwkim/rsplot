@@ -104,7 +104,7 @@ fn the_play_menu_arrow_is_centred_in_the_menu_part() {
 fn the_index_box_is_a_bordered_edit_field() {
     let mut h = harness();
     let img = h.render().unwrap();
-    let r = h.get_by_role(egui::accesskit::Role::SpinButton).rect();
+    let r = h.get_by_role(egui::accesskit::Role::TextInput).rect();
     let panel = pixel!(img, r.min.x - 8.0, r.center().y);
     let x = r.min.x + 6.0;
     let first = (0..4)
@@ -250,7 +250,7 @@ fn tab_moves_focus_through_the_frame_row_left_to_right() {
             .chain(["Display dataset movie.", "Play options"])
             .find(|l| focused(&h, l))
             .or_else(|| {
-                h.query_by_role(egui::accesskit::Role::SpinButton)
+                h.query_by_role(egui::accesskit::Role::TextInput)
                     .filter(|n| n.accesskit_node().is_focused())
                     .map(|_| "index")
             });
@@ -306,7 +306,7 @@ fn browser_widgets_have_the_sizes_qt_derives_from_the_font_height() {
     let next = h.get_by_label("next").rect();
     let play = h.get_by_label("Display dataset movie.").rect();
     let arrow = h.get_by_label("Play options").rect();
-    let index = h.get_by_role(egui::accesskit::Role::SpinButton).rect();
+    let index = h.get_by_role(egui::accesskit::Role::TextInput).rect();
     assert_eq!(
         (first.width(), first.height()),
         (f + 18.0, f + 6.0),
@@ -333,7 +333,7 @@ fn browser_widgets_have_the_sizes_qt_derives_from_the_font_height() {
 #[test]
 fn the_browser_widgets_are_centred_in_the_row_by_integer_division() {
     let h = harness();
-    let edit = h.get_by_role(egui::accesskit::Role::SpinButton).rect();
+    let edit = h.get_by_role(egui::accesskit::Role::TextInput).rect();
     let at = |r: egui::Rect| r.min.y - edit.min.y;
     assert_eq!(edit.min.y.fract(), 0.0, "{edit:?}");
     assert_eq!(at(h.get_by_label("first").rect()), 1.0);
@@ -360,7 +360,7 @@ fn the_slider_and_browser_follow_the_two_and_zero_px_spacing() {
     let h = harness();
     let slider = h.get_by_role(egui::accesskit::Role::Slider).rect();
     let r = |l: &str| h.get_by_label(l).rect();
-    let edit = h.get_by_role(egui::accesskit::Role::SpinButton).rect();
+    let edit = h.get_by_role(egui::accesskit::Role::TextInput).rect();
     let (first, previous, next, last) = (r("first"), r("previous"), r("next"), r("last"));
     let limits = h.get_by_label_contains("limits:").rect();
     let play = r("Display dataset movie.");
@@ -485,7 +485,7 @@ fn the_index_sits_where_qlineedit_draws_its_text() {
     h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
     h.run();
     let img = h.render().expect("headless wgpu render");
-    let r = h.get_by_role(egui::accesskit::Role::SpinButton).rect();
+    let r = h.get_by_role(egui::accesskit::Role::TextInput).rect();
     assert_eq!(r.height(), 25.0, "{r:?}");
     let (left, top) = (r.min.x as u32, r.min.y as u32);
     let mut ink = Vec::new();
@@ -598,6 +598,6 @@ fn the_index_box_is_the_bounding_rect_width_of_the_last_index() {
     });
     h.run();
     h.run();
-    let index = h.get_by_role(egui::accesskit::Role::SpinButton).rect();
+    let index = h.get_by_role(egui::accesskit::Role::TextInput).rect();
     assert_eq!(index.width(), 35.0, "{index:?}");
 }
