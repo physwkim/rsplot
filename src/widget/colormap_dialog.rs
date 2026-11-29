@@ -176,8 +176,6 @@ pub struct ColormapDialog {
     /// Data area of the histogram plot as last drawn: the strip and the
     /// outline are sized in pixels.
     histogram_area: Option<egui::Rect>,
-    /// The marker whose drag ended this frame, for [`Self::release_bound`].
-    released: Option<Bound>,
 }
 
 /// The editable colormap settings Reset/Cancel restore.
@@ -458,7 +456,6 @@ impl Default for ColormapDialog {
                 plot
             },
             histogram_area: None,
-            released: None,
         }
     }
 }
@@ -642,15 +639,6 @@ impl ColormapDialog {
                 self.vmax_auto = false;
             }
             Bound::Gamma => self.gamma = gamma_from_marker(value, self.vmin, self.vmax),
-        }
-    }
-
-    /// A histogram drag ended (silx `_histogramRangeMoved`): after moving a
-    /// range marker both bounds are pinned at `shown`, the range displayed
-    /// while dragging. Moving the gamma marker pins nothing.
-    pub(crate) fn release_bound(&mut self, bound: Bound, shown: (f64, f64)) {
-        if bound != Bound::Gamma {
-            self.set_range_pinned(shown.0, shown.1);
         }
     }
 
@@ -1394,11 +1382,6 @@ impl ColormapDialog {
             changed |= self.scale_to_source_bounds(source, bounds);
         }
 
-        if let Some(bound) = self.released.take() {
-            let shown = self.resolve_range(source);
-            self.release_bound(bound, shown);
-            changed = true;
-        }
         if changed {
             let (vmin, vmax) = self.resolve_range(source);
             self.sync_auto_bounds((vmin, vmax));
@@ -1623,9 +1606,8 @@ impl ColormapDialog {
             self.drag_bound(bound, self.histogram_plot.markers[index].position().0);
             changed = true;
         }
-        if let Some(handle) = response.marker_drag_finished {
+        if response.marker_drag_finished.is_some() {
             self.dragging = None;
-            self.released = bound_of(handle);
         }
         changed
     }
@@ -2581,8 +2563,12 @@ mod tests {
 
     /// Press the Min marker of a histogram drawn for `editable` and drag it
     /// from data x 2 to x 4.
-    fn drag_min_marker(editable: bool) -> std::rc::Rc<std::cell::RefCell<ColormapDialog>> {
+    fn drag_min_marker(
+        editable: bool,
+        max_auto: bool,
+    ) -> std::rc::Rc<std::cell::RefCell<ColormapDialog>> {
         let dialog = range_dialog(Normalization::Linear, editable);
+        dialog.borrow_mut().vmax_auto = max_auto;
         let d = dialog.clone();
         let mut cmap = Colormap::autoscale(ColormapName::Gray);
         cmap.set_editable(editable);
@@ -2647,17 +2633,27 @@ mod tests {
 
     #[test]
     fn dragging_the_min_marker_of_an_editable_colormap_moves_the_bound() {
-        let dialog = drag_min_marker(true);
+        let dialog = drag_min_marker(true, false);
         let d = dialog.borrow();
         assert!((d.vmin - 4.0).abs() < 0.1, "dragged to {}", d.vmin);
-        assert!(!d.vmin_auto);
-        assert!(!d.vmax_auto, "the release pins both bounds");
+        assert!(!d.vmin_auto && !d.vmax_auto);
         assert_eq!(d.vmax, 6.0);
+    }
+
+    /// silx `_histogramRangeMoved` (dialog/ColormapDialog.py:1842-1854) passes
+    /// the other bound's `getValue()`, `None` while it autoscales.
+    #[test]
+    fn dragging_one_marker_leaves_the_other_bound_autoscaling() {
+        let dialog = drag_min_marker(true, true);
+        let d = dialog.borrow();
+        assert!(!d.vmin_auto);
+        assert!(d.vmax_auto);
+        assert_eq!(d.vmax, 8.0);
     }
 
     #[test]
     fn dragging_the_min_marker_of_a_non_editable_colormap_moves_nothing() {
-        let dialog = drag_min_marker(false);
+        let dialog = drag_min_marker(false, false);
         let d = dialog.borrow();
         assert_eq!((d.vmin, d.vmax), (2.0, 6.0));
     }
@@ -2942,24 +2938,6 @@ mod tests {
         dialog.drag_bound(Bound::Min, 4.0);
         assert_eq!((dialog.vmin, dialog.vmax), (4.0, 8.0));
         assert!(!dialog.vmin_auto && dialog.vmax_auto);
-    }
-
-    #[test]
-    fn releasing_a_range_marker_pins_both_bounds_gamma_pins_nothing() {
-        // silx `_histogramRangeMoved`: `_setColormapRange(vmin, vmax)` pins the
-        // other, still-auto bound at the range shown during the drag.
-        let mut dialog = ColormapDialog::new();
-        dialog.vmin_auto = false;
-        dialog.vmax_auto = true;
-        dialog.drag_bound(Bound::Min, 4.0);
-        assert!(dialog.vmax_auto, "while moving only the dragged bound pins");
-        dialog.release_bound(Bound::Min, (4.0, 9.0));
-        assert_eq!((dialog.vmin, dialog.vmax), (4.0, 9.0));
-        assert!(!dialog.vmin_auto && !dialog.vmax_auto);
-
-        dialog.vmax_auto = true;
-        dialog.release_bound(Bound::Gamma, (4.0, 9.0));
-        assert!(dialog.vmax_auto, "a gamma drag leaves the range alone");
     }
 
     /// silx `ColormapDialog` is not tied to a plot: `setColormap` plus
