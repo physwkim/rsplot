@@ -240,33 +240,27 @@ fn text_edit(
         .unwrap_or_else(|| egui::vec2(ui.available_width(), line_edit_height(font_height)));
     let text_top = line_edit_text_top(size.y, font_height)
         + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
-    // Every inset counts from the outer edge, while the frame's margin lies
-    // inside its outline.
-    let (outline, right_inset, corner_radius) = if spec.frame {
-        let color = crate::widget::icons::scaled(ui.visuals().panel_fill, 100, 140);
+    // Every inset counts from the outer edge. A framed field's panel and
+    // frame are Fusion's pixels, painted under the text as Qt paints them
+    // first (qlineedit.cpp:1890-1892).
+    let (frame, right_inset) = if spec.frame {
         (
-            egui::Stroke::new(1.0, color),
+            egui::Frame::new(),
             LINE_EDIT_TEXT_INSET + RIGHT_ALIGNED_TEXT_SLACK,
-            2.0,
         )
     } else {
         (
-            egui::Stroke::NONE,
+            egui::Frame::new().fill(ui.visuals().extreme_bg_color),
             FRAMELESS_LINE_EDIT_TEXT_INSET + RIGHT_ALIGNED_TEXT_SLACK,
-            0.0,
         )
     };
-    let outline_width = outline.width as i8;
-    let frame = egui::Frame::new()
-        .fill(ui.visuals().extreme_bg_color)
-        .stroke(outline)
-        .corner_radius(corner_radius)
-        .inner_margin(egui::Margin {
-            left: spec.left_inset - outline_width,
-            right: right_inset - outline_width,
-            top: (text_top - outline.width) as i8,
-            bottom: 0,
-        });
+    let frame = frame.inner_margin(egui::Margin {
+        left: spec.left_inset,
+        right: right_inset,
+        top: text_top as i8,
+        bottom: 0,
+    });
+    let panel = spec.frame.then(|| ui.painter().add(egui::Shape::Noop));
     let response = ui.add_sized(
         size,
         egui::TextEdit::singleline(text)
@@ -279,27 +273,18 @@ fn text_edit(
             .desired_width(f32::INFINITY)
             .min_size(egui::vec2(0.0, size.y)),
     );
-    if spec.frame {
-        // `PE_FrameLineEdit`'s inner shadow, over its outline
-        // (qfusionstyle.cpp:553-554, 562-564).
-        paint_top_shadow(ui, response.rect);
+    if let Some(panel) = panel {
+        let visuals = ui.visuals();
+        ui.painter().set(
+            panel,
+            crate::widget::icons::fusion_paint::line_edit_frame(
+                response.rect,
+                visuals.panel_fill,
+                visuals.extreme_bg_color,
+            ),
+        );
     }
     response
-}
-
-/// Fusion's inner shadow `topShadow` (black at alpha 18) in the frame `r`:
-/// Qt's `drawLine` from `r.left() + 2` to `r.right() - 2` on `r.top() + 1`,
-/// its square cap ending on whole pixels.
-fn paint_top_shadow(ui: &Ui, r: egui::Rect) {
-    let mut shadow = egui::Mesh::default();
-    shadow.add_colored_rect(
-        egui::Rect::from_min_max(
-            r.min + egui::vec2(2.0, 1.0),
-            egui::pos2(r.right() - 2.0, r.top() + 2.0),
-        ),
-        egui::Color32::from_black_alpha(18),
-    );
-    ui.painter().add(egui::Shape::mesh(shadow));
 }
 
 /// `QValidator::State`.
@@ -788,21 +773,15 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
             |ui| {
                 ui.set_min_size(slot);
                 let bounds = egui::Rect::from_min_size(ui.max_rect().min, slot);
-                // The frame, 1 px inside the box top and bottom: the Base, the
-                // inner shadow, then the outline over both; the button column
-                // covers the shadow's right end (qfusionstyle.cpp:1770,
-                // 1793-1800, 1834-1836).
-                let frame = bounds.shrink2(egui::vec2(0.0, 1.0));
-                let base = ui.visuals().extreme_bg_color;
+                // The frame and the button column, under the value and the
+                // arrows.
+                let visuals = ui.visuals();
                 ui.painter()
-                    .add(egui::epaint::RectShape::filled(frame, 3.0, base));
-                paint_top_shadow(ui, frame);
-                ui.painter().add(egui::epaint::RectShape::stroke(
-                    frame,
-                    3.0,
-                    ui.visuals().widgets.noninteractive.bg_stroke,
-                    egui::StrokeKind::Inside,
-                ));
+                    .add(crate::widget::icons::fusion_paint::spin_box_frame(
+                        bounds,
+                        visuals.panel_fill,
+                        visuals.extreme_bg_color,
+                    ));
                 // Fusion's `SC_SpinBoxEditField`, 3 px inside the box and clear
                 // of the buttons (qfusionstyle.cpp:2931-2936), holds a
                 // frameless `QLineEdit` drawing the value in the box's font:
@@ -855,37 +834,7 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
                         changed = true;
                     }
                 });
-                // Fusion's button column: a 1 px separator on the buttons'
-                // left edge and a vertical gradient right of it inside the
-                // frame, then the arrows over it.
                 let buttons = spin_box_buttons(bounds);
-                let inner = bounds.shrink2(egui::vec2(1.0, 2.0));
-                let column = egui::Rect::from_min_max(
-                    egui::pos2(buttons[0].left() + 1.0, inner.top()),
-                    inner.right_bottom(),
-                );
-                let bg = ui.visuals().panel_fill;
-                let (top, bottom) = (
-                    crate::widget::icons::scaled(bg, 254, 239),
-                    crate::widget::icons::scaled(bg, 237, 239),
-                );
-                let mut mesh = egui::Mesh::default();
-                for (x, y, c) in [
-                    (column.left(), column.top(), top),
-                    (column.right(), column.top(), top),
-                    (column.right(), column.bottom(), bottom),
-                    (column.left(), column.bottom(), bottom),
-                ] {
-                    mesh.colored_vertex(egui::pos2(x, y), c);
-                }
-                mesh.add_triangle(0, 1, 2);
-                mesh.add_triangle(0, 2, 3);
-                ui.painter().add(egui::Shape::mesh(mesh));
-                ui.painter().vline(
-                    column.left() - 0.5,
-                    column.y_range(),
-                    egui::Stroke::new(1.0, crate::widget::icons::scaled(bg, 100, 140)),
-                );
                 let id = caption.with("spin_arrows");
                 for (i, ((up, label), rect)) in [(true, *up_label), (false, *down_label)]
                     .into_iter()
@@ -1164,6 +1113,9 @@ mod tests {
             use egui_kittest::kittest::Queryable;
             h.get_by_role(egui::accesskit::Role::SpinButton).click();
             h.run();
+            // The rendered pointer would cover the frame's bottom.
+            h.remove_cursor();
+            h.run();
         }
         use egui_kittest::kittest::Queryable;
         // By role: the value's `labelled_by` names no node here, which a
@@ -1236,40 +1188,26 @@ mod tests {
     fn the_spin_box_value_stays_in_its_edit_field() {
         for (pt, typing) in [(9.0, false), (14.0, false), (9.0, true), (14.0, true)] {
             let Some(ProfileSpinBox {
-                rect,
-                shapes,
-                value,
-                ..
+                rect, value, red, ..
             }) = profile_width_spin_box(pt, typing)
             else {
                 return;
             };
-            let visuals = crate::widget::palette::fusion_visuals();
-            let (base, outline) = (
-                visuals.extreme_bg_color,
-                visuals.widgets.noninteractive.bg_stroke,
-            );
-            // The Base, then the outline over the inner shadow.
-            let frames: Vec<(&str, egui::Rect)> = shapes
-                .iter()
-                .filter_map(|shape| match shape {
-                    // Not the typed value's `TextEdit`, filled as well.
-                    egui::Shape::Rect(r) if r.fill == base && r.stroke.is_empty() => {
-                        Some(("base", r.rect))
-                    }
-                    egui::Shape::Rect(r) if r.stroke == outline => Some(("outline", r.rect)),
-                    _ => None,
-                })
-                .collect();
-            let frame = egui::Rect::from_min_max(
-                rect.min + egui::vec2(0.0, 1.0),
-                rect.max - egui::vec2(0.0, 1.0),
-            );
-            assert_eq!(
-                frames,
-                [("base", frame), ("outline", frame)],
-                "{pt} pt, typing {typing}"
-            );
+            // The Window above and below the outline, between the corners.
+            let (left, right) = (rect.min.x as usize + 4, rect.max.x as usize - 4);
+            let (top, bottom) = (rect.min.y as usize, rect.max.y as usize);
+            for (y, gray) in [
+                (top, 239),
+                (top + 1, 171),
+                (bottom - 2, 171),
+                (bottom - 1, 239),
+            ] {
+                assert_eq!(
+                    red[y][left..right],
+                    vec![gray; right - left],
+                    "{pt} pt, typing {typing}, row {y}"
+                );
+            }
             let edit = egui::Rect::from_min_size(
                 rect.min + egui::vec2(3.0, 3.0),
                 rect.size() - egui::vec2(20.0, 6.0),
@@ -1381,15 +1319,14 @@ mod tests {
     /// Fusion's inner shadow: `topShadow` over the Base on the row inside the
     /// frame's top, from 2 px in to the button column, under the outline
     /// (qfusionstyle.cpp:1793-1800, 1834-1836). Qt's offscreen grab at Noto 9
-    /// and 14 pt reads 237 there and the Base's 255 on the row below. From
-    /// 3 px in: the outline's corner covers 2 px in.
+    /// and 14 pt reads 237 there and the Base's 255 on the row below.
     #[test]
     fn the_spin_box_has_fusions_inner_top_shadow() {
         for pt in [9.0, 14.0] {
             let Some(ProfileSpinBox { rect, red, .. }) = profile_width_spin_box(pt, false) else {
                 return;
             };
-            let (left, right) = (rect.min.x as usize + 3, rect.max.x as usize - 15);
+            let (left, right) = (rect.min.x as usize + 2, rect.max.x as usize - 15);
             let top = rect.min.y as usize;
             assert_eq!(
                 red[top + 2][left..right],
@@ -1522,8 +1459,7 @@ mod tests {
     /// outline on the row inside the top, from 2 px in on either side
     /// (qfusionstyle.cpp:553-554, 562-564). Qt's offscreen grab of a
     /// `QLineEdit` and of silx's `FloatEdit` at Noto 9 pt reads 237 there and
-    /// the Base's 255 on the row below. From 3 px in: egui's outline corner
-    /// reaches 2 px in (236).
+    /// the Base's 255 on the row below.
     #[test]
     fn a_framed_line_edit_has_fusions_inner_top_shadow() {
         use crate::widget::mask_tools::panel_hint_tests::{set_body_pt, with_noto};
@@ -1548,11 +1484,11 @@ mod tests {
         let img = h.render().expect("headless wgpu render");
         let (left, right, top) = (rect.min.x as u32, rect.max.x as u32, rect.min.y as u32);
         let row = |y: u32| -> Vec<u8> {
-            (left + 3..right - 3)
+            (left + 2..right - 2)
                 .map(|x| img.get_pixel(x, top + y).0[0])
                 .collect()
         };
-        let n = (right - left - 6) as usize;
+        let n = (right - left - 4) as usize;
         assert_eq!(row(1), vec![237; n]);
         assert_eq!(row(2), vec![255; n]);
     }

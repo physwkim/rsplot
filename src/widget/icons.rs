@@ -27,7 +27,7 @@
 //! which adds `class="dark"` to the root so the icon's `.dark *` CSS applies.
 
 mod cosmetic_stroker;
-mod fusion_paint;
+pub(crate) mod fusion_paint;
 mod gray_raster;
 mod qstroker;
 mod svg_paint;

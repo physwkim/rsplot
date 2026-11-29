@@ -53,8 +53,11 @@ fn render_state() -> egui_wgpu::RenderState {
 
 /// The outer frame of the spin box whose step-up arrow is labelled
 /// "Increase value", found by its outline pixels (the accesskit node of a
-/// spin box is only its text).
+/// spin box is only its text). Fusion's outline is the Window darker(140),
+/// which egui's default visuals do not use for their stroke.
 fn spin_frame<S>(h: &mut Harness<'_, S>, expected_width: f32) -> egui::Rect {
+    h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
+    h.run();
     let img = h.render().expect("render");
     let up = h.get_by_label("Increase value").rect();
     let outline = h

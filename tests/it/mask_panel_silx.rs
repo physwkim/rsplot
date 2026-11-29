@@ -380,6 +380,9 @@ fn draw_tool_and_threshold_buttons_are_30_px_apart() {
 #[test]
 fn mask_level_spin_box_is_qt_size_hint_wide_and_24_high_with_left_text() {
     let (mut h, _) = plot2d();
+    // Fusion's outline, the Window darker(140), is the stroke of its visuals.
+    h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
+    h.run();
     let img = h.render().expect("render");
     let up = h.get_by_label("Increase mask level").rect();
     let spin = h
@@ -415,14 +418,13 @@ fn mask_level_spin_box_is_qt_size_hint_wide_and_24_high_with_left_text() {
     // Qt: advance("255 ") + 2 + 22 = 48 in Noto Sans 12 px; egui's font adds 1.
     assert!((47..=49).contains(&(right - left + 1)), "{cols:?}");
     assert!(spin.min.x - (left as f32) <= 9.0, "{spin:?} {left}");
-    let rows: Vec<u32> = (up.min.y.round() as u32 - 12..up.max.y.round() as u32 + 12)
-        .filter(|&yy| near(img.get_pixel(left + 20, yy).0))
-        .collect();
-    assert_eq!(
-        rows.last().unwrap() - rows.first().unwrap() + 1,
-        24,
-        "{rows:?}"
-    );
+    // The outline rows nearest the value above and below it: the group's
+    // frame above is the same gray.
+    let centre = spin.center().y.round() as u32;
+    let outline = |yy: &u32| near(img.get_pixel(left + 20, *yy).0);
+    let top = (0..centre).rev().find(outline).unwrap();
+    let bottom = (centre..img.height()).find(outline).unwrap();
+    assert_eq!(bottom - top + 1, 24, "{top} {bottom}");
 }
 
 /// silx's Fusion slider groove has a 1 px outline, 5 grey rows right of the
