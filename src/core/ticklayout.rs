@@ -83,7 +83,7 @@ pub fn nice_num(value: f64, is_round: bool) -> f64 {
     nice_num_generic(value, None, is_round)
 }
 
-use crate::core::items::LOGICAL_DPI;
+use crate::core::items::dots_per_inch;
 
 /// silx `ticklayout.niceNumbers` (`ticklayout.py:112-132`, Heckbert's nice
 /// numbers): `(graph_min, graph_max, spacing, nfrac)` for a `[vmin, vmax]`
@@ -123,11 +123,11 @@ pub fn adaptive_n_ticks(logical_len: f64) -> usize {
 /// silx's `dpi` is the physical DPI times the device pixel ratio, so
 /// `round(density * logical_len * dpr / dpi)` has no dpr left:
 /// `logical_len` is the axis length in logical points, over
-/// `LOGICAL_DPI`. At least 2 ticks, matching
+/// [`dots_per_inch`]. At least 2 ticks, matching
 /// silx's `max(2, …)`.
 pub fn adaptive_n_ticks_density(logical_len: f64, labels_per_inch: f64) -> usize {
     // `round_ties_even` matches Python's `int(round(x))` (round half to even).
-    let nticks = (labels_per_inch * logical_len / f64::from(LOGICAL_DPI)).round_ties_even();
+    let nticks = (labels_per_inch * logical_len / f64::from(dots_per_inch())).round_ties_even();
     nticks.max(2.0) as usize
 }
 
@@ -219,6 +219,16 @@ mod tests {
         assert_eq!(gmax, 1.0);
         assert!((spacing - 0.2).abs() < 1e-12);
         assert_eq!(nfrac, 1);
+    }
+
+    /// silx `_PlotAxis.py:357,458`: the tick count is `1.3 * length / dpi`.
+    #[test]
+    fn adaptive_n_ticks_follows_the_set_dots_per_inch() {
+        crate::core::items::set_dots_per_inch(144.0);
+        // 1.3 * 1440 / 144 = 13.
+        let n = adaptive_n_ticks(1440.0);
+        crate::core::items::set_dots_per_inch(96.0);
+        assert_eq!(n, 13);
     }
 
     #[test]
