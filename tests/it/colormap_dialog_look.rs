@@ -723,8 +723,9 @@ fn the_percentile_slider_draws_a_groove_and_a_handle() {
         .raw_bounds()
         .unwrap();
     let px = |x: f64, y: f64| img.pixels[y.round() as usize * img.width() + x.round() as usize].r();
-    // The groove starts 6 px under the top of the 20 px slider.
-    let top = (r.y0 + 6.0).round();
+    // The groove starts 4 px under the top of the 20 px slider (capture rows
+    // 403 + 4..10).
+    let top = (r.y0 + 4.0).round();
     let groove: Vec<u8> = (0..6)
         .map(|i| px(r.x0 + 30.0, top + f64::from(i)))
         .collect();
@@ -772,12 +773,7 @@ fn the_min_and_max_frames_sit_below_the_gamma_row_as_in_silx() {
         return;
     };
     let font = rsplot::egui::TextStyle::Body.resolve(&h.ctx.global_style());
-    let font_height = h.ctx.fonts_mut(|f| {
-        let g = f.layout_no_wrap("0".into(), font, rsplot::egui::Color32::BLACK);
-        let glyph = &g.rows[0].glyphs[0];
-        // QFontMetrics: ascent and descent each rounded up.
-        glyph.font_ascent.ceil() + (glyph.font_height - glyph.font_ascent).ceil()
-    });
+    let font_height = rsplot::widget::form::font_height(&h.ctx, &font);
     let spin_box = rsplot::widget::form::spin_box_height(font_height);
     let [min, _] = min_max_fields(&h);
     assert_eq!(
@@ -906,7 +902,11 @@ fn the_autoscale_mode_combo_is_the_shared_fusion_combo() {
 
 /// Fusion draws the disabled Gamma spin box (Linear normalization) with the
 /// disabled palette group: text 190 on a base of the window grey 239, not
-/// egui's fade (silx capture, w5/colormap_dialog.silx.png).
+/// egui's fade (silx capture, w5/colormap_dialog.silx.png). Qt hints its
+/// stems onto whole pixels, so the capture has pixels of exactly 190; the
+/// unhinted glyphs here blend 190 over 239 and their stems cover at least
+/// 0.9 of a pixel, so the darkest is 190 to 195 (egui's fade over the base
+/// reaches well below 190).
 #[test]
 fn the_disabled_gamma_spin_box_is_text_190_on_base_239() {
     let mut h = open_dialog();
@@ -915,7 +915,7 @@ fn the_disabled_gamma_spin_box_is_text_190_on_base_239() {
     let px = |x: f64, y: f64| img.pixels[y as usize * img.width() + x as usize].r();
     assert_eq!(px(spin.x0 + 120.0, (spin.y0 + spin.y1) / 2.0), 239);
     let text = darkest(&img, spin.x0, spin.x0 + 30.0, spin.y0 + 1.0, spin.y1 - 1.0);
-    assert_eq!(text, 3 * 190);
+    assert!((3 * 190..=3 * 195).contains(&text), "{text}");
 }
 
 /// silx capture: the percentile spin box (y=400) sits 9 px, the widget's

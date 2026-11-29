@@ -11,11 +11,11 @@ use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, HintingInstance, HintingOptions, OutlinePen};
 use skrifa::{FontRef, GlyphId};
 
-type Contour = Vec<(f64, f64)>;
+pub(super) type Contour = Vec<(f64, f64)>;
 
 /// The hinted outline of `c` at `ppem`, in pixels, y up, curves flattened as
 /// FreeType's `gray_render_conic` splits them.
-fn outline(c: char, ppem: u32) -> Option<Arc<Vec<Contour>>> {
+pub(super) fn outline(c: char, ppem: u32) -> Option<Arc<Vec<Contour>>> {
     type Cache = Mutex<HashMap<(char, u32), Option<Arc<Vec<Contour>>>>>;
     static CACHE: OnceLock<Cache> = OnceLock::new();
     let mut cache = CACHE.get_or_init(Default::default).lock().ok()?;
@@ -99,7 +99,7 @@ impl OutlinePen for Flattener {
 }
 
 /// Signed area of `poly` clipped to the cell `[x0, x0+1] x [y0, y0+1]`.
-fn clipped_area(poly: &[(f64, f64)], x0: f64, y0: f64) -> f64 {
+pub(super) fn clipped_area(poly: &[(f64, f64)], x0: f64, y0: f64) -> f64 {
     let mut pts = poly.to_vec();
     let sides: [(usize, bool, f64); 4] = [
         (0, true, x0),
