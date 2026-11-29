@@ -10,7 +10,7 @@ use egui_kittest::Harness;
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui::{self, Color32, Rect};
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{Marker, PlotWidget, YAxis};
+use rsplot::{LineStyle, Marker, PlotWidget, ShapeKind, ShapeSpec, YAxis};
 
 const W: usize = 400;
 const H: usize = 300;
@@ -41,12 +41,18 @@ impl Shot {
 }
 
 fn shoot(markers: &[Marker]) -> Shot {
+    shoot_with(|plot| {
+        for m in markers {
+            plot.add_marker_data(m);
+        }
+    })
+}
+
+fn shoot_with(add: impl FnOnce(&mut PlotWidget)) -> Shot {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
-    for m in markers {
-        plot.add_marker_data(m);
-    }
+    add(&mut plot);
     plot.set_show_colorbar(false);
     plot.set_graph_grid(false);
     plot.set_auto_reset_zoom(false);
@@ -166,4 +172,59 @@ fn a_point_label_is_clipped_to_the_plot_area() {
         .with_text("a long marker label");
     let s = shoot(&[m]);
     assert_eq!(blue_outside_right(&s), 0);
+}
+
+/// Columns of the plot's mid row that carry the line's red, for a vline shape
+/// of `width_pt` at data x = 0.375, with the pixel edge `e` it was placed at.
+fn shape_columns(width_pt: f32) -> (Vec<usize>, usize) {
+    let s = shoot_with(|p| {
+        p.add_shape(ShapeSpec {
+            x: &[0.375],
+            y: &[0.0],
+            kind: ShapeKind::VLine,
+            color: RED,
+            fill: false,
+            overlay: false,
+            line_style: LineStyle::Solid,
+            line_width: width_pt,
+            gap_color: None,
+        });
+    });
+    let e = s
+        .plot
+        .borrow()
+        .data_to_pixel(0.375, 0.5, YAxis::Left)
+        .unwrap()
+        .x
+        .floor() as usize;
+    let row = s.area.center().y as usize;
+    let cols = (0..W).filter(|&x| s.red(x, row)).collect();
+    // No partly covered neighbour: every inked column beside the line is red.
+    for x in e - 6..e + 6 {
+        if s.inked(x, row) {
+            assert!(s.red(x, row), "column {x} is a blend: {:?}", s.px(x, row));
+        }
+    }
+    (cols, e)
+}
+
+/// 2.25 pt = 3 device px at 96 dpi: an odd width covers [e - 1, e + 2).
+#[test]
+fn an_odd_width_shape_line_covers_the_pixel_either_side() {
+    let (cols, e) = shape_columns(2.25);
+    assert_eq!(cols, vec![e - 1, e, e + 1]);
+}
+
+/// 3 pt = 4 device px: an even width is centred on the pixel edge.
+#[test]
+fn an_even_width_shape_line_is_centred_on_the_pixel_edge() {
+    let (cols, e) = shape_columns(3.0);
+    assert_eq!(cols, vec![e - 2, e - 1, e, e + 1]);
+}
+
+/// 0.2 pt is under one device pixel; GL still draws one whole pixel.
+#[test]
+fn a_sub_pixel_width_shape_line_is_one_opaque_column() {
+    let (cols, e) = shape_columns(0.2);
+    assert_eq!(cols, vec![e]);
 }

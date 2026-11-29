@@ -1689,30 +1689,13 @@ fn draw_styled_line(
     line_style: &LineStyle,
     gap_color: Option<Color32>,
 ) {
-    // `width` is in points (silx `glLineWidth(width / 72 * dpi)`,
-    // GLPlotCurve.py:490); dashes scale with the pixel width.
-    draw_styled_line_px(
-        painter,
-        path,
-        color,
-        points_to_px(width),
-        line_style,
-        gap_color,
-    );
-}
-
-/// [`draw_styled_line`] with the width already in logical pixels.
-fn draw_styled_line_px(
-    painter: &Painter,
-    path: Vec<Pos2>,
-    color: Color32,
-    width: f32,
-    line_style: &LineStyle,
-    gap_color: Option<Color32>,
-) {
     if path.len() < 2 || !line_style.draws_line() {
         return;
     }
+    // `width` is in points (silx `glLineWidth(width / 72 * dpi)`,
+    // GLPlotCurve.py:490), then rastered as GL does.
+    let (path, width) =
+        gl_line_raster(&path, points_to_px(width), painter.ctx().pixels_per_point());
     let stroke = Stroke::new(width, color);
     match line_style.painter_dashes(width) {
         None => {
@@ -1934,19 +1917,28 @@ fn snap_pos(p: Pos2, ppp: f32) -> Pos2 {
     pos2(snap_device_px(p.x, ppp), snap_device_px(p.y, ppp))
 }
 
-/// A marker line as GL rasterises it: the driver rounds `glLineWidth` to whole
-/// device pixels (at least one), and a line at the truncated pixel `v` covers
-/// `[v, v + 1)` when that width is odd, `[v - w/2, v + w/2)` when even. Returns
-/// the stroke width and the line's centre, both in logical pixels.
-fn gl_marker_line(v: f32, width_pt: f32, ppp: f32) -> (f32, f32) {
-    let device = (points_to_px(width_pt) * ppp).round().max(1.0);
-    let edge = (v * ppp).floor();
-    let centre = if device % 2.0 == 1.0 {
-        edge + 0.5
-    } else {
-        edge
-    };
-    (device / ppp, centre / ppp)
+/// silx draws every stroked overlay item (markers, shapes, ROIs, lines) with
+/// `GLLines2D` in device pixels: `glLineWidth` is rounded by the driver to
+/// whole device pixels (at least one), and a vertex at the truncated pixel `v`
+/// puts an odd-width line on `[v, v + 1)` and an even-width one centred on `v`.
+/// Returns the path moved onto that raster and the stroke width, both in
+/// logical pixels. A vertical (horizontal) line moves only across its width.
+fn gl_line_raster(path: &[Pos2], width_px: f32, ppp: f32) -> (Vec<Pos2>, f32) {
+    let device = (width_px * ppp).round().max(1.0);
+    let half = if device % 2.0 == 1.0 { 0.5 } else { 0.0 };
+    let edge = |v: f32| ((v * ppp + 1e-3).floor() + half) / ppp;
+    let same = |f: fn(&Pos2) -> f32| path.iter().all(|p| f(p) == f(&path[0]));
+    let (vertical, horizontal) = (same(|p| p.x), same(|p| p.y));
+    let moved = path
+        .iter()
+        .map(|p| {
+            pos2(
+                if horizontal { p.x } else { edge(p.x) },
+                if vertical { p.y } else { edge(p.y) },
+            )
+        })
+        .collect();
+    (moved, device / ppp)
 }
 
 fn snap_all(pts: Vec<Pos2>, painter: &Painter) -> Vec<Pos2> {
@@ -2041,16 +2033,15 @@ fn draw_marker<'a>(
                 if !(area.left()..=area.right()).contains(&px) {
                     return;
                 }
-                let (width, px_line) = gl_marker_line(px, m.line_width, ppp);
-                let px = snap_device_px(px, ppp);
-                draw_styled_line_px(
+                draw_styled_line(
                     &clipped,
-                    vec![pos2(px_line, area.top()), pos2(px_line, area.bottom())],
+                    vec![pos2(px, area.top()), pos2(px, area.bottom())],
                     m.color,
-                    width,
+                    m.line_width,
                     &m.line_style,
                     None,
                 );
+                let px = snap_device_px(px, ppp);
                 if let Some(text) = &m.text {
                     // silx XMarker: text at the top of the line, ha="left",
                     // va="top", pixel_offset (5, 3).
@@ -2073,16 +2064,15 @@ fn draw_marker<'a>(
                 if !(area.top()..=area.bottom()).contains(&py) {
                     return;
                 }
-                let (width, py_line) = gl_marker_line(py, m.line_width, ppp);
-                let py = snap_device_px(py, ppp);
-                draw_styled_line_px(
+                draw_styled_line(
                     &clipped,
-                    vec![pos2(area.left(), py_line), pos2(area.right(), py_line)],
+                    vec![pos2(area.left(), py), pos2(area.right(), py)],
                     m.color,
-                    width,
+                    m.line_width,
                     &m.line_style,
                     None,
                 );
+                let py = snap_device_px(py, ppp);
                 if let Some(text) = &m.text {
                     // silx OpenGL YMarker: text at the right edge of the line,
                     // right-aligned above it, pixelOffset 3.
@@ -2520,6 +2510,36 @@ pub(crate) fn clamp_label_center(center: f32, lo_edge: f32, hi_edge: f32, half: 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gl_line_raster_rounds_the_width_to_whole_device_pixels() {
+        let line = [pos2(10.4, 0.0), pos2(10.4, 50.0)];
+        // Odd: 1.33 px -> 1, on [10, 11); 3 px -> centred at 10.5.
+        assert_eq!(
+            gl_line_raster(&line, 1.33, 1.0),
+            (vec![pos2(10.5, 0.0), pos2(10.5, 50.0)], 1.0)
+        );
+        assert_eq!(gl_line_raster(&line, 3.0, 1.0).0[0].x, 10.5);
+        // Even: 4 px -> centred on the pixel edge 10.
+        assert_eq!(
+            gl_line_raster(&line, 4.0, 1.0),
+            (vec![pos2(10.0, 0.0), pos2(10.0, 50.0)], 4.0)
+        );
+        // Under one pixel still draws one.
+        assert_eq!(gl_line_raster(&line, 0.27, 1.0).1, 1.0);
+        // Device pixels at 2x: 1 px logical = 2 device px, even.
+        assert_eq!(
+            gl_line_raster(&line, 1.0, 2.0),
+            (vec![pos2(10.0, 0.0), pos2(10.0, 50.0)], 1.0)
+        );
+    }
+
+    #[test]
+    fn gl_line_raster_moves_a_diagonal_on_both_axes() {
+        let line = [pos2(1.9, 2.9), pos2(8.2, 9.1)];
+        let (moved, _) = gl_line_raster(&line, 1.0, 1.0);
+        assert_eq!(moved, vec![pos2(1.5, 2.5), pos2(8.5, 9.5)]);
+    }
+
     use super::*;
     use crate::test_util::HeadlessRun;
 
