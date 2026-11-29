@@ -11,7 +11,7 @@
 //! [`PlotWidget`](crate::PlotWidget) performs the print / save (the same
 //! single-owner pattern as the plot context menu and the colorbar drag).
 
-use crate::widget::complex_image_view::float_field;
+use crate::widget::form::{DoubleValidator, LineEditSpec, committed_line_edit, locale_to_double};
 use crate::widget::palette::FusionEnabled;
 use egui::{Rect, pos2, vec2};
 
@@ -317,6 +317,9 @@ pub enum PrintGeometryAction {
 /// owner validates and stores the geometry (silx `_setPrintConfiguration`).
 pub struct PrintGeometryDialog {
     open: bool,
+    /// Counts [`Self::set_print_geometry`]: a field's editing state is keyed on
+    /// it, so text typed before does not commit over the new geometry.
+    set_count: u64,
     units: PrintUnits,
     x_offset: String,
     y_offset: String,
@@ -339,9 +342,9 @@ fn float_text(v: f32) -> String {
 
 /// silx `FloatEdit.value`: unparsable text is 0.0 (and is rewritten as such).
 fn float_value(text: &mut String) -> f32 {
-    let v = text.trim().parse::<f32>().ok().filter(|v| v.is_finite());
-    let v = v.unwrap_or(0.0);
-    if text.trim().parse::<f32>() != Ok(v) {
+    let read = locale_to_double(text).map(|v| v as f32);
+    let v = read.filter(|v| v.is_finite()).unwrap_or(0.0);
+    if read != Some(v) {
         *text = float_text(v);
     }
     v
@@ -352,6 +355,7 @@ impl PrintGeometryDialog {
     pub fn new() -> Self {
         let mut dlg = Self {
             open: false,
+            set_count: 0,
             units: PrintUnits::Page,
             x_offset: String::new(),
             y_offset: String::new(),
@@ -380,6 +384,7 @@ impl PrintGeometryDialog {
 
     /// silx `setPrintGeometry`; a missing width or height shows 0.0.
     pub fn set_print_geometry(&mut self, g: &PrintGeometry) {
+        self.set_count += 1;
         self.units = g.units;
         self.x_offset = float_text(g.x_offset);
         self.y_offset = float_text(g.y_offset);
@@ -419,7 +424,15 @@ impl PrintGeometryDialog {
             ] {
                 for (label, text) in row {
                     ui.label(label);
-                    float_field(ui, label, text);
+                    // silx `FloatEdit`, unbounded (PrintGeometryDialog.py:73-95).
+                    let id = ui.make_persistent_id((label, self.set_count));
+                    let spec = LineEditSpec::FLOAT_EDIT.at_size_hint(ui);
+                    let validator = DoubleValidator::UNBOUNDED;
+                    if let (_, Some((typed, _))) =
+                        committed_line_edit(ui, id, text, &validator, spec)
+                    {
+                        *text = typed;
+                    }
                 }
                 ui.end_row();
             }
@@ -766,6 +779,58 @@ mod tests {
         // A missing size shows as 0.0, which print_view_box treats as unset.
         d.set_print_geometry(&PrintGeometry { width: None, ..g });
         assert_eq!(d.print_geometry().width, Some(0.0));
+    }
+
+    fn geometry_harness() -> egui_kittest::Harness<'static, PrintGeometryDialog> {
+        let mut d = PrintGeometryDialog::new();
+        d.open_with(&PrintGeometry::default());
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, d: &mut PrintGeometryDialog| {
+                if d.is_open() {
+                    d.ui(ui);
+                }
+            },
+            d,
+        );
+        h.run();
+        h
+    }
+
+    /// silx's `FloatEdit` fields (PrintGeometryDialog.py:73-95) take only what
+    /// their `QDoubleValidator` accepts, and `value` reads it in en_US.
+    #[test]
+    fn geometry_fields_commit_valid_typed_text_only() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        use egui_kittest::kittest::Queryable;
+        let mut h = geometry_harness();
+        type_into(&mut h, 2, "x");
+        assert_eq!(shown(&h, 2), "0.9");
+        type_into(&mut h, 2, "1,000");
+        h.get_by_label("Keep screen aspect ratio").click();
+        h.run();
+        assert_eq!(h.state_mut().print_geometry().width, Some(1000.0));
+        // An unfinished number commits nothing.
+        type_into(&mut h, 3, "-");
+        h.get_by_label("Keep screen aspect ratio").click();
+        h.run();
+        assert_eq!(shown(&h, 3), "0.9");
+    }
+
+    /// silx `setPrintGeometry` replaces the fields' text, whatever was typed
+    /// into them (PrintGeometryDialog.py:148-151).
+    #[test]
+    fn a_new_geometry_replaces_text_left_uncommitted() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        let mut h = geometry_harness();
+        type_into(&mut h, 2, "5");
+        // Closed without the field losing focus, as by the window's close
+        // button, then opened again.
+        h.state_mut().open = false;
+        h.run();
+        h.state_mut().open_with(&PrintGeometry::default());
+        h.run();
+        assert_eq!(shown(&h, 2), "0.9");
+        assert_eq!(h.state_mut().print_geometry(), PrintGeometry::default());
     }
 
     /// The four fields are silx's `FloatEdit`: `QLineEdit::sizeHint` boxes

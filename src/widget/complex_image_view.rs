@@ -19,8 +19,7 @@ use crate::core::colormap::{Colormap, ColormapName};
 use crate::core::plot::PlotId;
 use crate::widget::colormap_dialog::ColormapSource;
 use crate::widget::form::{
-    DoubleValidator, LineEditSpec, committed_line_edit, float_edit_text, line_edit_with,
-    locale_to_double,
+    DoubleValidator, LineEditSpec, committed_line_edit, float_edit_text, locale_to_double,
 };
 use crate::widget::high_level::{Plot2D, PlotDataError, ToolbarResponse};
 use crate::widget::icons;
@@ -322,12 +321,6 @@ fn data_amplitude_range(data: &[(f32, f32)]) -> Option<(f32, f32)> {
         });
     }
     Some(range.unwrap_or((f32::NAN, f32::NAN)))
-}
-
-/// A dialog's `FloatEdit` over `text`, at its size hint.
-pub(crate) fn float_field(ui: &mut egui::Ui, salt: &str, text: &mut String) -> egui::Response {
-    let id = ui.make_persistent_id(salt);
-    line_edit_with(ui, id, text, LineEditSpec::FLOAT_EDIT.at_size_hint(ui))
 }
 
 /// A float as silx `FloatEdit.setValue` prints it.
