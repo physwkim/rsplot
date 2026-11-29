@@ -105,12 +105,9 @@ fn the_slider_is_fusions_white_handle_on_an_outlined_groove() {
         let f = |c: u8| ((u32::from(c) * v + 119) / 239) as u8;
         [f(bg.r()), f(bg.g()), f(bg.b())]
     };
-    // Frame 0: the handle is at the left end; its interior is white.
-    assert_eq!(
-        pixel!(img, r.min.x + 7.0, r.min.y + 7.0),
-        [251; 3],
-        "handle"
-    );
+    // Frame 0: the handle is at the left end; its interior is the Button
+    // gradient (Fusion over Button 60: 82 on row 7; 251 over Button 239).
+    assert_eq!(pixel!(img, r.min.x + 7.0, r.min.y + 7.0), [82; 3], "handle");
     let x = r.max.x - 20.0;
     assert_eq!(pixel!(img, x, r.min.y + 5.0), darker(171), "groove outline");
     // The fill follows Button (egui dark: 60), not the panel: Fusion's 64 for it.
@@ -469,4 +466,36 @@ fn the_browser_label_takes_its_qt_size_hint() {
         114.0 + 6.0,
         "{label:?} {slider:?}"
     );
+}
+
+/// silx sizes the index box with `fontMetrics().boundingRect("%05d" % last)`
+/// (`FrameBrowser.py:99-100`): Noto Sans 12 px gives 35 for "00009" where
+/// `horizontalAdvance` is 34 (qtgeom/stack_view.txt: the box is 35 wide, the
+/// buttons at x 422, 457, 492).
+#[test]
+fn the_index_box_is_the_bounding_rect_width_of_the_last_index() {
+    let Ok(regular) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+        eprintln!("Noto Sans is not installed; skipped");
+        return;
+    };
+    let mut h = harness();
+    let mut defs = egui::FontDefinitions::default();
+    defs.font_data.insert(
+        "noto".into(),
+        std::sync::Arc::new(egui::FontData::from_owned(regular)),
+    );
+    defs.families
+        .get_mut(&egui::FontFamily::Proportional)
+        .unwrap()
+        .insert(0, "noto".into());
+    h.ctx.set_fonts(defs);
+    h.ctx.global_style_mut(|s| {
+        for ts in [egui::TextStyle::Body, egui::TextStyle::Button] {
+            s.text_styles.get_mut(&ts).unwrap().size = 12.0;
+        }
+    });
+    h.run();
+    h.run();
+    let index = h.get_by_role(egui::accesskit::Role::SpinButton).rect();
+    assert_eq!(index.width(), 35.0, "{index:?}");
 }

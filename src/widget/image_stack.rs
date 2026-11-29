@@ -758,7 +758,7 @@ fn qt_body(ui: &egui::Ui) -> egui::FontId {
 /// The width of the [`index_edit`] box: `"%05d" % last` (`setFixedWidth(boundingRect(..).width())`).
 fn index_width(ui: &egui::Ui, last: usize) -> f32 {
     let font = qt_body(ui);
-    crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, &format!("{last:05}"))
+    crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, &format!("{last:05}"))
 }
 
 /// silx `FrameBrowser._textInput`: a `QLineEdit`, filled with the palette's
