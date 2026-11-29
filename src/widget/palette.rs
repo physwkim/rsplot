@@ -34,6 +34,29 @@ pub fn fusion_visuals() -> Visuals {
     v
 }
 
+/// The `QPalette` roles a Fusion drawing routine reads, taken from `visuals`
+/// the one way everywhere: Window is `panel_fill`, Button the inactive
+/// widget's `weak_bg_fill` (what [`fusion_visuals`] sets for the push-button
+/// face) and Highlight `selection.bg_fill`. A disabled `Ui`
+/// ([`fusion_disable`]) carries the disabled group in the same fields.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QtPalette {
+    pub window: Color32,
+    pub button: Color32,
+    pub highlight: Color32,
+}
+
+impl QtPalette {
+    /// The roles of `visuals`.
+    pub fn of(visuals: &Visuals) -> Self {
+        Self {
+            window: visuals.panel_fill,
+            button: visuals.widgets.inactive.weak_bg_fill,
+            highlight: visuals.selection.bg_fill,
+        }
+    }
+}
+
 /// Fusion's disabled `QPalette` group applied to `v`: text 190, Base the
 /// window grey, outlines unchanged (w5/colormap_dialog.silx.png, the disabled
 /// Gamma spin box).
@@ -127,5 +150,38 @@ mod tests {
         assert_eq!(v.widgets.inactive.bg_stroke.color, Color32::from_gray(171));
         assert_eq!(v.weak_text_color(), Color32::from_gray(190));
         assert_eq!(v.hyperlink_color, Color32::from_rgb(0, 0, 255));
+    }
+
+    #[test]
+    fn qt_palette_reads_window_button_and_highlight_from_the_visuals() {
+        let v = fusion_visuals();
+        assert_eq!(
+            QtPalette::of(&v),
+            QtPalette {
+                window: Color32::from_gray(239),
+                button: Color32::from_gray(239),
+                highlight: Color32::from_rgb(48, 140, 198),
+            }
+        );
+        // A caller's styling of the roles shows; styling of other fields does not.
+        let mut styled = v.clone();
+        styled.panel_fill = Color32::from_gray(100);
+        styled.widgets.inactive.weak_bg_fill = Color32::from_gray(60);
+        styled.selection.bg_fill = Color32::from_rgb(200, 30, 60);
+        styled.widgets.inactive.bg_fill = Color32::RED;
+        styled.window_fill = Color32::RED;
+        assert_eq!(
+            QtPalette::of(&styled),
+            QtPalette {
+                window: Color32::from_gray(100),
+                button: Color32::from_gray(60),
+                highlight: Color32::from_rgb(200, 30, 60),
+            }
+        );
+        // The disabled group: the Highlight turns grey 145.
+        assert_eq!(
+            QtPalette::of(&fusion_disabled_visuals(&v)).highlight,
+            Color32::from_gray(145)
+        );
     }
 }
