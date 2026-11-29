@@ -488,13 +488,36 @@ fn row_cell<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     .inner
 }
 
+/// The top-left of the section whose cell content starts at `cell`, half the
+/// cell gap `gap` after it.
+fn cell_section(cell: egui::Pos2, gap: f32) -> egui::Pos2 {
+    egui::pos2((cell.x - gap / 2.0).floor(), cell.y)
+}
+
+/// Fusion's `PM_IndicatorWidth` and `PM_IndicatorHeight`.
+const CHECK_INDICATOR: f32 = 14.0;
+/// Qt's item view text margin, `PM_FocusFrameHMargin + 1`.
+const ITEM_TEXT_MARGIN: f32 = 3.0;
+
+/// Where Qt's item view puts the check indicator of the cell at `cell`
+/// (`gap` the cell gap): a text margin into its section, centred vertically
+/// in the section less its grid line, rounding down.
+fn check_indicator_rect(cell: egui::Pos2, gap: f32) -> egui::Rect {
+    let free = ROW_SECTION - GRID_LINE_WIDTH - CHECK_INDICATOR;
+    let offset = egui::vec2(ITEM_TEXT_MARGIN, (free / 2.0).floor());
+    egui::Rect::from_min_size(
+        cell_section(cell, gap) + offset,
+        egui::Vec2::splat(CHECK_INDICATOR),
+    )
+}
+
 /// Where silx's delete cell widget puts its button for the cell at `cell`
 /// (`gap` the cell gap): the widget fills the section less its grid lines,
 /// and its `QHBoxLayout` centres the button between two stretches, the first
 /// taking the odd pixel, while `QWidgetItem` centres it vertically rounding
 /// down.
 fn delete_button_rect(cell: egui::Pos2, gap: f32) -> egui::Rect {
-    let section = egui::pos2((cell.x - gap / 2.0).floor(), cell.y);
+    let section = cell_section(cell, gap);
     let widget = egui::vec2(RegionOfInterestTableWidget::BUTTON_SECTION, ROW_SECTION)
         - egui::Vec2::splat(GRID_LINE_WIDTH);
     let free = widget - egui::Vec2::splat(2.0 * DELETE_CELL_MARGIN) - TOOL_BUTTON_HINT;
@@ -575,11 +598,13 @@ fn check_outline_color(window: egui::Color32) -> egui::Color32 {
     icons::scaled(window, 110, 140)
 }
 
-/// A Fusion `QCheckBox` indicator as the ROI table shows it: a 13 px white box
-/// with a grey border and a black check mark, whatever its state.
-fn table_checkbox(ui: &mut egui::Ui, value: &mut bool) -> egui::Response {
+/// A Fusion check indicator as the ROI table shows it at `indicator`: a white
+/// box with a grey border and a black check mark, whatever its state. The cell
+/// lays out an `interact_size.y` square for it, which places the label after.
+fn table_checkbox(ui: &mut egui::Ui, value: &mut bool, indicator: egui::Rect) -> egui::Response {
     let size = ui.spacing().interact_size.y;
-    let (rect, mut response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
+    let (id, _) = ui.allocate_space(egui::vec2(size, size));
+    let mut response = ui.interact(indicator, id, egui::Sense::click());
     if response.clicked() {
         *value = !*value;
         response.mark_changed();
@@ -588,7 +613,6 @@ fn table_checkbox(ui: &mut egui::Ui, value: &mut bool) -> egui::Response {
         egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *value, "")
     });
     let painter = ui.painter();
-    let indicator = egui::Rect::from_center_size(rect.center(), egui::vec2(13.0, 13.0));
     painter.rect(
         indicator,
         2.0,
@@ -757,7 +781,8 @@ impl RegionOfInterestTableWidget {
                                 let (mut visible, mut name) = (row.visible, row.name.clone());
                                 let changed = row_cell(ui, |ui| {
                                     ui.spacing_mut().item_spacing.x = 2.0;
-                                    let a = table_checkbox(ui, &mut visible).changed();
+                                    let at = check_indicator_rect(ui.max_rect().min, gap.x);
+                                    let a = table_checkbox(ui, &mut visible, at).changed();
                                     let b = roi_label_cell(
                                         ui,
                                         index,
@@ -778,7 +803,8 @@ impl RegionOfInterestTableWidget {
                                 let mut editable = row.editable;
                                 let edit = row_cell(ui, |ui| {
                                     ui.set_min_width(widths[1]);
-                                    table_checkbox(ui, &mut editable)
+                                    let at = check_indicator_rect(ui.max_rect().min, gap.x);
+                                    table_checkbox(ui, &mut editable, at)
                                 });
                                 if edit.changed() {
                                     edits.push(RoiTableEdit::Editable { index, editable });
@@ -2343,6 +2369,36 @@ mod tests {
                     "{font:?}"
                 );
             }
+            // silx's Label and Edit check indicators: 14 px, at (3, 7) in
+            // their sections.
+            let mut boxes: Vec<egui::Rect> = shapes
+                .iter()
+                .filter_map(|s| match s {
+                    egui::Shape::Rect(r)
+                        if r.fill == egui::Color32::WHITE && r.rect.width() < 20.0 =>
+                    {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .collect();
+            boxes.sort_by(|a, b| (a.min.y, a.min.x).partial_cmp(&(b.min.y, b.min.x)).unwrap());
+            let check = |section: f32, start: f32| {
+                egui::Rect::from_min_size(
+                    egui::pos2(section, start) + egui::vec2(3.0, 7.0),
+                    egui::Vec2::splat(14.0),
+                )
+            };
+            assert_eq!(
+                boxes,
+                [
+                    check(viewport.min.x, rows_start),
+                    check(columns[0], rows_start),
+                    check(viewport.min.x, ends[0]),
+                    check(columns[0], ends[0]),
+                ],
+                "{font:?}"
+            );
         }
         assert_ne!(header_heights[0], header_heights[1], "{header_heights:?}");
     }
@@ -2361,6 +2417,55 @@ mod tests {
         h.get_by_label("Remove this ROI").click();
         h.run();
         assert_eq!(app.borrow().rois().len(), 0);
+    }
+
+    /// A click on the Label or Edit check indicator toggles its ROI's
+    /// visibility or editability, and the indicator is what takes the click.
+    #[test]
+    fn check_indicators_toggle_visible_and_editable() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut plot = test_plot();
+        plot.add_roi(rect_roi());
+        let (visible, editable) = (plot.rois()[0].visible, plot.rois()[0].editable);
+        let app = std::rc::Rc::new(std::cell::RefCell::new(plot));
+        let app_ui = app.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(420.0, 200.0))
+            .build_ui(move |ui| RegionOfInterestTableWidget::ui(ui, &mut app_ui.borrow_mut()));
+        h.run();
+        let painted: Vec<egui::Rect> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(r) if r.fill == egui::Color32::WHITE && r.rect.width() < 20.0 => {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(painted.len(), 2);
+        let bounds = |n: egui_kittest::Node<'_>| {
+            let b = n.accesskit_node().raw_bounds().unwrap();
+            egui::Rect::from_min_max(
+                egui::pos2(b.x0 as f32, b.y0 as f32),
+                egui::pos2(b.x1 as f32, b.y1 as f32),
+            )
+        };
+        let boxes: Vec<egui::Rect> = h
+            .get_all_by_role(egui::accesskit::Role::CheckBox)
+            .map(bounds)
+            .collect();
+        assert_eq!(boxes, painted);
+        for (i, toggled) in [(0, visible), (1, editable)] {
+            h.get_all_by_role(egui::accesskit::Role::CheckBox)
+                .nth(i)
+                .unwrap()
+                .click();
+            h.run();
+            let state = app.borrow().rois()[0].clone();
+            assert_eq!([state.visible, state.editable][i], !toggled, "checkbox {i}");
+        }
     }
 
     /// `QTableView` draws its grid in the viewport, under the header: the
