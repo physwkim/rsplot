@@ -329,7 +329,7 @@ fn create_profile(
             let profile = aligned_profile_values(w, h, &img.data, pos, width, true, method).ok()?;
             let coords = (0..profile.len()).map(|i| i as f64 * sx + ox).collect();
             let (lo, hi) = aligned_band(pos, h, width);
-            let (y_min, y_max) = (lo as f64 * sy + oy, (hi + 1) as f64 * sy + oy - 1.0);
+            let (y_min, y_max) = band_title_bounds((lo, hi), sy, oy);
             let title = if width <= 1 {
                 format!("{{ylabel}} = {}", format_g(y_min))
             } else {
@@ -343,7 +343,7 @@ fn create_profile(
                 aligned_profile_values(w, h, &img.data, pos, width, false, method).ok()?;
             let coords = (0..profile.len()).map(|i| i as f64 * sy + oy).collect();
             let (lo, hi) = aligned_band(pos, w, width);
-            let (x_min, x_max) = (lo as f64 * sx + ox, (hi + 1) as f64 * sx + ox - 1.0);
+            let (x_min, x_max) = band_title_bounds((lo, hi), sx, ox);
             let title = if width <= 1 {
                 format!("{{xlabel}} = {}", format_g(x_min))
             } else {
@@ -365,6 +365,15 @@ fn create_profile(
             Some((coords, profile, title, x_label))
         }
     }
+}
+
+/// The `[min, max]` an aligned profile's title gives its band of rows or
+/// columns (silx `createProfile`: `min(area)`, `max(area) - 1` of the band's
+/// plot coordinates, so a negative scale keeps them ordered).
+fn band_title_bounds((lo, hi): (i64, i64), scale: f64, origin: f64) -> (f64, f64) {
+    let a = lo as f64 * scale + origin;
+    let b = (hi + 1) as f64 * scale + origin;
+    (a.min(b), a.max(b) - 1.0)
 }
 
 impl ProfileRoi {

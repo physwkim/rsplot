@@ -126,3 +126,26 @@ fn a_failed_computation_keeps_the_last_profile() {
     h.step();
     assert_eq!(app.borrow().profile_manager().profile(id).cloned(), drawn);
 }
+
+/// silx `createProfile` titles the band by `min(area)` and `max(area) - 1`
+/// (plot/tools/profile/core.py:380-402).
+#[test]
+fn a_negative_scale_titles_the_row_by_its_lower_edge() {
+    let (app, mut h) = harness();
+    let handle = app.borrow().active_image_handle().expect("an image");
+    let data: Vec<f32> = (0..48).map(|i| i as f32).collect();
+    let mut spec = ImageSpec::scalar(8, 6, &data, Colormap::viridis(0.0, 47.0));
+    spec.origin = (0.0, 10.0);
+    spec.scale = (1.0, -1.0);
+    assert!(app.borrow_mut().update_image_spec(handle, spec));
+    h.step();
+    let id = app.borrow_mut().profile_manager_mut().add_roi(
+        ManagedKind::Roi(ProfileRoiKind::ImageHLine),
+        ManagedGeometry::Position(7.5),
+    );
+    h.step();
+    match app.borrow().profile_manager().profile(id) {
+        Some(ProfileData::Curve(c)) => assert_eq!(c.title, "Rows = 7; width = 1"),
+        other => panic!("a curve, got {other:?}"),
+    }
+}
