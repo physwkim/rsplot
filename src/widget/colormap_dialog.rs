@@ -7,6 +7,7 @@ use crate::core::transform::Scale;
 use crate::core::triangles::Triangles;
 use crate::widget::high_level::{ImageGeometry, Plot2D};
 use crate::widget::icons;
+use crate::widget::palette::FusionEnabled;
 use crate::widget::plot_widget::{PlotInteractionMode, PlotView};
 
 /// What the histogram area shows (silx `ColormapDialog.DisplayMode`).
@@ -278,14 +279,14 @@ fn percentile_slider(ui: &mut egui::Ui, value: &mut u8, width: f32) -> egui::Res
     if ui.is_rect_visible(rect) {
         // Fusion shades the groove and handle from the window colour; a
         // disabled slider is the measured one, an enabled one 15% darker.
-        let k = if enabled { 0.85 } else { 1.0 };
+        // The disabled group is the one whose Base is the window grey.
+        let disabled = ui.visuals().extreme_bg_color == ui.visuals().window_fill;
+        let k = if disabled { 1.0 } else { 0.85 };
         let shade = |g: f32| {
             let g = (g * k).round() as u8;
             egui::Color32::from_gray(g)
         };
-        // The colours are already Fusion's disabled ones: no egui fade on top.
-        let mut painter = ui.painter().clone();
-        painter.set_opacity(1.0);
+        let painter = ui.painter().clone();
         let top = (rect.center().y - 3.0).round();
         for (i, g) in [138.0, 137.0, 168.0, 175.0, 148.0, 171.0]
             .into_iter()
@@ -962,7 +963,7 @@ impl ColormapDialog {
             // Left edge of the autoscale-mode combo: the percentile
             // widget below starts there.
             let mut mode_left = 0.0;
-            ui.add_enabled_ui(editable, |ui| {
+            ui.fusion_enabled_ui(editable, |ui| {
                 crate::widget::form::row(ui, LABEL_W, "Colormap:", |ui, _| {
                     let current = self.name();
                     let mut picked = None;
@@ -1031,7 +1032,7 @@ impl ColormapDialog {
                 // silx `_gammaSpinBox`: always listed, enabled for Gamma only.
                 crate::widget::form::row(ui, LABEL_W, "Gamma:", |ui, caption| {
                     let prev = self.gamma;
-                    ui.add_enabled_ui(self.normalization == Normalization::Gamma, |ui| {
+                    ui.fusion_enabled_ui(self.normalization == Normalization::Gamma, |ui| {
                         // silx _gammaSpinBox: setDecimals(4),
                         // setRange(0.01, 100.0) (ColormapDialog.py:945-951).
                         // silx stretches it to 242 px.
@@ -1110,7 +1111,7 @@ impl ColormapDialog {
                 });
             }
 
-            ui.add_enabled_ui(editable, |ui| {
+            ui.fusion_enabled_ui(editable, |ui| {
                 // silx range row: "Min" and "Max" captions over their
                 // `_BoundaryWidget`s, side by side. Each bound has its own
                 // toggle and a value field that is disabled while that bound
@@ -1231,7 +1232,7 @@ impl ColormapDialog {
             // silx `ColormapPercentilesWidget`: a slider with tracking
             // off and tick marks below, beside a `QSpinBox` holding the
             // same saturation; the colormap follows on release.
-            ui.add_enabled_ui(
+            ui.fusion_enabled_ui(
                 self.colormap.autoscale_mode == AutoscaleMode::Percentile,
                 |ui| {
                     // silx's percentile widget: 9 px layout margins around
@@ -1358,7 +1359,7 @@ impl ColormapDialog {
                         |ui: &mut egui::Ui, icon: &'static str, text: &str, default: bool| {
                             icons::push_button(ui, text, Some(icon), false, default)
                         };
-                    ui.add_enabled_ui(modified && self.colormap.editable, |ui| {
+                    ui.fusion_enabled_ui(modified && self.colormap.editable, |ui| {
                         if button(ui, "dialog-reset", "Reset", false).clicked() {
                             changed |= self.reset();
                         }
