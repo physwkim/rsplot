@@ -55,10 +55,11 @@ pub const CREATE_ROI_KINDS: [RoiDrawKind; 12] = [
 
 /// Icon size of the creation `QToolBar` (`setIconSize(QSize(16, 16))`).
 const TOOLBAR_ICON_PX: f32 = icons::FRAMED_ICON_PX;
-/// Left margin of a toolbar, from the panel's content edge. The first icon sits
-/// 14 px right of the table frame on silx's dock, and egui draws that frame 4
-/// px left of the content edge.
-const TOOLBAR_INSET: i8 = -1;
+/// `QToolBarLayout` margins: Fusion `PM_ToolBarItemMargin` plus
+/// `PM_ToolBarFrameWidth`.
+const TOOLBAR_MARGIN: i8 = 2 + 2;
+/// Fusion `PM_ToolBarItemSpacing`.
+const TOOLBAR_SPACING: f32 = 1.0;
 /// Height of the mode-selector toolbar while it has no action to show.
 const EMPTY_TOOLBAR_HEIGHT: f32 = 24.0;
 /// Fusion `PM_LayoutLeftMargin` (and top, right, bottom) of a child widget's
@@ -120,35 +121,17 @@ impl RoiManagerWidget {
     /// interaction-mode selector of the current ROI.
     fn creation_toolbar(&mut self, ui: &mut egui::Ui, plot: &mut PlotWidget) {
         let roi_created = std::mem::take(&mut self.roi_created);
-        // The `QToolBar` of silx's dock: 2 px margins, 1 px between buttons.
-        egui::Frame::NONE
-            .inner_margin(egui::Margin {
-                left: TOOLBAR_INSET,
-                right: 0,
-                top: 2,
-                bottom: 2,
-            })
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(1.0, 0.0);
-                    for action in self.create_actions() {
-                        action.ui(ui, plot, roi_created);
-                    }
-                });
-            });
+        tool_bar(ui, |ui| {
+            for action in self.create_actions() {
+                action.ui(ui, plot, roi_created);
+            }
+        });
         // The mode-selector toolbar (`AutoHideToolBar`) stays laid out even
         // while it has nothing to show.
-        egui::Frame::NONE
-            .inner_margin(egui::Margin {
-                left: TOOLBAR_INSET,
-                right: 0,
-                top: 2,
-                bottom: 2,
-            })
-            .show(ui, |ui| {
-                ui.set_min_height(EMPTY_TOOLBAR_HEIGHT);
-                RoiModeSelectorAction::ui(ui, plot);
-            });
+        tool_bar(ui, |ui| {
+            ui.set_min_height(EMPTY_TOOLBAR_HEIGHT);
+            RoiModeSelectorAction::ui(ui, plot);
+        });
     }
 
     /// Show the ROI Manager floating window: a row per plot ROI (current-ROI
@@ -252,6 +235,22 @@ impl RoiManagerWidget {
                 }
             });
     }
+}
+
+/// A `QToolBar`: `add` lays its items out in one row, `TOOLBAR_SPACING`
+/// apart, inside `TOOLBAR_MARGIN`, so the bar is its tallest item plus the
+/// margins.
+fn tool_bar<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::NONE
+        .inner_margin(TOOLBAR_MARGIN)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = TOOLBAR_SPACING;
+                add(ui)
+            })
+            .inner
+        })
+        .inner
 }
 
 /// One row of the ROI table, as silx `RegionOfInterestTableWidget._sync` fills
@@ -1915,13 +1914,14 @@ mod tests {
         );
     }
 
-    /// silx's ROI dock is 316 px wide (`plotInteractiveImageROI.py` in a
-    /// 1000 x 620 window): its `QTableView` keeps every section at its
-    /// header width and fits by eliding the Coordinates text and clipping its
-    /// header, so the table never outgrows the dock.
+    /// silx's ROI dock is 325 px wide (`plotInteractiveImageROI.py` in a
+    /// 1000 x 620 window), its creation toolbar's width plus the layout
+    /// margins: its `QTableView` keeps every section at its header width and
+    /// fits by eliding the Coordinates text and clipping its header, so the
+    /// table never outgrows the dock.
     #[test]
-    fn a_316px_dock_fits_the_table_by_eliding_the_coordinates() {
-        const WIDTH: f32 = 316.0;
+    fn the_silx_dock_fits_the_table_by_eliding_the_coordinates() {
+        const WIDTH: f32 = 325.0;
         let mut plot = test_plot();
         let i = plot.add_roi(Roi::Rect {
             x: (20.0, 60.0),
@@ -2035,10 +2035,12 @@ mod tests {
     /// relative to the host's top-left corner.
     struct DockGeometry {
         host: egui::Rect,
+        toolbar_buttons: Vec<egui::Rect>,
         frame: egui::Rect,
     }
 
     fn dock_geometry(size: egui::Vec2) -> DockGeometry {
+        use egui_kittest::kittest::{NodeT, Queryable};
         let rs = egui_kittest::wgpu::create_render_state(
             egui_kittest::wgpu::default_wgpu_setup(),
             egui_wgpu::RendererOptions::default(),
@@ -2063,6 +2065,20 @@ mod tests {
         harness.run();
         let host = host.get();
         let at = |r: egui::Rect| r.translate(-host.min.to_vec2());
+        let bounds = |n: egui_kittest::Node<'_>| {
+            let b = n.accesskit_node().raw_bounds().unwrap();
+            at(egui::Rect::from_min_max(
+                egui::pos2(b.x0 as f32, b.y0 as f32),
+                egui::pos2(b.x1 as f32, b.y1 as f32),
+            ))
+        };
+        let header = bounds(harness.get_by_label("Label"));
+        let mut toolbar_buttons: Vec<_> = harness
+            .get_all_by_role(egui::accesskit::Role::Button)
+            .map(bounds)
+            .filter(|r| r.max.y < header.min.y)
+            .collect();
+        toolbar_buttons.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
         fn flatten(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
             match shape {
                 egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| flatten(s, out)),
@@ -2084,6 +2100,7 @@ mod tests {
             .expect("table frame");
         DockGeometry {
             host: at(host),
+            toolbar_buttons,
             frame,
         }
     }
@@ -2099,5 +2116,24 @@ mod tests {
         assert_eq!(g.frame.min.x, margin, "{:?}", g.frame);
         assert_eq!(g.frame.max.x, g.host.max.x - margin, "{:?}", g.frame);
         assert_eq!(g.frame.max.y, g.host.max.y - margin, "{:?}", g.frame);
+    }
+
+    /// silx's creation `QToolBar`: its 24 x 23 buttons start inside the
+    /// toolbar margins (2 + 2 px) within the layout margins, one
+    /// `PM_ToolBarItemSpacing` apart.
+    #[test]
+    fn creation_toolbar_has_the_qtoolbar_margins_and_spacing() {
+        let g = dock_geometry(egui::vec2(325.0, 562.0));
+        let inset = f32::from(LAYOUT_MARGIN + TOOLBAR_MARGIN);
+        assert_eq!(g.toolbar_buttons.len(), CREATE_ROI_KINDS.len());
+        assert_eq!(g.toolbar_buttons[0].min, egui::pos2(inset, inset));
+        for (i, r) in g.toolbar_buttons.iter().enumerate() {
+            assert_eq!(r.size(), egui::vec2(24.0, 23.0), "{i}");
+            assert_eq!(
+                r.min.x - g.toolbar_buttons[0].min.x,
+                (r.width() + TOOLBAR_SPACING) * i as f32,
+                "{i}"
+            );
+        }
     }
 }
