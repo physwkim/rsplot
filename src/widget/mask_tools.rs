@@ -496,6 +496,14 @@ const QT_LAYOUT_SPACING: f32 = 6.0;
 /// pitch where neighbours sit 25 px apart).
 const FRAMED_GROUP_GAP: f32 = 7.0;
 
+/// The mask panel's `sizeHint` width: its widest row, the seven action buttons
+/// (24 px each, [`FRAMED_BUTTON_GAP`] apart and a further [`FRAMED_GROUP_GAP`]
+/// between the Load/Save, Undo/Redo and Invert/Clear groups), plus the group
+/// box's 24 px of margin and frame. The height is left to the dock.
+pub(crate) fn panel_width_hint() -> f32 {
+    7.0 * 24.0 + 4.0 * FRAMED_BUTTON_GAP + 2.0 * (FRAMED_BUTTON_GAP + FRAMED_GROUP_GAP) + 24.0
+}
+
 pub(crate) fn float_edit(ui: &mut egui::Ui, salt: &str, value: &mut f32) {
     let id = ui.make_persistent_id(salt);
     let editing = ui.memory(|m| m.has_focus(id));

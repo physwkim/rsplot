@@ -13675,17 +13675,24 @@ impl Plot2D {
             crate::widget::mask_tools::MaskToolsWidget::new(0, 0),
         );
         let id = egui::Id::new(self.inner.plot().id).with("mask_tools_dock");
-        let response = crate::widget::dock::dock_widget(ui, id, "Mask", None, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                let state = self.inner.mask_panel_state();
-                mask.set_enabled(state.panel_enabled());
-                mask.pan_checked = self.inner.interaction_mode() == PlotInteractionMode::Pan;
-                ui.add_enabled_ui(state.panel_enabled(), |ui| {
-                    mask.show_toolbar(ui);
-                    self.inner.show_mask_data_controls(ui, &mut mask, state);
+        let response = crate::widget::dock::dock_widget(
+            ui,
+            id,
+            "Mask",
+            None,
+            egui::vec2(crate::widget::mask_tools::panel_width_hint(), 0.0),
+            |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    let state = self.inner.mask_panel_state();
+                    mask.set_enabled(state.panel_enabled());
+                    mask.pan_checked = self.inner.interaction_mode() == PlotInteractionMode::Pan;
+                    ui.add_enabled_ui(state.panel_enabled(), |ui| {
+                        mask.show_toolbar(ui);
+                        self.inner.show_mask_data_controls(ui, &mut mask, state);
+                    });
                 });
-            });
-        });
+            },
+        );
         if std::mem::take(&mut mask.pan_requested) {
             self.inner.set_interaction_mode(PlotInteractionMode::Pan);
         }
@@ -19298,6 +19305,8 @@ impl ScatterView {
             id,
             "Mask",
             Some(crate::widget::dock::DockSide::Bottom),
+            // The bottom dock opens 260 px high including its margins.
+            egui::vec2(0.0, 242.0),
             |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| self.mask.show_panel(ui, &points));
             },

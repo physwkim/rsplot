@@ -7,11 +7,8 @@ use egui::{Color32, Id, Margin, Pos2, Rect, Sense, Shape, Ui, UiBuilder, vec2};
 pub(crate) const HANDLE: f32 = 6.0;
 /// Height of the title bar, up to where the dock's contents start.
 pub(crate) const TITLE_BAR: f32 = 22.0;
-/// Width of the dock's contents (silx `QDockWidget` of the mask tools).
-pub(crate) const CONTENT: f32 = 230.0;
-
-/// The height of a bottom dock's content area, below its title bar.
-const BOTTOM_CONTENT: f32 = 260.0;
+/// The `QDockWidget` layout margins (9 px on every side) around the content.
+const MARGINS: f32 = 18.0;
 
 /// Where a dock sits (`Qt.RightDockWidgetArea` / `Qt.BottomDockWidgetArea`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,12 +44,17 @@ pub struct DockResponse {
 /// bottom, the first time and keeps it. Call it before the central widget,
 /// which gets the space that is left.
 ///
+/// `hint` is the content's `sizeHint`: like `QMainWindow`, the dock first
+/// opens that wide (right) or high (bottom) plus the layout margins; the user
+/// can resize it afterwards.
+///
 /// ```no_run
 /// # use rsplot::{Plot2D, widget::dock::dock_widget, widget::roi_manager::RoiManagerWidget};
 /// # fn host(ui: &mut rsplot::egui::Ui, plot: &mut Plot2D, rois: &mut RoiManagerWidget, open: &mut bool) {
 /// if *open {
 ///     let id = rsplot::egui::Id::new("roi_dock");
-///     let response = dock_widget(ui, id, "ROI", None, |ui| rois.ui(ui, plot));
+///     let hint = rsplot::egui::vec2(307.0, 31.0);
+///     let response = dock_widget(ui, id, "ROI", None, hint, |ui| rois.ui(ui, plot));
 ///     *open = !response.close_clicked;
 /// }
 /// # }
@@ -62,6 +64,7 @@ pub fn dock_widget(
     id: Id,
     title: &str,
     side: Option<DockSide>,
+    hint: egui::Vec2,
     add_contents: impl FnOnce(&mut Ui),
 ) -> DockResponse {
     let side = side.unwrap_or_else(|| {
@@ -77,8 +80,8 @@ pub fn dock_widget(
     });
     let frame = egui::Frame::NONE.fill(ui.visuals().panel_fill);
     let size = match side {
-        DockSide::Right => CONTENT + HANDLE,
-        DockSide::Bottom => BOTTOM_CONTENT + TITLE_BAR + HANDLE,
+        DockSide::Right => hint.x + MARGINS + HANDLE,
+        DockSide::Bottom => hint.y + MARGINS + TITLE_BAR + HANDLE,
     };
     let panel = match side {
         DockSide::Right => egui::Panel::right(id),

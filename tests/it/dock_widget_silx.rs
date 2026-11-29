@@ -79,9 +79,16 @@ fn a_host_panel_sits_in_the_public_dock_frame_and_closes() {
         .with_size(egui::vec2(1000.0, 620.0))
         .build_ui(move |ui| {
             if *o.borrow() {
-                let r = dock_widget(ui, egui::Id::new("host"), "Tools", None, |ui| {
-                    ui.label("panel body");
-                });
+                let r = dock_widget(
+                    ui,
+                    egui::Id::new("host"),
+                    "Tools",
+                    None,
+                    egui::vec2(100.0, 50.0),
+                    |ui| {
+                        ui.label("panel body");
+                    },
+                );
                 *o.borrow_mut() = !r.close_clicked;
             }
         });
@@ -93,4 +100,33 @@ fn a_host_panel_sits_in_the_public_dock_frame_and_closes() {
     h.run();
     assert!(!*open.borrow());
     assert!(h.query_by_label("Tools").is_none());
+}
+
+/// `QMainWindow` opens a dock at its content's `sizeHint` plus the 9 px layout
+/// margins: a 307 px hint is a 325 px dock, then the 6 px splitter handle
+/// (qtgeom roi_manager: dock x=675 w=325, central widget ends at 669).
+#[test]
+fn a_dock_opens_at_its_content_hint_plus_margins_and_handle() {
+    use rsplot::widget::dock::dock_widget;
+    let rest = Rc::new(RefCell::new((0.0f32, 0.0f32)));
+    let r = rest.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1000.0, 620.0))
+        .build_ui(move |ui| {
+            let before = ui.available_width();
+            dock_widget(
+                ui,
+                egui::Id::new("hinted"),
+                "Tools",
+                Some(rsplot::widget::dock::DockSide::Right),
+                egui::vec2(307.0, 31.0),
+                |ui| {
+                    ui.label("body");
+                },
+            );
+            *r.borrow_mut() = (before, ui.available_width());
+        });
+    h.run();
+    let (before, after) = *rest.borrow();
+    assert_eq!(before - after, 325.0 + 6.0);
 }
