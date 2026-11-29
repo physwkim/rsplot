@@ -1808,11 +1808,12 @@ mod tests {
     }
 
     /// The public `show` lays the panel out in its own Qt layout: with the
-    /// host's item spacing at 20 the Mask title sits 9 + 2 px below the host's
-    /// top, and each next title the box above's hint (142, 67, 129) plus the
-    /// layout's 6 px below it.
+    /// host's item spacing at 20 the Mask title sits 9 + 1 px below the host's
+    /// top (Fusion's `SC_GroupBoxLabel` y), and each next title the box above's hint (142, 67, 129 in Noto
+    /// Sans 9 pt) plus the layout's 6 px below it.
     #[test]
     fn show_keeps_qts_group_spacing_under_any_host_spacing() {
+        use crate::widget::mask_tools::panel_hint_tests::{set_body_pt, with_noto};
         use egui_kittest::kittest::Queryable;
         let top = std::rc::Rc::new(std::cell::Cell::new(0.0f32));
         let t = top.clone();
@@ -1830,10 +1831,14 @@ mod tests {
                 };
                 m.show(ui, &points, None);
             });
+        if with_noto(&h.ctx).is_none() {
+            return;
+        }
+        set_body_pt(&h.ctx, 9.0);
         h.run();
         let y = |title: &str| h.get_by_label(title).rect().min.y;
         let titles = [y("Mask"), y("Draw tools"), y("Threshold"), y("Other tools")];
-        assert_eq!(titles[0] - top.get(), 9.0 + 2.0);
+        assert_eq!(titles[0] - top.get(), 9.0 + 1.0);
         assert_eq!(
             [
                 titles[1] - titles[0],

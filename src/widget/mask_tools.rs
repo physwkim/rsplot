@@ -509,11 +509,32 @@ const DISPLAY_SLIDER_ROW: f32 = 17.0;
 const DISPLAY_CAPTION_ROW: f32 = 14.0;
 const DISPLAY_ROWS: f32 = DISPLAY_SLIDER_ROW + QT_LAYOUT_SPACING + DISPLAY_CAPTION_ROW;
 
+/// silx's group-box layout margin, inside Fusion's `SC_GroupBoxContents`.
+const GROUP_BOX_MARGIN: f32 = 9.0;
+/// How far `SC_GroupBoxContents` sits inside `SC_GroupBoxFrame`: 4 px below
+/// its top and 3 px in from its sides and bottom.
+const GROUP_BOX_CONTENTS_TOP: f32 = 4.0;
+const GROUP_BOX_CONTENTS_SIDE: f32 = 3.0;
+
+/// Where Fusion's `SC_GroupBoxFrame` starts below its box's top: the title
+/// font's `QFontMetrics::height` and 2 (15, 19, 22 and 28 px for Noto Sans at
+/// 7, 9, 11 and 14 pt).
+fn group_box_frame_top(ui: &egui::Ui) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    crate::widget::qt_font_metrics::height(ui.ctx(), &font) + 2.0
+}
+
 /// A Fusion `QGroupBox`'s `sizeHint` height: its rows with the layout's 6 px
-/// between them, 32 px above the first (margin and title) and 12 below the last.
-fn group_box_hint_height(rows: &[f32]) -> f32 {
+/// between them, below a frame starting `frame_top` down, inside its contents
+/// and the layout's margin.
+fn group_box_hint_height(frame_top: f32, rows: &[f32]) -> f32 {
     let gaps = rows.len().saturating_sub(1) as f32 * QT_LAYOUT_SPACING;
-    32.0 + rows.iter().sum::<f32>() + gaps + 12.0
+    frame_top
+        + GROUP_BOX_CONTENTS_TOP
+        + rows.iter().sum::<f32>()
+        + gaps
+        + GROUP_BOX_CONTENTS_SIDE
+        + 2.0 * GROUP_BOX_MARGIN
 }
 
 /// The mask panel's `sizeHint` width: its widest row, the seven action buttons
@@ -531,19 +552,19 @@ fn panel_width() -> f32 {
 /// The mask panel's `sizeHint` height: the Mask, Draw tools, Threshold and
 /// Other tools group boxes' hints, the layout's 6 px between them, and the
 /// panel's margins.
-fn panel_height() -> f32 {
+fn panel_height(frame_top: f32) -> f32 {
     let groups = [
-        group_box_hint_height(&[TOOL_ROW, SPIN_SLOT, DISPLAY_ROWS]),
-        group_box_hint_height(&[TOOL_ROW]),
-        group_box_hint_height(&[TOOL_ROW, PUSH_ROW, PUSH_ROW]),
-        group_box_hint_height(&[PUSH_ROW]),
+        group_box_hint_height(frame_top, &[TOOL_ROW, SPIN_SLOT, DISPLAY_ROWS]),
+        group_box_hint_height(frame_top, &[TOOL_ROW]),
+        group_box_hint_height(frame_top, &[TOOL_ROW, PUSH_ROW, PUSH_ROW]),
+        group_box_hint_height(frame_top, &[PUSH_ROW]),
     ];
     groups.iter().sum::<f32>() + (groups.len() - 1) as f32 * QT_LAYOUT_SPACING + 2.0 * PANEL_MARGIN
 }
 
-/// The mask panel's `sizeHint`, which sizes its dock.
-pub(crate) fn panel_hint() -> egui::Vec2 {
-    egui::vec2(panel_width(), panel_height())
+/// The mask panel's `sizeHint` in `ui`'s font, which sizes its dock.
+pub(crate) fn panel_hint(ui: &egui::Ui) -> egui::Vec2 {
+    egui::vec2(panel_width(), panel_height(group_box_frame_top(ui)))
 }
 
 /// The mask panel's own `QVBoxLayout` (silx `_BaseMaskToolsWidget`; the dock
@@ -585,23 +606,42 @@ impl MaskPanel<'_> {
     }
 
     /// A titled group box (silx Fusion `QGroupBox`, measured on its dock): the
-    /// title 2 px below the box's top; its rows 12 px in from the box on both
-    /// sides, 32 px below its top and the layout's 6 px apart; and a 1 px frame
-    /// from 1 px in from the box's left edge to its right edge, and from 20 px
-    /// below the top to 12 px below the last row, as [`group_box_hint_height`]
-    /// counts them.
+    /// title's baseline one Qt ascent below `SC_GroupBoxLabel`, 1 px below the
+    /// box's top; its rows 12 px in from the box on both sides, 13 below
+    /// [`group_box_frame_top`] and the layout's 6 px apart; and a 1 px outline
+    /// from 1 px in from the box's left edge to its right edge, and from 1 px
+    /// below the frame top to 12 px below the last row, as
+    /// [`group_box_hint_height`] counts them.
     pub(crate) fn group_box<R>(&mut self, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-        const ROW_INSET: i8 = 12;
-        const FRAME_LEFT_INSET: i8 = 1;
+        const LABEL_TOP: f32 = 1.0;
+        const ROW_INSET: i8 = (GROUP_BOX_CONTENTS_SIDE + GROUP_BOX_MARGIN) as i8;
+        // Fusion's outline is 1 px inside the frame's left and top edges.
+        const OUTLINE_INSET: i8 = 1;
         const STROKE: i8 = 1;
         let ui = &mut *self.0;
         let spacing = ui.spacing().item_spacing;
+        let outline_top = group_box_frame_top(ui) + f32::from(OUTLINE_INSET);
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let (ascent, _) = crate::widget::qt_font_metrics::font_metrics(ui.ctx(), &font);
+        let title = egui::WidgetText::from(title).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        );
+        // Where this galley puts its baseline, not a fresh layout's: egui rounds
+        // it differently under each vertical alignment.
+        let baseline = title
+            .rows
+            .first()
+            .and_then(|row| row.glyphs.first())
+            .map_or(ascent, |g| g.pos.y);
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let top = ui.cursor().min.y;
-            ui.add_space(2.0);
-            ui.label(title);
-            ui.add_space((top + 20.0 - ui.cursor().min.y).max(0.0));
+            ui.add_space(LABEL_TOP + ascent - baseline);
+            ui.add(egui::Label::new(title));
+            ui.add_space((top + outline_top - ui.cursor().min.y).max(0.0));
             let bg = ui.visuals().panel_fill;
             egui::Frame::new()
                 .fill(icons::scaled(bg, 236, 239))
@@ -611,13 +651,13 @@ impl MaskPanel<'_> {
                 ))
                 .corner_radius(2.0)
                 .outer_margin(egui::Margin {
-                    left: FRAME_LEFT_INSET,
+                    left: OUTLINE_INSET,
                     ..egui::Margin::ZERO
                 })
                 .inner_margin(egui::Margin {
-                    left: ROW_INSET - FRAME_LEFT_INSET - STROKE,
+                    left: ROW_INSET - OUTLINE_INSET - STROKE,
                     right: ROW_INSET - STROKE,
-                    top: ROW_INSET - STROKE,
+                    top: (GROUP_BOX_CONTENTS_TOP + GROUP_BOX_MARGIN) as i8 - OUTLINE_INSET - STROKE,
                     bottom: ROW_INSET - STROKE,
                 })
                 .show(ui, |ui| {
@@ -5845,25 +5885,63 @@ mod tests {
 }
 
 #[cfg(test)]
-mod panel_hint_tests {
+pub(crate) mod panel_hint_tests {
     use super::*;
+    use crate::test_util::HeadlessRun;
     use egui_kittest::Harness;
 
-    /// qtgeom mask_tools.txt: the four group boxes' hints (Mask, Draw tools,
-    /// Threshold, Other tools) and the panel's `hint=230x443` follow from rows.
+    /// Puts Noto Sans, silx's font in the Qt probes, first in `ctx`'s
+    /// proportional family; `None` when it is not installed.
+    pub(crate) fn with_noto(ctx: &egui::Context) -> Option<()> {
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+            eprintln!("Noto Sans is not installed; skipped");
+            return None;
+        };
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data
+            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        defs.families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "noto".into());
+        ctx.set_fonts(defs);
+        Some(())
+    }
+
+    pub(crate) fn set_body_pt(ctx: &egui::Context, pt: f32) {
+        ctx.all_styles_mut(|s| {
+            s.text_styles.insert(
+                egui::TextStyle::Body,
+                egui::FontId::proportional(pt * 96.0 / 72.0),
+            );
+        });
+    }
+
+    /// qtgeom mask_tools.txt (Noto Sans 9 pt, frame top 19): the four group
+    /// boxes' hints (Mask, Draw tools, Threshold, Other tools) and the panel's
+    /// `hint=230x443` follow from rows.
     #[test]
     fn the_panel_hint_is_the_group_boxes_with_spacing_and_margins() {
         assert_eq!(
-            group_box_hint_height(&[TOOL_ROW, SPIN_SLOT, DISPLAY_ROWS]),
+            group_box_hint_height(19.0, &[TOOL_ROW, SPIN_SLOT, DISPLAY_ROWS]),
             142.0
         );
-        assert_eq!(group_box_hint_height(&[TOOL_ROW]), 67.0);
+        assert_eq!(group_box_hint_height(19.0, &[TOOL_ROW]), 67.0);
         assert_eq!(
-            group_box_hint_height(&[TOOL_ROW, PUSH_ROW, PUSH_ROW]),
+            group_box_hint_height(19.0, &[TOOL_ROW, PUSH_ROW, PUSH_ROW]),
             129.0
         );
-        assert_eq!(group_box_hint_height(&[PUSH_ROW]), 69.0);
-        assert_eq!(panel_hint(), egui::vec2(230.0, 443.0));
+        assert_eq!(group_box_hint_height(19.0, &[PUSH_ROW]), 69.0);
+        let ctx = egui::Context::default();
+        if with_noto(&ctx).is_none() {
+            return;
+        }
+        set_body_pt(&ctx, 9.0);
+        let mut hint = egui::Vec2::ZERO;
+        for _ in 0..2 {
+            let _ = ctx.run_headless(egui::RawInput::default(), |ui| hint = panel_hint(ui));
+        }
+        assert_eq!(hint, egui::vec2(230.0, 443.0));
     }
 
     /// Each rendered group box is its hint, and the panel puts its 6 px after
@@ -5899,6 +5977,10 @@ mod panel_hint_tests {
                     o.set([y1 - y0, y2 - y1, y3 - y2, y4 - y3]);
                 });
             });
+        if with_noto(&h.ctx).is_none() {
+            return;
+        }
+        set_body_pt(&h.ctx, 9.0);
         h.run();
         assert_eq!(out.get(), [142.0, 67.0, 129.0, 69.0].map(|hint| hint + 6.0));
     }
@@ -5945,10 +6027,38 @@ mod panel_hint_tests {
         );
     }
 
+    /// Fusion's `SC_GroupBoxFrame` starts at the font's `QFontMetrics::height`
+    /// plus 2 (Qt probe, Noto Sans at 7, 9, 11 and 14 pt: heights 13, 17, 20,
+    /// 26, frames at 15, 19, 22, 28), its contents 4 px lower, and silx's rows
+    /// a layout margin of 9 below that.
+    #[test]
+    fn a_group_box_starts_its_rows_below_the_fonts_frame_top() {
+        let ctx = egui::Context::default();
+        if with_noto(&ctx).is_none() {
+            return;
+        }
+        for (pt, frame) in [(7.0, 15.0), (9.0, 19.0), (11.0, 22.0), (14.0, 28.0)] {
+            set_body_pt(&ctx, pt);
+            let mut rows = [0.0f32; 2];
+            for _ in 0..2 {
+                let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+                    MaskPanel::show(ui, |p| {
+                        let top = p.0.cursor().min.y;
+                        p.group_box("Mask", |ui| {
+                            rows = [top, ui.max_rect().min.y];
+                            ui.add_space(TOOL_ROW);
+                        });
+                    });
+                });
+            }
+            assert_eq!(rows[1] - rows[0], frame + 4.0 + 9.0, "{pt} pt");
+        }
+    }
+
     /// The public `show_toolbar` lays its group boxes out in the panel's own
     /// layout: with the host's item spacing at 20 the Mask title still sits
-    /// 9 + 2 px below the host's top, and Draw tools the Mask box's 142 px
-    /// plus the layout's 6 px below it.
+    /// 9 + 1 px below the host's top (Fusion's `SC_GroupBoxLabel` y), and Draw tools the Mask box's 142 px
+    /// (Noto Sans 9 pt) plus the layout's 6 px below it.
     #[test]
     fn show_toolbar_keeps_qts_group_spacing_under_any_host_spacing() {
         use egui_kittest::kittest::Queryable;
@@ -5962,10 +6072,14 @@ mod panel_hint_tests {
                 t.set(ui.cursor().min.y);
                 w.show_toolbar(ui);
             });
+        if with_noto(&h.ctx).is_none() {
+            return;
+        }
+        set_body_pt(&h.ctx, 9.0);
         h.run();
         let mask = h.get_by_label("Mask").rect();
         let draw = h.get_by_label("Draw tools").rect();
-        assert_eq!(mask.min.y - top.get(), 9.0 + 2.0);
+        assert_eq!(mask.min.y - top.get(), 9.0 + 1.0);
         assert_eq!(draw.min.y - mask.min.y, 142.0 + 6.0);
     }
 }
