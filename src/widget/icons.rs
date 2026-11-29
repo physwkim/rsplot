@@ -2402,6 +2402,20 @@ mod tests {
                 assert_eq!(cols, width, "{name} width");
             }
         }
+        // The X sits where `standardbutton-close-16.png` puts its ink.
+        let close = rasterize("dialog-close", 16, false, IconMode::Normal, bg).unwrap();
+        let (mut ink, mut x, mut y) = (0.0, 0.0, 0.0);
+        for (i, p) in close.pixels.iter().enumerate() {
+            let a = f32::from(p.a()) / 255.0;
+            ink += a;
+            x += a * ((i % 16) as f32 + 0.5);
+            y += a * ((i / 16) as f32 + 0.5);
+        }
+        let (x, y) = (x / ink, y / ink);
+        assert!(
+            (x - 8.62).abs() <= 0.4 && (y - 8.61).abs() <= 0.4,
+            "dialog-close ink at ({x}, {y})"
+        );
         // The brush's bristles are yellow, the X black.
         let reset = rasterize("dialog-reset", 16, false, IconMode::Normal, bg).unwrap();
         let bristle = reset.pixels[12 * 16 + 8];
