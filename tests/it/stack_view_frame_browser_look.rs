@@ -416,3 +416,35 @@ fn the_row_widgets_sit_6_px_apart_after_whole_pixel_labels() {
     let first = h.get_by_label("first").rect();
     assert!(first.min.x >= label.min.x + label.width().round() + 6.0 - 0.01);
 }
+
+/// silx sizes the index box with `fontMetrics().boundingRect("%05d" % last)`
+/// (`FrameBrowser.py:99-100`): Noto Sans 12 px gives 35 for "00009" where
+/// `horizontalAdvance` is 34 (qtgeom/stack_view.txt: the box is 35 wide, the
+/// buttons at x 422, 457, 492).
+#[test]
+fn the_index_box_is_the_bounding_rect_width_of_the_last_index() {
+    let Ok(regular) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+        eprintln!("Noto Sans is not installed; skipped");
+        return;
+    };
+    let mut h = harness();
+    let mut defs = egui::FontDefinitions::default();
+    defs.font_data.insert(
+        "noto".into(),
+        std::sync::Arc::new(egui::FontData::from_owned(regular)),
+    );
+    defs.families
+        .get_mut(&egui::FontFamily::Proportional)
+        .unwrap()
+        .insert(0, "noto".into());
+    h.ctx.set_fonts(defs);
+    h.ctx.global_style_mut(|s| {
+        for ts in [egui::TextStyle::Body, egui::TextStyle::Button] {
+            s.text_styles.get_mut(&ts).unwrap().size = 12.0;
+        }
+    });
+    h.run();
+    h.run();
+    let index = h.get_by_role(egui::accesskit::Role::SpinButton).rect();
+    assert_eq!(index.width(), 35.0, "{index:?}");
+}
