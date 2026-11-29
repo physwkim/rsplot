@@ -2016,8 +2016,8 @@ impl FitWidget {
         self.estimated_constraints.clear();
     }
 
-    /// The most recent iterative-fit result (covariance / chi-square), if the
-    /// last successful fit used an iterative peak model.
+    /// The result (covariance / chi-square) of the fit whose values the table
+    /// shows: the last successful one, kept through a failed Estimate or fit.
     pub fn iterative_result(&self) -> Option<&IterativeFitResult> {
         self.iterative_result.as_ref()
     }
@@ -2169,8 +2169,6 @@ impl FitWidget {
                 Ok(())
             }
             Err(e) => {
-                self.initial_params = None;
-                self.estimation_names.clear();
                 // silx sets "Estimate failed" only for the LinAlgError it
                 // catches; any other exception leaves it "in progress".
                 if e.is_lin_alg_error() {
@@ -2224,6 +2222,9 @@ impl FitWidget {
             return Ok(());
         }
         self.begin_run("Fit in progress");
+        // silx hides the fit curve on `FitStarted` (actions/fit.py:449-451);
+        // only a successful fit draws it again.
+        self.fit_points = None;
         let Some(p0) = self.initial_params.clone() else {
             self.fail_fit();
             return Err(FitError::SingularMatrix);
@@ -2277,7 +2278,7 @@ impl FitWidget {
             }
             Err(e) => {
                 // silx sets "Fit failed" only for the LinAlgError it catches;
-                // any other exception leaves it "in progress", and the fit.
+                // any other exception leaves it "in progress".
                 if e.is_lin_alg_error() {
                     self.fail_fit();
                 }
@@ -2302,10 +2303,9 @@ impl FitWidget {
         self.status = "Ready";
     }
 
-    /// silx `FitManager.state == "Fit failed"`: drop the previous fit.
+    /// silx `FitManager.state == "Fit failed"`; the table is not refilled.
     fn fail_fit(&mut self) {
         self.status = FIT_FAILED;
-        self.clear_fit();
     }
 
     /// Estimate and fit in one step (silx `FitManager.fit`). A table already
@@ -2318,6 +2318,7 @@ impl FitWidget {
         if self.initial_params.is_none() {
             let _ = self.run_estimate(false);
             if self.initial_params.is_none() {
+                self.fit_points = None;
                 self.fail_fit();
                 return;
             }
@@ -4619,6 +4620,79 @@ mod tests {
         h.run();
         assert!(shows(&h, "Ready to Fit"));
         assert!(!shows(&h, &chisq), "chi-square after Estimate");
+    }
+
+    /// silx refills the table only after an estimate or a fit succeeds
+    /// (FitWidget.py:550-554, :584-587): a failed one leaves every column,
+    /// while `FitStarted` hides the fit curve (actions/fit.py:449-451).
+    #[test]
+    fn failed_estimate_and_fit_keep_the_table() {
+        use egui_kittest::kittest::Queryable;
+        let x: Vec<f64> = (0..200).map(f64::from).collect();
+        let y: Vec<f64> = x
+            .iter()
+            .map(|&x| {
+                let noise = if x < 40.0 {
+                    0.0
+                } else {
+                    0.01 * (x * 7.0).sin()
+                };
+                3.0 + 10.0 * (-((x - 120.0) / 8.0).powi(2) / 2.0).exp() * f64::from(x >= 40.0)
+                    + noise
+            })
+            .collect();
+        let mut widget = FitWidget::new(1);
+        widget.set_data(&x, &y);
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(widget));
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(430.0, 393.0))
+            .build_ui(move |ui| host.borrow_mut().ui(ui));
+        h.run();
+        h.get_by_label("Estimate").click();
+        h.run();
+        h.get_by_label("Start Fit").click();
+        h.run();
+        let table = |fit: &FitWidget| {
+            (
+                fit.initial_params().map(<[f64]>::to_vec),
+                fit.param_constraints().to_vec(),
+                fit.fitted_parameters(),
+                fit.parameter_sigmas(),
+            )
+        };
+        let fitted = table(&fit.borrow());
+        assert!(fitted.2.is_some() && fit.borrow().fit_curve().is_some());
+
+        // Flat data: the estimate meets a singular matrix.
+        fit.borrow_mut().set_fit_range(Some((0.0, 39.0)));
+        h.get_by_label("Estimate").click();
+        h.run();
+        assert_eq!(fit.borrow().message_title(), Some("Estimate Error"));
+        assert_eq!(table(&fit.borrow()), fitted, "failed estimate");
+
+        h.get_by_label("OK").click();
+        h.run();
+        let n = fitted.1.len();
+        fit.borrow_mut()
+            .set_param_constraints(vec![Constraint::Fixed; n]);
+        h.get_by_label("Start Fit").click();
+        h.run();
+        assert_eq!(fit.borrow().message_title(), Some("Fit Error"));
+        let after = table(&fit.borrow());
+        assert_eq!((after.2, after.3), (fitted.2.clone(), fitted.3.clone()));
+        assert!(fit.borrow().fit_curve().is_none(), "no free parameter");
+
+        // Zero estimates: "Fit failed".
+        h.get_by_label("OK").click();
+        h.run();
+        fit.borrow_mut().set_param_constraints(fitted.1.clone());
+        fit.borrow_mut().set_initial_params(Some(vec![0.0; n]));
+        h.get_by_label("Start Fit").click();
+        h.run();
+        assert_eq!(fit.borrow().status, "Fit failed");
+        let after = table(&fit.borrow());
+        assert_eq!((after.2, after.3), (fitted.2, fitted.3));
     }
 
     /// silx `startFit` on the zeros the table shows before any estimate:
