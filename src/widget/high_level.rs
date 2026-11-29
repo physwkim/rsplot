@@ -20470,7 +20470,10 @@ impl StackView {
         inner.set_position_visible(false);
         inner.set_graph_cursor(true);
         inner.inner.toolbar_kind = ToolbarKind::Stack;
-        inner.set_default_colormap(Colormap::viridis(0.0, 1.0));
+        // silx shows the colorbar from the start, on the plot default
+        // (StackView.py:259-260, ColorBar.py:130-134).
+        let colormap = inner.default_colormap().clone();
+        inner.set_default_colormap(colormap);
         Self {
             inner,
             width: 0,

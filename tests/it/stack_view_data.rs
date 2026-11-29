@@ -389,6 +389,17 @@ fn current_view_returns_the_stack_with_the_image_parameters() {
     assert!(!cv.selectable && !cv.draggable && cv.info.is_none());
 }
 
+/// silx `getColormap` is the plot default (StackView.py:886-897): gray,
+/// autoscaled, until one is set.
+#[test]
+fn a_new_stack_view_has_the_plot_default_colormap() {
+    let v = view();
+    let gray = Colormap::autoscale(rsplot::ColormapName::Gray);
+    assert!(v.colormap().eq_silx(&gray));
+    let bar = v.colorbar_colormap().expect("the bar shows it");
+    assert!(bar.eq_silx(&gray));
+}
+
 #[test]
 fn set_colormap_also_sets_the_plot_default_colormap() {
     let mut v = view();
