@@ -2165,6 +2165,9 @@ impl FitWidget {
                 self.initial_params = Some(p0);
                 self.constraints = constraints.clone();
                 self.estimated_constraints = constraints;
+                // The new rows have no fit value; the fit curve stays.
+                self.fit_result = None;
+                self.iterative_result = None;
                 self.status = "Ready to Fit";
                 Ok(())
             }
@@ -4693,6 +4696,30 @@ mod tests {
         assert_eq!(fit.borrow().status, "Fit failed");
         let after = table(&fit.borrow());
         assert_eq!((after.2, after.3), (fitted.2, fitted.3));
+    }
+
+    /// A successful estimate refills every row with `fitresult` and `sigma` 0
+    /// (fitmanager.py:495-508) and leaves the fit curve, which silx's
+    /// FitAction changes on fit events only (actions/fit.py:429-451).
+    #[test]
+    fn estimate_zeroes_fit_value_and_sigma() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(gaussian_fit_widget()));
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(430.0, 393.0))
+            .build_ui(move |ui| host.borrow_mut().ui(ui));
+        h.run();
+        h.get_by_label("Estimate").click();
+        h.run();
+        h.get_by_label("Start Fit").click();
+        h.run();
+        assert!(fit.borrow().fitted_parameters().is_some());
+        h.get_by_label("Estimate").click();
+        h.run();
+        assert_eq!(fit.borrow().fitted_parameters(), None);
+        assert_eq!(fit.borrow().parameter_sigmas(), None);
+        assert!(fit.borrow().fit_curve().is_some(), "curve stays");
     }
 
     /// silx `startFit` on the zeros the table shows before any estimate:
