@@ -244,33 +244,207 @@ impl<N: Numeric> Widget for FusionSlider<'_, N> {
 
 /// The groove's filled part: its outline and the rows (offset from the groove
 /// top) painted inside it. Measured from `QSlider` in Fusion, enabled and
-/// disabled: the disabled highlight is a pure grey and the handle is unchanged.
-fn fill_colors(enabled: bool) -> (Color32, [(f32, Color32); 5]) {
+/// disabled, over Window and Button greys: the disabled highlight is a pure
+/// grey, rows 2 to 4 and the outline are fixed, and rows 1 and 6 blend with
+/// the Window colour (0.36 and 0.5 of its offset from 239).
+fn fill_colors(enabled: bool, window: Color32) -> (Color32, [(f32, Color32); 5]) {
     let rgb = Color32::from_rgb;
+    let w = i32::from(window.r()) - 239;
+    let blend = |base: [u8; 3], num: i32| {
+        let shift = ((w * num) as f32 / 100.0 + 0.5).floor() as i32;
+        let c = |v: u8| (i32::from(v) + shift).clamp(0, 255) as u8;
+        rgb(c(base[0]), c(base[1]), c(base[2]))
+    };
     if enabled {
         (
             rgb(59, 143, 195),
             [
-                (1.0, rgb(103, 136, 156)),
+                (1.0, blend([103, 136, 156], 36)),
                 (2.0, rgb(55, 133, 182)),
                 (3.0, rgb(67, 163, 224)),
                 (4.0, rgb(69, 169, 232)),
-                (6.0, rgb(136, 169, 190)),
+                (6.0, blend([136, 169, 190], 50)),
             ],
         )
     } else {
         (
             rgb(148, 148, 148),
             [
-                (1.0, rgb(138, 138, 138)),
+                (1.0, blend([138; 3], 36)),
                 (2.0, rgb(137, 137, 137)),
                 (3.0, rgb(168, 168, 168)),
                 (4.0, rgb(175, 175, 175)),
-                (6.0, rgb(171, 171, 171)),
+                (6.0, blend([171; 3], 50)),
             ],
         )
     }
 }
+
+/// The three inner rows of the unfilled groove for a Button grey, measured
+/// from `QSlider` in Fusion for Button 100 to 255 (Fusion's `buttonColor`
+/// lightens and desaturates it first, so no single factor fits).
+fn groove_rows(button: Color32) -> [u8; 3] {
+    GROOVE_ROWS[usize::from(button.r().clamp(100, 255)) - 100]
+}
+
+const GROOVE_ROWS: [[u8; 3]; 156] = [
+    [98, 101, 105],
+    [99, 102, 106],
+    [100, 103, 107],
+    [100, 103, 107],
+    [101, 104, 108],
+    [103, 106, 110],
+    [104, 107, 111],
+    [105, 108, 112],
+    [105, 108, 112],
+    [105, 108, 112],
+    [106, 110, 113],
+    [107, 111, 114],
+    [108, 112, 115],
+    [109, 113, 116],
+    [111, 115, 118],
+    [110, 114, 117],
+    [112, 116, 119],
+    [113, 117, 120],
+    [114, 118, 121],
+    [114, 118, 121],
+    [115, 119, 122],
+    [115, 119, 122],
+    [116, 120, 123],
+    [117, 121, 124],
+    [118, 122, 125],
+    [119, 123, 126],
+    [120, 124, 127],
+    [120, 124, 127],
+    [121, 125, 129],
+    [122, 126, 130],
+    [123, 127, 131],
+    [123, 127, 131],
+    [125, 129, 133],
+    [124, 128, 132],
+    [125, 129, 133],
+    [125, 130, 134],
+    [127, 132, 136],
+    [128, 133, 137],
+    [129, 134, 138],
+    [128, 133, 137],
+    [129, 134, 138],
+    [130, 135, 139],
+    [131, 136, 140],
+    [132, 137, 141],
+    [133, 138, 142],
+    [132, 137, 141],
+    [133, 138, 142],
+    [134, 139, 143],
+    [135, 140, 144],
+    [136, 141, 145],
+    [137, 142, 146],
+    [137, 142, 146],
+    [138, 143, 147],
+    [139, 144, 148],
+    [140, 145, 149],
+    [140, 145, 149],
+    [141, 146, 150],
+    [141, 146, 150],
+    [142, 147, 151],
+    [143, 148, 152],
+    [144, 149, 153],
+    [145, 150, 154],
+    [146, 151, 155],
+    [145, 150, 154],
+    [146, 151, 155],
+    [147, 152, 156],
+    [148, 153, 158],
+    [149, 154, 159],
+    [149, 154, 159],
+    [149, 154, 159],
+    [150, 155, 160],
+    [151, 156, 161],
+    [152, 157, 162],
+    [153, 158, 163],
+    [154, 159, 164],
+    [155, 160, 165],
+    [156, 161, 166],
+    [157, 162, 167],
+    [158, 163, 168],
+    [158, 163, 168],
+    [159, 164, 169],
+    [160, 165, 170],
+    [160, 166, 171],
+    [161, 167, 172],
+    [162, 168, 173],
+    [163, 169, 174],
+    [164, 170, 175],
+    [165, 171, 176],
+    [166, 172, 177],
+    [166, 172, 177],
+    [167, 173, 178],
+    [168, 174, 179],
+    [169, 175, 180],
+    [170, 176, 181],
+    [171, 177, 182],
+    [172, 178, 183],
+    [173, 179, 184],
+    [174, 180, 186],
+    [175, 181, 187],
+    [175, 181, 187],
+    [176, 182, 188],
+    [177, 183, 189],
+    [178, 184, 190],
+    [179, 185, 191],
+    [180, 186, 192],
+    [181, 187, 193],
+    [182, 188, 194],
+    [183, 189, 195],
+    [184, 190, 196],
+    [184, 190, 196],
+    [185, 191, 197],
+    [186, 192, 198],
+    [187, 193, 199],
+    [188, 194, 200],
+    [189, 195, 201],
+    [190, 196, 202],
+    [191, 197, 203],
+    [192, 198, 204],
+    [193, 199, 205],
+    [193, 199, 205],
+    [194, 200, 206],
+    [195, 201, 207],
+    [196, 202, 208],
+    [196, 203, 209],
+    [197, 204, 210],
+    [198, 205, 211],
+    [199, 206, 212],
+    [200, 207, 213],
+    [201, 208, 215],
+    [201, 208, 215],
+    [202, 209, 216],
+    [203, 210, 217],
+    [204, 211, 218],
+    [205, 212, 219],
+    [206, 213, 220],
+    [207, 214, 221],
+    [208, 215, 222],
+    [209, 216, 223],
+    [210, 217, 224],
+    [210, 217, 224],
+    [211, 218, 225],
+    [212, 219, 226],
+    [213, 220, 227],
+    [214, 221, 228],
+    [215, 222, 229],
+    [216, 223, 230],
+    [217, 224, 231],
+    [218, 225, 232],
+    [219, 226, 233],
+    [219, 226, 233],
+    [220, 227, 234],
+    [222, 229, 236],
+    [223, 230, 237],
+    [223, 230, 237],
+    [223, 230, 237],
+    [223, 230, 237],
+];
 
 /// The groove, ticks and handle, with greys scaled from the panel colour
 /// (Fusion's `darker`/`lighter` of the window colour; values are for 239).
@@ -291,12 +465,17 @@ fn paint(ui: &Ui, f: &Frame, len: f32, cross: Cross, frac: f64, ticks: &[f32]) {
         painter
     };
     let unfilled = bar(len, g(171));
-    for (row, v) in [(2.0, 210), (3.0, 217), (4.0, 224)] {
-        unfilled.rect_filled(f.rect(2.0, gy + row, len - 2.0, gy + row + 1.0), 0.0, g(v));
+    let button = ui.visuals().widgets.inactive.weak_bg_fill;
+    for (row, v) in [2.0, 3.0, 4.0].into_iter().zip(groove_rows(button)) {
+        unfilled.rect_filled(
+            f.rect(2.0, gy + row, len - 2.0, gy + row + 1.0),
+            0.0,
+            Color32::from_gray(v),
+        );
     }
     // Filled to the handle's centre, the handle covers the rest.
     let centre = handle_x + HANDLE / 2.0;
-    let (outline, rows) = fill_colors(ui.is_enabled());
+    let (outline, rows) = fill_colors(ui.is_enabled(), bg);
     let filled = bar(centre, outline);
     for (row, c) in rows {
         filled.rect_filled(f.rect(2.0, gy + row, len - 2.0, gy + row + 1.0), 0.0, c);
@@ -395,12 +574,32 @@ mod tests {
     /// and 98): no blue left of the handle, the fill rows are greys.
     #[test]
     fn a_disabled_slider_fills_with_grey_not_the_highlight() {
-        let (outline, rows) = fill_colors(false);
+        let (outline, rows) = fill_colors(false, Color32::from_gray(239));
         for c in std::iter::once(outline).chain(rows.map(|(_, c)| c)) {
             assert!(c.r() == c.g() && c.g() == c.b(), "{c:?} is not grey");
         }
-        assert_ne!(fill_colors(false), fill_colors(true));
+        assert_ne!(
+            fill_colors(false, Color32::from_gray(239)),
+            fill_colors(true, Color32::from_gray(239))
+        );
         assert_eq!(rows[3].1, Color32::from_gray(0xaf));
+    }
+
+    /// Measured from Fusion `QSlider`s with Window and Button set apart: the
+    /// unfilled inner rows follow Button alone, and the filled rows' blend
+    /// follows Window alone (Window 236 over Button 239 is silx's mask dock).
+    #[test]
+    fn the_groove_greys_follow_the_button_and_the_window_apart() {
+        assert_eq!(groove_rows(Color32::from_gray(239)), [210, 217, 224]);
+        assert_eq!(groove_rows(Color32::from_gray(236)), [208, 215, 222]);
+        assert_eq!(groove_rows(Color32::from_gray(200)), [176, 182, 188]);
+        let at = |en, w: u8, i: usize| fill_colors(en, Color32::from_gray(w)).1[i].1;
+        assert_eq!(at(true, 236, 0), Color32::from_rgb(102, 135, 155));
+        assert_eq!(at(true, 236, 4), Color32::from_rgb(135, 168, 189));
+        assert_eq!(at(true, 200, 0), Color32::from_rgb(89, 122, 142));
+        assert_eq!(at(true, 200, 4), Color32::from_rgb(117, 150, 171));
+        assert_eq!(at(false, 236, 0), Color32::from_gray(137));
+        assert_eq!(at(false, 250, 4), Color32::from_gray(177));
     }
 
     /// Measured ticks of a 0..100 slider with the default interval (the page
