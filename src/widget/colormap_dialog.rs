@@ -1329,7 +1329,28 @@ impl ColormapDialog {
             ui.scope(|ui| {
                 ui.spacing_mut().interact_size.y = 17.0;
                 ui.horizontal(|ui| {
-                    ui.label("Fixed scale on:");
+                    // A `QLabel`: its text line starts at the row top, where
+                    // `ui.label` centres the glyphs in the row.
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    let color = ui.visuals().text_color();
+                    let galley = ui.painter().layout_no_wrap(
+                        "Fixed scale on:".to_owned(),
+                        font.clone(),
+                        color,
+                    );
+                    let (rect, response) = ui.allocate_exact_size(
+                        egui::vec2(
+                            galley.size().x,
+                            crate::widget::qt_font_metrics::height(ui.ctx(), &font),
+                        ),
+                        egui::Sense::hover(),
+                    );
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Fixed scale on:")
+                    });
+                    let shift = crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+                    ui.painter()
+                        .galley(egui::pos2(rect.min.x, rect.min.y + shift), galley, color);
                     if scale_to {
                         if icons::push_button(ui, "Visible Area", None, false, false).clicked() {
                             scale_visible = true;

@@ -970,3 +970,20 @@ fn the_display_mode_buttons_sit_2_px_into_their_toolbar_column() {
         .unwrap();
     assert_eq!(plot.x0 - range.x0, 20.0, "{range:?} {plot:?}");
 }
+
+/// The "Fixed scale on:" label is a `QLabel` whose text line starts at the
+/// row top, so its glyphs' top ink sits 140 px below the histogram's end
+/// (capture: histogram ends at 305, the "F" top at 445).
+#[test]
+fn the_fixed_scale_label_ink_starts_140_px_below_the_histogram() {
+    let Some(mut h) = open_noto_dialog() else {
+        return;
+    };
+    let plot = histogram_plot_bounds(&h);
+    let label = bounds(&h, "Fixed scale on:");
+    let img = image(&mut h);
+    let ink = (label.y0 as usize - 4..)
+        .find(|&y| (7..90).any(|x| img.pixels[y * img.width() + x].r() < 180))
+        .unwrap();
+    assert_eq!(ink as f64 - plot.y1, 140.0, "{label:?} {plot:?}");
+}
