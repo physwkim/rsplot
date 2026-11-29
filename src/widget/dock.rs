@@ -109,15 +109,21 @@ pub fn dock_widget(
         .inner
 }
 
+/// One exactly-covered pixel. `rect_filled` turns a rect at most two pixels
+/// wide into a line segment, which draws nothing for a 1 px square.
+fn pixel(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let mut mesh = egui::Mesh::default();
+    mesh.add_colored_rect(rect, color);
+    painter.add(Shape::mesh(mesh));
+}
+
 /// The splitter handle: six dots (a dark pixel and its light shadow) in the
 /// middle of the dock's edge, 3 px apart.
 fn paint_handle(ui: &Ui, rect: Rect, side: DockSide) {
     let painter = ui.painter();
     let dark = Color32::from_gray(187);
     let light = Color32::from_gray(245);
-    let pixel = |p: Pos2, c: Color32| {
-        painter.rect_filled(Rect::from_min_size(p, vec2(1.0, 1.0)), 0.0, c);
-    };
+    let pixel = |p: Pos2, c: Color32| pixel(painter, Rect::from_min_size(p, vec2(1.0, 1.0)), c);
     for k in 0..6 {
         let step = 3.0 * k as f32;
         let (p, along, across) = match side {
@@ -213,18 +219,18 @@ fn title_button(ui: &mut Ui, rect: Rect, id: &str, label: &str, icon: TitleIcon)
     let painter = ui.painter();
     painter.rect_filled(rect.shrink(2.0), 0.0, ui.visuals().panel_fill);
     for (x, y, c) in pixels {
-        painter.rect_filled(
+        pixel(
+            painter,
             Rect::from_min_size(rect.min + vec2(x, y), vec2(1.0, 1.0)),
-            0.0,
             c,
         );
     }
     let set = |x: usize, y: usize, v: u8| {
-        painter.add(Shape::rect_filled(
+        pixel(
+            painter,
             Rect::from_min_size(rect.min + vec2(x as f32, y as f32), vec2(1.0, 1.0)),
-            0.0,
             g(v),
-        ));
+        );
     };
     match icon {
         // Interior rows 2..=7 of the 10 px square (silx rows 45..=50).
