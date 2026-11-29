@@ -1,8 +1,10 @@
-//! Qt Fusion's push-button panel and header section, rasterised the way Qt 6.12
-//! rasterises them, so every pixel equals a `QWidget::grab` of silx.
+//! Qt Fusion's push-button panel, header section and scroll bar, rasterised
+//! the way Qt 6.12 rasterises them, so every pixel equals a `QWidget::grab` of
+//! silx.
 //!
-//! Sources (qtbase v6.12.0): `QFusionStyle::drawPrimitive(PE_PanelButtonCommand)`
-//! and `drawControl(CE_HeaderSection)` in `qfusionstyle.cpp`, `buttonColor` in
+//! Sources (qtbase v6.12.0): `QFusionStyle::drawPrimitive(PE_PanelButtonCommand)`,
+//! `drawControl(CE_HeaderSection)` and `drawComplexControl(CC_ScrollBar)` in
+//! `qfusionstyle.cpp`, `buttonColor` in
 //! `qfusionstyle_p_p.h`, `QColor` in `qcolor.cpp`, the gradient table in
 //! `qpaintengine_raster.cpp`, the cosmetic stroker in `qcosmeticstroker.cpp`
 //! and the fill rasteriser `qgrayraster.c`.
@@ -910,16 +912,32 @@ impl Pixmap {
         }
     }
 
+    /// An opaque target already showing `color`.
+    fn filled(width: usize, height: usize, color: [u8; 3]) -> Self {
+        Self {
+            width,
+            height,
+            color: vec![color.map(u32::from); width * height],
+            alpha: vec![255; width * height],
+        }
+    }
+
     /// A pen or brush `rgb` of `alpha`, scaled by the span `coverage`
     /// (`BYTE_MUL`), over what is there.
     fn blend(&mut self, x: i64, y: i64, rgb: [u8; 3], alpha: u32, coverage: u32) {
+        let premultiplied = rgb.map(|c| div255(u32::from(c) * alpha) as u8);
+        self.source_over(x, y, premultiplied, alpha, coverage);
+    }
+
+    /// `blend` of a colour already premultiplied by `alpha`.
+    fn source_over(&mut self, x: i64, y: i64, rgb: [u8; 3], alpha: u32, coverage: u32) {
         if !(0..self.width as i64).contains(&x) || !(0..self.height as i64).contains(&y) {
             return;
         }
         let i = y as usize * self.width + x as usize;
         let sa = div255(alpha * coverage);
         for (dst, &src) in self.color[i].iter_mut().zip(&rgb) {
-            let sc = div255(div255(u32::from(src) * alpha) * coverage);
+            let sc = div255(u32::from(src) * coverage);
             *dst = sc + div255(*dst * (255 - sa));
         }
         self.alpha[i] = sa + div255(self.alpha[i] * (255 - sa));
@@ -1081,6 +1099,154 @@ pub(super) fn row_header_grid(window: [u8; 3], width: usize, height: usize) -> V
         pixels[y * width + width - 1] = outline;
     }
     pixels
+}
+
+// -------------------------------------------------------------- scroll bar
+
+/// `PM_ScrollBarExtent` (`qfusionstyle.cpp:2563`).
+const SCROLL_BAR_EXTENT: usize = 14;
+
+/// The `QPalette` colours `CC_ScrollBar` reads.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ScrollBarPalette {
+    pub window: [u8; 3],
+    pub button: [u8; 3],
+    pub base: [u8; 3],
+}
+
+/// `QSolidPattern`/pen colour of `alpha`: premultiplied in 16 bits
+/// (`QRgba64::premultiplied`), then converted for the 32 bit target.
+fn premultiplied(color: QColor, alpha: u8) -> [u8; 3] {
+    let a = u32::from(alpha) * 257;
+    color.to_rgb16().map(|c| {
+        let x = u32::from(c) * a;
+        to8((x + (x >> 16) + 0x8000) >> 16)
+    })
+}
+
+/// An antialiased `QRect` fill under `translate(0.5, 0.5)`
+/// (`QRasterizer::rasterizeLine`): half cover on the outer columns and rows.
+/// `brush(x, y, span_start)` is the source pixel.
+fn fill_offset_rect(
+    pixmap: &mut Pixmap,
+    (x, y, w, h): (i64, i64, i64, i64),
+    brush: &dyn Fn(i64, i64, i64) -> [u8; 3],
+) {
+    for py in y..=y + h {
+        // 16.16 fixed point, as `QScFixed`.
+        let row: u64 = if py == y || py == y + h {
+            1 << 15
+        } else {
+            1 << 16
+        };
+        for px in x..=x + w {
+            let (column, start): (u64, i64) = if px == x {
+                (255 << 15, x)
+            } else if px == x + w {
+                (255 << 15, x + w)
+            } else {
+                (255 << 16, x + 1)
+            };
+            let coverage = ((row * column) >> 32) as u32;
+            pixmap.blend(px, py, brush(px, py, start), 255, coverage);
+        }
+    }
+}
+
+/// The antialiased cosmetic outline of `drawRect(QRect)` under
+/// `translate(0.5, 0.5)`.
+fn stroke_offset_rect(
+    pixmap: &mut Pixmap,
+    (x, y, w, h): (i64, i64, i64, i64),
+    rgb: [u8; 3],
+    alpha: u8,
+) {
+    let (x0, y0) = (x as f64 + 0.5, y as f64 + 0.5);
+    let (x1, y1) = (x0 + w as f64, y0 + h as f64);
+    let corners = [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]];
+    for side in corners.windows(2) {
+        line_aa(
+            &mut |px, py, c| pixmap.source_over(px, py, rgb, u32::from(alpha), c),
+            side[0][0],
+            side[0][1],
+            side[1][0],
+            side[1][1],
+        );
+    }
+}
+
+/// The groove of a Fusion `QScrollBar` with its slider (`CC_ScrollBar`,
+/// `qfusionstyle.cpp:2112`): `length` pixels along the bar by
+/// [`SCROLL_BAR_EXTENT`] across, row major, with its width. `slider` is the
+/// `SC_ScrollBarSlider` rect's start and length along the groove.
+pub(super) fn scroll_bar_groove_pixels(
+    palette: ScrollBarPalette,
+    horizontal: bool,
+    length: usize,
+    slider: Option<(i64, i64)>,
+) -> (usize, Vec<[u8; 3]>) {
+    let extent = SCROLL_BAR_EXTENT;
+    let (width, height) = if horizontal {
+        (length, extent)
+    } else {
+        (extent, length)
+    };
+    // `QStyleHelper::backgroundColor` is the Base role.
+    let dark = palette.base.iter().all(|&c| c < 128);
+    let button = button_color(palette.button);
+    let groove = if dark {
+        QColor::rgb8(palette.base).lighter(155)
+    } else {
+        button.darker(105)
+    };
+    let mut pixmap = Pixmap::filled(width, height, groove.paint8());
+    let Some((start, len)) = slider else {
+        return (width, pixmap.over(palette.window));
+    };
+    let extent = extent as i64;
+    // `QRect`s as (x, y, w, h), `along` the bar and across it.
+    let rect = |along: i64, across: i64, len: i64, thick: i64| {
+        if horizontal {
+            (along, across, len, thick)
+        } else {
+            (across, along, thick, len)
+        }
+    };
+    let stop = button;
+    let start_color = button.lighter(118);
+    let mid = merged_colors(start_color, stop, 40).paint8();
+    let table = gradient_table2(button.lighter(108).to_rgb16(), stop.to_rgb16());
+    // The gradient runs across the bar, from the slider's first pixel to its
+    // last (`QRect::right`/`bottom`).
+    let last = (extent - 1) as f64;
+    let rows = gradient_rows(&table, SCROLL_BAR_EXTENT + 1, 0.0, last, -0.5);
+    let brush = |x: i64, y: i64, span: i64| -> [u8; 3] {
+        if dark {
+            mid
+        } else if horizontal {
+            rows[y.clamp(0, extent) as usize]
+        } else {
+            // `qt_fetch_linear_gradient`: fixed point steps from the span start.
+            let step = 1023.0 / last;
+            let t = (span as f64 * step * 256.0) as i64 + (x - span) * (step * 256.0) as i64;
+            table[((t + 128) >> 8).clamp(0, 1023) as usize].map(|v| to8(u32::from(v)))
+        }
+    };
+    let outline = premultiplied(outline_color(palette.window), 180);
+    let body = rect(start - 1, 0, len + 1, extent - 1);
+    fill_offset_rect(&mut pixmap, body, &brush);
+    stroke_offset_rect(&mut pixmap, body, outline, 180);
+    // `innerContrastLine`; the brush is still set, so the inner rect is filled
+    // again.
+    let inner = rect(start, 1, len - 1, extent - 2);
+    fill_offset_rect(&mut pixmap, inner, &brush);
+    stroke_offset_rect(
+        &mut pixmap,
+        inner,
+        premultiplied(QColor::rgb8([255; 3]), 30),
+        30,
+    );
+    (width, pixmap.over(palette.window))
 }
 
 // -------------------------------------------------------------- menu glyph
