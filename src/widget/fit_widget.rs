@@ -356,7 +356,7 @@ fn peak_search_group(ui: &mut egui::Ui, c: &mut PeakSearchConfig, flags: &mut Fi
         }
         ui.fusion_enabled_ui(manual, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Fwhm Points");
+                icons::qt_label(ui, "Fwhm Points");
                 ui.add(egui::DragValue::new(&mut c.fwhm_points).range(0..=999_999))
                     .on_hover_text("Typical peak fwhm (number of data points)");
             });
@@ -379,7 +379,7 @@ fn peak_search_group(ui: &mut egui::Ui, c: &mut PeakSearchConfig, flags: &mut Fi
         }
         ui.fusion_enabled_ui(manual, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Y Scaling");
+                icons::qt_label(ui, "Y Scaling");
                 if let YScaling::Fixed(f) = &mut flags.yscaling {
                     ui.add(egui::DragValue::new(f).speed(0.1)).on_hover_text(
                         "Data values will be multiplied by this value prior to peak search",
@@ -389,7 +389,7 @@ fn peak_search_group(ui: &mut egui::Ui, c: &mut PeakSearchConfig, flags: &mut Fi
         });
     });
     ui.horizontal(|ui| {
-        ui.label("Sensitivity");
+        icons::qt_label(ui, "Sensitivity");
         ui.add(
             egui::DragValue::new(&mut c.sensitivity)
                 .range(1.0..=f64::MAX)
@@ -811,15 +811,15 @@ fn show_background_config(ui: &mut egui::Ui, c: &mut BackgroundConfig, strip: &m
             );
         ui.fusion_enabled_ui(*strip, |ui| {
             egui::Grid::new("fit_background_strip").show(ui, |ui| {
-                ui.label("Strip width (in samples)");
+                icons::qt_label(ui, "Strip width (in samples)");
                 ui.add(egui::DragValue::new(&mut c.strip_width).range(1..=999_999))
                     .on_hover_text("Width, in number of samples, of the strip operator");
                 ui.end_row();
-                ui.label("Number of iterations");
+                icons::qt_label(ui, "Number of iterations");
                 ui.add(egui::DragValue::new(&mut c.strip_iterations).range(1..=999_999))
                     .on_hover_text("Number of iterations of the strip algorithm");
                 ui.end_row();
-                ui.label("Strip threshold factor");
+                icons::qt_label(ui, "Strip threshold factor");
                 ui.add(egui::DragValue::new(&mut c.strip_threshold_factor).speed(0.01))
                     .on_hover_text(
                         "Factor used by the strip algorithm to decide whether a sample value \
@@ -834,7 +834,7 @@ fn show_background_config(ui: &mut egui::Ui, c: &mut BackgroundConfig, strip: &m
                 );
             ui.fusion_enabled_ui(c.smoothing, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Smoothing width (Savitsky-Golay)");
+                    icons::qt_label(ui, "Smoothing width (Savitsky-Golay)");
                     ui.add(
                         egui::DragValue::new(&mut c.smoothing_width)
                             .range(3..=101)
@@ -848,7 +848,7 @@ fn show_background_config(ui: &mut egui::Ui, c: &mut BackgroundConfig, strip: &m
         });
     });
     ui.horizontal(|ui| {
-        ui.label("Snip");
+        icons::qt_label(ui, "Snip");
         ui.add(
             egui::DragValue::new(&mut c.snip_width)
                 .range(1..=usize::MAX)
@@ -3308,6 +3308,41 @@ mod tests {
             toggled("Define scaling manually"),
             Some(egui::accesskit::Toggled::True)
         );
+    }
+
+    /// The dialogs' `QLabel`s are as wide as Qt's `horizontalAdvance`.
+    #[test]
+    fn dialog_labels_are_as_wide_as_their_horizontal_advance() {
+        use egui_kittest::kittest::Queryable;
+        let mut search = PeakSearchConfig::default();
+        let mut flags = FitConstraintFlags::default();
+        let mut c = BackgroundConfig::default();
+        let mut on = true;
+        let pages: [(&str, egui_kittest::Harness<'static>); 2] = [
+            (
+                "peak",
+                labels_of(move |ui| peak_search_group(ui, &mut search, &mut flags)),
+            ),
+            (
+                "background",
+                labels_of(move |ui| show_background_config(ui, &mut c, &mut on)),
+            ),
+        ];
+        let labels = [
+            ("peak", "Fwhm Points"),
+            ("peak", "Sensitivity"),
+            ("background", "Strip width (in samples)"),
+            ("background", "Number of iterations"),
+            ("background", "Strip threshold factor"),
+            ("background", "Smoothing width (Savitsky-Golay)"),
+            ("background", "Snip"),
+        ];
+        for (page, label) in labels {
+            let h = &pages.iter().find(|(name, _)| *name == page).unwrap().1;
+            let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
+            let want = qt_font_metrics::horizontal_advance(&h.ctx, &font, label);
+            assert_eq!(h.get_by_label(label).rect().width(), want, "{label}");
+        }
     }
 
     /// silx `BackgroundPage` labels and ranges.
