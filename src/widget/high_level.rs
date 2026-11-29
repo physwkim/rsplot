@@ -21194,7 +21194,8 @@ impl StackView {
         }
         let loaded = !self.frames.is_empty();
         let n = self.frames.len().max(1);
-        if loaded && self.play.playing {
+        // The clock runs without a stack too: its next tick stops the movie.
+        if self.play.playing {
             let dt = ui.input(|i| i.unstable_dt);
             if let Some(next) = self.play.tick(dt, self.current_frame, n - 1) {
                 self.goto_frame(next);

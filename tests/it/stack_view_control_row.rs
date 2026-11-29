@@ -134,3 +134,28 @@ fn the_row_is_shown_with_a_disabled_browser_before_a_stack_is_set() {
             .is_disabled()
     );
 }
+
+/// silx `StackView.clear` leaves the browser disabled on the range 0..0 while
+/// the play timer keeps running, so its next tick unchecks the button
+/// (`_updateState`) and a stack loaded afterwards stays on its first frame.
+#[test]
+fn clearing_the_stack_view_stops_the_movie() {
+    let (mut h, app) = harness();
+    h.get_by_label("Display dataset movie.").click();
+    for _ in 0..4 {
+        h.step();
+    }
+    assert!(app.borrow().frame() > 0, "no frame was played");
+    app.borrow_mut().clear();
+    for _ in 0..4 {
+        h.step();
+    }
+    assert!(h.query_by_label(" limits: 0, 0 ").is_some());
+    app.borrow_mut()
+        .set_volume(vec![0.0; 40], [10, 2, 2], Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    for _ in 0..8 {
+        h.step();
+    }
+    assert_eq!(app.borrow().frame(), 0);
+}
