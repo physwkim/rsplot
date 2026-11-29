@@ -1919,24 +1919,27 @@ fn snap_pos(p: Pos2, ppp: f32) -> Pos2 {
 
 /// silx draws every stroked overlay item (markers, shapes, ROIs, lines) with
 /// `GLLines2D` in device pixels: `glLineWidth` is rounded by the driver to
-/// whole device pixels (at least one), and a vertex at the truncated pixel `v`
-/// puts an odd-width line on `[v, v + 1)` and an even-width one centred on `v`.
-/// Returns the path moved onto that raster and the stroke width, both in
-/// logical pixels. A vertical (horizontal) line moves only across its width.
+/// whole device pixels (at least one) and the vertex sits at the truncated
+/// pixel's centre (`GLPlotFrame.dataToPixel`, GLPlotFrame.py:787-795). A
+/// vertical or horizontal line then lights the pixels [`vline_span`] and
+/// [`hline_span`] derive, the same rule the frame, grid, ticks and crosshair
+/// use; any other line is only moved to the pixel centre. Returns the path on
+/// that raster and the stroke width, both in logical pixels.
 fn gl_line_raster(path: &[Pos2], width_px: f32, ppp: f32) -> (Vec<Pos2>, f32) {
     let device = (width_px * ppp).round().max(1.0);
-    let half = if device % 2.0 == 1.0 { 0.5 } else { 0.0 };
-    let edge = |v: f32| ((v * ppp + 1e-3).floor() + half) / ppp;
+    let centre = |v: f32| (v * ppp + 1e-3).floor() + 0.5;
     let same = |f: fn(&Pos2) -> f32| path.iter().all(|p| f(p) == f(&path[0]));
-    let (vertical, horizontal) = (same(|p| p.x), same(|p| p.y));
+    if same(|p| p.x) {
+        let (at, width) = span_stroke(vline_span(centre(path[0].x), device), ppp);
+        return (path.iter().map(|p| pos2(at, p.y)).collect(), width);
+    }
+    if same(|p| p.y) {
+        let (at, width) = span_stroke(hline_span(centre(path[0].y), device), ppp);
+        return (path.iter().map(|p| pos2(p.x, at)).collect(), width);
+    }
     let moved = path
         .iter()
-        .map(|p| {
-            pos2(
-                if horizontal { p.x } else { edge(p.x) },
-                if vertical { p.y } else { edge(p.y) },
-            )
-        })
+        .map(|p| pos2(centre(p.x) / ppp, centre(p.y) / ppp))
         .collect();
     (moved, device / ppp)
 }
@@ -2531,6 +2534,19 @@ mod tests {
             gl_line_raster(&line, 1.0, 2.0),
             (vec![pos2(10.0, 0.0), pos2(10.0, 50.0)], 1.0)
         );
+    }
+
+    #[test]
+    fn gl_line_raster_lights_a_horizontal_line_one_row_lower_than_a_vertical_one() {
+        // GL's window y is flipped (`hline_span`): at y = 10.4, 4 px light rows
+        // 9..=12 (centre 11), where the vertical case lights columns 8..=11.
+        let line = [pos2(0.0, 10.4), pos2(50.0, 10.4)];
+        assert_eq!(
+            gl_line_raster(&line, 4.0, 1.0),
+            (vec![pos2(0.0, 11.0), pos2(50.0, 11.0)], 4.0)
+        );
+        // Odd widths agree with the vertical case: 3 px light rows 9..=11.
+        assert_eq!(gl_line_raster(&line, 3.0, 1.0).0[0].y, 10.5);
     }
 
     #[test]
