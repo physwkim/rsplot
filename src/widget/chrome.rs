@@ -2284,30 +2284,23 @@ fn snap_pos(p: Pos2, ppp: f32) -> Pos2 {
 }
 
 /// silx draws every stroked overlay item (markers, shapes, ROIs, lines) with
-/// `GLLines2D` in device pixels: `glLineWidth` is rounded by the driver to
-/// whole device pixels (at least one) and the vertex sits at the truncated
-/// pixel's centre (`GLPlotFrame.dataToPixel`, GLPlotFrame.py:787-795). A
-/// vertical or horizontal line then lights the pixels [`vline_span`] and
-/// [`hline_span`] derive, the same rule the frame, grid, ticks and crosshair
-/// use; any other line is only moved to the pixel centre. Returns the path on
-/// that raster and the stroke width, both in logical pixels.
+/// `GLLines2D`: `GL_LINE_SMOOTH` at `glLineWidth(width / 72 * dpi)`
+/// (GLPlotCurve.py:457, 490), so the width is not rounded and the coverage is
+/// analytic, and each vertex sits on the boundary of its truncated device
+/// pixel (`GLPlotFrame.dataToPixel`, GLPlotFrame.py:758). Returns the path and
+/// the stroke width, both in logical pixels. The frame, grid and ticks are not
+/// smooth lines and keep [`vline_span`] and [`hline_span`].
 fn gl_line_raster(path: &[Pos2], width_px: f32, ppp: f32) -> (Vec<Pos2>, f32) {
-    let device = (width_px * ppp).round().max(1.0);
-    let centre = |v: f32| (v * ppp + 1e-3).floor() + 0.5;
-    let same = |f: fn(&Pos2) -> f32| path.iter().all(|p| f(p) == f(&path[0]));
-    if same(|p| p.x) {
-        let (at, width) = span_stroke(vline_span(centre(path[0].x), device), ppp);
-        return (path.iter().map(|p| pos2(at, p.y)).collect(), width);
-    }
-    if same(|p| p.y) {
-        let (at, width) = span_stroke(hline_span(centre(path[0].y), device), ppp);
-        return (path.iter().map(|p| pos2(p.x, at)).collect(), width);
-    }
     let moved = path
         .iter()
-        .map(|p| pos2(centre(p.x) / ppp, centre(p.y) / ppp))
+        .map(|p| {
+            pos2(
+                (p.x * ppp + 1e-3).floor() / ppp,
+                (p.y * ppp + 1e-3).floor() / ppp,
+            )
+        })
         .collect();
-    (moved, device / ppp)
+    (moved, width_px / ppp)
 }
 
 fn snap_all(pts: Vec<Pos2>, painter: &Painter) -> Vec<Pos2> {
@@ -2892,47 +2885,95 @@ pub(crate) fn clamp_label_center(center: f32, lo_edge: f32, hi_edge: f32, half: 
 
 #[cfg(test)]
 mod tests {
+    /// silx draws overlay lines with `GL_LINE_SMOOTH` at `glLineWidth(width * dpi / 72)`
+    /// (GLPlotCurve.py:457, 490): the width is not rounded and the vertex
+    /// sits on the truncated device pixel's boundary. A 1.41 px line at y = 307
+    /// then covers rows 306 and 307 by 0.705 each.
     #[test]
-    fn gl_line_raster_rounds_the_width_to_whole_device_pixels() {
+    fn gl_line_raster_keeps_the_gl_line_width_and_the_pixel_boundary() {
         let line = [pos2(10.4, 0.0), pos2(10.4, 50.0)];
-        // Odd: 1.33 px -> 1, on [10, 11); 3 px -> centred at 10.5.
         assert_eq!(
-            gl_line_raster(&line, 1.33, 1.0),
-            (vec![pos2(10.5, 0.0), pos2(10.5, 50.0)], 1.0)
+            gl_line_raster(&line, 1.411, 1.0),
+            (vec![pos2(10.0, 0.0), pos2(10.0, 50.0)], 1.411)
         );
-        assert_eq!(gl_line_raster(&line, 3.0, 1.0).0[0].x, 10.5);
-        // Even: 4 px -> centred on the pixel edge 10.
+        assert_eq!(gl_line_raster(&line, 0.27, 1.0).1, 0.27);
+        // Device pixels at 2x: the vertex is on a device boundary, the width in logical px.
         assert_eq!(
-            gl_line_raster(&line, 4.0, 1.0),
-            (vec![pos2(10.0, 0.0), pos2(10.0, 50.0)], 4.0)
+            gl_line_raster(&line, 1.5, 2.0),
+            (vec![pos2(10.0, 0.0), pos2(10.0, 50.0)], 0.75)
         );
-        // Under one pixel still draws one.
-        assert_eq!(gl_line_raster(&line, 0.27, 1.0).1, 1.0);
-        // Device pixels at 2x: 1 px logical = 2 device px, even.
-        assert_eq!(
-            gl_line_raster(&line, 1.0, 2.0),
-            (vec![pos2(10.0, 0.0), pos2(10.0, 50.0)], 1.0)
-        );
-    }
-
-    #[test]
-    fn gl_line_raster_lights_a_horizontal_line_one_row_lower_than_a_vertical_one() {
-        // GL's window y is flipped (`hline_span`): at y = 10.4, 4 px light rows
-        // 9..=12 (centre 11), where the vertical case lights columns 8..=11.
-        let line = [pos2(0.0, 10.4), pos2(50.0, 10.4)];
-        assert_eq!(
-            gl_line_raster(&line, 4.0, 1.0),
-            (vec![pos2(0.0, 11.0), pos2(50.0, 11.0)], 4.0)
-        );
-        // Odd widths agree with the vertical case: 3 px light rows 9..=11.
-        assert_eq!(gl_line_raster(&line, 3.0, 1.0).0[0].y, 10.5);
+        let flat = [pos2(0.0, 306.9), pos2(50.0, 306.9)];
+        assert_eq!(gl_line_raster(&flat, 1.411, 1.0).0[0].y, 306.0);
     }
 
     #[test]
     fn gl_line_raster_moves_a_diagonal_on_both_axes() {
         let line = [pos2(1.9, 2.9), pos2(8.2, 9.1)];
         let (moved, _) = gl_line_raster(&line, 1.0, 1.0);
-        assert_eq!(moved, vec![pos2(1.5, 2.5), pos2(8.5, 9.5)]);
+        assert_eq!(moved, vec![pos2(1.0, 2.0), pos2(8.0, 9.0)]);
+    }
+
+    /// The dash pattern is scaled by the unrounded line width (GLPlotCurve.py:422):
+    /// a 1 pt "--" line at 101.6 dpi has 3.7 * 1.411 = 5.22 px dashes.
+    #[test]
+    fn a_dashed_line_scales_its_pattern_by_the_gl_width() {
+        crate::core::items::set_dots_per_inch(101.6);
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_styled_line(
+                ui.painter(),
+                vec![pos2(0.0, 10.0), pos2(100.0, 10.0)],
+                Color32::WHITE,
+                1.0,
+                &LineStyle::Dashed,
+                None,
+            );
+        });
+        crate::core::items::set_dots_per_inch(96.0);
+        let widths: Vec<(f32, f32)> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::LineSegment { points, stroke } => {
+                    Some((points[1].x - points[0].x, stroke.width))
+                }
+                egui::Shape::Path(p) => Some((p.points[1].x - p.points[0].x, p.stroke.width)),
+                _ => None,
+            })
+            .collect();
+        let w = 101.6 / 72.0;
+        assert!((widths[0].0 - 3.7 * w).abs() < 1e-3, "{widths:?}");
+        assert!((widths[0].1 - w).abs() < 1e-3, "{widths:?}");
+    }
+
+    /// A highlighted ROI is drawn at 2 pt (silx `_roi_base.py:251`).
+    #[test]
+    fn a_selected_roi_line_is_two_points_wide() {
+        crate::core::items::set_dots_per_inch(101.6);
+        let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+        let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+        let mut m = crate::core::roi::ManagedRoi::new(Roi::HLine { y: 0.5 });
+        m.selected = true;
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_rois(
+                ui.painter(),
+                &t,
+                std::slice::from_ref(&m),
+                Color32::RED,
+                &Style::new(Color32::WHITE, Color32::from_gray(27), None),
+            )
+        });
+        crate::core::items::set_dots_per_inch(96.0);
+        let widest = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Path(p) => Some(p.stroke.width),
+                _ => None,
+            })
+            .fold(0.0_f32, f32::max);
+        assert!((widest - 2.0 * 101.6 / 72.0).abs() < 1e-3, "{widest}");
     }
 
     use super::*;
