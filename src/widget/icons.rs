@@ -2681,12 +2681,13 @@ mod tests {
             .filter(|quad| quad[0].color.r() < 200)
             .map(|quad| (quad[0].pos, quad[0].color))
             .collect();
-        // The dark pixel is 100/130 of the gradient under it: panel 246 minus
-        // (4 + 7 + 3k) / 4 rows' worth, as silx measured (189 at the top).
+        // The dark pixel is 100/130 of the toolbar gradient under it.
         for dx in [8.0, 11.0] {
             for k in 0..6 {
-                let row = 4 + 7 + 3 * k;
-                let bg = 246 - (row / 4) as u8;
+                let row = crate::widget::high_level::TOOLBAR_BUTTON_TOP + 7.0 + 3.0 * k as f32;
+                let bg =
+                    crate::widget::high_level::toolbar_gradient_color(Color32::from_gray(246), row)
+                        .r();
                 let want = (
                     egui::pos2(cell_x + dx, rects.0.min.y + 7.0 + 3.0 * k as f32),
                     Color32::from_gray((f32::from(bg) * 100.0 / 130.0).round() as u8),
