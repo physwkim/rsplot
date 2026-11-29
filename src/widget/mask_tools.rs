@@ -497,29 +497,61 @@ const QT_LAYOUT_SPACING: f32 = 6.0;
 /// pitch where neighbours sit 25 px apart).
 const FRAMED_GROUP_GAP: f32 = 7.0;
 
+/// Layout margins of the mask panel (`QVBoxLayout` m=9), all round.
+const PANEL_MARGIN: f32 = 9.0;
+
+/// Row heights Qt gives the widgets in silx's group boxes (qtgeom hints):
+/// tool-button rows, push buttons and line edits, spin boxes, and the
+/// Display slider with its two caption lines.
+const TOOL_ROW: f32 = 23.0;
+const PUSH_ROW: f32 = 25.0;
+const DISPLAY_SLIDER_ROW: f32 = 17.0;
+const DISPLAY_CAPTION_ROW: f32 = 14.0;
+const DISPLAY_ROWS: f32 = DISPLAY_SLIDER_ROW + QT_LAYOUT_SPACING + DISPLAY_CAPTION_ROW;
+
+/// A Fusion `QGroupBox`'s `sizeHint` height: its rows with the layout's 6 px
+/// between them, 32 px above the first (margin and title) and 12 below the last.
+fn group_box_hint_height(rows: &[f32]) -> f32 {
+    let gaps = rows.len().saturating_sub(1) as f32 * QT_LAYOUT_SPACING;
+    32.0 + rows.iter().sum::<f32>() + gaps + 12.0
+}
+
 /// The mask panel's `sizeHint` width: its widest row, the seven action buttons
 /// (24 px each, [`FRAMED_BUTTON_GAP`] apart and a further [`FRAMED_GROUP_GAP`]
 /// between the Load/Save, Undo/Redo and Invert/Clear groups), plus the group
-/// box's 24 px of margin and frame and the panel's own 9 px layout margins.
-/// The height is left to the dock.
-pub(crate) fn panel_width_hint() -> f32 {
+/// box's 24 px of margin and frame and the panel's own layout margins.
+fn panel_width() -> f32 {
     7.0 * 24.0
         + 4.0 * FRAMED_BUTTON_GAP
         + 2.0 * (FRAMED_BUTTON_GAP + FRAMED_GROUP_GAP)
         + 24.0
-        + 18.0
+        + 2.0 * PANEL_MARGIN
+}
+
+/// The mask panel's `sizeHint` height: the Mask, Draw tools, Threshold and
+/// Other tools group boxes' hints, the layout's 6 px between them, and the
+/// panel's margins.
+fn panel_height() -> f32 {
+    let groups = [
+        group_box_hint_height(&[TOOL_ROW, SPIN_SLOT, DISPLAY_ROWS]),
+        group_box_hint_height(&[TOOL_ROW]),
+        group_box_hint_height(&[TOOL_ROW, PUSH_ROW, PUSH_ROW]),
+        group_box_hint_height(&[PUSH_ROW]),
+    ];
+    groups.iter().sum::<f32>() + (groups.len() - 1) as f32 * QT_LAYOUT_SPACING + 2.0 * PANEL_MARGIN
+}
+
+/// The mask panel's `sizeHint`, which sizes its dock.
+pub(crate) fn panel_hint() -> egui::Vec2 {
+    egui::vec2(panel_width(), panel_height())
 }
 
 /// The mask panel's own layout margins around its group boxes (the dock adds
-/// none): 10 px left and 9 px right, as measured on silx's dock.
+/// none): 9 px at the sides. The 9 px above and below are already drawn by the
+/// dock's title bar and [`group_box`]'s own top, so only the hint counts them.
 pub(crate) fn panel_margins<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::NONE
-        .inner_margin(egui::Margin {
-            left: 10,
-            right: 9,
-            top: 0,
-            bottom: 0,
-        })
+        .inner_margin(egui::Margin::symmetric(PANEL_MARGIN as i8, 0))
         .show(ui, add)
         .inner
 }
@@ -803,16 +835,38 @@ pub(crate) fn form_row<R>(
     height: f32,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let slot = egui::vec2(ui.available_width(), height);
-    ui.allocate_ui_with_layout(slot, egui::Layout::left_to_right(egui::Align::Center), add)
-        .inner
+    // The row takes exactly its Qt height, whatever its widgets measure, and
+    // its cells sit the layout's 6 px apart.
+    let (_, slot) = ui.allocate_space(egui::vec2(ui.available_width(), height));
+    let mut row = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(slot)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    row.spacing_mut().item_spacing.x = QT_LAYOUT_SPACING;
+    add(&mut row)
+}
+
+/// Qt's rich-text `<small>`: the base font's point size scaled by 0.8 and
+/// rounded to a whole point (9 pt, 12 px -> 7 pt, 9.33 px), returned in px.
+fn qt_small_px(body_px: f32) -> f32 {
+    const PX_PER_PT: f32 = 4.0 / 3.0;
+    (body_px / PX_PER_PT * 0.8).round().max(1.0) * PX_PER_PT
+}
+
+/// A form row's caption: Qt's `QLabel::sizeHint` width is the text advance in
+/// whole pixels, so the field after it starts a whole number of pixels on.
+pub(crate) fn form_caption(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let response = ui.label(text);
+    ui.add_space(response.rect.width().round() - response.rect.width());
+    response
 }
 
 /// silx `levelSpinBox` row (`_BaseMaskToolsWidget.py:588`): returns whether
 /// `level` changed.
 pub(crate) fn level_row(ui: &mut egui::Ui, level: &mut u8) -> bool {
     form_row(ui, SPIN_SLOT, |ui| {
-        let caption = ui.label("Mask level:");
+        let caption = form_caption(ui, "Mask level:");
         spin_box(
             ui,
             level,
@@ -833,7 +887,7 @@ pub(crate) fn pencil_rows(ui: &mut egui::Ui, size: &mut u32) {
     const TIP: &str =
         "Set pencil drawing tool size in pixels of the image on which to make the mask.";
     form_row(ui, SPIN_SLOT, |ui| {
-        let caption = ui.label("Pencil size:");
+        let caption = form_caption(ui, "Pencil size:");
         let spec = SpinSpec {
             range: 1..=1024u32,
             decimals: None,
@@ -953,33 +1007,30 @@ pub(crate) fn fusion_slider<N: egui::emath::Numeric>(
 pub(crate) fn display_rows(ui: &mut egui::Ui, alpha: &mut f32) -> bool {
     let mut changed = false;
     let mut label_width = 0.0;
-    ui.horizontal(|ui| {
-        label_width = ui.label("Display:").rect.width() + ui.spacing().item_spacing.x;
+    form_row(ui, DISPLAY_SLIDER_ROW, |ui| {
+        label_width =
+            form_caption(ui, "Display:").rect.width().round() + ui.spacing().item_spacing.x;
         ui.spacing_mut().slider_width = ui.available_width();
         changed = fusion_slider(ui, alpha, 0.3..=1.0, Some(0.1))
             .on_hover_text("Set the transparency of the mask display")
             .changed();
     });
-    // The labels sit under the slider's two ends (grid columns 1 and 3), in a
-    // 12 px row 9 px below the slider's.
-    ui.add_space(1.0);
-    ui.scope(|ui| {
-        ui.spacing_mut().interact_size.y = 12.0;
-        ui.horizontal(|ui| {
-            ui.add_space(label_width);
-            // `<small><b>`: Qt's rich-text `<small>` scales the base font by 0.8.
-            let body = egui::TextStyle::Body.resolve(ui.style()).size;
-            let font = crate::widget::plot_font::bold_font_id(ui.ctx(), body * 0.8);
-            let caption = |t| egui::RichText::new(t).font(font.clone());
-            ui.label(caption("Transparent"));
-            let opaque = ui
-                .painter()
-                .layout_no_wrap("Opaque".into(), font.clone(), egui::Color32::WHITE)
-                .size()
-                .x;
-            ui.add_space((ui.available_width() - opaque).max(0.0));
-            ui.label(caption("Opaque"));
-        });
+    // The labels sit under the slider's two ends (grid columns 1 and 3), in
+    // their own 14 px grid row.
+    ui.add_space(QT_LAYOUT_SPACING - ui.spacing().item_spacing.y);
+    form_row(ui, DISPLAY_CAPTION_ROW, |ui| {
+        ui.add_space(label_width);
+        let body = egui::TextStyle::Body.resolve(ui.style()).size;
+        let font = crate::widget::plot_font::bold_font_id(ui.ctx(), qt_small_px(body));
+        let caption = |t| egui::RichText::new(t).font(font.clone());
+        ui.label(caption("Transparent"));
+        let opaque = ui
+            .painter()
+            .layout_no_wrap("Opaque".into(), font.clone(), egui::Color32::WHITE)
+            .size()
+            .x;
+        ui.add_space((ui.available_width() - opaque).max(0.0));
+        ui.label(caption("Opaque"));
     });
     changed
 }
@@ -1720,13 +1771,13 @@ impl MaskToolsWidget {
             let mode = self.threshold_mode;
             if mode.shows_min() {
                 form_row(ui, 25.0, |ui| {
-                    ui.label("Min:");
+                    form_caption(ui, "Min:");
                     float_edit(ui, "threshold_min", &mut self.threshold_min);
                 });
             }
             if mode.shows_max() {
                 form_row(ui, 25.0, |ui| {
-                    ui.label("Max:");
+                    form_caption(ui, "Max:");
                     float_edit(ui, "threshold_max", &mut self.threshold_max);
                 });
             }
@@ -3674,7 +3725,8 @@ mod tests {
         assert!(v[4] > v[2] && v[4] < v[3], "{v:?}");
     }
 
-    /// `<small>` is 0.8 of the base font, whatever the host's Body size is.
+    /// `<small>` is 0.8 of the base font's point size, rounded to whole points,
+    /// whatever the host's Body size is.
     #[test]
     fn transparency_captions_are_the_body_size_times_point_eight() {
         use egui_kittest::kittest::Queryable;
@@ -5684,5 +5736,63 @@ mod tests {
             Some(egui::pos2(20.0, 20.0))
         );
         assert_eq!(pencil_preview_cursor(None, area, true), None);
+    }
+}
+
+#[cfg(test)]
+mod panel_hint_tests {
+    use super::*;
+    use egui_kittest::Harness;
+
+    /// qtgeom mask_tools.txt: the four group boxes' hints (Mask, Draw tools,
+    /// Threshold, Other tools) and the panel's `hint=230x443` follow from rows.
+    #[test]
+    fn the_panel_hint_is_the_group_boxes_with_spacing_and_margins() {
+        assert_eq!(
+            group_box_hint_height(&[TOOL_ROW, SPIN_SLOT, DISPLAY_ROWS]),
+            142.0
+        );
+        assert_eq!(group_box_hint_height(&[TOOL_ROW]), 67.0);
+        assert_eq!(
+            group_box_hint_height(&[TOOL_ROW, PUSH_ROW, PUSH_ROW]),
+            129.0
+        );
+        assert_eq!(group_box_hint_height(&[PUSH_ROW]), 69.0);
+        assert_eq!(panel_hint(), egui::vec2(230.0, 443.0));
+    }
+
+    /// Each rendered group box is its hint plus the 3 px of the layout's gap
+    /// that its frame draws (the host's 3 px item spacing makes the 6 px pitch).
+    #[test]
+    fn rendered_group_boxes_follow_their_rows() {
+        let out = std::rc::Rc::new(std::cell::Cell::new([0.0f32; 4]));
+        let o = out.clone();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(300.0, 600.0))
+            .build_ui(move |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let mut w = MaskToolsWidget::new(4, 4);
+                let y0 = ui.cursor().min.y;
+                group_box(ui, "Mask", |ui| {
+                    w.show_mask_actions(ui);
+                    level_row(ui, &mut w.level);
+                    let mut alpha = w.alpha;
+                    display_rows(ui, &mut alpha);
+                });
+                let y1 = ui.cursor().min.y;
+                group_box(ui, "Draw tools", |ui| {
+                    draw_tool_rows(ui, &mut w.active_tool, &mut w.mask_state, true);
+                });
+                let y2 = ui.cursor().min.y;
+                w.show_threshold_group(ui, &[], false, (0.0, 1.0));
+                let y3 = ui.cursor().min.y;
+                group_box(ui, "Other tools", |ui| {
+                    column_push_button(ui, "Mask not finite values", false, "");
+                });
+                let y4 = ui.cursor().min.y;
+                o.set([y1 - y0, y2 - y1, y3 - y2, y4 - y3]);
+            });
+        h.run();
+        assert_eq!(out.get(), [145.0, 70.0, 132.0, 72.0]);
     }
 }

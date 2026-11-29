@@ -10777,6 +10777,13 @@ impl PlotWidget {
         self.roi_manager = std::mem::take(&mut self.roi_manager).with_single_shot(single_shot);
     }
 
+    /// The ROI manager this plot owns (what [`Self::show_roi_manager`] draws):
+    /// a host docking it asks its
+    /// [`size_hint`](crate::widget::roi_manager::RoiManagerWidget::size_hint).
+    pub fn roi_manager(&self) -> &crate::widget::roi_manager::RoiManagerWidget {
+        &self.roi_manager
+    }
+
     /// Show a compact ROI manager panel in silx's dock order: the
     /// `CreateRoiModeAction` toolbar, a `RoiModeSelectorAction` for the current
     /// ROI, the
@@ -13681,7 +13688,7 @@ impl Plot2D {
             id,
             "Mask",
             None,
-            egui::vec2(crate::widget::mask_tools::panel_width_hint(), 0.0),
+            crate::widget::mask_tools::panel_hint(),
             |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     crate::widget::mask_tools::panel_margins(ui, |ui| {

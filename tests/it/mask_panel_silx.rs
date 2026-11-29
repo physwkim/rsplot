@@ -279,15 +279,15 @@ fn display_slider_groove_is_filled_blue_left_of_the_handle() {
 #[test]
 fn transparency_captions_are_silx_sized_bold_text() {
     let (mut h, _) = plot2d();
-    // silx's 61 px is its 11.25 px base font x 0.8 (`<small>`).
+    // silx's 9 pt (12 px) base font: `<small>` is 7 pt, hints 62 and 40 px.
     h.ctx.global_style_mut(|s| {
-        s.text_styles.get_mut(&egui::TextStyle::Body).unwrap().size = 11.25;
+        s.text_styles.get_mut(&egui::TextStyle::Body).unwrap().size = 12.0;
     });
     h.run();
     let t = h.get_by_label("Transparent").rect().width();
     let o = h.get_by_label("Opaque").rect().width();
-    assert!((t - 61.2).abs() < 1.5, "Transparent {t}");
-    assert!((o - 39.1).abs() < 1.5, "Opaque {o}");
+    assert!((t - 62.0).abs() < 2.0, "Transparent {t}");
+    assert!((o - 40.0).abs() < 2.0, "Opaque {o}");
 }
 
 /// silx `QGroupBox` (Fusion, measured on its 230 px dock): the title box sits
@@ -311,7 +311,10 @@ fn group_boxes_are_spaced_as_silx_and_the_dock_has_a_title() {
     let masks: Vec<_> = h.get_all_by_label("Mask").map(|n| n.rect()).collect();
     assert_eq!(masks.len(), 2, "dock title and group title: {masks:?}");
     assert!(
-        (masks[1].min.y - masks[0].min.y - 29.0).abs() < 2.0,
+        // Qt: the dock title's font box starts 2 px into the bar (y 41), the
+        // group title's at the group top (y 67), 26 px for Qt's 14 px lines;
+        // egui's 15 px lines add one.
+        (masks[1].min.y - masks[0].min.y - 27.0).abs() < 1.0,
         "{masks:?}"
     );
 }
@@ -362,6 +365,12 @@ fn mask_level_spin_box_is_qt_size_hint_wide_and_24_high_with_left_text() {
         .filter(|&x| near(img.get_pixel(x, y).0))
         .collect();
     let (left, right) = (*cols.first().unwrap(), *cols.last().unwrap());
+    // qtgeom: the spin box starts 89 px into the dock (label 62 + 6 spacing
+    // after the group's 21 px).
+    assert_eq!(
+        left as f32 - (h.get_by_label("Close").rect().max.x + 5.0 - 230.0),
+        89.0
+    );
     // Qt: advance("255 ") + 2 + 22 = 48 in Noto Sans 12 px; egui's font adds 1.
     assert!((47..=49).contains(&(right - left + 1)), "{cols:?}");
     assert!(spin.min.x - (left as f32) <= 9.0, "{spin:?} {left}");
@@ -522,9 +531,9 @@ fn display_slider_handle_is_a_14_px_white_rounded_box() {
     );
 }
 
-/// silx's group frames sit 10 px from the dock contents' left edge and 10 px
-/// from the right one (measured on silx's 1000 px window: strokes at x = 780
-/// and 990 for a dock whose title buttons end at 995).
+/// silx's group frames sit 9 px from the dock contents' left edge and 10 px
+/// from the right one (qtgeom: group x=9 w=212 in the 230 px MaskToolsWidget,
+/// whose layout margins are 9; the right stroke is the group's last pixel).
 #[test]
 fn group_frames_keep_silx_insets_in_the_dock() {
     let (mut h, _) = plot2d();
@@ -541,7 +550,7 @@ fn group_frames_keep_silx_insets_in_the_dock() {
         .collect();
     assert_eq!(
         (cols[0], *cols.last().unwrap()),
-        (right_edge - 230.0 + 10.0, right_edge - 10.0),
+        (right_edge - 230.0 + 9.0, right_edge - 10.0),
         "{cols:?}"
     );
 }
@@ -594,7 +603,9 @@ fn level_and_display_rows_follow_silx_offsets() {
         .unwrap()
         .rect();
     let x = spin.min.x as u32 + 3;
-    let rows: Vec<u32> = (60..img.height())
+    // Only below the toolbar: its disabled buttons draw the same edge colour.
+    let buttons_bottom = h.get_by_label("Load mask from file").rect().max.y as u32;
+    let rows: Vec<u32> = (buttons_bottom..img.height())
         .filter(|&y| img.get_pixel(x, y).0[..3] == outline)
         .collect();
     let (spin_top, spin_bottom) = (rows[0], rows[1]);
@@ -610,7 +621,6 @@ fn level_and_display_rows_follow_silx_offsets() {
             i32::from(p[2]) - i32::from(p[0]) > 60
         })
         .unwrap_or_else(|| panic!("{rows:?} {slider:?} {sx} {spin:?}"));
-    let buttons_bottom = h.get_by_label("Load mask from file").rect().max.y as u32;
     assert_eq!(spin_bottom - spin_top, 23, "{rows:?}");
     assert_eq!(
         (spin_top - buttons_bottom, groove - spin_bottom),
@@ -700,4 +710,24 @@ fn a_disabled_mask_panel_has_text_190() {
         .unwrap();
     // 190 text, lightened by glyph antialiasing; egui's fade would reach ~130.
     assert!((190..=205).contains(&darkest), "{darkest}");
+}
+
+/// The Mask group's frame spans its rows' Qt hints: 142 px of group box less
+/// the 20 px above the frame, 122 rows (qtgeom: frame rows 87-208). The slider
+/// row's widgets measure more than Qt's 17 px, but the row keeps its slot.
+#[test]
+fn mask_group_frame_is_122_rows_tall() {
+    let (mut h, _) = plot2d();
+    let img = h.render().expect("render");
+    let bg = h.ctx.global_style().visuals.panel_fill;
+    let f = |v: u8| ((u32::from(v) * 215 + 119) / 239).min(255) as u8;
+    let outline = [f(bg.r()), f(bg.g()), f(bg.b())];
+    // A column just inside the frame's left edge crosses only the top and
+    // bottom edges.
+    let x = (h.get_by_label("Close").rect().max.x + 5.0 - 230.0 + 9.0 + 6.0) as u32;
+    let top = h.get_by_label("Float").rect().min.y as u32;
+    let edges: Vec<u32> = (top..top + 200)
+        .filter(|&y| img.get_pixel(x, y).0[..3] == outline)
+        .collect();
+    assert_eq!(edges[1] - edges[0] + 1, 122, "{edges:?}");
 }

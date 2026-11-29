@@ -63,8 +63,8 @@ fn the_dock_fill_is_the_visuals_panel_fill() {
     h.run();
     let img = h.render().expect("headless wgpu render");
     let close = h.get_by_label("Close").rect();
-    // Inside the close button's 2 px shrunk face is the dock fill.
-    let p = img.get_pixel((close.min.x + 4.0) as u32, (close.min.y + 4.0) as u32);
+    // The title bar between the float and close buttons is the dock fill.
+    let p = img.get_pixel((close.min.x - 5.0) as u32, (close.min.y + 4.0) as u32);
     assert_eq!([p[0], p[1], p[2]], [100; 3]);
 }
 
@@ -133,4 +133,50 @@ fn a_dock_opens_at_its_content_hint_plus_handle_with_the_content_at_its_edge() {
     let (before, after, label_x, left) = *seen.borrow();
     assert_eq!(before - after, 325.0 + 6.0);
     assert_eq!(label_x, left, "the content starts at the dock's left edge");
+}
+
+/// The title buttons' frames and the splitter handle's dots are single pixels;
+/// they must reach the screen (qtgeom: float/close frames at the dock's right).
+#[test]
+fn the_title_buttons_and_the_handle_are_drawn() {
+    let (mut h, _) = plot2d();
+    let img = h.render().expect("render");
+    let panel = h.ctx.global_style().visuals.panel_fill.r();
+    let close = h.get_by_label("Close").rect();
+    let (x, y) = (close.min.x as u32, close.min.y as u32);
+    // The frame's top edge is a run of g(186) pixels between lighter corners.
+    assert_eq!(img.get_pixel(x + 4, y).0[0], 186, "close frame top edge");
+    assert_ne!(img.get_pixel(x + 4, y + 4).0[0], panel, "close icon");
+    let float = h.get_by_label("Float").rect();
+    assert_eq!(
+        img.get_pixel(float.min.x as u32 + 4, float.min.y as u32).0[0],
+        186
+    );
+    // The handle's dark dots (187) sit 3 px inside the dock's left edge.
+    let dock_left = float.min.x as u32 - 200;
+    let dark = (0..img.height())
+        .filter(|&y| (dock_left..dock_left + 8).any(|x| img.get_pixel(x, y).0[0] == 187))
+        .count();
+    assert_eq!(dark, 6, "six dark handle dots");
+}
+
+/// Qt centres the title's capitals in the 19 px title rect: for the 12 px base font (silx's 9 pt, qtgeom) "Mask" ink
+/// ends on row 13 of the dock (silx rows 44-52 from a dock top of 39).
+#[test]
+fn the_title_text_sits_on_qts_baseline() {
+    let (mut h, _) = plot2d();
+    h.ctx.all_styles_mut(|s| {
+        s.text_styles.get_mut(&egui::TextStyle::Body).unwrap().size = 12.0;
+    });
+    h.run();
+    let img = h.render().expect("render");
+    let title = h.get_all_by_label("Mask").next().unwrap().rect();
+    let top = title.min.y.floor() as u32;
+    let ink: Vec<u32> = (top..top + 22)
+        .filter(|&y| {
+            (title.min.x as u32..title.max.x as u32).any(|x| img.get_pixel(x, y).0[0] < 150)
+        })
+        .collect();
+    let bar_top = h.get_by_label("Float").rect().min.y - 4.0;
+    assert_eq!(*ink.last().unwrap() as f32 - bar_top, 13.0, "{ink:?}");
 }
