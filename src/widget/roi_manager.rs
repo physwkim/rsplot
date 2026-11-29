@@ -812,7 +812,8 @@ impl RegionOfInterestTableWidget {
             rule,
             frame.min.x..frame.max.x,
         ));
-        // Column lines run through the rows only, not the empty viewport.
+        // Column lines run through the rows only, below the header's bottom
+        // line and not into the empty viewport.
         let rows_bottom = row_end
             .last()
             .copied()
@@ -820,7 +821,10 @@ impl RegionOfInterestTableWidget {
             .min(frame.max.y);
         for &x in &separators {
             shapes.push(egui::Shape::line_segment(
-                [egui::pos2(x + 0.5, rule), egui::pos2(x + 0.5, rows_bottom)],
+                [
+                    egui::pos2(x + 0.5, header_bottom),
+                    egui::pos2(x + 0.5, rows_bottom),
+                ],
                 grid,
             ));
         }
@@ -2190,7 +2194,7 @@ mod tests {
                 "{font:?}"
             );
             for p in lines(GRID_COLOR).filter(|p| p[0].x == p[1].x) {
-                assert_eq!((p[0].y, p[1].y), (rule[0], ends[1]), "{font:?}");
+                assert_eq!((p[0].y, p[1].y), (rows_start, ends[1]), "{font:?}");
             }
             let mut buttons: Vec<egui::Rect> = meshes
                 .into_iter()
@@ -2204,6 +2208,50 @@ mod tests {
             }
         }
         assert_ne!(header_heights[0], header_heights[1], "{header_heights:?}");
+    }
+
+    /// `QTableView` draws its grid in the viewport, under the header: the
+    /// header's bottom line runs unbroken across the sections and the column
+    /// lines start on the pixel row below it.
+    #[test]
+    fn column_lines_start_under_the_header_line() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        let mut plot = PlotWidget::new(&rs, 0);
+        plot.add_roi(rect_roi());
+        let size = egui::vec2(400.0, 120.0);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(size)
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+            .build_ui(move |ui| RegionOfInterestTableWidget::ui(ui, &mut plot));
+        harness
+            .ctx
+            .set_visuals(crate::widget::palette::fusion_visuals());
+        harness.run();
+        let image = harness.render().unwrap();
+        let gray = |x: u32, y: u32| image.get_pixel(x, y).0[0];
+        // The harness frames the ui with an 8 px margin; the table's frame
+        // is the ui's first pixel column and row.
+        let viewport = 9..(size.x as u32 - 9);
+        let rule_color = icons::scaled(
+            crate::widget::palette::fusion_visuals().panel_fill,
+            100,
+            140,
+        )
+        .r();
+        let rule = (9..size.y as u32)
+            .find(|&y| gray(viewport.start, y) == rule_color)
+            .expect("header bottom line");
+        let broken: Vec<_> = viewport
+            .clone()
+            .filter(|&x| gray(x, rule).abs_diff(rule_color) > 2)
+            .collect();
+        assert_eq!(broken, [], "header bottom line {rule}");
+        let columns = viewport.filter(|&x| gray(x, rule + 1) < 250).count();
+        assert_eq!(columns, RegionOfInterestTableWidget::HEADERS.len() - 1);
     }
 
     /// silx's table leaves `alternatingRowColors` off, so every row lies on
