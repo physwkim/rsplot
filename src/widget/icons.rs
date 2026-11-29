@@ -169,6 +169,8 @@ icon_table!(
     "colormap-norm-sqrt",
     "dialog-close",
     "dialog-reset",
+    "toolbar-ext-h",
+    "toolbar-ext-h-flipped",
 );
 
 pub(crate) fn svg_source(name: &str) -> Option<&'static str> {
@@ -416,37 +418,53 @@ pub(crate) fn tool_button_size(icon_px: f32) -> egui::Vec2 {
     vec2(icon_px, icon_px) + BUTTON_PAD
 }
 
+/// What names a button, as Qt keeps `accessibleName` apart from `toolTip`.
+/// A `&str` is both.
+#[derive(Clone, Copy)]
+pub(crate) struct ButtonText<'a> {
+    pub name: &'a str,
+    pub tooltip: Option<&'a str>,
+}
+
+impl<'a> From<&'a str> for ButtonText<'a> {
+    fn from(text: &'a str) -> Self {
+        Self {
+            name: text,
+            tooltip: Some(text),
+        }
+    }
+}
+
+impl<'a> From<&'a String> for ButtonText<'a> {
+    fn from(text: &'a String) -> Self {
+        text.as_str().into()
+    }
+}
+
 /// An icon-only button, as a silx toolbar/`QToolButton`: `checked` is a
 /// background highlight, `!enabled` paints the Qt disabled pixmap.
-pub(crate) fn icon_button(
+pub(crate) fn icon_button<'a>(
     ui: &mut Ui,
     name: &'static str,
     checked: bool,
     enabled: bool,
-    tooltip: &str,
+    text: impl Into<ButtonText<'a>>,
 ) -> egui::Response {
-    icon_button_sized(ui, name, TOOLBAR_ICON_PX, checked, enabled, tooltip)
+    icon_button_sized(ui, name, TOOLBAR_ICON_PX, checked, enabled, text)
 }
 
 /// [`icon_button`] with an explicit icon size (silx `setIconSize`).
-pub(crate) fn icon_button_sized(
+pub(crate) fn icon_button_sized<'a>(
     ui: &mut Ui,
     name: &'static str,
     icon_px: f32,
     checked: bool,
     enabled: bool,
-    tooltip: &str,
+    text: impl Into<ButtonText<'a>>,
 ) -> egui::Response {
-    icon_button_with(
-        ui,
-        icon_px,
-        checked,
-        enabled,
-        tooltip,
-        |ui, rect, mode, _| {
-            paint_icon(ui, rect, name, mode);
-        },
-    )
+    icon_button_with(ui, icon_px, checked, enabled, text, |ui, rect, mode, _| {
+        paint_icon(ui, rect, name, mode);
+    })
 }
 
 /// Scales each channel by `num/den` (Qt `QColor::darker(den/num*100)` /
@@ -595,6 +613,7 @@ pub(crate) fn push_button_width(content: f32) -> f32 {
 /// before the text); a `darker(140)` outline over a gradient 253 to 237, or the
 /// sunken fill of a checked or pressed button. The default button's outline is
 /// the highlight colour darkened (38, 112, 158) and its gradient leans blue.
+/// With an icon and no text it is 34x24, its `sizeHint` then.
 pub(crate) fn push_button(
     ui: &mut Ui,
     text: &str,
@@ -628,8 +647,16 @@ pub(crate) fn push_button_sized(
         0.0
     };
     let advance = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text);
-    let content = icon_w + advance;
-    let size = vec2(push_button_width(content).max(min_width.ceil()), 25.0);
+    // `QPushButton::sizeHint` keeps the 80 px minimum for a button with text;
+    // a lone icon takes its 4 px gap in the size but is centred without it.
+    let bare = icon.is_some() && text.is_empty();
+    let content = if bare { ICON_PX } else { icon_w + advance };
+    let size = if bare {
+        vec2(icon_w + 14.0, 24.0)
+    } else {
+        vec2(push_button_width(content), 25.0)
+    };
+    let size = vec2(size.x.max(min_width.ceil()), size.y);
     let sense = if enabled {
         egui::Sense::click()
     } else {
@@ -701,15 +728,15 @@ pub(crate) fn centred_line(
 
 /// The shared button frame: size, hover/checked highlight, disabled mode and
 /// tooltip. `paint` draws the content into the icon rect (mode, foreground).
-pub(crate) fn icon_button_with(
+pub(crate) fn icon_button_with<'a>(
     ui: &mut Ui,
     icon_px: f32,
     checked: bool,
     enabled: bool,
-    tooltip: &str,
+    text: impl Into<ButtonText<'a>>,
     paint: impl FnOnce(&Ui, Rect, IconMode, Color32),
 ) -> egui::Response {
-    icon_button_core(ui, icon_px, false, checked, enabled, tooltip, paint)
+    icon_button_core(ui, icon_px, false, checked, enabled, text.into(), paint)
 }
 
 /// A `QToolButton` outside a toolbar: Fusion draws it with its frame at rest
@@ -728,7 +755,7 @@ pub(crate) fn framed_icon_button(
         true,
         checked,
         enabled,
-        tooltip,
+        tooltip.into(),
         |ui, rect, mode, _| {
             paint_icon(ui, rect, name, mode);
         },
@@ -745,7 +772,7 @@ fn icon_button_core(
     framed: bool,
     checked: bool,
     enabled: bool,
-    tooltip: &str,
+    text: ButtonText<'_>,
     paint: impl FnOnce(&Ui, Rect, IconMode, Color32),
 ) -> egui::Response {
     let enabled = enabled && ui.is_enabled();
@@ -755,11 +782,12 @@ fn icon_button_core(
         egui::Sense::hover()
     };
     let (rect, response) = ui.allocate_exact_size(tool_button_size(icon_px), sense);
-    let response = response
-        .on_hover_text(tooltip)
-        .on_disabled_hover_text(tooltip);
+    let response = match text.tooltip {
+        Some(tip) => response.on_hover_text(tip).on_disabled_hover_text(tip),
+        None => response,
+    };
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, checked, tooltip)
+        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, checked, text.name)
     });
     if ui.is_rect_visible(rect) {
         let visuals = ui.style().interact_selectable(&response, checked);
@@ -792,14 +820,14 @@ fn icon_button_core(
 /// `InstantPopup`: Fusion draws the down arrow inside the button's bottom-right
 /// corner (`QFusionStyle::drawComplexControl`, `PM_MenuButtonIndicator` 12:
 /// a 6x6 cell at `(right - 7, height - 8)` holding the arrow).
-pub(crate) fn popup_icon_button(
+pub(crate) fn popup_icon_button<'a>(
     ui: &mut Ui,
     name: &'static str,
     checked: bool,
     enabled: bool,
-    tooltip: &str,
+    text: impl Into<ButtonText<'a>>,
 ) -> egui::Response {
-    let response = icon_button(ui, name, checked, enabled, tooltip);
+    let response = icon_button(ui, name, checked, enabled, text);
     paint_menu_indicator(ui, &response, enabled);
     response
 }
@@ -1327,9 +1355,8 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
     response
 }
 
-/// A read-only `QLineEdit` in Qt Fusion, measured over window 239: a 25 px
-/// high box outlined at `darker(140)`, white with a 237 row under the top
-/// outline, the text as far in as a `QLineEdit`'s.
+/// A read-only `QLineEdit` in Qt Fusion: the line edit frame, the text as far
+/// in as a `QLineEdit`'s.
 pub(crate) fn read_only_line_edit(ui: &mut Ui, text: &str, width: f32) -> egui::Response {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
@@ -1343,18 +1370,11 @@ pub(crate) fn read_only_line_edit(ui: &mut Ui, text: &str, width: f32) -> egui::
     if ui.is_rect_visible(rect) {
         let bg = ui.visuals().panel_fill;
         let painter = ui.painter();
-        painter.rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
-        painter.rect_filled(
-            Rect::from_min_size(rect.min + vec2(2.0, 1.0), vec2(width - 4.0, 1.0)),
-            0.0,
-            scaled(bg, 237, 239),
-        );
-        painter.rect_stroke(
+        painter.add(fusion_paint::line_edit_frame(
             rect,
-            2.0,
-            egui::Stroke::new(1.0, scaled(bg, 100, 140)),
-            egui::StrokeKind::Inside,
-        );
+            bg,
+            ui.visuals().extreme_bg_color,
+        ));
         let color = ui.visuals().text_color();
         let galley = painter.layout_no_wrap(
             text.to_owned(),
@@ -2306,6 +2326,29 @@ mod tests {
         assert_eq!(text - rect.min, vec2(3.0, want.1));
     }
 
+    /// A button's accessible name and its hover tooltip are separate: a
+    /// `&str` is both, and a name without a tooltip shows nothing on hover.
+    #[test]
+    fn a_buttons_accessible_name_needs_no_tooltip() {
+        use egui_kittest::kittest::Queryable;
+        let named = ButtonText {
+            name: "Print preview",
+            tooltip: None,
+        };
+        // The button, and the tooltip when one shows.
+        for (text, labelled) in [("Print preview".into(), 2), (named, 1)] {
+            let mut h = egui_kittest::Harness::new_ui(move |ui| {
+                popup_icon_button(ui, "document-print", false, true, text);
+            });
+            h.get_by_label("Print preview").hover();
+            // Past egui's tooltip delay.
+            for _ in 0..8 {
+                h.step();
+            }
+            assert_eq!(h.query_all_by_label("Print preview").count(), labelled);
+        }
+    }
+
     #[test]
     fn a_plain_icon_button_has_no_arrow() {
         let (_, found) = arrows(|ui| icon_button(ui, "plot-symbols", false, true, "t"));
@@ -2620,6 +2663,59 @@ mod tests {
         .unwrap();
         let bristle = reset.pixels[12 * 16 + 8];
         assert!(bristle.r() > 180 && bristle.b() < 120, "{bristle:?}");
+    }
+
+    /// `SP_ToolBarHorizontalExtensionButton` (qcommonstyle.cpp:6052-6054) on a
+    /// `QPushButton` with no text: 34x24, the 16x10 pixmap at (9, 7). The rows
+    /// are Qt's pixmap alphas in tenths.
+    #[test]
+    fn an_icon_only_push_button_shows_qts_extension_arrows() {
+        let image = rasterize(
+            "toolbar-ext-h",
+            16,
+            false,
+            IconMode::Normal,
+            [239; 3],
+            icon_options(),
+        )
+        .expect("icon");
+        let qt = [
+            "...470...0660...",
+            "...4#60..06#4...",
+            "...06#4...0792..",
+            "....07#3...1991.",
+            ".....1891...2980",
+            ".....1891...2980",
+            "....07#3...1991.",
+            "...06#4...0792..",
+            "...4#60..06#4...",
+            "...470...0660...",
+        ];
+        let tenths = |c: char| match c {
+            '.' => 0,
+            '#' => 10,
+            d => d.to_digit(10).expect("digit") as i32,
+        };
+        for (y, row) in image.pixels.chunks(16).enumerate() {
+            for (x, p) in row.iter().enumerate() {
+                let want = y
+                    .checked_sub(3)
+                    .and_then(|y| qt.get(y))
+                    .map_or(0, |r| tenths(r.as_bytes()[x] as char));
+                let got = i32::from(p.a()) * 10 / 256;
+                assert!((got - want).abs() <= 2, "({x}, {y}): {got} vs {want}");
+            }
+        }
+
+        let mut rects = Vec::new();
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for name in ["toolbar-ext-h", "toolbar-ext-h-flipped"] {
+                rects.push(push_button(ui, "", Some(name), false, false).rect.size());
+            }
+        });
+        out.textures_delta.clear();
+        assert_eq!(rects, [vec2(34.0, 24.0); 2]);
     }
 
     /// An image icon takes the same 16 px box and 4 px gap as a named one, so
@@ -3758,8 +3854,33 @@ mod tests {
         assert!(rasterize("nope", 24, false, IconMode::Normal, BG, icon_options()).is_none());
     }
 
-    /// The checkbox box and the read-only line edit fill with the palette's
-    /// Base role, not a literal white.
+    /// A read-only `QLineEdit` is framed as every `QLineEdit` is.
+    #[test]
+    fn a_read_only_line_edit_is_framed_as_a_line_edit() {
+        let ctx = Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+            ..Default::default()
+        };
+        let mut frame = egui::Shape::Noop;
+        let mut out = ctx.run_ui(input, |ui| {
+            let rect = read_only_line_edit(ui, "t", 100.0).rect;
+            let visuals = ui.visuals();
+            frame =
+                fusion_paint::line_edit_frame(rect, visuals.panel_fill, visuals.extreme_bg_color);
+        });
+        out.textures_delta.clear();
+        let shapes: Vec<&egui::Shape> = out
+            .shapes
+            .iter()
+            .map(|c| &c.shape)
+            .filter(|s| !matches!(s, egui::Shape::Text(_) | egui::Shape::Noop))
+            .collect();
+        assert_eq!(shapes, [&frame]);
+    }
+
+    /// The checkbox box fills with the palette's Base role, not a literal
+    /// white.
     #[test]
     fn base_fill_reads_extreme_bg_color() {
         let base = Color32::from_rgb(10, 200, 30);
@@ -3774,7 +3895,6 @@ mod tests {
         let mut checked = false;
         let mut out = ctx.run_ui(input, |ui| {
             fusion_checkbox(ui, &mut checked, "c");
-            read_only_line_edit(ui, "t", 100.0);
         });
         out.textures_delta.clear();
         let fills: Vec<Color32> = out
@@ -3785,7 +3905,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(fills.iter().filter(|&&f| f == base).count(), 2, "{fills:?}");
+        assert_eq!(fills.iter().filter(|&&f| f == base).count(), 1, "{fills:?}");
         assert!(!fills.contains(&Color32::WHITE), "{fills:?}");
     }
 }

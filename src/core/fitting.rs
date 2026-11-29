@@ -3477,72 +3477,90 @@ fn shift_constraint_reference(constraint: Constraint, offset: usize) -> Constrai
     }
 }
 
-/// The peak part of a [`fit_over_background`] fit: parameter names, start
-/// values and constraints, one entry per parameter.
-struct PeakSeed {
-    names: Vec<String>,
-    p0: Vec<f64>,
-    constraints: Vec<Constraint>,
+/// The rows of silx's parameter table: one name, start value and constraint
+/// per fit parameter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FitSeed {
+    /// Parameter names.
+    pub names: Vec<String>,
+    /// Start values.
+    pub p0: Vec<f64>,
+    /// Constraints; a tie's `reference` is a row of this table.
+    pub constraints: Vec<Constraint>,
 }
 
-/// silx `FitManager.estimate` + `runfit` for one background theory: fit
+impl FitSeed {
+    /// silx `FitManager.estimate`: put the rows of `background`, estimated from
+    /// `y`, ahead of this function seed. Strip and Snip rows are FIXED, the
+    /// others FREE.
+    pub fn over_background(
+        self,
+        background: crate::core::background::BackgroundSetup<'_>,
+        x: &[f64],
+        y: &[f64],
+    ) -> FitSeed {
+        let mut p0 = background.estimate_params(x, y);
+        let nb = p0.len();
+        let code = if background.theory.params_are_fixed() {
+            Constraint::Fixed
+        } else {
+            Constraint::Free
+        };
+        let mut constraints = vec![code; nb];
+        constraints.extend(
+            self.constraints
+                .into_iter()
+                .map(|c| shift_constraint_reference(c, nb)),
+        );
+        p0.extend(self.p0);
+        let mut names = background.theory.param_names();
+        names.extend(self.names);
+        FitSeed {
+            names,
+            p0,
+            constraints,
+        }
+    }
+}
+
+/// silx `FitManager.runfit` for one background theory: fit
 /// `background(x, y, bg_params) + peak_eval(x, peak_params)` in ONE
-/// constrained `leastsq`, the background parameters first.
-///
-/// The Constant / Linear / Polynomial coefficients start at the silx background
-/// estimate and are refined with the peak; Strip and Snip are held FIXED at
-/// their filter settings and depend on the data only (silx `estimate_strip`,
-/// `estimate_snip`). `peak_eval` must be the background-free model.
+/// constrained `leastsq` over `table`, the background's rows first.
+/// `peak_eval` must be the background-free model.
 fn fit_over_background<F>(
     background: crate::core::background::BackgroundSetup<'_>,
     x: &[f64],
     y: &[f64],
-    peak: PeakSeed,
+    table: FitSeed,
     peak_eval: F,
     opts: SolverOptions<'_>,
 ) -> Result<BackgroundPeakFit, FitError>
 where
     F: Fn(&[f64], &[f64]) -> Vec<f64>,
 {
-    let PeakSeed {
-        names: peak_names,
-        p0: peak_p0,
-        constraints: peak_constraints,
-    } = peak;
+    let FitSeed {
+        names,
+        p0,
+        constraints,
+    } = table;
+    let nb = background.theory.param_names().len();
     if x.is_empty() {
         return Err(FitError::NotEnoughData);
     }
-    if x.len() != y.len() || peak_p0.len() != peak_constraints.len() {
+    if x.len() != y.len() || p0.len() != constraints.len() || p0.len() < nb {
         return Err(FitError::LengthMismatch);
     }
-    let bg_p0 = background.estimate_params(x, y);
-    let nb = bg_p0.len();
-    let fixed = background.theory.params_are_fixed();
-    // Strip / Snip depend only on `y` and their fixed settings: compute once.
-    let frozen = fixed.then(|| background.eval_params(x, y, &bg_p0));
-    let bg_curve = |p: &[f64]| match &frozen {
-        Some(curve) => curve.clone(),
-        None => background.eval_params(x, y, p),
+    // The Strip / Snip filters are slow and the solver mostly moves the other
+    // rows: keep the curve of the last background parameters.
+    let last: std::cell::RefCell<Option<(Vec<f64>, Vec<f64>)>> = Default::default();
+    let bg_curve = |p: &[f64]| match &mut *last.borrow_mut() {
+        Some((params, curve)) if params == p => curve.clone(),
+        slot => {
+            let curve = background.eval_params(x, y, p);
+            *slot = Some((p.to_vec(), curve.clone()));
+            curve
+        }
     };
-
-    let mut p0 = bg_p0;
-    p0.extend_from_slice(&peak_p0);
-    let mut constraints: Vec<Constraint> = (0..nb)
-        .map(|_| {
-            if fixed {
-                Constraint::Fixed
-            } else {
-                Constraint::Free
-            }
-        })
-        .collect();
-    constraints.extend(
-        peak_constraints
-            .into_iter()
-            .map(|c| shift_constraint_reference(c, nb)),
-    );
-    let mut names = background.theory.param_names();
-    names.extend(peak_names);
 
     let solver = leastsq_constrained(
         |xx, pp| {
@@ -3581,7 +3599,7 @@ where
 /// `fitfunction = background + theory`.
 ///
 /// The peak is seeded from the data minus the estimated background, and the
-/// background parameters (Constant / Linear / Polynomial) are refined together
+/// background parameters ([`FitSeed::over_background`]) are fitted together
 /// with the peak parameters in one `leastsq`. The combined parameter vector is
 /// [`Background::param_names`] followed by the model's names;
 /// [`Background::None`] adds no parameter.
@@ -3610,13 +3628,19 @@ pub fn fit_peak_with_background(
     // The peak's estimate constraints (silx applies the `FitConfig` switches
     // with a background theory too); the background parameters stay free.
     let constraints = model.estimate_constraints(flags, x, &residual);
-    fit_peak_from_with_background(model, background, x, y, &p0, &constraints, opts).ok()
+    let table = FitSeed {
+        names: model.param_names_for(p0.len()),
+        p0,
+        constraints,
+    }
+    .over_background(background, x, y);
+    fit_peak_from_with_background(model, background, x, y, &table.p0, &table.constraints, opts).ok()
 }
 
-/// [`fit_peak_with_background`] from explicit peak parameters `p0` under
-/// per-parameter `constraints` (silx `runfit` on the parameter table); the
-/// background parameters start at the background estimate. `None` on a length
-/// mismatch or solver failure.
+/// [`fit_peak_with_background`] from the parameter table (silx `runfit`): `p0`
+/// and `constraints` hold the background's parameters and then the model's, and
+/// a tie's `reference` indexes that whole vector ([`FitSeed::over_background`]).
+/// Fails on a length mismatch or in the solver.
 pub fn fit_peak_from_with_background(
     model: PeakModel,
     background: crate::core::background::BackgroundSetup<'_>,
@@ -3626,12 +3650,16 @@ pub fn fit_peak_from_with_background(
     constraints: &[Constraint],
     opts: SolverOptions<'_>,
 ) -> Result<BackgroundPeakFit, FitError> {
+    let nb = background.theory.param_names().len();
+    let peaks = p0.len().checked_sub(nb).ok_or(FitError::LengthMismatch)?;
+    let mut names = background.theory.param_names();
+    names.extend(model.param_names_for(peaks));
     fit_over_background(
         background,
         x,
         y,
-        PeakSeed {
-            names: model.param_names_for(p0.len()),
+        FitSeed {
+            names,
             p0: p0.to_vec(),
             constraints: constraints.to_vec(),
         },
@@ -3656,11 +3684,18 @@ pub fn fit_multi_gaussian_with_background(
     opts: SolverOptions<'_>,
 ) -> Option<BackgroundPeakFit> {
     let (seeds, cons) = estimate_multi_gaussian(x, y, search_fwhm, sensitivity, flags).ok()?;
-    fit_multi_gaussian_from_with_background(background, x, y, &seeds, &cons, opts)
+    let table = FitSeed {
+        names: PeakModel::Gaussian.param_names_for(seeds.len()),
+        p0: seeds,
+        constraints: cons,
+    }
+    .over_background(background, x, y);
+    fit_multi_gaussian_from_with_background(background, x, y, &table.p0, &table.constraints, opts)
 }
 
-/// [`fit_multi_gaussian_with_background`] from explicit triples `p0` under
-/// `constraints` (silx `runfit` on the parameter table).
+/// [`fit_multi_gaussian_with_background`] from the parameter table (silx
+/// `runfit`): the background's parameters, then the triples, as in
+/// [`fit_peak_from_with_background`].
 pub fn fit_multi_gaussian_from_with_background(
     background: crate::core::background::BackgroundSetup<'_>,
     x: &[f64],
@@ -3688,6 +3723,45 @@ mod tests {
         (0..n)
             .map(|i| a + (b - a) * (i as f64) / ((n - 1) as f64))
             .collect()
+    }
+
+    /// silx `runfit` fits what the background rows of the table hold: an
+    /// edited row moves the background, a FIXED one stays.
+    #[test]
+    fn the_background_fit_starts_from_the_table_rows() {
+        use crate::core::background::{Background, BackgroundConfig};
+        let x = linspace(0.0, 100.0, 101);
+        let y = synth_gaussian(&x, 10.0, 50.0, 12.0, 3.0);
+        let config = BackgroundConfig::default();
+        let fit = |theory: Background, p0: &[f64], constraints: &[Constraint]| {
+            fit_peak_from_with_background(
+                PeakModel::Gaussian,
+                theory.with(&config),
+                &x,
+                &y,
+                p0,
+                constraints,
+                SolverOptions::default(),
+            )
+            .expect("fit")
+        };
+        let peak = [10.0, 50.0, 12.0];
+        let free = [Constraint::Free; 3];
+
+        let table = [&[1.0], &peak[..]].concat();
+        let held = fit(
+            Background::Constant,
+            &table,
+            &[&[Constraint::Fixed], &free[..]].concat(),
+        );
+        assert_eq!(held.background, vec![1.0; x.len()]);
+
+        let strip = |width: f64| {
+            let table = [&[width, 100.0], &peak[..]].concat();
+            let codes = [&[Constraint::Fixed; 2], &free[..]].concat();
+            fit(Background::Strip, &table, &codes).background
+        };
+        assert_ne!(strip(1.0), strip(8.0));
     }
 
     /// With a zero width the C `sum_*` loops divide by zero and keep whatever
