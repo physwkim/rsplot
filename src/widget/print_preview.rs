@@ -125,11 +125,13 @@ fn fit_scale(page: Vec2) -> f32 {
 }
 
 /// The page item's outline: `QPen`'s default 1 unit of black along `page`'s
-/// edges. Qt's aliased raster draws a pen thinner than a pixel one pixel wide
-/// with the width as its opacity.
+/// edges. Qt's aliased raster draws a pen thinner than a pixel one pixel wide,
+/// with `int(256 * width)` as its opacity (qcosmeticstroker.cpp:261) applied to
+/// the full coverage as `coverage * opacity >> 8` (qcosmeticstroker.cpp:138).
 fn page_outline(page: Rect, scale: f32) -> egui::Shape {
     let width = scale.round().max(1.0);
-    let color = Color32::from_black_alpha((scale.min(1.0) * 255.0).round() as u8);
+    let opacity = (scale * 256.0).min(256.0) as u32;
+    let color = Color32::from_black_alpha(((255 * opacity) >> 8).min(255) as u8);
     let outer = Rect::from_min_size(page.min, page.size() + Vec2::splat(width));
     let inner = outer.shrink(width);
     let mut mesh = egui::Mesh::default();
@@ -1757,6 +1759,9 @@ mod tests {
             let got = at(x, 200);
             assert!(got.abs_diff(want) <= 2, "x {x}: {got} {want}");
         }
+        // The pen over white and over light gray: alpha 103, from Qt's
+        // `(255 * int(256 * scale)) >> 8`.
+        assert_eq!((at(117, 200), at(442, 200)), (152, 114), "the pen");
         assert_eq!(at(300, 25), 184, "the view's frame under the toolbar");
     }
 
