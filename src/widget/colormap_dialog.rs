@@ -1156,7 +1156,7 @@ impl ColormapDialog {
                                 // scale-auto / scale-fixed icon inside the frame.
                                 let icon = if *auto { "scale-auto" } else { "scale-fixed" };
                                 // The icon starts 7 px in; the button pads it by 4 px.
-                                let size = egui::vec2(16.0, 16.0) + icons::BUTTON_PAD;
+                                let size = icons::tool_button_size(16.0);
                                 let slot = egui::Rect::from_min_size(
                                     frame.min + egui::vec2(3.0, (frame.height() - size.y) / 2.0),
                                     size,
