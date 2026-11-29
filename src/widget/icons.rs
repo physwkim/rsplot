@@ -313,6 +313,12 @@ pub(crate) const TOOLBAR_ICON_PX: f32 = 24.0;
 /// Padding Qt Fusion adds around the icon in a `QToolButton` (32x31 for 24 px).
 pub(crate) const BUTTON_PAD: egui::Vec2 = vec2(8.0, 7.0);
 
+/// The size of a Qt `QToolButton` showing an `icon_px` icon: the icon plus
+/// Fusion's padding. The buttons here are drawn at exactly this size.
+pub(crate) fn tool_button_size(icon_px: f32) -> egui::Vec2 {
+    vec2(icon_px, icon_px) + BUTTON_PAD
+}
+
 /// An icon-only button, as a silx toolbar/`QToolButton`: `checked` is a
 /// background highlight, `!enabled` paints the Qt disabled pixmap.
 pub(crate) fn icon_button(
@@ -398,15 +404,24 @@ pub(crate) fn vertical_gradient(rect: Rect, top: Color32, bottom: Color32) -> eg
     egui::Shape::mesh(mesh)
 }
 
+/// Text colour of a Fusion widget: the disabled palette's 190 when `enabled`
+/// is false, whether or not `ui` itself is a [`FusionEnabled`] disabled one.
+fn fusion_text_color(ui: &Ui, enabled: bool) -> Color32 {
+    if enabled {
+        ui.visuals().text_color()
+    } else {
+        crate::widget::palette::fusion_disabled_visuals(ui.visuals()).text_color()
+    }
+}
+
 /// The resting frame of an always-framed Fusion tool button: the
 /// `darker(140)` outline over a vertical gradient `lighter(107)` to
 /// `lighter(101)`.
-fn paint_idle_frame(ui: &Ui, rect: Rect, enabled: bool) {
+fn paint_idle_frame(ui: &Ui, rect: Rect) {
     let bg = ui.visuals().panel_fill;
     paint_gradient_frame(
         ui,
         rect,
-        enabled,
         scaled(bg, 107, 100),
         scaled(bg, 101, 100),
         scaled(bg, 100, 140),
@@ -414,22 +429,10 @@ fn paint_idle_frame(ui: &Ui, rect: Rect, enabled: bool) {
 }
 
 /// A rounded `outline` frame over a vertical gradient from `top` to `bottom`.
-fn paint_gradient_frame(
-    ui: &Ui,
-    rect: Rect,
-    enabled: bool,
-    top: Color32,
-    bottom: Color32,
-    outline: Color32,
-) {
+fn paint_gradient_frame(ui: &Ui, rect: Rect, top: Color32, bottom: Color32, outline: Color32) {
     let inner = rect.shrink(1.0);
     let painter = ui.painter();
     painter.add(vertical_gradient(inner, top, bottom));
-    let outline = if enabled {
-        outline
-    } else {
-        outline.gamma_multiply(0.5)
-    };
     painter.rect_stroke(
         rect,
         2.0,
@@ -471,11 +474,7 @@ pub(crate) fn push_button_sized(
     const ICON_PX: f32 = 16.0;
     const ICON_GAP: f32 = 4.0;
     let enabled = ui.is_enabled();
-    let color = if enabled {
-        ui.visuals().text_color()
-    } else {
-        ui.visuals().weak_text_color()
-    };
+    let color = fusion_text_color(ui, enabled);
     let font = egui::TextStyle::Button.resolve(ui.style());
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     let icon_w = if icon.is_some() {
@@ -512,13 +511,12 @@ pub(crate) fn push_button_sized(
                 paint_gradient_frame(
                     ui,
                     rect,
-                    enabled,
                     lean(top, 0, 0, 1),
                     lean(bottom, -10, -2, 4),
                     Color32::from_rgb(38, 112, 158),
                 );
             } else {
-                paint_gradient_frame(ui, rect, enabled, top, bottom, outline);
+                paint_gradient_frame(ui, rect, top, bottom, outline);
             }
         }
         let x = rect.center().x - content / 2.0;
@@ -598,7 +596,7 @@ fn icon_button_core(
     } else {
         egui::Sense::hover()
     };
-    let (rect, response) = ui.allocate_exact_size(vec2(icon_px, icon_px) + BUTTON_PAD, sense);
+    let (rect, response) = ui.allocate_exact_size(tool_button_size(icon_px), sense);
     let response = response
         .on_hover_text(tooltip)
         .on_disabled_hover_text(tooltip);
@@ -610,14 +608,14 @@ fn icon_button_core(
         let hovered = enabled && response.hovered();
         let pressed = response.is_pointer_button_down_on();
         if framed && !checked && !hovered && !pressed {
-            paint_idle_frame(ui, rect, enabled);
+            paint_idle_frame(ui, rect);
         } else {
             paint_frame(ui, rect, checked, hovered, pressed);
         }
         let (mode, color) = if enabled {
             (IconMode::Normal, visuals.fg_stroke.color)
         } else {
-            (IconMode::Disabled, ui.visuals().weak_text_color())
+            (IconMode::Disabled, fusion_text_color(ui, false))
         };
         paint(
             ui,
@@ -646,11 +644,7 @@ pub(crate) fn popup_icon_button(
     let response = icon_button(ui, name, checked, enabled, tooltip);
     if ui.is_rect_visible(response.rect) {
         let cell = response.rect.max - vec2(8.0, 8.0);
-        let color = if enabled && ui.is_enabled() {
-            ui.visuals().text_color()
-        } else {
-            ui.visuals().weak_text_color()
-        };
+        let color = fusion_text_color(ui, enabled && ui.is_enabled());
         paint_down_arrow(ui, egui::pos2(cell.x + 3.0, cell.y + 1.0), 6.0, color);
     }
     response
@@ -970,14 +964,19 @@ pub(crate) fn fusion_combo_sized(
     text: &str,
     popup: impl FnOnce(&mut Ui),
 ) {
-    const PAD_LEFT: f32 = 6.0;
-    const ICON_GAP: f32 = 4.0;
+    // Fusion's `SC_ComboBoxEditField` starts 4 px right and 2 px below the
+    // frame; `CE_ComboBoxLabel` gives the icon a (16 + 4) px wide slot at its
+    // left, the pixmap centred in it, and the text starts 1 px after the slot.
+    const EDIT_LEFT: f32 = 4.0;
+    const EDIT_TOP: f32 = 2.0;
+    const ICON_SLOT_PAD: f32 = 4.0;
+    const TEXT_INSET: f32 = 1.0;
     let font = egui::TextStyle::Button.resolve(ui.style());
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_owned(), font, ui.visuals().text_color());
-    let icon_w = if icon.is_some() {
-        COMBO_ICON_PX + ICON_GAP
+    let slot_w = if icon.is_some() {
+        COMBO_ICON_PX + ICON_SLOT_PAD
     } else {
         0.0
     };
@@ -1006,15 +1005,21 @@ pub(crate) fn fusion_combo_sized(
             egui::StrokeKind::Inside,
         );
         let color = ui.visuals().text_color();
-        let mut x = rect.min.x + PAD_LEFT;
+        let edit_left = rect.min.x + EDIT_LEFT;
+        let edit_height = rect.height() - 2.0 * EDIT_TOP;
         if let Some(image) = icon.and_then(|icon| icon.image(ui)) {
+            // Integer division, as Qt's `alignedRect`/`drawItemPixmap`.
+            let pad = |slot: f32| ((slot - COMBO_ICON_PX) / 2.0).floor();
             let icon_rect = Rect::from_min_size(
-                egui::pos2(x, rect.center().y - COMBO_ICON_PX / 2.0),
+                egui::pos2(
+                    edit_left + pad(COMBO_ICON_PX + ICON_SLOT_PAD),
+                    rect.min.y + EDIT_TOP + pad(edit_height),
+                ),
                 vec2(COMBO_ICON_PX, COMBO_ICON_PX),
             );
             image.paint_at(ui, icon_rect);
         }
-        x += icon_w;
+        let x = edit_left + slot_w + TEXT_INSET;
         ui.painter().galley(
             egui::pos2(x, rect.center().y - galley.size().y / 2.0),
             galley,
@@ -1034,11 +1039,7 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
     const BOX: f32 = 14.0;
     const GAP: f32 = 6.0;
     let enabled = ui.is_enabled();
-    let color = if enabled {
-        ui.visuals().text_color()
-    } else {
-        ui.visuals().weak_text_color()
-    };
+    let color = fusion_text_color(ui, enabled);
     let font = egui::TextStyle::Body.resolve(ui.style());
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     let height = galley.size().y.max(BOX);
@@ -1700,6 +1701,140 @@ mod tests {
             .collect();
         assert_eq!(w[0], w[1], "{w:?}");
         assert_eq!(w[0] - w[2], COMBO_ICON_PX + 4.0, "{w:?}");
+    }
+
+    /// Fusion's edit field starts at (4, 2) in the 242x25 box, 21 px tall; the
+    /// 16 px icon is centred in its 20 px slot and in that height, so it is
+    /// drawn at (6, 4) from the box's corner.
+    #[test]
+    fn a_combo_icon_sits_where_qts_edit_field_centres_it() {
+        #[derive(Clone, Copy)]
+        enum Draw {
+            ComboWithIcon,
+            ComboWithoutIcon,
+            ImageAt64,
+        }
+        let render = |draw: Draw| {
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(vec2(400.0, 100.0))
+                .wgpu()
+                .build_ui(move |ui| {
+                    ui.ctx()
+                        .set_visuals(crate::widget::palette::fusion_visuals());
+                    let origin = egui::pos2(100.0, 41.0);
+                    let area = Rect::from_min_size(origin, vec2(242.0, 25.0));
+                    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(area));
+                    let icon = ComboIcon::Named("colormap-norm-linear");
+                    match draw {
+                        Draw::ComboWithIcon => {
+                            fusion_combo_sized(&mut c, 0, area.size(), Some(icon), "", |_| {})
+                        }
+                        Draw::ComboWithoutIcon => {
+                            fusion_combo_sized(&mut c, 0, area.size(), None, "", |_| {})
+                        }
+                        Draw::ImageAt64 => {
+                            let image = combo_icon(&c, "colormap-norm-linear").unwrap();
+                            let at = Rect::from_min_size(origin + vec2(6.0, 4.0), vec2(16.0, 16.0));
+                            image.paint_at(&c, at);
+                        }
+                    }
+                });
+            h.run();
+            let img = h.render().expect("headless wgpu render");
+            let w = img.width();
+            let raw = img.into_raw();
+            move |x: u32, y: u32| -> [i32; 3] {
+                let i = ((y * w + x) * 4) as usize;
+                let a = i32::from(raw[i + 3]);
+                // Over the window colour: the render has no background.
+                [0, 1, 2].map(|c| (i32::from(raw[i + c]) * a + 239 * (255 - a)) / 255)
+            }
+        };
+        let (with, without, plain) = (
+            render(Draw::ComboWithIcon),
+            render(Draw::ComboWithoutIcon),
+            render(Draw::ImageAt64),
+        );
+        // The icon's strong ink only: its faint antialiasing edge blends
+        // differently over the combo's gradient than over the plain window.
+        let strong =
+            |a: [i32; 3], b: [i32; 3]| (0..3).map(|c| (a[c] - b[c]).abs()).sum::<i32>() > 150;
+        let bbox = |f: &dyn Fn(u32, u32) -> bool| {
+            let hits: Vec<(u32, u32)> = (100..130)
+                .flat_map(|x| (41..66).map(move |y| (x, y)))
+                .filter(|&(x, y)| f(x, y))
+                .collect();
+            assert!(!hits.is_empty(), "the icon has no ink to compare");
+            let min = |v: Vec<u32>| v.into_iter().min().unwrap();
+            let max = |v: Vec<u32>| v.into_iter().max().unwrap();
+            let (xs, ys): (Vec<u32>, Vec<u32>) = hits.into_iter().unzip();
+            // Rows are exact; the faint edge columns may differ by one.
+            ((min(xs.clone()) + max(xs)) / 2, min(ys.clone()), max(ys))
+        };
+        assert_eq!(
+            bbox(&|x, y| strong(with(x, y), without(x, y))),
+            bbox(&|x, y| strong(plain(x, y), [239; 3])),
+        );
+    }
+
+    /// The drawn tool button is exactly `tool_button_size` for its icon.
+    #[test]
+    fn a_drawn_tool_button_is_its_size_hint() {
+        use egui_kittest::kittest::Queryable;
+        for icon_px in [FRAMED_ICON_PX, TOOLBAR_ICON_PX] {
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(vec2(200.0, 100.0))
+                .build_ui(move |ui| {
+                    icon_button_sized(ui, "zoom-in", icon_px, false, true, "tip");
+                });
+            h.run();
+            let rect = h.get_by_label("tip").rect();
+            assert_eq!(rect.size(), tool_button_size(icon_px), "{icon_px}");
+        }
+    }
+
+    /// A disabled Fusion push button keeps its outline: only the text takes
+    /// the disabled 190, drawn at full opacity rather than egui's fade.
+    #[test]
+    fn a_disabled_push_button_keeps_its_outline_and_draws_190_text() {
+        use crate::widget::palette::FusionEnabled;
+        let render = |enabled: bool| {
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(vec2(120.0, 50.0))
+                .wgpu()
+                .build_ui(move |ui| {
+                    ui.ctx()
+                        .set_visuals(crate::widget::palette::fusion_visuals());
+                    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(
+                        egui::pos2(10.0, 10.0),
+                        vec2(80.0, 25.0),
+                    )));
+                    c.fusion_enabled_ui(enabled, |ui| {
+                        push_button(ui, "Go", None, false, false);
+                    });
+                });
+            h.run();
+            let img = h.render().expect("headless wgpu render");
+            let w = img.width();
+            let raw = img.into_raw();
+            move |x: u32, y: u32| -> i32 {
+                let i = ((y * w + x) * 4) as usize;
+                let a = i32::from(raw[i + 3]);
+                (i32::from(raw[i]) * a + 239 * (255 - a)) / 255
+            }
+        };
+        let (on, off) = (render(true), render(false));
+        // The left outline column, mid-height.
+        assert_eq!(on(10, 22), off(10, 22));
+        let darkest = |px: &dyn Fn(u32, u32) -> i32| {
+            (14..30)
+                .flat_map(|y| (30..70).map(move |x| (x, y)))
+                .map(|(x, y)| px(x, y))
+                .min()
+                .unwrap()
+        };
+        let ink = darkest(&off);
+        assert!((190..=200).contains(&ink), "{ink}");
     }
 
     /// A combo given a size (a table cell widget) is exactly that size and

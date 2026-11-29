@@ -9,6 +9,7 @@ use crate::core::fitting::{
 use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
 use crate::widget::icons;
+use crate::widget::palette::FusionEnabled;
 use std::collections::HashMap;
 
 /// Format a fitted parameter value together with its estimated error as
@@ -269,7 +270,7 @@ fn action_buttons(ui: &mut egui::Ui, has_data: bool) -> ActionClicks {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 let mut click = |enabled: bool, label: &str| {
-                    ui.add_enabled_ui(enabled, |ui| {
+                    ui.fusion_enabled_ui(enabled, |ui| {
                         icons::push_button(ui, label, None, false, false)
                     })
                     .inner
@@ -309,7 +310,7 @@ fn peak_search_group(ui: &mut egui::Ui, c: &mut PeakSearchConfig, flags: &mut Fi
         {
             c.auto_fwhm = !manual;
         }
-        ui.add_enabled_ui(manual, |ui| {
+        ui.fusion_enabled_ui(manual, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Fwhm Points");
                 ui.add(egui::DragValue::new(&mut c.fwhm_points).range(0..=999_999))
@@ -332,7 +333,7 @@ fn peak_search_group(ui: &mut egui::Ui, c: &mut PeakSearchConfig, flags: &mut Fi
                 YScaling::Auto
             };
         }
-        ui.add_enabled_ui(manual, |ui| {
+        ui.fusion_enabled_ui(manual, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Y Scaling");
                 if let YScaling::Fixed(f) = &mut flags.yscaling {
@@ -376,7 +377,7 @@ fn constraints_group(ui: &mut egui::Ui, c: &mut FitConstraintFlags) {
         {
             c.no_constraints = !set;
         }
-        ui.add_enabled_ui(set, |ui| {
+        ui.fusion_enabled_ui(set, |ui| {
             ui.checkbox(&mut c.positive_height_area, "Force positive height/area")
                 .on_hover_text("Fit must find positive peaks");
             ui.checkbox(&mut c.quoted_position, "Force position in interval")
@@ -764,7 +765,7 @@ fn show_background_config(ui: &mut egui::Ui, c: &mut BackgroundConfig, strip: &m
                 "The strip algorithm strips away peaks to compute the signal background.\n\n\
                  Use these controls to configure the strip algorithm.",
             );
-        ui.add_enabled_ui(*strip, |ui| {
+        ui.fusion_enabled_ui(*strip, |ui| {
             egui::Grid::new("fit_background_strip").show(ui, |ui| {
                 ui.label("Strip width (in samples)");
                 ui.add(egui::DragValue::new(&mut c.strip_width).range(1..=999_999))
@@ -787,7 +788,7 @@ fn show_background_config(ui: &mut egui::Ui, c: &mut BackgroundConfig, strip: &m
                 .on_hover_text(
                     "Apply a smoothing before subtracting strip background in fit and estimate processes",
                 );
-            ui.add_enabled_ui(c.smoothing, |ui| {
+            ui.fusion_enabled_ui(c.smoothing, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Smoothing width (Savitsky-Golay)");
                     ui.add(
@@ -2697,6 +2698,42 @@ mod tests {
         assert!((combo.min.x - column).abs() <= 0.5, "{combo:?} {column}");
         assert!((combo.width() - 99.0).abs() <= 0.5, "{combo:?}");
         assert!((combo.height() - 29.0).abs() <= 0.5, "{combo:?}");
+    }
+
+    /// The fit widget's disabled "Estimate" button (no data) takes Fusion's
+    /// disabled palette, not egui's fade: its outline is the unfaded 171, not
+    /// the faded 205.
+    #[test]
+    fn a_disabled_fit_button_is_drawn_at_full_opacity() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .wgpu()
+            .build_ui(move |ui| {
+                ui.ctx()
+                    .set_visuals(crate::widget::palette::fusion_visuals());
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        let button = h.get_by_role_and_label(egui::accesskit::Role::Button, "Estimate");
+        assert!(button.accesskit_node().is_disabled());
+        let r = button.rect();
+        let img = h.render().expect("headless wgpu render");
+        let w = img.width();
+        let raw = img.into_raw();
+        let (x, y) = (r.min.x as u32, r.center().y as u32);
+        let i = ((y * w + x) * 4) as usize;
+        let a = i32::from(raw[i + 3]);
+        let outline = (i32::from(raw[i]) * a + 239 * (255 - a)) / 255;
+        assert!(
+            (169..=173).contains(&outline),
+            "{outline} at {x},{y} in {r:?}"
+        );
     }
 
     /// The table is as wide as its columns (11 + 69 + 69 + 100 + 41 + 100 +
