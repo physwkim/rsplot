@@ -1,15 +1,16 @@
 //! The numeric fields of `high_level.rs` take the Qt size hints of the silx
 //! widgets they stand for, in Qt's desktop font (Noto Sans 9 pt = 12 px):
-//! `QLineEdit` is 25 px high, `QSpinBox` 26 px high and as wide as
-//! `form::spin_box_width` of its range's end texts.
+//! a `QLineEdit` is `form::line_edit_height` high, a `QSpinBox`
+//! `form::spin_box_height` high and as wide as `form::spin_box_width` of its
+//! range's end texts.
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::widget::form;
 use rsplot::widget::profile_manager::{ManagedGeometry, ManagedKind, ProfileRoiKind};
+use rsplot::widget::{form, qt_font_metrics};
 use rsplot::{HistogramWidget, MedianFilterParams, Plot2D, PlotWidget, ProfileMode};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -87,14 +88,22 @@ fn line_edits<S>(h: &Harness<'_, S>) -> Vec<egui::Rect> {
         .collect()
 }
 
+fn body_font<S>(h: &Harness<'_, S>) -> egui::FontId {
+    egui::TextStyle::Body.resolve(&h.ctx.global_style())
+}
+
 fn spin_width<S>(h: &Harness<'_, S>, min: &str, max: &str) -> f32 {
-    let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
-    form::spin_box_width(&h.ctx, &font, min, max)
+    form::spin_box_width(&h.ctx, &body_font(h), min, max)
+}
+
+/// `QFontMetrics::height` of the fields' font.
+fn font_height<S>(h: &Harness<'_, S>) -> f32 {
+    form::font_height(&h.ctx, &body_font(h))
 }
 
 /// silx `LimitsToolBar`: four `FloatEdit` (`QLineEdit`).
 #[test]
-fn the_limits_fields_are_25_px_line_edits() {
+fn the_limits_fields_are_qt_line_edits() {
     let rs = render_state();
     let plot = Rc::new(RefCell::new(PlotWidget::new(&rs, 0)));
     let p = plot.clone();
@@ -104,8 +113,9 @@ fn the_limits_fields_are_25_px_line_edits() {
     let Some(()) = qt_fonts(&mut h) else { return };
     let fields = line_edits(&h);
     assert_eq!(fields.len(), 4);
+    let height = form::line_edit_height(font_height(&h));
     for r in fields {
-        assert_eq!(r.height(), 25.0, "{r:?}");
+        assert_eq!(r.height(), height, "{r:?}");
     }
 }
 
@@ -135,20 +145,21 @@ fn the_profile_width_is_a_1_to_1000_spin_box() {
     );
     h.run();
     // The profile window covers the toolbar, so measure the box between its
-    // neighbours (the 15 px "W:" label and the method button, 6 px each side).
+    // neighbours (the "W:" label and the method button, 6 px each side).
     let label = h
         .get_by_role_and_label(egui::accesskit::Role::Label, "W:")
         .rect();
     let method = h.get_by_label("Compute profile mean").rect();
+    let label_width = qt_font_metrics::text_width(&h.ctx, &body_font(&h), "W:");
     assert_eq!(
-        method.min.x - 6.0 - (label.min.x + 15.0 + 6.0),
+        method.min.x - 6.0 - (label.min.x + label_width + 6.0),
         spin_width(&h, "1", "1000")
     );
 }
 
 /// silx `HistogramWidget`: "N. bins:" is an `IntEdit` (`QLineEdit`).
 #[test]
-fn the_histogram_bins_field_is_a_25_px_line_edit() {
+fn the_histogram_bins_field_is_a_qt_line_edit() {
     let rs = render_state();
     let mut h = builder()
         .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
@@ -160,7 +171,7 @@ fn the_histogram_bins_field_is_a_25_px_line_edit() {
         );
     let Some(()) = qt_fonts(&mut h) else { return };
     let r = line_edits(&h)[0];
-    assert_eq!(r.height(), 25.0, "{r:?}");
+    assert_eq!(r.height(), form::line_edit_height(font_height(&h)), "{r:?}");
 }
 
 /// silx `MedianFilterDialog`: "filter width:" is a `QSpinBox`, minimum 1 and
@@ -181,7 +192,8 @@ fn the_median_filter_width_is_a_1_to_99_spin_box() {
     let w = spin_frame(&mut h, expected);
     assert_eq!(
         (w.width(), w.height()),
-        (spin_width(&h, "1", "99"), form::spin_box_height(17.0) - 2.0),
+        // The outline is 1 px inside the box's height on each side.
+        (expected, form::spin_box_height(font_height(&h)) - 2.0),
         "{w:?}"
     );
 }
