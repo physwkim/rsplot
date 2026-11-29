@@ -340,7 +340,6 @@ impl SymbolToolButton {
             self.size,
             &mut self.pending_size,
             Self::MIN_SIZE..=Self::MAX_SIZE,
-            "Size",
         ) {
             self.set_size(size);
             change = Some(SymbolToolChange::Size(self.size));
@@ -366,15 +365,11 @@ fn deferred_slider<T: egui::emath::Numeric>(
     value: T,
     pending: &mut Option<T>,
     range: std::ops::RangeInclusive<T>,
-    text: &str,
 ) -> Option<T> {
     let mut shown = pending.unwrap_or(value);
     // silx sliders are `QSlider`s, which step by whole numbers.
-    let mut slider = egui::Slider::new(&mut shown, range).integer();
-    if !text.is_empty() {
-        slider = slider.text(text);
-    }
-    let response = ui.add(slider);
+    let slider = egui::Slider::new(&mut shown, range).integer();
+    let response = ui.add(slider.show_value(false));
     if response.drag_stopped() || (response.changed() && !response.dragged()) {
         *pending = None;
         Some(shown)
@@ -697,7 +692,7 @@ impl ScatterVisualizationToolButton {
             ui.separator();
             ui.menu_button("N Bins", |ui| {
                 if let Some(bins) =
-                    deferred_slider(ui, self.bins, &mut self.pending_bins, Self::BINS_RANGE, "")
+                    deferred_slider(ui, self.bins, &mut self.pending_bins, Self::BINS_RANGE)
                 {
                     self.set_bins(bins);
                     change = Some(ScatterToolChange::Bins(self.bins));
@@ -719,7 +714,6 @@ impl ScatterVisualizationToolButton {
                 self.size,
                 &mut self.pending_size,
                 SymbolToolButton::MIN_SIZE..=SymbolToolButton::MAX_SIZE,
-                "",
             ) {
                 self.size = size.clamp(SymbolToolButton::MIN_SIZE, SymbolToolButton::MAX_SIZE);
                 change = Some(ScatterToolChange::Size(self.size));
@@ -1151,6 +1145,19 @@ mod tests {
             h.query_by_label(AspectToolButton::state_tooltip(true))
                 .is_none()
         );
+    }
+
+    /// silx adds a bare `QSlider` to the menu (PlotToolButtons.py:565-572).
+    #[test]
+    fn the_symbol_size_slider_has_no_caption() {
+        use egui_kittest::kittest::Queryable;
+        let mut b = SymbolToolButton::new();
+        let h = open_menu(SymbolToolButton::TOOLTIP, move |ui| {
+            b.ui(ui);
+        });
+        assert_eq!(h.query_all_by_label("Size").count(), 0);
+        let boxes = h.query_all_by_role(egui::accesskit::Role::SpinButton);
+        assert_eq!(boxes.count(), 0);
     }
 
     #[test]
