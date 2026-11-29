@@ -824,47 +824,25 @@ fn paint_menu_indicator(ui: &Ui, response: &egui::Response, enabled: bool) {
     if ui.is_rect_visible(response.rect) {
         let cell = response.rect.max - vec2(8.0, 8.0);
         let color = fusion_text_color(ui, enabled && ui.is_enabled());
-        paint_down_arrow(ui, Rect::from_min_size(cell, vec2(6.0, 6.0)), color);
+        let cell = Rect::from_min_size(cell, vec2(6.0, 6.0));
+        qt_fusion_draw_arrow(ui.painter(), cell, false, arrow_color(color));
     }
 }
 
-/// The arrow of a Fusion `QComboBox`, `base` being the middle of its top edge.
-/// Qt anti-aliases the 8 px wide, 4 px high triangle (text colour at alpha 160)
-/// onto whole pixels; egui's feathered path would smear it, so this paints the
-/// measured coverage (silx's capture) as unfeathered pixel quads.
-pub(crate) fn paint_combo_arrow(ui: &Ui, base: egui::Pos2) {
-    // Coverage per row, from the leftmost pixel, as eighths.
-    const ROWS: [(i32, &[u8]); 5] = [
-        (-4, &[1, 4, 4, 4, 4, 4, 4, 4, 1]),
-        (-3, &[4, 8, 8, 8, 8, 8, 4]),
-        (-2, &[4, 8, 8, 8, 4]),
-        (-1, &[4, 8, 4]),
-        (0, &[2]),
-    ];
-    let color = ui.visuals().text_color().gamma_multiply(160.0 / 255.0);
-    let (centre, top) = ((base.x - 0.5).round(), (base.y - 0.5).round());
-    let mut mesh = egui::Mesh::default();
-    for (row, (first, coverage)) in ROWS.iter().enumerate() {
-        for (i, c) in coverage.iter().enumerate() {
-            let min = egui::pos2(centre + *first as f32 + i as f32, top + row as f32);
-            mesh.add_colored_rect(
-                Rect::from_min_size(min, vec2(1.0, 1.0)),
-                color.gamma_multiply(f32::from(*c) / 8.0),
-            );
-        }
-    }
-    ui.painter().add(egui::Shape::mesh(mesh));
-}
-
-/// Fusion's `PE_IndicatorArrowDown` in the option's `rect`, `color` at alpha
-/// 160 (`qt_fusion_draw_arrow`, `qfusionstyle.cpp:148`): at most 8 wide, its
-/// height `8 * size / 14` in integers, centred even onto a half pixel. Painted
-/// as whole-pixel quads of Qt's coverage, which egui's feathering would smear.
-fn paint_down_arrow(ui: &Ui, rect: Rect, color: Color32) {
-    let size = rect.width().min(rect.height()).min(8.0);
+/// `qt_fusion_draw_arrow` (`qfusionstyle.cpp:148-193`) pointing `up` or down in
+/// the style option's `rect`, filled with `color` (Fusion passes the text colour
+/// at alpha 160): at most 8 wide, its height `8 * size / 14` in integers, centred
+/// even onto a half pixel of `rect`, which starts on a whole device pixel.
+/// Painted as the pixels' coverage, which egui's feathering would smear.
+pub(crate) fn qt_fusion_draw_arrow(painter: &egui::Painter, rect: Rect, up: bool, color: Color32) {
+    let ppp = painter.ctx().pixels_per_point();
+    let rect_size = rect.size().round();
+    let size = rect_size.min_elem().min(8.0);
     let height = (8.0 * size / 14.0).floor();
-    let min = rect.min + (rect.size() - vec2(size, height)) / 2.0;
-    let color = color.gamma_multiply(160.0 / 255.0);
+    // The arrow in device pixels.
+    let origin = (rect.min.to_vec2() * ppp).round();
+    let min = (origin + (rect_size - vec2(size, height)) / 2.0 * ppp).to_pos2();
+    let (size, height) = (size * ppp, height * ppp);
     let mut mesh = egui::Mesh::default();
     const LINES: u16 = 16;
     for y in min.y.floor() as i32..(min.y + height).ceil() as i32 {
@@ -876,18 +854,24 @@ fn paint_down_arrow(ui: &Ui, rect: Rect, color: Color32) {
                     if !(0.0..height).contains(&depth) {
                         return 0.0;
                     }
-                    let half = size / 2.0 * (1.0 - depth / height);
+                    let from_base = if up { height - depth } else { depth };
+                    let half = size / 2.0 * (1.0 - from_base / height);
                     let mid = min.x + size / 2.0;
                     ((x as f32 + 1.0).min(mid + half) - (x as f32).max(mid - half)).max(0.0)
                 })
                 .sum();
             mesh.add_colored_rect(
-                Rect::from_min_size(egui::pos2(x as f32, y as f32), vec2(1.0, 1.0)),
+                Rect::from_min_size(egui::pos2(x as f32, y as f32) / ppp, vec2(1.0, 1.0) / ppp),
                 color.gamma_multiply(covered / f32::from(LINES)),
             );
         }
     }
-    ui.painter().add(egui::Shape::mesh(mesh));
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// The alpha 160 Fusion gives an arrow's colour (`qfusionstyle.cpp:397-398`).
+fn arrow_color(text: Color32) -> Color32 {
+    text.gamma_multiply(160.0 / 255.0)
 }
 
 /// The arrow part of a Qt `MenuButtonPopup` tool button (silx `ZoomModeAction`
@@ -921,7 +905,8 @@ pub(crate) fn dropdown_arrow_button(
             response.hovered(),
             response.is_pointer_button_down_on(),
         );
-        paint_down_arrow(ui, rect, ui.visuals().text_color());
+        let color = arrow_color(ui.visuals().text_color());
+        qt_fusion_draw_arrow(ui.painter(), rect, false, color);
     }
     response
 }
@@ -1262,7 +1247,12 @@ pub(crate) fn fusion_combo_sized(
             galley,
             color,
         );
-        paint_combo_arrow(ui, egui::pos2(rect.max.x - 11.5, rect.center().y - 2.0));
+        // Fusion's `SC_ComboBoxArrow` (`qfusionstyle.cpp:3010-3014`).
+        let arrow = Rect::from_min_size(
+            egui::pos2(rect.max.x - 21.0, rect.min.y),
+            vec2(19.0, rect.height()),
+        );
+        qt_fusion_draw_arrow(ui.painter(), arrow, false, arrow_color(color));
     }
     egui::Popup::menu(&button)
         .id(egui::Id::new(id_salt))
@@ -2467,10 +2457,70 @@ mod tests {
                 _ => None,
             })
             .expect("a dropdown arrow");
-        assert_eq!((arrow.width(), arrow.height()), (9.0, 5.0));
+        // An even box height leaves the 4 rows of the arrow on whole pixels.
+        assert_eq!((arrow.width(), arrow.height()), (9.0, 4.0));
         // The arrow sits on whole pixels, the frame edge need not.
         assert!((frame.max.x - arrow.center().x - 11.5).abs() <= 0.5);
         assert!(frame.contains_rect(arrow));
+    }
+
+    /// The coverage of `qt_fusion_draw_arrow`, in eighths per device pixel.
+    fn arrow_coverage(rect: Rect, up: bool, ppp: f32) -> Vec<String> {
+        use crate::test_util::HeadlessRun;
+        let ctx = Context::default();
+        ctx.set_pixels_per_point(ppp);
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            qt_fusion_draw_arrow(ui.painter(), rect, up, Color32::from_white_alpha(255));
+        });
+        let mesh = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Mesh(mesh) => Some(mesh.clone()),
+                _ => None,
+            })
+            .expect("an arrow");
+        let bounds = mesh.calc_bounds();
+        let (w, h) = (
+            (bounds.width() * ppp).round(),
+            (bounds.height() * ppp).round(),
+        );
+        let mut rows = vec![vec![b'.'; w as usize]; h as usize];
+        for quad in mesh.vertices.chunks(4) {
+            let at = (quad[0].pos - bounds.min) * ppp;
+            let eighths = (f32::from(quad[0].color.a()) * 8.0 / 255.0).round() as u8;
+            if eighths > 0 {
+                rows[at.y.round() as usize][at.x.round() as usize] = b'0' + eighths;
+            }
+        }
+        rows.into_iter()
+            .map(|r| String::from_utf8(r).expect("ascii"))
+            .collect()
+    }
+
+    #[test]
+    fn the_fusion_arrow_covers_what_qts_does() {
+        // A 19 x 25 `SC_ComboBoxArrow`: half a pixel off both ways.
+        let combo = Rect::from_min_size(pos2(10.0, 10.0), vec2(19.0, 25.0));
+        assert_eq!(
+            arrow_coverage(combo, false, 1.0),
+            [
+                "144444441",
+                ".4888884.",
+                "..48884..",
+                "...484...",
+                "....2...."
+            ]
+        );
+        // A spin box's `upRect` with the extra row.
+        let up = Rect::from_min_size(pos2(10.0, 10.0), vec2(14.0, 10.0));
+        let rows = ["...44...", "..4884..", ".488884.", "48888884"];
+        assert_eq!(arrow_coverage(up, true, 1.0), rows);
+        // Rasterized at the device resolution.
+        let cell = Rect::from_min_size(pos2(10.0, 10.0), vec2(8.0, 8.0));
+        let fine = arrow_coverage(cell, false, 2.0);
+        assert_eq!((fine.len(), fine[0].len()), (8, 16));
+        assert_eq!(fine[0], "4888888888888884");
     }
 
     /// `QSvgRenderer` hands an SVG's font families to the host's matching, so
