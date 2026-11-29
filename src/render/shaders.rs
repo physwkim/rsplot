@@ -46,12 +46,24 @@ fn clear_wgsl_is_valid() {
 
 #[test]
 fn curve_wgsl_is_valid() {
-    validate_wgsl("curve.wgsl", include_str!("shaders/curve.wgsl"));
+    validate_wgsl(
+        "curve.wgsl",
+        concat!(
+            include_str!("shaders/gl_line.wgsl"),
+            include_str!("shaders/curve.wgsl")
+        ),
+    );
 }
 
 #[test]
 fn errorbars_wgsl_is_valid() {
-    validate_wgsl("errorbars.wgsl", include_str!("shaders/errorbars.wgsl"));
+    validate_wgsl(
+        "errorbars.wgsl",
+        concat!(
+            include_str!("shaders/gl_line.wgsl"),
+            include_str!("shaders/errorbars.wgsl")
+        ),
+    );
 }
 
 #[test]

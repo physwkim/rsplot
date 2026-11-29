@@ -1,5 +1,5 @@
 // Error-bar shader: draw per-point error bars (a bar plus two end caps) as
-// fixed-pixel-width antialiased line segments; bars ramp like GL_LINE_SMOOTH,
+// fixed-pixel-width antialiased line segments; bars are GL_LINE_SMOOTH lines,
 // caps like silx's H_LINE / V_LINE markers.
 //
 // Each segment is two consecutive `segs` entries; an entry `vec4(anchor_x,
@@ -87,9 +87,7 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    // GL_LINE_SMOOTH coverage, as curve.wgsl: a 1 px linear ramp centred on the
-    // nominal edge, so a bar's column sum is its width at any sub-pixel phase.
-    let bar = clamp(params.half_width_px + 0.5 - abs(in.dist), 0.0, 1.0);
+    let bar = gl_line_coverage(params.half_width_px, in.dist);
     // Caps are silx H_LINE / V_LINE markers: smoothstep(1.5, 0.5, |d|), 2 px thick.
     let cap = smoothstep(1.5, 0.5, abs(in.dist));
     return params.color * select(bar, cap, in.is_cap > 0.5);
