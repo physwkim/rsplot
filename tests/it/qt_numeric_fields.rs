@@ -8,7 +8,9 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{HistogramWidget, PlotWidget};
+use rsplot::widget::form;
+use rsplot::widget::profile_manager::{ManagedGeometry, ManagedKind, ProfileRoiKind};
+use rsplot::{HistogramWidget, MedianFilterParams, Plot2D, PlotWidget, ProfileMode};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -48,10 +50,46 @@ fn render_state() -> egui_wgpu::RenderState {
     rs
 }
 
+/// The outer frame of the spin box whose step-up arrow is labelled
+/// "Increase value", found by its outline pixels (the accesskit node of a
+/// spin box is only its text).
+fn spin_frame<S>(h: &mut Harness<'_, S>, expected_width: f32) -> egui::Rect {
+    let img = h.render().expect("render");
+    let up = h.get_by_label("Increase value").rect();
+    let outline = h
+        .ctx
+        .global_style()
+        .visuals
+        .widgets
+        .noninteractive
+        .bg_stroke
+        .color
+        .to_array();
+    let near = |p: [u8; 4]| (0..3).all(|i| (i32::from(p[i]) - i32::from(outline[i])).abs() <= 6);
+    let y = up.center().y.round() as u32;
+    let cols: Vec<u32> = ((up.max.x - expected_width - 3.0).round() as u32
+        ..up.max.x.round() as u32 + 4)
+        .filter(|&x| near(img.get_pixel(x, y).0))
+        .collect();
+    let (left, right) = (*cols.first().unwrap(), *cols.last().unwrap());
+    let rows: Vec<u32> = (y.saturating_sub(20)..y + 20)
+        .filter(|&yy| near(img.get_pixel(left + 20, yy).0))
+        .collect();
+    egui::Rect::from_min_max(
+        egui::pos2(left as f32, *rows.first().unwrap() as f32),
+        egui::pos2(right as f32 + 1.0, *rows.last().unwrap() as f32 + 1.0),
+    )
+}
+
 fn line_edits<S>(h: &Harness<'_, S>) -> Vec<egui::Rect> {
     h.get_all_by_role(egui::accesskit::Role::TextInput)
         .map(|n| n.rect())
         .collect()
+}
+
+fn spin_width<S>(h: &Harness<'_, S>, min: &str, max: &str) -> f32 {
+    let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
+    form::spin_box_width(&h.ctx, &font, min, max)
 }
 
 /// silx `LimitsToolBar`: four `FloatEdit` (`QLineEdit`).
@@ -71,6 +109,43 @@ fn the_limits_fields_are_25_px_line_edits() {
     }
 }
 
+/// silx `ProfileRoiEditor`: "W:" is a `QSpinBox` of range 1..1000.
+#[test]
+fn the_profile_width_is_a_1_to_1000_spin_box() {
+    let rs = render_state();
+    let p = Rc::new(RefCell::new(Plot2D::new(&rs, 0)));
+    let pc = p.clone();
+    let mut h = builder()
+        .with_size(egui::vec2(1600.0, 560.0))
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            pc.borrow_mut().show_with_toolbar(ui);
+        });
+    let Some(()) = qt_fonts(&mut h) else { return };
+    p.borrow_mut()
+        .try_add_default_image(4, 4, &[0.0; 16])
+        .unwrap();
+    p.borrow_mut().set_profile_mode(ProfileMode::Line);
+    p.borrow_mut().profile_manager_mut().add_roi(
+        ManagedKind::Roi(ProfileRoiKind::ImageLine),
+        ManagedGeometry::Segment {
+            start: (0.0, 0.0),
+            end: (3.0, 3.0),
+        },
+    );
+    h.run();
+    // The profile window covers the toolbar, so measure the box between its
+    // neighbours (the 15 px "W:" label and the method button, 6 px each side).
+    let label = h
+        .get_by_role_and_label(egui::accesskit::Role::Label, "W:")
+        .rect();
+    let method = h.get_by_label("Compute profile mean").rect();
+    assert_eq!(
+        method.min.x - 6.0 - (label.min.x + 15.0 + 6.0),
+        spin_width(&h, "1", "1000")
+    );
+}
+
 /// silx `HistogramWidget`: "N. bins:" is an `IntEdit` (`QLineEdit`).
 #[test]
 fn the_histogram_bins_field_is_a_25_px_line_edit() {
@@ -86,4 +161,27 @@ fn the_histogram_bins_field_is_a_25_px_line_edit() {
     let Some(()) = qt_fonts(&mut h) else { return };
     let r = line_edits(&h)[0];
     assert_eq!(r.height(), 25.0, "{r:?}");
+}
+
+/// silx `MedianFilterDialog`: "filter width:" is a `QSpinBox`, minimum 1 and
+/// the default maximum 99.
+#[test]
+fn the_median_filter_width_is_a_1_to_99_spin_box() {
+    let rs = render_state();
+    let plot = Rc::new(RefCell::new(Plot2D::new(&rs, 0)));
+    let p = plot.clone();
+    let mut params = MedianFilterParams::default();
+    let mut h = builder()
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            p.borrow_mut().show_median_filter(ui, &mut params);
+        });
+    let Some(()) = qt_fonts(&mut h) else { return };
+    let expected = spin_width(&h, "1", "99");
+    let w = spin_frame(&mut h, expected);
+    assert_eq!(
+        (w.width(), w.height()),
+        (spin_width(&h, "1", "99"), form::spin_box_height(17.0) - 2.0),
+        "{w:?}"
+    );
 }

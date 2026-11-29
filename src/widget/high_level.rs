@@ -1453,6 +1453,38 @@ fn qt_line_edit<T: PartialEq>(
     response
 }
 
+/// A silx `QSpinBox` over `value` of the Qt size for its range.
+fn qt_spin_box<T: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    range: std::ops::RangeInclusive<T>,
+    step: fn(T, bool) -> T,
+    caption: egui::Id,
+    tooltip: &str,
+) -> egui::Response {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let width = crate::widget::form::spin_box_width(
+        ui.ctx(),
+        &font,
+        &range.start().to_f64().to_string(),
+        &range.end().to_f64().to_string(),
+    );
+    crate::widget::form::spin_box_by_width(
+        ui,
+        value,
+        &crate::widget::form::SpinSpec {
+            range,
+            decimals: None,
+            step,
+            caption,
+            tooltip,
+            up_label: "Increase value",
+            down_label: "Decrease value",
+        },
+        width,
+    )
+}
+
 /// Fusion's `QToolBar` gradient colour `row` rows below the top of the toolbar
 /// area for a `window` colour: it runs from `window.lighter(104)` (Qt's integer
 /// `v * 104 / 100`, clamped at 255) and steps down by 1 every 4 rows (rows 1-3
@@ -8941,13 +8973,25 @@ impl PlotWidget {
                         let font = egui::TextStyle::Body.resolve(ui.style());
                         let width =
                             crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, "W:");
-                        crate::widget::form::label(ui, width, "W:")
-                            .on_hover_text("Line width in pixels");
-                        let mut width = self.tool_checked.profile_width;
-                        if ui
-                            .add(egui::DragValue::new(&mut width).range(1..=1000))
+                        let caption = crate::widget::form::label(ui, width, "W:")
                             .on_hover_text("Line width in pixels")
-                            .changed()
+                            .id;
+                        let mut width = self.tool_checked.profile_width;
+                        if qt_spin_box(
+                            ui,
+                            &mut width,
+                            1..=1000,
+                            |v, up| {
+                                if up {
+                                    v.saturating_add(1)
+                                } else {
+                                    v.saturating_sub(1)
+                                }
+                            },
+                            caption,
+                            "Line width in pixels",
+                        )
+                        .changed()
                         {
                             out.profile_width = Some(width);
                         }
@@ -14329,12 +14373,23 @@ impl Plot2D {
     ) -> bool {
         let mut changed = false;
         ui.horizontal(|ui| {
-            ui.label("filter width:");
+            let caption = ui.label("filter width:").id;
             let mut width = params.kernel_width.max(1);
-            if ui
-                .add(egui::DragValue::new(&mut width).range(1..=99).speed(2.0))
-                .on_hover_text("radius width of the pixel including in the filter\nfor each pixel")
-                .changed()
+            if qt_spin_box(
+                ui,
+                &mut width,
+                1..=99,
+                |v, up| {
+                    if up {
+                        v.saturating_add(2)
+                    } else {
+                        v.saturating_sub(2)
+                    }
+                },
+                caption,
+                "radius width of the pixel including in the filter\nfor each pixel",
+            )
+            .changed()
             {
                 params.kernel_width = width;
                 changed = true;

@@ -52,12 +52,6 @@ fn render_state() -> egui_wgpu::RenderState {
     rs
 }
 
-fn spin_buttons<S>(h: &Harness<'_, S>) -> Vec<egui::Rect> {
-    h.get_all_by_role(egui::accesskit::Role::SpinButton)
-        .map(|n| n.rect())
-        .collect()
-}
-
 /// `_DefaultImageProfileRoiEditor` (qtgeom/profile_window.txt): a `QHBoxLayout`
 /// with 0 margins and 6 px spacing: the spin box 6 px after "W:" and the method
 /// button 6 px after the spin box.
@@ -84,11 +78,18 @@ fn the_profile_editor_spaces_its_widgets_by_6_px() {
         },
     );
     h.run();
-    let label = h.get_by_label("W:").rect();
-    let spin = *spin_buttons(&h).last().expect("W: spin box");
+    let label = h
+        .get_by_role_and_label(egui::accesskit::Role::Label, "W:")
+        .rect();
+    // The box ends with its step-up arrow's right edge plus the 1 px frame and
+    // is `form::spin_box_width` wide.
+    let up = h.get_by_label("Increase value").rect();
     let method = h.get_by_label("Compute profile mean").rect();
-    assert_eq!(spin.min.x - label.min.x - 15.0, 6.0, "{label:?} {spin:?}");
-    assert_eq!(method.min.x - spin.max.x, 6.0, "{spin:?} {method:?}");
+    let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
+    let width = rsplot::widget::form::spin_box_width(&h.ctx, &font, "1", "1000");
+    let (left, right) = (up.max.x + 1.0 - width, up.max.x + 1.0);
+    assert_eq!(left - label.min.x - 15.0, 6.0, "{label:?} {up:?}");
+    assert_eq!(method.min.x - right, 6.0, "{up:?} {method:?}");
 }
 
 /// `QLabel::sizeHint` of "W:" is `boundingRect` wide: 15 px in Noto Sans 12 px
@@ -117,7 +118,15 @@ fn the_w_label_is_15_px_wide() {
         },
     );
     h.run();
-    let label = h.get_by_label("W:").rect();
-    let spin = *spin_buttons(&h).last().expect("W: spin box");
-    assert_eq!(spin.min.x - label.min.x, 21.0, "{label:?} {spin:?}");
+    let label = h
+        .get_by_role_and_label(egui::accesskit::Role::Label, "W:")
+        .rect();
+    let up = h.get_by_label("Increase value").rect();
+    let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
+    let width = rsplot::widget::form::spin_box_width(&h.ctx, &font, "1", "1000");
+    assert_eq!(
+        up.max.x + 1.0 - width - label.min.x,
+        21.0,
+        "{label:?} {up:?}"
+    );
 }
