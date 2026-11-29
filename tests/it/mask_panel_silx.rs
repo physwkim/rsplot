@@ -278,7 +278,12 @@ fn display_slider_groove_is_filled_blue_left_of_the_handle() {
 /// 61 px and "Opaque" 39 px wide in bold.
 #[test]
 fn transparency_captions_are_silx_sized_bold_text() {
-    let (h, _) = plot2d();
+    let (mut h, _) = plot2d();
+    // silx's 61 px is its 11.25 px base font x 0.8 (`<small>`).
+    h.ctx.global_style_mut(|s| {
+        s.text_styles.get_mut(&egui::TextStyle::Body).unwrap().size = 11.25;
+    });
+    h.run();
     let t = h.get_by_label("Transparent").rect().width();
     let o = h.get_by_label("Opaque").rect().width();
     assert!((t - 61.2).abs() < 1.5, "Transparent {t}");
@@ -661,4 +666,38 @@ fn spin_arrows_are_translucent_grey_not_black() {
     );
     assert!((i32::from(up) - 93).abs() <= 8, "up {up}");
     assert!((i32::from(down) - 165).abs() <= 8, "down {down}");
+}
+
+/// A disabled mask panel draws Fusion's disabled palette: its level text is 190
+/// grey, not egui's faded text.
+#[test]
+fn a_disabled_mask_panel_has_text_190() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mask = Rc::new(RefCell::new(rsplot::MaskToolsWidget::new(4, 4)));
+    mask.borrow_mut().set_enabled(false);
+    let m = mask.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(300.0, 400.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            ui.ctx()
+                .set_visuals(rsplot::widget::palette::fusion_visuals());
+            m.borrow_mut().show_toolbar(ui);
+        });
+    h.run();
+    let img = h.render().expect("render");
+    // The level digit's stems reach full coverage (thin stems stay a little lighter).
+    let r = h
+        .get_all_by_role(egui::accesskit::Role::SpinButton)
+        .next()
+        .expect("level spin")
+        .rect();
+    let darkest = (r.min.y as u32..r.max.y as u32)
+        .flat_map(|y| (r.min.x as u32..r.max.x as u32).map(move |x| (x, y)))
+        .map(|(x, y)| img.get_pixel(x, y).0[0])
+        .min()
+        .unwrap();
+    // 190 text, lightened by glyph antialiasing; egui's fade would reach ~130.
+    assert!((190..=205).contains(&darkest), "{darkest}");
 }

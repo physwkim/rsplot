@@ -12,6 +12,7 @@
 //! class) and the `Polygon.is_inside` point-in-polygon test in
 //! `silx/image/shapes.pyx`.
 
+use crate::widget::palette::FusionEnabled;
 use egui::Color32;
 
 use crate::widget::interaction::{DrawEvent, DrawParams, DrawState, FillMode, SelectionStyle};
@@ -583,7 +584,7 @@ impl ScatterMaskWidget {
 
     pub(crate) fn show_panel(&mut self, ui: &mut egui::Ui, points: &ScatterPoints<'_>) {
         let enabled = !points.x.is_empty();
-        ui.add_enabled_ui(enabled, |ui| {
+        ui.fusion_enabled_ui(enabled, |ui| {
             group_box(ui, "Mask", |ui| {
                 self.show_mask_actions(ui, points.x.len());
                 if self.multiple_masks == MultipleMasks::Exclusive {

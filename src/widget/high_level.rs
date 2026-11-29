@@ -5,6 +5,7 @@
 //! from their egui app. The low-level stateless renderer remains
 //! [`crate::PlotView`].
 
+use crate::widget::palette::FusionEnabled;
 use std::fmt;
 use std::mem;
 use std::ops::{Deref, DerefMut};
@@ -8573,7 +8574,7 @@ impl PlotWidget {
                 let (enabled, tooltip) =
                     reset_zoom_affordance(plot.x_autoscale(), plot.y_autoscale());
                 let clicked = ui
-                    .add_enabled_ui(enabled, |ui| {
+                    .fusion_enabled_ui(enabled, |ui| {
                         toolbar_icon_button(ui, ToolbarIcon::Home, false, tooltip).clicked()
                     })
                     .inner;
@@ -8746,7 +8747,7 @@ impl PlotWidget {
             ToolbarItem::MinorGrid => {
                 let mut minor = self.graph_minor_grid();
                 let minor_response = ui
-                    .add_enabled_ui(self.graph_grid(), |ui| {
+                    .fusion_enabled_ui(self.graph_grid(), |ui| {
                         toolbar_icon_button(ui, ToolbarIcon::MinorGrid, minor, "Toggle minor grid")
                     })
                     .inner;
@@ -8835,7 +8836,7 @@ impl PlotWidget {
                     out.profile_mode = Some(if active { ProfileMode::None } else { chosen });
                 }
                 let arrow = ui
-                    .add_enabled_ui(available, |ui| {
+                    .fusion_enabled_ui(available, |ui| {
                         icons::dropdown_arrow_button(
                             ui,
                             active,
@@ -9649,7 +9650,7 @@ impl PlotWidget {
             .unwrap_or_default();
         let matches = image.is_some_and(|(_, w, h)| mask.width == w && mask.height == h);
         // silx `thresholdGroup.setEnabled(data.ndim == 2)`.
-        ui.add_enabled_ui(state.threshold_enabled(), |ui| {
+        ui.fusion_enabled_ui(state.threshold_enabled(), |ui| {
             let data: &[f64] = image.map_or(&[], |(d, _, _)| d);
             let range = self.mask_threshold_range(data);
             mask.show_threshold_group(ui, &pixels, matches, range);
@@ -13013,7 +13014,7 @@ impl PixelHistogramWindow {
         mut feed: impl FnMut(&mut HistogramWidget),
     ) -> bool {
         let button = ui
-            .add_enabled_ui(enabled, |ui| {
+            .fusion_enabled_ui(enabled, |ui| {
                 toolbar_icon_button(
                     ui,
                     ToolbarIcon::PixelHistogram,
@@ -13675,17 +13676,27 @@ impl Plot2D {
             crate::widget::mask_tools::MaskToolsWidget::new(0, 0),
         );
         let id = egui::Id::new(self.inner.plot().id).with("mask_tools_dock");
-        let response = crate::widget::dock::dock_widget(ui, id, "Mask", None, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                let state = self.inner.mask_panel_state();
-                mask.set_enabled(state.panel_enabled());
-                mask.pan_checked = self.inner.interaction_mode() == PlotInteractionMode::Pan;
-                ui.add_enabled_ui(state.panel_enabled(), |ui| {
-                    mask.show_toolbar(ui);
-                    self.inner.show_mask_data_controls(ui, &mut mask, state);
+        let response = crate::widget::dock::dock_widget(
+            ui,
+            id,
+            "Mask",
+            None,
+            egui::vec2(crate::widget::mask_tools::panel_width_hint(), 0.0),
+            |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    crate::widget::mask_tools::panel_margins(ui, |ui| {
+                        let state = self.inner.mask_panel_state();
+                        mask.set_enabled(state.panel_enabled());
+                        mask.pan_checked =
+                            self.inner.interaction_mode() == PlotInteractionMode::Pan;
+                        ui.fusion_enabled_ui(state.panel_enabled(), |ui| {
+                            mask.show_toolbar(ui);
+                            self.inner.show_mask_data_controls(ui, &mut mask, state);
+                        });
+                    });
                 });
-            });
-        });
+            },
+        );
         if std::mem::take(&mut mask.pan_requested) {
             self.inner.set_interaction_mode(PlotInteractionMode::Pan);
         }
@@ -14297,7 +14308,7 @@ impl Plot2D {
         let has_image = self.get_image_pixels_raw().is_some();
 
         let button = ui
-            .add_enabled_ui(has_image, |ui| {
+            .fusion_enabled_ui(has_image, |ui| {
                 toolbar_icon_button(
                     ui,
                     ToolbarIcon::MedianFilter,
@@ -19298,8 +19309,14 @@ impl ScatterView {
             id,
             "Mask",
             Some(crate::widget::dock::DockSide::Bottom),
+            // The bottom dock opens with a 260 px high panel.
+            egui::vec2(0.0, 260.0),
             |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| self.mask.show_panel(ui, &points));
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    crate::widget::mask_tools::panel_margins(ui, |ui| {
+                        self.mask.show_panel(ui, &points)
+                    })
+                });
             },
         );
         if response.close_clicked {
@@ -20826,7 +20843,7 @@ impl StackView {
         let row = ui.horizontal(|ui| {
             self.plane_selection_ui(ui);
             ui.label(label);
-            ui.add_enabled_ui(loaded, |ui| {
+            ui.fusion_enabled_ui(loaded, |ui| {
                 crate::widget::image_stack::navigation_controls(ui, current, n, &mut play)
             })
             .inner

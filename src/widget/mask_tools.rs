@@ -1,3 +1,4 @@
+use crate::widget::palette::FusionEnabled;
 use std::io::{self, Read, Write};
 
 use crate::widget::icons;
@@ -496,6 +497,33 @@ const QT_LAYOUT_SPACING: f32 = 6.0;
 /// pitch where neighbours sit 25 px apart).
 const FRAMED_GROUP_GAP: f32 = 7.0;
 
+/// The mask panel's `sizeHint` width: its widest row, the seven action buttons
+/// (24 px each, [`FRAMED_BUTTON_GAP`] apart and a further [`FRAMED_GROUP_GAP`]
+/// between the Load/Save, Undo/Redo and Invert/Clear groups), plus the group
+/// box's 24 px of margin and frame and the panel's own 9 px layout margins.
+/// The height is left to the dock.
+pub(crate) fn panel_width_hint() -> f32 {
+    7.0 * 24.0
+        + 4.0 * FRAMED_BUTTON_GAP
+        + 2.0 * (FRAMED_BUTTON_GAP + FRAMED_GROUP_GAP)
+        + 24.0
+        + 18.0
+}
+
+/// The mask panel's own layout margins around its group boxes (the dock adds
+/// none): 10 px left and 9 px right, as measured on silx's dock.
+pub(crate) fn panel_margins<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::NONE
+        .inner_margin(egui::Margin {
+            left: 10,
+            right: 9,
+            top: 0,
+            bottom: 0,
+        })
+        .show(ui, add)
+        .inner
+}
+
 pub(crate) fn float_edit(ui: &mut egui::Ui, salt: &str, value: &mut f32) {
     let id = ui.make_persistent_id(salt);
     let editing = ui.memory(|m| m.has_focus(id));
@@ -576,6 +604,9 @@ pub(crate) fn spin_box(
     spin_box_by(ui, value, &spec)
 }
 
+/// The height Qt allocates a `QSpinBox`; its Fusion frame is 24 px inside it.
+pub(crate) const SPIN_SLOT: f32 = 26.0;
+
 /// What [`spin_box_by`] shows: `decimals` fixes the digits, `step(value, up)`
 /// is the value one arrow press moves to (clamped to `range`).
 pub(crate) struct SpinSpec<'a, T> {
@@ -623,7 +654,7 @@ pub(crate) fn spin_box_width<T: egui::emath::Numeric>(
 }
 
 /// [`spin_box_by`] with an explicit outer `width` in px (silx's
-/// `ColormapDialog` gamma `QDoubleSpinBox` is stretched to 242 px); 24 px high.
+/// `ColormapDialog` gamma `QDoubleSpinBox` is stretched to 242 px); [`SPIN_SLOT`] high.
 pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
     ui: &mut egui::Ui,
     value: &mut T,
@@ -644,13 +675,15 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
         .fill(ui.visuals().extreme_bg_color)
         .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
         .corner_radius(3.0);
-    // An exact 24 px high slot, whatever the parent layout's available height.
-    let slot = egui::vec2(width, 24.0);
+    // An exact 26 px slot (Qt's `QSpinBox::sizeHint`), whatever the parent
+    // layout's available height; Fusion draws the frame 1 px inside it.
+    let slot = egui::vec2(width, SPIN_SLOT);
     let mut response = ui
         .allocate_ui_with_layout(
             slot,
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
+                ui.set_min_height(SPIN_SLOT);
                 frame.show(ui, |ui| {
                     ui.set_width(width - 2.0);
                     ui.set_height(22.0);
@@ -778,9 +811,7 @@ pub(crate) fn form_row<R>(
 /// silx `levelSpinBox` row (`_BaseMaskToolsWidget.py:588`): returns whether
 /// `level` changed.
 pub(crate) fn level_row(ui: &mut egui::Ui, level: &mut u8) -> bool {
-    // silx's row is 1 px lower than the layout spacing alone puts it.
-    ui.add_space(1.0);
-    form_row(ui, 24.0, |ui| {
+    form_row(ui, SPIN_SLOT, |ui| {
         let caption = ui.label("Mask level:");
         spin_box(
             ui,
@@ -801,7 +832,7 @@ pub(crate) fn level_row(ui: &mut egui::Ui, level: &mut u8) -> bool {
 pub(crate) fn pencil_rows(ui: &mut egui::Ui, size: &mut u32) {
     const TIP: &str =
         "Set pencil drawing tool size in pixels of the image on which to make the mask.";
-    form_row(ui, 24.0, |ui| {
+    form_row(ui, SPIN_SLOT, |ui| {
         let caption = ui.label("Pencil size:");
         let spec = SpinSpec {
             range: 1..=1024u32,
@@ -921,7 +952,6 @@ pub(crate) fn fusion_slider<N: egui::emath::Numeric>(
 /// "Opaque" captions under its ends. Returns whether `alpha` changed.
 pub(crate) fn display_rows(ui: &mut egui::Ui, alpha: &mut f32) -> bool {
     let mut changed = false;
-    ui.add_space(1.0);
     let mut label_width = 0.0;
     ui.horizontal(|ui| {
         label_width = ui.label("Display:").rect.width() + ui.spacing().item_spacing.x;
@@ -937,8 +967,9 @@ pub(crate) fn display_rows(ui: &mut egui::Ui, alpha: &mut f32) -> bool {
         ui.spacing_mut().interact_size.y = 12.0;
         ui.horizontal(|ui| {
             ui.add_space(label_width);
-            // `<small><b>`: bold, measured 61 px for "Transparent" on silx's dock.
-            let font = crate::widget::plot_font::bold_font_id(ui.ctx(), 9.0);
+            // `<small><b>`: Qt's rich-text `<small>` scales the base font by 0.8.
+            let body = egui::TextStyle::Body.resolve(ui.style()).size;
+            let font = crate::widget::plot_font::bold_font_id(ui.ctx(), body * 0.8);
             let caption = |t| egui::RichText::new(t).font(font.clone());
             ui.label(caption("Transparent"));
             let opaque = ui
@@ -1021,7 +1052,7 @@ pub(crate) fn column_push_button(
     tooltip: &str,
 ) -> bool {
     let width = ui.available_width();
-    ui.add_enabled_ui(enabled, |ui| {
+    ui.fusion_enabled_ui(enabled, |ui| {
         icons::push_button_sized(ui, text, None, false, false, width)
     })
     .inner
@@ -1709,7 +1740,7 @@ impl MaskToolsWidget {
     /// Show the masking tools toolbar.
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) {
         let enabled = self.enabled;
-        ui.add_enabled_ui(enabled, |ui| self.show_toolbar_enabled(ui));
+        ui.fusion_enabled_ui(enabled, |ui| self.show_toolbar_enabled(ui));
     }
 
     fn show_toolbar_enabled(&mut self, ui: &mut egui::Ui) {
@@ -2863,7 +2894,7 @@ impl MaskToolsWidget {
                 ui.separator();
                 ui.horizontal(|ui| {
                     let can_ok = picker.resolved_path().is_some();
-                    if ui.add_enabled(can_ok, egui::Button::new("OK")).clicked() {
+                    if ui.fusion_enabled(can_ok, egui::Button::new("OK")).clicked() {
                         action = Some(true);
                     }
                     if ui.button("Cancel").clicked() {
@@ -3568,9 +3599,12 @@ mod tests {
     fn spin_box_by_width_sets_the_outer_width_and_spin_box_by_keeps_its_own() {
         let widths = std::rc::Rc::new(std::cell::Cell::new((0.0f32, 0.0f32, 0.0f32, 0.0f32)));
         let w = widths.clone();
+        let pitch = std::rc::Rc::new(std::cell::Cell::new(0.0f32));
+        let pitch_in = pitch.clone();
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(600.0, 200.0))
             .build_ui(move |ui| {
+                let pitch = &pitch_in;
                 let spec = SpinSpec {
                     range: 0.01..=100.0f64,
                     decimals: Some(4),
@@ -3580,15 +3614,19 @@ mod tests {
                     up_label: "up",
                     down_label: "down",
                 };
+                ui.spacing_mut().item_spacing.y = 0.0;
                 let (mut a, mut b) = (1.0f64, 1.0f64);
                 let wide = spin_box_by_width(ui, &mut a, &spec, 242.0).rect;
                 let own = spin_box_by(ui, &mut b, &spec).rect;
                 w.set((wide.width(), wide.height(), own.width(), own.height()));
+                pitch.set(own.top() - wide.top());
             });
         h.run();
         let (wide, high, own, own_high) = widths.get();
         // In a plain vertical layout, not only inside `ui.horizontal`.
-        assert_eq!((wide, high, own_high), (242.0, 24.0, 24.0));
+        assert_eq!((wide, high, own_high), (242.0, 26.0, 26.0));
+        // Two boxes stacked without spacing sit one 26 px slot apart.
+        assert_eq!(pitch.get(), 26.0);
         // "100.0000 " plus the cursor and the button column, by Qt's rule.
         let text = h.ctx.fonts_mut(|f| {
             f.layout_no_wrap(
@@ -3634,6 +3672,32 @@ mod tests {
         assert!((v[3] - v[2] - digit).abs() <= 1.0, "{v:?}");
         // "-100" is as wide as "100" plus the minus sign, wider than "255".
         assert!(v[4] > v[2] && v[4] < v[3], "{v:?}");
+    }
+
+    /// `<small>` is 0.8 of the base font, whatever the host's Body size is.
+    #[test]
+    fn transparency_captions_are_the_body_size_times_point_eight() {
+        use egui_kittest::kittest::Queryable;
+        let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(4, 4)));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 300.0))
+            .build_ui(move |ui| {
+                ui.style_mut()
+                    .text_styles
+                    .get_mut(&egui::TextStyle::Body)
+                    .unwrap()
+                    .size = 20.0;
+                w.borrow_mut().show_toolbar(ui)
+            });
+        h.run();
+        let font = crate::widget::plot_font::bold_font_id(&h.ctx, 16.0);
+        let expected = h.ctx.fonts_mut(|f| {
+            f.layout_no_wrap("Transparent".into(), font, egui::Color32::WHITE)
+                .size()
+                .x
+        });
+        let width = h.get_by_label("Transparent").rect().width();
+        assert!((width - expected).abs() < 0.6, "{width} vs {expected}");
     }
 
     #[test]
