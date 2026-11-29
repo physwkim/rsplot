@@ -180,3 +180,20 @@ fn auto_alignment_survives_a_single_image() {
     });
     assert_eq!(app.borrow().alignment(), CompareAlignment::Auto);
 }
+
+/// The separator moves over whole pixels inside image A
+/// (silx `__separatorConstraint`, CompareImages.py:381-395).
+#[test]
+fn the_dragged_separator_snaps_to_whole_pixels() {
+    let (app, mut harness) = harness_with(two_8x8);
+    let (p0, p1) = (pixel(&app, 4.0, 4.0), pixel(&app, 6.4, 4.0));
+    drag(&mut harness, p0, p1);
+    assert_eq!(app.borrow().vline_split(), 0.75);
+
+    app.borrow_mut().set_mode(CompareMode::SplitHorizontal);
+    harness.step();
+    harness.step();
+    let (p0, p1) = (pixel(&app, 4.0, 4.0), pixel(&app, 4.0, 2.7));
+    drag(&mut harness, p0, p1);
+    assert_eq!(app.borrow().hline_split(), 0.25);
+}

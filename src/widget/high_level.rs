@@ -22,7 +22,7 @@ use crate::core::backend::{
 use crate::core::calibration::Calibration;
 use crate::core::colormap::{Colormap, ColormapName, Normalization};
 use crate::core::items::{Baseline, ErrorBars, LineStyle, ScalarMask, Symbol};
-use crate::core::marker::{Marker, MarkerConstraint, MarkerFont, MarkerKind};
+use crate::core::marker::{Marker, MarkerConstraint, MarkerFilter, MarkerFont, MarkerKind};
 use crate::core::plot::{DataMargins, DataRange, GraphCursor, GraphGrid, Plot, PlotId};
 use crate::core::roi::{ManagedRoi, Roi, RoiInteractionMode, RoiLineStyle};
 use crate::core::scatter_viz::GridImage;
@@ -14834,7 +14834,9 @@ pub struct CompareImages {
     /// Orientation of the live `separator`: `true` = horizontal line (slides
     /// vertically, [`CompareMode::SplitHorizontal`]); `false` = vertical line
     /// ([`CompareMode::HalfHalf`]).
-    separator_horizontal: bool,
+    /// Orientation and extent the separator marker was built for; both are
+    /// fixed in its constraint.
+    separator_shape: (bool, (u32, u32)),
     /// Whether the separator is mid-drag. While dragging, [`Self::show`] reads the
     /// marker position back into `split` (silx `__separatorMoved`) and does not
     /// reposition the marker out from under the cursor.
@@ -14904,7 +14906,7 @@ impl CompareImages {
             reset_zoom_pending: false,
             cursor: None,
             separator: None,
-            separator_horizontal: false,
+            separator_shape: (false, (0, 0)),
             separator_dragging: false,
             composite_w: 0,
             composite_h: 0,
@@ -15409,9 +15411,13 @@ impl CompareImages {
             return;
         };
 
-        // Orientation changed (mode switched between the two split modes): the
-        // marker kind is fixed at creation, so drop the old line and rebuild.
-        if self.separator.is_some() && self.separator_horizontal != horizontal {
+        // The marker kind and constraint are fixed at creation: rebuild when
+        // the orientation or the extent changes.
+        let shape = (
+            horizontal,
+            self.separator_extent((self.composite_w, self.composite_h)),
+        );
+        if self.separator.is_some() && self.separator_shape != shape {
             if let Some(handle) = self.separator.take() {
                 self.inner.remove(handle);
             }
@@ -15432,9 +15438,10 @@ impl CompareImages {
                     Marker::vline(x)
                 }
                 .with_color(Color32::BLUE)
-                .with_draggable(true);
+                .with_draggable(true)
+                .with_constraint(separator_constraint(shape.1));
                 self.separator = Some(self.inner.add_marker_data(&marker));
-                self.separator_horizontal = horizontal;
+                self.separator_shape = shape;
             }
         }
     }
@@ -15445,16 +15452,14 @@ impl CompareImages {
         if self.data_a.is_empty() { (0, 0) } else { grid }
     }
 
-    /// The separator's data position for the current `split`: a vertical line sits
-    /// at data x `split * width`, a horizontal line at data y `split * height` —
-    /// the composite occupies data `[0, width] × [0, height]` (identity image
-    /// geometry), so the line lands on the composite's split column/row.
+    /// The separator's data position for the current `split`: the whole pixel
+    /// of image A the composite is split at.
     fn separator_position(&self, horizontal: bool) -> (f64, f64) {
         let (w, h) = self.separator_extent((self.composite_w, self.composite_h));
         if horizontal {
-            (0.0, self.hline_split as f64 * h as f64)
+            (0.0, split_pixel(self.hline_split, h) as f64)
         } else {
-            (self.vline_split as f64 * w as f64, 0.0)
+            (split_pixel(self.vline_split, w) as f64, 0.0)
         }
     }
 
@@ -15471,7 +15476,7 @@ impl CompareImages {
             && let Some((x, y)) = self.inner.marker_position(sep)
         {
             let (w, h) = self.separator_extent((self.composite_w, self.composite_h));
-            if self.separator_horizontal {
+            if self.separator_shape.0 {
                 if h > 0 {
                     self.set_hline_split((y / h as f64) as f32);
                 }
@@ -16324,6 +16329,16 @@ fn red_blue_gray_composite(
 /// of a fraction that came from an integer position.
 fn split_pixel(split: f32, extent: u32) -> usize {
     (f64::from(split) * f64::from(extent) + 1e-3).floor() as usize
+}
+
+/// silx `__separatorConstraint`: whole pixels inside `(width, height)`.
+fn separator_constraint((width, height): (u32, u32)) -> MarkerConstraint {
+    MarkerConstraint::Custom(MarkerFilter::new(move |x, y| {
+        (
+            x.trunc().clamp(0.0, f64::from(width)),
+            y.trunc().clamp(0.0, f64::from(height)),
+        )
+    }))
 }
 
 /// Composite two colormapped RGBA images along a straight separator, mirroring
