@@ -740,8 +740,9 @@ impl PrintPreview {
         let origin = resp.rect.min + margin.max(Vec2::ZERO).floor();
         let to_screen = |p: Pos2| origin + (p.to_vec2() * scale);
         if std::mem::take(&mut self.recentre) {
+            // The scene rect includes the outline pen.
             ui.scroll_to_rect_animation(
-                Rect::from_min_size(origin, view),
+                Rect::from_min_size(origin, view + Vec2::splat(1.0)),
                 Some(egui::Align::Center),
                 egui::style::ScrollAnimation::none(),
             );
@@ -1410,6 +1411,18 @@ mod tests {
             assert!(got.abs_diff(want) <= 2, "x {x}: {got} {want}");
         }
         assert_eq!(at(300, 25), 184, "the view's frame under the toolbar");
+    }
+
+    /// Qt scrolls the view by whole pixels to centre the scene rect, which
+    /// includes the page's pen: in silx's grab the pixmap added at (20, 40)
+    /// starts on row 37.
+    #[test]
+    fn the_page_is_scrolled_to_centre_it_with_its_outline() {
+        let mut pv = PrintPreview::new().with_page_size(793, 1122);
+        let blue = [40, 90, 200, 255].repeat(300 * 200);
+        pv.add_image(blue, 300, 200, "", "", Default::default());
+        let at = render(pv);
+        assert_eq!((at(150, 36), at(150, 37)), (255, 40));
     }
 
     /// silx `_buildStatusBar`: a 22 px `QStatusBar` under the view, its label
