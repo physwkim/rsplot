@@ -584,15 +584,18 @@ pub(crate) fn panel_hint(ui: &egui::Ui) -> egui::Vec2 {
 pub(crate) struct MaskPanel<'u>(&'u mut egui::Ui);
 
 impl MaskPanel<'_> {
-    /// A new panel in `ui` holding the items `add` lays out.
+    /// A new panel in `ui` holding the items `add` lays out, its text at the
+    /// whole ppem.
     pub(crate) fn show<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut MaskPanel<'_>) -> R) -> R {
-        egui::Frame::NONE
-            .inner_margin(PANEL_MARGIN)
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = QT_LAYOUT_SPACING;
-                add(&mut MaskPanel(ui))
-            })
-            .inner
+        crate::widget::qt_font_metrics::whole_ppem(ui, |ui| {
+            egui::Frame::NONE
+                .inner_margin(PANEL_MARGIN)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = QT_LAYOUT_SPACING;
+                    add(&mut MaskPanel(ui))
+                })
+                .inner
+        })
     }
 
     /// The items `add` lays out, in Fusion's disabled palette unless `enabled`.
@@ -627,7 +630,7 @@ impl MaskPanel<'_> {
         let ui = &mut *self.0;
         let spacing = ui.spacing().item_spacing;
         let frame_top = group_box_frame_top(ui);
-        let font = crate::widget::form::body_text_font(ui);
+        let font = egui::TextStyle::Body.resolve(ui.style());
         let (ascent, _) = crate::widget::qt_font_metrics::font_metrics(ui.ctx(), &font);
         let title = egui::WidgetText::from(title).into_galley(
             ui,
@@ -874,7 +877,7 @@ pub(crate) fn display_rows(ui: &mut egui::Ui, alpha: &mut f32) -> bool {
     ui.add_space(QT_LAYOUT_SPACING - ui.spacing().item_spacing.y);
     form_row(ui, DISPLAY_CAPTION_ROW, |ui| {
         ui.add_space(label_width);
-        let body = egui::TextStyle::Body.resolve(ui.style()).size;
+        let body = crate::widget::qt_font_metrics::point_size_body(ui.style()).size;
         let font = crate::widget::plot_font::bold_font_id(ui.ctx(), qt_small_px(body));
         let caption = |t| egui::RichText::new(t).font(font.clone());
         ui.label(caption("Transparent"));
@@ -5608,6 +5611,29 @@ pub(crate) mod panel_hint_tests {
             let _ = ctx.run_headless(egui::RawInput::default(), |ui| hint = panel_hint(ui));
         }
         assert_eq!(hint, egui::vec2(230.0, 443.0));
+    }
+
+    /// egui's own widgets in the panel draw at the whole ppem too: the "Mask
+    /// level:" caption is an egui `Label`, here in a 12.5 px host Body.
+    #[test]
+    fn egui_labels_in_the_panel_draw_at_the_whole_ppem() {
+        use crate::test_util::HeadlessRun;
+        let ctx = egui::Context::default();
+        let host = egui::FontId::proportional(12.5);
+        ctx.all_styles_mut(|s| {
+            s.text_styles.insert(egui::TextStyle::Body, host.clone());
+        });
+        let mut out = egui::FullOutput::default();
+        for _ in 0..2 {
+            out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                MaskPanel::show(ui, |p| p.group_box("Mask", |ui| level_row(ui, &mut 1)));
+            });
+        }
+        let drawn = crate::widget::qt_font_metrics::text_font(&ctx, &host);
+        assert_ne!(drawn.size, host.size, "Body must be a fractional ppem here");
+        let sizes = crate::widget::qt_font_metrics::drawn_text_sizes(&out);
+        let caption: Vec<_> = sizes.iter().filter(|(t, _)| t == "Mask level:").collect();
+        assert_eq!(caption, [&("Mask level:".to_owned(), drawn.size)]);
     }
 
     /// Qt draws a group box title at the whole ppem its frame top is measured

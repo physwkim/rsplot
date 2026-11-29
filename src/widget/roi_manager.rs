@@ -191,82 +191,90 @@ impl RoiManagerWidget {
     /// (with the "Appearance" column when `appearance`), then "Clear all" when [`Self::with_clear_all`].
     pub fn panel(&mut self, ui: &mut egui::Ui, plot: &mut PlotWidget, appearance: bool) {
         // The dock's content `QWidget` lays its rows out in a `QVBoxLayout`.
-        egui::Frame::NONE
-            .inner_margin(LAYOUT_MARGIN)
-            .show(ui, |ui| {
-                let spacing = ui.spacing().item_spacing;
-                ui.spacing_mut().item_spacing.y = LAYOUT_SPACING;
-                self.creation_toolbar(ui, plot, spacing);
-                // The plot owns the fallback colour; read it before the row loop.
-                let default_color = plot.plot().roi_color;
-                let header = appearance.then_some("Appearance");
-                // "Clear all" is pinned under the table, which takes the rest.
-                let below = if plot.rois().is_empty() || !self.clear_all {
-                    0.0
-                } else {
-                    ui.spacing().interact_size.y + LAYOUT_SPACING
-                };
-                layout_item(ui, spacing, |ui| {
-                    RegionOfInterestTableWidget::ui_with(ui, plot, header, below, |ui, i, r| {
-                        // Per-ROI color (defaults to the plot's ROI color).
-                        let mut color = r.color.unwrap_or(default_color);
-                        if ui.color_edit_button_srgba(&mut color).changed() {
-                            r.color = Some(color);
-                        }
-                        // Line width (silx setLineWidth).
-                        ui.add(
-                            egui::DragValue::new(&mut r.line_width)
-                                .speed(0.1)
-                                .range(0.1..=20.0)
-                                .prefix("w "),
-                        )
-                        .on_hover_text("Line width");
-                        // Line style (silx setLineStyle).
-                        icons::fusion_combo(
+        qt_font_metrics::whole_ppem(ui, |ui| {
+            egui::Frame::NONE
+                .inner_margin(LAYOUT_MARGIN)
+                .show(ui, |ui| {
+                    let spacing = ui.spacing().item_spacing;
+                    ui.spacing_mut().item_spacing.y = LAYOUT_SPACING;
+                    self.creation_toolbar(ui, plot, spacing);
+                    // The plot owns the fallback colour; read it before the row loop.
+                    let default_color = plot.plot().roi_color;
+                    let header = appearance.then_some("Appearance");
+                    // "Clear all" is pinned under the table, which takes the rest.
+                    let below = if plot.rois().is_empty() || !self.clear_all {
+                        0.0
+                    } else {
+                        ui.spacing().interact_size.y + LAYOUT_SPACING
+                    };
+                    layout_item(ui, spacing, |ui| {
+                        RegionOfInterestTableWidget::ui_with(
                             ui,
-                            ("roi_line_style", i),
-                            None,
-                            None,
-                            r.line_style.label(),
-                            |ui| {
-                                for s in [
-                                    RoiLineStyle::Solid,
-                                    RoiLineStyle::Dashed,
-                                    RoiLineStyle::Dotted,
-                                ] {
-                                    ui.selectable_value(&mut r.line_style, s, s.label());
+                            plot,
+                            header,
+                            below,
+                            |ui, i, r| {
+                                // Per-ROI color (defaults to the plot's ROI color).
+                                let mut color = r.color.unwrap_or(default_color);
+                                if ui.color_edit_button_srgba(&mut color).changed() {
+                                    r.color = Some(color);
                                 }
+                                // Line width (silx setLineWidth).
+                                ui.add(
+                                    egui::DragValue::new(&mut r.line_width)
+                                        .speed(0.1)
+                                        .range(0.1..=20.0)
+                                        .prefix("w "),
+                                )
+                                .on_hover_text("Line width");
+                                // Line style (silx setLineStyle).
+                                icons::fusion_combo(
+                                    ui,
+                                    ("roi_line_style", i),
+                                    None,
+                                    None,
+                                    r.line_style.label(),
+                                    |ui| {
+                                        for s in [
+                                            RoiLineStyle::Solid,
+                                            RoiLineStyle::Dashed,
+                                            RoiLineStyle::Dotted,
+                                        ] {
+                                            ui.selectable_value(&mut r.line_style, s, s.label());
+                                        }
+                                    },
+                                );
+                                // Gap color for dashed/dotted outlines (silx setLineGapColor): a
+                                // checkbox enables it, then a swatch edits it. Only affects
+                                // non-solid line styles.
+                                let mut has_gap = r.gap_color.is_some();
+                                if ui
+                                    .checkbox(&mut has_gap, "gap")
+                                    .on_hover_text("Fill dash/dot gaps with a color")
+                                    .changed()
+                                {
+                                    r.gap_color = has_gap.then_some(default_color);
+                                }
+                                if let Some(mut gap) = r.gap_color
+                                    && ui.color_edit_button_srgba(&mut gap).changed()
+                                {
+                                    r.gap_color = Some(gap);
+                                }
+                                // Fill toggle (silx setFill).
+                                ui.checkbox(&mut r.fill, "fill")
+                                    .on_hover_text("Fill interior");
                             },
                         );
-                        // Gap color for dashed/dotted outlines (silx setLineGapColor): a
-                        // checkbox enables it, then a swatch edits it. Only affects
-                        // non-solid line styles.
-                        let mut has_gap = r.gap_color.is_some();
-                        if ui
-                            .checkbox(&mut has_gap, "gap")
-                            .on_hover_text("Fill dash/dot gaps with a color")
-                            .changed()
-                        {
-                            r.gap_color = has_gap.then_some(default_color);
-                        }
-                        if let Some(mut gap) = r.gap_color
-                            && ui.color_edit_button_srgba(&mut gap).changed()
-                        {
-                            r.gap_color = Some(gap);
-                        }
-                        // Fill toggle (silx setFill).
-                        ui.checkbox(&mut r.fill, "fill")
-                            .on_hover_text("Fill interior");
                     });
-                });
 
-                if self.clear_all
-                    && !plot.rois().is_empty()
-                    && layout_item(ui, spacing, |ui| ui.button("Clear all")).clicked()
-                {
-                    plot.clear_rois();
-                }
-            });
+                    if self.clear_all
+                        && !plot.rois().is_empty()
+                        && layout_item(ui, spacing, |ui| ui.button("Clear all")).clicked()
+                    {
+                        plot.clear_rois();
+                    }
+                });
+        });
     }
 }
 
@@ -405,7 +413,7 @@ const DELETE_CELL_MARGIN: f32 = 2.0;
 /// the font's `maxWidth` across a horizontal section, its height down a
 /// vertical one, between two `PM_HeaderMargin`s.
 fn minimum_section(ui: &egui::Ui, horizontal: bool) -> f32 {
-    let font = form::body_text_font(ui);
+    let font = egui::TextStyle::Body.resolve(ui.style());
     let size = if horizontal {
         qt_font_metrics::max_width(ui.ctx(), &font)
     } else {
@@ -477,7 +485,7 @@ fn delete_button_rect(cell: egui::Rect) -> egui::Rect {
 /// less a `HEADER_MARGIN` on every side.
 fn header_cell(ui: &mut egui::Ui, text: &str, width: f32) -> egui::Response {
     let color = ui.visuals().text_color();
-    let font = form::body_text_font(ui);
+    let font = egui::TextStyle::Body.resolve(ui.style());
     let (ascent, _) = font_metrics(ui.ctx(), &font);
     let height =
         HEADER_MARGIN + qt_font_metrics::height(ui.ctx(), &font) + HEADER_MARGIN - GRID_LINE_WIDTH;
@@ -522,7 +530,7 @@ fn item_text(
     } else {
         visuals.text_color()
     };
-    let font_id = form::body_text_font(ui);
+    let font_id = egui::TextStyle::Body.resolve(ui.style());
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font_id.clone(), color);
     job.wrap = egui::text::TextWrapping {
         max_width: display.width() - 2.0 * ITEM_TEXT_MARGIN,
@@ -665,7 +673,7 @@ impl RegionOfInterestTableWidget {
         width: f32,
         has_extra: bool,
     ) -> [f32; 5] {
-        let font = form::body_text_font(ui);
+        let font = egui::TextStyle::Body.resolve(ui.style());
         let text_width = |text: &str| {
             ui.painter()
                 .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE)
@@ -746,181 +754,193 @@ impl RegionOfInterestTableWidget {
         below: f32,
         mut extra: impl FnMut(&mut egui::Ui, usize, &mut ManagedRoi),
     ) {
-        let rows = Self::rows(plot);
-        let current = plot.current_roi();
-        let mut edits = Vec::new();
-        // Cell origins per column, the last column's section end and section
-        // ends per row, to draw the grid once the Grid has laid its cells out.
-        let (mut column_x, mut row_end) = (Vec::new(), Vec::new());
-        let mut sections_end = 0.0;
-        let mut header_bottom = 0.0;
-        let background = ui.painter().add(egui::Shape::Noop);
-        let available = ui.available_height();
-        let table_height = if available.is_finite() && available < 1.0e6 {
-            (available - below).max(0.0)
-        } else {
-            200.0
-        };
-        // The `QTableView` is its frame: the header and the viewport sit the
-        // frame width inside the rect its layout gives it.
-        let (frame, _) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), table_height),
-            egui::Sense::hover(),
-        );
-        let viewport = frame.shrink(FRAME_WIDTH);
-        let mut viewport_ui = ui.new_child(egui::UiBuilder::new().max_rect(viewport));
-        egui::ScrollArea::vertical()
-            .max_height(viewport.height())
-            .auto_shrink([false, false])
-            .show(&mut viewport_ui, |ui| {
-                let widths =
-                    Self::section_widths(ui, &rows, ui.available_width(), extra_header.is_some());
-                // Each Grid cell is Qt's cell rect, the grid line on its
-                // section's last pixel in the Grid's spacing.
-                let table = egui::Grid::new("roi_manager_table")
-                    .num_columns(Self::HEADERS.len() + usize::from(extra_header.is_some()))
-                    .min_col_width(0.0)
-                    .min_row_height(0.0)
-                    .spacing(egui::Vec2::splat(GRID_LINE_WIDTH))
-                    .show(ui, |ui| {
-                        for (h, width) in Self::HEADERS.into_iter().zip(widths) {
-                            column_x.push(header_cell(ui, h, width).rect.min.x);
-                        }
-                        if let Some(h) = extra_header {
-                            let font = form::body_text_font(ui);
-                            let text = ui
-                                .painter()
-                                .layout_no_wrap(h.to_owned(), font, egui::Color32::WHITE)
-                                .size()
-                                .x;
-                            let width = text.ceil() + 2.0 * HEADER_MARGIN;
-                            column_x.push(header_cell(ui, h, width).rect.min.x);
-                        }
-                        ui.end_row();
-                        header_bottom = ui.cursor().min.y;
-                        for (index, row) in rows.iter().enumerate() {
-                            let (mut visible, mut name) = (row.visible, row.name.clone());
-                            let changed = row_cell(ui, widths[0], |ui| {
-                                let cell = ui.max_rect();
-                                roi_label_cell(ui, cell, index, &mut visible, &mut name)
-                            });
-                            if changed {
-                                edits.push(RoiTableEdit::Label {
-                                    index,
-                                    visible,
-                                    name,
-                                });
+        qt_font_metrics::whole_ppem(ui, |ui| {
+            let rows = Self::rows(plot);
+            let current = plot.current_roi();
+            let mut edits = Vec::new();
+            // Cell origins per column, the last column's section end and section
+            // ends per row, to draw the grid once the Grid has laid its cells out.
+            let (mut column_x, mut row_end) = (Vec::new(), Vec::new());
+            let mut sections_end = 0.0;
+            let mut header_bottom = 0.0;
+            let background = ui.painter().add(egui::Shape::Noop);
+            let available = ui.available_height();
+            let table_height = if available.is_finite() && available < 1.0e6 {
+                (available - below).max(0.0)
+            } else {
+                200.0
+            };
+            // The `QTableView` is its frame: the header and the viewport sit the
+            // frame width inside the rect its layout gives it.
+            let (frame, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), table_height),
+                egui::Sense::hover(),
+            );
+            let viewport = frame.shrink(FRAME_WIDTH);
+            let mut viewport_ui = ui.new_child(egui::UiBuilder::new().max_rect(viewport));
+            egui::ScrollArea::vertical()
+                .max_height(viewport.height())
+                .auto_shrink([false, false])
+                .show(&mut viewport_ui, |ui| {
+                    let widths = Self::section_widths(
+                        ui,
+                        &rows,
+                        ui.available_width(),
+                        extra_header.is_some(),
+                    );
+                    // Each Grid cell is Qt's cell rect, the grid line on its
+                    // section's last pixel in the Grid's spacing.
+                    let table = egui::Grid::new("roi_manager_table")
+                        .num_columns(Self::HEADERS.len() + usize::from(extra_header.is_some()))
+                        .min_col_width(0.0)
+                        .min_row_height(0.0)
+                        .spacing(egui::Vec2::splat(GRID_LINE_WIDTH))
+                        .show(ui, |ui| {
+                            for (h, width) in Self::HEADERS.into_iter().zip(widths) {
+                                column_x.push(header_cell(ui, h, width).rect.min.x);
                             }
-                            let mut editable = row.editable;
-                            let edit = row_cell(ui, widths[1], |ui| {
-                                let at = check_indicator_rect(ui.max_rect());
-                                table_checkbox(ui, &mut editable, at)
-                            });
-                            if edit.changed() {
-                                edits.push(RoiTableEdit::Editable { index, editable });
-                            }
-                            row_cell(ui, widths[2], |ui| {
-                                let cell = ui.max_rect();
-                                item_text(ui, cell, &row.kind, egui::Sense::hover(), false)
-                            });
-                            // silx stretches this column and elides its text.
-                            let coordinates = row_cell(ui, widths[3], |ui| {
-                                let cell = ui.max_rect();
-                                let current = current == Some(index);
-                                item_text(ui, cell, &row.coordinates, egui::Sense::click(), current)
-                            });
-                            if coordinates.on_hover_text("Make current").clicked() {
-                                edits.push(if current == Some(index) {
-                                    RoiTableEdit::ClearCurrent
-                                } else {
-                                    RoiTableEdit::MakeCurrent { index }
-                                });
-                            }
-                            let remove = row_cell(ui, widths[4], |ui| {
-                                let at = delete_button_rect(ui.max_rect());
-                                ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
-                                    icons::framed_icon_button(
-                                        ui,
-                                        "remove",
-                                        false,
-                                        true,
-                                        "Remove this ROI",
-                                    )
-                                })
-                                .inner
-                            });
-                            if remove.clicked() {
-                                edits.push(RoiTableEdit::Delete { index });
-                            }
-                            if extra_header.is_some() {
-                                row_cell(ui, ui.available_width(), |ui| {
-                                    ui.add_space(ITEM_TEXT_MARGIN);
-                                    if let Some(r) = plot.rois_mut().get_mut(index) {
-                                        extra(ui, index, r);
-                                    }
-                                });
+                            if let Some(h) = extra_header {
+                                let font = egui::TextStyle::Body.resolve(ui.style());
+                                let text = ui
+                                    .painter()
+                                    .layout_no_wrap(h.to_owned(), font, egui::Color32::WHITE)
+                                    .size()
+                                    .x;
+                                let width = text.ceil() + 2.0 * HEADER_MARGIN;
+                                column_x.push(header_cell(ui, h, width).rect.min.x);
                             }
                             ui.end_row();
-                            row_end.push(ui.cursor().min.y);
-                        }
-                    });
-                sections_end = table.response.rect.max.x + GRID_LINE_WIDTH;
-            });
-        // Qt `QTableView`: white viewport, a line after each section, a frame.
-        let mut shapes = vec![egui::Shape::rect_filled(frame, 0.0, egui::Color32::WHITE)];
-        let bg = ui.visuals().panel_fill;
-        let grid = egui::Stroke::new(1.0, grid_color(bg));
-        // A section's grid line, and the header's bottom line, is its last pixel.
-        let last_pixel = |end: f32| (end - GRID_LINE_WIDTH).floor() + GRID_LINE_WIDTH / 2.0;
-        let rule = last_pixel(header_bottom);
-        let header =
-            egui::Rect::from_min_max(viewport.min, egui::pos2(viewport.max.x, header_bottom));
-        let separators: Vec<f32> = column_x
-            .iter()
-            .skip(1)
-            .map(|&x| x - GRID_LINE_WIDTH)
-            .collect();
-        shapes.extend(icons::header_view_shapes(
-            bg,
-            header,
-            &separators,
-            rule,
-            frame.min.x..frame.max.x,
-        ));
-        // Column lines, the last section's included, run through the rows
-        // only, below the header's bottom line and not into the empty viewport.
-        let rows_bottom = row_end
-            .last()
-            .copied()
-            .unwrap_or(header_bottom)
-            .min(frame.max.y);
-        let last_line = sections_end.floor() - GRID_LINE_WIDTH;
-        for &x in separators.iter().chain([&last_line]) {
-            shapes.push(egui::Shape::line_segment(
-                [
-                    egui::pos2(x + 0.5, header_bottom),
-                    egui::pos2(x + 0.5, rows_bottom),
-                ],
-                grid,
+                            header_bottom = ui.cursor().min.y;
+                            for (index, row) in rows.iter().enumerate() {
+                                let (mut visible, mut name) = (row.visible, row.name.clone());
+                                let changed = row_cell(ui, widths[0], |ui| {
+                                    let cell = ui.max_rect();
+                                    roi_label_cell(ui, cell, index, &mut visible, &mut name)
+                                });
+                                if changed {
+                                    edits.push(RoiTableEdit::Label {
+                                        index,
+                                        visible,
+                                        name,
+                                    });
+                                }
+                                let mut editable = row.editable;
+                                let edit = row_cell(ui, widths[1], |ui| {
+                                    let at = check_indicator_rect(ui.max_rect());
+                                    table_checkbox(ui, &mut editable, at)
+                                });
+                                if edit.changed() {
+                                    edits.push(RoiTableEdit::Editable { index, editable });
+                                }
+                                row_cell(ui, widths[2], |ui| {
+                                    let cell = ui.max_rect();
+                                    item_text(ui, cell, &row.kind, egui::Sense::hover(), false)
+                                });
+                                // silx stretches this column and elides its text.
+                                let coordinates = row_cell(ui, widths[3], |ui| {
+                                    let cell = ui.max_rect();
+                                    let current = current == Some(index);
+                                    item_text(
+                                        ui,
+                                        cell,
+                                        &row.coordinates,
+                                        egui::Sense::click(),
+                                        current,
+                                    )
+                                });
+                                if coordinates.on_hover_text("Make current").clicked() {
+                                    edits.push(if current == Some(index) {
+                                        RoiTableEdit::ClearCurrent
+                                    } else {
+                                        RoiTableEdit::MakeCurrent { index }
+                                    });
+                                }
+                                let remove = row_cell(ui, widths[4], |ui| {
+                                    let at = delete_button_rect(ui.max_rect());
+                                    ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
+                                        icons::framed_icon_button(
+                                            ui,
+                                            "remove",
+                                            false,
+                                            true,
+                                            "Remove this ROI",
+                                        )
+                                    })
+                                    .inner
+                                });
+                                if remove.clicked() {
+                                    edits.push(RoiTableEdit::Delete { index });
+                                }
+                                if extra_header.is_some() {
+                                    row_cell(ui, ui.available_width(), |ui| {
+                                        ui.add_space(ITEM_TEXT_MARGIN);
+                                        if let Some(r) = plot.rois_mut().get_mut(index) {
+                                            extra(ui, index, r);
+                                        }
+                                    });
+                                }
+                                ui.end_row();
+                                row_end.push(ui.cursor().min.y);
+                            }
+                        });
+                    sections_end = table.response.rect.max.x + GRID_LINE_WIDTH;
+                });
+            // Qt `QTableView`: white viewport, a line after each section, a frame.
+            let mut shapes = vec![egui::Shape::rect_filled(frame, 0.0, egui::Color32::WHITE)];
+            let bg = ui.visuals().panel_fill;
+            let grid = egui::Stroke::new(1.0, grid_color(bg));
+            // A section's grid line, and the header's bottom line, is its last pixel.
+            let last_pixel = |end: f32| (end - GRID_LINE_WIDTH).floor() + GRID_LINE_WIDTH / 2.0;
+            let rule = last_pixel(header_bottom);
+            let header =
+                egui::Rect::from_min_max(viewport.min, egui::pos2(viewport.max.x, header_bottom));
+            let separators: Vec<f32> = column_x
+                .iter()
+                .skip(1)
+                .map(|&x| x - GRID_LINE_WIDTH)
+                .collect();
+            shapes.extend(icons::header_view_shapes(
+                bg,
+                header,
+                &separators,
+                rule,
+                frame.min.x..frame.max.x,
             ));
-        }
-        for &end in &row_end {
-            let y = last_pixel(end);
-            shapes.push(egui::Shape::line_segment(
-                [egui::pos2(frame.min.x, y), egui::pos2(frame.max.x, y)],
-                grid,
+            // Column lines, the last section's included, run through the rows
+            // only, below the header's bottom line and not into the empty viewport.
+            let rows_bottom = row_end
+                .last()
+                .copied()
+                .unwrap_or(header_bottom)
+                .min(frame.max.y);
+            let last_line = sections_end.floor() - GRID_LINE_WIDTH;
+            for &x in separators.iter().chain([&last_line]) {
+                shapes.push(egui::Shape::line_segment(
+                    [
+                        egui::pos2(x + 0.5, header_bottom),
+                        egui::pos2(x + 0.5, rows_bottom),
+                    ],
+                    grid,
+                ));
+            }
+            for &end in &row_end {
+                let y = last_pixel(end);
+                shapes.push(egui::Shape::line_segment(
+                    [egui::pos2(frame.min.x, y), egui::pos2(frame.max.x, y)],
+                    grid,
+                ));
+            }
+            shapes.push(egui::Shape::rect_stroke(
+                frame,
+                0.0,
+                egui::Stroke::new(1.0, frame_color(bg)),
+                egui::StrokeKind::Inside,
             ));
-        }
-        shapes.push(egui::Shape::rect_stroke(
-            frame,
-            0.0,
-            egui::Stroke::new(1.0, frame_color(bg)),
-            egui::StrokeKind::Inside,
-        ));
-        ui.painter().set(background, egui::Shape::Vec(shapes));
-        for edit in edits {
-            edit.apply(plot);
-        }
+            ui.painter().set(background, egui::Shape::Vec(shapes));
+            for edit in edits {
+                edit.apply(plot);
+            }
+        });
     }
 }
 
@@ -948,27 +968,29 @@ impl RoiModeSelector {
         }
         let current = roi.interaction_mode();
         let mut picked = None;
-        ui.horizontal(|ui| {
-            ui.label("Mode:");
-            icons::fusion_combo(
-                ui,
-                id_salt,
-                None,
-                None,
-                current.map_or("", RoiInteractionMode::label),
-                |ui| {
-                    for &mode in roi.available_interaction_modes() {
-                        if ui
-                            .selectable_label(current == Some(mode), mode.label())
-                            .on_hover_text(mode.description())
-                            .clicked()
-                            && current != Some(mode)
-                        {
-                            picked = Some(mode);
+        qt_font_metrics::whole_ppem(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Mode:");
+                icons::fusion_combo(
+                    ui,
+                    id_salt,
+                    None,
+                    None,
+                    current.map_or("", RoiInteractionMode::label),
+                    |ui| {
+                        for &mode in roi.available_interaction_modes() {
+                            if ui
+                                .selectable_label(current == Some(mode), mode.label())
+                                .on_hover_text(mode.description())
+                                .clicked()
+                                && current != Some(mode)
+                            {
+                                picked = Some(mode);
+                            }
                         }
-                    }
-                },
-            );
+                    },
+                );
+            });
         });
         picked
     }
@@ -1151,19 +1173,21 @@ impl CreateRoiModeAction {
                 .apply(plot);
         }
         let checked = self.is_checked(plot.interaction_mode());
-        let response = if icons::svg_source(self.icon_name()).is_some() {
-            icons::icon_button_sized(
-                ui,
-                self.icon_name(),
-                TOOLBAR_ICON_PX,
-                checked,
-                true,
-                &self.tooltip(),
-            )
-        } else {
-            ui.add(egui::Button::new(self.text()).selected(checked))
-                .on_hover_text(self.tooltip())
-        };
+        let response = qt_font_metrics::whole_ppem(ui, |ui| {
+            if icons::svg_source(self.icon_name()).is_some() {
+                icons::icon_button_sized(
+                    ui,
+                    self.icon_name(),
+                    TOOLBAR_ICON_PX,
+                    checked,
+                    true,
+                    &self.tooltip(),
+                )
+            } else {
+                ui.add(egui::Button::new(self.text()).selected(checked))
+                    .on_hover_text(self.tooltip())
+            }
+        });
         if response.clicked() {
             self.change_on_toggle(plot.interaction_mode(), !checked)
                 .apply(plot);
@@ -1613,6 +1637,47 @@ mod tests {
             });
         h.run();
         assert!(h.query_by_label("Clear all").is_none());
+    }
+
+    /// egui's own widgets in the panel draw at the whole ppem: "Clear all" is
+    /// an egui `Button`, here in a 12.5 px host Button style.
+    #[test]
+    fn egui_buttons_in_the_panel_draw_at_the_whole_ppem() {
+        use crate::test_util::HeadlessRun;
+        let mut plot = test_plot();
+        plot.add_roi(Roi::Rect {
+            x: (1.0, 4.0),
+            y: (2.0, 3.0),
+        });
+        let mut manager = RoiManagerWidget::new().with_clear_all(true);
+        let ctx = egui::Context::default();
+        let host = egui::FontId::proportional(12.5);
+        // egui 0.36 draws a Button's text in Body (widget_style.rs:137); a
+        // Qt host's application font sets both.
+        ctx.all_styles_mut(|s| {
+            for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
+                s.text_styles.insert(style, host.clone());
+            }
+        });
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(420.0, 300.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = egui::FullOutput::default();
+        for _ in 0..2 {
+            out = ctx.run_headless(input.clone(), |ui| manager.panel(ui, &mut plot, false));
+        }
+        let drawn = qt_font_metrics::text_font(&ctx, &host);
+        assert_ne!(
+            drawn.size, host.size,
+            "the host size must be a fractional ppem"
+        );
+        let sizes = qt_font_metrics::drawn_text_sizes(&out);
+        let clear: Vec<_> = sizes.iter().filter(|(t, _)| t == "Clear all").collect();
+        assert_eq!(clear, [&("Clear all".to_owned(), drawn.size)]);
     }
 
     /// silx's `RegionOfInterestTableWidget` takes all the height the dock
