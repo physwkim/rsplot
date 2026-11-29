@@ -562,6 +562,10 @@ fn cell_margin(header: bool) -> f32 {
     if header { 5.0 } else { 3.0 }
 }
 
+/// Left padding of a row number in the vertical header: its sections are the
+/// number plus 2 px of margin either side, and the number starts at the first.
+const ROW_HEADER_MARGIN: f32 = 2.0;
+
 /// One cell of silx's `QTableWidget`: `col` wide, with its right and bottom
 /// edges drawn as the grid line. Header cells draw nothing of their own (the
 /// header strip is painted by `parameters_header`); column 0 of a body row is
@@ -573,7 +577,12 @@ fn table_cell<R>(
     header: bool,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    table_cell_inset(ui, col, height, header, cell_margin(header), add)
+    let inset = if col == 0 && !header {
+        ROW_HEADER_MARGIN
+    } else {
+        cell_margin(header)
+    };
+    table_cell_inset(ui, col, height, header, inset, add)
 }
 
 /// `table_cell` with `inset` px between the cell edge and its content; a cell
@@ -2748,6 +2757,32 @@ mod tests {
         let column = h.get_by_label("Parameter").rect().center().x - COLUMN_WIDTHS[1] / 2.0;
         let want = tab.min.x + 2.0 + 1.0 + COLUMN_WIDTHS[0];
         assert!((column - want).abs() <= 0.5, "{column} vs {want}");
+    }
+
+    /// The row numbers start 2 px into the vertical header section, as silx's
+    /// first row's "1" does (its stem lands 1 px left of a 3 px margin's).
+    #[test]
+    fn row_numbers_start_2px_into_the_row_header() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .build_ui(move |ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        let section = h.get_by_label("Parameter").rect().center().x
+            - COLUMN_WIDTHS[1] / 2.0
+            - COLUMN_WIDTHS[0];
+        let number = h.get_by_label("1").rect().min.x;
+        assert!(
+            (number - (section + 2.0)).abs() <= 0.5,
+            "{number} vs {section}"
+        );
     }
 
     /// QHeaderView's default alignment is `Qt::AlignCenter` and silx does not
