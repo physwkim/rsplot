@@ -1556,40 +1556,41 @@ mod tests {
         Some(())
     }
 
-    /// Qt's Fusion `QComboBox`: the mode row's combo and the table's line-style
-    /// combo are the 25 px framed boxes the colormap dialog uses.
+    /// Qt's Fusion `QComboBox` at its `sizeHint` height in the host font:
+    /// silx's `RoiModeSelector` combo, read offscreen in Noto Sans, is 25 px
+    /// at 9 pt and 34 px at 14 pt, and the table's line-style combo (an
+    /// rsplot extra) is the same box.
     #[test]
-    fn roi_combos_are_25px_fusion_boxes() {
+    fn roi_combos_are_fusion_boxes_in_the_host_font() {
         use egui_kittest::kittest::Queryable;
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
-        crate::install(&rs);
-        let mut plot = PlotWidget::new(&rs, 0);
-        let band = plot.add_roi(Roi::Band {
-            begin: (0.0, 0.0),
-            end: (4.0, 4.0),
-            width: 1.0,
-        });
-        plot.set_current_roi(Some(band));
-        let app = std::rc::Rc::new(std::cell::RefCell::new((RoiManagerWidget::new(), plot)));
-        let app_ui = app.clone();
-        let mut harness = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(700.0, 300.0))
-            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
-            .build_ui(move |ui| {
-                let (manager, plot) = &mut *app_ui.borrow_mut();
-                manager.panel(ui, plot, true);
+        for (pt, height) in [(9.0, 25.0), (14.0, 34.0)] {
+            let mut plot = test_plot();
+            let band = plot.add_roi(Roi::Band {
+                begin: (0.0, 0.0),
+                end: (4.0, 4.0),
+                width: 1.0,
             });
-        harness.run();
-        let combos: Vec<_> = harness
-            .get_all_by_role(egui::accesskit::Role::ComboBox)
-            .map(|c| c.rect())
-            .collect();
-        assert_eq!(combos.len(), 2, "mode combo and line-style combo");
-        for c in combos {
-            assert_eq!(c.height(), 25.0, "{c:?}");
+            plot.set_current_roi(Some(band));
+            let app = std::rc::Rc::new(std::cell::RefCell::new((RoiManagerWidget::new(), plot)));
+            let app_ui = app.clone();
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(900.0, 300.0))
+                .build_ui(move |ui| {
+                    let (manager, plot) = &mut *app_ui.borrow_mut();
+                    manager.panel(ui, plot, true);
+                });
+            if with_noto_pt(&harness.ctx, pt).is_none() {
+                return;
+            }
+            harness.run();
+            let combos: Vec<_> = harness
+                .get_all_by_role(egui::accesskit::Role::ComboBox)
+                .map(|c| c.rect())
+                .collect();
+            assert_eq!(combos.len(), 2, "mode combo and line-style combo");
+            for c in combos {
+                assert_eq!(c.height(), height, "{pt} pt: {c:?}");
+            }
         }
     }
 
@@ -2228,52 +2229,112 @@ mod tests {
             .count();
         assert_eq!(gradients, 1);
     }
-    /// Fusion's `QHeaderView` section, measured on silx's ROI table over window
-    /// 239: a vertical gradient (251 to 236), a gradient separator after every
-    /// section but the last (210 to 199) and a darker line (171) below.
-    #[test]
-    fn table_header_is_a_fusion_header_view() {
-        let shapes = table_shapes();
-        let meshes: Vec<_> = shapes
+    /// The header strip: the plain-colour mesh at the viewport's top left.
+    fn header_mesh(shapes: &[egui::Shape], viewport: egui::Rect) -> &egui::Mesh {
+        shapes
             .iter()
-            .filter_map(|s| match s {
-                egui::Shape::Mesh(m) if m.texture_id == egui::TextureId::default() => Some(m),
+            .find_map(|s| match s {
+                egui::Shape::Mesh(m)
+                    if m.texture_id == egui::TextureId::default()
+                        && m.calc_bounds().min == viewport.min
+                        && m.calc_bounds().width() > 100.0 =>
+                {
+                    Some(&**m)
+                }
                 _ => None,
             })
-            .collect();
-        let near = |c: egui::Color32, v: u8| c.r().abs_diff(v) <= 2;
-        let ends = |m: &egui::Mesh| {
-            let b = m.calc_bounds();
-            let at = |y: f32| {
-                m.vertices
-                    .iter()
-                    .find(|v| (v.pos.y - y).abs() < 0.01)
-                    .map(|v| v.color)
-                    .unwrap()
-            };
-            (at(b.min.y), at(b.max.y), b)
-        };
-        let sections: Vec<_> = meshes
+            .expect("header strip")
+    }
+
+    /// The grey `mesh` fills the pixel `(x, y)` with, the last of its opaque
+    /// single-colour triangles over the pixel's centre.
+    fn mesh_pixel(mesh: &egui::Mesh, x: f32, y: f32) -> Option<u8> {
+        let p = egui::pos2(x + 0.5, y + 0.5);
+        mesh.indices.chunks(3).rev().find_map(|t| {
+            let [a, b, c] = [t[0], t[1], t[2]].map(|i| mesh.vertices[i as usize]);
+            let side = |u: egui::Pos2, v: egui::Pos2| (v - u).x * (p - u).y - (v - u).y * (p - u).x;
+            let sides = [side(a.pos, b.pos), side(b.pos, c.pos), side(c.pos, a.pos)];
+            (sides.iter().all(|&s| s >= 0.0) || sides.iter().all(|&s| s <= 0.0))
+                .then_some(a.color.r())
+        })
+    }
+
+    /// The table's frame and viewport in `shapes`.
+    fn table_viewport(shapes: &[egui::Shape]) -> egui::Rect {
+        shapes
             .iter()
-            .map(|m| ends(m))
-            .filter(|(top, bottom, b)| b.width() > 100.0 && near(*top, 251) && near(*bottom, 236))
-            .collect();
-        assert_eq!(sections.len(), 1, "the header gradient");
-        let separators = meshes
-            .iter()
-            .map(|m| ends(m))
-            .filter(|(top, bottom, b)| b.width() < 2.0 && near(*top, 210) && near(*bottom, 199))
-            .count();
-        assert_eq!(separators, 4);
-        let under = shapes.iter().any(|s| match s {
-            egui::Shape::LineSegment { points, stroke } => {
-                stroke.color.r().abs_diff(171) <= 2
-                    && points[0].y == points[1].y
-                    && (points[1].x - points[0].x) > 100.0
+            .find_map(|s| match s {
+                egui::Shape::Rect(r)
+                    if r.stroke.color == fusion_frame() && r.rect.width() > 100.0 =>
+                {
+                    Some(r.rect.shrink(FRAME_WIDTH))
+                }
+                _ => None,
+            })
+            .expect("table frame")
+    }
+
+    /// Fusion's `QHeaderView`, read offscreen on silx's ROI table in Noto Sans
+    /// over window 239, top to bottom at a section's body, at the last pixel
+    /// of the first section (the `(0, 0, 0, 40)` separator), the pixel before
+    /// it (the contrast line) and the strip's last pixel, where the last
+    /// section draws no separator.
+    #[test]
+    fn table_header_is_a_fusion_header_view() {
+        const BODY_9: [u8; 21] = [
+            251, 250, 249, 248, 248, 247, 246, 246, 245, 244, 241, 240, 240, 239, 238, 238, 237,
+            237, 236, 230, 171,
+        ];
+        const CONTRAST_9: [u8; 21] = [
+            251, 251, 250, 249, 249, 248, 247, 247, 246, 245, 243, 242, 242, 241, 240, 240, 239,
+            239, 238, 233, 171,
+        ];
+        const SEPARATOR_9: [u8; 21] = [
+            212, 211, 210, 209, 209, 208, 207, 207, 207, 206, 203, 202, 202, 202, 201, 201, 200,
+            200, 199, 194, 171,
+        ];
+        const BODY_14: [u8; 30] = [
+            251, 250, 249, 249, 249, 248, 248, 247, 247, 246, 246, 245, 245, 244, 244, 241, 240,
+            240, 239, 239, 239, 238, 238, 238, 237, 237, 236, 233, 229, 171,
+        ];
+        const CONTRAST_14: [u8; 30] = [
+            251, 251, 250, 250, 250, 249, 249, 248, 248, 247, 247, 246, 246, 245, 245, 243, 242,
+            242, 241, 241, 241, 240, 240, 240, 239, 239, 238, 236, 232, 171,
+        ];
+        const SEPARATOR_14: [u8; 30] = [
+            212, 211, 210, 210, 210, 209, 209, 208, 208, 207, 207, 207, 207, 206, 206, 203, 202,
+            202, 202, 202, 202, 201, 201, 201, 200, 200, 199, 196, 193, 171,
+        ];
+        let cases = [
+            (9.0, &BODY_9[..], &CONTRAST_9[..], &SEPARATOR_9[..]),
+            (14.0, &BODY_14[..], &CONTRAST_14[..], &SEPARATOR_14[..]),
+        ];
+        for (pt, body, contrast, separator) in cases {
+            let ctx = egui::Context::default();
+            if with_noto_pt(&ctx, pt).is_none() {
+                return;
             }
-            _ => false,
-        });
-        assert!(under, "the line below the header");
+            let shapes = table_shapes_of(500.0, 1, &ctx);
+            let viewport = table_viewport(&shapes);
+            let header = header_mesh(&shapes, viewport);
+            let column = |x: f32| -> Vec<u8> {
+                (0..body.len())
+                    .map(|y| {
+                        mesh_pixel(header, viewport.min.x + x, viewport.min.y + y as f32)
+                            .unwrap_or(0)
+                    })
+                    .collect()
+            };
+            assert_eq!(header.calc_bounds().height(), body.len() as f32, "{pt} pt");
+            assert_eq!(column(100.0), body, "{pt} pt: body");
+            assert_eq!(column(98.0), contrast, "{pt} pt: contrast line");
+            assert_eq!(column(99.0), separator, "{pt} pt: separator");
+            assert_eq!(
+                column(viewport.width() - 1.0),
+                body,
+                "{pt} pt: last section"
+            );
+        }
     }
     /// silx `RegionOfInterestTableWidget` sections in Noto Sans 9 pt: Label
     /// Interactive (100 px), Edit and the delete column sized to their content
@@ -2439,24 +2500,24 @@ mod tests {
     }
 
     /// The `QHeaderView` section is the host font's `QFontMetrics` height
-    /// between two `PM_HeaderMargin`s, its bottom line on its last pixel; each
-    /// row below is a `PM_HeaderDefaultSectionSizeVertical` section with the
-    /// grid line on its last pixel and the delete button where silx's cell
-    /// widget puts it, 7 px into its section and 3 px below the row's top
-    /// (Qt's dock: section 277, row 91, button at (284, 94)).
+    /// between two `PM_HeaderMargin`s, its bottom line on its last pixel, and
+    /// its text sits `PM_HeaderMargin` below its top; each row below is a
+    /// `PM_HeaderDefaultSectionSizeVertical` section with the grid line on its
+    /// last pixel and the delete button centred in silx's cell widget, 3 px
+    /// below the row's top. Read offscreen on silx's ROI table in Noto Sans:
+    /// 9 pt (`QFontMetrics` height 17) has a 21 px header, "Kind" on the
+    /// baseline 15 px below its top and the button 7 px into its 38 px
+    /// section; 14 pt (height 26) has 30 px, 22 px and 17 px into 58 px.
     #[test]
     fn table_header_and_rows_are_qt_sections_in_the_host_font() {
-        let mut header_heights = Vec::new();
-        for body in [None, Some(egui::FontId::monospace(12.0))] {
+        for (pt, header_height, baseline_below, button_in) in
+            [(9.0, 21.0, 15.0, 7.0), (14.0, 30.0, 22.0, 17.0)]
+        {
             let ctx = egui::Context::default();
-            if let Some(font) = &body {
-                ctx.all_styles_mut(|s| {
-                    s.text_styles.insert(egui::TextStyle::Body, font.clone());
-                });
+            if with_noto_pt(&ctx, pt).is_none() {
+                return;
             }
             let shapes = table_shapes_of(500.0, 2, &ctx);
-            let font = egui::TextStyle::Body.resolve(&ctx.style_of(ctx.theme()));
-            let (ascent, descent) = font_metrics(&ctx, &font);
             let lines = |color: egui::Color32| {
                 shapes.iter().filter_map(move |s| match s {
                     egui::Shape::LineSegment { points, stroke }
@@ -2467,32 +2528,10 @@ mod tests {
                     _ => None,
                 })
             };
-            let frame = shapes
-                .iter()
-                .find_map(|s| match s {
-                    egui::Shape::Rect(r)
-                        if r.stroke.color == fusion_frame() && r.rect.width() > 100.0 =>
-                    {
-                        Some(r.rect)
-                    }
-                    _ => None,
-                })
-                .expect("table frame");
-            let viewport = frame.shrink(FRAME_WIDTH);
-            let meshes: Vec<egui::Rect> = shapes
-                .iter()
-                .filter_map(|s| match s {
-                    egui::Shape::Mesh(m) if m.texture_id == egui::TextureId::default() => {
-                        Some(m.calc_bounds())
-                    }
-                    _ => None,
-                })
-                .collect();
-            let header = *meshes.iter().find(|b| b.width() > 100.0).expect("header");
-            let header_height = HEADER_MARGIN + ascent + descent + HEADER_MARGIN;
-            assert_eq!(header.min, viewport.min, "{font:?}");
-            assert_eq!(header.height(), header_height, "{font:?}");
-            header_heights.push(header_height);
+            let viewport = table_viewport(&shapes);
+            let header_strip = header_mesh(&shapes, viewport);
+            let header = header_strip.calc_bounds();
+            assert_eq!(header.height(), header_height, "{pt} pt");
             let baseline = shapes
                 .iter()
                 .find_map(|s| match s {
@@ -2503,13 +2542,15 @@ mod tests {
                     _ => None,
                 })
                 .expect("Kind header text");
-            assert_eq!(baseline, header.min.y + HEADER_MARGIN + ascent, "{font:?}");
+            assert_eq!(baseline, header.min.y + baseline_below, "{pt} pt");
             let rows_start = header.max.y;
-            let rule: Vec<f32> = lines(egui::Color32::from_gray(171))
-                .filter(|p| p[0].y == p[1].y)
-                .map(|p| p[0].y)
-                .collect();
-            assert_eq!(rule, [rows_start - GRID_LINE_WIDTH / 2.0], "{font:?}");
+            for x in [viewport.min.x, viewport.center().x, viewport.max.x - 1.0] {
+                assert_eq!(
+                    mesh_pixel(header_strip, x, rows_start - 1.0),
+                    Some(171),
+                    "{pt} pt: the header's bottom line at {x}"
+                );
+            }
             let ends = [rows_start + ROW_SECTION, rows_start + 2.0 * ROW_SECTION];
             let row_lines: Vec<f32> = lines(fusion_grid())
                 .filter(|p| p[0].y == p[1].y)
@@ -2518,17 +2559,23 @@ mod tests {
             assert_eq!(
                 row_lines,
                 ends.map(|end| end - GRID_LINE_WIDTH / 2.0),
-                "{font:?}"
+                "{pt} pt"
             );
             for p in lines(fusion_grid()).filter(|p| p[0].x == p[1].x) {
-                assert_eq!((p[0].y, p[1].y), (rows_start, ends[1]), "{font:?}");
+                assert_eq!((p[0].y, p[1].y), (rows_start, ends[1]), "{pt} pt");
             }
-            let mut buttons: Vec<egui::Rect> = meshes
-                .into_iter()
+            let mut buttons: Vec<egui::Rect> = shapes
+                .iter()
+                .filter_map(|s| match s {
+                    egui::Shape::Mesh(m) if m.texture_id == egui::TextureId::default() => {
+                        Some(m.calc_bounds())
+                    }
+                    _ => None,
+                })
                 .filter(|b| (10.0..30.0).contains(&b.width()))
                 .collect();
             buttons.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
-            assert_eq!(buttons.len(), 2, "{font:?}");
+            assert_eq!(buttons.len(), 2, "{pt} pt");
             let mut columns: Vec<f32> = lines(fusion_grid())
                 .filter(|p| p[0].x == p[1].x)
                 .map(|p| p[0].x + GRID_LINE_WIDTH / 2.0)
@@ -2541,12 +2588,12 @@ mod tests {
                 assert_eq!(
                     button.size(),
                     icons::tool_button_size(icons::FRAMED_ICON_PX),
-                    "{font:?}"
+                    "{pt} pt"
                 );
                 assert_eq!(
                     button.min - egui::pos2(delete_section, start),
-                    egui::vec2(7.0, 3.0),
-                    "{font:?}"
+                    egui::vec2(button_in, 3.0),
+                    "{pt} pt"
                 );
             }
             // silx's Label and Edit check indicators: 14 px, at (3, 7) in
@@ -2577,10 +2624,9 @@ mod tests {
                     check(viewport.min.x, ends[0]),
                     check(columns[0], ends[0]),
                 ],
-                "{font:?}"
+                "{pt} pt"
             );
         }
-        assert_ne!(header_heights[0], header_heights[1], "{header_heights:?}");
     }
 
     /// Qt draws a header's text `PM_HeaderMargin` into its section and an
