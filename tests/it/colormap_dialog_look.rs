@@ -844,3 +844,26 @@ fn the_percentile_spin_box_sits_one_layout_margin_below_its_row() {
     let slot_height = bounds(&h, "Decrease gamma").y1 - bounds(&h, "Increase gamma").y0 + 4.0;
     assert_eq!(slot_height, 26.0);
 }
+
+fn histogram_plot_bounds(h: &egui_kittest::Harness<'_>) -> Rect {
+    h.get_all_by_role(rsplot::egui::accesskit::Role::Unknown)
+        .map(|n| n.accesskit_node().raw_bounds().unwrap())
+        .find(|r| r.y1 - r.y0 == 200.0)
+        .expect("histogram plot")
+}
+
+/// silx (qtgeom): the histogram ends at 305, the 11 px "Min"/"Max" labels
+/// start 6 px below (311, glyphs from 314) and the bound frames 6 px under
+/// the labels (328), so 23 below the histogram.
+#[test]
+fn the_min_max_captions_and_frames_follow_the_histogram_by_qts_spacing() {
+    let mut h = open_dialog();
+    let plot = histogram_plot_bounds(&h);
+    let [min, _] = min_max_fields(&h);
+    let img = image(&mut h);
+    let ink = (plot.y1 as usize + 1..)
+        .find(|&y| (88..264).any(|x| img.pixels[y * img.width() + x].r() != 239))
+        .unwrap();
+    assert_eq!(ink as f64 - plot.y1, 9.0, "caption ink {ink} {plot:?}");
+    assert_eq!(min.y0 - plot.y1, 23.0, "{min:?} {plot:?}");
+}
