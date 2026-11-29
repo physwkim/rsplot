@@ -26,6 +26,7 @@ use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 use crate::widget::detached::{DetachedWindow, show_detached};
 use crate::widget::icons::{fusion_scroll_area, push_button, push_button_width};
 use crate::widget::print_dialog::{PrintGeometry, print_view_box};
+use crate::widget::qt_font_metrics::{text_font, text_width};
 
 /// Comment-text alignment under a page item (silx `commentPosition`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -229,12 +230,66 @@ struct Drag {
     kind: DragKind,
 }
 
+/// Which silx method placed an item, deciding where its texts go.
+#[derive(Clone, Copy)]
+enum TextLayout {
+    /// silx `addPixmap`: page-sized text outside the pixmap.
+    Pixmap,
+    /// silx `addSvgItem`: text scaled with the item's width.
+    Svg,
+}
+
+/// silx's text items: the 9 pt application font in px at 96 dpi, and the
+/// `QTextDocument` margin around it.
+const TEXT_PX: f32 = 12.0;
+const TEXT_MARGIN: f32 = 4.0;
+
+/// The width of `text`'s widest line in the 12 px font.
+fn text_block_width(ctx: &egui::Context, text: &str) -> f32 {
+    let font = egui::FontId::proportional(TEXT_PX);
+    text.lines()
+        .map(|line| text_width(ctx, &font, line))
+        .fold(0.0, f32::max)
+}
+
+/// Paint `text` in page units: its block's top-left corner at `at`, `scale`
+/// times 12 px, on a view zoomed by `view_scale`, lines aligned by `align`
+/// (0 left, 1 right). Returns the block's size in page units.
+fn paint_page_text(
+    painter: &egui::Painter,
+    to_screen: impl Fn(Pos2) -> Pos2,
+    (at, scale, view_scale): (Pos2, f32, f32),
+    text: &str,
+    align: f32,
+) -> Vec2 {
+    let ctx = painter.ctx();
+    let font = text_font(
+        ctx,
+        &egui::FontId::proportional(TEXT_PX * scale * view_scale),
+    );
+    let lines: Vec<_> = text
+        .lines()
+        .map(|line| painter.layout_no_wrap(line.to_owned(), font.clone(), Color32::BLACK))
+        .collect();
+    let width = lines.iter().map(|g| g.size().x).fold(0.0, f32::max);
+    let mut y = 0.0;
+    for galley in lines {
+        let x = (width - galley.size().x) * align;
+        let height = galley.size().y;
+        painter.galley(to_screen(at) + vec2(x, y), galley, Color32::BLACK);
+        y += height;
+    }
+    vec2(width, y) / view_scale
+}
+
 /// One placed snapshot on the page: its source pixels + current page rectangle.
 struct PageItem {
     /// Source pixel dimensions (defines the aspect ratio).
     orig: Vec2,
     /// Current rectangle in page coordinates (after moves/resizes).
     rect: Rect,
+    /// Where the texts go.
+    layout: TextLayout,
     /// Preserve aspect ratio on resize (silx `keepRatio`).
     keep_ratio: bool,
     /// Title drawn (centered) above the item.
@@ -301,6 +356,7 @@ impl PageItem {
         Some(Self {
             orig: vec2(width as f32, height as f32),
             rect,
+            layout: TextLayout::Pixmap,
             keep_ratio: true,
             title,
             comment,
@@ -421,6 +477,7 @@ impl PrintPreview {
         let rect = placement(geometry, self.page_size, vec2(width as f32, height as f32))?;
         let mut item = PageItem::new(rgba, (width, height), rect, (title, comment, comment_pos));
         if let Some(item) = item.as_mut() {
+            item.layout = TextLayout::Svg;
             item.keep_ratio = geometry.keep_aspect_ratio;
         }
         self.push_item(item);
@@ -712,12 +769,6 @@ impl PrintPreview {
         }
 
         let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-        let to_page = |r: Rect| {
-            Rect::from_min_max(
-                ((r.min - origin) / scale).to_pos2(),
-                ((r.max - origin) / scale).to_pos2(),
-            )
-        };
         let selected = self.selected;
         for (i, it) in self.items.iter_mut().enumerate() {
             let scr = Rect::from_min_max(to_screen(it.rect.min), to_screen(it.rect.max));
@@ -726,30 +777,50 @@ impl PrintPreview {
             }
             it.title_rect = Rect::NOTHING;
             it.comment_rect = Rect::NOTHING;
+            let r = it.rect;
+            // The text scale, and the document's left and top for each text.
+            let (text_scale, title_y, comment_y) = match it.layout {
+                TextLayout::Pixmap => (1.0, r.top() - 20.0, r.bottom() + 20.0),
+                TextLayout::Svg => {
+                    let dummy = text_block_width(ui.ctx(), &"1".repeat(80));
+                    let s = r.width() / (dummy + 2.0 * TEXT_MARGIN);
+                    (s, r.top(), r.bottom())
+                }
+            };
+            let margin = TEXT_MARGIN * text_scale;
             if !it.title.is_empty() {
-                let r = painter.text(
-                    pos2(scr.center().x, scr.top()) + it.title_offset * scale,
-                    egui::Align2::CENTER_BOTTOM,
-                    &it.title,
-                    egui::FontId::proportional(12.0),
-                    Color32::BLACK,
-                );
-                it.title_rect = to_page(r);
+                let width = text_block_width(ui.ctx(), &it.title) * text_scale;
+                let at = pos2(r.center().x - width / 2.0, title_y + margin) + it.title_offset;
+                let size =
+                    paint_page_text(&painter, to_screen, (at, text_scale, scale), &it.title, 0.0);
+                it.title_rect = Rect::from_min_size(at, size);
             }
             if !it.comment.is_empty() {
-                let (anchor, x) = match it.comment_pos {
-                    CommentPosition::Left => (egui::Align2::LEFT_TOP, scr.left()),
-                    CommentPosition::Center => (egui::Align2::CENTER_TOP, scr.center().x),
-                    CommentPosition::Right => (egui::Align2::RIGHT_TOP, scr.right()),
+                let width = text_block_width(ui.ctx(), &it.comment);
+                let align = match it.comment_pos {
+                    CommentPosition::Left => 0.0,
+                    CommentPosition::Center => 0.5,
+                    CommentPosition::Right => 1.0,
                 };
-                let r = painter.text(
-                    pos2(x, scr.bottom()) + it.comment_offset * scale,
-                    anchor,
+                let x = match (it.layout, it.comment_pos) {
+                    (TextLayout::Pixmap, CommentPosition::Left) => r.left() + 1.0 + margin,
+                    (TextLayout::Pixmap, CommentPosition::Center) => r.center().x - width / 2.0,
+                    (TextLayout::Pixmap, CommentPosition::Right) => r.right() - margin - width,
+                    (TextLayout::Svg, CommentPosition::Left) => r.left() + margin,
+                    // silx centres the document by its width before scaling.
+                    (TextLayout::Svg, _) => {
+                        r.left() + (r.width() - width - 2.0 * TEXT_MARGIN) / 2.0 + margin
+                    }
+                };
+                let at = pos2(x, comment_y + margin) + it.comment_offset;
+                let size = paint_page_text(
+                    &painter,
+                    to_screen,
+                    (at, text_scale, scale),
                     &it.comment,
-                    egui::FontId::proportional(11.0),
-                    Color32::BLACK,
+                    align,
                 );
-                it.comment_rect = to_page(r);
+                it.comment_rect = Rect::from_min_size(at, size);
             }
             if selected == Some(i) {
                 painter.rect_stroke(
@@ -1104,6 +1175,90 @@ mod tests {
         assert_eq!(pv.selected, None);
         pv.set_hover(Some(rect.center()));
         assert_eq!(pv.hovered_handle, None);
+    }
+
+    /// `pv`'s single item after a draw at 100 % in Qt's desktop font, or
+    /// `None` without that font.
+    fn drawn(mut pv: PrintPreview) -> Option<(Rect, Rect, Rect)> {
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+            eprintln!("Noto Sans is not installed; skipped");
+            return None;
+        };
+        pv.view_scale = 1.0;
+        let mut h = egui_kittest::Harness::new_ui(|ui| pv.ui(ui));
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data
+            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        defs.families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "noto".into());
+        h.ctx.set_fonts(defs);
+        h.run();
+        drop(h);
+        let it = &pv.items[0];
+        Some((it.rect, it.title_rect, it.comment_rect))
+    }
+
+    fn assert_near(got: f32, want: f32, what: &str) {
+        assert!((got - want).abs() <= 1.0, "{what}: {got} {want}");
+    }
+
+    /// silx `addPixmap`: 9 pt text items (12 px, 4 px document margin, 17 px
+    /// line) with the title document 20 px above the pixmap and the comment's
+    /// 20 px below it, scaled with the view. Offscreen, a 300x200 image has
+    /// its title box at y 20..45 and its comment box at y 260..285.
+    #[test]
+    fn add_image_texts_sit_where_silx_add_pixmap_puts_them() {
+        for pos in [CommentPosition::Center, CommentPosition::Left] {
+            let mut pv = PrintPreview::new();
+            pv.add_image(vec![0; 300 * 200 * 4], 300, 200, "Title", "Comment", pos);
+            let Some((item, title, comment)) = drawn(pv) else {
+                return;
+            };
+            assert_near(title.top(), 24.0, "title top");
+            assert_near(title.center().x, item.center().x, "title centre");
+            assert_near(title.height(), 17.0, "title line");
+            assert_near(comment.top(), 264.0, "comment top");
+            if pos == CommentPosition::Left {
+                assert_near(comment.left(), 25.0, "comment left");
+            } else {
+                assert_near(comment.center().x, item.center().x, "comment centre");
+            }
+        }
+    }
+
+    /// silx `addSvgItem`: both texts are scaled so that 80 "1"s span the
+    /// item, the title inside its top edge and the comment under its bottom.
+    #[test]
+    fn plot_image_texts_scale_with_the_item_as_silx_add_svg_item() {
+        let mut pv = PrintPreview::new();
+        add_plot(
+            &mut pv,
+            vec![0; 400 * 200 * 4],
+            400,
+            200,
+            "Title",
+            "Comment",
+        );
+        let Some((item, title, comment)) = drawn(pv) else {
+            return;
+        };
+        // 80 digits of about 7 px and the two margins.
+        let scale = item.width() / 568.0;
+        assert_near(title.top(), item.top() + 4.0 * scale, "title top");
+        assert_near(title.center().x, item.center().x, "title centre");
+        // egui does not round the ascent and descent at 12 px before scaling.
+        let line = title.height() / scale;
+        assert!((line - 17.0).abs() <= 1.5, "title line: {line}");
+        assert_near(comment.top(), item.bottom() + 4.0 * scale, "comment top");
+        // The comment box is centred by its unscaled width, 8 px over the text.
+        let box_width = comment.width() / scale + 8.0;
+        assert_near(
+            comment.left(),
+            item.left() + (item.width() - box_width) / 2.0 + 4.0 * scale,
+            "comment left",
+        );
     }
 
     /// silx makes the title and comment text items movable on their own.
