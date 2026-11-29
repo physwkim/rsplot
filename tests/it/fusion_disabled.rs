@@ -62,3 +62,13 @@ fn a_disabled_widget_has_text_190_and_base_239() {
     let c = off.pixels[off.width() * 20 + 12];
     assert_eq!(c, egui::Color32::from_gray(239), "{c:?}");
 }
+
+/// Qt 5 `qfusionstyle.cpp` `standardPalette`: the disabled Highlight is
+/// (145,145,145), against the enabled group's own Highlight.
+#[test]
+fn a_disabled_selection_is_highlight_145() {
+    let enabled = fusion_visuals();
+    let disabled = rsplot::widget::palette::fusion_disabled_visuals(&enabled);
+    assert_eq!(disabled.selection.bg_fill, egui::Color32::from_gray(145));
+    assert_ne!(enabled.selection.bg_fill, disabled.selection.bg_fill);
+}

@@ -253,21 +253,63 @@ fn the_frame_row_is_window_grey() {
     assert_eq!(pixel!(img, first.min.x - 1.0, first.center().y), [239; 3]);
 }
 
-/// silx `FrameBrowser` / `HorizontalSliderWithBrowser` sizes measured from
-/// `w5/stack_view.silx.png`: 34 px push buttons 23 px high, a 35 px index box,
-/// a 24 px play button and its arrow, all in one 31 px row.
+/// Qt's sizes from the font height F (qtgeom/stack_view.txt, F = 17): the icons
+/// are F square (`FrameBrowser.py:65`), a push button is F+18 by F+6, the index
+/// box is the ink width of `"%05d" % last` (`FrameBrowser.py:99`), the play
+/// `QToolButton` is F+8 by F+7 plus a 12 px menu arrow.
 #[test]
-fn browser_widgets_have_the_silx_sizes() {
+fn browser_widgets_have_the_sizes_qt_derives_from_the_font_height() {
     let h = harness();
+    let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
+    let (f, ink) = h.ctx.fonts_mut(|f| {
+        let height = f.row_height(&font).round();
+        let g = f.layout_no_wrap("00009".into(), font.clone(), egui::Color32::BLACK);
+        let glyphs = &g.rows[0].glyphs;
+        let (a, b) = (glyphs.first().unwrap(), glyphs.last().unwrap());
+        let ink = b.pos.x + b.uv_rect.offset.x + b.uv_rect.size.x - (a.pos.x + a.uv_rect.offset.x);
+        (height, ink)
+    });
     let first = h.get_by_label("first").rect();
     let next = h.get_by_label("next").rect();
     let play = h.get_by_label("Display dataset movie.").rect();
+    let arrow = h.get_by_label("Play options").rect();
+    let index = h.get_by_role(egui::accesskit::Role::SpinButton).rect();
     assert_eq!(
-        (first.width(), first.height(), next.width()),
-        (34.0, 23.0, 34.0),
-        "first {first:?}"
+        (first.width(), first.height()),
+        (f + 18.0, f + 6.0),
+        "{first:?}"
     );
-    assert_eq!(play.width(), 24.0, "play {play:?}");
+    assert_eq!(next.size(), first.size());
+    assert_eq!(
+        (play.width(), play.height()),
+        (f + 8.0, f + 7.0),
+        "{play:?}"
+    );
+    assert_eq!(arrow.width(), 12.0, "{arrow:?}");
+    assert!((index.width() - ink).abs() < 0.01, "{index:?} ink {ink}");
+}
+
+/// `HorizontalSliderWithBrowser` has spacing 2 and `FrameBrowser` spacing 0
+/// (`FrameBrowser.py`, qtgeom/stack_view.txt): the slider ends 2 px before the
+/// first button, the browser widgets abut, and the play button follows the
+/// last one with the browser's 2 px.
+#[test]
+fn the_slider_and_browser_follow_the_two_and_zero_px_spacing() {
+    let h = harness();
+    let slider = h.get_by_role(egui::accesskit::Role::Slider).rect();
+    let r = |l: &str| h.get_by_label(l).rect();
+    let edit = h.get_by_role(egui::accesskit::Role::SpinButton).rect();
+    let (first, previous, next, last) = (r("first"), r("previous"), r("next"), r("last"));
+    let limits = h.get_by_label_contains("limits:").rect();
+    let play = r("Display dataset movie.");
+    let near = |a: f32, b: f32, what: &str| assert!((a - b).abs() < 0.01, "{what}: {a} vs {b}");
+    near(slider.max.x + 2.0, first.min.x, "slider to first");
+    near(first.max.x, previous.min.x, "first to previous");
+    near(previous.max.x, edit.min.x, "previous to index");
+    near(edit.max.x, limits.min.x, "index to limits");
+    near(limits.max.x, next.min.x, "limits to next");
+    near(next.max.x, last.min.x, "next to last");
+    near(last.max.x + 2.0, play.min.x, "last to play");
 }
 
 /// Fusion paints a resting `QPushButton` as a vertical gradient: 253 under the
@@ -281,13 +323,24 @@ fn the_browser_buttons_are_a_top_to_bottom_gradient() {
     let r = h.get_by_label("first").rect();
     let x = r.min.x + 3.0;
     let at = |dy: f32| pixel!(img, x, r.min.y + dy)[0];
-    assert_eq!((at(1.0), at(10.0), at(20.0)), (253, 245, 237), "{r:?}");
+    let (top, mid, bottom) = (
+        at(1.0),
+        at((r.height() / 2.0).floor()),
+        at(r.height() - 3.0),
+    );
+    assert_eq!(top, 253, "{r:?}");
+    assert!(
+        top > mid && mid > bottom,
+        "not a gradient: {top} {mid} {bottom}"
+    );
+    assert!((236..=239).contains(&bottom), "bottom {bottom}");
 }
 
-/// silx puts its 6 px layout spacing above the browser row, on the window grey:
-/// the grey starts 6 px above the buttons (`w20/stack_view.pair.png`, 489 vs 495).
+/// silx puts its 6 px layout spacing above the browser row, on the window grey,
+/// and the 23 px buttons sit 1 px down in the 25 px row: the grey starts 7 px
+/// above the buttons (qtgeom/stack_view.txt: row y=495, buttons y=496, grey 489).
 #[test]
-fn the_frame_row_has_six_px_of_grey_above_the_buttons() {
+fn the_frame_row_has_seven_px_of_grey_above_the_buttons() {
     let mut h = harness();
     h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
     h.run();
@@ -300,7 +353,7 @@ fn the_frame_row_has_six_px_of_grey_above_the_buttons() {
     }
     assert_eq!(
         first.min.y - y,
-        6.0,
+        7.0,
         "grey starts at {y}, button at {first:?}"
     );
 }

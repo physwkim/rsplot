@@ -646,7 +646,7 @@ fn paint_push_frame(ui: &egui::Ui, rect: egui::Rect, pressed: bool, hovered: boo
 /// A frame-browser button: silx `FrameBrowser` uses a `QPushButton` with the
 /// icon (`first`, `previous`, `next`, `last`) at the font height, spacing 0.
 fn nav_icon_button(ui: &mut egui::Ui, name: &'static str, tooltip: &str) -> egui::Response {
-    let size = nav_button_size();
+    let size = nav_button_size(ui);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let response = response.on_hover_text(tooltip);
     response
@@ -665,10 +665,7 @@ fn nav_icon_button(ui: &mut egui::Ui, name: &'static str, tooltip: &str) -> egui
         };
         icons::paint_icon(
             ui,
-            egui::Rect::from_center_size(
-                rect.center(),
-                egui::vec2(BROWSER_ICON_PX, BROWSER_ICON_PX),
-            ),
+            egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(font_height(ui))),
             name,
             mode,
         );
@@ -676,7 +673,7 @@ fn nav_icon_button(ui: &mut egui::Ui, name: &'static str, tooltip: &str) -> egui
     response
 }
 
-const PLAY_ARROW_WIDTH: f32 = 11.0;
+const PLAY_ARROW_WIDTH: f32 = 12.0;
 
 /// silx `HorizontalSliderWithBrowser`'s layout spacing between the slider, the
 /// browser and the play button.
@@ -686,7 +683,7 @@ const HSLIDER_SPACING: f32 = 2.0;
 /// Fusion frames it at rest (it is not auto-raised): the camera button, then
 /// the 12px arrow part glued to its right, both sunken while `playing`.
 fn play_split_button(ui: &mut egui::Ui, playing: bool) -> (egui::Response, egui::Response) {
-    let size = play_button_size();
+    let size = play_button_size(ui);
     let enabled = ui.is_enabled();
     let spacing = std::mem::take(&mut ui.spacing_mut().item_spacing.x);
     let (rect, button) = ui.allocate_exact_size(size, egui::Sense::click());
@@ -722,10 +719,7 @@ fn play_split_button(ui: &mut egui::Ui, playing: bool) -> (egui::Response, egui:
         };
         icons::paint_icon(
             ui,
-            egui::Rect::from_center_size(
-                rect.center(),
-                egui::vec2(BROWSER_ICON_PX, BROWSER_ICON_PX),
-            ),
+            egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(font_height(ui))),
             "camera",
             mode,
         );
@@ -807,16 +801,8 @@ fn frame_slider(ui: &mut egui::Ui, value: &mut usize, last: usize, width: f32) -
 
 /// The width of the [`index_edit`] box: `"%05d" % last` (`setFixedWidth(boundingRect(..).width())`).
 fn index_width(ui: &egui::Ui, last: usize) -> f32 {
-    let digits = last.to_string().len().max(5);
-    ui.fonts_mut(|f| {
-        f.layout_no_wrap(
-            "0".repeat(digits),
-            egui::TextStyle::Body.resolve(ui.style()),
-            egui::Color32::WHITE,
-        )
-        .size()
-        .x
-    })
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    crate::widget::position_info::ink_width(ui, &font, &format!("{last:05}"))
 }
 
 /// silx `FrameBrowser._textInput`: a `QLineEdit`, filled with the palette's
@@ -919,19 +905,26 @@ pub(crate) fn navigation_controls(
     action
 }
 
-/// silx `FrameBrowser` icon side (`fontMetrics().height()`), measured from
-/// `w5/stack_view.silx.png`: the icon glyphs are 10x11 px there.
-const BROWSER_ICON_PX: f32 = 18.0;
-
-/// The size of a [`nav_icon_button`]: Fusion's `QPushButton` is the icon plus 4
-/// plus two 6 px margins wide (34 px for the 18 px icon) and 23 px high.
-fn nav_button_size() -> egui::Vec2 {
-    egui::vec2(BROWSER_ICON_PX + 4.0 + 12.0, 23.0)
+/// `fontMetrics().height()`: the unit Qt derives the browser's sizes from
+/// (`FrameBrowser.py:65`, `HorizontalSliderWithBrowser`), a whole number of pixels.
+fn font_height(ui: &egui::Ui) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    ui.fonts_mut(|f| f.row_height(&font)).round()
 }
 
-/// The size of the [`play_split_button`] camera part; the arrow part is 12 px.
-fn play_button_size() -> egui::Vec2 {
-    egui::vec2(24.0, 24.0)
+/// The size of a [`nav_icon_button`] for font height F: Fusion's `QPushButton`
+/// is the F square icon plus 4 plus Fusion's 14 wide, F + 6 high
+/// (qtgeom/stack_view.txt: 35 x 23 at F = 17).
+fn nav_button_size(ui: &egui::Ui) -> egui::Vec2 {
+    let f = font_height(ui);
+    egui::vec2(f + 18.0, f + 6.0)
+}
+
+/// The size of the [`play_split_button`] camera part, F + 8 by F + 7
+/// (37 x 24 with the 12 px arrow part at F = 17).
+fn play_button_size(ui: &egui::Ui) -> egui::Vec2 {
+    let f = font_height(ui);
+    egui::vec2(f + 8.0, f + 7.0)
 }
 
 fn limits_text(last: usize) -> String {
@@ -952,10 +945,10 @@ fn browser_width(ui: &egui::Ui, last: usize) -> f32 {
         .x
     });
     const GAPS: f32 = 2.0; // slider|browser, browser|play
-    4.0 * nav_button_size().x
+    4.0 * nav_button_size(ui).x
         + index_width(ui, last)
         + limits
-        + play_button_size().x
+        + play_button_size(ui).x
         + PLAY_ARROW_WIDTH
         + GAPS * HSLIDER_SPACING
 }

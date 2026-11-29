@@ -334,20 +334,30 @@ impl PositionInfo {
 /// text and `QFontMetrics.boundingRect("##############")`, which is the ink
 /// extent of 14 `#`, not their advance.
 pub(crate) fn value_box_width(ui: &egui::Ui, font: &egui::FontId, value: &str) -> f32 {
-    let layout = |text: String| {
-        ui.painter()
-            .layout_no_wrap(text, font.clone(), egui::Color32::BLACK)
+    let text = ui
+        .painter()
+        .layout_no_wrap(value.to_owned(), font.clone(), egui::Color32::BLACK)
+        .size()
+        .x;
+    text.max(ink_width(ui, font, &"#".repeat(14)))
+}
+
+/// `QFontMetrics.boundingRect(text).width()`: the ink extent of `text`, from
+/// the first glyph's left edge to the last glyph's right edge.
+pub(crate) fn ink_width(ui: &egui::Ui, font: &egui::FontId, text: &str) -> f32 {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::BLACK);
+    let Some(glyphs) = galley.rows.first().map(|row| &row.glyphs) else {
+        return 0.0;
     };
-    let hashes = layout("#".repeat(14));
-    let glyphs = &hashes.rows[0].glyphs;
-    let ink = glyphs
+    glyphs
         .last()
         .zip(glyphs.first())
         .map_or(0.0, |(last, first)| {
             last.pos.x + last.uv_rect.offset.x + last.uv_rect.size.x
                 - (first.pos.x + first.uv_rect.offset.x)
-        });
-    layout(value.to_owned()).size().x.max(ink)
+        })
 }
 
 /// Height of a `QLabel` line in silx's 9 pt Fusion font, which is the whole
