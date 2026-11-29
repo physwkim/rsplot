@@ -5377,6 +5377,25 @@ impl PlotWidget {
         mem::take(&mut self.watched_changes)
     }
 
+    /// The colormap an edit of the image `handle` changes (silx
+    /// `getColormap`): a complex image's one for its mode, else the one the
+    /// scalar image carries.
+    fn editable_image_colormap(&self, handle: ItemHandle) -> Option<&Colormap> {
+        match self.complex_mode(handle) {
+            Some(mode) => self.complex_colormap(handle, mode),
+            None => self.image_colormap(handle),
+        }
+    }
+
+    /// The values the colormap of `handle` applies to (silx
+    /// `getColormappedData`): the phase for a composite complex image.
+    pub(crate) fn colormapped_data(&self, handle: ItemHandle) -> Option<Vec<f64>> {
+        match self.item_record(handle).and_then(|r| r.complex.as_ref()) {
+            Some(state) => Some(state.colormapped_data()),
+            None => self.item_value_data(handle),
+        }
+    }
+
     /// The colormap of the image `handle`.
     fn image_colormap(&self, handle: ItemHandle) -> Option<&Colormap> {
         match self.retained_data(handle)? {
@@ -9960,35 +9979,18 @@ impl PlotWidget {
     /// pixels (NaN-ignoring; [`Stddev3`](crate::core::colormap::AutoscaleMode::Stddev3) = mean ± 3·std,
     /// [`Percentile`](crate::core::colormap::AutoscaleMode::Percentile) = the colormap's percentile pair), then
     /// re-uploads the image with a colormap carrying those limits (preserving
-    /// the LUT / normalization / gamma). Returns the applied `(vmin, vmax)`, or
-    /// `None` when the active item is not a scalar image with retained data.
+    /// the LUT / normalization / gamma). A complex image scales the colormap of
+    /// its mode over the data it applies to. Returns the applied `(vmin, vmax)`,
+    /// or `None` when the active item has no colormap to scale.
     pub fn autoscale_active_image(&mut self) -> Option<(f64, f64)> {
-        let handle = self.active.image?;
-        let (data, width, height, base, attrs) = match self.retained_data(handle)? {
-            retained @ RetainedItemData::Image {
-                data,
-                width,
-                height,
-                colormap,
-                ..
-            } => (
-                data.clone(),
-                *width,
-                *height,
-                (**colormap).clone(),
-                retained.image_display_attrs()?,
-            ),
-            RetainedItemData::Curve { .. }
-            | RetainedItemData::Histogram { .. }
-            | RetainedItemData::Scatter { .. } => return None,
-        };
-        let cm = autoscaled_colormap(&base, &data);
-        let limits = (cm.vmin, cm.vmax);
-        let pixels: Vec<f32> = data.iter().map(|&v| v as f32).collect();
-        let mut spec = ImageSpec::scalar(width as u32, height as u32, &pixels, cm);
-        attrs.apply(&mut spec);
-        self.update_image_spec(handle, spec);
-        Some(limits)
+        let data = self.colormapped_data(self.active.image?)?;
+        let mut limits = None;
+        self.edit_active_image_colormap(|cm| {
+            *cm = autoscaled_colormap(cm, &data);
+            limits = Some((cm.vmin, cm.vmax));
+        })
+        .then_some(limits)
+        .flatten()
     }
 
     /// Set the active image's colormap value limits to an explicit `(vmin, vmax)`,
@@ -10018,7 +10020,7 @@ impl PlotWidget {
         let image = self
             .active
             .image
-            .and_then(|handle| self.image_colormap(handle));
+            .and_then(|handle| self.editable_image_colormap(handle));
         // silx `ColormapAction._updateColormap`: with no image, the active
         // scatter's colormap.
         let scatter = || {
@@ -10036,7 +10038,7 @@ impl PlotWidget {
         let image = self
             .active
             .image
-            .filter(|&handle| self.image_colormap(handle).is_some());
+            .filter(|&handle| self.editable_image_colormap(handle).is_some());
         image.or_else(|| {
             let handle = self.active.scatter?;
             let record = self.item_record(handle)?;
@@ -10084,6 +10086,9 @@ impl PlotWidget {
         let Some(handle) = self.active.image else {
             return false;
         };
+        if let Some(mode) = self.complex_mode(handle) {
+            return self.edit_complex_colormap(handle, mode, edit);
+        }
         let (data, width, height, mut cm, attrs) = match self.retained_data(handle) {
             Some(
                 retained @ RetainedItemData::Image {

@@ -188,6 +188,16 @@ impl ComplexImageState {
         }
     }
 
+    /// The values the current mode's colormap applies to (silx
+    /// `getColormappedData`): the displayed scalar map, or the phase for the
+    /// composite modes.
+    pub(crate) fn colormapped_data(&self) -> Vec<f64> {
+        match self.displayed() {
+            ComplexDisplayedData::Scalar(pixels) => pixels.iter().map(|&v| f64::from(v)).collect(),
+            ComplexDisplayedData::Rgba(_) => phases(&self.data),
+        }
+    }
+
     /// What is uploaded to draw the image: the displayed data, a scalar map
     /// with its colormap resolved against it.
     pub(crate) fn render(&self) -> ComplexRender {
@@ -874,7 +884,7 @@ impl ComplexImageView {
                 dialog.set_colormap(self.colormap());
                 self.dialog_mode = Some(self.state.mode);
             }
-            let pixels = self.dialog_pixels();
+            let pixels = self.state.colormapped_data();
             let mut source = ColormapSource {
                 pixels: Some(&pixels),
                 image_width: self.state.width as usize,
@@ -903,18 +913,6 @@ impl ComplexImageView {
 
     /// The values the colormap dialog bins: the displayed scalar map, or the
     /// phase the hsv colormap of the composite modes is applied to.
-    fn dialog_pixels(&self) -> Vec<f64> {
-        match self.state.displayed() {
-            ComplexDisplayedData::Scalar(pixels) => pixels.iter().map(|&v| f64::from(v)).collect(),
-            ComplexDisplayedData::Rgba(_) => self
-                .state
-                .data
-                .iter()
-                .map(|&(re, im)| f64::from(im).atan2(f64::from(re)))
-                .collect(),
-        }
-    }
-
     /// A combo box to pick the visualization mode. Returns the current mode.
     ///
     /// Call before [`Self::show`].

@@ -62,7 +62,7 @@ pub struct ColormapSource<'a> {
 
 impl<'a> ColormapSource<'a> {
     /// The source a plot offers: the item whose colormap the dialog edits
-    /// (silx `setItem`; `pixels` are its [`Plot2D::item_value_data`], fetched
+    /// (silx `setItem`; `pixels` are its `colormapped_data`, fetched
     /// by the caller so they outlive the source). A scatter has `points` and no
     /// `image_width`.
     fn from_plot(plot: &'a Plot2D, pixels: Option<&'a [f64]>) -> Self {
@@ -594,7 +594,7 @@ impl ColormapDialog {
     /// data rectangle (silx `setColormapRangeFromDataBounds`). No-op when the
     /// rectangle holds no pixel.
     pub fn scale_to_bounds(&mut self, plot: &Plot2D, bounds: (f64, f64, f64, f64)) -> bool {
-        let pixels = plot.dialog_item().and_then(|h| plot.item_value_data(h));
+        let pixels = plot.dialog_item().and_then(|h| plot.colormapped_data(h));
         self.scale_to_source_bounds(&ColormapSource::from_plot(plot, pixels.as_deref()), bounds)
     }
 
@@ -873,7 +873,7 @@ impl ColormapDialog {
                 self.histogram = None;
             }
         }
-        let pixels = plot.dialog_item().and_then(|h| plot.item_value_data(h));
+        let pixels = plot.dialog_item().and_then(|h| plot.colormapped_data(h));
         let mut source = ColormapSource::from_plot(plot, pixels.as_deref());
         let (x0, x1) = plot.get_graph_x_limits();
         // The rectangle scales need to know where each value is.
