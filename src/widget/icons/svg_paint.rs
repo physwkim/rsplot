@@ -10,6 +10,7 @@ use super::cosmetic_stroker::{self, Element};
 use super::gray_raster::{self, Segment};
 use super::qstroker::{self, Cap, Join, Pen};
 use super::svg_filter;
+use super::svg_gradient::Gradient;
 
 /// Paint `tree` onto `canvas`, scaled by `scale`.
 pub(super) fn paint(tree: &usvg::Tree, scale: f32, canvas: &mut Pixmap) {
@@ -86,7 +87,7 @@ fn path(path: &usvg::Path, ts: Transform, opacity: f32, canvas: &mut Pixmap) {
 fn fill(path: &usvg::Path, ts: Transform, opacity: f32, canvas: &mut Pixmap) {
     let Some(fill) = path.fill() else { return };
     let alpha = opacity * fill.opacity().get();
-    let Some(source) = Source::new(fill.paint(), alpha, ts, canvas) else {
+    let Some(source) = Source::new(fill.paint(), alpha, ts) else {
         return;
     };
     let even_odd = fill.rule() == usvg::FillRule::EvenOdd;
@@ -96,7 +97,7 @@ fn fill(path: &usvg::Path, ts: Transform, opacity: f32, canvas: &mut Pixmap) {
 fn stroke(path: &usvg::Path, ts: Transform, opacity: f32, canvas: &mut Pixmap) {
     let Some(stroke) = path.stroke() else { return };
     let alpha = opacity * stroke.opacity().get();
-    let Some(source) = Source::new(stroke.paint(), alpha, ts, canvas) else {
+    let Some(source) = Source::new(stroke.paint(), alpha, ts) else {
         return;
     };
     let (uniform, scale) = scale_of(ts);
@@ -120,7 +121,11 @@ fn stroke(path: &usvg::Path, ts: Transform, opacity: f32, canvas: &mut Pixmap) {
                         color.map(|c| ((u32::from(c) * opacity) >> 8) as u8),
                         coverage,
                     ),
-                    Source::Pixels(_) => byte_mul(source.at(i), (coverage * opacity) >> 8),
+                    Source::Gradient(ref gradient) => {
+                        let mut color = [[0; 4]];
+                        gradient.fetch(x as usize, y as usize, &mut color);
+                        byte_mul(color[0], (coverage * opacity) >> 8)
+                    }
                 };
                 blend(&mut pixels[i], src);
             }
@@ -173,9 +178,18 @@ fn area(
         .collect();
     let (width, height) = (canvas.width() as usize, canvas.height() as usize);
     let coverage = gray_raster::coverage(&outline, width, height, even_odd);
-    for (i, (pixel, cover)) in canvas.pixels_mut().iter_mut().zip(coverage).enumerate() {
-        if cover != 0 {
-            blend(pixel, byte_mul(source.at(i), u32::from(cover)));
+    let mut colors = vec![[0; 4]; width];
+    let rows = canvas.pixels_mut().chunks_exact_mut(width);
+    for (y, (pixels, coverage)) in rows.zip(coverage.chunks_exact(width)).enumerate() {
+        // Qt fetches each run of covered pixels as one span.
+        let mut x = 0;
+        for run in coverage.split(|&c| c == 0) {
+            let colors = &mut colors[..run.len()];
+            source.fetch(x, y, colors);
+            for ((pixel, &color), &cover) in pixels[x..].iter_mut().zip(&*colors).zip(run) {
+                blend(pixel, byte_mul(color, u32::from(cover)));
+            }
+            x += run.len() + 1;
         }
     }
 }
@@ -298,67 +312,26 @@ fn scale_of(ts: Transform) -> (bool, f32) {
 /// Premultiplied RGBA of a paint, per device pixel.
 enum Source {
     Solid([u8; 4]),
-    Pixels(Pixmap),
+    Gradient(Gradient),
 }
 
 impl Source {
-    fn new(paint: &usvg::Paint, alpha: f32, ts: Transform, canvas: &Pixmap) -> Option<Self> {
-        let stops = |g: &[usvg::Stop]| {
-            g.iter()
-                .map(|s| {
-                    let c = s.color();
-                    let a = (s.opacity().get() * alpha * 255.0).round() as u8;
-                    let color = tiny_skia::Color::from_rgba8(c.red, c.green, c.blue, a);
-                    tiny_skia::GradientStop::new(s.offset().get(), color)
-                })
-                .collect::<Vec<_>>()
-        };
-        let spread = |m: usvg::SpreadMethod| match m {
-            usvg::SpreadMethod::Pad => tiny_skia::SpreadMode::Pad,
-            usvg::SpreadMethod::Reflect => tiny_skia::SpreadMode::Reflect,
-            usvg::SpreadMethod::Repeat => tiny_skia::SpreadMode::Repeat,
-        };
-        let mut shader = match paint {
+    fn new(paint: &usvg::Paint, alpha: f32, ts: Transform) -> Option<Self> {
+        match paint {
             usvg::Paint::Color(c) => {
                 let a = (alpha * 255.0).round() as u32;
                 let [r, g, b, _] = byte_mul([c.red, c.green, c.blue, 255], a);
-                return Some(Self::Solid([r, g, b, a as u8]));
+                Some(Self::Solid([r, g, b, a as u8]))
             }
-            usvg::Paint::LinearGradient(g) => tiny_skia::LinearGradient::new(
-                (g.x1(), g.y1()).into(),
-                (g.x2(), g.y2()).into(),
-                stops(g.stops()),
-                spread(g.spread_method()),
-                g.transform(),
-            )?,
-            usvg::Paint::RadialGradient(g) => tiny_skia::RadialGradient::new(
-                (g.fx(), g.fy()).into(),
-                g.fr().get(),
-                (g.cx(), g.cy()).into(),
-                g.r().get(),
-                stops(g.stops()),
-                spread(g.spread_method()),
-                g.transform(),
-            )?,
-            // No bundled icon paints with a pattern.
-            usvg::Paint::Pattern(_) => return None,
-        };
-        shader.transform(ts);
-        let mut pixels = Pixmap::new(canvas.width(), canvas.height())?;
-        let all =
-            tiny_skia::Rect::from_xywh(0.0, 0.0, canvas.width() as f32, canvas.height() as f32)?;
-        let paint = tiny_skia::Paint {
-            shader,
-            ..Default::default()
-        };
-        pixels.fill_rect(all, &paint, Transform::identity(), None);
-        Some(Self::Pixels(pixels))
+            // No bundled icon paints with a pattern, which this leaves bare.
+            _ => Gradient::new(paint, alpha, ts).map(Self::Gradient),
+        }
     }
 
-    fn at(&self, i: usize) -> [u8; 4] {
+    fn fetch(&self, x: usize, y: usize, out: &mut [[u8; 4]]) {
         match self {
-            Self::Solid(color) => *color,
-            Self::Pixels(p) => rgba(p.pixels()[i]),
+            Self::Solid(color) => out.fill(*color),
+            Self::Gradient(gradient) => gradient.fetch(x, y, out),
         }
     }
 }
