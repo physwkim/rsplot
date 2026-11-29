@@ -312,7 +312,7 @@ impl PositionInfo {
                     let name = egui::RichText::new(format!("{label}:"))
                         .font(bold.clone())
                         .color(text_color);
-                    qt_label(ui, &bold, name_width(ui, &bold, &label), |ui| {
+                    qt_label(ui, &bold, name_width(ui, &bold, label), |ui| {
                         ui.label(name);
                     });
                     let box_width = value_box_width(ui, &font, &value);
