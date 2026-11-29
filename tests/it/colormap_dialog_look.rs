@@ -655,6 +655,19 @@ fn the_min_and_max_captions_use_an_8_px_font() {
     }
 }
 
+/// The top of the spin box holding the `up_label` arrow, which Fusion puts
+/// `fw` = 3 px below it (qfusionstyle.cpp:2909-2923).
+fn spin_box_top(h: &egui_kittest::Harness<'_>, up_label: &str) -> f64 {
+    bounds(h, up_label).y0 - 3.0
+}
+
+/// `QSpinBox::sizeHint` height in the dialog's font.
+fn spin_box_hint_height(h: &egui_kittest::Harness<'_>) -> f64 {
+    let font = rsplot::egui::TextStyle::Body.resolve(&h.ctx.global_style());
+    let font_height = rsplot::widget::form::font_height(&h.ctx, &font);
+    f64::from(rsplot::widget::form::spin_box_height(font_height))
+}
+
 fn spin_frame(h: &egui_kittest::Harness<'_>, role_index: usize, up_label: &str) -> Rect {
     let text = h
         .get_all_by_role(rsplot::egui::accesskit::Role::SpinButton)
@@ -664,9 +677,10 @@ fn spin_frame(h: &egui_kittest::Harness<'_>, role_index: usize, up_label: &str) 
         .raw_bounds()
         .unwrap();
     let up = bounds(h, up_label);
-    // 1 px stroke + 5 px pad left of the text, 1 px stroke right of the arrows.
+    // The value sits on Fusion's edit field, 3 px inside the box
+    // (qfusionstyle.cpp:2931-2936); the arrows end 1 px short of its right edge.
     Rect {
-        x0: text.x0 - 6.0,
+        x0: text.x0 - 3.0,
         y0: text.y0,
         x1: up.x1 + 1.0,
         y1: text.y1,
@@ -789,23 +803,19 @@ fn the_combo_arrow_is_fusions_small_triangle() {
     }
 }
 
-/// silx's Min/Max caption is an 11 px `QLabel` between two 6 px spacings, so
-/// its frames sit 253 px below the Gamma row (capture: 75 -> 328); this
-/// dialog's kept NaN color row and the spacer above the histogram add 22. The
-/// Gamma row is as tall as its spin box, `QSpinBox::sizeHint` in the font, with
-/// the caption centred on it, so each px of that over 24 adds half a px.
+/// silx's Min/Max frames start 230 px under the Gamma spin box, whose bottom
+/// moves with the font (capture: box top 72, 26 px high, frames at 328); this
+/// dialog's kept NaN color row adds 21.
 #[test]
 fn the_min_and_max_frames_sit_below_the_gamma_row_as_in_silx() {
     let Some(h) = open_noto_dialog() else {
         return;
     };
-    let font = rsplot::egui::TextStyle::Body.resolve(&h.ctx.global_style());
-    let font_height = rsplot::widget::form::font_height(&h.ctx, &font);
-    let spin_box = rsplot::widget::form::spin_box_height(font_height);
     let [min, _] = min_max_fields(&h);
+    // The value fields sit 3 px inside their frames.
     assert_eq!(
-        min.y0 - bounds(&h, "Gamma:").y0,
-        253.0 + 22.0 + f64::from(spin_box - 24.0) / 2.0
+        min.y0 - 3.0 - spin_box_top(&h, "Increase gamma"),
+        spin_box_hint_height(&h) + 230.0 + 21.0
     );
 }
 
@@ -953,18 +963,17 @@ fn the_disabled_gamma_spin_box_is_text_190_on_base_239() {
 
 /// silx capture: the percentile spin box (y=400) sits 9 px, the widget's
 /// layout margin, below its row (y=391), which is 6 px under the mode combo
-/// (ends 385); the Gamma row is as tall as its 26 px spin box.
+/// (ends 385). Each spin box is as tall as its size hint, the down arrow ending
+/// 3 px above its bottom (qfusionstyle.cpp:2924-2929).
 #[test]
 fn the_percentile_spin_box_sits_one_layout_margin_below_its_row() {
     let Some(h) = open_noto_dialog() else {
         return;
     };
     let mode = combo_bounds(&h)[2];
-    // The 26 px slot holds a 1 px frame whose buttons are 22 px high.
-    let slot_top = |label| bounds(&h, label).y0 - 2.0;
-    assert_eq!(slot_top("Increase percentile") - mode.y1, 15.0);
-    let slot_height = bounds(&h, "Decrease gamma").y1 - bounds(&h, "Increase gamma").y0 + 4.0;
-    assert_eq!(slot_height, 26.0);
+    assert_eq!(spin_box_top(&h, "Increase percentile") - mode.y1, 15.0);
+    let height = bounds(&h, "Decrease gamma").y1 + 3.0 - spin_box_top(&h, "Increase gamma");
+    assert_eq!(height, spin_box_hint_height(&h));
 }
 
 fn histogram_plot_bounds(h: &egui_kittest::Harness<'_>) -> Rect {
