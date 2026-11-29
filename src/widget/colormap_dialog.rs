@@ -922,10 +922,10 @@ impl ColormapDialog {
                         icons::lut_icon(ui, name.unwrap_or("custom"), &colormap.n_colors(32))
                     };
                     let width = ui.available_width();
-                    icons::fusion_combo_sized(
+                    icons::fusion_combo(
                         ui,
                         "cmap_name",
-                        egui::vec2(width, 25.0),
+                        Some(width),
                         Some(lut_icon(ui, current.as_deref()).into()),
                         &colormap_choice_label(current.as_deref()),
                         |ui| {
@@ -952,10 +952,10 @@ impl ColormapDialog {
                 crate::widget::form::row(ui, LABEL_W, "Normalization:", |ui, _| {
                     let prev_norm = self.normalization;
                     let width = ui.available_width();
-                    icons::fusion_combo_sized(
+                    icons::fusion_combo(
                         ui,
                         "cmap_norm",
-                        egui::vec2(width, 25.0),
+                        Some(width),
                         Some(icons::ComboIcon::Named(normalization_icon(
                             self.normalization,
                         ))),
@@ -1036,7 +1036,10 @@ impl ColormapDialog {
                         egui::Layout::top_down(egui::Align::Center),
                         |ui| {
                             ui.set_min_width(20.0);
-                            ui.spacing_mut().item_spacing.y = 0.0;
+                            // QToolBar: PM_ToolBarItemMargin above the buttons,
+                            // PM_ToolBarItemSpacing between them.
+                            ui.add_space(2.0);
+                            ui.spacing_mut().item_spacing.y = 1.0;
                             for (mode, icon, tooltip) in [
                                 (
                                     DisplayMode::Range,
@@ -1133,12 +1136,12 @@ impl ColormapDialog {
                         changed = true;
                     }
                     let prev_mode = self.colormap.autoscale_mode;
-                    let size = egui::vec2(ui.available_width(), 25.0);
-                    let cell = egui::Rect::from_min_size(ui.cursor().min, size);
-                    icons::fusion_combo_sized(
+                    let origin = ui.cursor().min;
+                    let width = ui.available_width();
+                    icons::fusion_combo(
                         ui,
                         "cmap_autoscale_mode",
-                        size,
+                        Some(width),
                         None,
                         self.colormap.autoscale_mode.label(),
                         |ui| {
@@ -1150,6 +1153,10 @@ impl ColormapDialog {
                                 );
                             }
                         },
+                    );
+                    let cell = egui::Rect::from_min_max(
+                        origin,
+                        egui::pos2(origin.x + width, ui.min_rect().bottom()),
                     );
                     ui.interact(
                         cell,
@@ -3084,15 +3091,22 @@ mod tests {
     }
 
     /// silx's percentile `QSlider` is 20 px high, with its ticks, 12 px under the
-    /// top of the widget that sits 6 px below the autoscale mode combo.
+    /// top of the widget that sits 6 px below the Scale row.
     #[test]
     fn percentile_slider_is_20_px_high_12_px_under_the_widget_top() {
+        use egui_kittest::kittest::Queryable;
         let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
         let h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
         let (slider, combo) = percentile_slider_and_combo(&h);
+        // The row is as tall as the taller of the button and the combo.
+        let row_bottom = h
+            .get_by_label("Autoscale")
+            .rect()
+            .bottom()
+            .max(combo.bottom());
         assert_eq!(
             (slider.top(), slider.height()),
-            (combo.bottom() + 6.0 + 12.0, 20.0)
+            (row_bottom + 6.0 + 12.0, 20.0)
         );
         assert_eq!(slider.left(), combo.left() + 9.0);
     }

@@ -1485,6 +1485,28 @@ fn qt_spin_box<T: egui::emath::Numeric>(
     )
 }
 
+/// Lay `add`, `size.y` high, into a toolbar row where a `QBoxLayout` centres
+/// it: the integer `(row - height) / 2` under the row top. egui's centred
+/// layout would split an odd remainder and round the widget a pixel low.
+fn toolbar_centred<R>(
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let row = icons::tool_button_size(icons::TOOLBAR_ICON_PX).y;
+    ui.allocate_ui_with_layout(
+        egui::vec2(size.x, row),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.set_min_size(egui::vec2(size.x, row));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_space(((row - size.y) / 2.0).floor());
+            add(ui)
+        },
+    )
+    .inner
+}
+
 /// Fusion's `QToolBar` gradient colour `row` rows below the top of the toolbar
 /// area for a `window` colour: it runs from `window.lighter(104)` (Qt's integer
 /// `v * 104 / 100`, clamped at 255) and steps down by 1 every 4 rows (rows 1-3
@@ -8976,26 +8998,34 @@ impl PlotWidget {
                         let font = egui::TextStyle::Body.resolve(ui.style());
                         let width =
                             crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, "W:");
-                        let caption = crate::widget::form::label(ui, width, "W:")
-                            .on_hover_text("Line width in pixels")
-                            .id;
+                        let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+                        let caption = toolbar_centred(ui, egui::vec2(width, font_height), |ui| {
+                            ui.label("W:")
+                        })
+                        .on_hover_text("Line width in pixels")
+                        .id;
                         let mut width = self.tool_checked.profile_width;
-                        if qt_spin_box(
-                            ui,
-                            &mut width,
-                            1..=1000,
-                            |v, up| {
-                                if up {
-                                    v.saturating_add(1)
-                                } else {
-                                    v.saturating_sub(1)
-                                }
-                            },
-                            caption,
-                            "Line width in pixels",
-                        )
-                        .changed()
-                        {
+                        let size = egui::vec2(
+                            crate::widget::form::spin_box_width(ui.ctx(), &font, "1", "1000"),
+                            crate::widget::form::spin_box_height(font_height),
+                        );
+                        let spin = toolbar_centred(ui, size, |ui| {
+                            qt_spin_box(
+                                ui,
+                                &mut width,
+                                1..=1000,
+                                |v, up| {
+                                    if up {
+                                        v.saturating_add(1)
+                                    } else {
+                                        v.saturating_sub(1)
+                                    }
+                                },
+                                caption,
+                                "Line width in pixels",
+                            )
+                        });
+                        if spin.changed() {
                             out.profile_width = Some(width);
                         }
                         let mut button = self.tool_checked.profile_method;
@@ -16036,7 +16066,14 @@ fn sunken_panel(ui: &mut egui::Ui, text: String, tooltip: Option<String>) {
         .inner_margin(egui::Margin::symmetric((2.0 + indent) as i8, 0))
         .show(ui, |ui| {
             ui.set_min_size(egui::vec2(text_width, 21.0));
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            // `QLabel` centres its text rect inside the 2 px frame; egui's
+            // centred layout would put the baseline on a half pixel.
+            let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+            let top = ((21.0 - font_height) / 2.0).floor()
+                + crate::widget::qt_font_metrics::label_shift(ui.ctx(), &font);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add_space(top);
                 let response = ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
                 match tooltip {
                     Some(tip) => response.on_hover_text(tip),
@@ -25422,35 +25459,61 @@ mod tests {
         }
     }
 
-    /// The overlay draws the area under its marks, for a line of width 1 too.
+    /// silx hatches the area for a line of width 1 too: opaque ROI-colour
+    /// pixels where `gl_FragCoord.x - gl_FragCoord.y` is a multiple of
+    /// `FilledShape2D._HATCH_STEP` = 20 (BackendOpenGL.py:185-186,
+    /// glutils/GLSupport.py:63).
     #[test]
     fn profile_overlay_hatches_the_area_of_a_width_one_line() {
-        let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
-        let t = Transform::new(0.0, 10.0, 20.0, 50.0, area);
-        let ctx = egui::Context::default();
-        let mut out = ctx.run_ui(Default::default(), |ui| {
-            draw_profile_roi_overlay(
-                ui.painter(),
-                &t,
-                &Roi::HRange { y: (33.5, 33.5) },
-                AREA_IMAGE,
-                1,
-                OverlayStyle {
-                    stroke: egui::Stroke::new(1.5_f32, egui::Color32::RED),
-                    mode: ProfileMode::Horizontal,
-                    name: "Profile",
-                    line_style: LineStyle::Solid,
-                },
-            );
-        });
-        out.textures_delta.clear();
-        // The hatch is 1 px wide; the ROI line is 1.5.
-        let hatch = out
-            .shapes
-            .iter()
-            .filter(|s| matches!(&s.shape, egui::Shape::LineSegment { stroke, .. } if stroke.width == 1.0))
-            .count();
-        assert!(hatch > 0, "no hatch drawn");
+        const SIDE: u32 = 200;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::Vec2::splat(SIDE as f32))
+            .wgpu()
+            .build_ui(|ui| {
+                let area = ui.ctx().content_rect();
+                // Image row 4 spans plot y 32..35: pixel rows 50..150.
+                let t = Transform::new(0.0, 10.0, 30.5, 36.5, area);
+                let painter = ui.ctx().layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::new("hatch"),
+                ));
+                painter.rect_filled(area, 0.0, egui::Color32::WHITE);
+                draw_profile_roi_overlay(
+                    &painter,
+                    &t,
+                    &Roi::HRange { y: (33.5, 33.5) },
+                    AREA_IMAGE,
+                    1,
+                    OverlayStyle {
+                        stroke: egui::Stroke::new(1.5_f32, egui::Color32::RED),
+                        mode: ProfileMode::Horizontal,
+                        name: "",
+                        line_style: LineStyle::Solid,
+                    },
+                );
+            });
+        harness.run();
+        let image = harness.render().expect("render");
+        assert_eq!(image.dimensions(), (SIDE, SIDE));
+
+        // Clear of the area's outline and of the ROI line on row 100.
+        let wrong: Vec<_> = (10..45)
+            .chain(55..95)
+            .flat_map(|row| (10..190).map(move |col| (col, row)))
+            .filter(|&(col, row)| {
+                // gl_FragCoord is the pixel centre, y up from the bottom.
+                let hatched = row >= 55 && (col + row + 1 - SIDE as i32).rem_euclid(20) == 0;
+                let [r, g, b, _] = image.get_pixel(col as u32, row as u32).0;
+                let red = r > 192 && g < 64 && b < 64;
+                let white = r > 192 && g > 128 && b > 128;
+                if hatched { !red } else { !white }
+            })
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "(col, row) {:?}",
+            &wrong[..wrong.len().min(8)]
+        );
     }
 
     /// The rectangle profile mode drags out an `ImageRect` ROI whose overlay is
