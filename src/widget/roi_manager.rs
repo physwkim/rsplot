@@ -60,8 +60,9 @@ const TOOLBAR_ICON_PX: f32 = icons::FRAMED_ICON_PX;
 const TOOLBAR_MARGIN: i8 = 2 + 2;
 /// Fusion `PM_ToolBarItemSpacing`.
 const TOOLBAR_SPACING: f32 = 1.0;
-/// Height of the mode-selector toolbar while it has no action to show.
-const EMPTY_TOOLBAR_HEIGHT: f32 = 24.0;
+/// Fusion `PM_ToolBarHandleExtent`, which `QToolBarLayout` also takes as the
+/// least height of the toolbar's line of items.
+const TOOLBAR_HANDLE_EXTENT: f32 = 9.0;
 /// Fusion `PM_LayoutLeftMargin` (and top, right, bottom) of a child widget's
 /// layout: the dock content's `QVBoxLayout` margins.
 const LAYOUT_MARGIN: i8 = 9;
@@ -128,10 +129,7 @@ impl RoiManagerWidget {
         });
         // The mode-selector toolbar (`AutoHideToolBar`) stays laid out even
         // while it has nothing to show.
-        tool_bar(ui, |ui| {
-            ui.set_min_height(EMPTY_TOOLBAR_HEIGHT);
-            RoiModeSelectorAction::ui(ui, plot);
-        });
+        tool_bar(ui, |ui| RoiModeSelectorAction::ui(ui, plot));
     }
 
     /// Show the ROI Manager floating window: a row per plot ROI (current-ROI
@@ -238,14 +236,20 @@ impl RoiManagerWidget {
 }
 
 /// A `QToolBar`: `add` lays its items out in one row, `TOOLBAR_SPACING`
-/// apart, inside `TOOLBAR_MARGIN`, so the bar is its tallest item plus the
-/// margins.
+/// apart, inside `TOOLBAR_MARGIN`, so the bar is its tallest item (at least
+/// `TOOLBAR_HANDLE_EXTENT`) plus the margins.
 fn tool_bar<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::NONE
         .inner_margin(TOOLBAR_MARGIN)
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
+            // The line starts `TOOLBAR_HANDLE_EXTENT` tall (not
+            // `ui.horizontal`'s `interact_size.y`) and grows to its tallest
+            // item.
+            let line = egui::vec2(ui.available_width(), TOOLBAR_HANDLE_EXTENT);
+            let layout = egui::Layout::left_to_right(egui::Align::Center);
+            ui.allocate_ui_with_layout(line, layout, |ui| {
                 ui.spacing_mut().item_spacing.x = TOOLBAR_SPACING;
+                ui.set_min_height(TOOLBAR_HANDLE_EXTENT);
                 add(ui)
             })
             .inner
@@ -2133,6 +2137,46 @@ mod tests {
                 r.min.x - g.toolbar_buttons[0].min.x,
                 (r.width() + TOOLBAR_SPACING) * i as f32,
                 "{i}"
+            );
+        }
+    }
+
+    /// `QToolBarLayout` makes a toolbar its tallest item, at least
+    /// `PM_ToolBarHandleExtent`, plus its margins: silx's empty mode-selector
+    /// toolbar is 17 px, its creation toolbar of 24 x 23 buttons 31 px and a
+    /// toolbar holding a 25 px combo box 33 px, each item at the top margin.
+    #[test]
+    fn tool_bar_is_its_tallest_item_plus_the_margins() {
+        let bars = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let bars_ui = bars.clone();
+        let mut harness = egui_kittest::Harness::new_ui(move |ui| {
+            let mut bars = bars_ui.borrow_mut();
+            bars.clear();
+            for item in [
+                None,
+                Some(egui::vec2(24.0, 23.0)),
+                Some(egui::vec2(40.0, 25.0)),
+            ] {
+                let inner = ui.scope(|ui| {
+                    tool_bar(ui, |ui| {
+                        item.map(|size| ui.allocate_exact_size(size, egui::Sense::hover()).0)
+                    })
+                });
+                bars.push((inner.response.rect, inner.inner));
+            }
+        });
+        harness.run();
+        let margin = f32::from(TOOLBAR_MARGIN);
+        let bars = bars.borrow();
+        let heights: Vec<f32> = bars.iter().map(|(bar, _)| bar.height()).collect();
+        assert_eq!(heights, [17.0, 31.0, 33.0]);
+        assert_eq!(heights[0], TOOLBAR_HANDLE_EXTENT + 2.0 * margin);
+        for (bar, item) in bars.iter().skip(1) {
+            let item = item.unwrap();
+            assert_eq!(
+                item.min - bar.min,
+                egui::vec2(margin, margin),
+                "{bar:?} {item:?}"
             );
         }
     }
