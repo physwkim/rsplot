@@ -1539,20 +1539,32 @@ fn apply_interaction(
     // aspect-ratio expansion), so pan/zoom act on exactly what is on screen.
     let base = (view.x.min, view.x.max, view.y.min, view.y.max);
 
-    // Arrow-key pan: when the plot area has keyboard focus and arrow-key panning
-    // is enabled, arrow keys pan by a fraction of the view (silx
-    // `PanWithArrowKeysAction` -> `PlotWidget.pan` with factor 0.1). One press is
-    // one pan step. silx gates the same handler on `if self._panWithArrowKeys`
-    // (`PlotWidget._handleArrowKey`), so a disabled plot ignores the keys.
-    if response.has_focus() && plot.pan_with_arrow_keys() {
-        for (key, dir) in [
-            (egui::Key::ArrowLeft, interaction::PanDirection::Left),
-            (egui::Key::ArrowRight, interaction::PanDirection::Right),
-            (egui::Key::ArrowUp, interaction::PanDirection::Up),
-            (egui::Key::ArrowDown, interaction::PanDirection::Down),
-        ] {
-            if ui.input(|i| i.key_pressed(key)) {
-                arrow_pan(plot, dir);
+    // Arrow keys pan a focused plot by a fraction of the view, one step per
+    // press (silx `PlotWidget.keyPressEvent`, PlotWidget.py:3897-3911).
+    let mut arrow_panned = false;
+    if plot.pan_with_arrow_keys() {
+        // silx `StrongFocus`: a press on the plot focuses it.
+        if response.enabled() && response.is_pointer_button_down_on() {
+            response.request_focus();
+        }
+        if response.has_focus() {
+            // The arrows pan instead of moving egui's focus.
+            let filter = egui::EventFilter {
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                ..Default::default()
+            };
+            ui.memory_mut(|m| m.set_focus_lock_filter(response.id, filter));
+            for (key, dir) in [
+                (egui::Key::ArrowLeft, interaction::PanDirection::Left),
+                (egui::Key::ArrowRight, interaction::PanDirection::Right),
+                (egui::Key::ArrowUp, interaction::PanDirection::Up),
+                (egui::Key::ArrowDown, interaction::PanDirection::Down),
+            ] {
+                for _ in 0..ui.input(|i| i.num_presses(key)) {
+                    arrow_pan(plot, dir);
+                    arrow_panned = true;
+                }
             }
         }
     }
@@ -2289,7 +2301,17 @@ fn apply_interaction(
     // move (no button held) is reported at the hover position. Click and
     // double-click take precedence over a move in the same frame, mirroring silx
     // emitting the click/double-click signal in `click()` rather than a move.
-    let pointer_event = detect_pointer_event(response, view, area, mode, item_hit);
+    let mut pointer_event = detect_pointer_event(response, view, area, mode, item_hit);
+    // The data moved under a still pointer: silx re-sends its position
+    // (`__simulateMouseMove`, PlotWidget.py:3886-3895).
+    if arrow_panned
+        && pointer_event.is_none()
+        && let Some(p) = response.hover_pos().filter(|p| area.contains(*p))
+    {
+        let button = held_button(&pointer_gesture(response), area);
+        let moved = interaction::PlotPointerEvent::moved(button, &plot.transform(area), p);
+        pointer_event = Some(moved);
+    }
 
     Interaction {
         item_drag: item_drag_step,
@@ -2374,16 +2396,19 @@ fn detect_pointer_event(
         && area.contains(p)
         && response.enabled()
     {
-        let button = gesture
-            .pressed
-            .iter()
-            .rev()
-            .find(|(_, at)| area.contains(*at))
-            .map(|(button, _)| *button);
+        let button = held_button(&gesture, area);
         return Some(PlotPointerEvent::moved(button, view, p));
     }
 
     None
+}
+
+/// The last button pressed in the data `area` that is still down, which silx
+/// reports with a move.
+fn held_button(gesture: &GestureFrame, area: Rect) -> Option<interaction::MouseButton> {
+    let mut pressed = gesture.pressed.iter().rev();
+    let (button, _) = pressed.find(|(_, at)| area.contains(*at))?;
+    Some(*button)
 }
 
 /// The frame's wheel scroll along the axis silx reads: y, else x
@@ -3461,6 +3486,49 @@ mod tests {
             assert!((x_end - x).abs() < 1e-6, "{case}: x {x} -> {x_end}");
             assert!((y_end - y).abs() < 1e-6, "{case}: y {y} -> {y_end}");
             assert!((y2_end - y2).abs() < 1e-5, "{case}: y2 {y2} -> {y2_end}");
+        }
+    }
+
+    fn key_press(screen: egui::Vec2, key: egui::Key) -> egui::RawInput {
+        let mut raw = screen_input(screen);
+        raw.events.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        });
+        raw
+    }
+
+    /// silx takes keyboard focus on a click (`setFocusPolicy(StrongFocus)`,
+    /// PlotWidget.py:480), keeps the arrows for itself and re-sends the pointer
+    /// position after each pan (`keyPressEvent`, PlotWidget.py:3886-3911).
+    #[test]
+    fn arrow_keys_pan_a_clicked_plot_and_report_the_pointer_again() {
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let mode = PlotInteractionMode::Zoom;
+        let screen = egui::vec2(200.0, 200.0);
+
+        let (_r0, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let at = area.center();
+        let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, at));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, at));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+
+        for step in 1..=2 {
+            let raw = key_press(screen, egui::Key::ArrowRight);
+            let (resp, _) = run_mode_frame(&ctx, &mut plot, mode, raw);
+            let shift = f64::from(step);
+            assert_eq!(plot.limits, (shift, 10.0 + shift, 0.0, 10.0));
+            match resp.pointer_event {
+                Some(interaction::PlotPointerEvent::Moved { data, .. }) => {
+                    assert!((data.0 - (5.0 + shift)).abs() < 1e-6, "{data:?}");
+                }
+                other => panic!("expected a moved event, got {other:?}"),
+            }
         }
     }
 
