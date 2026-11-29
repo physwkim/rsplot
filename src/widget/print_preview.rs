@@ -648,7 +648,8 @@ impl PrintPreview {
     fn toolbar_ui(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.x = 0.0;
         let button = |ui: &mut egui::Ui, text| push_button(ui, text, None, false, false);
-        if button(ui, "Hide")
+        // A QDialog opens with its first push button as the default one.
+        if push_button(ui, "Hide", None, false, true)
             .on_hover_text("Hide print preview dialog")
             .clicked()
         {
@@ -1423,6 +1424,15 @@ mod tests {
         pv.add_image(blue, 300, 200, "", "", Default::default());
         let at = render(pv);
         assert_eq!((at(150, 36), at(150, 37)), (255, 40));
+    }
+
+    /// The first push button of a `QDialog` opens focused as its default
+    /// button: silx's Hide has the darkened highlight outline.
+    #[test]
+    fn hide_opens_as_the_dialog_default_button() {
+        let at = render(PrintPreview::new());
+        let (hide, clear) = (at(40, 0), at(200, 0));
+        assert!(hide < 80 && clear > 150, "{hide} {clear}");
     }
 
     /// silx `_buildStatusBar`: a 22 px `QStatusBar` under the view, its label
