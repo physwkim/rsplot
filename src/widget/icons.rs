@@ -586,10 +586,8 @@ pub(crate) fn push_button_sized(
             } else {
                 IconMode::Disabled
             };
-            let icon_rect = Rect::from_min_size(
-                pos2(x, rect.center().y - ICON_PX / 2.0),
-                vec2(ICON_PX, ICON_PX),
-            );
+            let y = rect.min.y + ((rect.height() - ICON_PX) / 2.0).floor();
+            let icon_rect = Rect::from_min_size(pos2(x, y), vec2(ICON_PX, ICON_PX));
             paint_icon(ui, icon_rect, name, mode);
         }
         ui.painter().galley(
@@ -2011,6 +2009,30 @@ mod tests {
             .expect("button text");
         let icon_x = frame.min.x + ((frame.width() - (16.0 + 4.0 + advance)) / 2.0).floor();
         assert_eq!(text_x, icon_x + 16.0 + 2.0);
+    }
+
+    /// qcommonstyle.cpp:1339 centres the icon in whole pixels: 4 rows below
+    /// the top of a 25 px button.
+    #[test]
+    fn a_push_button_icon_starts_four_pixels_below_the_frame() {
+        let ctx = Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 200.0))),
+            ..Default::default()
+        };
+        let mut frame = Rect::NOTHING;
+        let mut out = ctx.run_ui(input, |ui| {
+            frame = push_button(ui, "Close", Some("dialog-close"), false, true).rect;
+        });
+        out.textures_delta.clear();
+        // The icon is the only 16x16 textured mesh of the button.
+        let icon = out
+            .shapes
+            .iter()
+            .map(|s| s.shape.visual_bounding_rect())
+            .find(|r| r.size() == vec2(16.0, 16.0))
+            .expect("button icon");
+        assert_eq!(icon.min.y - frame.min.y, 4.0);
     }
 
     #[test]
