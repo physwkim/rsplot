@@ -2449,6 +2449,7 @@ impl FitWidget {
                 ui,
                 "fit_params_scroll",
                 egui::vec2(ui.available_width(), table_height),
+                Some(&COLUMN_WIDTHS),
                 |ui| {
                     egui::Grid::new("fit_params_grid")
                         .num_columns(TABLE_COLUMNS.len() + 1)
