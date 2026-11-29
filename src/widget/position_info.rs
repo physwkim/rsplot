@@ -342,7 +342,7 @@ fn qt_label(ui: &mut egui::Ui, font: &egui::FontId, width: f32, add: impl FnOnce
 
 /// The width of a bold field name, a whole number of pixels (`QLabel.sizeHint`).
 fn name_width(ui: &egui::Ui, font: &egui::FontId, label: &str) -> f32 {
-    text_width(ui, font, &format!("{label}:")).ceil()
+    crate::widget::qt_font_metrics::text_width(ui.ctx(), font, &format!("{label}:"))
 }
 
 fn text_width(ui: &egui::Ui, font: &egui::FontId, text: &str) -> f32 {

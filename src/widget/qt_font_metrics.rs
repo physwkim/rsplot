@@ -73,26 +73,49 @@ pub(crate) fn height(ctx: &egui::Context, font_id: &egui::FontId) -> f32 {
 /// `QFontMetrics::horizontalAdvance(text)`, which is also
 /// `boundingRect(text).width()` for a single line, at the whole-pixel size.
 /// Qt's FreeType engine uses design metrics under every hint style: each
-/// glyph's advance and each kerning adjustment is truncated to FreeType's 26.6
-/// fixed point (the floor, so a negative kern grows), and only the sum is
-/// `qRound`ed. That fits all five strings of the 6 to 20 pt sweep. egui snaps
-/// its glyph positions to whole pixels, so the shaping is redone here.
+/// glyph's advance is truncated to FreeType's 26.6 fixed point, each kerning
+/// adjustment rounded to it, and only the sum is `qRound`ed. That fits all
+/// five strings of the 6 to 20 pt sweep. egui snaps its glyph positions to
+/// whole pixels, so the shaping is redone here.
 pub(crate) fn horizontal_advance(ctx: &egui::Context, font_id: &egui::FontId, text: &str) -> f32 {
-    let shaped = with_face(ctx, font_id, |face| shaped_sixty_fourths(&face, text)).flatten();
-    q_round(shaped.map_or_else(
-        || {
+    q_round(natural_width(ctx, font_id, text).0)
+}
+
+/// `QFontMetrics::boundingRect(rect, flags, text).width()`, the width `QLabel`,
+/// `QPushButton` and `QCheckBox` size their text with: the float advance, plus
+/// how far the last glyph's pixel bitmap reaches past its rounded advance,
+/// `ceil`ed. Fits all 70 rows of the 7 to 14 pt label probe.
+pub(crate) fn text_width(ctx: &egui::Context, font_id: &egui::FontId, text: &str) -> f32 {
+    let (width, overhang) = natural_width(ctx, font_id, text);
+    (width + overhang).ceil()
+}
+
+/// The shaped width of `text` in pixels, and the overhang of its last glyph:
+/// `ceil(xMax)` of its outline minus its advance rounded, never negative.
+fn natural_width(ctx: &egui::Context, font_id: &egui::FontId, text: &str) -> (f32, f32) {
+    let shaped = with_face(ctx, font_id, |face| shaped(&face, text)).flatten();
+    match shaped {
+        Some(shaped) => (shaped.sixty_fourths as f32 / 64.0, shaped.overhang as f32),
+        None => {
             let font_id = whole_ppem_font(ctx, font_id);
             let galley =
                 ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font_id, egui::Color32::BLACK));
-            galley.size().x
-        },
-        |sixty_fourths| (sixty_fourths / 64.0) as f32,
-    ))
+            (galley.size().x, 0.0)
+        }
+    }
 }
 
-/// The width of `text` in 26.6 pixels at the face's ppem: the glyph advances
-/// shaped without kerning plus the kerning shaping adds, each truncated.
-fn shaped_sixty_fourths(face: &SizedFace<'_>, text: &str) -> Option<f64> {
+struct Shaped {
+    /// The width in 26.6 pixels.
+    sixty_fourths: f64,
+    /// See [`natural_width`].
+    overhang: f64,
+}
+
+/// `text` shaped at the face's ppem: the glyph advances shaped without kerning
+/// (truncated) plus the kerning shaping adds (rounded).
+fn shaped(face: &SizedFace<'_>, text: &str) -> Option<Shaped> {
+    use skrifa::MetadataProvider;
     use skrifa::raw::TableProvider;
     let font = skrifa::FontRef::from_index(face.font, face.index).ok()?;
     let units_per_em = f64::from(font.head().ok()?.units_per_em());
@@ -108,23 +131,39 @@ fn shaped_sixty_fourths(face: &SizedFace<'_>, text: &str) -> Option<f64> {
     let plain = shape(&no_kern);
     let kerned = shape(&[]);
     let scale = f64::from(face.ppem) * 64.0 / units_per_em;
-    Some(
-        plain
+    let advances: Vec<f64> = plain
+        .glyph_positions()
+        .iter()
+        .map(|p| (f64::from(p.x_advance) * scale + 1e-4).floor())
+        .collect();
+    let sixty_fourths = advances.iter().sum::<f64>()
+        + plain
             .glyph_positions()
             .iter()
             .zip(kerned.glyph_positions())
             .map(|(plain, kerned)| {
-                let advance = f64::from(plain.x_advance);
-                floor_26_6_scaled(advance, scale)
-                    + floor_26_6_scaled(f64::from(kerned.x_advance) - advance, scale)
+                (f64::from(kerned.x_advance - plain.x_advance) * scale + 0.5).floor()
             })
-            .sum(),
-    )
-}
-
-/// `units` font units at `scale` 26.6 pixels per unit, truncated.
-fn floor_26_6_scaled(units: f64, scale: f64) -> f64 {
-    (units * scale + 1e-4).floor()
+            .sum::<f64>();
+    let overhang = plain
+        .glyph_infos()
+        .last()
+        .zip(advances.last())
+        .and_then(|(info, advance)| {
+            let bounds = font
+                .glyph_metrics(
+                    skrifa::instance::Size::unscaled(),
+                    skrifa::instance::LocationRef::default(),
+                )
+                .bounds(skrifa::GlyphId::new(info.glyph_id))?;
+            let ink_right = (f64::from(bounds.x_max) * scale / 64.0 - 1e-6).ceil();
+            Some((ink_right - (advance / 64.0 + 0.5).floor()).max(0.0))
+        })
+        .unwrap_or(0.0);
+    Some(Shaped {
+        sixty_fourths,
+        overhang,
+    })
 }
 
 /// `font_id` at its whole ppem, for laying text out as Qt does.
@@ -543,6 +582,113 @@ mod tests {
         assert!(
             wrong.is_empty(),
             "{} sizes differ:\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
+    }
+
+    /// `QLabel`, `QPushButton` and `QCheckBox` size their text with
+    /// `boundingRect(rect, flags, text).width()`: `(pt, text, width)` in Noto
+    /// Sans at 96 dpi, probed over 10 strings at 7 to 14 pt.
+    #[test]
+    fn text_width_matches_qts_bounding_rect_in_noto_sans() {
+        use crate::test_util::HeadlessRun;
+        const ROWS: [(f32, &str, f32); 70] = [
+            (7.0, "ImageA: NA", 51.0),
+            (7.0, "ImageB: NA", 51.0),
+            (7.0, "Axes selection:", 62.0),
+            (7.0, "Image index (Dim0):", 85.0),
+            (7.0, "AV", 12.0),
+            (7.0, "To", 10.0),
+            (7.0, "Mask level:", 47.0),
+            (7.0, "Function", 37.0),
+            (7.0, "Background", 52.0),
+            (7.0, "Reduced chisq:", 64.0),
+            (8.0, "ImageA: NA", 63.0),
+            (8.0, "ImageB: NA", 63.0),
+            (8.0, "Axes selection:", 76.0),
+            (8.0, "Image index (Dim0):", 104.0),
+            (8.0, "AV", 14.0),
+            (8.0, "To", 12.0),
+            (8.0, "Mask level:", 57.0),
+            (8.0, "Function", 45.0),
+            (8.0, "Background", 63.0),
+            (8.0, "Reduced chisq:", 78.0),
+            (9.0, "ImageA: NA", 67.0),
+            (9.0, "ImageB: NA", 68.0),
+            (9.0, "Axes selection:", 83.0),
+            (9.0, "Image index (Dim0):", 114.0),
+            (9.0, "AV", 16.0),
+            (9.0, "To", 14.0),
+            (9.0, "Mask level:", 62.0),
+            (9.0, "Function", 49.0),
+            (9.0, "Background", 69.0),
+            (9.0, "Reduced chisq:", 85.0),
+            (10.0, "ImageA: NA", 74.0),
+            (10.0, "ImageB: NA", 74.0),
+            (10.0, "Axes selection:", 90.0),
+            (10.0, "Image index (Dim0):", 123.0),
+            (10.0, "AV", 16.0),
+            (10.0, "To", 15.0),
+            (10.0, "Mask level:", 67.0),
+            (10.0, "Function", 53.0),
+            (10.0, "Background", 74.0),
+            (10.0, "Reduced chisq:", 92.0),
+            (11.0, "ImageA: NA", 84.0),
+            (11.0, "ImageB: NA", 84.0),
+            (11.0, "Axes selection:", 104.0),
+            (11.0, "Image index (Dim0):", 142.0),
+            (11.0, "AV", 18.0),
+            (11.0, "To", 17.0),
+            (11.0, "Mask level:", 78.0),
+            (11.0, "Function", 62.0),
+            (11.0, "Background", 86.0),
+            (11.0, "Reduced chisq:", 106.0),
+            (12.0, "ImageA: NA", 91.0),
+            (12.0, "ImageB: NA", 91.0),
+            (12.0, "Axes selection:", 111.0),
+            (12.0, "Image index (Dim0):", 152.0),
+            (12.0, "AV", 20.0),
+            (12.0, "To", 18.0),
+            (12.0, "Mask level:", 83.0),
+            (12.0, "Function", 66.0),
+            (12.0, "Background", 91.0),
+            (12.0, "Reduced chisq:", 113.0),
+            (14.0, "ImageA: NA", 107.0),
+            (14.0, "ImageB: NA", 108.0),
+            (14.0, "Axes selection:", 132.0),
+            (14.0, "Image index (Dim0):", 180.0),
+            (14.0, "AV", 24.0),
+            (14.0, "To", 21.0),
+            (14.0, "Mask level:", 98.0),
+            (14.0, "Function", 78.0),
+            (14.0, "Background", 109.0),
+            (14.0, "Reduced chisq:", 134.0),
+        ];
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data
+            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        defs.families
+            .insert(egui::FontFamily::Name("noto".into()), vec!["noto".into()]);
+        ctx.set_fonts(defs);
+        let mut wrong = Vec::new();
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+            for (pt, text, width) in ROWS {
+                let font =
+                    egui::FontId::new(pt * 96.0 / 72.0, egui::FontFamily::Name("noto".into()));
+                let got = text_width(ui.ctx(), &font, text);
+                if got != width {
+                    wrong.push(format!("{pt} pt {text:?}: got {got}, Qt {width}"));
+                }
+            }
+        });
+        assert!(
+            wrong.is_empty(),
+            "{} rows differ:\n{}",
             wrong.len(),
             wrong.join("\n")
         );
