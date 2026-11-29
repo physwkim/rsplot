@@ -1485,6 +1485,28 @@ fn qt_spin_box<T: egui::emath::Numeric>(
     )
 }
 
+/// Lay `add`, `size.y` high, into a toolbar row where a `QBoxLayout` centres
+/// it: the integer `(row - height) / 2` under the row top. egui's centred
+/// layout would split an odd remainder and round the widget a pixel low.
+fn toolbar_centred<R>(
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let row = icons::tool_button_size(icons::TOOLBAR_ICON_PX).y;
+    ui.allocate_ui_with_layout(
+        egui::vec2(size.x, row),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.set_min_size(egui::vec2(size.x, row));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_space(((row - size.y) / 2.0).floor());
+            add(ui)
+        },
+    )
+    .inner
+}
+
 /// Fusion's `QToolBar` gradient colour `row` rows below the top of the toolbar
 /// area for a `window` colour: it runs from `window.lighter(104)` (Qt's integer
 /// `v * 104 / 100`, clamped at 255) and steps down by 1 every 4 rows (rows 1-3
@@ -8976,26 +8998,34 @@ impl PlotWidget {
                         let font = egui::TextStyle::Body.resolve(ui.style());
                         let width =
                             crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, "W:");
-                        let caption = crate::widget::form::label(ui, width, "W:")
-                            .on_hover_text("Line width in pixels")
-                            .id;
+                        let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+                        let caption = toolbar_centred(ui, egui::vec2(width, font_height), |ui| {
+                            ui.label("W:")
+                        })
+                        .on_hover_text("Line width in pixels")
+                        .id;
                         let mut width = self.tool_checked.profile_width;
-                        if qt_spin_box(
-                            ui,
-                            &mut width,
-                            1..=1000,
-                            |v, up| {
-                                if up {
-                                    v.saturating_add(1)
-                                } else {
-                                    v.saturating_sub(1)
-                                }
-                            },
-                            caption,
-                            "Line width in pixels",
-                        )
-                        .changed()
-                        {
+                        let size = egui::vec2(
+                            crate::widget::form::spin_box_width(ui.ctx(), &font, "1", "1000"),
+                            crate::widget::form::spin_box_height(font_height),
+                        );
+                        let spin = toolbar_centred(ui, size, |ui| {
+                            qt_spin_box(
+                                ui,
+                                &mut width,
+                                1..=1000,
+                                |v, up| {
+                                    if up {
+                                        v.saturating_add(1)
+                                    } else {
+                                        v.saturating_sub(1)
+                                    }
+                                },
+                                caption,
+                                "Line width in pixels",
+                            )
+                        });
+                        if spin.changed() {
                             out.profile_width = Some(width);
                         }
                         let mut button = self.tool_checked.profile_method;
