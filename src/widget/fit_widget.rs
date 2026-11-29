@@ -302,25 +302,43 @@ fn action_buttons(ui: &mut egui::Ui, has_data: bool) -> ActionClicks {
     egui::Frame::NONE
         .inner_margin(egui::Margin::same(LAYOUT_MARGIN))
         .show(ui, |ui| {
-            let gap = ((ui.available_width() - total) / 2.0).max(ui.spacing().item_spacing.x);
+            let gaps = action_gaps(ui.available_width(), total);
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                let mut click = |enabled: bool, label: &str| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let click = |ui: &mut egui::Ui, enabled: bool, label: &str| {
                     ui.fusion_enabled_ui(enabled, |ui| {
                         icons::push_button(ui, label, None, false, false)
                     })
                     .inner
                     .clicked()
                 };
+                let estimate = click(ui, has_data, labels[0]);
+                ui.add_space(gaps[0]);
+                let start_fit = click(ui, has_data, labels[1]);
+                ui.add_space(gaps[1]);
+                let dismiss = click(ui, true, labels[2]);
                 ActionClicks {
-                    estimate: click(has_data, labels[0]),
-                    start_fit: click(has_data, labels[1]),
-                    dismiss: click(true, labels[2]),
+                    estimate,
+                    start_fit,
+                    dismiss,
                 }
             })
             .inner
         })
         .inner
+}
+
+/// The two gaps of silx's `button, spacer, button, spacer, button` row in a
+/// `content` wide box: layout spacing (6) either side of each expanding
+/// spacer, and Qt's `qGeomCalc` hands the spacers whole pixels, the second
+/// taking what the first's rounding leaves.
+fn action_gaps(content: f32, buttons: f32) -> [f32; 2] {
+    let free = (content.floor() - buttons - 4.0 * FORM_ROW_SPACING).max(0.0);
+    let first = (free / 2.0 + 0.5).floor();
+    [
+        FORM_ROW_SPACING + first + FORM_ROW_SPACING,
+        FORM_ROW_SPACING + (free - first) + FORM_ROW_SPACING,
+    ]
 }
 
 /// silx `FitConfigWidget.WeightCheckBox`.
@@ -2855,6 +2873,30 @@ mod tests {
     fn status_fields_split_the_free_width_with_the_odd_pixel_first() {
         assert_eq!(status_field_widths(265.0), (133.0, 132.0));
         assert_eq!(status_field_widths(264.0), (132.0, 132.0));
+    }
+
+    /// The action buttons' spacers take whole pixels (silx 385 px of content
+    /// and 80 px buttons: Start Fit at +153, Dismiss at +305).
+    #[test]
+    fn action_spacers_take_whole_pixels_with_the_odd_one_first() {
+        assert_eq!(action_gaps(385.0, 240.0), [73.0, 72.0]);
+        assert_eq!(action_gaps(385.7, 240.0), [73.0, 72.0]);
+    }
+
+    /// Every action button sits on a whole pixel in a box of fractional width.
+    #[test]
+    fn action_buttons_sit_on_whole_pixels() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(407.4, 60.0))
+            .build_ui(|ui| {
+                action_buttons(ui, true);
+            });
+        h.run();
+        for label in ["Estimate", "Start Fit", "Dismiss"] {
+            let r = h.get_by_label(label).accesskit_node().raw_bounds().unwrap();
+            assert_eq!(r.x0, r.x0.round(), "{label} {}", r.x0);
+        }
     }
 
     /// silx's tab widget is 225 px high from the tab's top: the pane's
