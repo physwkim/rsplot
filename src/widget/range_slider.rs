@@ -472,10 +472,14 @@ impl RangeSlider {
             SIZE_HINT_WIDTH
         };
         self.width = width;
-        let (rect, mut response) = ui.allocate_exact_size(
-            vec2(width as f32, HEIGHT as f32),
-            Sense::click_and_drag().union(Sense::focusable_noninteractive()),
-        );
+        let (id, rect) = ui.allocate_space(vec2(width as f32, HEIGHT as f32));
+        // silx `ClickFocus`: a focus stop only while a click's focus is on it,
+        // so `Tab` never arrives here but still leads on.
+        let mut sense = Sense::CLICK | Sense::DRAG;
+        if ui.memory(|m| m.has_focus(id)) {
+            sense |= Sense::focusable_noninteractive();
+        }
+        let mut response = ui.interact(rect, id, sense);
         let enabled = ui.is_enabled();
         if self.texture.is_none()
             && let Some(image) = &self.pixmap
@@ -517,6 +521,9 @@ impl RangeSlider {
                         self.focus = picked;
                         if picked.is_some() {
                             response.request_focus();
+                            // The focused id needs its accessibility node
+                            // in this pass already.
+                            ui.interact(rect, id, Sense::focusable_noninteractive());
                         }
                     }
                     egui::Event::PointerMoved(pos) => changed |= self.drag_to(local_x(pos)),
@@ -1229,6 +1236,55 @@ mod tests {
         h.key_press(Key::ArrowRight);
         h.run();
         assert_eq!(s.borrow().positions(), (50, 100));
+    }
+
+    /// silx `setFocusPolicy(Qt.ClickFocus)`: `Tab` passes the slider by, and
+    /// leaves it for its neighbours once a click has focused it.
+    #[test]
+    fn tab_does_not_reach_the_slider() {
+        use egui::{Key, Modifiers};
+        let s = std::rc::Rc::new(std::cell::RefCell::new(slider(0.0, 189.0)));
+        let ids = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let slider_rect = std::sync::Arc::new(std::sync::Mutex::new(Rect::NOTHING));
+        let (slider_in, ids_in) = (s.clone(), ids.clone());
+        let slider_in_rect = slider_rect.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(300.0, 100.0))
+            .build_ui(move |ui| {
+                let above = ui.button("above").id;
+                let slider = slider_in.borrow_mut().show(ui);
+                let below = ui.button("below").id;
+                *ids_in.borrow_mut() = vec![above, slider.id, below];
+                *slider_in_rect.lock().unwrap() = slider.rect;
+            });
+        h.run();
+        let focused = |h: &egui_kittest::Harness| {
+            let at = h.ctx.memory(|m| m.focused());
+            ids.borrow().iter().position(|&id| Some(id) == at)
+        };
+        let tab = |h: &mut egui_kittest::Harness, modifiers| {
+            h.key_press_modifiers(modifiers, Key::Tab);
+            h.run();
+        };
+        let mut seen = Vec::new();
+        for modifiers in [Modifiers::NONE, Modifiers::NONE, Modifiers::SHIFT] {
+            tab(&mut h, modifiers);
+            seen.push(focused(&h));
+        }
+        assert_eq!(seen, [Some(0), Some(2), Some(0)]);
+
+        for (modifiers, neighbour) in [(Modifiers::NONE, 2), (Modifiers::SHIFT, 0)] {
+            let rect = *slider_rect.lock().unwrap();
+            let handle = s.borrow().handle_x(Handle::Second).0 as f32 + 4.0;
+            let at = pos2(rect.left() + handle, rect.center().y);
+            h.hover_at(at);
+            h.drag_at(at);
+            h.drop_at(at);
+            h.run();
+            assert_eq!(focused(&h), Some(1));
+            tab(&mut h, modifiers);
+            assert_eq!(focused(&h), Some(neighbour));
+        }
     }
 
     /// silx `setMinimumSize(50, 20)` / `sizeHint` 200: in a layout a
