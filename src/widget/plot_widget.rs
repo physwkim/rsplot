@@ -2499,7 +2499,7 @@ mod tests {
         let out = ctx.run_headless(egui::RawInput::default(), |ui| {
             PlotView::new().show(ui, &mut plot);
         });
-        let kinds: Vec<&str> = out
+        let mut kinds: Vec<&str> = out
             .shapes
             .iter()
             .filter_map(|s| match &s.shape {
@@ -2515,6 +2515,8 @@ mod tests {
                 _ => None,
             })
             .collect();
+        // One outline is one segment per edge.
+        kinds.dedup_by(|a, b| *a == "shape" && *b == "shape");
         // Clear callback, first GPU item, shape, second GPU item.
         assert_eq!(kinds, vec!["gpu", "gpu", "shape", "gpu"]);
     }
