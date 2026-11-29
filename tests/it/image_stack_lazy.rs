@@ -423,6 +423,28 @@ fn current_url_changed_follows_the_url_not_the_slot() {
     );
 }
 
+/// silx's `UrlList` fills its dock.
+#[test]
+fn the_url_table_fills_the_height_of_its_dock() {
+    let sources = (0..30).map(|i| format!("url::{i}")).collect();
+    let (_app, mut harness) = harness_lazy(Arc::new(PerSourceLoader::default()), sources);
+    harness.step();
+    harness.step();
+    // Only rows painted inside their clip rect are on screen.
+    let lowest = harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with("url::") && t.pos.x > 200.0 => {
+                c.clip_rect.contains(t.pos).then_some(t.pos.y)
+            }
+            _ => None,
+        })
+        .fold(0.0, f32::max);
+    assert!(lowest > 300.0, "the rows stop at y={lowest}");
+}
+
 /// silx `ImageStack` docks the URL table on the right and the slider at the
 /// bottom of the plot (central widget).
 #[test]

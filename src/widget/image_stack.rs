@@ -1606,7 +1606,7 @@ impl ImageStack {
         let lazy = !self.sources.is_empty();
         let mut to_remove = None;
         egui::ScrollArea::vertical()
-            .max_height(120.0)
+            .auto_shrink([false, false])
             .show(ui, |ui| {
                 for index in 0..len {
                     ui.horizontal(|ui| {
