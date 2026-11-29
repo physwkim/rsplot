@@ -18087,6 +18087,7 @@ impl ImageView {
             Color32::RED,
             "profile",
         );
+        self.sync_sum_curves(false);
     }
 
     /// Set the active profile-extraction mode (silx `_ProfileToolBar` action
@@ -18220,27 +18221,34 @@ impl ImageView {
             return;
         }
         self.profile_sum = sum;
-        let (h_curve, v_curve) = match &self.profile_sum {
-            Some(sum) => (
-                Some((sum.x_coords.clone(), sum.x_data.clone())),
-                Some((sum.y_data.clone(), sum.y_coords.clone())),
+        self.sync_sum_curves(true);
+    }
+
+    /// Show each side plot's sum curve unless a profile has taken its place
+    /// (silx `_SideHistogram.__drawProfile` / `__drawProfileSum`); `changed`
+    /// when the sums did.
+    fn sync_sum_curves(&mut self, changed: bool) {
+        let sum = self.profile_sum.as_ref();
+        for (plot, slot, profile, data) in [
+            (
+                &mut self.histo_h,
+                &mut self.histo_h_curve,
+                self.histo_h_profile,
+                sum.map(|s| (&s.x_coords, &s.x_data)),
             ),
-            None => (None, None),
-        };
-        sync_profile_curve(
-            &mut self.histo_h,
-            &mut self.histo_h_curve,
-            h_curve,
-            HISTOGRAMS_COLOR,
-            "profilesum",
-        );
-        sync_profile_curve(
-            &mut self.histo_v,
-            &mut self.histo_v_curve,
-            v_curve,
-            HISTOGRAMS_COLOR,
-            "profilesum",
-        );
+            (
+                &mut self.histo_v,
+                &mut self.histo_v_curve,
+                self.histo_v_profile,
+                sum.map(|s| (&s.y_data, &s.y_coords)),
+            ),
+        ] {
+            let data = data.filter(|_| profile.is_none());
+            if changed || data.is_some() != slot.is_some() {
+                let data = data.map(|(x, y)| (x.clone(), y.clone()));
+                sync_profile_curve(plot, slot, data, HISTOGRAMS_COLOR, "profilesum");
+            }
+        }
     }
 }
 
