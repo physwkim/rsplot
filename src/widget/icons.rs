@@ -822,21 +822,6 @@ pub(crate) fn toolbar_leading_grip(ui: &mut Ui) {
     toolbar_grip(ui, 12.0);
 }
 
-/// Rows between the top of the toolbar area and the buttons (and so the grip).
-const TOOLBAR_AREA_TOP_TO_GRIP: f32 = 4.0;
-
-/// The toolbar area's colour `row` rows below its top: Qt steps the gradient
-/// down by 1 every 4 rows from the panel colour (rows 1-3 are the panel).
-fn toolbar_gradient_at(ui: &Ui, row: f32) -> Color32 {
-    let step = (row / 4.0).floor() as u8;
-    let bg = ui.visuals().panel_fill;
-    Color32::from_rgb(
-        bg.r().saturating_sub(step),
-        bg.g().saturating_sub(step),
-        bg.b().saturating_sub(step),
-    )
-}
-
 /// Fusion's toolbar handle in a `width`-px cell: two columns of six dots, the
 /// columns 8 and 5px before the next button (1px spacing included). Each dot
 /// is a dark pixel with a light L right of and below it. Drawn as unfeathered
@@ -860,9 +845,9 @@ fn toolbar_grip(ui: &mut Ui, width: f32) {
             ] {
                 // Fusion derives the handle from the toolbar colour under
                 // each pixel, which is the area gradient, not the panel.
-                let bg = toolbar_gradient_at(
-                    ui,
-                    TOOLBAR_AREA_TOP_TO_GRIP + 7.0 + 3.0 * k as f32 + off.y,
+                let bg = crate::widget::high_level::toolbar_gradient_color(
+                    ui.visuals().panel_fill,
+                    crate::widget::high_level::TOOLBAR_BUTTON_TOP + 7.0 + 3.0 * k as f32 + off.y,
                 );
                 let color = if dark {
                     scaled(bg, 100, 130)
