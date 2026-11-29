@@ -1,7 +1,7 @@
 use crate::widget::palette::FusionEnabled;
 use std::io::{self, Read, Write};
 
-use crate::widget::form::{LineEditSpec, SpinSpec, float_edit, spin_box, spin_box_by_width};
+use crate::widget::form::{Field, LineEditSpec, SpinSpec, float_edit, spin_box, spin_box_by_width};
 use crate::widget::fusion_slider::FusionSlider;
 use crate::widget::icons;
 use egui::Color32;
@@ -1594,7 +1594,9 @@ impl MaskToolsWidget {
                     form_caption(ui, "Min:");
                     let value = f64::from(self.threshold_min);
                     let id = ui.make_persistent_id("threshold_min");
-                    if let Some(v) = float_edit(ui, id, value, LineEditSpec::FLOAT_EDIT).1 {
+                    if let Some(v) =
+                        float_edit(ui, id, value, LineEditSpec::FLOAT_EDIT, Field::LineEdit).1
+                    {
                         self.threshold_min = v as f32;
                     }
                 });
@@ -1604,7 +1606,9 @@ impl MaskToolsWidget {
                     form_caption(ui, "Max:");
                     let value = f64::from(self.threshold_max);
                     let id = ui.make_persistent_id("threshold_max");
-                    if let Some(v) = float_edit(ui, id, value, LineEditSpec::FLOAT_EDIT).1 {
+                    if let Some(v) =
+                        float_edit(ui, id, value, LineEditSpec::FLOAT_EDIT, Field::LineEdit).1
+                    {
                         self.threshold_max = v as f32;
                     }
                 });

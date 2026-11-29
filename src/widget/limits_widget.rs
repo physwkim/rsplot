@@ -1,5 +1,5 @@
 use crate::core::transform::YAxis;
-use crate::widget::form::{LineEditSpec, float_edit, reset_field};
+use crate::widget::form::{Field, LineEditSpec, float_edit, reset_field};
 use crate::widget::high_level::Plot2D;
 
 /// A widget for interactively setting the plot limits, scaling, and grid options.
@@ -188,7 +188,7 @@ impl LimitsWidget {
 /// `limit` and stores the value committed on `editingFinished`; `true` then.
 fn limit_edit(ui: &mut egui::Ui, id: egui::Id, limit: &mut f64) -> bool {
     let spec = LineEditSpec::FLOAT_EDIT.at_size_hint(ui);
-    let (_, Some(value)) = float_edit(ui, id, *limit, spec) else {
+    let (_, Some(value)) = float_edit(ui, id, *limit, spec, Field::LineEdit) else {
         return false;
     };
     *limit = value;

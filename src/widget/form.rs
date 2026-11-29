@@ -583,6 +583,18 @@ pub(crate) fn reset_field(ctx: &egui::Context, id: egui::Id) {
     ctx.data_mut(|d| d.remove::<Editing>(id));
 }
 
+/// What a committed field is in Qt, which decides how its edit ends.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Field {
+    /// A `QLineEdit`: see [`committed_line_edit`].
+    LineEdit,
+    /// An item view's delegate editor: Enter and losing focus commit whenever
+    /// the text or its fixup is Acceptable, edited or not, and close the
+    /// editor, so the cell shows its model again; Escape closes it without a
+    /// commit (qabstractitemdelegate.cpp:488-529).
+    ItemEditor,
+}
+
 /// silx's `FloatEdit` and `FrameBrowser` index field: a [`line_edit_with`]
 /// whose `QValidator` vets every edit and which commits on
 /// `editingFinished`. `value` is the model's text,
@@ -603,6 +615,18 @@ pub(crate) fn committed_line_edit<V: LineEditValidator>(
     value: &str,
     validator: &V,
     spec: LineEditSpec,
+) -> (egui::Response, Option<(String, V::Value)>) {
+    committed_field(ui, id, value, validator, spec, Field::LineEdit)
+}
+
+/// [`committed_line_edit`] as a `field`.
+fn committed_field<V: LineEditValidator>(
+    ui: &mut Ui,
+    id: egui::Id,
+    value: &str,
+    validator: &V,
+    spec: LineEditSpec,
+    field: Field,
 ) -> (egui::Response, Option<(String, V::Value)>) {
     let ctx = ui.ctx().clone();
     let held = ui.data(|d| d.get_temp::<Editing>(id));
@@ -627,19 +651,29 @@ pub(crate) fn committed_line_edit<V: LineEditValidator>(
     }
     let mut committed = None;
     if response.has_focus() {
-        if ui.input(|i| i.key_pressed(egui::Key::Enter))
-            && let Some((text, v)) = finished(validator, &editing.text)
-        {
-            editing = Editing {
-                text: text.clone(),
-                edited: false,
-            };
-            committed = Some((text, v));
+        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            committed = finished(validator, &editing.text);
         }
-        ui.data_mut(|d| d.insert_temp(id, editing));
+        if committed.is_some() && field == Field::ItemEditor {
+            // `_q_commitDataAndCloseEditor`.
+            ui.memory_mut(|m| m.surrender_focus(id));
+            ui.data_mut(|d| d.remove::<Editing>(id));
+        } else {
+            if let Some((text, _)) = &committed {
+                editing = Editing {
+                    text: text.clone(),
+                    edited: false,
+                };
+            }
+            ui.data_mut(|d| d.insert_temp(id, editing));
+        }
     } else if held.is_some() {
         ui.data_mut(|d| d.remove::<Editing>(id));
-        if editing.edited {
+        let commits = match field {
+            Field::LineEdit => editing.edited,
+            Field::ItemEditor => !ui.input(|i| i.key_pressed(egui::Key::Escape)),
+        };
+        if commits {
             committed = finished(validator, &editing.text);
         }
     }
@@ -675,17 +709,18 @@ fn group_thousands(digits: &str) -> String {
     grouped
 }
 
-/// silx `FloatEdit` over `value`: a [`committed_line_edit`] `id` showing
-/// `value` as [`float_edit_text`], and the value a commit reads.
+/// silx `FloatEdit` over `value`: a committed `field` `id` showing `value` as
+/// [`float_edit_text`], and the value a commit reads.
 pub(crate) fn float_edit(
     ui: &mut Ui,
     id: egui::Id,
     value: f64,
     spec: LineEditSpec,
+    field: Field,
 ) -> (egui::Response, Option<f64>) {
     let shown = float_edit_text(value);
     let validator = DoubleValidator::UNBOUNDED;
-    let (response, committed) = committed_line_edit(ui, id, &shown, &validator, spec);
+    let (response, committed) = committed_field(ui, id, &shown, &validator, spec, field);
     (response, committed.map(|(_, v)| v))
 }
 
@@ -964,13 +999,18 @@ pub fn group<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> egui::I
 pub(crate) mod line_edit_keys {
     use egui_kittest::kittest::{NodeT, Queryable};
 
-    /// Selects all text of the `field`th line edit and types `text` into it.
-    pub(crate) fn type_into<S>(h: &mut egui_kittest::Harness<'_, S>, field: usize, text: &str) {
+    /// Clicks the `field`th line edit, which gives it focus.
+    pub(crate) fn focus<S>(h: &mut egui_kittest::Harness<'_, S>, field: usize) {
         h.get_all_by_role(egui::accesskit::Role::TextInput)
             .nth(field)
             .expect("line edit")
             .click();
         h.run();
+    }
+
+    /// Selects all text of the `field`th line edit and types `text` into it.
+    pub(crate) fn type_into<S>(h: &mut egui_kittest::Harness<'_, S>, field: usize, text: &str) {
+        focus(h, field);
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         h.run();
         for ch in text.chars() {
