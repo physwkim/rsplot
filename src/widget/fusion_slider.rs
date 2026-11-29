@@ -9,7 +9,7 @@
 use egui::{Color32, Pos2, Rect, Response, Sense, Ui, Vec2, Widget, emath::Numeric};
 
 use crate::widget::icons::scaled;
-use crate::widget::qt_color::{Hsv, button_color, gradient, gray, over};
+use crate::widget::qt_color::{Hsv, button_color, gradient, gray, groove_color, over};
 
 /// `PM_SliderLength` = `PM_SliderThickness`: the handle is 15x15.
 pub(crate) const HANDLE: f32 = 15.0;
@@ -286,32 +286,18 @@ fn fill_rows(window: Color32, highlight: Color32) -> [Color32; 6] {
 }
 
 /// The three inner rows (2 to 4 from the groove top) of the unfilled groove
-/// for a grey Button, as `QFusionStyle::drawComplexControl(CC_Slider)` paints
-/// them (qfusionstyle.cpp:2356-2373, qfusionstyle_p_p.h:93-99): the groove is
-/// a top-down gradient from `grooveColor.darker(110)` to `.lighter(110)`,
-/// where `grooveColor` is the button colour at 0.9 of its value. Colour
-/// maths is `QColor`'s 16 bit HSV (qcolor.cpp:2942-2999) and the gradient is
-/// Qt's 1024 entry table (qpaintengine_raster.cpp:4269-4350), read at row/6
-/// (qdrawhelper.cpp:3527-3541). Matches `QSlider` for every Button 0 to 255.
-fn groove_rows(button: Color32) -> [u8; 3] {
-    // `QRgba64::div_257`: 16 bit channel to 8 bit, rounded.
-    let div_257 = |x: i64| ((x + 128) - ((x + 128) >> 8)) >> 8;
-    let b = i64::from(button.r());
-    // `buttonColor`: lighter(100 + max(1, (180 - gray) / 6)); grey has no
-    // saturation to scale. `value()` is the rounded 8 bit value.
-    let lighter = 100 + ((180 - b) / 6).max(1);
-    let value = div_257((lighter * b * 257 / 100).min(65535));
-    let groove = ((value as f64 * 0.9) as i64).min(255) * 257;
-    let (first, second) = (groove * 100 / 110, (groove * 110 / 100).min(65535));
-    let delta = (((second - first) << 16) as f64 * (1.0 / 1023.0)).round() as i64;
-    [2_i64, 3, 4].map(|row| {
-        let index = (row * 1023 * 256 / 6 + 128) >> 8;
-        let level = match index {
-            0 => first,
-            1023.. => second,
-            i => (((first << 16) + (1 << 15) + i * delta) >> 16).min(65535),
-        };
-        div_257(level) as u8
+/// for a Button colour, as `QFusionStyle::drawComplexControl(CC_Slider)`
+/// paints them (qfusionstyle.cpp:2356-2373, qfusionstyle_p_p.h:93-99): a
+/// top-down gradient from `grooveColor.darker(110)` to `.lighter(110)` read
+/// at row/6, where `grooveColor` keeps the button colour's hue and
+/// saturation at 0.9 of its value. Colour maths and the gradient table are
+/// `qt_color`'s.
+fn groove_rows(button: Color32) -> [Color32; 3] {
+    let groove = groove_color(button);
+    let (first, second) = (groove.darker(110).rgb16(), groove.lighter(110).rgb16());
+    [2.0, 3.0, 4.0].map(|row| {
+        let c = gradient(first, second, row / 6.0);
+        Color32::from_rgb(c[0], c[1], c[2])
     })
 }
 
@@ -355,12 +341,8 @@ fn paint(ui: &Ui, f: &Frame, len: f32, cross: Cross, frac: f64, ticks: &[f32]) {
     };
     let unfilled = bar(len, g(171));
     let button = ui.visuals().widgets.inactive.weak_bg_fill;
-    for (row, v) in [2.0, 3.0, 4.0].into_iter().zip(groove_rows(button)) {
-        unfilled.rect_filled(
-            f.rect(2.0, gy + row, len - 2.0, gy + row + 1.0),
-            0.0,
-            Color32::from_gray(v),
-        );
+    for (row, c) in [2.0, 3.0, 4.0].into_iter().zip(groove_rows(button)) {
+        unfilled.rect_filled(f.rect(2.0, gy + row, len - 2.0, gy + row + 1.0), 0.0, c);
     }
     // Filled to the handle's centre, the handle covers the rest.
     let centre = handle_x + HANDLE / 2.0;
@@ -553,10 +535,11 @@ mod tests {
     /// silx's mask dock).
     #[test]
     fn the_groove_greys_follow_the_button_and_the_window_apart() {
-        assert_eq!(groove_rows(Color32::from_gray(239)), [210, 217, 224]);
-        assert_eq!(groove_rows(Color32::from_gray(236)), [208, 215, 222]);
-        assert_eq!(groove_rows(Color32::from_gray(200)), [176, 182, 188]);
-        assert_eq!(groove_rows(Color32::from_gray(60)), [62, 64, 66]);
+        let grey = |v: [u8; 3]| v.map(Color32::from_gray);
+        assert_eq!(groove_rows(Color32::from_gray(239)), grey([210, 217, 224]));
+        assert_eq!(groove_rows(Color32::from_gray(236)), grey([208, 215, 222]));
+        assert_eq!(groove_rows(Color32::from_gray(200)), grey([176, 182, 188]));
+        assert_eq!(groove_rows(Color32::from_gray(60)), grey([62, 64, 66]));
         // Probed ends and mid points of Button 0..255 in Fusion.
         for (button, rows) in [
             (0, [0, 0, 0]),
@@ -566,7 +549,11 @@ mod tests {
             (150, [137, 142, 146]),
             (255, [223, 230, 237]),
         ] {
-            assert_eq!(groove_rows(Color32::from_gray(button)), rows, "{button}");
+            assert_eq!(
+                groove_rows(Color32::from_gray(button)),
+                grey(rows),
+                "{button}"
+            );
         }
     }
 
@@ -605,6 +592,33 @@ mod tests {
                 [226, 148, 108]
             ])
         );
+    }
+
+    /// A coloured Button keeps its hue and saturation in the groove, read
+    /// from `QSlider` pixel columns.
+    #[test]
+    fn the_groove_follows_the_buttons_hue() {
+        let rgb = Color32::from_rgb;
+        for (button, rows) in [
+            (
+                (200, 100, 50),
+                [rgb(191, 119, 84), rgb(197, 123, 86), rgb(203, 127, 89)],
+            ),
+            (
+                (30, 200, 90),
+                [rgb(70, 191, 112), rgb(72, 197, 116), rgb(74, 203, 119)],
+            ),
+            (
+                (80, 57, 190),
+                [rgb(107, 90, 191), rgb(111, 93, 197), rgb(114, 96, 203)],
+            ),
+        ] {
+            assert_eq!(
+                groove_rows(rgb(button.0, button.1, button.2)),
+                rows,
+                "{button:?}"
+            );
+        }
     }
 
     /// Measured ticks of a 0..100 slider with the default interval (the page

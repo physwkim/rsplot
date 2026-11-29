@@ -209,3 +209,10 @@ pub fn button_color(button: Color32) -> Hsv {
     let (hue, sat, val) = hsv8(to_hsv(to_rgb16(lit)));
     from_hsv8(hue, (sat as f64 * 0.75) as i32, val)
 }
+
+/// The slider's `grooveColor` (qfusionstyle.cpp:2356): the button colour's hue
+/// and saturation at 0.9 of its value.
+pub fn groove_color(button: Color32) -> Hsv {
+    let (hue, sat, val) = hsv8(button_color(button));
+    from_hsv8(hue, sat.min(255), ((val as f64 * 0.9) as i32).min(255))
+}
