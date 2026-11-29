@@ -406,12 +406,11 @@ fn mask_level_spin_box_is_qt_size_hint_wide_and_24_high_with_left_text() {
     // qtgeom: the spin box starts 89 px into the dock, after the group's rows'
     // 21 px (9 + 12), the caption's 62 px in Noto Sans 12 px and the layout's
     // 6; the close button ends 1 px from the dock's right edge.
-    let caption = h
-        .get_by_role_and_label(egui::accesskit::Role::Label, "Mask level:")
-        .rect();
+    let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
+    let caption = rsplot::widget::qt_font_metrics::text_width(&h.ctx, &font, "Mask level:");
     assert_eq!(
         left as f32 - (h.get_by_label("Close").rect().max.x + 1.0 - 230.0),
-        21.0 + caption.width().round() + 6.0
+        21.0 + caption + 6.0
     );
     // Qt: advance("255 ") + 2 + 22 = 48 in Noto Sans 12 px; egui's font adds 1.
     assert!((47..=49).contains(&(right - left + 1)), "{cols:?}");

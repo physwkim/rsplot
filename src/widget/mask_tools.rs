@@ -780,11 +780,15 @@ fn qt_small_px(body_px: f32) -> f32 {
     (body_px / PX_PER_PT * 0.8).round().max(1.0) * PX_PER_PT
 }
 
-/// A form row's caption: Qt's `QLabel::sizeHint` width is the text advance in
-/// whole pixels, so the field after it starts a whole number of pixels on.
+/// A form row's caption in its `QLabel::sizeHint` box, the text's bounding
+/// width rounded up ([`crate::widget::qt_font_metrics::text_width`]), so the
+/// field after it starts where Qt's does; the response's rect is that box.
 pub(crate) fn form_caption(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let response = ui.label(text);
-    ui.add_space(response.rect.width().round() - response.rect.width());
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let width = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text);
+    let mut response = ui.label(text);
+    ui.add_space(width - response.rect.width());
+    response.rect.set_width(width);
     response
 }
 
@@ -839,7 +843,7 @@ pub(crate) fn pencil_rows(ui: &mut egui::Ui, size: &mut u32) {
                 };
                 let width = ui.available_width();
                 spin_box_by_width(ui, size, &spec, width);
-                caption.rect.width().round() + ui.spacing().item_spacing.x
+                caption.rect.width() + ui.spacing().item_spacing.x
             });
             let thickness = crate::widget::fusion_slider::cross(false).thickness;
             form_row(ui, thickness, |ui| {
@@ -858,8 +862,7 @@ pub(crate) fn display_rows(ui: &mut egui::Ui, alpha: &mut f32) -> bool {
     let mut changed = false;
     let mut label_width = 0.0;
     form_row(ui, DISPLAY_SLIDER_ROW, |ui| {
-        label_width =
-            form_caption(ui, "Display:").rect.width().round() + ui.spacing().item_spacing.x;
+        label_width = form_caption(ui, "Display:").rect.width() + ui.spacing().item_spacing.x;
         let length = ui.available_width();
         changed = ui
             .add(FusionSlider::new(alpha, 0.3..=1.0).step(0.1).length(length))
@@ -5733,6 +5736,37 @@ pub(crate) mod panel_hint_tests {
         }
     }
 
+    /// `QLabel::sizeHint` is `QFontMetrics::boundingRect`'s aligned rect, its
+    /// float advance rounded up (`qlabel.cpp:609`, `qfontmetrics.cpp:746`):
+    /// offscreen at Noto 9 pt "Display:" advances 44.08 px and its label is
+    /// 45 px, so silx's slider starts 51 px into a 188 px row, 137 px long.
+    #[test]
+    fn the_display_slider_starts_after_the_rounded_up_caption() {
+        use egui_kittest::kittest::Queryable;
+        let origin = std::rc::Rc::new(std::cell::Cell::new(egui::Pos2::ZERO));
+        let o = origin.clone();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(260.0, 200.0))
+            .build_ui(move |ui| {
+                ui.set_width(188.0);
+                o.set(ui.cursor().min);
+                let mut alpha = 0.8;
+                display_rows(ui, &mut alpha);
+            });
+        if with_noto(&h.ctx).is_none() {
+            return;
+        }
+        set_body_pt(&h.ctx, 9.0);
+        h.run();
+        let origin = origin.get();
+        let slider = h.get_by_role(egui::accesskit::Role::Slider).rect();
+        assert_eq!(
+            (slider.min.x - origin.x, slider.max.x - origin.x),
+            (51.0, 188.0),
+            "{slider:?}"
+        );
+    }
+
     /// silx `_createPencilSettings`' `QGridLayout` at Noto 9 pt: Qt's 9 px
     /// child margins, "Pencil size:" in column 0, and the slider in column 1
     /// under the 26 px spin box, 6 px below it and out to the grid's right edge.
@@ -5759,7 +5793,9 @@ pub(crate) mod panel_hint_tests {
         let caption = h.get_by_role(Role::Label).rect();
         let slider = h.get_by_role(Role::Slider).rect();
         assert_eq!(caption.min.x - origin.x, 9.0, "{caption:?}");
-        let column = 9.0 + caption.width().round() + 6.0;
+        let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
+        let column =
+            9.0 + crate::widget::qt_font_metrics::text_width(&h.ctx, &font, "Pencil size:") + 6.0;
         assert_eq!(
             (
                 slider.min.x - origin.x,
