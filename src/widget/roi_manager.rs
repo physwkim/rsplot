@@ -626,8 +626,9 @@ impl RegionOfInterestTableWidget {
 
     /// The cell width of each of [`Self::HEADERS`]' sections in a viewport
     /// `width` wide, as silx's header sizes them: Label, Edit and delete
-    /// fixed, Kind (`ResizeToContents`) the wider of its header's and its
-    /// items' size hints, the items' with the grid line, and Coordinates
+    /// fixed, Kind (`ResizeToContents`) the widest of its header's and its
+    /// items' size hints, the items' with the grid line, and the header's
+    /// `minimumSectionSize`, and Coordinates
     /// (`Stretch`) what is left, so the cells elide to the viewport instead
     /// of widening it. A cell is its section less the grid line.
     fn section_widths(
@@ -651,8 +652,11 @@ impl RegionOfInterestTableWidget {
             .iter()
             .map(|r| text_width(&r.kind) + 2.0 * ITEM_TEXT_MARGIN + GRID_LINE_WIDTH)
             .fold(0.0, f32::max);
+        let font = egui::TextStyle::Body.resolve(ui.style());
         let header = text_width(Self::HEADERS[2]) + 2.0 * HEADER_MARGIN;
-        let kind = items.max(header);
+        // `QHeaderView::minimumSectionSize` under Fusion.
+        let minimum = qt_font_metrics::max_width(ui.ctx(), &font) + 2.0 * HEADER_MARGIN;
+        let kind = items.max(header).max(minimum);
         let extra = if has_extra { 160.0 } else { 0.0 };
         let coordinates = width - Self::LABEL_SECTION - 2.0 * Self::BUTTON_SECTION - kind - extra;
         let cell = |section: f32| section - GRID_LINE_WIDTH;
@@ -2206,6 +2210,47 @@ mod tests {
             coordinates < 120.0,
             "Coordinates takes what is left: {coordinates}"
         );
+    }
+
+    /// Kind (`ResizeToContents`) is never narrower than the header's
+    /// `minimumSectionSize`, `QFontMetrics::maxWidth` between two
+    /// `PM_HeaderMargin`s: an "Arc" row's 26 px hint at 9 pt gets 38 px. Qt's
+    /// Noto Sans sections at 7, 9, 11 and 14 pt are 30, 38, 47 and 58 px.
+    #[test]
+    fn kind_section_is_at_least_the_header_minimum() {
+        use crate::test_util::HeadlessRun;
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+            eprintln!("Noto Sans is not installed; skipped");
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data
+            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        defs.families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "noto".into());
+        ctx.set_fonts(defs);
+        let rows = [RoiTableRow {
+            visible: true,
+            name: String::new(),
+            editable: false,
+            kind: "Arc".into(),
+            coordinates: String::new(),
+        }];
+        for (pt, section) in [(7.0, 30.0), (9.0, 38.0), (11.0, 47.0), (14.0, 58.0)] {
+            ctx.all_styles_mut(|s| {
+                s.text_styles.insert(
+                    egui::TextStyle::Body,
+                    egui::FontId::proportional(pt * 96.0 / 72.0),
+                );
+            });
+            let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+                let kind = RegionOfInterestTableWidget::section_widths(ui, &rows, 500.0, false)[2];
+                assert_eq!(kind, section - GRID_LINE_WIDTH, "{pt} pt");
+            });
+        }
     }
 
     /// The `QHeaderView` section is the host font's `QFontMetrics` height

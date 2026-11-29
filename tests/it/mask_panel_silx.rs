@@ -366,9 +366,9 @@ fn mask_level_spin_box_is_qt_size_hint_wide_and_24_high_with_left_text() {
         .collect();
     let (left, right) = (*cols.first().unwrap(), *cols.last().unwrap());
     // qtgeom: the spin box starts 89 px into the dock (label 62 + 6 spacing
-    // after the group's 21 px).
+    // after the group's 21 px); the close button ends 1 px from its right.
     assert_eq!(
-        left as f32 - (h.get_by_label("Close").rect().max.x + 5.0 - 230.0),
+        left as f32 - (h.get_by_label("Close").rect().max.x + 1.0 - 230.0),
         89.0
     );
     // Qt: advance("255 ") + 2 + 22 = 48 in Noto Sans 12 px; egui's font adds 1.
@@ -541,7 +541,8 @@ fn group_frames_keep_silx_insets_in_the_dock() {
     let bg = h.ctx.global_style().visuals.panel_fill;
     let f = |v: u8| ((u32::from(v) * 215 + 119) / 239).min(255) as u8;
     let outline = [f(bg.r()), f(bg.g()), f(bg.b())];
-    let right_edge = h.get_by_label("Close").rect().max.x + 5.0;
+    // The close button ends 1 px from the dock's right edge.
+    let right_edge = h.get_by_label("Close").rect().max.x + 1.0;
     let title = h.get_by_label("Draw tools").rect();
     let y = (title.min.y + 20.0) as u32;
     let cols: Vec<f32> = (0..img.width())
@@ -724,7 +725,7 @@ fn mask_group_frame_is_122_rows_tall() {
     let outline = [f(bg.r()), f(bg.g()), f(bg.b())];
     // A column just inside the frame's left edge crosses only the top and
     // bottom edges.
-    let x = (h.get_by_label("Close").rect().max.x + 5.0 - 230.0 + 9.0 + 6.0) as u32;
+    let x = (h.get_by_label("Close").rect().max.x + 1.0 - 230.0 + 9.0 + 6.0) as u32;
     let top = h.get_by_label("Float").rect().min.y as u32;
     let edges: Vec<u32> = (top..top + 200)
         .filter(|&y| img.get_pixel(x, y).0[..3] == outline)

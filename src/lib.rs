@@ -62,7 +62,9 @@ pub use crate::core::fitting::{
     invert_matrix, leastsq, leastsq_constrained, lorentzian_model, multi_gaussian_model,
     pseudo_voigt_model, slit_model, stepdown_model, stepup_model,
 };
-pub use crate::core::items::{Baseline, ErrorBars, LineStyle, ScalarMask, Symbol};
+pub use crate::core::items::{
+    Baseline, ErrorBars, LineStyle, ScalarMask, Symbol, dots_per_inch, set_dots_per_inch,
+};
 pub use crate::core::marker::{
     DEFAULT_MARKER_SIZE, Marker, MarkerConstraint, MarkerFilter, MarkerFont, MarkerKind,
     TextAnchor, apply_constraint,

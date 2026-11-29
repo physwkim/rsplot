@@ -46,12 +46,24 @@ fn the_title_bar_buttons_sit_at_the_right_edge_of_the_dock() {
         h.get_by_label("Float").rect(),
         h.get_by_label("Close").rect(),
     );
-    // silx: 10 px squares at x 966 and 985, y 43 in a 1000 px window; the
-    // harness root ui adds an 8 px margin.
+    // qtgeom: 18x14 buttons at x 962 and 981 in a 1000 px window, at one
+    // height (which follows the font, `dock::tests`); the harness root ui
+    // adds an 8 px margin.
     let margin = 8.0;
-    assert_eq!((float.min.x + margin, float.width()), (966.0, 10.0));
-    assert_eq!((close.min.x + margin, close.width()), (985.0, 10.0));
-    assert_eq!(close.min.y - margin, 43.0);
+    assert_eq!(
+        (float.min.x + margin, float.size()),
+        (962.0, egui::vec2(18.0, 14.0))
+    );
+    assert_eq!(
+        (close.min.x + margin, close.size()),
+        (981.0, egui::vec2(18.0, 14.0))
+    );
+    assert_eq!(float.min.y, close.min.y);
+}
+
+/// The 10 px frame each title button paints, centred in its 18x14 rect.
+fn frame(button: egui::Rect) -> egui::Rect {
+    egui::Rect::from_center_size(button.center(), egui::Vec2::splat(10.0))
 }
 
 #[test]
@@ -142,12 +154,12 @@ fn the_title_buttons_and_the_handle_are_drawn() {
     let (mut h, _) = plot2d();
     let img = h.render().expect("render");
     let panel = h.ctx.global_style().visuals.panel_fill.r();
-    let close = h.get_by_label("Close").rect();
+    let close = frame(h.get_by_label("Close").rect());
     let (x, y) = (close.min.x as u32, close.min.y as u32);
     // The frame's top edge is a run of g(186) pixels between lighter corners.
     assert_eq!(img.get_pixel(x + 4, y).0[0], 186, "close frame top edge");
     assert_ne!(img.get_pixel(x + 4, y + 4).0[0], panel, "close icon");
-    let float = h.get_by_label("Float").rect();
+    let float = frame(h.get_by_label("Float").rect());
     assert_eq!(
         img.get_pixel(float.min.x as u32 + 4, float.min.y as u32).0[0],
         186
@@ -160,8 +172,9 @@ fn the_title_buttons_and_the_handle_are_drawn() {
     assert_eq!(dark, 6, "six dark handle dots");
 }
 
-/// Qt centres the title's capitals in the 19 px title rect: for the 12 px base font (silx's 9 pt, qtgeom) "Mask" ink
-/// ends on row 13 of the dock (silx rows 44-52 from a dock top of 39).
+/// Qt centres the title's font box in the title bar, as it centres the
+/// buttons: for the 12 px base font (silx's 9 pt) "Mask" ink ends 11 rows
+/// below the buttons' top (silx ink rows 44-52, qtgeom buttons at y 41).
 #[test]
 fn the_title_text_sits_on_qts_baseline() {
     let (mut h, _) = plot2d();
@@ -177,6 +190,6 @@ fn the_title_text_sits_on_qts_baseline() {
             (title.min.x as u32..title.max.x as u32).any(|x| img.get_pixel(x, y).0[0] < 150)
         })
         .collect();
-    let bar_top = h.get_by_label("Float").rect().min.y - 4.0;
-    assert_eq!(*ink.last().unwrap() as f32 - bar_top, 13.0, "{ink:?}");
+    let buttons = h.get_by_label("Float").rect().min.y;
+    assert_eq!(*ink.last().unwrap() as f32 - buttons, 11.0, "{ink:?}");
 }

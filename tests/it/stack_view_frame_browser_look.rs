@@ -267,9 +267,8 @@ fn browser_widgets_have_the_sizes_qt_derives_from_the_font_height() {
         // QFontMetrics: ascent and descent each rounded up.
         let height =
             glyphs[0].font_ascent.ceil() + (glyphs[0].font_height - glyphs[0].font_ascent).ceil();
-        let (a, b) = (glyphs.first().unwrap(), glyphs.last().unwrap());
-        let ink = b.pos.x + b.uv_rect.offset.x + b.uv_rect.size.x - (a.pos.x + a.uv_rect.offset.x);
-        (height, ink)
+        // `boundingRect("%05d" % last).width()`: the rounded design advance.
+        (height, g.size().x.round())
     });
     let first = h.get_by_label("first").rect();
     let next = h.get_by_label("next").rect();
@@ -288,7 +287,10 @@ fn browser_widgets_have_the_sizes_qt_derives_from_the_font_height() {
         "{play:?}"
     );
     assert_eq!(arrow.width(), 12.0, "{arrow:?}");
-    assert!((index.width() - ink).abs() < 0.01, "{index:?} ink {ink}");
+    assert!(
+        (index.width() - ink).abs() < 0.01,
+        "{index:?} advance {ink}"
+    );
 }
 
 /// `QHBoxLayout` centres a widget at `(row - height) / 2` in integer
@@ -387,4 +389,19 @@ fn the_frame_row_has_seven_px_of_grey_above_the_buttons() {
         7.0,
         "grey starts at {y}, button at {first:?}"
     );
+}
+
+/// silx's row layout puts 6 px between the plane widget and the browser label
+/// and between the label and the slider/browser (qtgeom: 202 -> 208, 322 -> 328),
+/// and a label is as wide as its text advance in whole pixels.
+#[test]
+fn the_row_widgets_sit_6_px_apart_after_whole_pixel_labels() {
+    let h = harness();
+    let label = h.get_by_label("Image index (Dim0):").rect();
+    let axes = h.get_by_label("Axes selection:").rect();
+    let combo = h.get_by_label("Dim1-Dim2").rect();
+    assert_eq!(combo.min.x, axes.min.x + axes.width().round() + 6.0);
+    assert_eq!(label.min.x, combo.max.x + 6.0, "{combo:?} {label:?}");
+    let first = h.get_by_label("first").rect();
+    assert!(first.min.x >= label.min.x + label.width().round() + 6.0 - 0.01);
 }

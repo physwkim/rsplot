@@ -802,7 +802,7 @@ fn frame_slider(ui: &mut egui::Ui, value: &mut usize, last: usize, width: f32) -
 /// The width of the [`index_edit`] box: `"%05d" % last` (`setFixedWidth(boundingRect(..).width())`).
 fn index_width(ui: &egui::Ui, last: usize) -> f32 {
     let font = egui::TextStyle::Body.resolve(ui.style());
-    crate::widget::position_info::ink_width(ui, &font, &format!("{last:05}")).ceil()
+    crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, &format!("{last:05}"))
 }
 
 /// silx `FrameBrowser._textInput`: a `QLineEdit`, filled with the palette's
@@ -878,7 +878,7 @@ fn browser_row(
     play: &mut PlayState,
 ) -> Option<NavAction> {
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let label_top = crate::widget::qt_font_metrics::galley_shift(ui, &font);
+    let label_top = crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
     let mut action = None;
     let caller_spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, HSLIDER_SPACING);
     let width = (ui.available_width() - browser_width(ui, len - 1)).max(SLIDER_HANDLE.x);

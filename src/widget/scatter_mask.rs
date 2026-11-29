@@ -12,15 +12,14 @@
 //! class) and the `Polygon.is_inside` point-in-polygon test in
 //! `silx/image/shapes.pyx`.
 
-use crate::widget::palette::FusionEnabled;
 use egui::Color32;
 
 use crate::widget::interaction::{DrawEvent, DrawParams, DrawState, FillMode, SelectionStyle};
 use crate::widget::mask_tools::{
-    MaskAction, MaskEvent, MaskHistory, MaskTool, MultipleMasks, PENCIL_PREVIEW_SEGMENTS,
-    ThresholdMode, column_push_button, display_rows, draw_tool_rows, framed_line_edit, group_box,
-    level_row, mask_action_row, pencil_preview_circle, pencil_preview_cursor, pencil_rows,
-    pencil_steps, threshold_mode_row,
+    MaskAction, MaskEvent, MaskHistory, MaskPanel, MaskTool, MultipleMasks,
+    PENCIL_PREVIEW_SEGMENTS, ThresholdMode, column_push_button, display_rows, draw_tool_rows,
+    framed_line_edit, level_row, mask_action_row, pencil_preview_circle, pencil_preview_cursor,
+    pencil_rows, pencil_steps, threshold_mode_row,
 };
 use crate::widget::plot_widget::{
     PlotResponse, feed_draw_state, paint_draw_preview, preview_outline_shapes,
@@ -582,10 +581,15 @@ impl ScatterMaskWidget {
         self.show_panel(ui, points);
     }
 
+    /// The panel in its own Qt layout (silx `ScatterMaskToolsWidget`).
     pub(crate) fn show_panel(&mut self, ui: &mut egui::Ui, points: &ScatterPoints<'_>) {
+        MaskPanel::show(ui, |panel| self.show_panel_items(panel, points));
+    }
+
+    fn show_panel_items(&mut self, panel: &mut MaskPanel<'_>, points: &ScatterPoints<'_>) {
         let enabled = !points.x.is_empty();
-        ui.fusion_enabled_ui(enabled, |ui| {
-            group_box(ui, "Mask", |ui| {
+        panel.enabled(enabled, |panel| {
+            panel.group_box("Mask", |ui| {
                 self.show_mask_actions(ui, points.x.len());
                 if self.multiple_masks == MultipleMasks::Exclusive {
                     let mut level = self.level;
@@ -598,14 +602,14 @@ impl ScatterMaskWidget {
                     self.set_transparency(alpha);
                 }
             });
-            group_box(ui, "Draw tools", |ui| {
+            panel.group_box("Draw tools", |ui| {
                 draw_tool_rows(ui, &mut self.tool, &mut self.mask_state, true);
                 if self.tool == MaskTool::Pencil {
                     pencil_rows(ui, &mut self.brush_size);
                 }
             });
-            self.show_threshold(ui, points);
-            group_box(ui, "Other tools", |ui| {
+            self.show_threshold(panel, points);
+            panel.group_box("Other tools", |ui| {
                 if column_push_button(
                     ui,
                     "Mask not finite values",
@@ -618,7 +622,9 @@ impl ScatterMaskWidget {
             });
         });
         if let Some(msg) = &self.status {
-            ui.colored_label(egui::Color32::LIGHT_RED, msg);
+            panel.add(egui::Label::new(
+                egui::RichText::new(msg).color(egui::Color32::LIGHT_RED),
+            ));
         }
     }
 
@@ -661,8 +667,8 @@ impl ScatterMaskWidget {
         }
     }
 
-    fn show_threshold(&mut self, ui: &mut egui::Ui, points: &ScatterPoints<'_>) {
-        group_box(ui, "Threshold", |ui| {
+    fn show_threshold(&mut self, panel: &mut MaskPanel<'_>, points: &ScatterPoints<'_>) {
+        panel.group_box("Threshold", |ui| {
             if threshold_mode_row(ui, &mut self.threshold.mode) {
                 let range = points
                     .colormap_range
@@ -1799,6 +1805,43 @@ mod tests {
             });
         h.run();
         h
+    }
+
+    /// The public `show` lays the panel out in its own Qt layout: with the
+    /// host's item spacing at 20 the Mask title sits 9 + 2 px below the host's
+    /// top, and each next title the box above's hint (142, 67, 129) plus the
+    /// layout's 6 px below it.
+    #[test]
+    fn show_keeps_qts_group_spacing_under_any_host_spacing() {
+        use egui_kittest::kittest::Queryable;
+        let top = std::rc::Rc::new(std::cell::Cell::new(0.0f32));
+        let t = top.clone();
+        let mut m = ScatterMaskWidget::new(2);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 700.0))
+            .build_ui(move |ui| {
+                ui.spacing_mut().item_spacing.y = 20.0;
+                t.set(ui.cursor().min.y);
+                let points = ScatterPoints {
+                    x: &[0.0, 1.0],
+                    y: &[0.0, 1.0],
+                    values: &[0.0, 1.0],
+                    colormap_range: None,
+                };
+                m.show(ui, &points, None);
+            });
+        h.run();
+        let y = |title: &str| h.get_by_label(title).rect().min.y;
+        let titles = [y("Mask"), y("Draw tools"), y("Threshold"), y("Other tools")];
+        assert_eq!(titles[0] - top.get(), 9.0 + 2.0);
+        assert_eq!(
+            [
+                titles[1] - titles[0],
+                titles[2] - titles[1],
+                titles[3] - titles[2]
+            ],
+            [142.0 + 6.0, 67.0 + 6.0, 129.0 + 6.0]
+        );
     }
 
     /// silx `_initDrawGroupBox`: browse, rectangle, ellipse, polygon, pencil,

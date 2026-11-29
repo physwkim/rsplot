@@ -584,7 +584,7 @@ fn tick_y(t: &Transform, v: f64, ppp: f32) -> f32 {
 /// Axis length in inches over [`tick_span`] — silx `axisLengthInches`
 /// (`_PlotFrameCore.py:398`), at the same logical dpi as [`adaptive_n_ticks`].
 fn axis_length_in(len: f32, ppp: f32) -> f64 {
-    f64::from(tick_span(0.0, len, ppp).1) / f64::from(crate::core::items::LOGICAL_DPI)
+    f64::from(tick_span(0.0, len, ppp).1) / f64::from(crate::core::items::dots_per_inch())
 }
 
 /// The vertical tick count shared by the left, y2 and extra axes: the user cap,
