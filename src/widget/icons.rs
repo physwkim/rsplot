@@ -938,20 +938,37 @@ pub(crate) fn fusion_combo(
     popup: impl FnOnce(&mut Ui),
 ) {
     const HEIGHT: f32 = 25.0;
+    let width = width.unwrap_or_else(|| fusion_combo_hint_width(ui, [text], icon.is_some()));
+    fusion_combo_sized(ui, id_salt, vec2(width, HEIGHT), icon, text, popup);
+}
+
+/// `QComboBox::sizeHint` width: the widest of `items`' text plus the icon
+/// slot, plus 30 px for the frame and the arrow.
+pub(crate) fn fusion_combo_hint_width<'a>(
+    ui: &Ui,
+    items: impl IntoIterator<Item = &'a str>,
+    with_icon: bool,
+) -> f32 {
     const ICON_GAP: f32 = 4.0;
-    // Qt's `QComboBox::sizeHint` adds this to the text's `boundingRect`.
     const SIZE_HINT_EXTRA: f32 = 30.0;
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), font, ui.visuals().text_color());
-    let icon_w = if icon.is_some() {
+    let widest = items
+        .into_iter()
+        .map(|text| {
+            let galley = ui.painter().layout_no_wrap(
+                text.to_owned(),
+                font.clone(),
+                ui.visuals().text_color(),
+            );
+            ink_width(&galley)
+        })
+        .fold(0.0, f32::max);
+    let icon_w = if with_icon {
         COMBO_ICON_PX + ICON_GAP
     } else {
         0.0
     };
-    let width = width.unwrap_or(ink_width(&galley) + icon_w + SIZE_HINT_EXTRA);
-    fusion_combo_sized(ui, id_salt, vec2(width, HEIGHT), icon, text, popup);
+    widest + icon_w + SIZE_HINT_EXTRA
 }
 
 /// `fusion_combo` at a given `size`, for a combo whose geometry is not its

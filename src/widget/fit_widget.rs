@@ -54,9 +54,6 @@ const LAYOUT_MARGIN: i8 = 11;
 /// Spacing of silx's grid layouts under Fusion, both ways.
 const FORM_ROW_SPACING: f32 = 6.0;
 
-/// Width of the Function and Background combos, so both rows line up.
-const COMBO_WIDTH: f32 = 142.0;
-
 /// silx `FitConfigWidget`: Function and Background rows share the label,
 /// combo and Configure columns; "Weighted fit" sits right of the first
 /// Configure button. Returns `(function Configure, background Configure)`.
@@ -68,6 +65,16 @@ fn config_rows(
 ) -> (bool, bool) {
     // The checkbox spans both rows (`addWidget(.., 0, 3, 2, 1)`), so it sits
     // beside the grid, centred on its height.
+    // Both combos fill their grid column, which is as wide as the wider size
+    // hint (the widest item of either).
+    let combo_width = icons::fusion_combo_hint_width(
+        ui,
+        FitModelChoice::ALL
+            .iter()
+            .map(|c| c.label())
+            .chain(BACKGROUND_CHOICES.iter().map(|(_, l)| *l)),
+        false,
+    );
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = FORM_ROW_SPACING;
         let spacing = egui::vec2(FORM_ROW_SPACING, FORM_ROW_SPACING);
@@ -79,7 +86,7 @@ fn config_rows(
                 icons::fusion_combo(
                     ui,
                     "fit_function_combo",
-                    Some(COMBO_WIDTH),
+                    Some(combo_width),
                     None,
                     choice.label(),
                     |ui| {
@@ -98,7 +105,7 @@ fn config_rows(
                 icons::fusion_combo(
                     ui,
                     "fit_background_combo",
-                    Some(COMBO_WIDTH),
+                    Some(combo_width),
                     None,
                     background_label(*background),
                     |ui| {
@@ -2772,6 +2779,44 @@ mod tests {
             close(weighted.min.x - configure.max.x, 6.0),
             "{configure:?} {weighted:?}"
         );
+    }
+
+    /// A combo's size hint is its widest item, and the Function and
+    /// Background combos share one grid column: both are as wide as the
+    /// widest item of either list, not as their current text.
+    #[test]
+    fn config_combos_are_as_wide_as_the_widest_item() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        let host = fit.clone();
+        let widest = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
+        let seen = widest.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .build_ui(move |ui| {
+                seen.set(icons::fusion_combo_hint_width(
+                    ui,
+                    FitModelChoice::ALL
+                        .iter()
+                        .map(|c| c.label())
+                        .chain(BACKGROUND_CHOICES.iter().map(|(_, l)| *l)),
+                    false,
+                ));
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        for label in ["Gaussians", "No Background"] {
+            let w = h.get_by_label(label).rect().width();
+            assert!(
+                (w - widest.get()).abs() <= 0.01,
+                "{label}: {w} {}",
+                widest.get()
+            );
+        }
+        assert!(widest.get() > h.get_by_label("Gaussians").rect().width() - 0.01);
     }
 
     /// The table is as wide as its columns (11 + 69 + 69 + 100 + 41 + 100 +
