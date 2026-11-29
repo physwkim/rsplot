@@ -188,7 +188,7 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
     let bg = ui.visuals().panel_fill;
     let outline = egui::Stroke::new(1.0, icons::scaled(bg, 100, 140));
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let advance = qt_font_metrics::horizontal_advance(ui.ctx(), &font, title);
+    let label = qt_font_metrics::text_width(ui.ctx(), &font, title);
     let galley = ui.painter().layout_no_wrap(
         title.to_owned(),
         qt_font_metrics::text_font(ui.ctx(), &font),
@@ -197,7 +197,7 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
     let spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 0.0;
     let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(advance + 24.0, 28.0), egui::Sense::click());
+        ui.allocate_exact_size(egui::vec2(label + 24.0, 28.0), egui::Sense::click());
     // The pane's outline starts on the tab's base row.
     ui.add_space(-1.0);
     ui.spacing_mut().item_spacing.y = spacing;
@@ -3473,6 +3473,62 @@ mod tests {
             .collect();
         assert!(outlined.iter().any(|r| r.height() == 28.0), "{outlined:?}");
         assert!(outlined.iter().any(|r| r.width() > 100.0), "{outlined:?}");
+    }
+
+    /// `QTabBar::tabSizeHint` (`qtabbar.cpp:1632`): `fm.size(TextShowMnemonic,
+    /// text).width()` (the label width) plus `PM_TabBarTabHSpace` 24, so
+    /// silx's "Fit" tab is 39 px wide at Noto Sans 12 px, not advance + 24.
+    #[test]
+    fn the_fit_tab_is_the_label_width_plus_24() {
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+            eprintln!("Noto Sans is not installed; skipped");
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data
+            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        defs.families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "noto".into());
+        ctx.set_fonts(defs);
+        ctx.all_styles_mut(|s| {
+            s.text_styles
+                .insert(egui::TextStyle::Button, egui::FontId::proportional(12.0));
+        });
+        ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(300.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let mut width = 0.0;
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                parameters_tab(ui, "Fit", |ui| {
+                    ui.label("x");
+                });
+            });
+            out.textures_delta.clear();
+            let outline = egui::Color32::from_gray(171);
+            width = out
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Rect(r)
+                        if r.stroke.color == outline && r.rect.height() == 28.0 =>
+                    {
+                        Some(r.rect.width())
+                    }
+                    _ => None,
+                })
+                .next()
+                .unwrap_or(0.0);
+        }
+        assert_eq!(width, 39.0);
     }
 
     /// silx `BgConfigureButton` is never disabled, whatever the background.
