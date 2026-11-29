@@ -8426,7 +8426,7 @@ impl PlotWidget {
             ui.next_widget_position(),
             egui::vec2(
                 ui.available_width(),
-                icons::TOOLBAR_ICON_PX + icons::BUTTON_PAD.y,
+                icons::tool_button_size(icons::TOOLBAR_ICON_PX).y,
             ),
         );
         // Registered before the buttons so that they stay on top of it.
@@ -8436,7 +8436,7 @@ impl PlotWidget {
             let result = body(self, ui, &mut out);
             if kind.has_options_button() {
                 icons::toolbar_separator(ui);
-                let rest = ui.available_width() - (icons::TOOLBAR_ICON_PX + icons::BUTTON_PAD.x);
+                let rest = ui.available_width() - icons::tool_button_size(icons::TOOLBAR_ICON_PX).x;
                 if rest > 0.0 {
                     ui.add_space(rest - ui.spacing().item_spacing.x);
                 }
