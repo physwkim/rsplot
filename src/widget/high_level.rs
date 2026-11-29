@@ -4278,7 +4278,11 @@ impl PlotWidget {
         // Before the pointer: an arrow pan reports the limits it set, then the
         // pointer over them (silx `keyPressEvent`). The menu's zoom runs after
         // it, as Qt hides the menu before its action.
-        self.push_limits_changed_if(before);
+        if response.limits_set {
+            self.push_limits_changed();
+        } else {
+            self.push_limits_changed_if(before);
+        }
         self.select_item_from_plot_response(&response);
         self.emit_item_pointer_events(&response);
         self.apply_menu_zoom(ui, response.menu_zoom);
@@ -4648,16 +4652,23 @@ impl PlotWidget {
         (self.backend.plot().limits, self.backend.plot().y2)
     }
 
+    /// For a write silx reports only when it changes something (`Axis.setLimits`,
+    /// items/axis.py:123-136) and for rsplot's own adjustments.
     fn push_limits_changed_if(&mut self, before: LimitsSnapshot) {
-        let after = self.limits_snapshot();
-        if before != after {
-            let ((xmin, xmax, ymin, ymax), y2) = after;
-            self.events.push(PlotEvent::LimitsChanged {
-                x: (xmin, xmax),
-                y: (ymin, ymax),
-                y2,
-            });
+        if before != self.limits_snapshot() {
+            self.push_limits_changed();
         }
+    }
+
+    /// For a set of the whole view, reported whether or not it moved (silx
+    /// `PlotWidget.setLimits`, PlotWidget.py:2808-2812).
+    fn push_limits_changed(&mut self) {
+        let ((xmin, xmax, ymin, ymax), y2) = self.limits_snapshot();
+        self.events.push(PlotEvent::LimitsChanged {
+            x: (xmin, xmax),
+            y: (ymin, ymax),
+            y2,
+        });
     }
 
     fn select_item_from_plot_response(&mut self, response: &PlotResponse) {
@@ -5303,7 +5314,10 @@ impl PlotWidget {
         // takes `getYAxis(axis="right")`, whose `_isLogarithmic` tracks left).
         let before = self.limits_snapshot();
         self.backend.set_limits(xmin, xmax, ymin, ymax, y2, keep);
-        self.push_limits_changed_if(before);
+        match keep {
+            None => self.push_limits_changed(),
+            Some(_) => self.push_limits_changed_if(before),
+        }
     }
 
     /// The only place an [`PlotEvent::ItemChanged`] is queued: every setter
@@ -9178,14 +9192,14 @@ impl PlotWidget {
     }
 
     /// Restore the most recently pushed view from the limits history (silx
-    /// `LimitsHistory.pop`), emitting [`PlotEvent::LimitsChanged`] if the view
-    /// changed. Returns `true` if a stored view was restored, or `false` if the
+    /// `LimitsHistory.pop`), emitting [`PlotEvent::LimitsChanged`]. Returns `true` if a stored view was restored, or `false` if the
     /// history was empty (callers fall back to [`Self::reset_zoom`], matching
     /// silx `LimitsHistory.pop`).
     pub fn zoom_back(&mut self) -> bool {
-        let before = self.limits_snapshot();
         let restored = self.backend.plot_mut().zoom_back();
-        self.push_limits_changed_if(before);
+        if restored {
+            self.push_limits_changed();
+        }
         restored
     }
 
@@ -11810,11 +11824,10 @@ impl PlotWidget {
             self.backend.plot_mut().reset_extra_axes_to(&extra);
         }
         let range = self.reset_data_range();
-        let before = self.limits_snapshot();
         self.backend
             .plot_mut()
             .force_reset_zoom_to_data_range(range);
-        self.push_limits_changed_if(before);
+        self.push_limits_changed();
     }
 
     /// The data range a reset fits, silx `_getResetDataRange`: with every axis
@@ -11922,11 +11935,14 @@ impl PlotWidget {
         // range goes in as-is; the owner repairs degenerate/out-of-float32
         // spans via silx `checkAxisLimits` before applying margins.
         let range = self.reset_data_range();
-        let before = self.limits_snapshot();
+        let (x_auto, y_auto, y2_auto) = self.backend.plot().reset_axes_auto();
         self.backend
             .plot_mut()
             .reset_zoom_with_margins(range, margins);
-        self.push_limits_changed_if(before);
+        // silx sets no limits when no axis needs a reset.
+        if x_auto || y_auto || y2_auto {
+            self.push_limits_changed();
+        }
     }
 }
 

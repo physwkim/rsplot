@@ -124,6 +124,8 @@ struct Interaction {
     roi_set_interaction_mode: Option<(usize, RoiInteractionMode)>,
     /// See [`PlotResponse::menu_zoom`].
     menu_zoom: Option<MenuZoom>,
+    /// See [`PlotResponse::limits_set`].
+    limits_set: bool,
     /// This frame's draw-state events in `RoiCreate` mode (silx
     /// `drawingProgress` / `drawingFinished`), oldest first. Surfaced on
     /// `PlotResponse.draw_events` so `high_level.rs` can emit the
@@ -381,6 +383,9 @@ pub struct PlotResponse {
     pub roi_set_interaction_mode: Option<(usize, RoiInteractionMode)>,
     /// The zoom entry chosen this frame, under [`PlotView::with_host_zoom`].
     pub(crate) menu_zoom: Option<MenuZoom>,
+    /// A gesture set the view this frame, which silx reports even when the
+    /// limits come out the same.
+    pub(crate) limits_set: bool,
     /// Handle of the marker an on-screen drag moved this frame (silx
     /// `markerMoving`), or `None`. The mirror `Plot::markers` is already updated
     /// for this frame's render; `PlotWidget::show` persists the change back to
@@ -679,6 +684,7 @@ impl<'a> PlotView<'a> {
             roi_make_current,
             roi_set_interaction_mode,
             menu_zoom,
+            limits_set,
             marker_moved,
             marker_cursor,
             marker_drag_started,
@@ -1016,6 +1022,7 @@ impl<'a> PlotView<'a> {
             roi_make_current,
             roi_set_interaction_mode,
             menu_zoom,
+            limits_set,
             marker_moved,
             marker_cursor,
             marker_drag_started,
@@ -1588,6 +1595,7 @@ fn apply_interaction(
     // Arrow keys pan a focused plot by a fraction of the view, one step per
     // press (silx `PlotWidget.keyPressEvent`, PlotWidget.py:3897-3911).
     let mut arrow_panned = false;
+    let mut limits_set = false;
     if plot.pan_with_arrow_keys() {
         // silx `StrongFocus`: a press on the plot focuses it.
         if response.enabled() && response.is_pointer_button_down_on() {
@@ -1608,7 +1616,7 @@ fn apply_interaction(
                 (egui::Key::ArrowDown, interaction::PanDirection::Down),
             ] {
                 for _ in 0..ui.input(|i| i.num_presses(key)) {
-                    arrow_pan(plot, dir);
+                    limits_set |= arrow_pan(plot, dir);
                     arrow_panned = true;
                 }
             }
@@ -1777,7 +1785,7 @@ fn apply_interaction(
                     plot.y_scale,
                     enabled,
                 );
-                commit(plot, next, next_y2);
+                limits_set |= commit(plot, next, next_y2);
             }
         }
     }
@@ -1959,7 +1967,7 @@ fn apply_interaction(
                     } else {
                         plot.y2
                     };
-                    commit(plot, next, next_y2);
+                    limits_set |= commit(plot, next, next_y2);
                 }
             }
         }
@@ -1993,7 +2001,7 @@ fn apply_interaction(
             // Pan the whole view: silx `Pan.drag` shifts x, left-y, AND y2 in
             // the same gesture (`PlotInteraction.py:260-335`).
             let (next, next_y2) = interaction::pan_view((base, plot.y2), view, delta);
-            commit(plot, next, next_y2);
+            limits_set |= commit(plot, next, next_y2);
         }
     }
 
@@ -2402,6 +2410,7 @@ fn apply_interaction(
         roi_make_current,
         roi_set_interaction_mode,
         menu_zoom,
+        limits_set,
         marker_moved,
         marker_cursor,
         marker_drag_started,
@@ -2511,7 +2520,7 @@ fn wheel_scroll(ui: &egui::Ui) -> f32 {
 /// sign flipped when the Y axis is inverted. The shift is log-aware per axis
 /// (silx `applyPan`). Like silx's arrow-key path, this does not push to the
 /// limits history.
-fn arrow_pan(plot: &mut Plot, dir: interaction::PanDirection) {
+fn arrow_pan(plot: &mut Plot, dir: interaction::PanDirection) -> bool {
     use interaction::PanDirection::*;
     const FACTOR: f64 = 0.1;
     let y_scale = plot.y_scale;
@@ -2521,7 +2530,7 @@ fn arrow_pan(plot: &mut Plot, dir: interaction::PanDirection) {
         Left | Right => {
             let x_factor = if dir == Right { FACTOR } else { -FACTOR };
             let (nx0, nx1) = interaction::apply_pan(plot.x_scale, x_min, x_max, x_factor);
-            commit(plot, (nx0, nx1, y_min, y_max), plot.y2);
+            commit(plot, (nx0, nx1, y_min, y_max), plot.y2)
         }
         Up | Down => {
             // silx flips the sign when the Y axis is displayed inverted.
@@ -2531,7 +2540,7 @@ fn arrow_pan(plot: &mut Plot, dir: interaction::PanDirection) {
             // y2 pans with the same factor (silx pans the right axis too), in
             // the same single-owner commit as the left axes.
             let next_y2 = interaction::apply_pan(y_scale, plot.y2.0, plot.y2.1, y_factor);
-            commit(plot, (x_min, x_max, ny0, ny1), next_y2);
+            commit(plot, (x_min, x_max, ny0, ny1), next_y2)
         }
     }
 }
@@ -2548,7 +2557,7 @@ fn arrow_pan(plot: &mut Plot, dir: interaction::PanDirection) {
 /// `PlotWidget.setLimits(xmin, xmax, ymin, ymax, y2min, y2max)`. `next_y2` is
 /// the *full* next right-axis range, so callers without a y2 gesture thread
 /// `plot.y2` through unchanged.
-fn commit(plot: &mut Plot, next: interaction::Limits, next_y2: (f64, f64)) {
+fn commit(plot: &mut Plot, next: interaction::Limits, next_y2: (f64, f64)) -> bool {
     // Clamp first so an extreme pan/zoom cannot push a bound past the
     // float32-safe window (silx `PlotInteraction.py:241-250`).
     let next = interaction::clamp_limits(
@@ -2557,7 +2566,7 @@ fn commit(plot: &mut Plot, next: interaction::Limits, next_y2: (f64, f64)) {
         plot.y_scale == Scale::Log10,
     );
     if !interaction::is_valid(next) {
-        return;
+        return false;
     }
     // The right axis adopts its own checked range in the same write (silx
     // `setLimits` runs `_checkLimits` on y2 too, `PlotWidget.py:2705-2712`);
@@ -2565,6 +2574,7 @@ fn commit(plot: &mut Plot, next: interaction::Limits, next_y2: (f64, f64)) {
     let next_y2 =
         interaction::clamp_axis_limits(next_y2.0, next_y2.1, plot.y_scale == Scale::Log10);
     plot.set_view(next, next_y2, None);
+    true
 }
 
 #[cfg(test)]

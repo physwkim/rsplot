@@ -94,6 +94,7 @@ mod image_view_profile_window_behavior;
 mod invisible_bounds_items;
 mod item_changed_types;
 mod legend_selector_wiring;
+mod limits_changed_events;
 mod limits_history_lifecycle;
 mod limits_margins;
 mod limits_toolbar_commit;
