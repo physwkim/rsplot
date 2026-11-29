@@ -142,6 +142,9 @@ pub struct ColormapDialog {
     /// open transition and refresh the auto histogram from current image data
     /// on (re)open (silx recomputes on `setData`).
     was_open: bool,
+    /// The NaN colour picker's state; `Color32` is premultiplied and would
+    /// drop the RGB of a transparent [`Self::nan_color`].
+    nan_picker: egui::ecolor::Hsva,
     /// The last pointer press was on the dialog: an embedded window's
     /// stand-in for window focus.
     active: bool,
@@ -444,6 +447,7 @@ impl Default for ColormapDialog {
             data_range: None,
             was_open: false,
             active: false,
+            nan_picker: Default::default(),
             win: crate::widget::detached::DetachedWindow::new(
                 egui::Id::new("colormap_dialog"),
                 egui::vec2(352.0, 499.0),
@@ -1082,14 +1086,26 @@ impl ColormapDialog {
                 });
 
                 // NaN color picker (silx Colormap.setNaNColor): the RGBA shown
-                // for Not-A-Number samples. The picker round-trips through an
-                // egui Color32 (unmultiplied sRGBA) so the stored bytes match the
-                // colormap's `nan_color` exactly.
+                // for Not-A-Number samples, unmultiplied as `Colormap::nan_color`.
                 crate::widget::form::row(ui, LABEL_W, "NaN color:", |ui, _| {
-                    let [r, g, b, a] = self.nan_color;
-                    let mut color = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
-                    if ui.color_edit_button_srgba(&mut color).changed() {
-                        self.nan_color = color.to_array();
+                    if self.nan_picker.to_srgba_unmultiplied() != self.nan_color {
+                        let [r, g, b, a] = self.nan_color;
+                        let linear = egui::ecolor::linear_f32_from_gamma_u8;
+                        self.nan_picker = egui::ecolor::Hsva::from_rgba_unmultiplied(
+                            linear(r),
+                            linear(g),
+                            linear(b),
+                            f32::from(a) / 255.0,
+                        );
+                    }
+                    egui::color_picker::color_edit_button_hsva(
+                        ui,
+                        &mut self.nan_picker,
+                        egui::color_picker::Alpha::OnlyBlend,
+                    );
+                    let picked = self.nan_picker.to_srgba_unmultiplied();
+                    if picked != self.nan_color {
+                        self.nan_color = picked;
                         changed = true;
                     }
                 });
@@ -2083,16 +2099,20 @@ mod tests {
     }
 
     #[test]
-    fn picking_a_nan_color_feeds_the_built_colormap() {
-        // The picker writes `self.nan_color`; the built colormap must carry it
-        // (the egui color picker round-trips an unmultiplied sRGBA Color32).
-        let mut dialog = ColormapDialog::new();
-        let picked = egui::Color32::from_rgba_unmultiplied(10, 20, 30, 255);
-        dialog.nan_color = picked.to_array();
-        assert_eq!(dialog.nan_color, [10, 20, 30, 255]);
-
-        let cmap = dialog.build_colormap(0.0, 1.0);
-        assert_eq!(cmap.nan_color, [10, 20, 30, 255]);
+    fn raising_the_alpha_of_the_default_nan_color_keeps_it_white() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let mut h = dialog_harness(&dialog, &[1.0, 4.0]);
+        h.get_by_role(egui::accesskit::Role::ColorWell).click();
+        h.run();
+        h.get_by_value("A 0").click();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text("128".to_owned()));
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(dialog.borrow().nan_color, [255, 255, 255, 128]);
     }
 
     #[test]
