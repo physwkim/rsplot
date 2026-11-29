@@ -2026,7 +2026,7 @@ fn roi_label_placement(
 /// (via egui's dashed-line builder) for the dashed styles, nothing for `None`.
 /// When `gap_color` is set on a dashed line, the gaps are first filled with a
 /// solid line in that color (silx `gapcolor`), then the dashes drawn on top.
-fn draw_styled_line(
+pub(crate) fn draw_styled_line(
     painter: &Painter,
     path: Vec<Pos2>,
     color: Color32,
