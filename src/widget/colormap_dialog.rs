@@ -1116,51 +1116,48 @@ impl ColormapDialog {
             // silx's first spacer row, above the histogram (kept when the
             // histogram is hidden).
             crate::widget::form::spacer_row(ui);
-            // Data-distribution histogram behind the colormap range (silx
-            // ColormapDialog histogram mode). Only shown when a histogram is
-            // available (user-set or auto-derived from the active image).
-            if self.histogram.is_some() || self.data_range.is_some() {
-                // silx `_plotToolbar`: a vertical toolbar of two exclusive
-                // 8 px icon actions at the left of the histogram plot,
-                // 2 px apart (`plotBoxLayout.setSpacing(2)`).
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    // The 16 px buttons sit centred, 2 px in, in the 20 px column.
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(20.0, 0.0),
-                        egui::Layout::top_down(egui::Align::Center),
-                        |ui| {
-                            ui.set_min_width(20.0);
-                            // QToolBar: PM_ToolBarItemMargin above the buttons,
-                            // PM_ToolBarItemSpacing between them.
-                            ui.add_space(2.0);
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            for (mode, icon, tooltip) in [
-                                (
-                                    DisplayMode::Range,
-                                    "colormap-range",
-                                    "Display the data range within the colormap range. \
-                                     A fast data processing have to be done.",
-                                ),
-                                (
-                                    DisplayMode::Histogram,
-                                    "colormap-histogram",
-                                    "Display the data histogram within the colormap range. \
-                                     A slow data processing have to be done. ",
-                                ),
-                            ] {
-                                let checked = self.display_mode == mode;
-                                if icons::icon_button_sized(ui, icon, 8.0, checked, true, tooltip)
-                                    .clicked()
-                                {
-                                    self.display_mode = mode;
-                                }
+            // The data range or histogram behind the colormap range (silx
+            // `_ColormapHistogram`), drawn with or without data.
+            // silx `_plotToolbar`: a vertical toolbar of two exclusive
+            // 8 px icon actions at the left of the histogram plot,
+            // 2 px apart (`plotBoxLayout.setSpacing(2)`).
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                // The 16 px buttons sit centred, 2 px in, in the 20 px column.
+                ui.allocate_ui_with_layout(
+                    egui::vec2(20.0, 0.0),
+                    egui::Layout::top_down(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_width(20.0);
+                        // QToolBar: PM_ToolBarItemMargin above the buttons,
+                        // PM_ToolBarItemSpacing between them.
+                        ui.add_space(2.0);
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        for (mode, icon, tooltip) in [
+                            (
+                                DisplayMode::Range,
+                                "colormap-range",
+                                "Display the data range within the colormap range. \
+                                 A fast data processing have to be done.",
+                            ),
+                            (
+                                DisplayMode::Histogram,
+                                "colormap-histogram",
+                                "Display the data histogram within the colormap range. \
+                                 A slow data processing have to be done. ",
+                            ),
+                        ] {
+                            let checked = self.display_mode == mode;
+                            if icons::icon_button_sized(ui, icon, 8.0, checked, true, tooltip)
+                                .clicked()
+                            {
+                                self.display_mode = mode;
                             }
-                        },
-                    );
-                    changed |= self.draw_histogram_panel(ui, (shown_min, shown_max));
-                });
-            }
+                        }
+                    },
+                );
+                changed |= self.draw_histogram_panel(ui, (shown_min, shown_max));
+            });
 
             ui.fusion_enabled_ui(editable, |ui| {
                 // silx range row: "Min" and "Max" captions over their
@@ -1486,7 +1483,9 @@ impl ColormapDialog {
         if let Some(pixels) = self.pixels(source) {
             self.autoscale_range(&pixels)
         } else {
-            source.stats_range.unwrap_or((0.0, 1.0))
+            source
+                .stats_range
+                .unwrap_or_else(|| self.normalization.default_autoscale_range())
         }
     }
 
@@ -1606,34 +1605,31 @@ impl ColormapDialog {
     /// Draw the data-distribution histogram as silx `_ColormapHistogram` does:
     /// a [`Plot`] with the normalized gray bars, the colormap strip under them
     /// and the Min / Gamma / Max markers, which the plot's own interaction
-    /// drags. Returns whether a marker moved the colormap. A no-op without a
-    /// histogram or with a degenerate data range.
+    /// drags. Returns whether a marker moved the colormap.
     fn draw_histogram_panel(&mut self, ui: &mut egui::Ui, range: (f64, f64)) -> bool {
-        let Some((counts, edges)) = self.displayed_bins() else {
-            return false;
-        };
-        if counts.is_empty() || edges.len() != counts.len() + 1 {
-            return false;
-        }
         // silx clips leading bins whose lower edge is invalid under the
         // current normalization before displaying (a user-set histogram can
         // carry log/sqrt-invalid bins; the auto-computed one is already
-        // range-clipped, so its first valid bin is 0).
-        let Some(first) = first_valid_bin(&edges, counts.len(), self.normalization) else {
-            return false; // every bin invalid: nothing to display (silx (None, None))
-        };
-        let (counts, edges) = (&counts[first..], &edges[first..]);
-        let Some(bars) = histogram_bar_triangles(counts, edges) else {
-            return false;
-        };
+        // range-clipped, so its first valid bin is 0). With no data, or no
+        // valid bin, the range is drawn alone.
+        let (counts, edges) = self
+            .displayed_bins()
+            .filter(|(counts, edges)| !counts.is_empty() && edges.len() == counts.len() + 1)
+            .and_then(|(mut counts, mut edges)| {
+                let first = first_valid_bin(&edges, counts.len(), self.normalization)?;
+                Some((counts.split_off(first), edges.split_off(first)))
+            })
+            .unwrap_or_default();
+        let bars = histogram_bar_triangles(&counts, &edges);
+        let outlined = bars.is_some();
         let refit = self.dragging.is_none();
-        self.fill_histogram_plot(bars, edges, range, refit);
-        if let Some(area) = self.histogram_area {
+        self.fill_histogram_plot(bars, &edges, range, refit);
+        if let Some(area) = self.histogram_area.filter(|_| outlined) {
             let t = self.histogram_plot.transform(area);
             let ppp = ui.ctx().pixels_per_point();
             self.histogram_plot
                 .triangles
-                .extend(histogram_outline_triangles(counts, edges, &t, ppp));
+                .extend(histogram_outline_triangles(&counts, &edges, &t, ppp));
         }
 
         let response = ui
@@ -1694,7 +1690,7 @@ impl ColormapDialog {
     /// `resetZoom`, done when the plot content changes and after a drag).
     fn fill_histogram_plot(
         &mut self,
-        bars: Triangles,
+        bars: Option<Triangles>,
         edges: &[f64],
         (vmin, vmax): (f64, f64),
         refit: bool,
@@ -1706,7 +1702,7 @@ impl ColormapDialog {
         plot.x_label = Some("Data Values".to_owned());
         plot.x_scale = histogram_axis_scale(norm);
 
-        plot.triangles = vec![bars];
+        plot.triangles = bars.into_iter().collect();
         plot.triangles.extend(histogram_strip_triangles(
             &self.lut,
             norm,
@@ -1743,7 +1739,10 @@ impl ColormapDialog {
         }
 
         if refit {
-            let (dmin, dmax) = (edges[0], edges[edges.len() - 1]);
+            let (dmin, dmax) = match edges {
+                [first, .., last] => (*first, *last),
+                _ => (vmin, vmax),
+            };
             let (lo, hi) = histogram_view_range(dmin, dmax, vmin, vmax, norm);
             plot.force_reset_zoom_to_data_range(DataRange {
                 x: Some((lo, hi)),
@@ -2096,6 +2095,36 @@ mod tests {
         // silx Colormap._DEFAULT_NAN_COLOR = (255, 255, 255, 0).
         let dialog = ColormapDialog::new();
         assert_eq!(dialog.nan_color, [255, 255, 255, 0]);
+    }
+
+    #[test]
+    fn a_dialog_with_no_data_draws_the_default_range_markers() {
+        for (norm, range) in [
+            (Normalization::Linear, [0.0, 1.0]),
+            (Normalization::Log, [1.0, 10.0]),
+        ] {
+            let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+            dialog.borrow_mut().open = true;
+            dialog.borrow_mut().normalization = norm;
+            let d = dialog.clone();
+            let mut cmap = Colormap::autoscale(ColormapName::Gray);
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(500.0, 700.0))
+                .build_ui(move |ui| {
+                    d.borrow_mut()
+                        .show_colormap(ui.ctx(), &mut cmap, &ColormapSource::default());
+                });
+            h.run();
+            let d = dialog.borrow();
+            assert!(d.histogram_area.is_some(), "{norm:?}");
+            let markers: Vec<f64> = d
+                .histogram_plot
+                .markers
+                .iter()
+                .map(|m| m.position().0)
+                .collect();
+            assert_eq!(markers, range, "{norm:?}");
+        }
     }
 
     #[test]
