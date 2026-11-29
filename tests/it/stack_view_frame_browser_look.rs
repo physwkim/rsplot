@@ -72,6 +72,32 @@ fn the_play_button_and_its_dropdown_arrow_are_framed() {
     }
 }
 
+/// `qt_fusion_draw_arrow` centres an 8 x 4 down triangle in the menu part
+/// (`qfusionstyle.cpp:148-176`): in the 24 px button its rows are 10 to 13,
+/// 8, 6, 4 and 2 px wide (`w5/stack_view.silx.png`: y=505-508, button y=495).
+#[test]
+fn the_play_menu_arrow_is_centred_in_the_menu_part() {
+    let Some(mut h) = qt_font_harness() else {
+        return;
+    };
+    h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
+    h.run();
+    let img = h.render().expect("headless wgpu render");
+    let r = h.get_by_label("Play options").rect();
+    assert_eq!(r.size(), egui::vec2(12.0, 24.0), "{r:?}");
+    let (left, top) = (r.min.x as u32, r.min.y as u32);
+    let rows: Vec<(u32, usize)> = (2..22)
+        .filter_map(|dy| {
+            let ground = luma(pixel!(img, left + 1, top + dy));
+            let width = (left + 1..left + 11)
+                .filter(|&x| luma(pixel!(img, x, top + dy)) + 60 < ground)
+                .count();
+            (width > 0).then_some((dy, width))
+        })
+        .collect();
+    assert_eq!(rows, [(10, 8), (11, 6), (12, 4), (13, 2)]);
+}
+
 /// A QLineEdit has a Base fill (the palette's text-field colour, not the
 /// widget grey) and an outline of its own colour around it.
 #[test]
@@ -377,26 +403,102 @@ fn the_browser_buttons_are_a_top_to_bottom_gradient() {
     assert!((236..=239).contains(&bottom), "bottom {bottom}");
 }
 
-/// silx puts its 6 px layout spacing above the browser row, on the window grey,
-/// and the 23 px buttons sit 1 px down in the 25 px row: the grey starts 7 px
-/// above the buttons (qtgeom/stack_view.txt: row y=495, buttons y=496, grey 489).
+/// silx puts its 6 px layout spacing above the 25 px browser row, on the window
+/// grey, and the 23 px buttons sit 1 px down in the row (qtgeom/stack_view.txt,
+/// F = 17: plot to y=489, row y=495, buttons y=496).
 #[test]
 fn the_frame_row_has_seven_px_of_grey_above_the_buttons() {
-    let mut h = harness();
+    // F = 17 is Noto Sans at 12 px; without it there is nothing to compare.
+    let Ok(noto) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+        return;
+    };
+    let mut defs = egui::FontDefinitions::default();
+    defs.font_data.insert(
+        "noto".into(),
+        std::sync::Arc::new(egui::FontData::from_owned(noto)),
+    );
+    defs.families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .insert(0, "noto".into());
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = StackView::new(&rs, 0);
+    v.set_volume(vec![0.0; 40], [10, 2, 2], Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    let height = Rc::new(std::cell::Cell::new(0.0));
+    let consumed = height.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1000.0, 80.0))
+        .with_pixels_per_point(1.0)
+        .build_ui(move |ui| {
+            let top = ui.cursor().top();
+            v.show_frame_controls(ui);
+            consumed.set(ui.min_rect().bottom() - top);
+        });
+    h.ctx.set_fonts(defs);
+    h.ctx.all_styles_mut(|s| {
+        for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
+            s.text_styles.get_mut(&style).expect("text style").size = 12.0;
+        }
+    });
+    h.run();
+    h.run();
+    assert_eq!(height.get(), 6.0 + 25.0, "the row and the spacing above it");
+    let first = h.get_by_label("first").rect();
+    assert_eq!(first.height(), 23.0, "F = 17: {first:?}");
+    // The harness panel's 8 px margin is where the grey starts.
+    assert_eq!(first.min.y - 8.0, 7.0, "{first:?}");
+}
+
+/// A `QLabel` fills the 25 px row and centres its 17 px text line: the capitals
+/// and ascenders start 14 px below the top of the grey
+/// (`w5/stack_view.silx.png`: grey y=489, ink y=503).
+#[test]
+fn the_row_captions_sit_on_qlabels_baseline() {
+    let Some(mut h) = qt_font_harness() else {
+        return;
+    };
     h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
     h.run();
     let img = h.render().expect("headless wgpu render");
-    let first = h.get_by_label("first").rect();
-    let x = first.min.x - 1.0;
-    let mut y = first.center().y.floor();
-    while pixel!(img, x, y - 1.0) == [239; 3] {
-        y -= 1.0;
+    for name in ["Axes selection:", "Image index (Dim0):", "limits: 0, 9"] {
+        let r = h.get_by_label_contains(name).rect();
+        // The harness panel's 8 px margin is where the grey starts.
+        let ink_top = (8..33)
+            .find(|&y| (r.min.x as u32..r.max.x as u32).any(|x| luma(pixel!(img, x, y)) < 360))
+            .expect("caption ink");
+        assert_eq!(ink_top, 8 + 14, "{name}: {r:?}");
     }
-    assert_eq!(
-        first.min.y - y,
-        7.0,
-        "grey starts at {y}, button at {first:?}"
-    );
+}
+
+/// `QLineEdit` draws its text 3 px from the left edge (Fusion's 1 px
+/// `PM_DefaultFrameWidth`, `qfusionstyle.cpp:2646-2647`, and the 2 px
+/// `horizontalMargin`, `qlineedit.cpp:1918`) on the captions' baseline: the "0"
+/// starts 4 px in, 14 px below the top of the grey
+/// (`w5/stack_view.silx.png`: box x=492, ink x=496, y=503).
+#[test]
+fn the_index_sits_where_qlineedit_draws_its_text() {
+    let Some(mut h) = qt_font_harness() else {
+        return;
+    };
+    h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
+    h.run();
+    let img = h.render().expect("headless wgpu render");
+    let r = h.get_by_role(egui::accesskit::Role::SpinButton).rect();
+    assert_eq!(r.height(), 25.0, "{r:?}");
+    let (left, top) = (r.min.x as u32, r.min.y as u32);
+    let mut ink = Vec::new();
+    for y in top + 2..top + 23 {
+        for x in left + 2..r.max.x as u32 - 2 {
+            if luma(pixel!(img, x, y)) < 360 {
+                ink.push((x, y));
+            }
+        }
+    }
+    let first_x = ink.iter().map(|p| p.0).min().expect("index ink");
+    let first_y = ink.iter().map(|p| p.1).min().expect("index ink");
+    assert_eq!((first_x - left, first_y), (4, 22), "{r:?}");
 }
 
 /// silx's row layout puts 6 px between the plane widget and the browser label
