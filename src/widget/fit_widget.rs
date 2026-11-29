@@ -176,6 +176,8 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
         egui::vec2(galley.size().x + 24.0, 28.0),
         egui::Sense::click(),
     );
+    // The pane's outline starts on the tab's base row.
+    ui.add_space(-1.0);
     ui.spacing_mut().item_spacing.y = spacing;
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(egui::accesskit::Role::Tab);
@@ -207,7 +209,7 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
     );
     let pane = egui::Frame::new()
         .stroke(outline)
-        .inner_margin(egui::Margin::same(2))
+        .inner_margin(egui::Margin::same(1))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui)
@@ -2595,6 +2597,36 @@ mod tests {
         let header = h.get_by_label("Parameter").rect().center().y;
         let row = h.get_by_label("Height1").rect().center().y;
         assert!((row - header - 25.5).abs() <= 1.0, "{header} {row}");
+    }
+
+    /// Qt's tab widget: the tab bar is the tab box plus its 1 px base, the
+    /// pane's 2 px frame (outline + inner line) starts on that base row, and
+    /// the table inside has a 1 px frame, so the header starts 30 px under the
+    /// tab's top and the vertical header 3 px right of the tab's left.
+    #[test]
+    fn parameter_table_origin_follows_the_tab_widget_frame() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .build_ui(move |ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        let tab = h.get_by_label("Fit").rect();
+        let header_top = tab.min.y + (tab.height() + 1.0) + 1.0;
+        let header = h.get_by_label("Parameter").rect().center().y;
+        assert!(
+            (header - (header_top + HEADER_HEIGHT / 2.0)).abs() <= 0.75,
+            "{header} vs header top {header_top}"
+        );
+        let column = h.get_by_label("Parameter").rect().min.x - cell_margin(true);
+        let want = tab.min.x + 2.0 + 1.0 + COLUMN_WIDTHS[0];
+        assert!((column - want).abs() <= 0.5, "{column} vs {want}");
     }
 
     /// silx sets the Constraints combo as the cell widget, so it fills the
