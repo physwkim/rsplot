@@ -232,9 +232,11 @@ fn histogram_left_ticks(area: egui::Rect) -> [f32; 6] {
     })
 }
 
-/// silx's `ColormapPercentilesWidget` height: 9 px layout margins around the
-/// 26 px `QSpinBox`.
-const PERCENTILE_WIDGET_HEIGHT: f32 = 9.0 + 26.0 + 9.0;
+/// silx's `ColormapPercentilesWidget` layout margin.
+const PERCENTILE_MARGIN: f32 = 9.0;
+
+/// Its height: the margins around the 26 px `QSpinBox`.
+const PERCENTILE_WIDGET_HEIGHT: f32 = PERCENTILE_MARGIN + 26.0 + PERCENTILE_MARGIN;
 
 /// Fusion `QSlider` handle: 15 px wide, 14 px high.
 const PERCENTILE_HANDLE: egui::Vec2 = egui::vec2(15.0, 14.0);
@@ -1236,8 +1238,7 @@ impl ColormapDialog {
                 self.colormap.autoscale_mode == AutoscaleMode::Percentile,
                 |ui| {
                     // silx's percentile widget: 9 px layout margins around
-                    // its tallest item, the 26 px spin box, so 44 px high;
-                    // the spin box top sits 10 px below the row top, and the
+                    // its tallest item, the 26 px spin box, so 44 px high; the
                     // slider ends 12 px short of the edge.
                     ui.horizontal_top(|ui| {
                         ui.add_space(mode_left - ui.cursor().left());
@@ -1260,7 +1261,7 @@ impl ColormapDialog {
                         // silx `ColormapPercentilesWidget._spinBox`: a QSpinBox.
                         let spin = ui
                             .vertical(|ui| {
-                                ui.add_space(10.0);
+                                ui.add_space(PERCENTILE_MARGIN);
                                 ui.horizontal(|ui| {
                                     crate::widget::mask_tools::spin_box_by_width(
                                         ui,

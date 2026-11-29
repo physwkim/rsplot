@@ -825,3 +825,17 @@ fn the_disabled_gamma_spin_box_is_text_190_on_base_239() {
     let text = darkest(&img, spin.x0, spin.x0 + 30.0, spin.y0 + 1.0, spin.y1 - 1.0);
     assert_eq!(text, 3 * 190);
 }
+
+/// silx capture: the percentile spin box (y=400) sits 9 px, the widget's
+/// layout margin, below its row (y=391), which is 6 px under the mode combo
+/// (ends 385); the Gamma row is as tall as its 26 px spin box.
+#[test]
+fn the_percentile_spin_box_sits_one_layout_margin_below_its_row() {
+    let h = open_dialog();
+    let mode = combo_bounds(&h)[2];
+    // The 26 px slot holds a 1 px frame whose buttons are 22 px high.
+    let slot_top = |label| bounds(&h, label).y0 - 2.0;
+    assert_eq!(slot_top("Increase percentile") - mode.y1, 15.0);
+    let slot_height = bounds(&h, "Decrease gamma").y1 - bounds(&h, "Increase gamma").y0 + 4.0;
+    assert_eq!(slot_height, 26.0);
+}
