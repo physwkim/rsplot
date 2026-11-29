@@ -1376,7 +1376,7 @@ impl<'a> ColumnScroll<'a> {
 /// A scroll area of `size` framed as a `QAbstractScrollArea` under Fusion
 /// (measured over window 239): a 184 frame, each bar shown only when the
 /// content overflows (`ScrollBarAsNeeded`), 14 px thick with an arrow button
-/// at both ends, a 230 groove and a 254 to 242 gradient handle. A bar that
+/// at both ends, a gradient groove and handle. A bar that
 /// appears narrows the other axis' viewport, so the need is judged against
 /// that. Content is only measured after it is laid out, so a bar follows an
 /// overflow one frame late. `columns` (the row header's width, then the
@@ -2577,32 +2577,42 @@ mod tests {
         assert_eq!(scroll.first_at(0.0), 0);
     }
 
-    /// The slider's pixels in Qt 6.12 offscreen `QScrollBar` renders under the
-    /// light palette and a dark one (window and button 53, base 42). The two
-    /// columns at the near edge and one at the far blend with the groove's edges.
+    /// The groove's and slider's pixels in Qt 6.12 offscreen `QScrollBar`
+    /// renders under the light palette and a dark one (window and button 53,
+    /// base 42). The two edge pixels are allowed one level: Qt's rasterizer
+    /// rounds some half covered ones the other way.
     #[test]
-    fn a_scroll_bar_slider_has_qts_pixels() {
-        // Per line: the outline, the line next to it, the body; across 1..13.
-        let light = (
-            239,
-            255,
-            [191, 192, 192, 192, 192, 191, 191, 191, 191, 191, 190, 190],
-            [254, 253, 252, 251, 251, 250, 248, 247, 246, 245, 244, 244],
-            [254, 253, 252, 251, 250, 249, 247, 246, 245, 244, 243, 242],
-        );
-        let mut dark_edge = [90; 12];
-        dark_edge[0] = 89;
-        let mut dark_body = [68; 12];
-        dark_body[0] = 90;
-        let dark = (
-            53,
-            42,
-            [46, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47],
-            dark_edge,
-            dark_body,
-        );
-        for (window, base, outline, edge, body) in [light, dark] {
+    fn a_scroll_bar_has_qts_pixels() {
+        // A line across the bar: its first two pixels, the run, its last two.
+        let line = |a: u8, b: u8, run: u8, y: u8, z: u8| {
+            let mut line = [run; 14];
+            (line[0], line[1], line[12], line[13]) = (a, b, y, z);
+            line
+        };
+        let light = [
+            line(189, 220, 230, 229, 217),
+            [
+                185, 191, 192, 192, 192, 192, 191, 191, 191, 191, 191, 190, 190, 192,
+            ],
+            [
+                186, 254, 253, 252, 251, 251, 250, 248, 247, 246, 245, 244, 244, 207,
+            ],
+            [
+                186, 254, 253, 252, 251, 250, 249, 247, 246, 245, 244, 243, 242, 219,
+            ],
+            line(189, 219, 221, 220, 216),
+        ];
+        let dark = [
+            line(44, 61, 65, 65, 62),
+            line(42, 46, 47, 47, 48),
+            line(43, 89, 90, 90, 75),
+            line(43, 90, 68, 68, 80),
+            line(44, 61, 61, 61, 62),
+        ];
+        for (window, base) in [(239, 255), (53, 42)] {
             for horizontal in [false, true] {
+                let expected = if window == 239 { light } else { dark };
+                let [groove, outline, edge, body, end] = expected;
                 let ctx = Context::default();
                 let mut vis = egui::Visuals::light();
                 vis.panel_fill = Color32::from_gray(window);
@@ -2623,6 +2633,8 @@ mod tests {
                 });
                 out.textures_delta.clear();
                 for (along, expect) in [
+                    (15.0, groove),
+                    (19.0, groove),
                     (20.0, outline),
                     (21.0, edge),
                     (22.0, body),
@@ -2630,22 +2642,26 @@ mod tests {
                     (47.0, body),
                     (48.0, edge),
                     (49.0, outline),
+                    (50.0, groove),
+                    (84.0, groove),
+                    (85.0, end),
                 ] {
-                    let got: Vec<u8> = (2..13)
-                        .map(|t| {
-                            let t = t as f32;
-                            let p = if horizontal {
-                                bar.min + vec2(along + 0.5, t + 0.5)
-                            } else {
-                                bar.min + vec2(t + 0.5, along + 0.5)
-                            };
-                            painted_at(&out.shapes, p).r()
-                        })
-                        .collect();
-                    assert_eq!(
-                        got,
-                        expect[1..],
-                        "window {window}, horizontal {horizontal}, line {along}"
+                    let got: [u8; 14] = std::array::from_fn(|t| {
+                        let t = t as f32;
+                        let p = if horizontal {
+                            bar.min + vec2(along + 0.5, t + 0.5)
+                        } else {
+                            bar.min + vec2(t + 0.5, along + 0.5)
+                        };
+                        painted_at(&out.shapes, p).r()
+                    });
+                    let near = (0..14).all(|t| {
+                        let slack = u8::from(t == 0 || t == 13);
+                        got[t].abs_diff(expect[t]) <= slack
+                    });
+                    assert!(
+                        near,
+                        "window {window}, horizontal {horizontal}, line {along}: {got:?} != {expect:?}"
                     );
                 }
             }

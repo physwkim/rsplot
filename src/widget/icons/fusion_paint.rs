@@ -1175,6 +1175,23 @@ fn stroke_offset_rect(
     }
 }
 
+/// The `fill_offset_rect` brush of a `QLinearGradient` across the bar, from a
+/// groove or slider rect's first pixel to its last (`QRect::right`/`bottom`).
+fn across_gradient(table: &[[u16; 3]], horizontal: bool) -> impl Fn(i64, i64, i64) -> [u8; 3] + '_ {
+    let last = (SCROLL_BAR_EXTENT - 1) as f64;
+    let rows = gradient_rows(table, SCROLL_BAR_EXTENT + 1, 0.0, last, -0.5);
+    move |x, y, span| {
+        if horizontal {
+            rows[y.clamp(0, SCROLL_BAR_EXTENT as i64) as usize]
+        } else {
+            // `qt_fetch_linear_gradient`: fixed point steps from the span start.
+            let step = 1023.0 / last;
+            let t = (span as f64 * step * 256.0) as i64 + (x - span) * (step * 256.0) as i64;
+            table[((t + 128) >> 8).clamp(0, 1023) as usize].map(|v| to8(u32::from(v)))
+        }
+    }
+}
+
 /// The groove of a Fusion `QScrollBar` with its slider (`CC_ScrollBar`,
 /// `qfusionstyle.cpp:2112`): `length` pixels along the bar by
 /// [`SCROLL_BAR_EXTENT`] across, row major, with its width. `slider` is the
@@ -1194,16 +1211,20 @@ pub(super) fn scroll_bar_groove_pixels(
     // `QStyleHelper::backgroundColor` is the Base role.
     let dark = palette.base.iter().all(|&c| c < 128);
     let button = button_color(palette.button);
-    let groove = if dark {
-        QColor::rgb8(palette.base).lighter(155)
+    let (edge, flat) = if dark {
+        let base = QColor::rgb8(palette.base);
+        (base.lighter(157), base.lighter(155))
     } else {
-        button.darker(105)
+        (button.darker(107), button.darker(105))
     };
-    let mut pixmap = Pixmap::filled(width, height, groove.paint8());
-    let Some((start, len)) = slider else {
-        return (width, pixmap.over(palette.window));
-    };
+    let groove = gradient_table(&[
+        (0.0, edge.to_rgb16()),
+        (0.1, flat.to_rgb16()),
+        (0.9, flat.to_rgb16()),
+        (1.0, edge.to_rgb16()),
+    ]);
     let extent = extent as i64;
+    let length = length as i64;
     // `QRect`s as (x, y, w, h), `along` the bar and across it.
     let rect = |along: i64, across: i64, len: i64, thick: i64| {
         if horizontal {
@@ -1212,27 +1233,43 @@ pub(super) fn scroll_bar_groove_pixels(
             (across, along, thick, len)
         }
     };
+    let mut pixmap = Pixmap::filled(width, height, palette.window);
+    // The widget's whole rect, which runs on under the end buttons.
+    fill_offset_rect(
+        &mut pixmap,
+        rect(-1, 0, length + 2, extent),
+        &across_gradient(&groove, horizontal),
+    );
+    let outline = premultiplied(outline_color(palette.window), 180);
+    let (from, to) = (-1.0, length as f64 + 1.0);
+    let (x0, y0, x1, y1) = if horizontal {
+        (from, 0.5, to, 0.5)
+    } else {
+        (0.5, from, 0.5, to)
+    };
+    line_aa(
+        &mut |px, py, c| pixmap.source_over(px, py, outline, 180, c),
+        x0,
+        y0,
+        x1,
+        y1,
+    );
+    // `subtleEdge`, one in from the outline side.
+    stroke_offset_rect(
+        &mut pixmap,
+        rect(0, 1, length - 1, extent - 2),
+        premultiplied(outline_color(palette.window), 40),
+        40,
+    );
+    let Some((start, len)) = slider else {
+        return (width, pixmap.over(palette.window));
+    };
     let stop = button;
     let start_color = button.lighter(118);
     let mid = merged_colors(start_color, stop, 40).paint8();
     let table = gradient_table2(button.lighter(108).to_rgb16(), stop.to_rgb16());
-    // The gradient runs across the bar, from the slider's first pixel to its
-    // last (`QRect::right`/`bottom`).
-    let last = (extent - 1) as f64;
-    let rows = gradient_rows(&table, SCROLL_BAR_EXTENT + 1, 0.0, last, -0.5);
-    let brush = |x: i64, y: i64, span: i64| -> [u8; 3] {
-        if dark {
-            mid
-        } else if horizontal {
-            rows[y.clamp(0, extent) as usize]
-        } else {
-            // `qt_fetch_linear_gradient`: fixed point steps from the span start.
-            let step = 1023.0 / last;
-            let t = (span as f64 * step * 256.0) as i64 + (x - span) * (step * 256.0) as i64;
-            table[((t + 128) >> 8).clamp(0, 1023) as usize].map(|v| to8(u32::from(v)))
-        }
-    };
-    let outline = premultiplied(outline_color(palette.window), 180);
+    let gradient = across_gradient(&table, horizontal);
+    let brush = |x, y, span| if dark { mid } else { gradient(x, y, span) };
     let body = rect(start - 1, 0, len + 1, extent - 1);
     fill_offset_rect(&mut pixmap, body, &brush);
     stroke_offset_rect(&mut pixmap, body, outline, 180);
@@ -1607,6 +1644,36 @@ mod tests {
     /// silx's options button over window 239 (`_PlotOptionButton.py:16`), read
     /// from its grab: the glyph's pixels (columns 4..=19 of the 24 px box, rows
     /// 6..=17) over the toolbar gradient (245, 244, 243, 242 by row).
+    /// Distinct window, button and base colours: Qt 6.12's render of a
+    /// vertical `QScrollBar` 100 long, range 60, page 40, value 10.
+    #[test]
+    fn scroll_bar_reads_window_button_and_base_apart() {
+        let palette = ScrollBarPalette {
+            window: [53; 3],
+            button: [70, 70, 90],
+            base: [35; 3],
+        };
+        let (w, px) = scroll_bar_groove_pixels(palette, false, 72, Some((7, 28)));
+        // First, second, run, last pixel of the widget rows 19, 20, 21, 22.
+        let rows = [
+            (19, [[43; 3], [52; 3], [54; 3], [52; 3]]),
+            (20, [[45, 45, 47], [48, 48, 51], [48, 48, 51], [47, 47, 49]]),
+            (
+                21,
+                [[47, 47, 50], [112, 112, 128], [112, 112, 129], [82, 82, 87]],
+            ),
+            (
+                22,
+                [[47, 47, 50], [112, 112, 129], [93, 93, 112], [92, 92, 102]],
+            ),
+        ];
+        for (y, [first, second, run, last]) in rows {
+            let row = &px[(y - 14) * w..(y - 13) * w];
+            assert_eq!([row[0], row[1], row[13]], [first, second, last], "row {y}");
+            assert!(row[2..13].iter().all(|&c| c == run), "row {y}: {row:?}");
+        }
+    }
+
     #[test]
     fn menu_glyph_is_qtawesomes_at_24() {
         let bg = |y: i32| match y {
