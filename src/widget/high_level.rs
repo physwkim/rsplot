@@ -20920,7 +20920,8 @@ impl StackView {
             let (y, x) = p.display_axes();
             format!("Dim{}-Dim{}", first + y, first + x)
         };
-        crate::widget::mask_tools::form_caption(ui, "Axes selection:");
+        let row = control_row_height(ui);
+        crate::widget::image_stack::row_caption(ui, row, "Axes selection:");
         let planes = [
             StackPerspective::Axis0,
             StackPerspective::Axis1,
@@ -20997,9 +20998,7 @@ impl StackView {
             // or the 25 px plane combo, from the first widget on; `horizontal`
             // would centre the Axes selection label on the shorter row it
             // starts in.
-            let font = egui::TextStyle::Body.resolve(ui.style());
-            let row_height =
-                (crate::widget::qt_font_metrics::height(ui.ctx(), &font) + 8.0).max(25.0);
+            let row_height = control_row_height(ui);
             let plane_row = egui::Rect::from_min_size(
                 ui.cursor().min,
                 egui::vec2(ui.available_width(), row_height),
@@ -21010,7 +21009,7 @@ impl StackView {
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 |ui| self.plane_selection_ui(ui),
             );
-            crate::widget::mask_tools::form_caption(ui, &label);
+            crate::widget::image_stack::row_caption(ui, row_height, &label);
             ui.fusion_enabled_ui(loaded, |ui| {
                 crate::widget::image_stack::navigation_controls(ui, current, n, &mut play)
             })
@@ -21086,6 +21085,13 @@ impl StackView {
         self.show_profile(ui, &response);
         response
     }
+}
+
+/// The height of the `StackView` control row: the index edit (F + 8) or the
+/// 25 px plane combo.
+fn control_row_height(ui: &egui::Ui) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    (crate::widget::qt_font_metrics::height(ui.ctx(), &font) + 8.0).max(25.0)
 }
 
 /// silx `AggregationModeAction`: a menu button choosing the pixel filter. The

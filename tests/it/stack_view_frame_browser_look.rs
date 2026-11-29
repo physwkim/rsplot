@@ -425,6 +425,27 @@ fn the_frame_row_has_seven_px_of_grey_above_the_buttons() {
     assert_eq!(first.min.y - 8.0, 7.0, "{first:?}");
 }
 
+/// A `QLabel` fills the 25 px row and centres its 17 px text line: the capitals
+/// and ascenders start 14 px below the top of the grey
+/// (`w5/stack_view.silx.png`: grey y=489, ink y=503).
+#[test]
+fn the_row_captions_sit_on_qlabels_baseline() {
+    let Some(mut h) = qt_font_harness() else {
+        return;
+    };
+    h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
+    h.run();
+    let img = h.render().expect("headless wgpu render");
+    for name in ["Axes selection:", "Image index (Dim0):", "limits: 0, 9"] {
+        let r = h.get_by_label_contains(name).rect();
+        // The harness panel's 8 px margin is where the grey starts.
+        let ink_top = (8..33)
+            .find(|&y| (r.min.x as u32..r.max.x as u32).any(|x| luma(pixel!(img, x, y)) < 360))
+            .expect("caption ink");
+        assert_eq!(ink_top, 8 + 14, "{name}: {r:?}");
+    }
+}
+
 /// silx's row layout puts 6 px between the plane widget and the browser label
 /// and between the label and the slider/browser (qtgeom: 202 -> 208, 322 -> 328),
 /// and a label is as wide as its text advance in whole pixels.

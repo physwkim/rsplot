@@ -833,8 +833,6 @@ fn browser_row(
     len: usize,
     play: &mut PlayState,
 ) -> Option<NavAction> {
-    let font = qt_body(ui);
-    let label_top = crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
     let mut action = None;
     let caller_spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, HSLIDER_SPACING);
     // Qt draws Body and Button text at the whole ppem it measures them at.
@@ -851,7 +849,6 @@ fn browser_row(
         action = Some(NavAction::Goto(idx));
     }
     let nav = nav_button_size(ui).y;
-    let label = font_height(ui);
     // silx `FrameBrowser`: a layout of spacing 0.
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -867,11 +864,7 @@ fn browser_row(
         if qt_centred(ui, row, row, |ui| index_edit(ui, &mut edited, len - 1)) {
             action = Some(NavAction::Goto(edited));
         }
-        qt_centred(ui, row, label, |ui| {
-            ui.set_min_width(limits_width(ui, len - 1));
-            ui.add_space(label_top);
-            ui.label(limits_text(len - 1));
-        });
+        row_caption(ui, row, &limits_text(len - 1));
         for (name, nav_action) in [("next", NavAction::Next), ("last", NavAction::Last)] {
             if qt_centred(ui, row, nav, |ui| nav_icon_button(ui, name, "")).clicked() {
                 action = Some(nav_action);
@@ -924,6 +917,22 @@ fn qt_centred<R>(
         add(ui)
     })
     .inner
+}
+
+/// A `QLabel` filling a row `row` tall: as wide as its size hint, the text line
+/// centred on Qt's baseline.
+pub(crate) fn row_caption(ui: &mut egui::Ui, row: f32, text: &str) {
+    let font = qt_body(ui);
+    let width = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text);
+    let top = ((row - font_height(ui)) / 2.0).floor()
+        + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, row), egui::Sense::hover());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, enabled, text));
+    let color = ui.visuals().text_color();
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    ui.painter()
+        .galley(rect.min + egui::vec2(0.0, top), galley, color);
 }
 
 /// `fontMetrics().height()`: the unit Qt derives the browser's sizes from
