@@ -40,6 +40,34 @@ fn open_window() -> egui_kittest::Harness<'static> {
 /// The dialog's content in a 352 x 499 `ui`: silx's `ColormapDialog` client
 /// area.
 fn open_dialog() -> egui_kittest::Harness<'static> {
+    open_dialog_with(None)
+}
+
+/// [`open_dialog`] set in silx's own font, Noto Sans, which Qt's `fc-match`
+/// picks for its 9 pt dialogs; `None` where the face is not installed.
+fn open_noto_dialog() -> Option<egui_kittest::Harness<'static>> {
+    let bytes = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf").ok()?;
+    let mut fonts = rsplot::egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "noto".into(),
+        rsplot::egui::FontData::from_owned(bytes).into(),
+    );
+    for family in [
+        rsplot::egui::FontFamily::Proportional,
+        rsplot::egui::FontFamily::Monospace,
+    ] {
+        fonts
+            .families
+            .entry(family)
+            .or_default()
+            .insert(0, "noto".into());
+    }
+    Some(open_dialog_with(Some(fonts)))
+}
+
+fn open_dialog_with(
+    fonts: Option<rsplot::egui::FontDefinitions>,
+) -> egui_kittest::Harness<'static> {
     let mut cmap = Colormap::viridis(0.0, 1.0);
     let dialog = Rc::new(RefCell::new(ColormapDialog::new().with_colormap(&cmap)));
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
@@ -69,6 +97,15 @@ fn open_dialog() -> egui_kittest::Harness<'static> {
             let mut client_ui = ui.new_child(rsplot::egui::UiBuilder::new().max_rect(client));
             dialog.borrow_mut().ui(&mut client_ui, &mut cmap, &source);
         });
+    if let Some(fonts) = fonts {
+        harness.ctx.set_fonts(fonts);
+        // silx's 9 pt is 12 px.
+        harness.ctx.all_styles_mut(|style| {
+            for font in style.text_styles.values_mut() {
+                font.size = 12.0;
+            }
+        });
+    }
     harness.run();
     harness
 }
@@ -418,10 +455,45 @@ fn min_max_fields(h: &egui_kittest::Harness<'_>) -> [Rect; 2] {
 /// wide and 25 px high.
 #[test]
 fn the_min_and_max_fields_are_140_by_25() {
-    let h = open_dialog();
+    let Some(h) = open_noto_dialog() else {
+        eprintln!("Noto Sans is not installed; skipped");
+        return;
+    };
     for r in min_max_fields(&h) {
         assert_eq!((r.x1 - r.x0, r.y1 - r.y0), (140.0, 25.0), "{r:?}");
     }
+}
+
+/// `QLineEdit::paintEvent` starts the text line `(h - fm.height() + 1) / 2`
+/// below the frame top: with Noto Sans (17 px) in the 25 px `FloatEdit` of the
+/// dump (y=328), the digits' baseline row is 344, 16 below the top.
+#[test]
+fn the_bound_field_digits_sit_on_the_line_edit_baseline() {
+    let Some(mut h) = open_noto_dialog() else {
+        eprintln!("Noto Sans is not installed; skipped");
+        return;
+    };
+    let img = image(&mut h);
+    let field = h
+        .get_all_by_role(rsplot::egui::accesskit::Role::TextInput)
+        .next()
+        .unwrap()
+        .accesskit_node()
+        .raw_bounds()
+        .unwrap();
+    // Right of the auto toggle, inside the frame.
+    let (x0, x1) = ((field.x0 + 27.0) as usize, (field.x1 - 3.0) as usize);
+    let dark = |y: usize| {
+        (x0..x1).any(|x| {
+            let c = img.pixels[y * img.width() + x];
+            u32::from(c.r()) + u32::from(c.g()) + u32::from(c.b()) < 360
+        })
+    };
+    let bottom = (field.y0 as usize + 3..field.y1 as usize - 3)
+        .rev()
+        .find(|&y| dark(y))
+        .unwrap();
+    assert_eq!(bottom, field.y0 as usize + 16, "{field:?}");
 }
 
 /// The `QGridLayout` (column stretch 1:2:1:2:1, fields at their 140 px
@@ -503,7 +575,7 @@ fn the_combos_and_plot_end_at_the_content_edge() {
 
 /// silx's percentile widget is a 42 px high row (slider, ticks, spin box)
 /// under the Scale row (capture: Close 78 px below the mode combo, slider
-/// centre 27 px below it), starting 9 px in from the mode combo's left edge and ending
+/// centre 28 px below it: the 20 px slider at 403..423 under a combo ending at 385), starting 9 px in from the mode combo's left edge and ending
 /// 9 px short of the content edge (the widget's layout margins).
 #[test]
 fn the_percentile_row_aligns_with_the_mode_combo_and_is_42_px_high() {
@@ -520,7 +592,7 @@ fn the_percentile_row_aligns_with_the_mode_combo_and_is_42_px_high() {
     assert_eq!(close.y0 - mode.y1, 79.0, "{close:?} {mode:?}");
     assert_eq!(
         (slider.y0 + slider.y1) / 2.0 - mode.y1,
-        27.0,
+        28.0,
         "{slider:?} {mode:?}"
     );
     // The widget's 9 px layout margins, both sides (qtgeom: widget 186..342,
@@ -580,7 +652,10 @@ fn spin_frame(h: &egui_kittest::Harness<'_>, role_index: usize, up_label: &str) 
 /// 48 px (qtgeom: QSpinBox hint 48 x 26).
 #[test]
 fn the_gamma_spin_is_242_px_wide_and_the_percentile_spin_48() {
-    let h = open_dialog();
+    let Some(h) = open_noto_dialog() else {
+        eprintln!("Noto Sans is not installed; skipped");
+        return;
+    };
     let gamma = spin_frame(&h, 0, "Increase gamma");
     let percentile = spin_frame(&h, 1, "Increase percentile");
     assert_eq!(gamma.x1 - gamma.x0, 242.0, "{gamma:?}");
@@ -588,10 +663,8 @@ fn the_gamma_spin_is_242_px_wide_and_the_percentile_spin_48() {
     // the gamma spin fills it up to the content edge.
     assert_eq!(gamma.x0 - bounds(&h, "Colormap:").x0, 90.0, "{gamma:?}");
     assert_eq!(gamma.x1, bounds(&h, "Close").x1, "{gamma:?}");
-    // Qt's hint is the advance of "100 " + 24; the host face's advance is
-    // 1 px wider than the Sans 9pt capture's.
-    let width = percentile.x1 - percentile.x0;
-    assert!((48.0..=49.0).contains(&width), "{percentile:?}");
+    // Qt's hint is the advance of "100 " + 24.
+    assert_eq!(percentile.x1 - percentile.x0, 48.0, "{percentile:?}");
 }
 
 /// Laid out in silx's 352 x 499 client area, the content keeps the 10 px
@@ -651,7 +724,8 @@ fn the_percentile_slider_draws_a_groove_and_a_handle() {
         .raw_bounds()
         .unwrap();
     let px = |x: f64, y: f64| img.pixels[y.round() as usize * img.width() + x.round() as usize].r();
-    let top = ((r.y0 + r.y1) / 2.0).round() - 3.0;
+    // The groove starts 6 px under the top of the 20 px slider.
+    let top = (r.y0 + 6.0).round();
     let groove: Vec<u8> = (0..6)
         .map(|i| px(r.x0 + 30.0, top + f64::from(i)))
         .collect();
