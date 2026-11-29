@@ -336,35 +336,65 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.set_min_height(height);
+                let bounds = ui.max_rect();
                 frame.show(ui, |ui| {
                     ui.set_width(width - 2.0);
                     ui.set_height(height - 4.0);
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    ui.spacing_mut().interact_size.x = 0.0;
                     ui.horizontal_centered(|ui| {
-                        ui.add_space(5.0);
-                        let widgets = &mut ui.visuals_mut().widgets;
-                        for w in [
-                            &mut widgets.inactive,
-                            &mut widgets.hovered,
-                            &mut widgets.active,
-                        ] {
-                            w.weak_bg_fill = egui::Color32::TRANSPARENT;
-                            w.bg_fill = egui::Color32::TRANSPARENT;
-                            w.bg_stroke = egui::Stroke::NONE;
-                        }
-                        let mut drag = egui::DragValue::new(value).range(range.clone());
-                        if let Some(d) = *decimals {
-                            drag = drag.fixed_decimals(d);
-                        }
-                        if ui
-                            .add(drag)
-                            .labelled_by(*caption)
-                            .on_hover_text(*tooltip)
-                            .changed()
-                        {
-                            changed = true;
-                        }
+                        // Fusion's `SC_SpinBoxEditField`, 3 px inside the box
+                        // and clear of the buttons (qfusionstyle.cpp:2931-2936),
+                        // holds a frameless `QLineEdit` drawing the value in the
+                        // box's font: 2 px in, its line centred.
+                        let edit = egui::Rect::from_min_size(
+                            bounds.min + egui::vec2(3.0, 3.0),
+                            egui::vec2(width - 20.0, height - 6.0),
+                        );
+                        let font = body_text_font(ui);
+                        let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+                        let text_top = line_edit_text_top(edit.height(), font_height)
+                            + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+                        // Left-aligned as the `QLineEdit` (`DragValue`'s
+                        // `TextEdit` takes the layout's alignment).
+                        let layout = egui::Layout::left_to_right(egui::Align::Min)
+                            .with_main_align(egui::Align::Min);
+                        ui.scope_builder(
+                            egui::UiBuilder::new().max_rect(edit).layout(layout),
+                            |ui| {
+                                let style = ui.style_mut();
+                                let text_style = egui::TextStyle::Name("qt_spin_box".into());
+                                style.text_styles.insert(text_style.clone(), font);
+                                style.drag_value_text_style = text_style;
+                                // Bottom-aligned as [`galley_shift`] measures, in
+                                // the button as in the `TextEdit` while typing.
+                                style.override_text_valign = Some(egui::Align::Max);
+                                style.spacing.interact_size = egui::Vec2::ZERO;
+                                style.spacing.button_padding =
+                                    egui::vec2(f32::from(FRAMELESS_LINE_EDIT_TEXT_INSET), text_top);
+                                let widgets = &mut style.visuals.widgets;
+                                for w in [
+                                    &mut widgets.inactive,
+                                    &mut widgets.hovered,
+                                    &mut widgets.active,
+                                ] {
+                                    w.weak_bg_fill = egui::Color32::TRANSPARENT;
+                                    w.bg_fill = egui::Color32::TRANSPARENT;
+                                    w.bg_stroke = egui::Stroke::NONE;
+                                }
+                                let mut drag = egui::DragValue::new(value).range(range.clone());
+                                if let Some(d) = *decimals {
+                                    drag = drag.fixed_decimals(d);
+                                }
+                                if ui
+                                    .add(drag)
+                                    .labelled_by(*caption)
+                                    .on_hover_text(*tooltip)
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            },
+                        );
                         // Fusion's button column: a 1 px separator and a vertical
                         // gradient, 13 px wide, then the arrows over it.
                         let arrow = egui::vec2(13.0, 11.0);
@@ -580,6 +610,78 @@ mod tests {
             }
             assert_eq!(rect.size(), size, "{pt} pt");
         }
+    }
+
+    /// silx's profile `W:` spin box (1-1000, at 1) and what [`spin_box_by`]
+    /// draws for it at `pt` in Noto Sans under Fusion: the box's rect and the
+    /// shapes it painted.
+    fn profile_width_spin_box(pt: f32, typing: bool) -> Option<(egui::Rect, Vec<egui::Shape>)> {
+        use crate::widget::mask_tools::panel_hint_tests::{set_body_pt, with_noto};
+        let out = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
+        let o = out.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(200.0, 60.0))
+            .build_ui(move |ui| {
+                ui.ctx()
+                    .set_visuals(crate::widget::palette::fusion_visuals());
+                let spec = SpinSpec {
+                    range: 1..=1000u16,
+                    decimals: None,
+                    step: |v: u16, up| if up { v + 1 } else { v - 1 },
+                    caption: egui::Id::new("cap"),
+                    tooltip: "Line width in pixels",
+                    up_label: "up",
+                    down_label: "down",
+                };
+                o.set(spin_box_by(ui, &mut 1, &spec).rect);
+            });
+        with_noto(&h.ctx)?;
+        set_body_pt(&h.ctx, pt);
+        h.run();
+        if typing {
+            use egui_kittest::kittest::Queryable;
+            h.get_by_role(egui::accesskit::Role::SpinButton).click();
+            h.run();
+        }
+        let shapes = h.output().shapes.iter().map(|c| c.shape.clone()).collect();
+        Some((out.get(), shapes))
+    }
+
+    /// Fusion's spin box puts its frameless line edit on `SC_SpinBoxEditField`,
+    /// 3 px inside the box (qfusionstyle.cpp:2931-2936), and that line edit
+    /// draws its text `horizontalMargin` 2 px further in, its line centred
+    /// (qlineedit.cpp:1915-1918). Offscreen, the 1-1000 box at Noto 9 and 14
+    /// pt (26 and 35 px high, `fm.height()` 17 and 26, ascent 13 and 20) has
+    /// its text origin at x 5 and its baseline at 18 and 25, in the box's
+    /// font (drawn at the whole ppem, 12 and 19 px), shown or typed in.
+    #[test]
+    fn the_spin_box_text_sits_in_fusions_edit_field() {
+        let mut got = Vec::new();
+        for (pt, typing) in [(9.0, false), (14.0, false), (9.0, true), (14.0, true)] {
+            let Some((rect, shapes)) = profile_width_spin_box(pt, typing) else {
+                return;
+            };
+            for shape in &shapes {
+                if let egui::Shape::Text(t) = shape
+                    && t.galley.text() == "1"
+                {
+                    let row = &t.galley.rows[0];
+                    let baseline = t.pos.y + row.pos.y + row.glyphs[0].pos.y;
+                    let size = t.galley.job.sections[0].format.font_id.size;
+                    got.push((t.pos.x - rect.min.x, baseline - rect.min.y, size));
+                }
+            }
+        }
+        // The same while the value is typed in.
+        assert_eq!(
+            got,
+            [
+                (5.0, 18.0, 12.0),
+                (5.0, 25.0, 19.0),
+                (5.0, 18.0, 12.0),
+                (5.0, 25.0, 19.0)
+            ]
+        );
     }
 
     /// The caption is centred on its row's field whatever the field's height.
