@@ -1186,7 +1186,7 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
     );
     let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
     // Fusion's `QCheckBox` is its text rect's height plus 5 tall (probed 7 to
-    // 14 pt), the box and the text each centred in that, rounded down.
+    // 14 pt), the box centred in that rounded down, the text rounded half up.
     let height = font_height + 5.0;
     let advance = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text);
     let size = vec2(BOX + GAP + advance, height);
@@ -1229,9 +1229,10 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
             ));
         }
         let text_top = rect.min.y
-            + ((height - font_height) / 2.0).floor()
+            + ((height - font_height) / 2.0).round()
             + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
-        painter.galley(pos2(indicator.max.x + GAP, text_top), galley, color);
+        // `QRect::right` is the indicator's last column, one short of `max.x`.
+        painter.galley(pos2(indicator.max.x - 1.0 + GAP, text_top), galley, color);
     }
     response
 }
@@ -2046,7 +2047,10 @@ mod tests {
 
     /// Probed on Qt Fusion at 7, 9, 11 and 14 pt: a `QCheckBox` is the text
     /// rect's height plus 5 tall; its box starts `(H - 14) / 2` and its text
-    /// `(H - fontHeight) / 2` below the top, both rounded down.
+    /// `(H - fontHeight) / 2` below the top: the box rounded down
+    /// (`QRect` arithmetic), the baseline half up (`qpainter.cpp:7425`). The
+    /// label starts at `SE_CheckBoxContents`, the indicator's last column plus
+    /// the 6 px spacing (`qcommonstyle.cpp:2471-2475`).
     #[test]
     fn a_checkbox_places_box_and_text_by_its_qt_height() {
         for px in [9.0_f32, 12.0, 15.0, 19.0] {
@@ -2056,7 +2060,7 @@ mod tests {
                 ..Default::default()
             };
             let mut rect = Rect::NOTHING;
-            let mut want = (0.0, 0.0, 0.0);
+            let mut want = (0.0, 0.0, 0.0, 19.0);
             let mut out = ctx.run_ui(input, |ui| {
                 ui.style_mut()
                     .text_styles
@@ -2067,8 +2071,8 @@ mod tests {
                 want = (
                     h + 5.0,
                     ((h + 5.0 - 14.0) / 2.0).floor(),
-                    ((5.0_f32) / 2.0).floor()
-                        + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font),
+                    3.0 + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font),
+                    19.0,
                 );
             });
             out.textures_delta.clear();
@@ -2081,14 +2085,16 @@ mod tests {
                     _ => None,
                 })
                 .expect("box");
-            let text_top = out
+            let text = out
                 .shapes
                 .iter()
                 .find_map(|s| match &s.shape {
-                    egui::epaint::Shape::Text(t) => Some(t.pos.y),
+                    egui::epaint::Shape::Text(t) => Some(t.pos),
                     _ => None,
                 })
                 .expect("text");
+            assert_eq!(text.x - rect.min.x, want.3, "{px}px text x");
+            let text_top = text.y;
             assert_eq!(box_top - rect.min.y, want.1, "{px}px box");
             assert_eq!(text_top - rect.min.y, want.2, "{px}px text");
         }
