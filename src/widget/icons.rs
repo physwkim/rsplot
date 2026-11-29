@@ -663,12 +663,33 @@ pub(crate) fn popup_icon_button(
     tooltip: &str,
 ) -> egui::Response {
     let response = icon_button(ui, name, checked, enabled, tooltip);
+    paint_menu_indicator(ui, &response, enabled);
+    response
+}
+
+/// [`popup_icon_button`] in a layout rather than a toolbar (silx's
+/// `ProfileOptionToolButton` in a `QHBoxLayout`): a `QToolButton` there is
+/// its 16 px icon plus Fusion's padding, drawn framed. `PM_MenuButtonIndicator`
+/// only widens a `MenuButtonPopup` button, so an `InstantPopup` one keeps that
+/// size and the arrow sits in its corner.
+pub(crate) fn framed_popup_icon_button(
+    ui: &mut Ui,
+    name: &'static str,
+    checked: bool,
+    enabled: bool,
+    tooltip: &str,
+) -> egui::Response {
+    let response = framed_icon_button(ui, name, checked, enabled, tooltip);
+    paint_menu_indicator(ui, &response, enabled);
+    response
+}
+
+fn paint_menu_indicator(ui: &Ui, response: &egui::Response, enabled: bool) {
     if ui.is_rect_visible(response.rect) {
         let cell = response.rect.max - vec2(8.0, 8.0);
         let color = fusion_text_color(ui, enabled && ui.is_enabled());
         paint_down_arrow(ui, egui::pos2(cell.x + 3.0, cell.y + 1.0), 6.0, color);
     }
-    response
 }
 
 /// The arrow of a Fusion `QComboBox`, `base` being the middle of its top edge.
