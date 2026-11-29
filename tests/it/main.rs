@@ -199,6 +199,7 @@ mod set_limits_keep_aspect;
 mod shape_fill_hatch_render;
 mod shape_overlay_flag;
 mod stack_profile_window;
+mod stack_view_axes_label_row;
 mod stack_view_axis_labels;
 mod stack_view_colormap_owner;
 mod stack_view_control_row;
