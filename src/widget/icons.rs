@@ -1524,7 +1524,7 @@ fn scroll_bar(
     (offset, max, view, content): (f32, f32, f32, f32),
     step: f32,
 ) -> f32 {
-    use fusion_paint::SliderState;
+    use fusion_paint::ControlState;
     let along = |v: egui::Vec2| if horizontal { v.x } else { v.y };
     let span = |from: f32, to: f32| {
         if horizontal {
@@ -1541,7 +1541,6 @@ fn scroll_bar(
     };
     let length = along(bar.size());
     let track_len = (length - 2.0 * SCROLL_BAR).max(0.0);
-    let bg = ui.visuals().panel_fill;
     let id = ui.id().with(("fusion_scroll_bar", horizontal));
     let track = ui.interact(
         span(SCROLL_BAR, length - SCROLL_BAR),
@@ -1575,7 +1574,7 @@ fn scroll_bar(
         let rel = along(p - track.rect.min);
         (handle_at..handle_at + handle_len).contains(&rel)
     };
-    // Which sub control the button went down on, kept until it is released.
+    // Whether the track was pressed on the slider, kept until it is released.
     let held_id = id.with("held_on_slider");
     let held = if track.is_pointer_button_down_on() {
         let now = track.interact_pointer_pos().is_some_and(on_handle);
@@ -1584,10 +1583,10 @@ fn scroll_bar(
         ui.data_mut(|d| d.remove_temp::<bool>(held_id));
         None
     };
-    let state = match held {
-        Some(true) => SliderState::Pressed,
-        None if track.hover_pos().is_some_and(on_handle) => SliderState::Hovered,
-        _ => SliderState::Normal,
+    let slider_state = match held {
+        Some(true) => ControlState::Pressed,
+        None if track.hover_pos().is_some_and(on_handle) => ControlState::Hovered,
+        _ => ControlState::Normal,
     };
     let mut offset = offset;
     if max > 0.0 && travel > 0.0 {
@@ -1607,98 +1606,43 @@ fn scroll_bar(
             offset += page;
         }
     }
-    let mut arrow = |ui: &mut Ui, from: f32, to: f32, dir: f32| {
-        let rect = span(from, to);
-        let r = ui.interact(rect, id.with(from.to_bits()), egui::Sense::click());
-        if r.clicked() && max > 0.0 {
-            offset += dir * step;
-        }
-        let painter = ui.painter();
-        // The side next to the area frame (bottom of a horizontal bar, right
-        // of a vertical one) is the frame's own line, not a second outline.
-        let inner = Rect::from_min_max(rect.min + vec2(1.0, 1.0), rect.max);
-        painter.add(vertical_gradient_along(
-            inner,
-            horizontal,
-            scaled(bg, 253, 239),
-            scaled(bg, 236, 239),
-        ));
-        let outline = scaled(bg, 171, 239);
-        let outline = Color32::from_rgba_unmultiplied(outline.r(), outline.g(), outline.b(), 180);
-        let (min, max) = (rect.min, rect.max);
-        let sides = if horizontal {
-            [
-                (min, pos2(max.x, min.y + 1.0)),
-                (min, pos2(min.x + 1.0, max.y)),
-                (pos2(max.x - 1.0, min.y), max),
-            ]
-        } else {
-            [
-                (min, pos2(min.x + 1.0, max.y)),
-                (min, pos2(max.x, min.y + 1.0)),
-                (pos2(min.x, max.y - 1.0), max),
-            ]
-        };
-        for (from, to) in sides {
-            painter.rect_filled(Rect::from_min_max(from, to), 0.0, outline);
-        }
-        let c = Rect::from_min_max(min + vec2(1.0, 1.0), max).center();
-        let c = pos2((c.x + 0.5).floor(), (c.y + 0.5).floor());
-        // 4 deep, 8 across the base.
-        let (tip, a, b) = match (horizontal, dir < 0.0) {
-            (true, true) => (vec2(-2.0, 0.0), vec2(2.0, -4.0), vec2(2.0, 4.0)),
-            (true, false) => (vec2(2.0, 0.0), vec2(-2.0, -4.0), vec2(-2.0, 4.0)),
-            (false, true) => (vec2(0.0, -2.0), vec2(-4.0, 2.0), vec2(4.0, 2.0)),
-            (false, false) => (vec2(0.0, 2.0), vec2(-4.0, -2.0), vec2(4.0, -2.0)),
-        };
-        painter.add(egui::Shape::convex_polygon(
-            vec![c + tip, c + a, c + b],
-            Color32::from_gray(92),
-            egui::Stroke::NONE,
-        ));
-    };
-    let groove = track.rect;
+    let buttons =
+        [(0.0, SCROLL_BAR, -1.0), (length - SCROLL_BAR, length, 1.0)].map(|(from, to, dir)| {
+            let r = ui.interact(
+                span(from, to),
+                id.with(from.to_bits()),
+                egui::Sense::click(),
+            );
+            if r.clicked() && max > 0.0 {
+                offset += dir * step;
+            }
+            if r.is_pointer_button_down_on() {
+                ControlState::Pressed
+            } else if r.hovered() {
+                ControlState::Hovered
+            } else {
+                ControlState::Normal
+            }
+        });
     let rgb = |c: Color32| [c.r(), c.g(), c.b()];
-    let palette = fusion_paint::ScrollBarPalette {
-        window: rgb(bg),
-        button: rgb(bg),
-        base: rgb(ui.visuals().extreme_bg_color),
-    };
-    // The end buttons, drawn after, cover what the slider's outline reaches
-    // into them.
-    let slider = Some((handle_at as i64, handle_len as i64, state));
-    let (width, pixels) = fusion_paint::scroll_bar_groove_pixels(
-        palette,
-        horizontal,
-        along(groove.size()).round() as usize,
-        slider,
+    let window = rgb(ui.visuals().panel_fill);
+    let (width, pixels) = fusion_paint::scroll_bar_pixels(
+        fusion_paint::ScrollBarPalette {
+            window,
+            button: window,
+            base: rgb(ui.visuals().extreme_bg_color),
+            window_text: rgb(ui.visuals().text_color()),
+        },
+        fusion_paint::ScrollBarOption {
+            horizontal,
+            length: length.round() as usize,
+            slider: (handle_at as i64, handle_len as i64, slider_state),
+            buttons,
+        },
     );
     ui.painter()
-        .add(fusion_paint::pixel_grid_shape(groove.min, width, &pixels));
-    arrow(ui, 0.0, SCROLL_BAR, -1.0);
-    arrow(ui, length - SCROLL_BAR, length, 1.0);
-    (offset).clamp(0.0, max.max(0.0))
-}
-
-/// A gradient across `rect`'s thickness: top to bottom for a horizontal bar,
-/// left to right for a vertical one.
-fn vertical_gradient_along(
-    rect: Rect,
-    horizontal: bool,
-    first: Color32,
-    last: Color32,
-) -> egui::Shape {
-    if horizontal {
-        return vertical_gradient(rect, first, last);
-    }
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(rect.left_top(), first);
-    mesh.colored_vertex(rect.right_top(), last);
-    mesh.colored_vertex(rect.right_bottom(), last);
-    mesh.colored_vertex(rect.left_bottom(), first);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    egui::Shape::mesh(mesh)
+        .add(fusion_paint::pixel_grid_shape(bar.min, width, &pixels));
+    offset.clamp(0.0, max.max(0.0))
 }
 
 /// An icon button when silx shows an icon for this action, else the text
@@ -2758,6 +2702,102 @@ mod tests {
         assert_eq!([at(38.5), at(45.5)], [250, 230]);
     }
 
+    /// `drawUpDown` (`qfusionstyle.cpp:2112`): the end buttons as Qt renders
+    /// them at the top, hovered and held, and the arrow of the bottom one,
+    /// transposed on a horizontal bar. Dark is Window 53, black arrows.
+    #[test]
+    fn a_scroll_bar_has_qts_end_buttons() {
+        #[rustfmt::skip]
+        let light_normal = [
+            (1, [177, 237, 243, 243, 242, 242, 241, 240, 240, 239, 239, 238, 237, 232]),
+            (2, [177, 243, 253, 252, 251, 250, 249, 247, 246, 245, 244, 243, 242, 236]),
+            (7, [177, 243, 253, 252, 251, 250, 171, 92, 92, 168, 244, 243, 242, 236]),
+            (9, [177, 243, 253, 252, 172, 93, 93, 92, 92, 91, 91, 167, 242, 236]),
+            (14, [178, 185, 186, 186, 186, 186, 186, 186, 186, 186, 186, 186, 186, 185]),
+            (86, [178, 188, 189, 189, 189, 189, 189, 189, 189, 189, 189, 189, 188, 187]),
+            (92, [177, 243, 253, 252, 172, 93, 93, 92, 92, 91, 91, 167, 242, 236]),
+        ];
+        #[rustfmt::skip]
+        let light_hover = [
+            (1, [177, 236, 241, 241, 241, 241, 241, 241, 240, 240, 240, 240, 239, 232]),
+            (7, [177, 241, 249, 249, 249, 248, 170, 92, 92, 170, 247, 246, 246, 237]),
+        ];
+        #[rustfmt::skip]
+        let light_pressed = [
+            (1, [177, 234, 237, 237, 237, 237, 237, 237, 237, 237, 237, 237, 237, 232]),
+            (7, [177, 237, 241, 241, 241, 241, 165, 90, 90, 165, 241, 241, 241, 236]),
+        ];
+        #[rustfmt::skip]
+        let dark_normal = [
+            (1, [40, 87, 88, 88, 88, 88, 88, 87, 87, 87, 87, 87, 87, 87]),
+            (7, [40, 89, 68, 68, 68, 67, 46, 25, 25, 45, 65, 65, 64, 87]),
+        ];
+        let rest = vec![];
+        for (window, horizontal, pointer, rows) in [
+            (239, false, 0, &light_normal[..]),
+            (239, true, 0, &light_normal[..]),
+            (239, false, 1, &light_hover[..]),
+            (239, false, 2, &light_pressed[..]),
+            (53, false, 0, &dark_normal[..]),
+        ] {
+            let ctx = Context::default();
+            let mut vis = egui::Visuals::light();
+            vis.panel_fill = Color32::from_gray(window);
+            vis.extreme_bg_color = Color32::from_gray(if window == 239 { 255 } else { 42 });
+            vis.override_text_color = Some(Color32::BLACK);
+            ctx.set_visuals(vis);
+            let size = if horizontal {
+                vec2(100.0, 14.0)
+            } else {
+                vec2(14.0, 100.0)
+            };
+            let bar = Rect::from_min_size(pos2(50.0, 50.0), size);
+            let on = bar.min + vec2(7.0, 5.0);
+            let held = egui::Event::PointerButton {
+                pos: on,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            };
+            let steps = match pointer {
+                0 => vec![rest.clone(); 2],
+                1 => vec![vec![], vec![egui::Event::PointerMoved(on)], vec![]],
+                _ => vec![
+                    vec![],
+                    vec![egui::Event::PointerMoved(on)],
+                    vec![held],
+                    vec![],
+                ],
+            };
+            let mut shapes = Vec::new();
+            for events in steps {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 300.0))),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    scroll_bar(ui, bar, horizontal, (10.0, 60.0, 40.0, 100.0), 1.0);
+                });
+                out.textures_delta.clear();
+                shapes = out.shapes;
+            }
+            for &(along, expect) in rows {
+                let got: [u8; 14] = std::array::from_fn(|t| {
+                    let (a, t) = (along as f32 + 0.5, t as f32 + 0.5);
+                    let p = if horizontal { vec2(a, t) } else { vec2(t, a) };
+                    painted_at(&shapes, bar.min + p).r()
+                });
+                // The raster engine rounds an antialiased or fixed-point span
+                // one level apart between the two orientations.
+                assert!(
+                    (0..14).all(|t| got[t].abs_diff(expect[t]) <= 1),
+                    "window {window}, horizontal {horizontal}, pointer {pointer}, line {along}: {got:?} != {expect:?}"
+                );
+            }
+        }
+    }
+
     /// The opaque colour of the topmost rect or colored mesh quad at `p`.
     fn painted_at(shapes: &[egui::epaint::ClippedShape], p: egui::Pos2) -> Color32 {
         shapes
@@ -2840,22 +2880,22 @@ mod tests {
             // Where the bar's third pixel row has the slider outline's 192.
             // The bar appears one frame after the content overflows.
             let outline = Color32::from_gray(192);
-            let groove = out.shapes.iter().find_map(|c| match &c.shape {
+            let bar = out.shapes.iter().find_map(|c| match &c.shape {
                 egui::Shape::Mesh(m) => {
                     Some(m.calc_bounds()).filter(|r| r.height() == SCROLL_BAR && r.width() > 100.0)
                 }
                 _ => None,
             });
-            if let Some(groove) = groove {
-                let end = (0..groove.width() as usize)
+            if let Some(bar) = bar {
+                let end = (SCROLL_BAR as usize..(bar.width() - SCROLL_BAR) as usize)
                     .rev()
                     .find(|&x| {
-                        let p = groove.min + vec2(x as f32 + 0.5, 2.5);
+                        let p = bar.min + vec2(x as f32 + 0.5, 2.5);
                         painted_at(&out.shapes, p) == outline
                     })
                     .expect("the outline past the slider's end");
                 // The slider rests at 0, its first outline under the button.
-                thumb = end as f32 + 2.0;
+                thumb = end as f32 + 2.0 - SCROLL_BAR;
             }
         }
         // Track: 403 px frame less two 14 px buttons. Fusion outlines the slider
