@@ -9758,7 +9758,18 @@ impl PlotWidget {
     /// `ImageView`) set this `false` on their internal image plot so the
     /// colorbar is not drawn twice.
     pub fn set_show_colorbar(&mut self, show: bool) {
+        let appears = show && !self.show_colorbar();
         self.backend.plot_mut().show_colorbar = show;
+        if appears {
+            // silx `ColorBarWidget._connectPlot` on show (ColorBar.py:123-137):
+            // with no active item it is back on the plot default.
+            if self.active.image.is_none() && self.active.scatter.is_none() {
+                let colormap = self.default_colormap.resolved(&[]);
+                self.backend.set_colorbar_source(None, Some(colormap));
+            } else {
+                self.sync_colorbar_source();
+            }
+        }
     }
 
     /// Whether the colorbar is the interactive pyqtgraph-style histogram colorbar

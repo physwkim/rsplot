@@ -231,3 +231,25 @@ fn a_colorbar_without_an_item_spans_the_normalization_default_range() {
     assert_eq!((bar.vmin, bar.vmax), (1.0, 10.0));
     assert!(bar.vmin_auto && bar.vmax_auto);
 }
+
+#[test]
+fn showing_the_colorbar_again_syncs_it_with_the_plot_default() {
+    // silx `_connectPlot` (ColorBar.py:123-137): no active item shows the
+    // default colormap, whatever the bar held when it was hidden.
+    let (mut h, plot) = shown();
+    let img =
+        plot.borrow_mut()
+            .add_image(1, 1, &[0.0], Colormap::new(ColormapName::Viridis, 0.0, 1.0));
+    plot.borrow_mut().remove(img);
+    h.run();
+    assert!(plot.borrow().colorbar_colormap().is_none());
+    plot.borrow_mut().set_show_colorbar(false);
+    plot.borrow_mut().set_show_colorbar(true);
+    h.run();
+    let p = plot.borrow();
+    assert_eq!(
+        p.colorbar_colormap().unwrap().name(),
+        Some("gray".to_owned())
+    );
+    assert!(!p.colorbar_is_empty());
+}
