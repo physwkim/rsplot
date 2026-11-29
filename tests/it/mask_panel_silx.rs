@@ -522,9 +522,9 @@ fn display_slider_handle_is_a_14_px_white_rounded_box() {
     );
 }
 
-/// silx's group frames sit 10 px from the dock contents' left edge and 10 px
-/// from the right one (measured on silx's 1000 px window: strokes at x = 780
-/// and 990 for a dock whose title buttons end at 995).
+/// silx's group frames sit 9 px from the dock contents' left edge and 10 px
+/// from the right one (qtgeom: group x=9 w=212 in the 230 px MaskToolsWidget,
+/// whose layout margins are 9; the right stroke is the group's last pixel).
 #[test]
 fn group_frames_keep_silx_insets_in_the_dock() {
     let (mut h, _) = plot2d();
@@ -541,7 +541,7 @@ fn group_frames_keep_silx_insets_in_the_dock() {
         .collect();
     assert_eq!(
         (cols[0], *cols.last().unwrap()),
-        (right_edge - 230.0 + 10.0, right_edge - 10.0),
+        (right_edge - 230.0 + 9.0, right_edge - 10.0),
         "{cols:?}"
     );
 }

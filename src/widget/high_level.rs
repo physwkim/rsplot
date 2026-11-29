@@ -13681,7 +13681,7 @@ impl Plot2D {
             id,
             "Mask",
             None,
-            egui::vec2(crate::widget::mask_tools::panel_width_hint(), 0.0),
+            crate::widget::mask_tools::panel_hint(),
             |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     crate::widget::mask_tools::panel_margins(ui, |ui| {
