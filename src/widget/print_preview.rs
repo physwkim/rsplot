@@ -10,8 +10,8 @@
 //! [`PrintPreview::add_plot_image`] (or [`PrintPreview::add_image`] at its own size). Each item can be dragged to reposition and
 //! resized from its bottom-right handle (keep-aspect by default, silx
 //! `_GraphicsResizeRectItem`); a toolbar offers Clear All, Remove,
-//! Zoom +/- (silx `_zoomPlus`/`_zoomMinus`), a per-item keep-aspect toggle, and
-//! Save Page.
+//! Zoom +/- (silx `_zoomPlus`/`_zoomMinus`), Save Page, and a Setup menu with
+//! the paper size, orientation and a per-item keep-aspect toggle.
 //!
 //! Deviation: silx's final step renders the scene to a `QPrinter` (a native
 //! print dialog + device). That OS print path is not portable, so the no-dep
@@ -20,11 +20,13 @@
 //! path. System-printer submission stays with the separate
 //! [`crate::widget::print_dialog::PrintDialog`] (silx `PrintAction`).
 
-use crate::widget::palette::FusionEnabled;
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 
 use crate::widget::detached::{DetachedWindow, show_detached};
+use crate::widget::icons::{fusion_scroll_area, push_button, push_button_width};
+use crate::widget::palette::FusionEnabled;
 use crate::widget::print_dialog::{PrintGeometry, print_view_box};
+use crate::widget::qt_font_metrics::{text_font, text_width};
 
 /// Comment-text alignment under a page item (silx `commentPosition`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -77,6 +79,12 @@ const MIN_ITEM_SIZE: f32 = 16.0;
 const RESIZE_HANDLE: f32 = 40.0;
 /// A4 portrait at 96 dpi — the default page (silx uses the live `QPrinter` page).
 const DEFAULT_PAGE: Vec2 = vec2(794.0, 1123.0);
+/// Height of silx's `QStatusBar`.
+const STATUS_BAR: f32 = 22.0;
+/// The area silx `_updatePrinter` fits the page in: the viewport of a
+/// `QGraphicsView` not laid out yet (640x480 less its frame and scroll bar
+/// reserve, 624x464), less `fitInView`'s 2 px margin on each side.
+const FIT_AREA: Vec2 = vec2(620.0, 460.0);
 
 /// Resize `rect` by a bottom-right-handle drag of `delta` (page units), keeping
 /// the top-left corner fixed. Faithful to silx `_GraphicsResizeRectItem`: with
@@ -101,6 +109,37 @@ pub fn resize_item_rect(rect: Rect, delta: Vec2, keep_ratio: bool) -> Rect {
         (w + delta.x, h + delta.y)
     };
     Rect::from_min_size(rect.min, vec2(nw.max(MIN_ITEM_SIZE), nh.max(MIN_ITEM_SIZE)))
+}
+
+/// silx `fitInView(page, KeepAspectRatio)` in [`FIT_AREA`].
+fn fit_scale(page: Vec2) -> f32 {
+    (FIT_AREA / page).min_elem()
+}
+
+/// The page item's outline: `QPen`'s default 1 unit of black along `page`'s
+/// edges. Qt's aliased raster draws a pen thinner than a pixel one pixel wide
+/// with the width as its opacity.
+fn page_outline(page: Rect, scale: f32) -> egui::Shape {
+    let width = scale.round().max(1.0);
+    let color = Color32::from_black_alpha((scale.min(1.0) * 255.0).round() as u8);
+    let outer = Rect::from_min_size(page.min, page.size() + Vec2::splat(width));
+    let inner = outer.shrink(width);
+    let mut mesh = egui::Mesh::default();
+    for side in [
+        Rect::from_min_max(outer.min, pos2(outer.max.x, inner.min.y)),
+        Rect::from_min_max(pos2(outer.min.x, inner.max.y), outer.max),
+        Rect::from_min_max(
+            pos2(outer.min.x, inner.min.y),
+            pos2(inner.min.x, inner.max.y),
+        ),
+        Rect::from_min_max(
+            pos2(inner.max.x, inner.min.y),
+            pos2(outer.max.x, inner.max.y),
+        ),
+    ] {
+        mesh.add_colored_rect(side, color);
+    }
+    mesh.into()
 }
 
 /// `geometry`'s view box on `page` for an image of pixel size `img`.
@@ -191,12 +230,66 @@ struct Drag {
     kind: DragKind,
 }
 
+/// Which silx method placed an item, deciding where its texts go.
+#[derive(Clone, Copy)]
+enum TextLayout {
+    /// silx `addPixmap`: page-sized text outside the pixmap.
+    Pixmap,
+    /// silx `addSvgItem`: text scaled with the item's width.
+    Svg,
+}
+
+/// silx's text items: the 9 pt application font in px at 96 dpi, and the
+/// `QTextDocument` margin around it.
+const TEXT_PX: f32 = 12.0;
+const TEXT_MARGIN: f32 = 4.0;
+
+/// The width of `text`'s widest line in the 12 px font.
+fn text_block_width(ctx: &egui::Context, text: &str) -> f32 {
+    let font = egui::FontId::proportional(TEXT_PX);
+    text.lines()
+        .map(|line| text_width(ctx, &font, line))
+        .fold(0.0, f32::max)
+}
+
+/// Paint `text` in page units: its block's top-left corner at `at`, `scale`
+/// times 12 px, on a view zoomed by `view_scale`, lines aligned by `align`
+/// (0 left, 1 right). Returns the block's size in page units.
+fn paint_page_text(
+    painter: &egui::Painter,
+    to_screen: impl Fn(Pos2) -> Pos2,
+    (at, scale, view_scale): (Pos2, f32, f32),
+    text: &str,
+    align: f32,
+) -> Vec2 {
+    let ctx = painter.ctx();
+    let font = text_font(
+        ctx,
+        &egui::FontId::proportional(TEXT_PX * scale * view_scale),
+    );
+    let lines: Vec<_> = text
+        .lines()
+        .map(|line| painter.layout_no_wrap(line.to_owned(), font.clone(), Color32::BLACK))
+        .collect();
+    let width = lines.iter().map(|g| g.size().x).fold(0.0, f32::max);
+    let mut y = 0.0;
+    for galley in lines {
+        let x = (width - galley.size().x) * align;
+        let height = galley.size().y;
+        painter.galley(to_screen(at) + vec2(x, y), galley, Color32::BLACK);
+        y += height;
+    }
+    vec2(width, y) / view_scale
+}
+
 /// One placed snapshot on the page: its source pixels + current page rectangle.
 struct PageItem {
     /// Source pixel dimensions (defines the aspect ratio).
     orig: Vec2,
     /// Current rectangle in page coordinates (after moves/resizes).
     rect: Rect,
+    /// Where the texts go.
+    layout: TextLayout,
     /// Preserve aspect ratio on resize (silx `keepRatio`).
     keep_ratio: bool,
     /// Title drawn (centered) above the item.
@@ -231,6 +324,10 @@ pub struct PrintPreview {
     hovered_handle: Option<usize>,
     /// On-screen zoom of the page view (silx `_viewScale`).
     view_scale: f32,
+    /// The file the page was last saved to (silx `printer.outputFileName()`).
+    output_file: Option<std::path::PathBuf>,
+    /// Scroll the view to the page's centre on the next draw (`fitInView`).
+    recentre: bool,
     /// Whether the window is open.
     open: bool,
     /// The egui pass [`Self::show`] last drew in.
@@ -259,6 +356,7 @@ impl PageItem {
         Some(Self {
             orig: vec2(width as f32, height as f32),
             rect,
+            layout: TextLayout::Pixmap,
             keep_ratio: true,
             title,
             comment,
@@ -287,10 +385,12 @@ impl PrintPreview {
             items: Vec::new(),
             selected: None,
             hovered_handle: None,
-            view_scale: 0.5,
+            view_scale: fit_scale(DEFAULT_PAGE),
+            output_file: None,
+            recentre: true,
             open: false,
             last_shown_pass: None,
-            win: DetachedWindow::new(egui::Id::new("rsplot_print_preview"), vec2(480.0, 640.0)),
+            win: DetachedWindow::new(egui::Id::new("rsplot_print_preview"), vec2(560.0, 500.0)),
             drag: None,
             to_be_cleared: false,
         }
@@ -298,14 +398,16 @@ impl PrintPreview {
 
     /// Use a custom page size in pixels (default A4 portrait @96 dpi).
     pub fn with_page_size(mut self, width: u32, height: u32) -> Self {
-        self.page_size = vec2(width.max(1) as f32, height.max(1) as f32);
+        self.set_page_size(width, height);
         self
     }
 
     /// Change the page (silx `_updatePrinter` after a printer setup); placed
-    /// items keep their rectangles.
+    /// items keep their rectangles and the view is fitted to the new page.
     pub fn set_page_size(&mut self, width: u32, height: u32) {
         self.page_size = vec2(width.max(1) as f32, height.max(1) as f32);
+        self.view_scale = fit_scale(self.page_size);
+        self.recentre = true;
     }
 
     /// Whether the window is currently open.
@@ -350,7 +452,7 @@ impl PrintPreview {
         comment: impl Into<String>,
         comment_pos: CommentPosition,
     ) {
-        let rect = Rect::from_min_size(pos2(21.0, 41.0), vec2(width as f32, height as f32));
+        let rect = Rect::from_min_size(pos2(20.0, 40.0), vec2(width as f32, height as f32));
         self.push_item(PageItem::new(
             rgba,
             (width, height),
@@ -375,6 +477,7 @@ impl PrintPreview {
         let rect = placement(geometry, self.page_size, vec2(width as f32, height as f32))?;
         let mut item = PageItem::new(rgba, (width, height), rect, (title, comment, comment_pos));
         if let Some(item) = item.as_mut() {
+            item.layout = TextLayout::Svg;
             item.keep_ratio = geometry.keep_aspect_ratio;
         }
         self.push_item(item);
@@ -466,6 +569,7 @@ impl PrintPreview {
             .take_page_png()
             .map_err(|e| std::io::Error::other(e.to_string()))?;
         std::fs::write(path, png)?;
+        self.output_file = Some(path.to_owned());
         self.open = false;
         self.to_be_cleared = true;
         Ok(())
@@ -516,102 +620,137 @@ impl PrintPreview {
 
     /// Toolbar + page view, rendered into the detached window's `ui`.
     fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            if ui
-                .button("Hide")
-                .on_hover_text("Hide print preview dialog")
-                .clicked()
-            {
-                self.set_open(false);
-            }
-            if ui
-                .button("Clear All")
-                .on_hover_text("Remove all items")
-                .clicked()
-            {
-                self.clear_all();
-            }
-            let has_sel = self.selected.is_some();
-            if ui
-                .fusion_enabled(has_sel, egui::Button::new("Remove"))
-                .on_hover_text("Remove selected item (use left click to select)")
-                .clicked()
-            {
-                self.remove_selected();
-            }
-            ui.separator();
-            if ui.button("Zoom +").clicked() {
-                self.zoom_in();
-            }
-            if ui.button("Zoom -").clicked() {
-                self.zoom_out();
-            }
-            ui.separator();
-            // Page setup (silx "Setup" button).
-            let (pw, ph) = self.page_size();
-            let mut landscape = pw > ph;
-            let current = PagePreset::ALL
-                .into_iter()
-                .find(|p| p.size_px(landscape) == (pw, ph));
-            let mut chosen = None;
-            egui::ComboBox::from_id_salt("print_preview_page")
-                .selected_text(current.map_or("Custom", PagePreset::label))
-                .show_ui(ui, |ui| {
-                    for p in PagePreset::ALL {
-                        if ui.selectable_label(current == Some(p), p.label()).clicked() {
-                            chosen = Some(p);
-                        }
-                    }
-                });
-            let flipped = ui.checkbox(&mut landscape, "Landscape").changed();
-            if let Some(p) = chosen.or(if flipped { current } else { None }) {
-                let (w, h) = p.size_px(landscape);
-                self.set_page_size(w, h);
-            } else if flipped {
-                self.set_page_size(ph, pw);
-            }
-            ui.separator();
-            // Per-item keep-aspect toggle (silx PrintGeometryDialog keepAspectRatio).
-            let mut keep = self
-                .selected
-                .and_then(|i| self.items.get(i))
-                .map(|it| it.keep_ratio)
-                .unwrap_or(true);
-            if ui
-                .fusion_enabled(has_sel, egui::Checkbox::new(&mut keep, "Keep aspect"))
-                .changed()
-                && let Some(i) = self.selected
-                && let Some(it) = self.items.get_mut(i)
-            {
-                it.keep_ratio = keep;
-            }
-            ui.separator();
-            if ui
-                .button("Save Page…")
-                .on_hover_text("Save the arranged page as PNG")
-                .clicked()
-            {
-                let _ = self.save_page_dialog();
-            }
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.horizontal(|ui| self.toolbar_ui(ui));
+        let size = ui.available_size() - vec2(0.0, STATUS_BAR);
+        // silx's `QGraphicsView`; the page is centred in the width inside the
+        // frame even when a vertical scroll bar narrows the viewport.
+        fusion_scroll_area(ui, "print_preview_view", size, None, |ui| {
+            self.page_ui(ui, size.x - 2.0)
         });
-        ui.separator();
-        egui::ScrollArea::both().show(ui, |ui| self.page_ui(ui));
+        self.status_ui(ui);
     }
 
-    /// The page area: backdrop, white page, items, and pointer interaction.
-    fn page_ui(&mut self, ui: &mut egui::Ui) {
-        let view = self.page_size * self.view_scale;
-        let (resp, painter) = ui.allocate_painter(view, egui::Sense::click_and_drag());
-        let origin = resp.rect.min;
-        let scale = self.view_scale;
-        let to_screen = |p: Pos2| origin + (p.to_vec2() * scale);
+    /// silx `_buildStatusBar`: the label naming the print output, here the
+    /// last saved file.
+    fn status_ui(&self, ui: &mut egui::Ui) {
+        let (bar, _) =
+            ui.allocate_exact_size(vec2(ui.available_width(), STATUS_BAR), egui::Sense::hover());
+        if let Some(path) = &self.output_file {
+            let label = Rect::from_min_max(bar.min + vec2(2.0, 3.0), bar.max);
+            ui.new_child(egui::UiBuilder::new().max_rect(label))
+                .label(format!("File:{}", path.display()));
+        }
+    }
 
-        painter.rect_filled(resp.rect, egui::CornerRadius::ZERO, Color32::from_gray(150));
-        painter.rect_filled(
-            Rect::from_min_size(origin, view),
-            egui::CornerRadius::ZERO,
-            Color32::WHITE,
+    /// silx `_buildToolbar`: `QPushButton`s without spacing, the zoom pair at
+    /// the right edge. "Save…" (Save Page) stands where silx has "Print".
+    fn toolbar_ui(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let button = |ui: &mut egui::Ui, text| push_button(ui, text, None, false, false);
+        // A QDialog opens with its first push button as the default one.
+        if push_button(ui, "Hide", None, false, true)
+            .on_hover_text("Hide print preview dialog")
+            .clicked()
+        {
+            self.set_open(false);
+        }
+        if button(ui, "Save…")
+            .on_hover_text("Save the arranged page as PNG")
+            .clicked()
+        {
+            let _ = self.save_page_dialog();
+        }
+        if button(ui, "Clear All")
+            .on_hover_text("Remove all items")
+            .clicked()
+        {
+            self.clear_all();
+        }
+        let remove =
+            button(ui, "Remove").on_hover_text("Remove selected item (use left click to select)");
+        if remove.clicked() {
+            self.remove_selected();
+        }
+        let setup = button(ui, "Setup").on_hover_text("Select the page size and orientation");
+        egui::Popup::menu(&setup).show(|ui| self.setup_ui(ui));
+        ui.add_space((ui.available_width() - 2.0 * push_button_width(0.0)).max(0.0));
+        if button(ui, "Zoom +").clicked() {
+            self.zoom_in();
+        }
+        if button(ui, "Zoom -").clicked() {
+            self.zoom_out();
+        }
+    }
+
+    /// The Setup menu: paper and orientation (silx opens a printer dialog)
+    /// and the selected item's keep-aspect flag (silx `PrintGeometryDialog`
+    /// keepAspectRatio).
+    fn setup_ui(&mut self, ui: &mut egui::Ui) {
+        let (pw, ph) = self.page_size();
+        let mut landscape = pw > ph;
+        let current = PagePreset::ALL
+            .into_iter()
+            .find(|p| p.size_px(landscape) == (pw, ph));
+        let mut chosen = None;
+        for p in PagePreset::ALL {
+            if ui.selectable_label(current == Some(p), p.label()).clicked() {
+                chosen = Some(p);
+            }
+        }
+        let flipped = ui.checkbox(&mut landscape, "Landscape").changed();
+        if let Some(p) = chosen.or(if flipped { current } else { None }) {
+            let (w, h) = p.size_px(landscape);
+            self.set_page_size(w, h);
+        } else if flipped {
+            self.set_page_size(ph, pw);
+        }
+        ui.separator();
+        let has_sel = self.selected.is_some();
+        let mut keep = self
+            .selected
+            .and_then(|i| self.items.get(i))
+            .map(|it| it.keep_ratio)
+            .unwrap_or(true);
+        if ui
+            .fusion_enabled(has_sel, egui::Checkbox::new(&mut keep, "Keep aspect"))
+            .changed()
+            && let Some(i) = self.selected
+            && let Some(it) = self.items.get_mut(i)
+        {
+            it.keep_ratio = keep;
+        }
+    }
+
+    /// The page area: backdrop, page, items, and pointer interaction.
+    fn page_ui(&mut self, ui: &mut egui::Ui, frame_width: f32) {
+        let scale = self.view_scale;
+        let view = (self.page_size * scale).round();
+        let port = ui.available_size().floor();
+        let (resp, painter) = ui.allocate_painter(
+            (view + Vec2::splat(1.0)).max(port),
+            egui::Sense::click_and_drag(),
         );
+        let margin = vec2(
+            ((frame_width - view.x) / 2.0).min(port.x - view.x),
+            (port.y - view.y) / 2.0,
+        );
+        let origin = resp.rect.min + margin.max(Vec2::ZERO).floor();
+        let to_screen = |p: Pos2| origin + (p.to_vec2() * scale);
+        if std::mem::take(&mut self.recentre) {
+            // The scene rect includes the outline pen.
+            ui.scroll_to_rect_animation(
+                Rect::from_min_size(origin, view + Vec2::splat(1.0)),
+                Some(egui::Align::Center),
+                egui::style::ScrollAnimation::none(),
+            );
+        }
+
+        // silx `setBackgroundBrush(Qt.lightGray)`.
+        painter.rect_filled(resp.rect, egui::CornerRadius::ZERO, Color32::from_gray(192));
+        let page = Rect::from_min_size(origin, view);
+        painter.rect_filled(page, egui::CornerRadius::ZERO, Color32::WHITE);
+        painter.add(page_outline(page, scale));
 
         // Upload each item's texture lazily on its first frame.
         for it in &mut self.items {
@@ -629,12 +768,6 @@ impl PrintPreview {
         }
 
         let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-        let to_page = |r: Rect| {
-            Rect::from_min_max(
-                ((r.min - origin) / scale).to_pos2(),
-                ((r.max - origin) / scale).to_pos2(),
-            )
-        };
         let selected = self.selected;
         for (i, it) in self.items.iter_mut().enumerate() {
             let scr = Rect::from_min_max(to_screen(it.rect.min), to_screen(it.rect.max));
@@ -643,30 +776,50 @@ impl PrintPreview {
             }
             it.title_rect = Rect::NOTHING;
             it.comment_rect = Rect::NOTHING;
+            let r = it.rect;
+            // The text scale, and the document's left and top for each text.
+            let (text_scale, title_y, comment_y) = match it.layout {
+                TextLayout::Pixmap => (1.0, r.top() - 20.0, r.bottom() + 20.0),
+                TextLayout::Svg => {
+                    let dummy = text_block_width(ui.ctx(), &"1".repeat(80));
+                    let s = r.width() / (dummy + 2.0 * TEXT_MARGIN);
+                    (s, r.top(), r.bottom())
+                }
+            };
+            let margin = TEXT_MARGIN * text_scale;
             if !it.title.is_empty() {
-                let r = painter.text(
-                    pos2(scr.center().x, scr.top()) + it.title_offset * scale,
-                    egui::Align2::CENTER_BOTTOM,
-                    &it.title,
-                    egui::FontId::proportional(12.0),
-                    Color32::BLACK,
-                );
-                it.title_rect = to_page(r);
+                let width = text_block_width(ui.ctx(), &it.title) * text_scale;
+                let at = pos2(r.center().x - width / 2.0, title_y + margin) + it.title_offset;
+                let size =
+                    paint_page_text(&painter, to_screen, (at, text_scale, scale), &it.title, 0.0);
+                it.title_rect = Rect::from_min_size(at, size);
             }
             if !it.comment.is_empty() {
-                let (anchor, x) = match it.comment_pos {
-                    CommentPosition::Left => (egui::Align2::LEFT_TOP, scr.left()),
-                    CommentPosition::Center => (egui::Align2::CENTER_TOP, scr.center().x),
-                    CommentPosition::Right => (egui::Align2::RIGHT_TOP, scr.right()),
+                let width = text_block_width(ui.ctx(), &it.comment);
+                let align = match it.comment_pos {
+                    CommentPosition::Left => 0.0,
+                    CommentPosition::Center => 0.5,
+                    CommentPosition::Right => 1.0,
                 };
-                let r = painter.text(
-                    pos2(x, scr.bottom()) + it.comment_offset * scale,
-                    anchor,
+                let x = match (it.layout, it.comment_pos) {
+                    (TextLayout::Pixmap, CommentPosition::Left) => r.left() + 1.0 + margin,
+                    (TextLayout::Pixmap, CommentPosition::Center) => r.center().x - width / 2.0,
+                    (TextLayout::Pixmap, CommentPosition::Right) => r.right() - margin - width,
+                    (TextLayout::Svg, CommentPosition::Left) => r.left() + margin,
+                    // silx centres the document by its width before scaling.
+                    (TextLayout::Svg, _) => {
+                        r.left() + (r.width() - width - 2.0 * TEXT_MARGIN) / 2.0 + margin
+                    }
+                };
+                let at = pos2(x, comment_y + margin) + it.comment_offset;
+                let size = paint_page_text(
+                    &painter,
+                    to_screen,
+                    (at, text_scale, scale),
                     &it.comment,
-                    egui::FontId::proportional(11.0),
-                    Color32::BLACK,
+                    align,
                 );
-                it.comment_rect = to_page(r);
+                it.comment_rect = Rect::from_min_size(at, size);
             }
             if selected == Some(i) {
                 painter.rect_stroke(
@@ -973,7 +1126,9 @@ mod tests {
     /// press-time rectangle and the total handle displacement, so the result
     /// does not depend on the path the pointer took.
     /// silx `addPixmap` puts the pixmap at its own size, 20 px right and 40 px
-    /// down from the page corner (rect at (1, 1), moved by (20, 40)).
+    /// down from the page corner: its `QGraphicsPixmapItem` spans
+    /// (20, 40, 300, 100) offscreen; only the selection rectangle is at (1, 1)
+    /// inside it.
     #[test]
     fn add_image_places_the_pixmap_at_its_natural_size() {
         let mut pv = PrintPreview::new();
@@ -987,7 +1142,7 @@ mod tests {
         );
         assert_eq!(
             pv.items[0].rect,
-            Rect::from_min_size(pos2(21.0, 41.0), vec2(300.0, 100.0))
+            Rect::from_min_size(pos2(20.0, 40.0), vec2(300.0, 100.0))
         );
     }
 
@@ -1019,6 +1174,90 @@ mod tests {
         assert_eq!(pv.selected, None);
         pv.set_hover(Some(rect.center()));
         assert_eq!(pv.hovered_handle, None);
+    }
+
+    /// `pv`'s single item after a draw at 100 % in Qt's desktop font, or
+    /// `None` without that font.
+    fn drawn(mut pv: PrintPreview) -> Option<(Rect, Rect, Rect)> {
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+            eprintln!("Noto Sans is not installed; skipped");
+            return None;
+        };
+        pv.view_scale = 1.0;
+        let mut h = egui_kittest::Harness::new_ui(|ui| pv.ui(ui));
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data
+            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        defs.families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "noto".into());
+        h.ctx.set_fonts(defs);
+        h.run();
+        drop(h);
+        let it = &pv.items[0];
+        Some((it.rect, it.title_rect, it.comment_rect))
+    }
+
+    fn assert_near(got: f32, want: f32, what: &str) {
+        assert!((got - want).abs() <= 1.0, "{what}: {got} {want}");
+    }
+
+    /// silx `addPixmap`: 9 pt text items (12 px, 4 px document margin, 17 px
+    /// line) with the title document 20 px above the pixmap and the comment's
+    /// 20 px below it, scaled with the view. Offscreen, a 300x200 image has
+    /// its title box at y 20..45 and its comment box at y 260..285.
+    #[test]
+    fn add_image_texts_sit_where_silx_add_pixmap_puts_them() {
+        for pos in [CommentPosition::Center, CommentPosition::Left] {
+            let mut pv = PrintPreview::new();
+            pv.add_image(vec![0; 300 * 200 * 4], 300, 200, "Title", "Comment", pos);
+            let Some((item, title, comment)) = drawn(pv) else {
+                return;
+            };
+            assert_near(title.top(), 24.0, "title top");
+            assert_near(title.center().x, item.center().x, "title centre");
+            assert_near(title.height(), 17.0, "title line");
+            assert_near(comment.top(), 264.0, "comment top");
+            if pos == CommentPosition::Left {
+                assert_near(comment.left(), 25.0, "comment left");
+            } else {
+                assert_near(comment.center().x, item.center().x, "comment centre");
+            }
+        }
+    }
+
+    /// silx `addSvgItem`: both texts are scaled so that 80 "1"s span the
+    /// item, the title inside its top edge and the comment under its bottom.
+    #[test]
+    fn plot_image_texts_scale_with_the_item_as_silx_add_svg_item() {
+        let mut pv = PrintPreview::new();
+        add_plot(
+            &mut pv,
+            vec![0; 400 * 200 * 4],
+            400,
+            200,
+            "Title",
+            "Comment",
+        );
+        let Some((item, title, comment)) = drawn(pv) else {
+            return;
+        };
+        // 80 digits of about 7 px and the two margins.
+        let scale = item.width() / 568.0;
+        assert_near(title.top(), item.top() + 4.0 * scale, "title top");
+        assert_near(title.center().x, item.center().x, "title centre");
+        // egui does not round the ascent and descent at 12 px before scaling.
+        let line = title.height() / scale;
+        assert!((line - 17.0).abs() <= 1.5, "title line: {line}");
+        assert_near(comment.top(), item.bottom() + 4.0 * scale, "comment top");
+        // The comment box is centred by its unscaled width, 8 px over the text.
+        let box_width = comment.width() / scale + 8.0;
+        assert_near(
+            comment.left(),
+            item.left() + (item.width() - box_width) / 2.0 + 4.0 * scale,
+            "comment left",
+        );
     }
 
     /// silx makes the title and comment text items movable on their own.
@@ -1123,6 +1362,116 @@ mod tests {
         assert_eq!((w, h), (16, 24));
     }
 
+    /// `pv`'s dialog contents rendered at silx's 560x500.
+    fn render(mut pv: PrintPreview) -> impl Fn(usize, usize) -> u8 {
+        use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+        let rs = create_render_state(default_wgpu_setup(), Default::default());
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(560.0, 500.0))
+            .with_pixels_per_point(1.0)
+            .with_theme(egui::Theme::Light)
+            .renderer(WgpuTestRenderer::from_render_state(rs))
+            .build_ui(move |ui| {
+                let r = ui.ctx().content_rect();
+                ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
+                    ui.set_clip_rect(r);
+                    ui.painter().rect_filled(r, 0.0, ui.visuals().panel_fill);
+                    pv.ui(ui);
+                });
+            });
+        harness
+            .ctx
+            .set_visuals(crate::widget::palette::fusion_visuals());
+        harness.run();
+        let img = harness.render().expect("render");
+        let red: Vec<u8> = img.pixels().map(|p| p.0[0]).collect();
+        move |x, y| red[y * 560 + x]
+    }
+
+    /// silx's view is a framed `QGraphicsView` on `Qt.lightGray`; the page is
+    /// a white rect item with the default 1-unit black pen, which a view
+    /// scaled below 1 draws one pixel wide at that opacity. Values from
+    /// silx's grab of an empty A4 dialog.
+    #[test]
+    fn the_page_sits_centred_and_outlined_on_light_gray() {
+        let at = render(PrintPreview::new().with_page_size(793, 1122));
+        for (x, want) in [
+            (0, 184),
+            (1, 192),
+            (116, 192),
+            (117, 152),
+            (118, 255),
+            (441, 255),
+            (442, 114),
+            (443, 192),
+        ] {
+            let got = at(x, 200);
+            assert!(got.abs_diff(want) <= 2, "x {x}: {got} {want}");
+        }
+        assert_eq!(at(300, 25), 184, "the view's frame under the toolbar");
+    }
+
+    /// Qt scrolls the view by whole pixels to centre the scene rect, which
+    /// includes the page's pen: in silx's grab the pixmap added at (20, 40)
+    /// starts on row 37.
+    #[test]
+    fn the_page_is_scrolled_to_centre_it_with_its_outline() {
+        let mut pv = PrintPreview::new().with_page_size(793, 1122);
+        let blue = [40, 90, 200, 255].repeat(300 * 200);
+        pv.add_image(blue, 300, 200, "", "", Default::default());
+        let at = render(pv);
+        assert_eq!((at(150, 36), at(150, 37)), (255, 40));
+    }
+
+    /// The first push button of a `QDialog` opens focused as its default
+    /// button: silx's Hide has the darkened highlight outline.
+    #[test]
+    fn hide_opens_as_the_dialog_default_button() {
+        let at = render(PrintPreview::new());
+        let (hide, clear) = (at(40, 0), at(200, 0));
+        assert!(hide < 80 && clear > 150, "{hide} {clear}");
+    }
+
+    /// silx `_buildStatusBar`: a 22 px `QStatusBar` under the view, its label
+    /// at (2, 3) naming the output file.
+    #[test]
+    fn the_status_bar_names_the_saved_file() {
+        use egui_kittest::kittest::Queryable;
+        let at = render(PrintPreview::new().with_page_size(793, 1122));
+        assert_eq!((at(300, 477), at(300, 478), at(300, 499)), (184, 239, 239));
+
+        let path = std::env::temp_dir().join(format!("rsplot-preview-{}.png", std::process::id()));
+        let mut pv = PrintPreview::new();
+        pv.save_page_to(&path).expect("save");
+        std::fs::remove_file(&path).expect("remove");
+        let area = std::cell::Cell::new(Rect::NOTHING);
+        let h = egui_kittest::Harness::builder()
+            .with_size(vec2(576.0, 516.0))
+            .build_ui(|ui| {
+                area.set(ui.max_rect());
+                pv.ui(ui);
+            });
+        let label = h.get_by_label(&format!("File:{}", path.display())).rect();
+        assert_eq!(label.min, area.get().left_bottom() + vec2(2.0, -19.0));
+    }
+
+    /// silx `_updatePrinter` fits the page in the `QGraphicsView` it has just
+    /// made, still 640x480: a 624x464 viewport less `fitInView`'s 2 px
+    /// margin. Offscreen silx at A4: scale 0.40998 for a 793x1122 page.
+    #[test]
+    fn a_new_page_is_fitted_as_silx_fit_in_view() {
+        let mut pv = PrintPreview::new().with_page_size(793, 1122);
+        assert!(
+            (pv.view_scale - 0.409_982).abs() < 1e-5,
+            "{}",
+            pv.view_scale
+        );
+        pv.zoom_in();
+        pv.set_page_size(1122, 793);
+        assert!((pv.view_scale - 620.0 / 1122.0).abs() < 1e-5);
+        assert_eq!(PrintPreview::new().view_scale, 460.0 / 1123.0);
+    }
+
     #[test]
     fn zoom_in_out_stay_within_bounds() {
         let mut pv = PrintPreview::new();
@@ -1179,6 +1528,67 @@ mod tests {
         assert_eq!(pv.item_count(), 1);
         pv.set_page_size(0, 0);
         assert_eq!(pv.page_size(), (1, 1));
+    }
+
+    /// silx `_buildToolbar` (PrintPreview.py): 80x25 push buttons without
+    /// spacing, Hide, Print, Clear All, Remove, Setup, a stretch, Zoom +/-.
+    #[test]
+    fn the_toolbar_is_silx_row_of_push_buttons() {
+        use egui_kittest::kittest::Queryable;
+        let mut pv = PrintPreview::new();
+        let area = std::cell::Cell::new(Rect::NOTHING);
+        let h = egui_kittest::Harness::builder()
+            // silx's 560 px dialog inside the harness's 8 px margin.
+            .with_size(vec2(576.0, 516.0))
+            .build_ui(|ui| {
+                area.set(ui.max_rect());
+                pv.ui(ui);
+            });
+        let origin = area.get().min;
+        let right = area.get().width();
+        for (label, x) in [
+            ("Hide", 0.0),
+            ("Save…", 80.0),
+            ("Clear All", 160.0),
+            ("Remove", 240.0),
+            ("Setup", 320.0),
+            ("Zoom +", right - 160.0),
+            ("Zoom -", right - 80.0),
+        ] {
+            assert_eq!(
+                h.get_by_label(label).rect(),
+                Rect::from_min_size(origin + vec2(x, 0.0), vec2(80.0, 25.0)),
+                "{label}"
+            );
+        }
+    }
+
+    /// silx never disables Remove: without a selection it does nothing.
+    #[test]
+    fn remove_is_enabled_without_a_selection() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut pv = PrintPreview::new();
+        add_plot(&mut pv, vec![255; 16], 2, 2, "t", "c");
+        let mut h = egui_kittest::Harness::new_ui(|ui| pv.ui(ui));
+        assert!(!h.get_by_label("Remove").accesskit_node().is_disabled());
+        h.get_by_label("Remove").click();
+        h.run();
+        drop(h);
+        assert_eq!(pv.item_count(), 1);
+    }
+
+    /// The page setup sits in the Setup button's menu.
+    #[test]
+    fn the_setup_menu_sets_the_page() {
+        use egui_kittest::kittest::Queryable;
+        let mut pv = PrintPreview::new();
+        let mut h = egui_kittest::Harness::new_ui(|ui| pv.ui(ui));
+        h.get_by_label("Setup").click();
+        h.run();
+        h.get_by_label("Landscape").click();
+        h.run();
+        drop(h);
+        assert_eq!(pv.page_size(), (1123, 794));
     }
 
     /// silx `_buildToolbar`: a "Hide" button (tooltip "Hide print preview
