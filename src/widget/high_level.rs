@@ -18865,6 +18865,15 @@ const SCATTER_VIEW_LEGEND: &str = " ";
 /// The `(x, y, values)` arrays of a scatter, shared by handle.
 type ScatterPoints = (Arc<[f64]>, Arc<[f64]>, Arc<[f64]>);
 
+/// What [`ScatterVisualization::IrregularGrid`] draws, retained for picking
+/// (silx `Scatter.pick`).
+enum IrregularDrawn {
+    /// The cells: a picked triangle maps to its source point.
+    Cells(Triangles),
+    /// The only point with finite coordinates, as a square marker.
+    LonePoint(usize),
+}
+
 pub struct ScatterView {
     inner: PlotWidget,
     scatter_handle: ItemHandle,
@@ -18878,11 +18887,9 @@ pub struct ScatterView {
     /// (silx `backend.addTriangles`). `None` outside those modes and when the
     /// points cannot be triangulated / arranged onto a grid.
     triangles_handle: Option<ItemHandle>,
-    /// The IRREGULAR_GRID triangle mesh retained for picking (silx
-    /// `Scatter.pick` IRREGULAR_GRID branch maps a picked triangle to its source
-    /// point). `Some` only while [`ScatterVisualization::IrregularGrid`] is
-    /// displayed with a buildable grid; cleared on every other rebuild.
-    irregular_grid_mesh: Option<Triangles>,
+    /// `Some` only while [`ScatterVisualization::IrregularGrid`] draws
+    /// something; cleared on every other rebuild.
+    irregular_grid: Option<IrregularDrawn>,
     /// Colormap that maps the per-point `values` to marker colors, retained so
     /// the side colorbar (silx `ScatterView` `getColorBarWidget`,
     /// ScatterView.py:83-88) reflects the current value limits. Its auto
@@ -18965,7 +18972,7 @@ impl ScatterView {
             mask_overlay: None,
             grid_handle: None,
             triangles_handle: None,
-            irregular_grid_mesh: None,
+            irregular_grid: None,
             colormap: None,
             points: None,
             xerror: None,
@@ -19195,7 +19202,7 @@ impl ScatterView {
         self.xerror = None;
         self.yerror = None;
         self.colormap = None;
-        self.irregular_grid_mesh = None;
+        self.irregular_grid = None;
         self.sync_profile_colormap();
         self.mask.reset_len(0);
         self.blank_scatter_item();
@@ -19483,9 +19490,9 @@ impl ScatterView {
             return;
         };
 
-        // Single owner of the IRREGULAR_GRID pick mesh: cleared on every
+        // Single owner of the IRREGULAR_GRID pick state: cleared on every
         // rebuild, set only by the IrregularGrid arm below.
-        self.irregular_grid_mesh = None;
+        self.irregular_grid = None;
 
         let grid = match self.visualization {
             ScatterVisualization::RegularGrid | ScatterVisualization::BinnedStatistic => {
@@ -19602,6 +19609,33 @@ impl ScatterView {
                 // (scatter.py:788-797, `gridcolors[first::4]`).
                 let colors = point_colors(&values, &colormap, self.alpha.as_deref());
 
+                // One drawable point has no cell: silx draws it as a size-7
+                // square (scatter.py:696-715).
+                let mut finite = (0..x.len()).filter(|&i| x[i].is_finite() && y[i].is_finite());
+                if let (Some(i), None) = (finite.next(), finite.next())
+                    && crate::core::scatter_viz::regular_grid_info(&x, &y, &self.grid).is_some()
+                {
+                    if let Some(h) = self.triangles_handle.take() {
+                        self.inner.remove(h);
+                    }
+                    let handle = self.scatter_handle;
+                    let mut spec = scatter_points_spec(&x[i..=i], &y[i..=i], &colors[i..=i]);
+                    spec.symbol = Some(Symbol::Square);
+                    spec.symbol_size = 7.0;
+                    self.inner.update_curve_spec(handle, spec);
+                    self.inner.set_retained_data(
+                        handle,
+                        Some(RetainedItemData::Scatter {
+                            x: Arc::clone(&x),
+                            y: Arc::clone(&y),
+                            values: Arc::clone(&values),
+                        }),
+                    );
+                    self.inner.set_item_bounds_from_points(handle, &x, &y);
+                    self.irregular_grid = Some(IrregularDrawn::LonePoint(i));
+                    return;
+                }
+
                 // Build the quadrilateral-grid triangle mesh (silx
                 // `_quadrilateral_grid_as_triangles`). `None` when the points do
                 // not form a guessable grid (or fewer than two): nothing is
@@ -19618,7 +19652,7 @@ impl ScatterView {
                 // No backend update_triangles primitive, so re-add the mesh from
                 // scratch each rebuild (remove the prior handle first).
                 // `triangles_handle` is Some iff a mesh is displayed;
-                // `irregular_grid_mesh` retains the geometry for `//4` picking.
+                // `irregular_grid` retains the geometry for `//4` picking.
                 if let Some(h) = self.triangles_handle.take() {
                     self.inner.remove(h);
                 }
@@ -19626,7 +19660,7 @@ impl ScatterView {
                 self.triangles_handle = Some(h);
                 self.inner.set_item_legend(h, "scatter irregular grid");
                 self.inner.set_item_bounds_from_points(h, &x, &y);
-                self.irregular_grid_mesh = Some(tri);
+                self.irregular_grid = Some(IrregularDrawn::Cells(tri));
             }
             ScatterVisualization::RegularGrid | ScatterVisualization::BinnedStatistic => {
                 // Drop the marker cloud / triangle surface so neither shadows
@@ -19798,10 +19832,21 @@ impl ScatterView {
                 // back to its source point (silx scatter.py:810-813, picked
                 // vertex `// 4`). Pick against the retained quadrilateral mesh in
                 // data space — no pixel radius, the cell tiles the plane.
-                ScatterVisualization::IrregularGrid => {
-                    let mesh = self.irregular_grid_mesh.as_ref()?;
-                    scatter_viz::irregular_grid_pick(mesh, cx, cy)?
-                }
+                // A lone point is picked as a marker (silx base pick).
+                ScatterVisualization::IrregularGrid => match self.irregular_grid.as_ref()? {
+                    IrregularDrawn::Cells(mesh) => scatter_viz::irregular_grid_pick(mesh, cx, cy)?,
+                    &IrregularDrawn::LonePoint(i) => {
+                        let transform = self.last_transform?;
+                        let cursor = transform.data_to_pixel(cx, cy);
+                        let point = transform.data_to_pixel(xs[i], ys[i]);
+                        scatter_pick_pixels(
+                            (cursor.x, cursor.y),
+                            &[(point.x, point.y)],
+                            SCATTER_PICK_RADIUS_PX,
+                        )?;
+                        i
+                    }
+                },
                 // POINTS/SOLID: top-most point under the cursor (scatter.py base
                 // pick → `indices[-1]`).
                 ScatterVisualization::Points | ScatterVisualization::Solid => {

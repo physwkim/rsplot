@@ -170,6 +170,7 @@ mod scalar_field_view_render;
 mod scaled_vertex_render;
 mod scatter2d_triangulation;
 mod scatter_default_symbol_size_render;
+mod scatter_lone_point;
 mod scatter_profile;
 mod scatter_profile_samples;
 mod scatter_reset_zoom_bounds;
