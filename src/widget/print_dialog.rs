@@ -619,18 +619,8 @@ impl PrintPreviewToolButton {
         // silx sets no tooltip; the text names the button to accessibility.
         let face = icons::popup_icon_button(ui, "document-print", false, true, "Print preview");
         egui::Popup::menu(&face).show(|ui| {
-            configure = menu_entry(
-                ui,
-                "shape-rectangle",
-                "Print geometry",
-                "Define a print geometry prior to sending the plot to the print preview dialog",
-            );
-            send = menu_entry(
-                ui,
-                "document-print",
-                "Print preview",
-                "Send plot to the print preview dialog",
-            );
+            configure = menu_entry(ui, "shape-rectangle", "Print geometry");
+            send = menu_entry(ui, "document-print", "Print preview");
         });
         if configure {
             self.geometry_dialog.open_with(&self.geometry);
@@ -660,12 +650,13 @@ impl PrintPreviewToolButton {
     }
 }
 
-/// A menu action with its icon; true when it is triggered.
-fn menu_entry(ui: &mut egui::Ui, icon: &'static str, text: &str, tooltip: &str) -> bool {
+/// A menu action with its icon, true when it is triggered. A `QMenu` shows no
+/// action tool tips.
+fn menu_entry(ui: &mut egui::Ui, icon: &'static str, text: &str) -> bool {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
         icons::paint_icon(ui, rect, icon, icons::IconMode::Normal);
-        let clicked = ui.button(text).on_hover_text(tooltip).clicked();
+        let clicked = ui.button(text).clicked();
         if clicked {
             ui.close();
         }
@@ -992,6 +983,23 @@ mod tests {
         h.run();
         drop(h);
         assert!(b.geometry_dialog.is_open());
+    }
+
+    /// silx's two actions set a tool tip (PrintPreviewToolButton.py:138-146),
+    /// which a `QMenu` never shows without `setToolTipsVisible`.
+    #[test]
+    fn the_menu_entries_show_no_tooltip() {
+        use egui_kittest::kittest::Queryable;
+        let plot = plot_widget();
+        let mut b = PrintPreviewToolButton::new();
+        let mut h = egui_kittest::Harness::new_ui(|ui| b.ui(ui, &plot));
+        h.get_by_label("Print preview").click();
+        h.run();
+        let entry = h.get_by_label("Print geometry");
+        entry.hover();
+        h.run_steps(8);
+        let tip = "Define a print geometry";
+        assert!(h.query_by_label_contains(tip).is_none());
     }
 
     #[test]
