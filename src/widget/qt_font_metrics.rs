@@ -181,6 +181,44 @@ pub fn text_font(ctx: &egui::Context, font_id: &egui::FontId) -> egui::FontId {
     .unwrap_or_else(|| font_id.clone())
 }
 
+/// The text style [`whole_ppem`] keeps the caller's Body under.
+const POINT_SIZE_BODY: &str = "rsplot::point_size_body";
+
+/// Runs `add` in `ui` with every text style and the override font at its
+/// whole ppem ([`text_font`]), as Qt draws all widget text, then gives the
+/// caller back its own. The caller's Body stays at [`point_size_body`].
+pub fn whole_ppem<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let ctx = ui.ctx().clone();
+    let style = ui.style_mut();
+    let caller = (style.text_styles.clone(), style.override_font_id.clone());
+    let body = point_size_body(style);
+    for font in style
+        .text_styles
+        .values_mut()
+        .chain(style.override_font_id.as_mut())
+    {
+        *font = text_font(&ctx, font);
+    }
+    style
+        .text_styles
+        .insert(egui::TextStyle::Name(POINT_SIZE_BODY.into()), body);
+    let inner = add(ui);
+    let style = ui.style_mut();
+    (style.text_styles, style.override_font_id) = caller;
+    inner
+}
+
+/// The Body font at the size the host set, before [`whole_ppem`] rounds it:
+/// the point size Qt scales relative sizes from (`<small>` is 0.8 of it,
+/// qtextformat.cpp:304).
+pub fn point_size_body(style: &egui::Style) -> egui::FontId {
+    style
+        .text_styles
+        .get(&egui::TextStyle::Name(POINT_SIZE_BODY.into()))
+        .cloned()
+        .unwrap_or_else(|| egui::TextStyle::Body.resolve(style))
+}
+
 /// `qRound`: halves go away from zero.
 fn q_round(x: f32) -> f32 {
     x.round()
@@ -239,6 +277,27 @@ fn shift_for(ctx: &egui::Context, font_id: &egui::FontId, valign: egui::Align) -
     let galley = ctx.fonts_mut(|f| f.layout_job(job));
     let (ascent, _) = font_metrics(ctx, font_id);
     ascent - galley.rows[0].glyphs[0].pos.y
+}
+
+/// Each text a frame drew, with the size of its sections' fonts.
+#[cfg(test)]
+pub(crate) fn drawn_text_sizes(output: &egui::FullOutput) -> Vec<(String, f32)> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<(String, f32)>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Text(t) => out.extend(
+                t.galley
+                    .job
+                    .sections
+                    .iter()
+                    .map(|s| (t.galley.text().to_owned(), s.format.font_id.size)),
+            ),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    output.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+    out
 }
 
 #[cfg(test)]
@@ -743,5 +802,33 @@ mod tests {
             wrong.len(),
             wrong.join("\n")
         );
+    }
+
+    /// A nested [`whole_ppem`] still hands out the outermost caller's Body,
+    /// and the caller gets its own styles back.
+    #[test]
+    fn whole_ppem_keeps_the_callers_body_and_gives_its_styles_back() {
+        use crate::test_util::HeadlessRun;
+        let ctx = egui::Context::default();
+        let host = egui::FontId::proportional(12.5);
+        ctx.all_styles_mut(|s| {
+            s.text_styles.insert(egui::TextStyle::Body, host.clone());
+        });
+        let mut seen = None;
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+            let caller = ui.style().text_styles.clone();
+            let inner = whole_ppem(ui, |ui| {
+                whole_ppem(ui, |ui| {
+                    (
+                        egui::TextStyle::Body.resolve(ui.style()),
+                        point_size_body(ui.style()),
+                    )
+                })
+            });
+            seen = Some((inner, ui.style().text_styles == caller));
+        });
+        let drawn = text_font(&ctx, &host);
+        assert_ne!(drawn, host, "the host size must be a fractional ppem");
+        assert_eq!(seen, Some(((drawn, host), true)));
     }
 }

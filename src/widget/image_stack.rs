@@ -41,6 +41,7 @@ use egui_wgpu::RenderState;
 use crate::core::backend::ItemHandle;
 use crate::core::colormap::{Colormap, ColormapName};
 use crate::core::plot::PlotId;
+use crate::widget::form::{IntValidator, LineEditSpec, committed_line_edit};
 use crate::widget::fusion_slider::{self, FusionSlider};
 use crate::widget::high_level::Plot2D;
 use crate::widget::icons;
@@ -752,42 +753,25 @@ fn index_width(ui: &egui::Ui, last: usize) -> f32 {
     crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, &format!("{last:05}"))
 }
 
-/// silx `FrameBrowser._textInput`: a `QLineEdit`, filled with the palette's
-/// Base colour and outlined `darker(140)`, fixed to the width of
-/// `"%05d" % last`.
-fn index_edit(ui: &mut egui::Ui, value: &mut usize, last: usize) -> bool {
-    let bg = ui.visuals().panel_fill;
-    let base = ui.visuals().extreme_bg_color;
-    let outline = egui::Stroke::new(1.0, scaled(bg, 100, 140));
-    let size = egui::vec2(index_width(ui, last), row_height(ui));
-    let font = qt_body(ui);
-    let text_top = crate::widget::form::line_edit_text_top(size.y, font_height(ui))
-        + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
-    // Fusion's 1 px frame (`qfusionstyle.cpp:2646-2647`) and
-    // `QLineEditPrivate::horizontalMargin` (`qlineedit.cpp:1918`).
-    let text_left = 3.0;
-    // `button_padding` is symmetric: bottom-left alignment lets the bottom
-    // one place the text while the box stays `size`, in the button as in the
-    // `TextEdit` while typing.
-    let text_height = ui.fonts_mut(|f| f.row_height(&font));
-    let layout = egui::Layout::left_to_right(egui::Align::Max).with_main_align(egui::Align::Min);
-    ui.allocate_ui_with_layout(size, layout, |ui| {
-        let style = ui.style_mut();
-        // Bottom-aligned as `galley_shift` measures.
-        style.override_text_valign = Some(egui::Align::Max);
-        style.spacing.interact_size = size;
-        style.spacing.button_padding = egui::vec2(text_left, size.y - text_top - text_height);
-        let w = &mut ui.visuals_mut().widgets;
-        for s in [&mut w.inactive, &mut w.hovered, &mut w.active] {
-            s.weak_bg_fill = base;
-            s.bg_fill = base;
-            s.bg_stroke = outline;
-            s.corner_radius = 2.0.into();
-        }
-        ui.add(egui::DragValue::new(value).range(0..=last))
-            .changed()
-    })
-    .inner
+/// silx `FrameBrowser._lineEdit` (FrameBrowser.py:76-114): a Fusion
+/// `QLineEdit` fixed to the width of `"%05d" % last`, showing `"%d" % current`
+/// under `QIntValidator(0, last)`. `_textChangedSlot` reads it on
+/// `editingFinished` and goes to the index it reads unless that is `current`.
+fn index_edit(ui: &mut egui::Ui, current: usize, last: usize) -> Option<usize> {
+    let spec = LineEditSpec {
+        size: Some(egui::vec2(index_width(ui, last), row_height(ui))),
+        align: egui::Align::LEFT,
+        ..LineEditSpec::FLOAT_EDIT
+    };
+    let validator = IntValidator {
+        bottom: 0,
+        top: i32::try_from(last).unwrap_or(i32::MAX),
+    };
+    let id = ui.make_persistent_id("frame_index");
+    let (_, committed) = committed_line_edit(ui, id, &current.to_string(), &validator, spec);
+    committed
+        .and_then(|(_, index)| usize::try_from(index).ok())
+        .filter(|&index| index != current)
 }
 
 fn navigation_toolbar_ui(
@@ -865,9 +849,8 @@ fn browser_row(
                 action = Some(nav_action);
             }
         }
-        let mut edited = current;
-        if qt_centred(ui, row, row, |ui| index_edit(ui, &mut edited, len - 1)) {
-            action = Some(NavAction::Goto(edited));
+        if let Some(index) = qt_centred(ui, row, row, |ui| index_edit(ui, current, len - 1)) {
+            action = Some(NavAction::Goto(index));
         }
         row_caption(ui, row, &limits_text(len - 1));
         for (name, nav_action) in [("next", NavAction::Next), ("last", NavAction::Last)] {
@@ -2211,6 +2194,59 @@ mod tests {
         assert!(p.playing);
         assert_eq!(p.tick(0.1, 4, 4), None);
         assert!(!p.playing, "unchecks at the end");
+    }
+
+    /// The browser of a 5-frame stack at frame 1, and every action it
+    /// returned.
+    fn index_harness() -> egui_kittest::Harness<'static, Vec<NavAction>> {
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 60.0))
+            .build_ui_state(
+                |ui, actions: &mut Vec<NavAction>| {
+                    actions.extend(navigation_toolbar_ui(ui, 1, 5, &mut PlayState::default()));
+                },
+                Vec::new(),
+            );
+        h.run();
+        h
+    }
+
+    /// silx `_textChangedSlot` goes to the index typed once the edit is
+    /// finished, by Enter or by focus leaving, and nowhere for the current one.
+    #[test]
+    fn index_edit_goes_to_a_typed_index() {
+        use crate::widget::form::line_edit_keys::type_into;
+        let mut h = index_harness();
+        type_into(&mut h, 0, "3");
+        assert!(h.state().is_empty(), "typing goes nowhere");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        type_into(&mut h, 0, "1");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        type_into(&mut h, 0, "4");
+        h.key_press(egui::Key::Tab);
+        h.run();
+        assert_eq!(*h.state(), [NavAction::Goto(3), NavAction::Goto(4)]);
+    }
+
+    /// `QIntValidator(0, 4)` undoes a letter, and holds `7` as Intermediate:
+    /// Enter goes nowhere and focus leaving shows the current index again.
+    #[test]
+    fn index_edit_rejects_an_invalid_entry() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        let mut h = index_harness();
+        type_into(&mut h, 0, "x");
+        assert_eq!(shown(&h, 0), "1");
+        type_into(&mut h, 0, "7");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(shown(&h, 0), "7");
+        h.key_press(egui::Key::Tab);
+        h.run();
+        h.run();
+        assert_eq!(shown(&h, 0), "1");
+        assert!(h.state().is_empty(), "{:?}", h.state());
     }
 
     #[test]
