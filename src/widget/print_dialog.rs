@@ -177,6 +177,7 @@ pub fn preselected_printer_index(count: usize, default_index: Option<usize>) -> 
 /// [`Self::open_with_system_printers`].
 pub struct PrintDialog {
     open: bool,
+    title: String,
     /// System printer names captured when the dialog opened (a native
     /// enumeration; not refreshed per frame).
     printer_names: Vec<String>,
@@ -192,10 +193,17 @@ impl Default for PrintDialog {
 }
 
 impl PrintDialog {
-    /// A closed dialog with no printers captured.
+    /// A closed dialog with no printers captured, titled "Print Plot"
+    /// (silx `PrintAction`).
     pub fn new() -> Self {
+        Self::with_title("Print Plot")
+    }
+
+    /// [`Self::new`] under another window title.
+    pub fn with_title(title: impl Into<String>) -> Self {
         Self {
             open: false,
+            title: title.into(),
             printer_names: Vec::new(),
             selected: 0,
             win: crate::widget::detached::DetachedWindow::new(
@@ -240,58 +248,58 @@ impl PrintDialog {
         let id = self.win.id();
         let size = self.win.size();
 
-        let signals =
-            crate::widget::detached::show_detached(ctx, id, "Print Plot", size, pos, |ui| {
-                if escape_rejects(ui) {
+        let title = self.title.clone();
+        let signals = crate::widget::detached::show_detached(ctx, id, &title, size, pos, |ui| {
+            if escape_rejects(ui) {
+                self.open = false;
+            }
+            let enter = enter_presses_default(ui);
+            ui.horizontal(|ui| {
+                crate::widget::form::label(ui, 60.0, "Printer:");
+                if self.printer_names.is_empty() {
+                    ui.label("No printers found");
+                } else {
+                    let current = self
+                        .printer_names
+                        .get(self.selected)
+                        .cloned()
+                        .unwrap_or_default();
+                    egui::ComboBox::from_id_salt("print_dialog_printer")
+                        .selected_text(current)
+                        .width(ui.available_width())
+                        .show_ui(ui, |ui| {
+                            for (i, name) in self.printer_names.iter().enumerate() {
+                                ui.selectable_value(&mut self.selected, i, name);
+                            }
+                        });
+                }
+            });
+
+            ui.separator();
+
+            ui.horizontal(|ui| {
+                let can_print = !self.printer_names.is_empty();
+                let print = ui.fusion_enabled(can_print, egui::Button::new("Print"));
+                if (print.clicked() || enter)
+                    && let Some(name) = self.printer_names.get(self.selected)
+                {
+                    action = Some(PrintDialogAction::Print {
+                        printer: name.clone(),
+                    });
+                }
+                if ui
+                    .button("Save to file…")
+                    .on_hover_text("Save the figure as PNG / JPEG / TIFF / PDF / … instead")
+                    .clicked()
+                {
+                    action = Some(PrintDialogAction::SaveToFile);
+                }
+                if ui.button("Cancel").clicked() {
+                    action = None;
                     self.open = false;
                 }
-                let enter = enter_presses_default(ui);
-                ui.horizontal(|ui| {
-                    crate::widget::form::label(ui, 60.0, "Printer:");
-                    if self.printer_names.is_empty() {
-                        ui.label("No printers found");
-                    } else {
-                        let current = self
-                            .printer_names
-                            .get(self.selected)
-                            .cloned()
-                            .unwrap_or_default();
-                        egui::ComboBox::from_id_salt("print_dialog_printer")
-                            .selected_text(current)
-                            .width(ui.available_width())
-                            .show_ui(ui, |ui| {
-                                for (i, name) in self.printer_names.iter().enumerate() {
-                                    ui.selectable_value(&mut self.selected, i, name);
-                                }
-                            });
-                    }
-                });
-
-                ui.separator();
-
-                ui.horizontal(|ui| {
-                    let can_print = !self.printer_names.is_empty();
-                    let print = ui.fusion_enabled(can_print, egui::Button::new("Print"));
-                    if (print.clicked() || enter)
-                        && let Some(name) = self.printer_names.get(self.selected)
-                    {
-                        action = Some(PrintDialogAction::Print {
-                            printer: name.clone(),
-                        });
-                    }
-                    if ui
-                        .button("Save to file…")
-                        .on_hover_text("Save the figure as PNG / JPEG / TIFF / PDF / … instead")
-                        .clicked()
-                    {
-                        action = Some(PrintDialogAction::SaveToFile);
-                    }
-                    if ui.button("Cancel").clicked() {
-                        action = None;
-                        self.open = false;
-                    }
-                });
             });
+        });
 
         if action.is_some() {
             self.open = false;
@@ -1182,5 +1190,17 @@ mod tests {
             dlg.show(ui.ctx());
         });
         h.get_by_label("Print Plot");
+    }
+
+    #[test]
+    fn a_titled_print_dialog_shows_its_title() {
+        use egui_kittest::kittest::Queryable;
+        let mut dlg = PrintDialog::with_title("Print Plot3D snapshot");
+        dlg.open_with(Vec::new(), None);
+        let h = egui_kittest::Harness::new_ui(|ui| {
+            dlg.show(ui.ctx());
+        });
+        h.get_by_label("Print Plot3D snapshot");
+        assert!(h.query_by_label("Print Plot").is_none());
     }
 }
