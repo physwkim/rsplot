@@ -148,6 +148,31 @@ fn page_outline(page: Rect, scale: f32) -> egui::Shape {
     mesh.into()
 }
 
+/// `qt_graphicsItem_highlightSelected` (qgraphicsitem.cpp:7499) along the
+/// screen rectangle `r`: a cosmetic white pen, then the black window-text pen
+/// dashed 4 on 2 off, the dashes running clockwise from the top left corner.
+fn selection_outline(r: Rect, pixels_per_point: f32) -> egui::Shape {
+    let px = |v: f32| (v * pixels_per_point).floor() as i32;
+    let (x0, y0, x1, y1) = (px(r.min.x), px(r.min.y), px(r.max.x), px(r.max.y));
+    let sides = (x0..x1)
+        .map(|x| (x, y0))
+        .chain((y0..y1).map(|y| (x1, y)))
+        .chain((x0 + 1..=x1).rev().map(|x| (x, y1)))
+        .chain((y0 + 1..=y1).rev().map(|y| (x0, y)));
+    let mut mesh = egui::Mesh::default();
+    for (at, (x, y)) in sides.enumerate() {
+        let color = if at % 6 < 4 {
+            Color32::BLACK
+        } else {
+            Color32::WHITE
+        };
+        let min = pos2(x as f32, y as f32) / pixels_per_point;
+        let pixel = Rect::from_min_size(min, Vec2::splat(1.0 / pixels_per_point));
+        mesh.add_colored_rect(pixel, color);
+    }
+    mesh.into()
+}
+
 /// `geometry`'s view box on `page` for an image of pixel size `img`.
 fn placement(geometry: &PrintGeometry, page: Vec2, img: Vec2) -> Result<Rect, String> {
     let aspect = if img.x > 0.0 { img.y / img.x } else { 1.0 };
@@ -849,14 +874,20 @@ impl PrintPreview {
         let selected = self.selected;
         for (i, it) in self.items.iter_mut().enumerate() {
             let scr = Rect::from_min_max(to_screen(it.rect.min), to_screen(it.rect.max));
+            // The item as placed, and how far it has been scaled since.
+            let r = Rect::from_min_size(it.rect.min, it.base);
+            let item_scale = it.rect.size() / it.base;
+            // silx `addPixmap` selects a rect item at (1, 1) whose pixmap
+            // child paints over it.
+            if selected == Some(i) && matches!(it.layout, TextLayout::Pixmap) {
+                let outline = scr.translate(item_scale * scale);
+                painter.add(selection_outline(outline, ui.ctx().pixels_per_point()));
+            }
             if let Some(tex) = &it.texture {
                 painter.image(tex.id(), scr, uv, Color32::WHITE);
             }
             it.title_rect = Rect::NOTHING;
             it.comment_rect = Rect::NOTHING;
-            // The item as placed, and how far it has been scaled since.
-            let r = Rect::from_min_size(it.rect.min, it.base);
-            let item_scale = it.rect.size() / it.base;
             let scaled = |at: Pos2| r.min + (at - r.min) * item_scale;
             // The text scale, and the document's left and top for each text.
             let (text_scale, title_y, comment_y) = match it.layout {
@@ -903,7 +934,9 @@ impl PrintPreview {
                 );
                 it.comment_rect = Rect::from_min_size(at, size);
             }
-            if selected == Some(i) {
+            // `_GraphicsSvgRectItem.paint` (PrintPreview.py:565) draws no
+            // selection; the outline keeps it visible.
+            if selected == Some(i) && matches!(it.layout, TextLayout::Svg) {
                 painter.rect_stroke(
                     scr,
                     egui::CornerRadius::ZERO,
@@ -1648,6 +1681,28 @@ mod tests {
         pv.add_image(blue, 300, 200, "", "", Default::default());
         let at = render(pv);
         assert_eq!((at(150, 36), at(150, 37)), (255, 40));
+    }
+
+    /// `qt_graphicsItem_highlightSelected` (qgraphicsitem.cpp:7499): a white
+    /// line under a black `DashLine` one pixel wide along the rect item, which
+    /// silx sets at (1, 1) under its pixmap child (PrintPreview.py:234), so
+    /// only the right and bottom sides show. Dashes from silx's grab.
+    #[test]
+    fn a_selected_image_shows_qts_selection_rectangle() {
+        let mut pv = PrintPreview::new();
+        let blue = [40, 90, 200, 255].repeat(300 * 200);
+        pv.add_image(blue, 300, 200, "", "", Default::default());
+        pv.selected = Some(0);
+        let at = render(pv);
+        let dashed = |on: bool| if on { 0 } else { 255 };
+        for y in 37..=118 {
+            let on = y == 37 || (y >= 40 && (y - 40) % 6 < 4);
+            assert_eq!(at(248, y), dashed(on), "right y {y}");
+        }
+        for x in 126..=248 {
+            assert_eq!(at(x, 119), dashed((x - 126) % 6 < 4), "bottom x {x}");
+        }
+        assert_eq!((at(150, 37), at(150, 118)), (40, 40), "under the image");
     }
 
     /// The first push button of a `QDialog` opens focused as its default
