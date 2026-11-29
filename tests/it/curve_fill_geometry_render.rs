@@ -71,3 +71,21 @@ fn fill_breaks_on_both_sides_of_a_nan() {
         ],
     );
 }
+
+/// silx's two triangles of a segment crossing the baseline overlap, and its
+/// stencil leaves the overlap empty: a bow tie meeting at the crossing.
+#[test]
+fn fill_meets_the_baseline_where_a_segment_crosses_it() {
+    assert_fill(
+        &[0.0, 10.0],
+        &[5.0, -5.0],
+        &[
+            ((1.0, 2.0), true),
+            ((3.0, -0.7), false),
+            ((5.0, -1.0), false),
+            ((5.0, 1.0), false),
+            ((7.0, -1.0), true),
+            ((9.0, -2.0), true),
+        ],
+    );
+}
