@@ -20552,9 +20552,8 @@ impl StackView {
         if let Some(perspective) = perspective
             && perspective != self.perspective
         {
-            self.perspective = perspective;
-            self.browser_dimension = self.first_stack_dimension + perspective.axis();
             // silx `setStack(perspective=)` goes through `setPerspective`.
+            self.change_perspective(perspective);
             self.stack_events
                 .push(StackViewEvent::PlaneSelectionChanged(perspective));
         }
@@ -20587,8 +20586,7 @@ impl StackView {
         if perspective == self.perspective {
             return;
         }
-        self.perspective = perspective;
-        self.browser_dimension = self.first_stack_dimension + perspective.axis();
+        self.change_perspective(perspective);
         let size = self.volume.as_ref().map(|(_, [d0, d1, d2])| d0 * d1 * d2);
         if size.is_some() {
             let on_first_frame = self.current_frame == 0;
@@ -20605,6 +20603,14 @@ impl StackView {
             self.stack_events.push(StackViewEvent::StackChanged(size));
             self.inner.reset_zoom();
         }
+    }
+
+    /// Browse another plane (silx `sigPlaneSelectionChanged`, which also
+    /// clears the profile); the caller reports the event in its own order.
+    fn change_perspective(&mut self, perspective: StackPerspective) {
+        self.perspective = perspective;
+        self.browser_dimension = self.first_stack_dimension + perspective.axis();
+        self.profile.clear();
     }
 
     /// Re-slice every frame out of the loaded volume for the current
