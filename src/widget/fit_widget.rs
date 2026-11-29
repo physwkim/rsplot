@@ -156,7 +156,7 @@ fn status_row(ui: &mut egui::Ui, status: &str, chisq: &str) {
         |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             icons::qt_label(ui, "Status:");
-            let second_label = qt_font_metrics::horizontal_advance(
+            let second_label = qt_font_metrics::text_width(
                 ui.ctx(),
                 &egui::TextStyle::Body.resolve(ui.style()),
                 "Reduced chisq:",
@@ -287,9 +287,7 @@ fn action_buttons(ui: &mut egui::Ui, has_data: bool) -> ActionClicks {
     let labels = ["Estimate", "Start Fit", "Dismiss"];
     let total: f32 = labels
         .iter()
-        .map(|label| {
-            icons::push_button_width(qt_font_metrics::horizontal_advance(ui.ctx(), &font, label))
-        })
+        .map(|label| icons::push_button_width(qt_font_metrics::text_width(ui.ctx(), &font, label)))
         .sum();
     // The buttons' own grid margins, inside the dialog's.
     egui::Frame::NONE
@@ -561,6 +559,10 @@ fn cell_margin(header: bool) -> f32 {
     if header { 5.0 } else { 3.0 }
 }
 
+/// Left padding of a row number in the vertical header: its sections are the
+/// number plus 2 px of margin either side, and the number starts at the first.
+const ROW_HEADER_MARGIN: f32 = 2.0;
+
 /// One cell of silx's `QTableWidget`: `col` wide, with its right and bottom
 /// edges drawn as the grid line. Header cells draw nothing of their own (the
 /// header strip is painted by `parameters_header`); column 0 of a body row is
@@ -572,7 +574,12 @@ fn table_cell<R>(
     header: bool,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    table_cell_inset(ui, col, height, header, cell_margin(header), add)
+    let inset = if col == 0 && !header {
+        ROW_HEADER_MARGIN
+    } else {
+        cell_margin(header)
+    };
+    table_cell_inset(ui, col, height, header, inset, add)
 }
 
 /// `table_cell` with `inset` px between the cell edge and its content; a cell
@@ -620,6 +627,28 @@ fn table_cell_inset<R>(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     add(&mut cell)
+}
+
+/// Item text of a table cell, placed as Qt's item view does: a text box of
+/// `QFontMetrics::height` centred (rounding down) in the row, the glyphs
+/// starting `galley_shift` below its top.
+fn item_label(ui: &mut egui::Ui, text: &str) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), color);
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(galley.size().x, ui.available_height()),
+        egui::Sense::hover(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+    let height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+    let top = rect.top()
+        + ((rect.height() - height) / 2.0).floor()
+        + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+    ui.painter()
+        .galley(egui::pos2(rect.left(), top), galley, color);
 }
 
 /// One header row of a parameter table, then `end_row`.
@@ -2448,6 +2477,7 @@ impl FitWidget {
                 ui,
                 "fit_params_scroll",
                 egui::vec2(ui.available_width(), table_height),
+                Some(&COLUMN_WIDTHS),
                 |ui| {
                     egui::Grid::new("fit_params_grid")
                         .num_columns(TABLE_COLUMNS.len() + 1)
@@ -2465,7 +2495,7 @@ impl FitWidget {
                                     ui.label((i + 1).to_string());
                                 });
                                 cell(ui, 1, &mut |ui| {
-                                    ui.label(name);
+                                    item_label(ui, name);
                                 });
                                 match self.initial_params.as_mut() {
                                     Some(p0) if p0.len() == n => {
@@ -2503,10 +2533,10 @@ impl FitWidget {
                                     None => (0.0, 0.0),
                                 };
                                 cell(ui, 3, &mut |ui| {
-                                    ui.label(value_cell_text(value));
+                                    item_label(ui, &value_cell_text(value));
                                 });
                                 cell(ui, 4, &mut |ui| {
-                                    ui.label(format_g(sigma, 6, 3));
+                                    item_label(ui, &format_g(sigma, 6, 3));
                                 });
                                 if self.constraints.len() == n {
                                     add_requested |=
@@ -2746,6 +2776,32 @@ mod tests {
         let column = h.get_by_label("Parameter").rect().center().x - COLUMN_WIDTHS[1] / 2.0;
         let want = tab.min.x + 2.0 + 1.0 + COLUMN_WIDTHS[0];
         assert!((column - want).abs() <= 0.5, "{column} vs {want}");
+    }
+
+    /// The row numbers start 2 px into the vertical header section, as silx's
+    /// first row's "1" does (its stem lands 1 px left of a 3 px margin's).
+    #[test]
+    fn row_numbers_start_2px_into_the_row_header() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .build_ui(move |ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        let section = h.get_by_label("Parameter").rect().center().x
+            - COLUMN_WIDTHS[1] / 2.0
+            - COLUMN_WIDTHS[0];
+        let number = h.get_by_label("1").rect().min.x;
+        assert!(
+            (number - (section + 2.0)).abs() <= 0.5,
+            "{number} vs {section}"
+        );
     }
 
     /// QHeaderView's default alignment is `Qt::AlignCenter` and silx does not
@@ -3085,6 +3141,36 @@ mod tests {
         assert!((g1 - g2).abs() < 1.0, "equal gaps: {g1} vs {g2}");
     }
 
+    /// Qt centres item text as a `QFontMetrics::height` box rounded down in the
+    /// row, so silx's name, value and sigma cells sit 1 px above egui's
+    /// galley-centred label.
+    #[test]
+    fn item_text_is_placed_as_a_qt_text_box_in_the_row() {
+        let seen = std::rc::Rc::new(std::cell::Cell::new((0.0, 0.0)));
+        let out = seen.clone();
+        let _h = row_harness(move |ui| {
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let top = ui.cursor().min.y;
+            table_cell(ui, 1, ROW_HEIGHT, false, |c| item_label(c, "Height1"));
+            let want = top
+                + ((ROW_HEIGHT - crate::widget::qt_font_metrics::height(ui.ctx(), &font)) / 2.0)
+                    .floor()
+                + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+            let got = ui.ctx().graphics_mut(|g| {
+                g.entry(ui.layer_id())
+                    .all_entries()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(t) => Some(t.pos.y),
+                        _ => None,
+                    })
+                    .last()
+            });
+            out.set((got.unwrap_or(f32::NAN), want));
+        });
+        let (got, want) = seen.get();
+        assert_eq!(got, want);
+    }
+
     /// Qt's item-view text margin: body text starts 3 px into its cell and
     /// header text 5 px (first dark pixel 4 and 6 px past the grid line, measured
     /// on silx's table).
@@ -3410,7 +3496,7 @@ mod tests {
     /// The dialogs' `QLabel`s are as wide as Qt's `horizontalAdvance` (a label
     /// that captions a spin box is hidden from the accessibility tree).
     #[test]
-    fn dialog_labels_are_as_wide_as_their_horizontal_advance() {
+    fn dialog_labels_are_as_wide_as_their_bounding_width() {
         use egui_kittest::kittest::Queryable;
         let mut search = PeakSearchConfig::default();
         let mut flags = FitConstraintFlags::default();
@@ -3430,7 +3516,7 @@ mod tests {
         for (page, label) in labels {
             let h = &pages.iter().find(|(name, _)| *name == page).unwrap().1;
             let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
-            let want = qt_font_metrics::horizontal_advance(&h.ctx, &font, label);
+            let want = qt_font_metrics::text_width(&h.ctx, &font, label);
             let node = h.get_by_label(label);
             assert_eq!(node.rect().width(), want, "{label}");
         }

@@ -27,19 +27,6 @@ fn harness() -> Harness<'static> {
     h
 }
 
-/// `QFontMetrics` of `font`: FreeType's ascent and descent each rounded up.
-fn qt_ascent_and_height(h: &Harness<'_>, font: &egui::FontId) -> (f32, f32) {
-    h.ctx.fonts_mut(|f| {
-        let g = f.layout_no_wrap("X".into(), font.clone(), egui::Color32::BLACK);
-        let glyph = &g.rows[0].glyphs[0];
-        let descent = glyph.font_height - glyph.font_ascent;
-        (
-            glyph.font_ascent.ceil(),
-            glyph.font_ascent.ceil() + descent.ceil(),
-        )
-    })
-}
-
 fn body(h: &Harness<'_>) -> egui::FontId {
     egui::TextStyle::Body.resolve(&h.ctx.global_style())
 }
@@ -50,23 +37,6 @@ fn the_bar_has_no_margin_around_its_labels() {
     let x = h.get_by_label("X:").rect();
     // The harness root ui has an 8 px margin on every side.
     assert_eq!(x.min.x, 8.0);
-}
-
-/// A `QLabel` is `fontMetrics().height()` tall with its baseline `ascent`
-/// below the top, so the bar is that tall and the text sits on that baseline.
-#[test]
-fn the_bold_labels_sit_on_the_qt_baseline_of_a_row_one_font_height_tall() {
-    let mut h = harness();
-    let img = h.render().expect("headless wgpu render");
-    let (ascent, height) = qt_ascent_and_height(&h, &body(&h));
-    let top = SIZE.y - 8.0 - height;
-    let x = h.get_by_label("X:").rect();
-    // "X" stands on the baseline: its lowest ink row is the one above it.
-    let ink_bottom = (0..(SIZE.y - 8.0) as u32)
-        .rev()
-        .find(|&y| (x.min.x as u32..x.max.x as u32).any(|px| img.get_pixel(px, y)[0] < 100))
-        .expect("ink");
-    assert_eq!(ink_bottom as f32, top + ascent - 1.0, "label {x:?}");
 }
 
 /// Qt's rule (PositionInfo.py:36, :128): a field is the bold label's width,
@@ -96,4 +66,78 @@ fn a_field_is_label_gap_value_box_gap_in_whole_pixels() {
         x.width().ceil() + 6.0 + box_width + 6.0,
         "{x:?} {y:?} box {box_width}"
     );
+}
+
+fn noto_harness() -> Option<Harness<'static>> {
+    let regular = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf").ok()?;
+    let bold = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf").ok()?;
+    let mut h = harness();
+    let mut defs = egui::FontDefinitions::default();
+    defs.font_data.insert(
+        "noto".into(),
+        std::sync::Arc::new(egui::FontData::from_owned(regular)),
+    );
+    defs.font_data.insert(
+        "noto-bold".into(),
+        std::sync::Arc::new(egui::FontData::from_owned(bold)),
+    );
+    defs.families
+        .get_mut(&egui::FontFamily::Proportional)
+        .unwrap()
+        .insert(0, "noto".into());
+    defs.families.insert(
+        egui::FontFamily::Name("rsplot-bold".into()),
+        vec!["noto-bold".into()],
+    );
+    h.ctx.set_fonts(defs);
+    h.ctx.all_styles_mut(|s| {
+        for (ts, f) in s.text_styles.iter_mut() {
+            if matches!(ts, egui::TextStyle::Body | egui::TextStyle::Button) {
+                f.size = 12.0;
+            }
+        }
+    });
+    h.run();
+    h.run();
+    Some(h)
+}
+
+/// Qt puts a `QLabel`'s baseline `ascent` below its top (`PositionInfo.py:128`):
+/// Noto Sans at 12 px has ascent `round(1069 * 12 / 1000)` = 13 and height 17,
+/// so on a 17 px bar the "X" ink ends on row 12 and starts on row 4 (silx
+/// capture: bar rows 603..620, "X:" ink rows 607..615).
+#[test]
+fn the_labels_stand_on_the_qt_baseline_in_noto_sans() {
+    let Some(mut h) = noto_harness() else {
+        eprintln!("Noto Sans is not installed; skipped");
+        return;
+    };
+    let img = h.render().expect("headless wgpu render");
+    let bar_top = SIZE.y as u32 - 8 - 17;
+    let x = h.get_by_label("X:").rect();
+    let ink_rows: Vec<u32> = (bar_top..SIZE.y as u32 - 8)
+        .filter(|&y| (x.min.x as u32..x.max.x as u32).any(|px| img.get_pixel(px, y)[0] < 200))
+        .collect();
+    assert_eq!(
+        (ink_rows.first().copied(), ink_rows.last().copied()),
+        (Some(bar_top + 4), Some(bar_top + 12)),
+        "{x:?}"
+    );
+}
+
+/// Qt draws text unhinted, so the "-" of Noto Sans 12 px (2.75 to 3.68 px
+/// above the baseline) covers two pixel rows: silx's "------" is on rows 9
+/// and 10 of its 17 px bar. A hinted glyph snaps to one full row.
+#[test]
+fn the_dashes_are_two_rows_thick_as_in_unhinted_qt_text() {
+    let Some(mut h) = noto_harness() else {
+        eprintln!("Noto Sans is not installed; skipped");
+        return;
+    };
+    let img = h.render().expect("headless wgpu render");
+    let bar_top = SIZE.y as u32 - 8 - 17;
+    let rows: Vec<u32> = (bar_top..bar_top + 17)
+        .filter(|&y| (26..34).any(|px| img.get_pixel(px, y)[0] < 235))
+        .collect();
+    assert_eq!(rows, [bar_top + 9, bar_top + 10]);
 }

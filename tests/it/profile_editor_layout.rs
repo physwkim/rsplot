@@ -87,6 +87,37 @@ fn the_profile_editor_spaces_its_widgets_by_6_px() {
     let label = h.get_by_label("W:").rect();
     let spin = *spin_buttons(&h).last().expect("W: spin box");
     let method = h.get_by_label("Compute profile mean").rect();
-    assert_eq!(spin.min.x - label.max.x, 6.0, "{label:?} {spin:?}");
+    assert_eq!(spin.min.x - label.min.x - 15.0, 6.0, "{label:?} {spin:?}");
     assert_eq!(method.min.x - spin.max.x, 6.0, "{spin:?} {method:?}");
+}
+
+/// `QLabel::sizeHint` of "W:" is `boundingRect` wide: 15 px in Noto Sans 12 px
+/// (qtgeom/profile_window.txt: label at +0, spin box at +21), where the rounded
+/// advance gives 14.
+#[test]
+fn the_w_label_is_15_px_wide() {
+    let rs = render_state();
+    let p = Rc::new(RefCell::new(Plot2D::new(&rs, 0)));
+    let pc = p.clone();
+    let mut h = builder()
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            pc.borrow_mut().show_with_toolbar(ui);
+        });
+    let Some(()) = qt_fonts(&mut h) else { return };
+    p.borrow_mut()
+        .try_add_default_image(4, 4, &[0.0; 16])
+        .unwrap();
+    p.borrow_mut().set_profile_mode(ProfileMode::Line);
+    p.borrow_mut().profile_manager_mut().add_roi(
+        ManagedKind::Roi(ProfileRoiKind::ImageLine),
+        ManagedGeometry::Segment {
+            start: (0.0, 0.0),
+            end: (3.0, 3.0),
+        },
+    );
+    h.run();
+    let label = h.get_by_label("W:").rect();
+    let spin = *spin_buttons(&h).last().expect("W: spin box");
+    assert_eq!(spin.min.x - label.min.x, 21.0, "{label:?} {spin:?}");
 }
