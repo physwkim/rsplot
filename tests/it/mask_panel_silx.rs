@@ -249,8 +249,9 @@ fn apply_and_not_finite_buttons_are_framed_push_buttons() {
     }
 }
 
-/// silx `FloatEdit` is a Fusion `QLineEdit`: a field in the base colour, 25 px
-/// high, in a `darker(140)` outline (measured on silx's dock).
+/// silx `FloatEdit` is a Fusion `QLineEdit`: a field in the base colour,
+/// `QLineEdit::sizeHint` high (25 px in silx's 9 pt font), in a `darker(140)`
+/// outline (measured on silx's dock).
 #[test]
 fn threshold_min_is_a_framed_line_edit() {
     let (mut h, _) = plot2d();
@@ -260,15 +261,26 @@ fn threshold_min_is_a_framed_line_edit() {
         .map(|n| n.rect())
         .max_by(|a, b| a.width().total_cmp(&b.width()))
         .unwrap();
-    // The node is the text area inside the 1 px outline.
-    assert!((edit.height() + 2.0 - 25.0).abs() < 0.6, "{edit:?}");
+    let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
+    let font_height = h.ctx.fonts_mut(|f| {
+        let g = f.layout_no_wrap("0".into(), font, egui::Color32::BLACK);
+        let glyph = &g.rows[0].glyphs[0];
+        // QFontMetrics: ascent and descent each rounded up.
+        glyph.font_ascent.ceil() + (glyph.font_height - glyph.font_ascent).ceil()
+    });
+    // The node is the whole field, its 1 px outline included.
+    assert_eq!(
+        edit.height(),
+        rsplot::widget::form::line_edit_height(font_height),
+        "{edit:?}"
+    );
     let px = |x: f32, y: f32| img.get_pixel(x.round() as u32, y.round() as u32).0[0];
     let mid = (edit.min.y + edit.max.y) / 2.0;
     let fill = h.ctx.global_style().visuals.extreme_bg_color.r();
-    assert_eq!(px(edit.min.x - 2.0, mid), fill);
-    let panel = px(edit.min.x - 10.0, mid);
+    assert_eq!(px(edit.min.x + 2.0, mid), fill);
+    let panel = px(edit.min.x - 6.0, mid);
     let want = (f32::from(panel) / 1.4).round() as i32;
-    let ring: Vec<i32> = (-7..=-3)
+    let ring: Vec<i32> = (-2..=2)
         .map(|d| i32::from(px(edit.min.x + d as f32, mid)))
         .collect();
     assert!(

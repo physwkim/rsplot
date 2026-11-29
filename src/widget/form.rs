@@ -108,10 +108,75 @@ pub fn spin_box_height(font_height: f32) -> f32 {
     line_edit_height(font_height) + 1.0
 }
 
+/// `QFontMetrics::height` of `ui`'s Body font.
+fn body_font_height(ui: &Ui) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    crate::widget::qt_font_metrics::height(ui.ctx(), &font)
+}
+
 /// [`spin_box_height`] in `ui`'s Body font: the height [`spin_box_by`] takes.
 pub(crate) fn body_spin_box_height(ui: &Ui) -> f32 {
+    spin_box_height(body_font_height(ui))
+}
+
+/// [`line_edit_height`] in `ui`'s Body font: the height [`line_edit`] takes.
+pub(crate) fn body_line_edit_height(ui: &Ui) -> f32 {
+    line_edit_height(body_font_height(ui))
+}
+
+/// silx `FloatEdit` over `value`, keyed by `salt`: the text is kept while the
+/// field has focus and `value` takes it whenever it parses to a finite number.
+pub(crate) fn float_edit(ui: &mut Ui, salt: &str, value: &mut f32) {
+    let id = ui.make_persistent_id(salt);
+    let editing = ui.memory(|m| m.has_focus(id));
+    let mut text = ui
+        .data_mut(|d| d.get_temp::<String>(id))
+        .filter(|_| editing)
+        .unwrap_or_else(|| crate::widget::profile_window::format_g(f64::from(*value)));
+    let response = line_edit(ui, id, &mut text);
+    if response.changed()
+        && let Ok(v) = text.trim().parse::<f32>()
+        && v.is_finite()
+    {
+        *value = v;
+    }
+    if response.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, text));
+    } else {
+        ui.data_mut(|d| d.remove_temp::<String>(id));
+    }
+}
+
+/// The field of silx's `FloatEdit` and `IntEdit`, a right-aligned Fusion
+/// `QLineEdit` as wide as `ui`: [`body_line_edit_height`] high with a
+/// `darker(140)` outline, the text line [`line_edit_text_top`] below its top
+/// and 4 px in from its right edge.
+pub(crate) fn line_edit(ui: &mut Ui, id: egui::Id, text: &mut String) -> egui::Response {
     let font = egui::TextStyle::Body.resolve(ui.style());
-    spin_box_height(crate::widget::qt_font_metrics::height(ui.ctx(), &font))
+    let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+    let height = line_edit_height(font_height);
+    let text_top = line_edit_text_top(height, font_height)
+        + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+    let outline = crate::widget::icons::scaled(ui.visuals().panel_fill, 100, 140);
+    // The frame's 1 px outline counts in its margin.
+    let frame = egui::Frame::new()
+        .fill(ui.visuals().extreme_bg_color)
+        .stroke(egui::Stroke::new(1.0, outline))
+        .corner_radius(2.0)
+        .inner_margin(egui::Margin {
+            left: 3,
+            right: 3,
+            top: text_top as i8 - 1,
+            bottom: 0,
+        });
+    ui.add(
+        egui::TextEdit::singleline(text)
+            .id(id)
+            .frame(frame)
+            .horizontal_align(egui::Align::RIGHT)
+            .desired_width(f32::INFINITY)
+            .min_size(egui::vec2(0.0, height)),
+    )
 }
 
 /// silx `QSpinBox`: a white rounded field holding the value, with a pair of
@@ -477,6 +542,61 @@ mod tests {
         for (c, f) in centres.iter().zip(&fields) {
             assert!((c - f.center().y).abs() <= 0.5, "caption {c} field {f:?}");
         }
+    }
+
+    /// silx `FloatEdit` (a right-aligned Fusion `QLineEdit`) in Noto Sans at
+    /// 7, 9, 11 and 14 pt (Qt ascent 10, 13, 16, 20, height 13, 17, 20, 26):
+    /// [`line_edit_height`] high, the digits' bottom row
+    /// [`line_edit_text_top`] plus the ascent less 1 below its top (silx
+    /// capture at 9 pt: 16), and the text against its right edge.
+    #[test]
+    fn line_edit_places_its_text_as_qlineedit_paint_event() {
+        use crate::widget::mask_tools::panel_hint_tests::{set_body_pt, with_noto};
+        let mut got = Vec::new();
+        for pt in [7.0, 9.0, 11.0, 14.0] {
+            let out = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
+            let o = out.clone();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(140.0, 60.0))
+                .wgpu()
+                .build_ui(move |ui| {
+                    ui.ctx()
+                        .set_visuals(crate::widget::palette::fusion_visuals());
+                    ui.set_width(100.0);
+                    let mut text = "10".to_owned();
+                    let id = egui::Id::new("edit");
+                    o.set(line_edit(ui, id, &mut text).rect);
+                });
+            if with_noto(&h.ctx).is_none() {
+                return;
+            }
+            set_body_pt(&h.ctx, pt);
+            h.run();
+            let rect = out.get();
+            let img = h.render().expect("headless wgpu render");
+            let dark = |x: f32, y: f32| {
+                let p = img.get_pixel(x as u32, y as u32).0;
+                u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]) < 360 && p[3] > 200
+            };
+            let (x0, x1) = (rect.min.x + 2.0, rect.max.x - 2.0);
+            let ink: Vec<(f32, f32)> = (rect.min.y as i32 + 2..rect.max.y as i32 - 2)
+                .flat_map(|y| (x0 as i32..x1 as i32).map(move |x| (x as f32, y as f32)))
+                .filter(|&(x, y)| dark(x, y))
+                .collect();
+            let low = ink.iter().map(|p| p.1).fold(f32::MIN, f32::max);
+            let right = ink.iter().map(|p| p.0).fold(f32::MIN, f32::max);
+            // Right-aligned: the digits end within the last 8 px.
+            got.push((rect.height(), low - rect.min.y, right >= rect.max.x - 8.0));
+        }
+        assert_eq!(
+            got,
+            [
+                (22.0, 14.0, true),
+                (25.0, 16.0, true),
+                (28.0, 19.0, true),
+                (34.0, 23.0, true)
+            ]
+        );
     }
 
     /// silx `levelSpinBox` tooltip and `_initTransparencyWidget` captions.

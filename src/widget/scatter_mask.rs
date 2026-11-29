@@ -18,8 +18,8 @@ use crate::widget::interaction::{DrawEvent, DrawParams, DrawState, FillMode, Sel
 use crate::widget::mask_tools::{
     MaskAction, MaskEvent, MaskHistory, MaskPanel, MaskTool, MultipleMasks,
     PENCIL_PREVIEW_SEGMENTS, ThresholdMode, column_push_button, display_rows, draw_tool_rows,
-    framed_line_edit, level_row, mask_action_row, pencil_preview_circle, pencil_preview_cursor,
-    pencil_rows, pencil_steps, threshold_mode_row,
+    level_row, mask_action_row, pencil_preview_circle, pencil_preview_cursor, pencil_rows,
+    pencil_steps, threshold_mode_row,
 };
 use crate::widget::plot_widget::{
     PlotResponse, feed_draw_state, paint_draw_preview, preview_outline_shapes,
@@ -680,14 +680,14 @@ impl ScatterMaskWidget {
                 crate::widget::mask_tools::form_row(ui, 25.0, |ui| {
                     crate::widget::mask_tools::form_caption(ui, "Min:");
                     let id = ui.make_persistent_id("scatter_threshold_min");
-                    framed_line_edit(ui, id, &mut self.threshold.min);
+                    crate::widget::form::line_edit(ui, id, &mut self.threshold.min);
                 });
             }
             if mode != ThresholdMode::Below {
                 crate::widget::mask_tools::form_row(ui, 25.0, |ui| {
                     crate::widget::mask_tools::form_caption(ui, "Max:");
                     let id = ui.make_persistent_id("scatter_threshold_max");
-                    framed_line_edit(ui, id, &mut self.threshold.max);
+                    crate::widget::form::line_edit(ui, id, &mut self.threshold.max);
                 });
             }
             if column_push_button(ui, mode.apply_label(), true, mode.tooltip()) {

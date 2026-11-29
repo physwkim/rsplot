@@ -1,7 +1,7 @@
 use crate::widget::palette::FusionEnabled;
 use std::io::{self, Read, Write};
 
-use crate::widget::form::{SpinSpec, spin_box, spin_box_by};
+use crate::widget::form::{SpinSpec, float_edit, spin_box, spin_box_by};
 use crate::widget::icons;
 use egui::Color32;
 
@@ -747,56 +747,6 @@ fn group_box_frame(rect: egui::Rect, bg: egui::Color32) -> egui::Shape {
         }
     }
     egui::Shape::mesh(mesh)
-}
-
-pub(crate) fn float_edit(ui: &mut egui::Ui, salt: &str, value: &mut f32) {
-    let id = ui.make_persistent_id(salt);
-    let editing = ui.memory(|m| m.has_focus(id));
-    let mut text = ui
-        .data_mut(|d| d.get_temp::<String>(id))
-        .filter(|_| editing)
-        .unwrap_or_else(|| crate::widget::profile_window::format_g(f64::from(*value)));
-    let response = framed_line_edit(ui, id, &mut text);
-    if response.changed()
-        && let Ok(v) = text.trim().parse::<f32>()
-        && v.is_finite()
-    {
-        *value = v;
-    }
-    if response.has_focus() {
-        ui.data_mut(|d| d.insert_temp(id, text));
-    } else {
-        ui.data_mut(|d| d.remove_temp::<String>(id));
-    }
-}
-
-/// silx `FloatEdit`'s field (Fusion `QLineEdit`): the right-aligned text in a
-/// 25 px high frame with a `darker(140)` outline.
-pub(crate) fn framed_line_edit(
-    ui: &mut egui::Ui,
-    id: egui::Id,
-    text: &mut String,
-) -> egui::Response {
-    let outline = icons::scaled(ui.visuals().panel_fill, 100, 140);
-    egui::Frame::new()
-        .fill(ui.visuals().extreme_bg_color)
-        .stroke(egui::Stroke::new(1.0, outline))
-        .corner_radius(2.0)
-        .inner_margin(egui::Margin::symmetric(4, 0))
-        .show(ui, |ui| {
-            ui.set_min_height(23.0);
-            egui::TextEdit::singleline(text)
-                .id(id)
-                .frame(egui::Frame::NONE)
-                .vertical_align(egui::Align::Center)
-                .horizontal_align(egui::Align::RIGHT)
-                .desired_width(f32::INFINITY)
-                .min_size(egui::vec2(0.0, 23.0))
-                .show(ui)
-                .response
-        })
-        .inner
-        .response
 }
 
 /// A form row of exactly `height` px (silx's field height) with its widgets
@@ -1704,14 +1654,15 @@ impl MaskToolsWidget {
                 self.threshold_max = colormap_range.1;
             }
             let mode = self.threshold_mode;
+            let line_edit_height = crate::widget::form::body_line_edit_height(ui);
             if mode.shows_min() {
-                form_row(ui, 25.0, |ui| {
+                form_row(ui, line_edit_height, |ui| {
                     form_caption(ui, "Min:");
                     float_edit(ui, "threshold_min", &mut self.threshold_min);
                 });
             }
             if mode.shows_max() {
-                form_row(ui, 25.0, |ui| {
+                form_row(ui, line_edit_height, |ui| {
                     form_caption(ui, "Max:");
                     float_edit(ui, "threshold_max", &mut self.threshold_max);
                 });
