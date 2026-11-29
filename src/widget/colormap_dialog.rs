@@ -1060,7 +1060,9 @@ impl ColormapDialog {
                         ui,
                         "cmap_norm",
                         egui::vec2(width, 25.0),
-                        Some(icons::ComboIcon::Named(normalization_icon(self.normalization))),
+                        Some(icons::ComboIcon::Named(normalization_icon(
+                            self.normalization,
+                        ))),
                         normalization_label(self.normalization),
                         |ui| {
                             for (norm, label) in NORMALIZATIONS {

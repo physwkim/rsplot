@@ -404,15 +404,24 @@ pub(crate) fn vertical_gradient(rect: Rect, top: Color32, bottom: Color32) -> eg
     egui::Shape::mesh(mesh)
 }
 
+/// Text colour of a Fusion widget: the disabled palette's 190 when `enabled`
+/// is false, whether or not `ui` itself is a [`FusionEnabled`] disabled one.
+fn fusion_text_color(ui: &Ui, enabled: bool) -> Color32 {
+    if enabled {
+        ui.visuals().text_color()
+    } else {
+        crate::widget::palette::fusion_disabled_visuals(ui.visuals()).text_color()
+    }
+}
+
 /// The resting frame of an always-framed Fusion tool button: the
 /// `darker(140)` outline over a vertical gradient `lighter(107)` to
 /// `lighter(101)`.
-fn paint_idle_frame(ui: &Ui, rect: Rect, enabled: bool) {
+fn paint_idle_frame(ui: &Ui, rect: Rect) {
     let bg = ui.visuals().panel_fill;
     paint_gradient_frame(
         ui,
         rect,
-        enabled,
         scaled(bg, 107, 100),
         scaled(bg, 101, 100),
         scaled(bg, 100, 140),
@@ -420,22 +429,10 @@ fn paint_idle_frame(ui: &Ui, rect: Rect, enabled: bool) {
 }
 
 /// A rounded `outline` frame over a vertical gradient from `top` to `bottom`.
-fn paint_gradient_frame(
-    ui: &Ui,
-    rect: Rect,
-    enabled: bool,
-    top: Color32,
-    bottom: Color32,
-    outline: Color32,
-) {
+fn paint_gradient_frame(ui: &Ui, rect: Rect, top: Color32, bottom: Color32, outline: Color32) {
     let inner = rect.shrink(1.0);
     let painter = ui.painter();
     painter.add(vertical_gradient(inner, top, bottom));
-    let outline = if enabled {
-        outline
-    } else {
-        outline.gamma_multiply(0.5)
-    };
     painter.rect_stroke(
         rect,
         2.0,
@@ -477,11 +474,7 @@ pub(crate) fn push_button_sized(
     const ICON_PX: f32 = 16.0;
     const ICON_GAP: f32 = 4.0;
     let enabled = ui.is_enabled();
-    let color = if enabled {
-        ui.visuals().text_color()
-    } else {
-        ui.visuals().weak_text_color()
-    };
+    let color = fusion_text_color(ui, enabled);
     let font = egui::TextStyle::Button.resolve(ui.style());
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     let icon_w = if icon.is_some() {
@@ -518,13 +511,12 @@ pub(crate) fn push_button_sized(
                 paint_gradient_frame(
                     ui,
                     rect,
-                    enabled,
                     lean(top, 0, 0, 1),
                     lean(bottom, -10, -2, 4),
                     Color32::from_rgb(38, 112, 158),
                 );
             } else {
-                paint_gradient_frame(ui, rect, enabled, top, bottom, outline);
+                paint_gradient_frame(ui, rect, top, bottom, outline);
             }
         }
         let x = rect.center().x - content / 2.0;
@@ -616,14 +608,14 @@ fn icon_button_core(
         let hovered = enabled && response.hovered();
         let pressed = response.is_pointer_button_down_on();
         if framed && !checked && !hovered && !pressed {
-            paint_idle_frame(ui, rect, enabled);
+            paint_idle_frame(ui, rect);
         } else {
             paint_frame(ui, rect, checked, hovered, pressed);
         }
         let (mode, color) = if enabled {
             (IconMode::Normal, visuals.fg_stroke.color)
         } else {
-            (IconMode::Disabled, ui.visuals().weak_text_color())
+            (IconMode::Disabled, fusion_text_color(ui, false))
         };
         paint(
             ui,
@@ -652,11 +644,7 @@ pub(crate) fn popup_icon_button(
     let response = icon_button(ui, name, checked, enabled, tooltip);
     if ui.is_rect_visible(response.rect) {
         let cell = response.rect.max - vec2(8.0, 8.0);
-        let color = if enabled && ui.is_enabled() {
-            ui.visuals().text_color()
-        } else {
-            ui.visuals().weak_text_color()
-        };
+        let color = fusion_text_color(ui, enabled && ui.is_enabled());
         paint_down_arrow(ui, egui::pos2(cell.x + 3.0, cell.y + 1.0), 6.0, color);
     }
     response
@@ -1051,11 +1039,7 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
     const BOX: f32 = 14.0;
     const GAP: f32 = 6.0;
     let enabled = ui.is_enabled();
-    let color = if enabled {
-        ui.visuals().text_color()
-    } else {
-        ui.visuals().weak_text_color()
-    };
+    let color = fusion_text_color(ui, enabled);
     let font = egui::TextStyle::Body.resolve(ui.style());
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     let height = galley.size().y.max(BOX);
@@ -1807,6 +1791,50 @@ mod tests {
             let rect = h.get_by_label("tip").rect();
             assert_eq!(rect.size(), tool_button_size(icon_px), "{icon_px}");
         }
+    }
+
+    /// A disabled Fusion push button keeps its outline: only the text takes
+    /// the disabled 190, drawn at full opacity rather than egui's fade.
+    #[test]
+    fn a_disabled_push_button_keeps_its_outline_and_draws_190_text() {
+        use crate::widget::palette::FusionEnabled;
+        let render = |enabled: bool| {
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(vec2(120.0, 50.0))
+                .wgpu()
+                .build_ui(move |ui| {
+                    ui.ctx()
+                        .set_visuals(crate::widget::palette::fusion_visuals());
+                    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(
+                        egui::pos2(10.0, 10.0),
+                        vec2(80.0, 25.0),
+                    )));
+                    c.fusion_enabled_ui(enabled, |ui| {
+                        push_button(ui, "Go", None, false, false);
+                    });
+                });
+            h.run();
+            let img = h.render().expect("headless wgpu render");
+            let w = img.width();
+            let raw = img.into_raw();
+            move |x: u32, y: u32| -> i32 {
+                let i = ((y * w + x) * 4) as usize;
+                let a = i32::from(raw[i + 3]);
+                (i32::from(raw[i]) * a + 239 * (255 - a)) / 255
+            }
+        };
+        let (on, off) = (render(true), render(false));
+        // The left outline column, mid-height.
+        assert_eq!(on(10, 22), off(10, 22));
+        let darkest = |px: &dyn Fn(u32, u32) -> i32| {
+            (14..30)
+                .flat_map(|y| (30..70).map(move |x| (x, y)))
+                .map(|(x, y)| px(x, y))
+                .min()
+                .unwrap()
+        };
+        let ink = darkest(&off);
+        assert!((190..=200).contains(&ink), "{ink}");
     }
 
     /// A combo given a size (a table cell widget) is exactly that size and
