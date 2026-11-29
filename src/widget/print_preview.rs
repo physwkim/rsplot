@@ -20,11 +20,11 @@
 //! path. System-printer submission stays with the separate
 //! [`crate::widget::print_dialog::PrintDialog`] (silx `PrintAction`).
 
-use crate::widget::palette::FusionEnabled;
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 
 use crate::widget::detached::{DetachedWindow, show_detached};
 use crate::widget::icons::{fusion_scroll_area, push_button, push_button_width};
+use crate::widget::palette::FusionEnabled;
 use crate::widget::print_dialog::{PrintGeometry, print_view_box};
 use crate::widget::qt_font_metrics::{text_font, text_width};
 
@@ -667,11 +667,8 @@ impl PrintPreview {
         {
             self.clear_all();
         }
-        let has_sel = self.selected.is_some();
-        let remove = ui
-            .fusion_enabled_ui(has_sel, |ui| button(ui, "Remove"))
-            .inner
-            .on_hover_text("Remove selected item (use left click to select)");
+        let remove =
+            button(ui, "Remove").on_hover_text("Remove selected item (use left click to select)");
         if remove.clicked() {
             self.remove_selected();
         }
@@ -1564,6 +1561,20 @@ mod tests {
                 "{label}"
             );
         }
+    }
+
+    /// silx never disables Remove: without a selection it does nothing.
+    #[test]
+    fn remove_is_enabled_without_a_selection() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut pv = PrintPreview::new();
+        add_plot(&mut pv, vec![255; 16], 2, 2, "t", "c");
+        let mut h = egui_kittest::Harness::new_ui(|ui| pv.ui(ui));
+        assert!(!h.get_by_label("Remove").accesskit_node().is_disabled());
+        h.get_by_label("Remove").click();
+        h.run();
+        drop(h);
+        assert_eq!(pv.item_count(), 1);
     }
 
     /// The page setup sits in the Setup button's menu.
