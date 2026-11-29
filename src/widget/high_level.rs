@@ -15343,22 +15343,29 @@ impl CompareImages {
     /// [`Self::show`], which updates the tracked cursor. GPU/UI — not covered by
     /// the tests.
     pub fn show_status_bar(&self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            // silx `layout().setSpacing(0)`; QStatusBar's own 2 px margin and 6 px gap
-            // are added around the fields.
-            ui.spacing_mut().item_spacing.x = 0.0;
+        // `QStatusBar::reformat`: 3 px above and 2 px below the 21 px fields, so
+        // the bar is 26 px tall whatever frame the host puts around it.
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                // silx `layout().setSpacing(0)`; QStatusBar's own 2 px margin and 6 px gap
+                // are added around the fields.
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(2.0);
+                let (a_text, b_text) = self.status_bar_texts(self.cursor);
+                let (a_tip, b_tip) = self.status_bar_tooltips(self.cursor);
+                sunken_panel(ui, a_text, Some(a_tip).filter(|t| !t.is_empty()));
+                sunken_panel(ui, b_text, Some(b_tip).filter(|t| !t.is_empty()));
+                if let Some(t) = self.transformation() {
+                    sunken_panel(
+                        ui,
+                        format!("Align: {}", align_summary(&t)),
+                        Some(align_tooltip(&t)),
+                    );
+                }
+            });
             ui.add_space(2.0);
-            let (a_text, b_text) = self.status_bar_texts(self.cursor);
-            let (a_tip, b_tip) = self.status_bar_tooltips(self.cursor);
-            sunken_panel(ui, a_text, Some(a_tip).filter(|t| !t.is_empty()));
-            sunken_panel(ui, b_text, Some(b_tip).filter(|t| !t.is_empty()));
-            if let Some(t) = self.transformation() {
-                sunken_panel(
-                    ui,
-                    format!("Align: {}", align_summary(&t)),
-                    Some(align_tooltip(&t)),
-                );
-            }
         });
     }
 
