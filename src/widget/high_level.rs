@@ -21285,44 +21285,74 @@ mod tests {
     }
 
     /// silx's CompareImages window has three toolbars (interactive mode,
-    /// image, compare), so the row holds a leading grip and two group gaps:
-    /// the image and compare toolbars are one gap apart, not two.
+    /// image, compare): a leading handle and one between each pair, the image
+    /// and compare toolbars one handle apart, not two. A handle is two columns
+    /// of six dots, 3px apart; the positions and the dots' grey are read off
+    /// silx's 700px-wide capture, from the toolbar's top left corner.
     #[test]
     fn compare_images_toolbar_draws_the_grips_silx_draws() {
+        const COLUMNS: [u32; 6] = [5, 8, 87, 90, 268, 271];
+        const ROWS: [u32; 6] = [11, 14, 17, 20, 23, 26];
+        const GREY: [i32; 6] = [190, 190, 190, 189, 189, 189];
         let rs = egui_kittest::wgpu::create_render_state(
             egui_kittest::wgpu::default_wgpu_setup(),
             egui_wgpu::RendererOptions::default(),
         );
         crate::install(&rs);
         let mut cmp = super::CompareImages::new(&rs, 0);
-        let ctx = egui::Context::default();
-        let mut vis = egui::Visuals::light();
-        vis.panel_fill = egui::Color32::from_gray(246);
-        ctx.set_visuals(vis);
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(900.0, 200.0),
-            )),
-            ..Default::default()
-        };
-        let mut out = ctx.run_ui(input, |ui| {
-            cmp.show_toolbar(ui);
-        });
-        out.textures_delta.clear();
-        // Six dark dots per column, two columns per grip.
-        let dots = out
-            .shapes
-            .iter()
-            .filter_map(|c| match &c.shape {
-                egui::Shape::Mesh(m) => Some(m),
-                _ => None,
-            })
-            .flat_map(|m| m.vertices.chunks(4))
-            .filter(|quad| quad[0].color.r() < 200)
-            .count();
-        // Leading grip, interactive|image, image|compare.
-        assert_eq!(dots / 12, 3, "{dots} dots");
+        // The toolbar's corner and the buttons it laid out.
+        let laid = std::rc::Rc::new(std::cell::RefCell::new((egui::Pos2::ZERO, Vec::new())));
+        let seen = laid.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(716.0, 60.0))
+            .with_pixels_per_point(1.0)
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+            .build_ui(move |ui| {
+                let corner = ui.next_widget_position();
+                cmp.show_toolbar(ui);
+                let layer = ui.layer_id();
+                let buttons: Vec<egui::Rect> = ui.ctx().viewport(|v| {
+                    let widgets = v.this_pass.widgets.get_layer(layer);
+                    widgets
+                        // The row's own response spans the toolbar; buttons do not.
+                        .filter(|w| w.sense.senses_click() && w.rect.width() < 100.0)
+                        .map(|w| w.rect)
+                        .collect()
+                });
+                *seen.borrow_mut() = (corner, buttons);
+            });
+        h.ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        h.run();
+        let image = h.render().expect("headless wgpu render");
+        let (corner, buttons) = laid.borrow().clone();
+        assert!(!buttons.is_empty());
+        let (left, top) = (corner.x as u32, corner.y as u32);
+        let luma = |x: u32, y: u32| i32::from(image.get_pixel(left + x, top + y).0[1]);
+        // Every pixel outside the buttons darker than its row's ground (the
+        // median), between the area's top and bottom lines.
+        let width = 700;
+        let mut dots = Vec::new();
+        for y in 2..36 {
+            let mut line: Vec<i32> = (0..width).map(|x| luma(x, y)).collect();
+            line.sort_unstable();
+            let ground = line[line.len() / 2];
+            dots.extend((0..width).filter_map(|x| {
+                let centre = corner + egui::vec2(x as f32 + 0.5, y as f32 + 0.5);
+                (ground - luma(x, y) > 30 && !buttons.iter().any(|b| b.contains(centre)))
+                    .then_some((x, y))
+            }));
+        }
+        let silx: Vec<_> = ROWS.iter().flat_map(|&y| COLUMNS.map(|x| (x, y))).collect();
+        assert_eq!(dots, silx);
+        for (x, y) in dots {
+            let grey = GREY[ROWS.iter().position(|&r| r == y).unwrap()];
+            assert!((luma(x, y) - grey).abs() <= 3, "({x}, {y}) {}", luma(x, y));
+            // The light L right of and below each dot.
+            let ground = luma(x - 1, y);
+            for (dx, dy) in [(1, 0), (0, 1), (1, 1)] {
+                assert!(luma(x + dx, y + dy) > ground, "({x}, {y}) +({dx}, {dy})");
+            }
+        }
     }
 
     /// silx `_setActiveItem` highlights whichever curve becomes active, also
