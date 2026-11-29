@@ -7,6 +7,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
+use rsplot::widget::qt_font_metrics;
 use rsplot::{Colormap, StackView};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -104,15 +105,13 @@ fn the_slider_is_fusions_white_handle_on_an_outlined_groove() {
         let f = |c: u8| ((u32::from(c) * v + 119) / 239) as u8;
         [f(bg.r()), f(bg.g()), f(bg.b())]
     };
-    // Frame 0: the handle is at the left end; its interior is white.
-    assert_eq!(
-        pixel!(img, r.min.x + 7.0, r.min.y + 7.0),
-        [251; 3],
-        "handle"
-    );
+    // Frame 0: the handle is at the left end; its interior is the Button
+    // gradient (Fusion over Button 60: 82 on row 7; 251 over Button 239).
+    assert_eq!(pixel!(img, r.min.x + 7.0, r.min.y + 7.0), [82; 3], "handle");
     let x = r.max.x - 20.0;
     assert_eq!(pixel!(img, x, r.min.y + 5.0), darker(171), "groove outline");
-    assert_eq!(pixel!(img, x, r.min.y + 7.0), darker(217), "groove fill");
+    // The fill follows Button (egui dark: 60), not the panel: Fusion's 64 for it.
+    assert_eq!(pixel!(img, x, r.min.y + 7.0), [64; 3], "groove fill");
     assert_eq!(
         pixel!(img, x, r.min.y + 4.0),
         darker(239),
@@ -271,25 +270,12 @@ fn the_frame_row_is_window_grey() {
 #[test]
 fn browser_widgets_have_the_sizes_qt_derives_from_the_font_height() {
     let h = harness();
-    let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
-    let (ascent, ink) = h.ctx.fonts_mut(|f| {
-        let g = f.layout_no_wrap("00009".into(), font.clone(), egui::Color32::BLACK);
-        // `boundingRect("%05d" % last).width()`: the rounded design advance.
-        (g.rows[0].glyphs[0].font_ascent.round(), g.size().x.round())
-    });
-    // QFontMetrics rounds ascent and descent to the nearest pixel each (Qt 6.12
-    // probe, Noto Sans 8 px: 9 + 2 from 8.55 and 2.34); the descent is the
-    // face's `hhea` one, which egui does not keep.
-    let defs = egui::FontDefinitions::default();
-    let bytes = &defs.font_data["Ubuntu-Light"].font;
-    let face = skrifa::FontRef::new(bytes).expect("Ubuntu-Light");
-    let m = skrifa::MetadataProvider::metrics(
-        &face,
-        skrifa::instance::Size::unscaled(),
-        skrifa::instance::LocationRef::default(),
+    let font = qt_font_metrics::text_font(
+        &h.ctx,
+        &egui::TextStyle::Body.resolve(&h.ctx.global_style()),
     );
-    let descent = (-m.descent / f32::from(m.units_per_em) * font.size.round()).round();
-    let f = ascent + descent;
+    let f = qt_font_metrics::height(&h.ctx, &font);
+    let ink = qt_font_metrics::horizontal_advance(&h.ctx, &font, "00009");
     let first = h.get_by_label("first").rect();
     let next = h.get_by_label("next").rect();
     let play = h.get_by_label("Display dataset movie.").rect();
@@ -480,4 +466,36 @@ fn the_browser_label_takes_its_qt_size_hint() {
         114.0 + 6.0,
         "{label:?} {slider:?}"
     );
+}
+
+/// silx sizes the index box with `fontMetrics().boundingRect("%05d" % last)`
+/// (`FrameBrowser.py:99-100`): Noto Sans 12 px gives 35 for "00009" where
+/// `horizontalAdvance` is 34 (qtgeom/stack_view.txt: the box is 35 wide, the
+/// buttons at x 422, 457, 492).
+#[test]
+fn the_index_box_is_the_bounding_rect_width_of_the_last_index() {
+    let Ok(regular) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+        eprintln!("Noto Sans is not installed; skipped");
+        return;
+    };
+    let mut h = harness();
+    let mut defs = egui::FontDefinitions::default();
+    defs.font_data.insert(
+        "noto".into(),
+        std::sync::Arc::new(egui::FontData::from_owned(regular)),
+    );
+    defs.families
+        .get_mut(&egui::FontFamily::Proportional)
+        .unwrap()
+        .insert(0, "noto".into());
+    h.ctx.set_fonts(defs);
+    h.ctx.global_style_mut(|s| {
+        for ts in [egui::TextStyle::Body, egui::TextStyle::Button] {
+            s.text_styles.get_mut(&ts).unwrap().size = 12.0;
+        }
+    });
+    h.run();
+    h.run();
+    let index = h.get_by_role(egui::accesskit::Role::SpinButton).rect();
+    assert_eq!(index.width(), 35.0, "{index:?}");
 }

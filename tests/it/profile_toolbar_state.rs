@@ -39,11 +39,19 @@ fn the_profile_editor_shows_only_while_a_profile_roi_exists() {
         .try_add_default_image(4, 4, &[0.0; 16])
         .unwrap();
     h.run();
-    assert!(h.query_by_label("W:").is_none(), "no ROI yet");
+    assert!(
+        h.query_by_role_and_label(egui::accesskit::Role::Label, "W:")
+            .is_none(),
+        "no ROI yet"
+    );
     assert!(h.query_by_label("Compute profile mean").is_none());
     p.borrow_mut().set_profile_mode(ProfileMode::Line);
     h.run();
-    assert!(h.query_by_label("W:").is_none(), "a mode alone is no ROI");
+    assert!(
+        h.query_by_role_and_label(egui::accesskit::Role::Label, "W:")
+            .is_none(),
+        "a mode alone is no ROI"
+    );
     p.borrow_mut().profile_manager_mut().add_roi(
         ManagedKind::Roi(ProfileRoiKind::ImageLine),
         ManagedGeometry::Segment {
@@ -52,7 +60,10 @@ fn the_profile_editor_shows_only_while_a_profile_roi_exists() {
         },
     );
     h.run();
-    assert!(h.query_by_label("W:").is_some());
+    assert!(
+        h.query_by_role_and_label(egui::accesskit::Role::Label, "W:")
+            .is_some()
+    );
     assert!(h.query_by_label("Compute profile mean").is_some());
 }
 

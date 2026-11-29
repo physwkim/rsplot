@@ -2,9 +2,10 @@ use crate::core::backend::ItemHandle;
 use crate::core::colormap::{AutoscaleMode, Colormap, ColormapName, Normalization};
 use crate::core::histogram::compute_histogram;
 use crate::core::marker::{Marker, MarkerConstraint, MarkerFilter};
-use crate::core::plot::{DataMargins, DataRange, Plot};
+use crate::core::plot::{BackendLook, DataMargins, DataRange, Plot};
 use crate::core::transform::Scale;
 use crate::core::triangles::Triangles;
+use crate::widget::fusion_slider::FusionSlider;
 use crate::widget::high_level::{ImageGeometry, Plot2D};
 use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
@@ -238,104 +239,6 @@ const PERCENTILE_MARGIN: f32 = 9.0;
 /// Its height: the margins around the 26 px `QSpinBox`.
 const PERCENTILE_WIDGET_HEIGHT: f32 = PERCENTILE_MARGIN + 26.0 + PERCENTILE_MARGIN;
 
-/// Fusion `QSlider` handle: 15 px wide, 14 px high.
-const PERCENTILE_HANDLE: egui::Vec2 = egui::vec2(15.0, 14.0);
-
-/// The `QSlider`'s height with its ticks, in the dump.
-const PERCENTILE_HEIGHT: f32 = 20.0;
-
-/// silx's percentile `QSlider` (Fusion, `TicksBelow`): a 6 px high groove over
-/// the whole `width`, a 15 x 14 handle travelling from one end to the other,
-/// and a tick every 10 under the handle. Returns whether the user moved it.
-fn percentile_slider(ui: &mut egui::Ui, value: &mut u8, width: f32) -> egui::Response {
-    const TICK: f32 = 4.0;
-    let enabled = ui.is_enabled();
-    let (rect, mut response) = ui.allocate_exact_size(
-        egui::vec2(width, PERCENTILE_HEIGHT),
-        egui::Sense::click_and_drag(),
-    );
-    let half = PERCENTILE_HANDLE.x / 2.0;
-    let (left, right) = (rect.left() + half, rect.right() - half);
-    let before = *value;
-    if let Some(p) = response.interact_pointer_pos() {
-        *value = (((p.x - left) / (right - left)).clamp(0.0, 1.0) * 100.0).round() as u8;
-    }
-    if response.has_focus() {
-        let (down, up) = ui.input(|i| {
-            (
-                i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowDown),
-                i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::ArrowUp),
-            )
-        });
-        if down {
-            *value = value.saturating_sub(1);
-        }
-        if up {
-            *value = (*value + 1).min(100);
-        }
-    }
-    if *value != before {
-        response.mark_changed();
-    }
-    response
-        .widget_info(|| egui::WidgetInfo::slider(enabled, f64::from(*value), "Percentile slider"));
-    if ui.is_rect_visible(rect) {
-        // Fusion shades the groove and handle from the window colour; a
-        // disabled slider is the measured one, an enabled one 15% darker.
-        // The disabled group is the one whose Base is the window grey.
-        let disabled = ui.visuals().extreme_bg_color == ui.visuals().window_fill;
-        let k = if disabled { 1.0 } else { 0.85 };
-        let shade = |g: f32| {
-            let g = (g * k).round() as u8;
-            egui::Color32::from_gray(g)
-        };
-        let painter = ui.painter().clone();
-        let centre_y = rect.top() + PERCENTILE_HANDLE.y / 2.0 + 2.0;
-        let top = (centre_y - 3.0).round();
-        for (i, g) in [138.0, 137.0, 168.0, 175.0, 148.0, 171.0]
-            .into_iter()
-            .enumerate()
-        {
-            let y = top + i as f32;
-            painter.add(egui::Shape::mesh({
-                let mut mesh = egui::Mesh::default();
-                mesh.add_colored_rect(
-                    egui::Rect::from_min_max(
-                        egui::pos2(rect.left() + 1.0, y),
-                        egui::pos2(rect.right() - 1.0, y + 1.0),
-                    ),
-                    shade(g),
-                );
-                mesh
-            }));
-        }
-        let x = egui::lerp(left..=right, f32::from(*value) / 100.0);
-        let handle = egui::Rect::from_center_size(
-            egui::pos2(x.round(), centre_y.round()),
-            PERCENTILE_HANDLE,
-        );
-        painter.rect(
-            handle,
-            3.0,
-            egui::Color32::from_gray(252),
-            egui::Stroke::new(1.0, shade(190.0)),
-            egui::StrokeKind::Inside,
-        );
-        let stroke = egui::Stroke::new(1.0, shade(171.0));
-        for i in 0..=10 {
-            let tx = egui::lerp(left..=right, i as f32 / 10.0).round() + 0.5;
-            painter.line_segment(
-                [
-                    egui::pos2(tx, handle.bottom() + 1.0),
-                    egui::pos2(tx, handle.bottom() + 1.0 + TICK),
-                ],
-                stroke,
-            );
-        }
-    }
-    response
-}
-
 /// silx `_AutoscaleModeComboBox.DATA` tooltips.
 fn autoscale_mode_tooltip(mode: AutoscaleMode) -> &'static str {
     match mode {
@@ -406,29 +309,25 @@ fn bound_field(
     width: f32,
 ) -> (Option<f64>, egui::Rect) {
     let id = ui.id().with(("cmap_bound_field", bound as u8));
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
-    let height = crate::widget::form::line_edit_height(font_height);
-    let line_top = crate::widget::form::line_edit_text_top(height, font_height);
-    let text_top = line_top + crate::widget::qt_font_metrics::galley_shift(ui, &font);
     let mut text = ui
         .data(|d| d.get_temp::<String>(id))
         .unwrap_or_else(|| crate::widget::profile_window::format_g(value));
-    let response = ui.add(
-        egui::TextEdit::singleline(&mut text)
-            .id(id)
-            .interactive(!auto)
-            .horizontal_align(egui::Align::RIGHT)
-            // Room for the leading toggle the caller paints over the frame.
-            .margin(egui::Margin {
-                left: BOUND_FIELD_ICON_INSET,
-                right: 4,
-                top: text_top as i8,
-                bottom: 2,
-            })
-            .desired_width(width)
-            .min_size(egui::vec2(width, height)),
-    );
+    // Room for the leading toggle the caller paints over the frame.
+    let response = ui
+        .scope(|ui| {
+            ui.set_max_width(width);
+            crate::widget::form::line_edit_with(
+                ui,
+                id,
+                &mut text,
+                crate::widget::form::LineEditSpec {
+                    left_inset: BOUND_FIELD_ICON_INSET,
+                    editable: !auto,
+                    ..crate::widget::form::LineEditSpec::FLOAT_EDIT
+                },
+            )
+        })
+        .inner;
     let rect = response.rect;
     if response.has_focus() {
         ui.data_mut(|d| d.insert_temp(id, text.clone()));
@@ -444,6 +343,42 @@ fn bound_field(
         .ok()
         .filter(|v| v.is_finite() && *v != value);
     (edited, rect)
+}
+
+/// silx `_BoundaryWidget._autoToggleAction` as `QLineEdit` shows it: a
+/// `QLineEditIconButton` of `iconSize + 6` by `iconSize + 2` (16 px icon),
+/// `iconSize / 4` in from the left and centred on the frame's height
+/// (`positionSideWidgets`, qlineedit_p.cpp:521-548; `sideWidgetParameters`,
+/// 488-497; `PM_LineEditIconMargin`, qcommonstyle.cpp:4784). It paints only
+/// the icon, centred (`paintEvent`, 347-356).
+fn bound_toggle(
+    ui: &mut egui::Ui,
+    bound: Bound,
+    frame: egui::Rect,
+    icon: &'static str,
+) -> egui::Response {
+    const ICON: f32 = 16.0;
+    let slot = egui::Rect::from_min_size(
+        frame.min + egui::vec2(ICON / 4.0, ((frame.height() - (ICON + 2.0)) / 2.0).floor()),
+        egui::vec2(ICON + 6.0, ICON + 2.0),
+    );
+    let response = ui
+        .interact(
+            slot,
+            ui.id().with(("cmap_bound_toggle", bound as u8)),
+            egui::Sense::click(),
+        )
+        .on_hover_text("Toggle auto scale");
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Toggle auto scale")
+    });
+    icons::paint_icon(
+        ui,
+        egui::Rect::from_min_size(slot.min + egui::vec2(3.0, 1.0), egui::vec2(ICON, ICON)),
+        icon,
+        icons::IconMode::Normal,
+    );
+    response
 }
 
 /// Left of a bound field's frame to the toggle icon (7) plus the icon (16)
@@ -512,7 +447,11 @@ impl Default for ColormapDialog {
             selecting: false,
             saturation_drag: None,
             dragging: None,
-            histogram_plot: Plot::new(internal_plot_id()),
+            histogram_plot: {
+                let mut plot = Plot::new(internal_plot_id());
+                plot.look = BackendLook::Matplotlib;
+                plot
+            },
             #[cfg(test)]
             histogram_area: egui::Rect::NOTHING,
             histogram_height_px: 200.0,
@@ -1091,31 +1030,36 @@ impl ColormapDialog {
                 // 2 px apart (`plotBoxLayout.setSpacing(2)`).
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    ui.vertical(|ui| {
-                        ui.set_min_width(20.0);
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        for (mode, icon, tooltip) in [
-                            (
-                                DisplayMode::Range,
-                                "colormap-range",
-                                "Display the data range within the colormap range. \
+                    // The 16 px buttons sit centred, 2 px in, in the 20 px column.
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(20.0, 0.0),
+                        egui::Layout::top_down(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_width(20.0);
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            for (mode, icon, tooltip) in [
+                                (
+                                    DisplayMode::Range,
+                                    "colormap-range",
+                                    "Display the data range within the colormap range. \
                                      A fast data processing have to be done.",
-                            ),
-                            (
-                                DisplayMode::Histogram,
-                                "colormap-histogram",
-                                "Display the data histogram within the colormap range. \
+                                ),
+                                (
+                                    DisplayMode::Histogram,
+                                    "colormap-histogram",
+                                    "Display the data histogram within the colormap range. \
                                      A slow data processing have to be done. ",
-                            ),
-                        ] {
-                            let checked = self.display_mode == mode;
-                            if icons::icon_button_sized(ui, icon, 8.0, checked, true, tooltip)
-                                .clicked()
-                            {
-                                self.display_mode = mode;
+                                ),
+                            ] {
+                                let checked = self.display_mode == mode;
+                                if icons::icon_button_sized(ui, icon, 8.0, checked, true, tooltip)
+                                    .clicked()
+                                {
+                                    self.display_mode = mode;
+                                }
                             }
-                        }
-                    });
+                        },
+                    );
                     changed |= self.draw_histogram_panel(ui);
                 });
             }
@@ -1150,9 +1094,7 @@ impl ColormapDialog {
                             egui::vec2(FIELD_W, 0.0),
                             egui::Layout::top_down(egui::Align::Center),
                             |ui| {
-                                // silx `miniFont`: `setPixelSize(8)`, in an 11 px
-                                // label whose glyphs sit 2 px below its top.
-                                ui.add_space(2.0);
+                                // silx `miniFont`: `setPixelSize(8)`.
                                 ui.label(egui::RichText::new(caption).size(8.0));
                                 ui.spacing_mut().interact_size.y = 25.0;
                                 let (edited, frame) = bound_field(ui, bound, *auto, value, FIELD_W);
@@ -1162,24 +1104,7 @@ impl ColormapDialog {
                                 // silx `_BoundaryWidget._autoToggleAction`: a leading
                                 // scale-auto / scale-fixed icon inside the frame.
                                 let icon = if *auto { "scale-auto" } else { "scale-fixed" };
-                                // The icon starts 7 px in; the button pads it by 4 px.
-                                let size = icons::tool_button_size(16.0);
-                                let slot = egui::Rect::from_min_size(
-                                    frame.min + egui::vec2(3.0, (frame.height() - size.y) / 2.0),
-                                    size,
-                                );
-                                let toggle = ui
-                                    .scope_builder(egui::UiBuilder::new().max_rect(slot), |ui| {
-                                        icons::icon_button_sized(
-                                            ui,
-                                            icon,
-                                            16.0,
-                                            false,
-                                            true,
-                                            "Toggle auto scale",
-                                        )
-                                    })
-                                    .inner;
+                                let toggle = bound_toggle(ui, bound, frame, icon);
                                 if toggle.clicked() {
                                     *auto = !*auto;
                                     changed = true;
@@ -1280,7 +1205,12 @@ impl ColormapDialog {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 ui.add_space(12.0);
                                 let mut value = saturation;
-                                let slider = percentile_slider(ui, &mut value, slider_width);
+                                let slider = ui.add(
+                                    FusionSlider::new(&mut value, 0..=100)
+                                        .ticks_below(10.0)
+                                        .length(slider_width)
+                                        .name("Percentile slider"),
+                                );
                                 saturation = value;
                                 slider
                             })
@@ -1326,7 +1256,28 @@ impl ColormapDialog {
             ui.scope(|ui| {
                 ui.spacing_mut().interact_size.y = 17.0;
                 ui.horizontal(|ui| {
-                    ui.label("Fixed scale on:");
+                    // A `QLabel`: its text line starts at the row top, where
+                    // `ui.label` centres the glyphs in the row.
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    let color = ui.visuals().text_color();
+                    let galley = ui.painter().layout_no_wrap(
+                        "Fixed scale on:".to_owned(),
+                        font.clone(),
+                        color,
+                    );
+                    let (rect, response) = ui.allocate_exact_size(
+                        egui::vec2(
+                            galley.size().x,
+                            crate::widget::qt_font_metrics::height(ui.ctx(), &font),
+                        ),
+                        egui::Sense::hover(),
+                    );
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Fixed scale on:")
+                    });
+                    let shift = crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+                    ui.painter()
+                        .galley(egui::pos2(rect.min.x, rect.min.y + shift), galley, color);
                     if scale_to {
                         if icons::push_button(ui, "Visible Area", None, false, false).clicked() {
                             scale_visible = true;
@@ -2433,6 +2384,14 @@ mod tests {
         );
     }
 
+    /// silx's `_ColormapHistogram` is a default-backend (matplotlib) PlotWidget.
+    #[test]
+    fn the_histogram_plot_is_drawn_by_the_matplotlib_look() {
+        let d = ColormapDialog::new();
+        assert_eq!(d.histogram_plot.look, BackendLook::Matplotlib);
+        assert_eq!(Plot::new(internal_plot_id()).look, BackendLook::OpenGl);
+    }
+
     #[test]
     fn histogram_markers_are_blue_and_labelled_on_their_own_text_row() {
         // silx `addXMarker`: text "Min", "\nGamma", "\n\nMax", colour blue.
@@ -2981,8 +2940,15 @@ mod tests {
         for (field, toggle) in fields.iter().zip(&toggles) {
             assert_eq!(field.width(), 140.0);
             assert!(field.contains_rect(*toggle), "{field:?} vs {toggle:?}");
-            // The 16 px icon starts 7 px in, inside its 4 px button padding.
-            assert_eq!(toggle.min.x - field.min.x, 3.0);
+            // `QLineEditIconButton`: icon 16 + 6 by 16 + 2, `PM_LineEditIconMargin`
+            // (icon / 4) in from the left, centred by `positionSideWidgets`
+            // (qlineedit_p.cpp:521-548, 492-495).
+            assert_eq!(toggle.size(), egui::vec2(22.0, 18.0));
+            assert_eq!(toggle.min.x - field.min.x, 4.0);
+            assert_eq!(
+                toggle.min.y - field.min.y,
+                ((field.height() - 18.0) / 2.0).floor()
+            );
         }
     }
 
@@ -3074,8 +3040,8 @@ mod tests {
     }
 
     /// silx sets `scaleLabel.setAlignment(Qt.AlignTop)` (ColormapDialog.py:1092):
-    /// in the 9 pt Fusion dump, "Scale:" has its baseline row 12 px below the top
-    /// of its row (glyph rows 364..372 of a row starting at 360).
+    /// in the 9 pt Fusion dump, "Scale:" has its last ink row 12 px below the top
+    /// of its row (glyph rows 364..372 of a row starting at 360, an ascent of 13).
     #[test]
     fn scale_caption_is_top_aligned_with_the_autoscale_row() {
         use egui_kittest::kittest::Queryable;
@@ -3099,7 +3065,11 @@ mod tests {
         let raw = img.into_raw();
         let cell = h.get_by_label("Scale:").rect();
         let bottom = ink_bottom(w, &raw, cell).unwrap();
-        assert_eq!(bottom, cell.top() as u32 + 12);
+        // `QLabel` AlignTop sets the baseline `ascent` below the row's top, so the
+        // last ink row is the one above it (the dump's 13 px ascent gives 12).
+        let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
+        let (ascent, _) = crate::widget::qt_font_metrics::font_metrics(&h.ctx, &font);
+        assert_eq!(bottom, cell.top() as u32 + ascent as u32 - 1);
     }
 
     /// The percentile slider and the combo above it, in the 9 pt Fusion dump.
