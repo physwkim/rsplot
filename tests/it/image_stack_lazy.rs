@@ -10,6 +10,7 @@
 //! through egui_kittest.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -20,7 +21,7 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{Frame, FrameLoader, ImageStack, YAxis};
+use rsplot::{Frame, FrameLoader, ImageStack, StackEvent, YAxis};
 
 /// Synthesise a `width×height` ramp frame from a `"WxH"` source string, or
 /// `None` if the source does not parse (the loader's failure path).
@@ -89,6 +90,31 @@ fn release(gate: &Arc<(Mutex<bool>, Condvar)>) {
     cv.notify_all();
 }
 
+/// A loader that blocks each source until the test releases that source.
+#[derive(Clone, Default)]
+struct PerSourceLoader {
+    released: Arc<(Mutex<HashSet<String>>, Condvar)>,
+}
+
+impl PerSourceLoader {
+    fn release(&self, source: &str) {
+        let (lock, cv) = &*self.released;
+        lock.lock().unwrap().insert(source.to_string());
+        cv.notify_all();
+    }
+}
+
+impl FrameLoader for PerSourceLoader {
+    fn load(&self, source: &str) -> Option<Frame> {
+        let (lock, cv) = &*self.released;
+        let mut released = lock.lock().unwrap();
+        while !released.contains(source) {
+            released = cv.wait(released).unwrap();
+        }
+        synth_frame(source)
+    }
+}
+
 /// Build a harness over an `ImageStack` with `loader` installed and `sources`
 /// set.
 fn harness_lazy(
@@ -123,7 +149,16 @@ fn step_until(
     app: &RefCell<ImageStack>,
     pred: impl Fn(&ImageStack) -> bool,
 ) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    step_until_within(harness, app, Duration::from_secs(5), pred)
+}
+
+fn step_until_within(
+    harness: &mut Harness<'static>,
+    app: &RefCell<ImageStack>,
+    timeout: Duration,
+    pred: impl Fn(&ImageStack) -> bool,
+) -> bool {
+    let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         harness.step();
         if pred(&app.borrow()) {
@@ -325,6 +360,121 @@ fn enabling_auto_reset_zoom_resets_the_view_at_once() {
 
     app.borrow_mut().set_auto_reset_zoom(true);
     assert_square_view(0.0, 8.0);
+}
+
+/// silx `reset` blocks the signals of the running loaders (`_freeLoadingThreads`).
+#[test]
+fn a_load_of_replaced_sources_is_dropped() {
+    let loader = PerSourceLoader::default();
+    let (app, mut harness) = harness_lazy(Arc::new(loader.clone()), vec!["4x4".to_string()]);
+    harness.step();
+    app.borrow_mut().set_sources(vec!["6x6".to_string()]);
+    harness.step();
+    app.borrow_mut().drain_events();
+
+    loader.release("4x4");
+    assert!(
+        !step_until_within(&mut harness, &app, Duration::from_millis(300), |s| s
+            .current_is_displayable()),
+        "the old source's frame landed in the new stack"
+    );
+    assert_eq!(app.borrow_mut().drain_events(), []);
+    loader.release("6x6");
+    assert!(step_until(&mut harness, &app, |s| s.current_is_displayable()));
+    assert_eq!(app.borrow().frame_label(0), "6x6");
+}
+
+/// silx `_urlLoaded` files a result under its url, not under a position.
+#[test]
+fn a_load_follows_its_source_across_a_removal() {
+    let loader = PerSourceLoader::default();
+    let (app, mut harness) = harness_lazy(
+        Arc::new(loader.clone()),
+        vec!["4x4".to_string(), "6x6".to_string()],
+    );
+    harness.step();
+    app.borrow_mut().remove_source(0);
+    harness.step();
+
+    loader.release("6x6");
+    assert!(
+        step_until(&mut harness, &app, |s| s.current_is_displayable()),
+        "the remaining source's load was lost"
+    );
+    assert_eq!(app.borrow().frame_label(0), "6x6");
+    loader.release("4x4");
+}
+
+/// silx `setCurrentUrl` announces a url only when it differs from the current
+/// one, wherever that url now sits.
+#[test]
+fn current_url_changed_follows_the_url_not_the_slot() {
+    let sources = ["a", "b", "c"].map(str::to_string).to_vec();
+    let (app, _harness) = harness_lazy(Arc::new(PerSourceLoader::default()), sources);
+    app.borrow_mut().set_current(1).unwrap();
+    app.borrow_mut().drain_events();
+
+    app.borrow_mut().remove_source(0);
+    assert_eq!(app.borrow_mut().drain_events(), []);
+    app.borrow_mut().remove_source(0);
+    assert_eq!(
+        app.borrow_mut().drain_events(),
+        [StackEvent::CurrentUrlChanged("c".to_string())]
+    );
+}
+
+/// silx's `UrlList` fills its dock.
+#[test]
+fn the_url_table_fills_the_height_of_its_dock() {
+    let sources = (0..30).map(|i| format!("url::{i}")).collect();
+    let (_app, mut harness) = harness_lazy(Arc::new(PerSourceLoader::default()), sources);
+    harness.step();
+    harness.step();
+    // Only rows painted inside their clip rect are on screen.
+    let lowest = harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with("url::") && t.pos.x > 200.0 => {
+                c.clip_rect.contains(t.pos).then_some(t.pos.y)
+            }
+            _ => None,
+        })
+        .fold(0.0, f32::max);
+    assert!(lowest > 300.0, "the rows stop at y={lowest}");
+}
+
+/// silx `UrlList`: an editable list removes a row from its right-click menu or
+/// with the Delete key; a read-only one has neither.
+#[test]
+fn an_editable_url_row_is_removed_from_its_menu_or_the_delete_key() {
+    let sources = ["alpha", "beta", "gamma"].map(str::to_string).to_vec();
+    let (app, mut harness) = harness_lazy(Arc::new(PerSourceLoader::default()), sources);
+    harness.step();
+    harness.get_by_label("beta").click_secondary();
+    harness.run_steps(2);
+    assert_eq!(app.borrow().current(), 1, "a right click selects the row");
+    assert!(harness.query_by_label_contains("Remove").is_none());
+    harness.key_press(egui::Key::Delete);
+    harness.run_steps(2);
+    assert_eq!(app.borrow().len(), 3);
+
+    app.borrow_mut().set_urls_editable(true);
+    harness.run_steps(2);
+    harness.get_by_label("beta").click_secondary();
+    harness.run_steps(2);
+    harness
+        .get_by(|n| n.label().is_some_and(|l| l.starts_with("Remove")))
+        .click();
+    harness.run_steps(2);
+    assert_eq!(app.borrow().sources(), ["alpha", "gamma"]);
+
+    harness.get_by_label("gamma").click();
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Delete);
+    harness.run_steps(2);
+    assert_eq!(app.borrow().sources(), ["alpha"]);
 }
 
 /// silx `ImageStack` docks the URL table on the right and the slider at the
