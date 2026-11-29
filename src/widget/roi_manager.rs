@@ -10,8 +10,8 @@
 //! is one ROI collection, not two.
 
 use crate::core::roi::{Roi, RoiInteractionMode};
-use crate::widget::icons;
 use crate::widget::qt_font_metrics::{self, font_metrics};
+use crate::widget::{form, icons};
 // `ManagedRoi`/`RoiLineStyle` live in `core::roi` (the geometry's home) so
 // `Plot::rois` can own them; re-exported here to keep the
 // `widget::roi_manager::{ManagedRoi, RoiLineStyle}` import path valid.
@@ -457,7 +457,7 @@ fn delete_button_rect(cell: egui::Rect) -> egui::Rect {
 /// less a `HEADER_MARGIN` on every side.
 fn header_cell(ui: &mut egui::Ui, text: &str, width: f32) -> egui::Response {
     let color = ui.visuals().text_color();
-    let font = egui::TextStyle::Body.resolve(ui.style());
+    let font = form::body_text_font(ui);
     let (ascent, _) = font_metrics(ui.ctx(), &font);
     let height =
         HEADER_MARGIN + qt_font_metrics::height(ui.ctx(), &font) + HEADER_MARGIN - GRID_LINE_WIDTH;
@@ -502,7 +502,7 @@ fn item_text(
     } else {
         visuals.text_color()
     };
-    let font_id = egui::TextStyle::Body.resolve(ui.style());
+    let font_id = form::body_text_font(ui);
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font_id.clone(), color);
     job.wrap = egui::text::TextWrapping {
         max_width: display.width() - 2.0 * ITEM_TEXT_MARGIN,
@@ -637,13 +637,10 @@ impl RegionOfInterestTableWidget {
         width: f32,
         has_extra: bool,
     ) -> [f32; 5] {
+        let font = form::body_text_font(ui);
         let text_width = |text: &str| {
             ui.painter()
-                .layout_no_wrap(
-                    text.to_owned(),
-                    egui::TextStyle::Body.resolve(ui.style()),
-                    egui::Color32::WHITE,
-                )
+                .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE)
                 .size()
                 .x
                 .ceil()
@@ -652,7 +649,6 @@ impl RegionOfInterestTableWidget {
             .iter()
             .map(|r| text_width(&r.kind) + 2.0 * ITEM_TEXT_MARGIN + GRID_LINE_WIDTH)
             .fold(0.0, f32::max);
-        let font = egui::TextStyle::Body.resolve(ui.style());
         let header = text_width(Self::HEADERS[2]) + 2.0 * HEADER_MARGIN;
         // `QHeaderView::minimumSectionSize` under Fusion.
         let minimum = qt_font_metrics::max_width(ui.ctx(), &font) + 2.0 * HEADER_MARGIN;
@@ -752,7 +748,7 @@ impl RegionOfInterestTableWidget {
                             column_x.push(header_cell(ui, h, width).rect.min.x);
                         }
                         if let Some(h) = extra_header {
-                            let font = egui::TextStyle::Body.resolve(ui.style());
+                            let font = form::body_text_font(ui);
                             let text = ui
                                 .painter()
                                 .layout_no_wrap(h.to_owned(), font, egui::Color32::WHITE)
@@ -2251,6 +2247,39 @@ mod tests {
                 assert_eq!(kind, section - GRID_LINE_WIDTH, "{pt} pt");
             });
         }
+    }
+
+    /// Qt draws the header and item text at the whole ppem their sections
+    /// are measured at: an 11 pt (14.67 px) Body draws at
+    /// [`qt_font_metrics::text_font`]'s size.
+    #[test]
+    fn the_header_and_items_draw_at_the_whole_ppem() {
+        let ctx = egui::Context::default();
+        crate::widget::mask_tools::panel_hint_tests::set_body_pt(&ctx, 11.0);
+        let _ = table_shapes_of(500.0, 1, &ctx);
+        let body = egui::TextStyle::Body.resolve(&ctx.style_of(ctx.theme()));
+        let drawn = qt_font_metrics::text_font(&ctx, &body);
+        assert_ne!(drawn.size, body.size, "Body must be a fractional ppem here");
+        let sizes: Vec<(String, f32)> = table_shapes_of(500.0, 1, &ctx)
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Text(t) => Some(
+                    t.galley
+                        .job
+                        .sections
+                        .clone()
+                        .into_iter()
+                        .map(move |s| (t.galley.text().to_owned(), s.format.font_id.size)),
+                ),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert!(sizes.len() >= 5, "{sizes:?}");
+        assert!(
+            sizes.iter().all(|(_, size)| *size == drawn.size),
+            "{sizes:?}"
+        );
     }
 
     /// The `QHeaderView` section is the host font's `QFontMetrics` height

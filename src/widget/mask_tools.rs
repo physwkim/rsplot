@@ -627,13 +627,13 @@ impl MaskPanel<'_> {
         let ui = &mut *self.0;
         let spacing = ui.spacing().item_spacing;
         let frame_top = group_box_frame_top(ui);
-        let font = egui::TextStyle::Body.resolve(ui.style());
+        let font = crate::widget::form::body_text_font(ui);
         let (ascent, _) = crate::widget::qt_font_metrics::font_metrics(ui.ctx(), &font);
         let title = egui::WidgetText::from(title).into_galley(
             ui,
             Some(egui::TextWrapMode::Extend),
             f32::INFINITY,
-            egui::TextStyle::Body,
+            font,
         );
         // Where this galley puts its baseline, not a fresh layout's: egui rounds
         // it differently under each vertical alignment.
@@ -5604,6 +5604,42 @@ pub(crate) mod panel_hint_tests {
             let _ = ctx.run_headless(egui::RawInput::default(), |ui| hint = panel_hint(ui));
         }
         assert_eq!(hint, egui::vec2(230.0, 443.0));
+    }
+
+    /// Qt draws a group box title at the whole ppem its frame top is measured
+    /// at: an 11 pt (14.67 px) Body draws at
+    /// [`crate::widget::qt_font_metrics::text_font`]'s size.
+    #[test]
+    fn the_group_box_title_draws_at_the_whole_ppem() {
+        use crate::test_util::HeadlessRun;
+        let ctx = egui::Context::default();
+        set_body_pt(&ctx, 11.0);
+        let mut out = egui::FullOutput::default();
+        for _ in 0..2 {
+            out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                MaskPanel::show(ui, |p| p.group_box("Mask", |_| {}));
+            });
+        }
+        let body = egui::TextStyle::Body.resolve(&ctx.style_of(ctx.theme()));
+        let drawn = crate::widget::qt_font_metrics::text_font(&ctx, &body);
+        assert_ne!(drawn.size, body.size, "Body must be a fractional ppem here");
+        let sizes: Vec<(String, f32)> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(
+                    t.galley
+                        .job
+                        .sections
+                        .iter()
+                        .map(|s| (t.galley.text().to_owned(), s.format.font_id.size))
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(sizes, [("Mask".to_owned(), drawn.size)]);
     }
 
     /// Each rendered group box is its hint, and the panel puts its 6 px after

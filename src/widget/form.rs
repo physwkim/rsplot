@@ -50,9 +50,10 @@ fn caption_row<R>(
 ) -> R {
     let id = ui.id().with(("form_caption", caption));
     ui.horizontal(|ui| {
+        let font = body_text_font(ui);
         let galley = ui.painter().layout_no_wrap(
             caption.to_owned(),
-            egui::TextStyle::Body.resolve(ui.style()),
+            font.clone(),
             ui.visuals().text_color(),
         );
         let cell_width = width.max(galley.size().x);
@@ -66,10 +67,7 @@ fn caption_row<R>(
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, enabled, caption));
         let top = match valign {
-            Align::Min => {
-                let font = egui::TextStyle::Body.resolve(ui.style());
-                cell.top() + crate::widget::qt_font_metrics::galley_shift(ui, &font)
-            }
+            Align::Min => cell.top() + crate::widget::qt_font_metrics::galley_shift(ui, &font),
             _ => cell.center().y - galley.size().y / 2.0,
         };
         let at = egui::pos2(cell.left(), top);
@@ -109,6 +107,13 @@ pub fn spin_box_height(font_height: f32) -> f32 {
 /// `QFontMetrics::height` of `font`, the text line the fields here size from.
 pub fn font_height(ctx: &egui::Context, font: &egui::FontId) -> f32 {
     crate::widget::qt_font_metrics::height(ctx, font)
+}
+
+/// `ui`'s Body font at the whole ppem `qt_font_metrics` measures it at: the
+/// font Qt draws a widget's text in, and so the one text laid out by those
+/// metrics must be drawn with.
+pub(crate) fn body_text_font(ui: &Ui) -> egui::FontId {
+    crate::widget::qt_font_metrics::text_font(ui.ctx(), &egui::TextStyle::Body.resolve(ui.style()))
 }
 
 /// [`font_height`] of `ui`'s Body font.
@@ -154,7 +159,7 @@ pub(crate) fn float_edit(ui: &mut Ui, salt: &str, value: &mut f32) {
 /// `darker(140)` outline, the text line [`line_edit_text_top`] below its top
 /// and 4 px in from its right edge.
 pub(crate) fn line_edit(ui: &mut Ui, id: egui::Id, text: &mut String) -> egui::Response {
-    let font = egui::TextStyle::Body.resolve(ui.style());
+    let font = body_text_font(ui);
     let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
     let height = line_edit_height(font_height);
     let text_top = line_edit_text_top(height, font_height)
@@ -174,6 +179,7 @@ pub(crate) fn line_edit(ui: &mut Ui, id: egui::Id, text: &mut String) -> egui::R
     ui.add(
         egui::TextEdit::singleline(text)
             .id(id)
+            .font(font)
             .frame(frame)
             .horizontal_align(egui::Align::RIGHT)
             .desired_width(f32::INFINITY)
@@ -544,6 +550,38 @@ mod tests {
         for (c, f) in centres.iter().zip(&fields) {
             assert!((c - f.center().y).abs() <= 0.5, "caption {c} field {f:?}");
         }
+    }
+
+    /// Qt draws a caption and a line edit's text at the whole ppem
+    /// `qt_font_metrics` measures them at: an 11 pt (14.67 px) Body draws at
+    /// [`qt_font_metrics::text_font`]'s size.
+    #[test]
+    fn the_caption_and_line_edit_text_draw_at_the_whole_ppem() {
+        let ctx = egui::Context::default();
+        crate::widget::mask_tools::panel_hint_tests::set_body_pt(&ctx, 11.0);
+        let mut text = "10".to_owned();
+        let mut out = egui::FullOutput::default();
+        for _ in 0..2 {
+            out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                row(ui, 40.0, "Min:", |ui, id| {
+                    line_edit(ui, id, &mut text);
+                });
+            });
+        }
+        let body = egui::TextStyle::Body.resolve(&ctx.style_of(ctx.theme()));
+        let drawn = crate::widget::qt_font_metrics::text_font(&ctx, &body);
+        assert_ne!(drawn.size, body.size, "Body must be a fractional ppem here");
+        let sizes: Vec<f32> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.sections.clone()),
+                _ => None,
+            })
+            .flatten()
+            .map(|s| s.format.font_id.size)
+            .collect();
+        assert_eq!(sizes, [drawn.size; 2]);
     }
 
     /// silx `FloatEdit` (a right-aligned Fusion `QLineEdit`) in Noto Sans at
