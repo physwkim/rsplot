@@ -806,6 +806,18 @@ impl ColormapDialog {
         self.colormap = cmap.clone();
     }
 
+    /// A host's check on every draw, closed ones included: whether the dialog
+    /// is open. A draw that finds it closed ends the session, so the next open
+    /// is seen as one.
+    pub(crate) fn poll_open(&mut self) -> bool {
+        if !self.open {
+            self.was_open = false;
+            self.selection = None;
+            self.host = None;
+        }
+        self.open
+    }
+
     /// Whether the dialog was opened since it last drew (silx `ColormapAction`
     /// reloads the item's colormap on `show`).
     pub(crate) fn opening(&self) -> bool {
@@ -851,10 +863,7 @@ impl ColormapDialog {
         colormap: &mut Colormap,
         source: &ColormapSource<'_>,
     ) -> bool {
-        if !self.open {
-            self.was_open = false;
-            self.selection = None;
-            self.host = None;
+        if !self.poll_open() {
             return false;
         }
         let pos = self.win.position(ctx);

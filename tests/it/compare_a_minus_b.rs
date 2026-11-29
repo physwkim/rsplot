@@ -171,6 +171,44 @@ fn the_colormap_dialog_edits_the_compare_colormap() {
     assert_eq!(v.borrow().colormap().normalization, Normalization::Log);
 }
 
+/// silx `ColormapAction._actionTriggered` (actions/control.py:408-421) updates
+/// the dialog on every open, so images set while it was closed are binned.
+#[test]
+fn reopening_the_colormap_dialog_bins_the_current_images() {
+    use egui_kittest::kittest::Queryable;
+    use egui_kittest::{Harness, wgpu::WgpuTestRenderer};
+    use std::{cell::RefCell, rc::Rc};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = CompareImages::new(&rs, 0);
+    v.set_mode(CompareMode::OnlyA);
+    v.set_image1((2, 1), &[1.0, 10.0]).unwrap();
+    let v = Rc::new(RefCell::new(v));
+    let app = v.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(900.0, 600.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
+        .build_ui(move |ui| {
+            let mut v = app.borrow_mut();
+            v.show_toolbar(ui);
+            v.show(ui);
+        });
+    h.step();
+    h.step();
+    h.get_by_label("Change colormap").click();
+    h.run();
+    v.borrow_mut().set_colormap_dialog_open(false);
+    h.run();
+    v.borrow_mut().set_image1((2, 1), &[100.0, 200.0]).unwrap();
+    h.run();
+    v.borrow_mut().set_colormap_dialog_open(true);
+    h.run();
+    let view = v.borrow();
+    let (_, edges) = view.colormap_dialog().histogram().unwrap();
+    assert_eq!((edges[0], edges[edges.len() - 1]), (100.0, 200.0));
+}
+
 /// silx `VisualizationModeToolButton`: the menu order, tooltips and the
 /// A/B/V/H/C/Y/W shortcuts.
 #[test]

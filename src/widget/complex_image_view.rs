@@ -848,8 +848,8 @@ impl ComplexImageView {
             });
         self.apply_mode_event(ui, event);
         let mut dialog = std::mem::take(self.plot.colormap_dialog_mut());
-        if dialog.open {
-            if self.dialog_mode != Some(self.state.mode) {
+        if dialog.poll_open() {
+            if dialog.opening() || self.dialog_mode != Some(self.state.mode) {
                 dialog.set_colormap(self.colormap());
                 self.dialog_mode = Some(self.state.mode);
             }
@@ -870,8 +870,6 @@ impl ComplexImageView {
             if dialog.show_colormap(ui.ctx(), &mut colormap, &source) {
                 *self.colormap_mut() = colormap;
             }
-        } else {
-            self.dialog_mode = None;
         }
         *self.plot.colormap_dialog_mut() = dialog;
         out

@@ -15356,9 +15356,6 @@ impl CompareImages {
         });
         if colormap_out.colormap_clicked {
             self.colormap_dialog.open = !self.colormap_dialog.open;
-            if self.colormap_dialog.open {
-                self.colormap_dialog.set_colormap(&self.colormap);
-            }
         }
         self.show_colormap_dialog(ui);
         self.set_mode(mode);
@@ -15373,8 +15370,11 @@ impl CompareImages {
     /// The colormap dialog edits [`Self::colormap`] over the data it is
     /// sealed on (silx `ColormapAction` on `getColormap()`).
     fn show_colormap_dialog(&mut self, ui: &mut egui::Ui) {
-        if !self.colormap_dialog.open {
+        if !self.colormap_dialog.poll_open() {
             return;
+        }
+        if self.colormap_dialog.opening() {
+            self.colormap_dialog.set_colormap(&self.colormap);
         }
         let pixels = self.colormapped_data();
         let cw = self.placed_data().width;
@@ -15396,6 +15396,16 @@ impl CompareImages {
     /// Whether the colormap dialog is open.
     pub fn colormap_dialog_open(&self) -> bool {
         self.colormap_dialog.open
+    }
+
+    /// Open or close the colormap dialog (silx `ColormapAction` checked state).
+    pub fn set_colormap_dialog_open(&mut self, open: bool) {
+        self.colormap_dialog.open = open;
+    }
+
+    /// The colormap dialog the toolbar opens.
+    pub fn colormap_dialog(&self) -> &crate::widget::colormap_dialog::ColormapDialog {
+        &self.colormap_dialog
     }
 
     /// Render the comparison image in `ui`.
@@ -18804,7 +18814,7 @@ impl ScatterView {
     /// Draw the colormap dialog over the scatter values; an edit goes to the
     /// scatter's colormap (silx `ColormapDialog.setItem(scatter)`).
     fn show_colormap_dialog(&mut self, ui: &mut egui::Ui) {
-        if !self.colormap_dialog.open {
+        if !self.colormap_dialog.poll_open() {
             return;
         }
         if self.colormap_dialog.opening() {

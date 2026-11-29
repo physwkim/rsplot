@@ -73,6 +73,39 @@ fn empty_data_removes_the_displayed_image() {
     assert!(v.borrow().plot().get_all_images().is_empty());
 }
 
+/// silx `ColormapAction._actionTriggered` (actions/control.py:408-421) updates
+/// the dialog on every open, so data set while it was closed is binned.
+#[test]
+fn reopening_the_colormap_dialog_bins_the_current_data() {
+    let (rs, mut v) = view();
+    v.set_data(2, 1, &[(1.0, 0.0), (7.0, 0.0)]).unwrap();
+    v.set_mode(ComplexMode::Real);
+    v.plot_mut().set_colormap_dialog_open(true);
+    let v = Rc::new(RefCell::new(v));
+    let app = v.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(700.0, 600.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
+        .build_ui(move |ui| {
+            let mut v = app.borrow_mut();
+            v.show_toolbar(ui);
+            v.show(ui);
+        });
+    h.step();
+    h.step();
+    v.borrow_mut().plot_mut().set_colormap_dialog_open(false);
+    h.run();
+    v.borrow_mut()
+        .set_data(2, 1, &[(100.0, 0.0), (200.0, 0.0)])
+        .unwrap();
+    v.borrow_mut().plot_mut().set_colormap_dialog_open(true);
+    h.run();
+    let view = v.borrow();
+    let (_, edges) = view.plot().colormap_dialog().histogram().unwrap();
+    assert_eq!((edges[0], edges[edges.len() - 1]), (100.0, 200.0));
+}
+
 /// silx `ComplexImageView` is a `Plot2D` whose active image is the complex
 /// item, so the toolbar's `ColormapAction` dialog edits that item's colormap
 /// for the displayed mode, in place: the modes sharing it follow, the plot's

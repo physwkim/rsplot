@@ -75,6 +75,31 @@ fn the_colorbar_column_is_filled_white() {
     assert_eq!(&px[..3], &[255, 255, 255], "colorbar column fill");
 }
 
+/// silx `ColormapAction._actionTriggered` (actions/control.py:408-421) updates
+/// the dialog on every open, so data set while it was closed is binned.
+#[test]
+fn reopening_the_dialog_bins_the_current_data() {
+    let (v, mut h) = harness();
+    load(&v);
+    v.borrow_mut().set_colormap_dialog_open(true);
+    h.run();
+    v.borrow_mut().set_colormap_dialog_open(false);
+    h.run();
+    v.borrow_mut()
+        .set_data(
+            &[0.0, 1.0],
+            &[0.0, 1.0],
+            &[100.0, 200.0],
+            Colormap::viridis(0.0, 1.0),
+        )
+        .unwrap();
+    v.borrow_mut().set_colormap_dialog_open(true);
+    h.run();
+    let view = v.borrow();
+    let (_, edges) = view.colormap_dialog().histogram().unwrap();
+    assert_eq!((edges[0], edges[edges.len() - 1]), (100.0, 200.0));
+}
+
 #[test]
 fn an_outside_colormap_change_shows_in_the_open_dialog() {
     let (v, mut h) = harness();
