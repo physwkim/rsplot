@@ -743,6 +743,15 @@ pub(crate) fn toolbar_separator(ui: &mut Ui) {
     toolbar_grip(ui, 15.0);
 }
 
+/// A zero-width toolbar item (a hidden widget such as silx's
+/// `_NoProfileRoiEditor`): it still takes the item spacing on either side.
+pub(crate) fn toolbar_empty_slot(ui: &mut Ui) {
+    ui.allocate_exact_size(
+        vec2(0.0, TOOLBAR_ICON_PX + BUTTON_PAD.y),
+        egui::Sense::hover(),
+    );
+}
+
 /// The rects of the toolbar handles laid out since the last [`Self::take`]:
 /// `toolbar_row` needs them, as they are not interactive widgets, to cut a row
 /// at an item boundary.

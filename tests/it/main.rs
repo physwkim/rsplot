@@ -155,6 +155,7 @@ mod scatter2d_triangulation;
 mod scatter_default_symbol_size_render;
 mod scatter_profile;
 mod scatter_reset_zoom_bounds;
+mod scatter_toolbar_profile_slot;
 mod scatter_view_axis_labels;
 mod scatter_view_colormap_dialog;
 mod scatter_view_data;

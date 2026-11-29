@@ -8905,6 +8905,8 @@ impl PlotWidget {
                             });
                         }
                     });
+                } else {
+                    icons::toolbar_empty_slot(ui);
                 }
             }
             ToolbarItem::Mask => {
@@ -19499,6 +19501,7 @@ impl ScatterView {
             {
                 clear_profile = true;
             }
+            icons::toolbar_empty_slot(ui);
             icons::toolbar_separator(ui);
             OutputToolBar::new().draw(ui, plot, &mut out);
         });
