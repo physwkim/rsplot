@@ -350,7 +350,7 @@ fn table_is_docked_right_and_slider_bottom() {
 
     let row = harness.get_by_label("alpha::0").rect();
     let slider_top = harness
-        .get_all_by_role(egui::accesskit::Role::SpinButton)
+        .get_all_by_role(egui::accesskit::Role::TextInput)
         .map(|n| n.rect().min.y)
         .fold(f32::NEG_INFINITY, f32::max);
     assert!(

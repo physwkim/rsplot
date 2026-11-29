@@ -324,10 +324,11 @@ impl LineEditValidator for DoubleValidator {
 
     /// `QDoubleValidatorPrivate::validateWithLocale` (qvalidator.cpp:657-690).
     fn validate(&self, text: &str) -> ValidatorState {
-        let parsed = match initial_result_check(text, self.bottom >= 0.0) {
-            Ok(parsed) => parsed,
-            Err(state) => return state,
-        };
+        let parsed =
+            match initial_result_check(text, NumberMode::Scientific, self.bottom >= 0.0, false) {
+                Ok(parsed) => parsed,
+                Err(state) => return state,
+            };
         match locale_number(text, &parsed.buff, c_to_double) {
             Some(v) if v >= self.bottom => ValidatorState::Acceptable,
             _ => ValidatorState::Intermediate,
@@ -338,7 +339,9 @@ impl LineEditValidator for DoubleValidator {
     /// `QLocale::toString(v, 'E', FloatingPointShortest)`, in `e` when `text`
     /// has one.
     fn fixup(&self, text: &str) -> String {
-        let Some(v) = validate_chars(text).and_then(|p| c_to_double(&p.buff)) else {
+        let Some(v) =
+            validate_chars(text, NumberMode::Scientific).and_then(|p| c_to_double(&p.buff))
+        else {
             return text.to_owned();
         };
         // `{:E}` prints the shortest digits that read back as `v`.
@@ -366,8 +369,76 @@ pub(crate) fn locale_to_double(text: &str) -> Option<f64> {
         "nan" => return Some(f64::NAN),
         _ => {}
     }
-    let parsed = validate_chars(text).filter(|p| p.complete && !p.buff.is_empty())?;
+    let parsed = validate_chars(text, NumberMode::Scientific)
+        .filter(|p| p.complete && !p.buff.is_empty())?;
     locale_number(text, &parsed.buff, c_to_double)
+}
+
+/// `QIntValidator(bottom, top)`: silx `FrameBrowser`'s index field
+/// (FrameBrowser.py:102, its range set by `setRange`, :172-184).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct IntValidator {
+    pub bottom: i32,
+    pub top: i32,
+}
+
+impl LineEditValidator for IntValidator {
+    type Value = i32;
+
+    /// `QIntValidator::validate` (qvalidator.cpp:386-424): a value out of
+    /// range is Intermediate while more digits or a sign could still bring it
+    /// in.
+    fn validate(&self, text: &str) -> ValidatorState {
+        let (b, t) = (i64::from(self.bottom), i64::from(self.top));
+        let parsed = match initial_result_check(text, NumberMode::Integer, b >= 0, t < 0) {
+            Ok(parsed) => parsed,
+            Err(state) => return state,
+        };
+        let Ok(entered) = parsed.buff.parse::<i64>() else {
+            return ValidatorState::Invalid;
+        };
+        if (b..=t).contains(&entered) {
+            return match locale_number(text, &parsed.buff, |_| Some(())) {
+                Some(()) => ValidatorState::Acceptable,
+                None => ValidatorState::Intermediate,
+            };
+        }
+        let too_long = || {
+            let digits = parsed.buff.trim_start_matches('+').len();
+            digits > t.unsigned_abs().max(1).ilog10() as usize + 1
+        };
+        if (entered >= 0 && entered > t && -entered < b && too_long())
+            || (entered < 0 && entered < b)
+        {
+            ValidatorState::Invalid
+        } else {
+            ValidatorState::Intermediate
+        }
+    }
+
+    /// `QIntValidator::fixup` (qvalidator.cpp:426-438): `QLocale::toString`,
+    /// thousands grouped.
+    fn fixup(&self, text: &str) -> String {
+        let Some(v) =
+            validate_chars(text, NumberMode::Integer).and_then(|p| p.buff.parse::<i64>().ok())
+        else {
+            return text.to_owned();
+        };
+        let sign = if v < 0 { "-" } else { "" };
+        format!("{sign}{}", group_thousands(&v.unsigned_abs().to_string()))
+    }
+
+    fn value(&self, text: &str) -> Option<i32> {
+        let parsed = validate_chars(text, NumberMode::Integer)?;
+        locale_number(text, &parsed.buff, |buff| buff.parse().ok())
+    }
+}
+
+/// The `QLocaleData::NumberMode`s the validators here parse in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NumberMode {
+    Integer,
+    Scientific,
 }
 
 /// `QLocaleData::ParsingResult`: the number in C-locale characters, group
@@ -377,10 +448,9 @@ struct ParsedChars {
     complete: bool,
 }
 
-/// `QLocaleData::validateChars` (qlocale.cpp:5022-5114) in
-/// `DoubleScientificMode` over en_US's `NumericTokenizer`
-/// (qlocale.cpp:4478-4620); `None` is Invalid.
-fn validate_chars(text: &str) -> Option<ParsedChars> {
+/// `QLocaleData::validateChars` (qlocale.cpp:5022-5114) over en_US's
+/// `NumericTokenizer` (qlocale.cpp:4478-4620); `None` is Invalid.
+fn validate_chars(text: &str, mode: NumberMode) -> Option<ParsedChars> {
     #[derive(PartialEq)]
     enum Part {
         Whole,
@@ -390,18 +460,20 @@ fn validate_chars(text: &str) -> Option<ParsedChars> {
     let mut part = Part::Whole;
     let mut last = '\0';
     let mut buff = String::with_capacity(text.len());
+    let scientific = mode == NumberMode::Scientific;
     for ch in text.chars() {
         let c = match ch {
-            '0'..='9' | '+' | '-' | ',' | '.' => ch,
+            '0'..='9' | '+' | '-' | ',' => ch,
             '\u{2212}' => '-',
-            'e' | 'E' => 'e',
+            '.' if scientific => '.',
+            'e' | 'E' if scientific => 'e',
             // Invisible marks the tokenizer skips.
             '\u{061C}' | '\u{200E}' | '\u{200F}' => continue,
             _ => return None,
         };
         let valid = match c {
             '.' => part == Part::Whole,
-            '+' | '-' => last == '\0' || last == 'e',
+            '+' | '-' => last == '\0' || (scientific && last == 'e'),
             ',' => part == Part::Whole && last.is_ascii_digit(),
             'e' => part != Part::Exponent,
             _ => true,
@@ -426,14 +498,21 @@ fn validate_chars(text: &str) -> Option<ParsedChars> {
 }
 
 /// `initialResultCheck` (qvalidator.cpp:363-384): the parsed text when the
-/// validator must look at its value, or the state it already has. A minus
-/// where the range has no negatives is Invalid.
-fn initial_result_check(text: &str, no_negatives: bool) -> Result<ParsedChars, ValidatorState> {
-    let parsed = validate_chars(text).ok_or(ValidatorState::Invalid)?;
+/// validator must look at its value, or the state it already has. A sign
+/// the range has no numbers of is Invalid.
+fn initial_result_check(
+    text: &str,
+    mode: NumberMode,
+    no_negatives: bool,
+    no_positives: bool,
+) -> Result<ParsedChars, ValidatorState> {
+    let parsed = validate_chars(text, mode).ok_or(ValidatorState::Invalid)?;
     if parsed.buff.is_empty() {
         return Err(ValidatorState::Intermediate);
     }
-    if no_negatives && parsed.buff.starts_with('-') {
+    if (no_negatives && parsed.buff.starts_with('-'))
+        || (no_positives && parsed.buff.starts_with('+'))
+    {
         return Err(ValidatorState::Invalid);
     }
     if !parsed.complete {
@@ -442,7 +521,7 @@ fn initial_result_check(text: &str, no_negatives: bool) -> Result<ParsedChars, V
     Ok(parsed)
 }
 
-/// en_US's `QLocale::toDouble` over `text`, whose C-locale `buff`
+/// en_US's `QLocale::toDouble`/`toInt` over `text`, whose C-locale `buff`
 /// `parse` reads: `None` also when its digit groups are not en_US's
 /// (`numberToCLocale`, qlocale.cpp:4860-5014), a first group of 1 to 3 digits
 /// and then groups of 3, up to the decimal point or exponent.
@@ -484,8 +563,9 @@ fn finished<V: LineEditValidator>(validator: &V, text: &str) -> Option<(String, 
     Some((text, value))
 }
 
-/// silx's `FloatEdit`: a [`line_edit_with`] whose `QValidator` vets every
-/// edit and which commits on `editingFinished`. `value` is the model's text,
+/// silx's `FloatEdit` and `FrameBrowser` index field: a [`line_edit_with`]
+/// whose `QValidator` vets every edit and which commits on
+/// `editingFinished`. `value` is the model's text,
 /// shown while the field is not being edited; once it has focus the field
 /// keeps its own text, starting from `value`.
 ///
@@ -1589,6 +1669,61 @@ mod tests {
             ("-.", "-."),
         ] {
             assert_eq!(DoubleValidator::UNBOUNDED.fixup(text), fixed, "{text:?}");
+        }
+    }
+
+    const INDEX: IntValidator = IntValidator {
+        bottom: 10,
+        top: 200,
+    };
+    const DIGIT: IntValidator = IntValidator { bottom: 0, top: 9 };
+    const SIGNED: IntValidator = IntValidator { bottom: -5, top: 5 };
+
+    /// Acceptable as `QIntValidator` reads it in en_US, measured with
+    /// offscreen PySide6 6.12.0: a number in range, with a leading `+` or
+    /// zeros.
+    #[test]
+    fn int_validator_accepts_what_qt_accepts() {
+        assert_states(&INDEX, ValidatorState::Acceptable, &["10", "200"]);
+        assert_states(&DIGIT, ValidatorState::Acceptable, &["5", "+5", "005"]);
+        assert_states(&SIGNED, ValidatorState::Acceptable, &["-5", "5"]);
+    }
+
+    /// Intermediate, measured as above: a lone sign the range has numbers
+    /// of, a number below range, misplaced groups, and a number above range
+    /// with no more digits than `top`.
+    #[test]
+    fn int_validator_holds_what_qt_holds_as_intermediate() {
+        let index = ["", "+", "5", "+5", "005", "201", "999", "1,00"];
+        assert_states(&INDEX, ValidatorState::Intermediate, &index);
+        assert_states(&DIGIT, ValidatorState::Intermediate, &["", "+"]);
+        assert_states(&SIGNED, ValidatorState::Intermediate, &["", "+", "-"]);
+    }
+
+    /// Invalid, measured as above: a point or exponent, a sign the range has
+    /// no numbers of, a number below a negative-free range, and a number above
+    /// range with more digits than `top`.
+    #[test]
+    fn int_validator_rejects_what_qt_rejects() {
+        let index = ["-", ".", "1000", "0201", "-5", "1,000", "1e2", "a", " 5"];
+        assert_states(&INDEX, ValidatorState::Invalid, &index);
+        assert_states(&DIGIT, ValidatorState::Invalid, &["10", "200", "1,00", "-"]);
+        assert_states(&SIGNED, ValidatorState::Invalid, &["10", "1000", "."]);
+    }
+
+    /// `QIntValidator::fixup` as measured above: the number with its thousands
+    /// grouped; text that reads as no number unchanged.
+    #[test]
+    fn int_fixup_writes_the_number_as_qt_does() {
+        for (text, fixed) in [
+            ("1000", "1,000"),
+            ("1,00", "100"),
+            ("+5", "5"),
+            ("0201", "201"),
+            ("", ""),
+            ("1e2", "1e2"),
+        ] {
+            assert_eq!(INDEX.fixup(text), fixed, "{text:?}");
         }
     }
 
