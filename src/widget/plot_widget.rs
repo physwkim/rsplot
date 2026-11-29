@@ -2398,8 +2398,8 @@ fn arrow_pan(plot: &mut Plot, dir: interaction::PanDirection) {
 /// Adopt the next view — left/X `next` limits plus the full next right-axis
 /// range `next_y2` — only if it is non-degenerate, otherwise keep the current
 /// one (guards against a collapsed/inverted view). Clamps into the
-/// float32-safe range (silx `checkAxisLimits` after pan/zoom), then applies
-/// per-axis constraints, before the validity check.
+/// float32-safe range (silx `checkAxisLimits` after pan/zoom) and hands the
+/// result to [`Plot::set_view`].
 ///
 /// The single owner through which every gesture (drag-pan, wheel zoom, box
 /// zoom, arrow-key pan) writes the view, so the left, right, and X axes can
@@ -2418,19 +2418,12 @@ fn commit(plot: &mut Plot, next: interaction::Limits, next_y2: (f64, f64)) {
     if !interaction::is_valid(next) {
         return;
     }
-    let (x0, x1, y0, y1) = next;
-    let (x0, x1) = plot.x_constraints.apply(x0, x1);
-    let (y0, y1) = plot.y_constraints.apply(y0, y1);
-    let constrained = (x0, x1, y0, y1);
-    if interaction::is_valid(constrained) {
-        plot.limits = constrained;
-        // The right axis adopts its own checked range in the same write (silx
-        // `setLimits` runs `_checkLimits` on y2 too, `PlotWidget.py:2705-2712`);
-        // the left-Y log flag drives its log lower bound as in silx.
-        plot.y2 =
-            interaction::clamp_axis_limits(next_y2.0, next_y2.1, plot.y_scale == Scale::Log10);
-        plot.refit_aspect();
-    }
+    // The right axis adopts its own checked range in the same write (silx
+    // `setLimits` runs `_checkLimits` on y2 too, `PlotWidget.py:2705-2712`);
+    // the left-Y log flag drives its log lower bound as in silx.
+    let next_y2 =
+        interaction::clamp_axis_limits(next_y2.0, next_y2.1, plot.y_scale == Scale::Log10);
+    plot.set_view(next, next_y2, None);
 }
 
 #[cfg(test)]

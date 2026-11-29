@@ -1048,13 +1048,10 @@ impl Backend for WgpuBackend {
         let y_log = self.plot.y_scale == Scale::Log10;
         let (xmin, xmax) = clamp_axis_limits(xmin, xmax, x_log);
         let (ymin, ymax) = clamp_axis_limits(ymin, ymax, y_log);
-        self.plot.limits = (xmin, xmax, ymin, ymax);
-        if let Some((lo, hi)) = y2 {
-            // silx scales the right axis with the left Y log state (`setLimits`
-            // takes `getYAxis(axis="right")`, whose `_isLogarithmic` tracks left).
-            self.plot.y2 = clamp_axis_limits(lo, hi, y_log);
-        }
-        self.plot.refit_aspect_keeping(keep);
+        // silx scales the right axis with the left Y log state (`setLimits`
+        // takes `getYAxis(axis="right")`, whose `_isLogarithmic` tracks left).
+        let y2 = y2.map_or(self.plot.y2, |(lo, hi)| clamp_axis_limits(lo, hi, y_log));
+        self.plot.set_view((xmin, xmax, ymin, ymax), y2, keep);
     }
 
     fn x_limits(&self) -> (f64, f64) {
