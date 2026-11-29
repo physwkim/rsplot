@@ -25122,15 +25122,9 @@ mod tests {
                 draw_profile_roi_name(ui.painter(), &t, &roi, "Profile", egui::Color32::RED);
             });
             out.textures_delta.clear();
-            let texts: Vec<egui::Rect> = out
-                .shapes
+            let texts: Vec<egui::Rect> = crate::widget::chrome::painted_texts(&ctx)
                 .iter()
-                .filter_map(|s| match &s.shape {
-                    egui::Shape::Text(text) => {
-                        Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
-                    }
-                    _ => None,
-                })
+                .map(|text| egui::Rect::from_min_size(text.pos, text.galley.size()))
                 .collect();
             assert_eq!(texts.len(), 1, "{roi:?}");
             let r = texts[0].expand(10.0);
