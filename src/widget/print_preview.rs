@@ -309,10 +309,9 @@ enum DragKind {
     Title,
     /// Translating the item's comment text.
     Comment,
-    /// Resizing from the bottom-right handle: the item's rectangle at the
-    /// press and the handle's total displacement since (silx
-    /// `_GraphicsResizeRectItem` `_x/_y/_w/_h` and `pos() - _point0`).
-    Resize { start: Rect, total: Vec2 },
+    /// Resizing from the bottom-right handle: the handle's total displacement
+    /// since the press (silx `pos() - _point0`).
+    Resize { total: Vec2 },
 }
 
 /// A drag in progress on a specific item.
@@ -511,6 +510,30 @@ impl PageItem {
             rgba,
             texture: None,
         })
+    }
+}
+
+impl PageItem {
+    /// The transform a resize has set on the item.
+    fn scale(&self) -> Vec2 {
+        self.rect.size() / self.base
+    }
+
+    /// silx's parent item `boundingRect` in page units: the 1 px pen around
+    /// the rect item at (1, 1) or around the SVG view box (PrintPreview.py:202).
+    fn bounding_rect(&self) -> Rect {
+        let origin = match self.layout {
+            TextLayout::Pixmap => 0.5,
+            TextLayout::Svg => -0.5,
+        };
+        let min = self.rect.min + origin * self.scale();
+        Rect::from_min_size(min, (self.base + Vec2::splat(1.0)) * self.scale())
+    }
+
+    /// Where a handle drag of `total` page units takes the bounding rect: the
+    /// preview silx draws, and applies on release (PrintPreview.py:620-686).
+    fn resize_preview(&self, total: Vec2) -> Rect {
+        resize_item_rect(self.bounding_rect(), total, self.keep_ratio)
     }
 }
 
@@ -725,14 +748,8 @@ impl PrintPreview {
     /// scaled with it as the child of a transformed `QGraphicsItem`
     /// (PrintPreview.py:581, 682).
     fn handle_rect(item: &PageItem) -> Rect {
-        let scale = item.rect.size() / item.base;
-        // The 1 px pen's half width, past the rect item's origin at (1, 1).
-        let margin = match item.layout {
-            TextLayout::Pixmap => 1.5,
-            TextLayout::Svg => 0.5,
-        };
-        let max = item.rect.max + margin * scale;
-        Rect::from_min_max(max - RESIZE_HANDLE * scale, max)
+        let max = item.bounding_rect().max;
+        Rect::from_min_max(max - RESIZE_HANDLE * item.scale(), max)
     }
 
     /// Track the pointer over the page (page-space `p`, `None` when it left).
@@ -1020,8 +1037,20 @@ impl PrintPreview {
                 );
                 it.comment_rect = Rect::from_min_size(at, size);
             }
-            if self.hovered_handle == Some(i) {
-                let h = Self::handle_rect(it);
+            let resize = match self.drag {
+                Some(Drag {
+                    item,
+                    kind: DragKind::Resize { total },
+                }) if item == i => Some(total),
+                _ => None,
+            };
+            if let Some(total) = resize {
+                let r = it.resize_preview(total);
+                let preview = Rect::from_min_max(to_screen(r.min), to_screen(r.max));
+                painter.add(page_outline(preview, it.scale().x * scale));
+            }
+            if self.hovered_handle == Some(i) || resize.is_some() {
+                let h = Self::handle_rect(it).translate(resize.unwrap_or_default());
                 let hs = Rect::from_min_max(to_screen(h.min), to_screen(h.max));
                 painter.rect_filled(hs, egui::CornerRadius::ZERO, Color32::YELLOW);
                 ui.ctx().set_cursor_icon(if it.keep_ratio {
@@ -1046,7 +1075,7 @@ impl PrintPreview {
         } else if resp.dragged() && self.drag.is_some() {
             self.apply_drag(resp.drag_delta() / scale);
         } else if resp.drag_stopped() {
-            self.drag = None;
+            self.end_drag();
         } else if resp.clicked()
             && let Some(sp) = resp.interact_pointer_pos()
         {
@@ -1076,10 +1105,7 @@ impl PrintPreview {
                 self.selected = None;
                 self.drag = Some(Drag {
                     item: i,
-                    kind: DragKind::Resize {
-                        start: rect,
-                        total: Vec2::ZERO,
-                    },
+                    kind: DragKind::Resize { total: Vec2::ZERO },
                 });
                 return;
             }
@@ -1118,17 +1144,22 @@ impl PrintPreview {
                     _ => it.comment_offset += local,
                 }
             }
-            DragKind::Resize { start, total } => {
-                *total += delta;
-                let it = &mut self.items[i];
-                // The ratios are taken on `boundingRect`, a pen wider than
-                // the item (PrintPreview.py:620-625).
-                let bounds = (it.base + Vec2::splat(1.0)) * (start.size() / it.base);
-                let bounds = Rect::from_min_size(start.min, bounds);
-                let grown = resize_item_rect(bounds, *total, it.keep_ratio);
-                let size = start.size() * (grown.size() / bounds.size());
-                it.rect = Rect::from_min_size(start.min, size);
-            }
+            DragKind::Resize { total } => *total += delta,
+        }
+    }
+
+    /// Release the drag, scaling a resized item.
+    fn end_drag(&mut self) {
+        let Some(Drag {
+            item,
+            kind: DragKind::Resize { total },
+        }) = self.drag.take()
+        else {
+            return;
+        };
+        if let Some(it) = self.items.get_mut(item) {
+            let grown = it.resize_preview(total).size() / it.bounding_rect().size();
+            it.rect = Rect::from_min_size(it.rect.min, it.rect.size() * grown);
         }
     }
 }
@@ -1361,10 +1392,12 @@ mod tests {
         pv.begin_drag(corner);
         pv.apply_drag(vec2(50.0, 0.0));
         pv.apply_drag(vec2(0.0, 100.0));
+        pv.end_drag();
         let by_path = pv.items[0].rect;
         pv.items[0].rect = start;
         pv.begin_drag(corner);
         pv.apply_drag(vec2(50.0, 100.0));
+        pv.end_drag();
         assert_eq!(pv.items[0].rect, by_path);
     }
 
@@ -1376,7 +1409,7 @@ mod tests {
         add_plot(&mut pv, vec![0; 16], 2, 2, "", "");
         let rect = pv.items[0].rect;
         pv.begin_drag(rect.center());
-        pv.drag = None;
+        pv.end_drag();
         assert_eq!(pv.selected, Some(0));
         pv.set_hover(Some(rect.max - vec2(5.0, 5.0)));
         assert_eq!(pv.hovered_handle, Some(0));
@@ -1487,7 +1520,7 @@ mod tests {
                 pv.items[0].title_rect = Rect::from_min_size(Pos2::ZERO, vec2(5.0, 5.0));
                 pv.begin_drag(pos2(1.0, 1.0));
                 pv.apply_drag(dragged);
-                pv.drag = None;
+                pv.end_drag();
                 drawn(pv)
             };
             let Some((item, title, comment)) = resized(Vec2::ZERO) else {
@@ -1625,6 +1658,71 @@ mod tests {
         assert!((moved - want).length() < 0.01, "{moved:?} {want:?}");
     }
 
+    /// silx's handle drags a preview rectangle over the item and applies the
+    /// scale on release (PrintPreview.py:605-686); the handle, a movable
+    /// item, follows the pointer and goes back.
+    #[test]
+    fn a_resize_shows_a_preview_rect_and_scales_the_item_on_release() {
+        let mut pv = PrintPreview::new().with_page_size(400, 300);
+        pv.add_image(vec![0; 100 * 50 * 4], 100, 50, "", "", Default::default());
+        pv.view_scale = 2.0;
+        let rect = pv.items[0].rect;
+        let handle = PrintPreview::handle_rect(&pv.items[0]);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(900.0, 700.0))
+            .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        h.run();
+        let page = page_corner(&h);
+        let screen = move |p: Pos2| page + p.to_vec2() * 2.0;
+        // The yellow handle and the black preview outline, if painted.
+        let painted = |h: &egui_kittest::Harness<PrintPreview>| {
+            let shapes = &h.output().shapes;
+            let yellow = shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == Color32::YELLOW => Some(r.rect),
+                _ => None,
+            });
+            let outlines = shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Mesh(m) if m.vertices.len() == 16 => Some(m.calc_bounds()),
+                    _ => None,
+                })
+                .filter(|r| r.min != page);
+            (yellow, outlines.collect::<Vec<_>>())
+        };
+        // 101 x 51 of bounding rect grown by a tenth of its width.
+        let press = screen(handle.center());
+        let travel = vec2(10.1, 10.0) * 2.0;
+        h.drag_at(press);
+        h.step();
+        h.hover_at(press + travel);
+        h.step();
+        h.step();
+        assert_eq!(h.state().items[0].rect, rect, "unchanged while dragging");
+        let (yellow, outlines) = painted(&h);
+        let yellow = yellow.expect("handle");
+        assert!(
+            yellow.min.distance(screen(handle.min) + travel) < 0.01,
+            "{yellow:?}"
+        );
+        // The pen runs from the rect at (0.5, 0.5) of the item, 2 px wide.
+        let preview = Rect::from_min_size(screen(rect.min + vec2(0.5, 0.5)), vec2(222.2, 112.2));
+        let [outline] = outlines[..] else {
+            panic!("one preview outline: {outlines:?}");
+        };
+        assert!(outline.min.distance(preview.min) < 0.01, "{outline:?}");
+        assert!(
+            outline.max.distance(preview.max + vec2(2.0, 2.0)) < 0.01,
+            "{outline:?}"
+        );
+        h.drop_at(press + travel);
+        h.step();
+        h.step();
+        let size = h.state().items[0].rect.size();
+        assert!((size - rect.size() * 1.1).length() < 0.01, "{size:?}");
+        assert!(painted(&h).1.is_empty(), "the preview is removed");
+    }
+
     /// The page's top left corner on screen.
     fn page_corner(h: &egui_kittest::Harness<PrintPreview>) -> Pos2 {
         let size = (h.state().page_size * h.state().view_scale).round();
@@ -1650,10 +1748,10 @@ mod tests {
             Rect::from_min_size(pos2(rect.min.x, rect.max.y + 5.0), vec2(40.0, 15.0));
         pv.begin_drag(pv.items[0].title_rect.center());
         pv.apply_drag(vec2(10.0, 5.0));
-        pv.drag = None;
+        pv.end_drag();
         pv.begin_drag(pv.items[0].comment_rect.center());
         pv.apply_drag(vec2(-3.0, 2.0));
-        pv.drag = None;
+        pv.end_drag();
         assert_eq!(pv.items[0].title_offset, vec2(10.0, 5.0));
         assert_eq!(pv.items[0].comment_offset, vec2(-3.0, 2.0));
         assert_eq!(pv.items[0].rect, rect);
@@ -1790,7 +1888,7 @@ mod tests {
             pv.items[0].keep_ratio = keep;
             pv.begin_drag(PrintPreview::handle_rect(&pv.items[0]).center());
             pv.apply_drag(delta);
-            pv.drag = None;
+            pv.end_drag();
             let got = pv.items[0].rect.size();
             assert!((got - size).length() < 1e-3, "{keep} {delta:?}: {got:?}");
         }
@@ -1807,7 +1905,7 @@ mod tests {
         let handle = pv.items[0].rect.max - vec2(5.0, 5.0);
         pv.begin_drag(handle);
         pv.apply_drag(vec2(20.0, 20.0));
-        pv.drag = None;
+        pv.end_drag();
         assert!(pv.items[0].rect.width() > rect.width(), "item was resized");
         pv.remove_selected();
         assert_eq!(pv.item_count(), 1);
@@ -1853,7 +1951,7 @@ mod tests {
         // Click the second item (it sits on top of the first) to select it.
         let p = pv.items[1].rect.center();
         pv.begin_drag(p);
-        pv.drag = None;
+        pv.end_drag();
         pv.remove_selected();
         assert_eq!(pv.item_count(), 1);
         assert_eq!(pv.selected, None);
