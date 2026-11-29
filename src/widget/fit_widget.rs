@@ -1075,10 +1075,17 @@ fn constraint_cell(
 ) -> bool {
     let current = constraint_kind(constraints[i]);
     let mut kind = current;
-    icons::fusion_combo(
-        ui,
+    // The cell widget fills the cell's visual rect: the cell less its grid
+    // line (right and bottom edges).
+    let cell = ui.max_rect();
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
+        cell.min,
+        cell.size() - egui::vec2(1.0, 1.0),
+    )));
+    icons::fusion_combo_sized(
+        &mut inner,
         ("fit_constraint_combo", i),
-        Some(ui.available_width()),
+        cell.size() - egui::vec2(1.0, 1.0),
         None,
         constraint_kind_label(kind),
         |ui| {
@@ -2382,7 +2389,7 @@ impl FitWidget {
                                 });
                                 if self.constraints.len() == n {
                                     add_requested |=
-                                        table_cell_inset(ui, 5, ROW_HEIGHT, false, 1.0, |ui| {
+                                        table_cell_inset(ui, 5, ROW_HEIGHT, false, 0.0, |ui| {
                                             constraint_cell(ui, i, &mut self.constraints, group(i))
                                         });
                                     constraint_value_cells(
@@ -2591,9 +2598,9 @@ mod tests {
     }
 
     /// silx sets the Constraints combo as the cell widget, so it fills the
-    /// 100 px column less 1 px each side (98 px wide).
+    /// cell's visual rect: the 100x30 cell less its grid line (99x29).
     #[test]
-    fn constraint_combo_fills_its_column_less_one_pixel_each_side() {
+    fn constraint_combo_fills_the_cells_visual_rect() {
         use egui_kittest::kittest::Queryable;
         let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
         fit.borrow_mut().set_open(true);
@@ -2610,13 +2617,11 @@ mod tests {
         let combo = h
             .get_all_by_role(egui::accesskit::Role::ComboBox)
             .map(|n| n.rect())
-            .find(|r| r.min.x > column && r.min.x < column + 10.0)
+            .find(|r| r.min.x > column - 0.5 && r.min.x < column + 10.0)
             .expect("a Constraints combo");
-        assert!(
-            (combo.min.x - column - 1.0).abs() <= 0.5,
-            "{combo:?} {column}"
-        );
-        assert!((combo.width() - 98.0).abs() <= 0.5, "{combo:?}");
+        assert!((combo.min.x - column).abs() <= 0.5, "{combo:?} {column}");
+        assert!((combo.width() - 99.0).abs() <= 0.5, "{combo:?}");
+        assert!((combo.height() - 29.0).abs() <= 0.5, "{combo:?}");
     }
 
     /// The table is as wide as its columns (11 + 69 + 69 + 100 + 41 + 100 +
