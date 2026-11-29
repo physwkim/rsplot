@@ -575,24 +575,18 @@ impl ColorBarWidget {
                     stroke,
                 );
                 if let Some(label) = label {
-                    // silx `_paintTick`: the baseline sits at `int(tick + fm.height() / 2)`.
-                    // egui's galley top is that baseline less the glyph offset. A tick
-                    // at the bar edge (frac 0/1) would lose half the glyph to the clip,
-                    // so the box is clamped into the bar span (chrome::clamp_label_center).
+                    // silx `_paintTick`: the baseline sits at `int(tick + fm.height() / 2)`;
+                    // egui's galley top is that baseline less the glyph offset. The
+                    // 5 px tick margin keeps the end labels inside the bar span.
                     let galley = painter.layout_no_wrap(label, font.clone(), fg);
                     let baseline =
                         (y + crate::widget::qt_font_metrics::height(painter.ctx(), font) / 2.0)
                             .floor();
-                    let top = baseline - galley.rows[0].glyphs[0].pos.y;
-                    let half_h = galley.size().y * 0.5;
-                    let cy = crate::widget::chrome::clamp_label_center(
-                        top + half_h,
-                        bar_rect.top(),
-                        bar_rect.bottom(),
-                        half_h,
-                    );
                     painter.galley(
-                        pos2(bar_rect.left() - WIDTH_DISP_VAL, cy - half_h),
+                        pos2(
+                            bar_rect.left() - WIDTH_DISP_VAL,
+                            baseline - galley.rows[0].glyphs[0].pos.y,
+                        ),
                         galley,
                         fg,
                     );
@@ -1103,7 +1097,6 @@ mod tests {
             crate::widget::qt_font_metrics::height(&ctx, &app_font(&ctx, TICK_FONT_SIZE));
         let shapes: Vec<_> = out.unwrap().shapes.into_iter().map(|s| s.shape).collect();
         let bar = w.bar_rect(column);
-        // Ticks near the bar ends are clamped into the bar span, not placed by the rule.
         let mut checked = 0;
         for shape in &shapes {
             let egui::Shape::LineSegment { points, .. } = shape else {
@@ -1111,7 +1104,7 @@ mod tests {
             };
             let y = points[0].y;
             let is_major = (points[1].x - points[0].x - LINE_WIDTH).abs() < 1e-3;
-            if !is_major || y < bar.top() + 2.0 * fm_height || y > bar.bottom() - 2.0 * fm_height {
+            if !is_major {
                 continue;
             }
             let baseline = (y + fm_height / 2.0).floor();
@@ -1128,7 +1121,18 @@ mod tests {
             );
             checked += 1;
         }
-        assert!(checked >= 2, "{checked} interior ticks");
+        for shape in &shapes {
+            if let egui::Shape::Text(t) = shape
+                && t.pos.x < bar.left()
+            {
+                let r = t.visual_bounding_rect();
+                assert!(
+                    r.top() >= bar.top() && r.bottom() <= bar.bottom(),
+                    "{r:?} {bar:?}"
+                );
+            }
+        }
+        assert!(checked >= 5, "{checked} ticks");
     }
 
     /// Window-relative outline of the gradient when the colorbar fills silx's
