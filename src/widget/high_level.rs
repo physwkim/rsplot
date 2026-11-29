@@ -4037,6 +4037,8 @@ pub struct PlotWidget {
     /// like silx does; `1.0` before the first frame (where snapping already
     /// returns `None` for lack of a cached transform).
     last_pixels_per_point: f32,
+    /// The widget's size on screen in device pixels, `None` until shown.
+    last_widget_pixels: Option<(u32, u32)>,
     /// The silx tool buttons that keep a state of their own (aspect ratio,
     /// X/Y origin), drawn by [`Self::show_toolbar`].
     image_toolbar: crate::widget::toolbars::ImageToolBar,
@@ -4149,6 +4151,7 @@ impl PlotWidget {
             median_filter_original: None,
             median_filtered_image: None,
             last_pixels_per_point: 1.0,
+            last_widget_pixels: None,
             image_toolbar: crate::widget::toolbars::ImageToolBar::new(),
             toolbar_kind: ToolbarKind::default(),
             axes_menu_enabled: false,
@@ -4267,6 +4270,11 @@ impl PlotWidget {
         };
         self.backend
             .set_plot_bounds_in_pixels(response.transform.area);
+        let widget = response.response.rect.size() * self.last_pixels_per_point;
+        self.last_widget_pixels = Some((
+            widget.x.round().max(1.0) as u32,
+            widget.y.round().max(1.0) as u32,
+        ));
         self.handle_action_shortcuts(ui, response.response.has_focus());
         if let Some(step) = response.item_drag {
             self.translate_image(
@@ -11641,16 +11649,12 @@ impl PlotWidget {
         Ok(true)
     }
 
-    /// The size a snapshot of the plot is taken at: the data area on screen
-    /// (silx `saveGraph` uses the plot's current size), or
-    /// `DEFAULT_SAVE_SIZE` before the plot is first shown.
+    /// The size a snapshot of the plot is taken at: the widget on screen,
+    /// chrome included, in device pixels (silx `saveGraph` reads
+    /// `_plotFrame.size`), or `DEFAULT_SAVE_SIZE` before the plot is first
+    /// shown.
     pub fn snapshot_size(&self) -> (u32, u32) {
-        self.plot_bounds_in_pixels().map_or(DEFAULT_SAVE_SIZE, |r| {
-            (
-                r.width().round().max(1.0) as u32,
-                r.height().round().max(1.0) as u32,
-            )
-        })
+        self.last_widget_pixels.unwrap_or(DEFAULT_SAVE_SIZE)
     }
 
     /// A `size` pixel snapshot of the figure as `(width, height, RGBA8)`: the
