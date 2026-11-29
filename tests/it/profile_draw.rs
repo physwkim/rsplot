@@ -2,7 +2,7 @@
 //! (plot/PlotInteraction.py:833-875,614-660): one click places a row, column
 //! or cross profile; a line also takes a click at each end.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use egui_kittest::Harness;
@@ -107,4 +107,88 @@ fn two_clicks_draw_a_line_profile_that_follows_the_pointer_between_them() {
         near(start, (1.5, 1.5)) && near(end, (2.5, 7.5)),
         "the second click ends the line: {start:?} {end:?}"
     );
+}
+
+fn drag(app: &Rc<RefCell<Plot2D>>, h: &mut Harness<'static>, from: (f64, f64), to: (f64, f64)) {
+    let (a, b) = (px(app, from.0, from.1), px(app, to.0, to.1));
+    h.hover_at(a);
+    h.step();
+    h.drag_at(a);
+    h.step();
+    h.hover_at(b);
+    h.step();
+    h.drop_at(b);
+    h.step();
+    h.step();
+}
+
+/// silx projects a move or release outside the data area onto it
+/// (PlotWidget.py:3722-3757), and draws from the press position.
+#[test]
+fn a_line_dragged_past_the_axes_ends_on_the_data_area_edge() {
+    let (app, mut h) = harness(ProfileMode::Line);
+    drag(&app, &mut h, (2.0, 2.0), (11.0, 5.0));
+    match geometries(&app)[..] {
+        [(_, ManagedGeometry::Segment { start, end })] => assert!(
+            near(start, (2.0, 2.0)) && near(end, (10.0, 5.0)),
+            "{start:?} {end:?}"
+        ),
+        ref other => panic!("one line profile, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_row_profile_dragged_past_the_axes_stays_in_the_data_area() {
+    let (app, mut h) = harness(ProfileMode::Horizontal);
+    drag(&app, &mut h, (3.0, 6.0), (3.0, 10.4));
+    match geometries(&app)[..] {
+        [(_, ManagedGeometry::Position(y))] => assert!((y - 10.0).abs() < 0.1, "{y}"),
+        ref other => panic!("one row profile, got {other:?}"),
+    }
+}
+
+/// silx takes a press in the data area only (PlotWidget.py:3701-3714).
+#[test]
+fn a_press_on_the_margin_draws_no_profile() {
+    for mode in [ProfileMode::Horizontal, ProfileMode::Line] {
+        let (app, mut h) = harness(mode);
+        drag(&app, &mut h, (-0.4, 6.0), (4.0, 6.0));
+        assert!(geometries(&app).is_empty(), "{mode:?}");
+    }
+}
+
+/// The hover profile follows the pointer in the data area only (silx
+/// PlotWidget.py:3722-3744).
+#[test]
+fn the_cursor_profile_ignores_a_pointer_on_the_margin() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = Plot2D::new(&rs, 0);
+    let data: Vec<f32> = (0..100).map(|i| i as f32).collect();
+    let spec = ImageSpec::scalar(10, 10, &data, Colormap::viridis(0.0, 99.0));
+    plot.add_image_spec(spec);
+    plot.set_auto_reset_zoom(false);
+    plot.set_graph_x_limits(0.0, 10.0);
+    plot.set_graph_y_limits(0.0, 10.0, YAxis::Left);
+    let app = Rc::new(RefCell::new(plot));
+    let shown = Rc::new(Cell::new(false));
+    let (ui_app, profiled) = (app.clone(), shown.clone());
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(500.0, 400.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            let mut p = ui_app.borrow_mut();
+            let r = p.show(ui);
+            let at = p.profile_at_cursor(&r, &data, 10, 10, ProfileMode::Horizontal);
+            profiled.set(at.is_some());
+        });
+    h.step();
+    h.step();
+    for (x, over_data) in [(3.5, true), (-0.4, false)] {
+        h.hover_at(px(&app, x, 6.5));
+        h.step();
+        h.step();
+        assert_eq!(shown.get(), over_data, "x {x}");
+    }
 }

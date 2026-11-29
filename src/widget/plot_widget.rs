@@ -1277,7 +1277,7 @@ pub(crate) struct GestureFrame {
     moved: Option<Pos2>,
     /// The latest pointer position, projected onto the data area: where a
     /// gesture is, whether or not the pointer left the area.
-    pointer: Option<Pos2>,
+    pub(crate) pointer: Option<Pos2>,
 }
 
 #[derive(Clone, Default)]

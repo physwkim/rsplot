@@ -45,7 +45,7 @@ use crate::widget::fusion_slider::FusionSlider;
 use crate::widget::icons;
 use crate::widget::interaction::{DrawEvent, DrawMode, DrawParams, MouseButton, RoiDrawKind};
 use crate::widget::plot_widget::{
-    MenuZoom, PlotInteractionMode, PlotResponse, PlotView, mode_hovers_items,
+    MenuZoom, PlotInteractionMode, PlotResponse, PlotView, mode_hovers_items, pointer_gesture,
 };
 use crate::widget::position_info::{
     SNAP_THRESHOLD_DIST, Snap, SnapItem, SnapItemKind, SnappingMode, pick_filled_histogram,
@@ -13503,17 +13503,24 @@ impl ProfileHost {
 
     /// The `(start, end)` data-space points the pointer draws the ROI between
     /// this frame (silx `Select1Point` / `Select2Points`): a click or drag
-    /// places a one-point ROI at its end; a `line` is dragged, or clicked at
-    /// both ends and follows the pointer in between.
+    /// places a one-point ROI at its end; a `line` is dragged from the press,
+    /// or clicked at both ends and follows the pointer in between. Every point
+    /// is in the data area ([`pointer_gesture`]).
     fn draw(&mut self, response: &PlotResponse, line: bool) -> Option<((f64, f64), (f64, f64))> {
-        let r = &response.response;
+        use MouseButton::Left;
         let t = &response.transform;
-        let at = r.interact_pointer_pos().map(|p| t.pixel_to_data(p));
+        let data = |p: egui::Pos2| t.pixel_to_data(p);
+        let gesture = pointer_gesture(&response.response, t.area);
+        let clicked = gesture.clicked_by(Left).map(data);
+        let stopped = gesture.drag_stopped_by(Left);
+        let dragged = (gesture.dragged_by(Left) || stopped)
+            .then_some(gesture.pointer)
+            .flatten()
+            .map(data);
         if !line {
-            return at.filter(|_| r.clicked() || r.dragged()).map(|p| (p, p));
+            return clicked.or(dragged).map(|p| (p, p));
         }
-        if r.clicked() {
-            let end = at?;
+        if let Some(end) = clicked {
             return match self.line_start.take() {
                 Some(start) => Some((start, end)),
                 None => {
@@ -13522,18 +13529,19 @@ impl ProfileHost {
                 }
             };
         }
-        if r.drag_started() {
-            self.line_start = self.line_start.or(at);
+        if let Some(press) = gesture.drag_started_by(Left) {
+            self.line_start = self.line_start.or(Some(data(press)));
         }
-        if r.dragged() || r.drag_stopped() {
-            let drawn = self.line_start.zip(at);
-            if r.drag_stopped() {
+        if let Some(end) = dragged {
+            let drawn = self.line_start.map(|start| (start, end));
+            if stopped {
                 self.line_start = None;
             }
             return drawn;
         }
+        let hover = response.response.hover_pos();
         self.line_start
-            .zip(r.hover_pos().map(|p| t.pixel_to_data(p)))
+            .zip(hover.filter(|&p| t.area.contains(p)).map(data))
     }
 
     /// Put the profile ROI at `geometry`: move the current one when it is of
@@ -14525,7 +14533,11 @@ impl Plot2D {
         if mode == ProfileMode::None {
             return None;
         }
-        let hover_px = plot_response.response.hover_pos()?;
+        let area = plot_response.transform.area;
+        let hover_px = plot_response
+            .response
+            .hover_pos()
+            .filter(|&p| area.contains(p))?;
         let (data_x, data_y) = plot_response.transform.pixel_to_data(hover_px);
 
         let col = data_x.floor() as i64;
