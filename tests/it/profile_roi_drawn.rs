@@ -8,6 +8,7 @@ use egui_kittest::Harness;
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui;
 use rsplot::egui_wgpu::{RenderState, RendererOptions};
+use rsplot::widget::profile_manager::{ManagedGeometry, ManagedKind, ProfileRoiKind};
 use rsplot::{Colormap, ColormapName, ProfileMode, ScatterProfileMode, ScatterView, StackView};
 
 /// A colormap whose cursor colour is not the viridis one.
@@ -116,5 +117,31 @@ fn a_scatter_profile_roi_takes_the_cursor_colour() {
     h.step();
     assert_eq!(ink(&mut h, cursor_colour()), 0);
     drag(&mut h);
+    assert!(ink(&mut h, cursor_colour()) > 50);
+}
+
+/// silx draws every ROI of the manager, armed tool or not
+/// (plot/tools/roi.py:713, `addRoi`).
+#[test]
+fn a_stack_roi_added_by_code_is_drawn() {
+    let (app, mut h) = stack();
+    app.borrow_mut().profile_manager_mut().add_roi(
+        ManagedKind::Roi(ProfileRoiKind::StackHLine),
+        ManagedGeometry::Position(1.5),
+    );
+    h.step();
+    h.step();
+    assert!(ink(&mut h, cursor_colour()) > 50);
+}
+
+#[test]
+fn a_scatter_roi_added_by_code_is_drawn() {
+    let (app, mut h) = scatter();
+    app.borrow_mut().profile_manager_mut().add_roi(
+        ManagedKind::Roi(ProfileRoiKind::ScatterHLine),
+        ManagedGeometry::Position(2.0),
+    );
+    h.step();
+    h.step();
     assert!(ink(&mut h, cursor_colour()) > 50);
 }

@@ -13564,48 +13564,57 @@ impl ProfileHost {
             .collect()
     }
 
-    /// The geometry of the ROI the drag positions.
-    fn roi_geometry(&self) -> Option<ManagedGeometry> {
-        self.manager.geometry(self.roi?.0)
-    }
-
-    /// The ROI as the overlay draws it (see [`overlay_roi_of`]).
-    fn overlay_roi(&self) -> Option<Roi> {
-        let (id, kind) = self.roi?;
-        overlay_roi_of(kind, self.manager.geometry(id)?)
-    }
-
-    /// The manager's colour of the ROI the drag positions.
-    fn roi_color(&self) -> egui::Color32 {
-        self.roi
-            .and_then(|(id, _)| self.manager.color(id))
-            .map_or(egui::Color32::RED, |[r, g, b, a]| {
-                egui::Color32::from_rgba_unmultiplied(r, g, b, a)
-            })
-    }
-
-    /// The name of the ROI [`Self::overlay_roi`] draws.
-    fn overlay_roi_name(&self) -> &str {
-        self.roi
-            .and_then(|(id, _)| self.manager.name(id))
-            .unwrap_or_default()
-    }
-
-    /// Every root ROI of the manager as the overlay draws it, with its colour
-    /// and name (silx draws each ROI of the manager, not only the one being
-    /// dragged). The lines of a cross are drawn by the cross.
-    fn overlay_rois(&self) -> Vec<(Roi, egui::Color32, String)> {
-        self.manager
-            .rois()
-            .into_iter()
-            .filter(|&id| self.manager.focus_proxy(id).is_none())
-            .filter_map(|id| {
-                let roi = overlay_roi_of(self.manager.kind(id)?, self.manager.geometry(id)?)?;
-                let [r, g, b, a] = self.manager.color(id)?;
-                let name = self.manager.name(id)?.to_owned();
-                Some((roi, egui::Color32::from_rgba_unmultiplied(r, g, b, a), name))
-            })
-            .collect()
+    /// Draw every ROI of the manager with its colour and name (silx draws each
+    /// ROI of the manager, not only the one being dragged). The lines of a cross
+    /// are drawn by the cross.
+    fn draw_rois(&self, ui: &egui::Ui, plot_response: &PlotResponse, image: OverlayImage) {
+        let t = &plot_response.transform;
+        let painter = ui.painter_at(t.area);
+        let plot = OverlayPlot::of(plot_response);
+        let scatter = match self.manager.item() {
+            Some(ProfileItem::Scatter(item)) => Some(item),
+            _ => None,
+        };
+        for id in self.manager.rois() {
+            if self.manager.focus_proxy(id).is_some() {
+                continue;
+            }
+            let (Some(kind), Some(geometry), Some([r, g, b, a]), Some(name), Some(params)) = (
+                self.manager.kind(id),
+                self.manager.geometry(id),
+                self.manager.color(id),
+                self.manager.name(id),
+                self.manager.params(id),
+            ) else {
+                continue;
+            };
+            let color = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+            let Some(roi) = overlay_roi_of(kind, geometry) else {
+                draw_scatter_profile_overlay(&painter, plot, kind, geometry, color, name, scatter);
+                continue;
+            };
+            // A scatter line has no band, and no plot item to be dashed for.
+            let scatter_line = kind == ManagedKind::Roi(ProfileRoiKind::ScatterLine);
+            // The mode only picks the start handle of a directed line.
+            let mode = if kind == ManagedKind::Roi(ProfileRoiKind::ImageDirectedLine) {
+                ProfileMode::DirectedLine
+            } else {
+                ProfileMode::Line
+            };
+            draw_profile_roi_overlay(
+                &painter,
+                plot,
+                &roi,
+                image,
+                if scatter_line { 1 } else { params.line_width },
+                OverlayStyle {
+                    color,
+                    mode,
+                    name,
+                    line_style: profile_line_style(!scatter_line),
+                },
+            );
+        }
     }
 
     /// Follow the windows the user closed, open and update those the manager's
@@ -13735,26 +13744,15 @@ impl ProfileTool {
             {
                 self.host.place(kind, geometry);
             }
-            for (roi, color, name) in self.host.overlay_rois() {
-                let painter = ui.painter_at(t.area);
-                draw_profile_roi_overlay(
-                    &painter,
-                    OverlayPlot::of(plot_response),
-                    &roi,
-                    OverlayImage {
-                        origin,
-                        scale,
-                        dims,
-                    },
-                    self.host.params.line_width,
-                    OverlayStyle {
-                        color,
-                        mode: self.mode,
-                        name: &name,
-                        line_style: profile_line_style(true),
-                    },
-                );
-            }
+            self.host.draw_rois(
+                ui,
+                plot_response,
+                OverlayImage {
+                    origin,
+                    scale,
+                    dims,
+                },
+            );
         } else {
             self.host.line_start = None;
             self.host.follow_item(None, None, || None);
@@ -19187,39 +19185,12 @@ impl ScatterView {
                 let (kind, geometry) = self.profile_scatter_mode.roi_from_drag(start, end);
                 self.profile.place(kind, geometry);
             }
-            if let Some(roi) = self.profile.overlay_roi() {
-                // A free line: no aligned band, so identity dims and unit width.
-                draw_profile_roi_overlay(
-                    &ui.painter_at(t.area),
-                    OverlayPlot::of(plot_response),
-                    &roi,
-                    OverlayImage::PLAIN,
-                    1,
-                    OverlayStyle {
-                        color: self.profile.roi_color(),
-                        mode: ProfileMode::Line,
-                        name: self.profile.overlay_roi_name(),
-                        line_style: LineStyle::Solid,
-                    },
-                );
-            } else if let Some((_, kind)) = self.profile.roi
-                && let Some(geometry) = self.profile.roi_geometry()
-            {
-                draw_scatter_profile_overlay(
-                    &ui.painter_at(t.area),
-                    OverlayPlot::of(plot_response),
-                    kind,
-                    geometry,
-                    self.profile.roi_color(),
-                    self.profile.overlay_roi_name(),
-                    match self.profile.manager.item() {
-                        Some(ProfileItem::Scatter(item)) => Some(item),
-                        _ => None,
-                    },
-                );
-            }
         } else {
             self.profile.line_start = None;
+        }
+        if self.points.is_some() {
+            self.profile
+                .draw_rois(ui, plot_response, OverlayImage::PLAIN);
         }
         self.profile.show_windows(ui.ctx());
     }
@@ -20955,28 +20926,20 @@ impl StackView {
             {
                 self.profile.place(kind, geometry);
             }
-            let (origin, scale) = calibrated_image_geometry(self.perspective, &self.calibrations);
-            if let Some(roi) = self.profile.overlay_roi() {
-                draw_profile_roi_overlay(
-                    &ui.painter_at(t.area),
-                    OverlayPlot::of(plot_response),
-                    &roi,
-                    OverlayImage {
-                        origin,
-                        scale,
-                        dims: (self.width, self.height),
-                    },
-                    self.profile.params.line_width,
-                    OverlayStyle {
-                        color: self.profile.roi_color(),
-                        mode: self.profile_mode,
-                        name: self.profile.overlay_roi_name(),
-                        line_style: profile_line_style(true),
-                    },
-                );
-            }
         } else {
             self.profile.line_start = None;
+        }
+        if !self.frames.is_empty() {
+            let (origin, scale) = calibrated_image_geometry(self.perspective, &self.calibrations);
+            self.profile.draw_rois(
+                ui,
+                plot_response,
+                OverlayImage {
+                    origin,
+                    scale,
+                    dims: (self.width, self.height),
+                },
+            );
         }
         self.profile.show_windows(ui.ctx());
     }
