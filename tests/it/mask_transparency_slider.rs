@@ -40,9 +40,12 @@ fn dragging_the_transparency_slider_lowers_the_overlay_alpha() {
     // so disambiguate by the slider's accesskit role (egui renders a Slider as
     // a SpinButton node).
     let rect = harness.get_by_role(egui::accesskit::Role::Slider).rect();
-    // Overshoot far past the left edge so the value clamps to the slider
-    // minimum regardless of the track's interior insets.
-    let start = egui::pos2(rect.center().x, rect.center().y);
+    // Only the 15 px handle drags (a groove press pages): it sits at 5 of the
+    // 7 steps from 3 to 10. Overshoot far past the left edge so the value
+    // clamps to the slider minimum.
+    let handle = 15.0;
+    let x = rect.left() + handle / 2.0 + (rect.width() - handle) * 5.0 / 7.0;
+    let start = egui::pos2(x.round(), rect.center().y);
     let end = egui::pos2(rect.left() - rect.width(), rect.center().y);
     harness.drag_at(start);
     harness.step();

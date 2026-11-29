@@ -19,12 +19,12 @@ use crate::core::colormap::{Colormap, ColormapName};
 use crate::core::plot::PlotId;
 use crate::widget::colormap_dialog::ColormapSource;
 use crate::widget::form::{
-    DoubleValidator, LineEditSpec, committed_line_edit, float_edit_text, line_edit_with,
-    locale_to_double,
+    DoubleValidator, LineEditSpec, committed_line_edit, float_edit_text, locale_to_double,
 };
 use crate::widget::high_level::{Plot2D, PlotDataError, ToolbarResponse};
 use crate::widget::icons;
 use crate::widget::plot_widget::PlotResponse;
+use crate::widget::print_dialog::{enter_presses_default, escape_rejects};
 
 // The visualization mode is the shared silx `ComplexMixIn.ComplexMode`; it lives
 // in `core` so the 2D image view and the 3D `ComplexField3D` share one enum
@@ -323,15 +323,15 @@ fn data_amplitude_range(data: &[(f32, f32)]) -> Option<(f32, f32)> {
     Some(range.unwrap_or((f32::NAN, f32::NAN)))
 }
 
-/// A dialog's `FloatEdit` over `text`, at its size hint.
-pub(crate) fn float_field(ui: &mut egui::Ui, salt: &str, text: &mut String) -> egui::Response {
-    let id = ui.make_persistent_id(salt);
-    line_edit_with(ui, id, text, LineEditSpec::FLOAT_EDIT.at_size_hint(ui))
-}
-
 /// A float as silx `FloatEdit.setValue` prints it.
 fn format_float_edit(value: f32) -> String {
     float_edit_text(f64::from(value))
+}
+
+/// Enter in a field: `QLineEdit` finishes editing and passes the key on to the
+/// dialog's default button.
+fn entered(ui: &egui::Ui, field: &egui::Response) -> bool {
+    field.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
 }
 
 /// silx `_AmplitudeRangeDialog` (`ComplexImageView.py:50-155`), as a model plus
@@ -432,18 +432,22 @@ impl AmplitudeRangeDialog {
             .resizable(false)
             .open(&mut open)
             .show(ctx, |ui| {
+                // silx runs it with `QDialog.exec` (ComplexImageView.py:250).
+                cancelled = escape_rejects(ui);
+                done = enter_presses_default(ui);
                 if let Some(line) = self.data_range_line() {
                     ui.label(line);
                 }
                 egui::Grid::new("amplitude_range_dialog").show(ui, |ui| {
                     ui.label("Displayed Max.:");
                     let id = ui.make_persistent_id("max");
-                    let max = ui
+                    let (field, max) = ui
                         .fusion_enabled_ui(!self.autoscale, |ui| {
                             let spec = LineEditSpec::FLOAT_EDIT.at_size_hint(ui);
-                            committed_line_edit(ui, id, &self.max_text, &MAX_VALIDATOR, spec).1
+                            committed_line_edit(ui, id, &self.max_text, &MAX_VALIDATOR, spec)
                         })
                         .inner;
+                    done |= entered(ui, &field);
                     if let Some((text, _)) = max {
                         self.max_text = text;
                         changed = true;
@@ -461,9 +465,10 @@ impl AmplitudeRangeDialog {
                     ui.label("Displayed delta (log10 unit):");
                     let id = ui.make_persistent_id("delta");
                     let spec = LineEditSpec::FLOAT_EDIT.at_size_hint(ui);
-                    let delta =
+                    let (field, delta) =
                         committed_line_edit(ui, id, &self.delta_text, &DELTA_VALIDATOR, spec);
-                    if let (_, Some((text, _))) = delta {
+                    done |= entered(ui, &field);
+                    if let Some((text, _)) = delta {
                         self.delta_text = text;
                         changed = true;
                     }
@@ -533,14 +538,12 @@ pub fn mode_toolbar_ui(ui: &mut egui::Ui, current: ComplexMode) -> ModeToolbarEv
     let mut event = ModeToolbarEvent::default();
     egui::Popup::menu(&face).show(|ui| {
         for &mode in ComplexImageView::supported_complex_modes() {
-            let clicked = ui
-                .horizontal(|ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-                    icons::paint_icon(ui, rect, mode_icon(mode), icons::IconMode::Normal);
-                    ui.selectable_label(current == mode, mode.label()).clicked()
-                })
-                .inner;
+            let text = mode.label();
+            let entry = match icons::combo_icon(ui, mode_icon(mode)) {
+                Some(image) => egui::Button::image_and_text(image, text),
+                None => egui::Button::new(text),
+            };
+            let clicked = ui.add(entry).clicked();
             if clicked {
                 if mode != current {
                     event.mode = Some(mode);
@@ -1409,8 +1412,8 @@ mod tests {
             h.state().1,
             [
                 (Some((Some(5.0), 2.0)), false),
-                (Some((Some(1000.0), 2.0)), false),
-                (Some((Some(1000.0), 3.0)), false)
+                (Some((Some(1000.0), 2.0)), true),
+                (Some((Some(1000.0), 3.0)), true)
             ]
         );
         assert_eq!(
@@ -1436,11 +1439,99 @@ mod tests {
         h.get_by_label("OK").click();
         h.run();
         h.run();
-        assert_eq!(h.state().1, [(None, true)]);
+        // Enter presses Ok too, committing nothing.
+        assert_eq!(h.state().1, [(None, true), (None, true)]);
         assert_eq!(
             (h.state().0.delta_text.as_str(), shown(&h, 1)),
             ("2", "2".into())
         );
         assert_eq!(h.state().0.range_info(), (None, 2.0));
+    }
+
+    /// The dialog after `key`, and the last range it reported. `focus` clicks
+    /// the max field first.
+    fn press_in_range_dialog(key: egui::Key, focus: bool) -> (Option<(Option<f32>, f32)>, bool) {
+        use egui_kittest::kittest::Queryable;
+        let d = AmplitudeRangeDialog::new(Some((0.5, 5.0)), (Some(4.0), 2.0));
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, state: &mut (AmplitudeRangeDialog, Option<(Option<f32>, f32)>, bool)| {
+                if !state.2 {
+                    let (range, done) = state.0.show(ui.ctx());
+                    state.1 = range.or(state.1);
+                    state.2 = done;
+                }
+            },
+            (d, None, false),
+        );
+        h.run();
+        h.state_mut().0.delta_text = "3".to_owned();
+        if focus {
+            h.get_all_by_role(egui::accesskit::Role::TextInput)
+                .next()
+                .unwrap()
+                .click();
+            h.run();
+        }
+        h.key_press(key);
+        h.run();
+        (h.state().1, h.state().2)
+    }
+
+    /// `QDialog.exec` (ComplexImageView.py:250): Escape rejects, which restores
+    /// the range the dialog opened with (:127-130).
+    #[test]
+    fn escape_rejects_the_range_dialog() {
+        for focus in [false, true] {
+            assert_eq!(
+                press_in_range_dialog(egui::Key::Escape, focus),
+                (Some((Some(4.0), 2.0)), true),
+                "focus={focus}"
+            );
+        }
+    }
+
+    /// Enter presses Ok (ComplexImageView.py:92-97), from a field too.
+    #[test]
+    fn enter_accepts_the_range_dialog() {
+        for focus in [false, true] {
+            assert!(
+                press_in_range_dialog(egui::Key::Enter, focus).1,
+                "focus={focus}"
+            );
+        }
+    }
+
+    /// Each mode is one `QAction` with its icon, none checkable
+    /// (ComplexImageView.py:200-206).
+    #[test]
+    fn a_click_on_a_menu_entry_icon_picks_its_mode() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut picked = None;
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            picked = mode_toolbar_ui(ui, ComplexMode::Absolute).mode.or(picked);
+        });
+        h.get_by_label(&mode_tooltip(ComplexMode::Absolute)).click();
+        h.run();
+        let entry = h.get_by_label(ComplexMode::Phase.label()).rect();
+        let current = h.get_by_label(ComplexMode::Absolute.label());
+        assert_ne!(
+            current.accesskit_node().toggled(),
+            Some(egui::accesskit::Toggled::True)
+        );
+        // The icon column starts at the menu's left edge, in every entry's row.
+        let left = h.get_by_label(RANGE_DIALOG_TEXT).rect().left();
+        let icon = egui::pos2(left + 8.0, entry.center().y);
+        h.hover_at(icon);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: icon,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        h.run();
+        drop(h);
+        assert_eq!(picked, Some(ComplexMode::Phase));
     }
 }
