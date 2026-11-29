@@ -504,11 +504,37 @@ pub(crate) fn committed_line_edit<V: LineEditValidator>(
     (response, committed)
 }
 
+/// The text silx `FloatEdit.setValue` gives `v`, `QLocale::toString(v, 'g')`
+/// in en_US (FloatEdit.py:70-82): `%g`, the whole part's thousands grouped
+/// and zero unsigned.
+pub(crate) fn float_edit_text(v: f64) -> String {
+    let g = crate::widget::profile_window::format_g(if v == 0.0 { 0.0 } else { v });
+    if g.contains(|c: char| !matches!(c, '0'..='9' | '-' | '.')) {
+        return g;
+    }
+    let (sign, unsigned) = g.strip_prefix('-').map_or(("", g.as_str()), |u| ("-", u));
+    let (whole, fraction) = unsigned.split_at(unsigned.find('.').unwrap_or(unsigned.len()));
+    format!("{sign}{}{fraction}", group_thousands(whole))
+}
+
+/// `digits` with a `,` before each group of three from the right, as en_US
+/// groups a number's whole part.
+fn group_thousands(digits: &str) -> String {
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
+
 /// silx `FloatEdit` over `value`, keyed by `salt`: a [`committed_line_edit`]
-/// showing `value` as `FloatEdit.setValue` prints it.
+/// showing `value` as [`float_edit_text`].
 pub(crate) fn float_edit(ui: &mut Ui, salt: &str, value: &mut f32) {
     let id = ui.make_persistent_id(salt);
-    let shown = crate::widget::profile_window::format_g(f64::from(*value));
+    let shown = float_edit_text(f64::from(*value));
     let spec = LineEditSpec::FLOAT_EDIT;
     let validator = DoubleValidator::UNBOUNDED;
     if let (_, Some((_, v))) = committed_line_edit(ui, id, &shown, &validator, spec) {
@@ -1408,6 +1434,30 @@ mod tests {
             ("-.", "-."),
         ] {
             assert_eq!(DoubleValidator::UNBOUNDED.fixup(text), fixed, "{text:?}");
+        }
+    }
+
+    /// `FloatEdit.setValue` measured with offscreen PySide6 6.12.0 in en_US.
+    #[test]
+    fn float_edit_text_prints_as_float_edit_set_value() {
+        for (v, text) in [
+            (0.0, "0"),
+            (-0.0, "0"),
+            (2.0, "2"),
+            (999.0, "999"),
+            (1000.0, "1,000"),
+            (123456.0, "123,456"),
+            (999999.0, "999,999"),
+            (1234567.0, "1.23457e+06"),
+            (1e15, "1e+15"),
+            (1e-5, "1e-05"),
+            (0.00012345, "0.00012345"),
+            (-2500.5, "-2,500.5"),
+            (-1234.5678, "-1,234.57"),
+            (f64::NAN, "nan"),
+            (f64::NEG_INFINITY, "-inf"),
+        ] {
+            assert_eq!(float_edit_text(v), text, "{v}");
         }
     }
 
