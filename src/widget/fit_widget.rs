@@ -800,9 +800,8 @@ fn fit_ready_indices(x_data: &[f64], y_data: &[f64], range: Option<(f64, f64)>) 
 }
 
 /// Per-sample uncertainties of [`fit_ready_data`]'s samples, as silx
-/// `FitManager` sets them: the given `sigma` (which enables weighting), else
-/// `sqrt(y)` when `weight_flag`, else `None` (all weights 1). `None` in the
-/// result's `Err` means the fit must fail: a non-finite sigma (a negative `y`
+/// `FitManager` sets them: `None` (all weights 1) without `weight_flag`, else
+/// the given `sigma`, else `sqrt(y)`. `Err` means the fit must fail: a non-finite sigma (a negative `y`
 /// under `sqrt`) makes silx's `leastsq` raise.
 fn fit_ready_sigma(
     x_data: &[f64],
@@ -811,14 +810,16 @@ fn fit_ready_sigma(
     weight_flag: bool,
     range: Option<(f64, f64)>,
 ) -> Result<Option<Vec<f64>>, ()> {
+    if !weight_flag {
+        return Ok(None);
+    }
     let idx = fit_ready_indices(x_data, y_data, range);
     let out: Vec<f64> = match sigma {
         Some(s) => idx
             .iter()
             .map(|&i| s.get(i).copied().unwrap_or(f64::NAN))
             .collect(),
-        None if weight_flag => idx.iter().map(|&i| y_data[i].sqrt()).collect(),
-        None => return Ok(None),
+        None => idx.iter().map(|&i| y_data[i].sqrt()).collect(),
     };
     if out.iter().all(|s| s.is_finite()) {
         Ok(Some(out))
@@ -1766,10 +1767,10 @@ pub struct FitWidget {
     peak_search: PeakSearchConfig,
     /// Constraint switches for the multi-gaussian estimate (silx `FitConfig`).
     fit_flags: FitConstraintFlags,
-    /// silx `WeightFlag`: weight the fit by `sqrt(y)` uncertainties.
+    /// silx `WeightFlag`: weight the fit.
     weight_flag: bool,
-    /// Explicit per-sample uncertainties of `y_data` (silx `sigmay`); when set
-    /// they weight the fit whatever `weight_flag` says.
+    /// Per-sample uncertainties of `y_data` (silx `sigmay0`), the weights in
+    /// place of `sqrt(y)`.
     sigma_data: Option<Vec<f64>>,
 }
 
@@ -1813,12 +1814,13 @@ impl FitWidget {
         }
     }
 
-    /// Whether the fit is weighted by `sqrt(y)` (silx `WeightFlag`).
+    /// Whether the fit is weighted (silx `WeightFlag`).
     pub fn weight_flag(&self) -> bool {
         self.weight_flag
     }
 
-    /// Enable or disable `sqrt(y)` weighting of the fit (silx `WeightFlag`).
+    /// Weight the fit by the data's `sigma`, or `sqrt(y)` without one (silx
+    /// `WeightFlag`).
     pub fn set_weight_flag(&mut self, flag: bool) {
         self.weight_flag = flag;
     }
@@ -2085,11 +2087,12 @@ impl FitWidget {
     }
 
     /// Set the data to fit with per-sample uncertainties `sigma` (silx
-    /// `setData(sigmay=...)`), which weight the fit.
+    /// `setData(sigmay=...)`), which turn the weight flag on.
     pub fn set_data_with_sigma(&mut self, x: &[f64], y: &[f64], sigma: Option<&[f64]>) {
         self.x_data = x.to_vec();
         self.y_data = y.to_vec();
         self.sigma_data = sigma.map(<[f64]>::to_vec);
+        self.weight_flag |= sigma.is_some();
 
         self.fit_points = None;
         self.seeded = false;
@@ -4854,6 +4857,51 @@ mod tests {
         assert_eq!(fit.borrow().initial_params(), None);
         assert!(fit.borrow().iterative_result().is_none());
         assert!(fit.borrow().fit_curve().is_some());
+    }
+
+    /// silx `setData(sigmay=..)` turns `WeightFlag` on (fitmanager.py:788),
+    /// and unchecking "Weighted fit" drops the weights, the given ones too
+    /// (:826-830).
+    #[test]
+    fn unchecking_weighted_fit_drops_the_given_sigma() {
+        use egui_kittest::kittest::Queryable;
+        let fitted = |fit: &FitWidget| fit.iterative_result().unwrap().fit.parameters.clone();
+        // A shoulder no single Gaussian follows, so the weights move the fit.
+        let x: Vec<f64> = (0..100).map(f64::from).collect();
+        let y: Vec<f64> = x
+            .iter()
+            .map(|&x| {
+                10.0 * (-((x - 50.0) / 8.0).powi(2) / 2.0).exp()
+                    + 2.0 * (-((x - 70.0) / 5.0).powi(2) / 2.0).exp()
+            })
+            .collect();
+        let mut plain = gaussian_fit_widget();
+        plain.set_data(&x, &y);
+        plain.perform_fit_choice();
+
+        let mut fit = gaussian_fit_widget();
+        let sigma: Vec<f64> = x.iter().map(|x| 0.01 + 0.01 * x).collect();
+        fit.set_data_with_sigma(&x, &y, Some(&sigma));
+        assert!(fit.weight_flag());
+        fit.perform_fit_choice();
+        let off = (fitted(&fit)[0] - fitted(&plain)[0]).abs();
+        assert!(off > 1e-4, "weighted by sigma: {off}");
+
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(fit));
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(430.0, 393.0))
+            .build_ui(move |ui| host.borrow_mut().ui(ui));
+        h.run();
+        h.get_by_label("Weighted fit").click();
+        h.run();
+        h.get_by_label("Estimate").click();
+        h.run();
+        h.get_by_label("Start Fit").click();
+        h.run();
+        for (got, want) in fitted(&fit.borrow()).iter().zip(fitted(&plain)) {
+            assert!((got - want).abs() < 1e-6, "{got} vs unweighted {want}");
+        }
     }
 
     /// silx `startFit` on the zeros the table shows before any estimate:
