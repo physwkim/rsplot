@@ -2064,11 +2064,38 @@ fn draw_styled_line(
                         Stroke::NONE,
                     ));
                 } else {
-                    painter.add(egui::Shape::line(vec![a, b], stroke));
+                    painter.add(egui::Shape::mesh(gl_dash_mesh(a, b, width, ppp, color)));
                 }
             }
         }
     }
+}
+
+/// A dash from `a` to `b` of a smooth GL line `width` wide: coverage ramps over
+/// one device pixel across each side, and the ends are cut square, which egui's
+/// feathered stroke cannot do.
+fn gl_dash_mesh(a: Pos2, b: Pos2, width: f32, ppp: f32, color: Color32) -> egui::Mesh {
+    let px = 1.0 / ppp;
+    let normal = (b - a).normalized().rot90();
+    let core = 0.5 * (width - px).max(0.0);
+    let edge = 0.5 * (width + px);
+    // A line thinner than a pixel covers only that much of one.
+    let peak = color.gamma_multiply((width * ppp).min(1.0));
+    let mut mesh = egui::Mesh::default();
+    for (across, color) in [
+        (-edge, Color32::TRANSPARENT),
+        (-core, peak),
+        (core, peak),
+        (edge, Color32::TRANSPARENT),
+    ] {
+        mesh.colored_vertex(a + normal * across, color);
+        mesh.colored_vertex(b + normal * across, color);
+    }
+    for i in [0, 2, 4] {
+        mesh.add_triangle(i, i + 1, i + 2);
+        mesh.add_triangle(i + 2, i + 1, i + 3);
+    }
+    mesh
 }
 
 /// The visible spans of a dashed GL line, as `[start, end]` pairs in logical
@@ -3141,6 +3168,47 @@ mod tests {
             &spans[..3],
             &[(137.0, 142.0), (144.0, 150.0), (152.0, 157.0)]
         );
+    }
+
+    /// The shader discards by distance along the line, so a diagonal dash ends
+    /// hard, square to the line; only its sides are smoothed
+    /// (GLPlotCurve.py:337-345, :457).
+    #[test]
+    fn a_diagonal_dash_ends_square_without_feathering() {
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_styled_line(
+                ui.painter(),
+                vec![pos2(10.0, 10.0), pos2(70.0, 90.0)],
+                Color32::WHITE,
+                2.0,
+                &LineStyle::Dashed,
+                None,
+            );
+        });
+        let width = crate::core::items::points_to_px(2.0);
+        let (offset, pattern) = LineStyle::Dashed.dash_lengths(width).unwrap();
+        assert_eq!(offset, 0.0);
+        let dir = vec2(0.6, 0.8);
+        let egui::Shape::Mesh(first) = &out.shapes[0].shape else {
+            panic!("{:?}", out.shapes[0].shape);
+        };
+        for v in &first.vertices {
+            let d = v.pos - pos2(10.0, 10.0);
+            let (along, across) = (d.dot(dir), d.dot(dir.rot90()).abs());
+            assert!(
+                along.abs() < 1e-3 || (along - pattern[0]).abs() < 1e-3,
+                "{along}"
+            );
+            let want = if v.color == Color32::WHITE {
+                0.5 * (width - 1.0)
+            } else {
+                assert_eq!(v.color, Color32::TRANSPARENT);
+                0.5 * (width + 1.0)
+            };
+            assert!((across - want).abs() < 1e-3, "{across} vs {want}");
+        }
+        assert_eq!(first.vertices.len(), 8);
     }
 
     #[test]
