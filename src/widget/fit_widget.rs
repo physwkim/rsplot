@@ -33,6 +33,18 @@ pub fn format_param_value_error(value: f64, error: f64) -> String {
 const ESTIMATE_FAILED: &str = "Estimate failed";
 const FIT_FAILED: &str = "Fit failed";
 
+/// What silx `FitWidget.sigFitWidgetSignal` emits (FitWidget.py:553-643); the
+/// results it carries are read from the widget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FitWidgetEvent {
+    EstimateStarted,
+    EstimateFinished,
+    EstimateFailed,
+    FitStarted,
+    FitFinished,
+    FitFailed,
+}
+
 /// The chi-square status text of silx `FitWidget.fitStatus`: `"%6.2f"`, or a
 /// single space when there is none.
 pub fn format_reduced_chisq(reduced_chisq: Option<f64>) -> String {
@@ -68,7 +80,7 @@ fn config_rows(
     ui: &mut egui::Ui,
     choice: &mut FitModelChoice,
     background: &mut Background,
-    weight_flag: &mut bool,
+    weight_box: &mut bool,
 ) -> (bool, bool, bool) {
     let mut activated = false;
     // The checkbox spans both rows (`addWidget(.., 0, 3, 2, 1)`), so it sits
@@ -136,7 +148,7 @@ fn config_rows(
         ui.allocate_ui_with_layout(
             egui::vec2(0.0, grid.response.rect.height()),
             egui::Layout::left_to_right(egui::Align::Center),
-            |ui| weight_checkbox(ui, weight_flag),
+            |ui| weight_checkbox(ui, weight_box),
         );
         let (function, bg) = grid.inner;
         (function, bg, activated)
@@ -351,6 +363,23 @@ fn weight_checkbox(ui: &mut egui::Ui, flag: &mut bool) {
         "Enable usage of weights in the least-square problem.\n Use the \
          uncertainties (sigma) if provided, else use sqrt(y).",
     );
+}
+
+/// `QDialog::exec`: while `dialog` is open, nothing under it takes input.
+fn make_modal(ctx: &egui::Context, dialog: &egui::Response) {
+    let screen = ctx.content_rect();
+    // egui's modal layer only holds keyboard focus back; clicks need a widget
+    // over what is underneath.
+    let shield = egui::Area::new(dialog.layer_id.id.with("modal_shield"))
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
+        })
+        .response
+        .layer_id;
+    ctx.set_sublayer(shield, dialog.layer_id);
+    ctx.move_to_top(shield);
+    ctx.memory_mut(|memory| memory.set_modal_layer(shield));
 }
 
 /// One arrow press of a `QSpinBox` with a single step of 1.
@@ -1850,9 +1879,14 @@ pub struct FitWidget {
     yscaling: f64,
     /// silx `WeightFlag`: weight the fit.
     weight_flag: bool,
+    /// silx `WeightCheckBox`: unchecked until clicked, and no setter or data
+    /// moves it; a click writes its state to `weight_flag`.
+    weight_box: bool,
     /// Per-sample uncertainties of `y_data` (silx `sigmay0`), the weights in
     /// place of `sqrt(y)`.
     sigma_data: Option<Vec<f64>>,
+    /// Signals not yet taken by [`Self::drain_events`].
+    events: Vec<FitWidgetEvent>,
 }
 
 impl FitWidget {
@@ -1891,8 +1925,16 @@ impl FitWidget {
             fit_flags: FitConstraintFlags::default(),
             yscaling: 1.0,
             weight_flag: false,
+            weight_box: false,
             sigma_data: None,
+            events: Vec::new(),
         }
+    }
+
+    /// The events of the Estimate and Start Fit runs since the last call, in
+    /// order. [`Self::perform_fit_choice`] emits none, as silx `FitManager.fit`.
+    pub fn drain_events(&mut self) -> Vec<FitWidgetEvent> {
+        std::mem::take(&mut self.events)
     }
 
     /// Whether the fit is weighted (silx `WeightFlag`).
@@ -1901,7 +1943,7 @@ impl FitWidget {
     }
 
     /// Weight the fit by the data's `sigma`, or `sqrt(y)` without one (silx
-    /// `WeightFlag`).
+    /// `configure(WeightFlag=)`, which leaves the "Weighted fit" box as is).
     pub fn set_weight_flag(&mut self, flag: bool) {
         self.weight_flag = flag;
     }
@@ -2222,7 +2264,21 @@ impl FitWidget {
     /// silx `FitWidget.estimate`: fill the estimation column and the
     /// constraints from the selected function's estimator, without fitting.
     pub fn estimate(&mut self) {
-        let _ = self.run_estimate(true);
+        let _ = self.signalled_estimate();
+    }
+
+    /// silx `FitWidget.estimate` between its two signals.
+    fn signalled_estimate(&mut self) -> Result<(), FitError> {
+        if self.x_data.is_empty() {
+            return Ok(());
+        }
+        self.events.push(FitWidgetEvent::EstimateStarted);
+        let result = self.run_estimate(true);
+        self.events.push(match result {
+            Ok(()) => FitWidgetEvent::EstimateFinished,
+            Err(_) => FitWidgetEvent::EstimateFailed,
+        });
+        result
     }
 
     /// [`Self::estimate`]; `as_table_text` rounds the values as the table
@@ -2325,10 +2381,24 @@ impl FitWidget {
     /// the fit, which writes the Fit Value and Sigma columns only. An empty
     /// table fails, as silx's `runfit` does.
     pub fn start_fit(&mut self) {
-        let _ = self.run_fit();
+        let _ = self.signalled_fit();
     }
 
-    /// [`Self::start_fit`], returning the text of the exception silx would
+    /// silx `FitWidget.startFit` between its two signals.
+    fn signalled_fit(&mut self) -> Result<(), FitError> {
+        if self.x_data.is_empty() || self.y_data.is_empty() {
+            return Ok(());
+        }
+        self.events.push(FitWidgetEvent::FitStarted);
+        let result = self.run_fit();
+        self.events.push(match result {
+            Ok(()) => FitWidgetEvent::FitFinished,
+            Err(_) => FitWidgetEvent::FitFailed,
+        });
+        result
+    }
+
+    /// The fit of [`Self::start_fit`], returning the text of the exception silx would
     /// show in its "Fit Error" box. Like silx, only a singular matrix sets the
     /// "Fit failed" status; with no free row the status stays "Fit in progress".
     fn run_fit(&mut self) -> Result<(), FitError> {
@@ -2435,7 +2505,7 @@ impl FitWidget {
                 return;
             }
         }
-        self.start_fit();
+        let _ = self.run_fit();
     }
 
     /// Open the strip/snip parameter dialog on the current background theory
@@ -2486,12 +2556,15 @@ impl FitWidget {
         };
         let mut outcome = None;
         let mut open = true;
-        egui::Window::new("Fit configuration")
+        let window = egui::Window::new("Fit configuration")
             .open(&mut open)
             .collapsible(false)
             .show(ctx, |ui| {
                 outcome = fit_config_dialog_ui(ui, &mut state.tab, &mut state.draft, &state.opened);
             });
+        if let Some(window) = window {
+            make_modal(ctx, &window.response);
+        }
         // The title-bar close button is QDialog's reject.
         if !open {
             outcome = Some(false);
@@ -2517,7 +2590,7 @@ impl FitWidget {
     /// The Estimate button (silx `FitWidget.estimate`): a failed estimate also
     /// opens silx's "Estimate Error" message box.
     pub fn estimate_clicked(&mut self) {
-        if let Err(e) = self.run_estimate(true) {
+        if let Err(e) = self.signalled_estimate() {
             self.message = Some(("Estimate Error", format!("Error on estimate: {e}")));
         }
     }
@@ -2525,7 +2598,7 @@ impl FitWidget {
     /// The Start Fit button (silx `FitWidget.startFit`): a failed fit also
     /// opens silx's "Fit Error" message box.
     pub fn start_fit_clicked(&mut self) {
-        if let Err(e) = self.run_fit() {
+        if let Err(e) = self.signalled_fit() {
             self.message = Some(("Fit Error", format!("Error on Fit: {e}")));
         }
     }
@@ -2536,7 +2609,7 @@ impl FitWidget {
             return;
         };
         let mut open = true;
-        egui::Window::new(title)
+        let window = egui::Window::new(title)
             .open(&mut open)
             .collapsible(false)
             .show(ctx, |ui| {
@@ -2545,6 +2618,9 @@ impl FitWidget {
                     self.message = None;
                 }
             });
+        if let Some(window) = window {
+            make_modal(ctx, &window.response);
+        }
         if !open {
             self.message = None;
         }
@@ -2613,10 +2689,14 @@ impl FitWidget {
         ui.spacing_mut().item_spacing.y = FORM_ROW_SPACING;
         let mut choice = self.selected_choice;
         let mut background = self.background;
-        let mut weight = self.weight_flag;
+        let mut weight = self.weight_box;
         let (configure_function, configure_background, activated) =
             config_rows(ui, &mut choice, &mut background, &mut weight);
-        self.weight_flag = weight;
+        // silx `stateChanged` (FitWidget.py:220).
+        if weight != self.weight_box {
+            self.weight_box = weight;
+            self.weight_flag = weight;
+        }
         self.set_selected_choice(choice);
         // silx connects the combos' `textActivated` (FitWidgets.py:226-227),
         // so re-picking the current entry starts over too.
@@ -5102,12 +5182,14 @@ mod tests {
         assert!(fit.borrow().fit_curve().is_some());
     }
 
-    /// silx `setData(sigmay=..)` turns `WeightFlag` on (fitmanager.py:788),
-    /// and unchecking "Weighted fit" drops the weights, the given ones too
-    /// (:826-830).
+    /// silx `setData(sigmay=..)` turns `WeightFlag` on (fitmanager.py:788)
+    /// and leaves "Weighted fit" as it was (FitWidget.py:216-220); only a
+    /// click moves the box and the flag together (:665-674), so unchecking it
+    /// drops the given weights too (fitmanager.py:826-830).
     #[test]
-    fn unchecking_weighted_fit_drops_the_given_sigma() {
-        use egui_kittest::kittest::Queryable;
+    fn weighted_fit_box_follows_clicks_not_the_given_sigma() {
+        use egui::accesskit::Toggled;
+        use egui_kittest::kittest::{NodeT, Queryable};
         let fitted = |fit: &FitWidget| fit.iterative_result().unwrap().fit.parameters.clone();
         // A shoulder no single Gaussian follows, so the weights move the fit.
         let x: Vec<f64> = (0..100).map(f64::from).collect();
@@ -5136,14 +5218,100 @@ mod tests {
             .with_size(egui::vec2(430.0, 393.0))
             .build_ui(move |ui| host.borrow_mut().ui(ui));
         h.run();
+        let state = |h: &egui_kittest::Harness| {
+            let node = h.get_by_label("Weighted fit");
+            node.accesskit_node().toggled()
+        };
+        assert_eq!(state(&h), Some(Toggled::False));
         h.get_by_label("Weighted fit").click();
         h.run();
+        assert_eq!(state(&h), Some(Toggled::True));
+        assert!(fit.borrow().weight_flag());
+        h.get_by_label("Weighted fit").click();
+        h.run();
+        assert_eq!(state(&h), Some(Toggled::False));
+        assert!(!fit.borrow().weight_flag());
         h.get_by_label("Estimate").click();
         h.run();
         h.get_by_label("Start Fit").click();
         h.run();
         for (got, want) in fitted(&fit.borrow()).iter().zip(fitted(&plain)) {
             assert!((got - want).abs() < 1e-6, "{got} vs unweighted {want}");
+        }
+    }
+
+    /// silx `sigFitWidgetSignal`: a Started and a Finished or Failed event
+    /// around each Estimate and Start Fit (FitWidget.py:553-643), none from
+    /// the one-step `FitManager.fit`.
+    #[test]
+    fn estimate_and_start_fit_signal_their_start_and_outcome() {
+        use FitWidgetEvent::*;
+        let x: Vec<f64> = (0..100).map(f64::from).collect();
+        let y: Vec<f64> = x
+            .iter()
+            .map(|&x| 10.0 * (-((x - 50.0) / 8.0).powi(2) / 2.0).exp())
+            .collect();
+        let mut fit = FitWidget::new(1);
+        fit.set_selected_choice(FitModelChoice::Gaussians);
+        fit.estimate();
+        fit.start_fit();
+        assert_eq!(fit.drain_events(), [], "no data");
+        fit.set_data(&x, &y);
+        fit.perform_fit_choice();
+        assert_eq!(fit.drain_events(), []);
+        fit.estimate_clicked();
+        fit.start_fit_clicked();
+        assert_eq!(
+            fit.drain_events(),
+            [EstimateStarted, EstimateFinished, FitStarted, FitFinished]
+        );
+        fit.set_data(&x, &[3.0; 100]);
+        fit.estimate();
+        let n = fit.initial_params().expect("kept").len();
+        fit.set_initial_params(Some(vec![0.0; n]));
+        fit.start_fit();
+        assert_eq!(
+            fit.drain_events(),
+            [EstimateStarted, EstimateFailed, FitStarted, FitFailed]
+        );
+    }
+
+    /// silx runs the `FitConfig` dialog and the message boxes with `exec()`
+    /// (FitWidget.py:507-510, :578), so the widget under them takes no click.
+    #[test]
+    fn an_open_dialog_or_message_box_takes_every_click() {
+        use egui_kittest::kittest::Queryable;
+        for message in [false, true] {
+            let mut fit = gaussian_fit_widget();
+            if message {
+                fit.message = Some(("Fit Error", "Error on Fit: x".to_owned()));
+            } else {
+                fit.open_config_dialog(ConfigTab::Constraints);
+            }
+            let fit = std::rc::Rc::new(std::cell::RefCell::new(fit));
+            let host = fit.clone();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(900.0, 700.0))
+                .build_ui(move |ui| {
+                    // The widget in the corner, clear of the centred dialogs.
+                    let rect = egui::Rect::from_min_size(
+                        egui::pos2(460.0, 290.0),
+                        egui::vec2(430.0, 393.0),
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                        host.borrow_mut().ui(ui)
+                    });
+                });
+            h.run();
+            h.get_by_label("Estimate").click();
+            h.run();
+            assert_eq!(fit.borrow_mut().drain_events(), [], "message {message}");
+            let close = if message { "OK" } else { "Cancel" };
+            h.get_by_label(close).click();
+            h.run();
+            h.get_by_label("Estimate").click();
+            h.run();
+            assert!(!fit.borrow_mut().drain_events().is_empty(), "closed");
         }
     }
 
