@@ -8,6 +8,7 @@
 
 use egui::{Color32, Pos2, Rect, Response, Sense, Ui, Vec2, Widget, emath::Numeric};
 
+use crate::widget::palette::QtPalette;
 use crate::widget::qt_color::{Hsv, button_color, gradient, gray, groove_color, over};
 
 /// `PM_SliderLength` = `PM_SliderThickness`: the handle is 15x15.
@@ -455,14 +456,6 @@ const HANDLE_SHADOW: [(usize, usize, u8); 38] = [
     (11, 13, 3),
 ];
 
-/// The colours Fusion's slider reads from its `QPalette`.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct SliderColors {
-    pub window: Color32,
-    pub button: Color32,
-    pub highlight: Color32,
-}
-
 /// Rows 0..7 of a groove layer at column `x` of a slider `len` long.
 fn groove_cov(
     left: &[[u8; 7]; 4],
@@ -492,7 +485,7 @@ fn blend(px: &mut [u8; 3], src: [u8; 3], alpha: i32, cov: u8) {
 /// blend exactly as Qt's raster engine does. `ticks` are the (column, is the
 /// minimum or maximum) of the marks below the groove.
 pub(crate) fn slider_pixels(
-    colors: &SliderColors,
+    colors: &QtPalette,
     len: usize,
     cross: Cross,
     hx: usize,
@@ -610,12 +603,8 @@ pub(crate) fn slider_pixels(
 /// The groove, ticks and handle: the pixels of [`slider_pixels`] painted in
 /// runs, skipping what is the Window colour.
 fn paint(ui: &Ui, f: &Frame, len: f32, cross: Cross, frac: f64, ticks: &[(f32, bool)]) {
-    let bg = ui.visuals().panel_fill;
-    let colors = SliderColors {
-        window: bg,
-        button: ui.visuals().widgets.inactive.weak_bg_fill,
-        highlight: ui.visuals().selection.bg_fill,
-    };
+    let colors = QtPalette::of(ui.visuals());
+    let bg = colors.window;
     let hx = handle_offset(frac, len);
     let (n, rows) = (len as usize, cross.thickness as usize);
     let ticks: Vec<(usize, bool)> = ticks.iter().map(|t| (t.0 as usize, t.1)).collect();
@@ -642,19 +631,14 @@ mod tests {
     use super::*;
 
     /// Column `x` of a 100 px slider with the handle at `hx`, rows `ys`.
-    fn column(
-        colors: &SliderColors,
-        hx: usize,
-        x: usize,
-        ys: std::ops::Range<usize>,
-    ) -> Vec<Color32> {
+    fn column(colors: &QtPalette, hx: usize, x: usize, ys: std::ops::Range<usize>) -> Vec<Color32> {
         let px = slider_pixels(colors, 100, cross(false), hx, &[]);
         ys.map(|y| px[y * 100 + x]).collect()
     }
 
     /// Rows 1 to 6 of the filled groove, left of the handle.
     fn fill_rows(window: Color32, highlight: Color32) -> [Color32; 6] {
-        let colors = SliderColors {
+        let colors = QtPalette {
             window,
             button: Color32::from_gray(239),
             highlight,
@@ -664,7 +648,7 @@ mod tests {
 
     /// Rows 2 to 4 of the unfilled groove, right of the handle.
     fn groove_rows(button: Color32) -> [Color32; 3] {
-        let colors = SliderColors {
+        let colors = QtPalette {
             window: Color32::from_gray(239),
             button,
             highlight: Color32::from_rgb(48, 140, 198),
@@ -674,7 +658,7 @@ mod tests {
 
     /// Handle rows 3 to 12 across its interior.
     fn handle_rows(button: Color32) -> [Color32; 10] {
-        let colors = SliderColors {
+        let colors = QtPalette {
             window: Color32::from_gray(239),
             button,
             highlight: Color32::from_rgb(48, 140, 198),
@@ -928,7 +912,7 @@ mod tests {
             (Color32::from_gray(100), Color32::from_gray(71)),
             (rgb(60, 253, 230), rgb(43, 181, 164)),
         ] {
-            let colors = SliderColors {
+            let colors = QtPalette {
                 window,
                 button: Color32::from_gray(239),
                 highlight: rgb(48, 140, 198),
@@ -970,7 +954,7 @@ mod tests {
     #[test]
     fn the_handle_ring_and_groove_ends_are_fusions_rounded_rects() {
         let grey = Color32::from_gray(239);
-        let colors = SliderColors {
+        let colors = QtPalette {
             window: grey,
             button: grey,
             highlight: Color32::from_gray(145),
@@ -1079,7 +1063,7 @@ mod tests {
     #[test]
     fn the_ring_and_ends_follow_the_palette_colours() {
         let rgb = Color32::from_rgb;
-        let colors = SliderColors {
+        let colors = QtPalette {
             window: rgb(60, 253, 230),
             button: rgb(68, 32, 130),
             highlight: rgb(241, 194, 107),
