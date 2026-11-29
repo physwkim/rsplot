@@ -138,7 +138,7 @@ pub fn revert_compute_edges(edges: &[f64], align: HistogramAlign) -> Vec<f64> {
 /// The bin count is `clamp(2, min(256, floor(sqrt(N))))` — silx `nbins` (the
 /// integer-data 256-bin special case does not apply to scalar `f64` images).
 ///
-/// The histogram extent is half-open, `[xmin, xmax)` — see [`bin_index`].
+/// The histogram extent is half-open, `[xmin, xmax)` — see `bin_index`.
 pub fn compute_histogram(
     data: &[f64],
     range: Option<(f64, f64)>,

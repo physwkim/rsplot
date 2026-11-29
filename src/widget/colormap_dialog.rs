@@ -99,7 +99,7 @@ pub struct ColormapDialog {
 
     /// The colormap that owns the autoscale mode and percentiles (silx
     /// `Colormap.setAutoscaleMode` / `setAutoscalePercentiles`); the mode combo
-    /// box and percentile fields read and write it, and [`Self::build_colormap`]
+    /// box and percentile fields read and write it, and `Self::build_colormap`
     /// carries both into the applied colormap.
     pub colormap: Colormap,
 

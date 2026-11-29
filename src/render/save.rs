@@ -199,7 +199,7 @@ pub(crate) fn npy_preamble_v1(dict: &str, first_axis_len: usize) -> Vec<u8> {
 /// "npy")`): a `\x93NUMPY` magic, a `\x01\x00` version, a little-endian `u16`
 /// header length, then the ASCII header dict
 /// `{'descr': '|u1', 'fortran_order': False, 'shape': (h, w), }` padded with
-/// spaces (numpy's layout, see [`npy_preamble_v1`]) and terminated by a
+/// spaces (numpy's layout, see `npy_preamble_v1`) and terminated by a
 /// newline, then the raw C-order bytes. Pure (no GPU / filesystem) so it is
 /// directly unit-testable; `data` is expected to be `height * width` bytes long.
 pub fn encode_mask_npy(height: u32, width: u32, data: &[u8]) -> Vec<u8> {
@@ -570,7 +570,7 @@ pub(crate) fn silx_tiff(
 
 /// Encode a 2D `uint8` mask `(height, width)` (row-major / C-order) as a
 /// single-page grayscale TIFF, byte for byte as silx
-/// `MaskToolsWidget.save(.., "tif")` writes it ([`silx_tiff`]). Never fails;
+/// `MaskToolsWidget.save(.., "tif")` writes it (`silx_tiff`). Never fails;
 /// `data` is expected to be `height * width` bytes long.
 pub fn encode_mask_tiff(height: u32, width: u32, data: &[u8]) -> std::io::Result<Vec<u8>> {
     let n = (height as usize) * (width as usize);

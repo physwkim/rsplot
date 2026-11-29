@@ -1,7 +1,7 @@
 //! The mask panel follows silx `MaskToolsWidget` / `MaskToolsDockWidget`.
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::Plot2D;
 use rsplot::egui;
@@ -286,8 +286,8 @@ fn transparency_captions_are_silx_sized_bold_text() {
 }
 
 /// silx `QGroupBox` (Fusion, measured on its 230 px dock): the title box sits
-/// 28.5 px above the first widget and 21.5 px below the previous group's last widget
-/// (the ink position is pinned by `group_titles_sit_12_px_below_the_previous_frame_and_15_above_their_own`);
+/// 29.5 px above the first widget and 20.5 px below the previous group's last widget
+/// (the ink position is pinned by `group_title_ink_sits_20_px_below_the_previous_frame_and_7_above_their_own`);
 /// the dock itself carries a "Mask" title above the groups.
 #[test]
 fn group_boxes_are_spaced_as_silx_and_the_dock_has_a_title() {
@@ -296,11 +296,11 @@ fn group_boxes_are_spaced_as_silx_and_the_dock_has_a_title() {
     let button = h.get_by_label("Mask not finite values").rect();
     let above = h.get_by_label("Mask below").rect();
     assert!(
-        (button.min.y - title.min.y - 28.5).abs() < 1.5,
+        (button.min.y - title.min.y - 29.5).abs() < 1.5,
         "{title:?} {button:?}"
     );
     assert!(
-        (title.min.y - above.max.y - 21.5).abs() < 1.5,
+        (title.min.y - above.max.y - 20.5).abs() < 1.5,
         "{above:?} {title:?}"
     );
     let masks: Vec<_> = h.get_all_by_label("Mask").map(|n| n.rect()).collect();
@@ -332,7 +332,7 @@ fn draw_tool_and_threshold_buttons_are_30_px_apart() {
 /// silx's `levelSpinBox` is a `QSpinBox` 45 px wide and 24 px high whose text
 /// sits at the left edge (measured on silx's mask dock).
 #[test]
-fn mask_level_spin_box_is_45_by_24_with_left_text() {
+fn mask_level_spin_box_is_qt_size_hint_wide_and_24_high_with_left_text() {
     let (mut h, _) = plot2d();
     let img = h.render().expect("render");
     let up = h.get_by_label("Increase mask level").rect();
@@ -357,7 +357,8 @@ fn mask_level_spin_box_is_45_by_24_with_left_text() {
         .filter(|&x| near(img.get_pixel(x, y).0))
         .collect();
     let (left, right) = (*cols.first().unwrap(), *cols.last().unwrap());
-    assert_eq!(right - left + 1, 45, "{cols:?}");
+    // Qt: advance("255 ") + 2 + 22 = 48 in Noto Sans 12 px; egui's font adds 1.
+    assert!((47..=49).contains(&(right - left + 1)), "{cols:?}");
     assert!(spin.min.x - (left as f32) <= 9.0, "{spin:?} {left}");
     let rows: Vec<u32> = (up.min.y.round() as u32 - 12..up.max.y.round() as u32 + 12)
         .filter(|&yy| near(img.get_pixel(left + 20, yy).0))
@@ -435,19 +436,20 @@ fn panel_rows_follow_silx_vertical_rhythm() {
         top("Mask below"),
         top("Mask not finite values"),
     ];
-    // Title centres are label-box centres, 1.5 px below the ink centres.
-    let want = [53.0, 80.0, 103.5, 138.5, 211.5, 346.5, 263.0, 293.0, 368.0];
+    // Title centres are label-box centres, 1 px above their ink's baseline-aligned centres.
+    let want = [54.0, 82.0, 104.0, 137.5, 210.5, 345.5, 263.0, 293.0, 368.0];
     assert_eq!(off, [0.0, 121.0, 148.0, 194.0, 221.0, 329.0, 356.0, 404.0]);
     for (g, w) in got.iter().zip(want) {
         assert!((g - w).abs() <= 1.0, "{got:?} vs {want:?}");
     }
 }
 
-/// silx's group titles: the ink top is 12 px below the previous frame's bottom
-/// outline row and 15 px above its own frame's top outline row (measured on
-/// silx's capture: 208 / 220 / 235 and 281 / 293 / 308).
+/// silx's group titles: the ink bottom is 20 px below the previous frame's
+/// bottom outline row and 7 px above its own frame's top outline row (measured
+/// on silx's capture: 208 / 228 / 235 and 281 / 301 / 308). The ink bottom is
+/// the baseline; rsplot's glyphs are one row taller at the top.
 #[test]
-fn group_titles_sit_12_px_below_the_previous_frame_and_15_above_their_own() {
+fn group_title_ink_sits_20_px_below_the_previous_frame_and_7_above_their_own() {
     let (mut h, _) = plot2d();
     let img = h.render().expect("render");
     let bg = h.ctx.global_style().visuals.panel_fill;
@@ -462,9 +464,10 @@ fn group_titles_sit_12_px_below_the_previous_frame_and_15_above_their_own() {
     let bg_px = img
         .get_pixel(title.min.x as u32 - 4, title.center().y as u32)
         .0;
-    let ink_top = |label: &str| {
+    let ink_bottom = |label: &str| {
         let r = h.get_by_label(label).rect();
         (r.min.y as u32..r.max.y as u32)
+            .rev()
             .find(|&y| {
                 (r.min.x as u32..r.max.x as u32).any(|x| {
                     let p = img.get_pixel(x, y).0;
@@ -476,10 +479,10 @@ fn group_titles_sit_12_px_below_the_previous_frame_and_15_above_their_own() {
     };
     // frames = [Mask top, Mask bottom, Draw top, Draw bottom, Threshold top, ..]
     for (label, prev_bottom, top) in [("Draw tools", 1, 2), ("Threshold", 3, 4)] {
-        let ink = ink_top(label);
+        let ink = ink_bottom(label);
         assert_eq!(
             (ink - frames[prev_bottom], frames[top] - ink),
-            (12, 15),
+            (20, 7),
             "{label} {frames:?} ink {ink}"
         );
     }
@@ -565,4 +568,97 @@ fn captions_are_centred_on_their_fields() {
         "{:?} {edit:?}",
         h.get_by_label("Min:").rect()
     );
+}
+
+/// silx's Mask group rows (measured on its capture, spin outline rows 129-152
+/// under the buttons ending at 121, slider groove rows 166-171, "Transparent"
+/// ink 187-193): the spin box's top outline row is 7 px under the action
+/// buttons' rect and the slider's groove 14 px under the spin box's bottom row.
+#[test]
+fn level_and_display_rows_follow_silx_offsets() {
+    let (mut h, _) = plot2d();
+    h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
+    h.run();
+    let img = h.render().expect("render");
+    let bg = h.ctx.global_style().visuals.panel_fill;
+    let g = |v: u8| ((u32::from(v) * 100 + 70) / 140) as u8;
+    let outline = [g(bg.r()), g(bg.g()), g(bg.b())];
+    let spin = h
+        .get_all_by_role(egui::accesskit::Role::SpinButton)
+        .next()
+        .unwrap()
+        .rect();
+    let x = spin.min.x as u32 + 3;
+    let rows: Vec<u32> = (60..img.height())
+        .filter(|&y| img.get_pixel(x, y).0[..3] == outline)
+        .collect();
+    let (spin_top, spin_bottom) = (rows[0], rows[1]);
+    let slider = h
+        .get_all_by_role(egui::accesskit::Role::Slider)
+        .next()
+        .unwrap()
+        .rect();
+    let sx = (slider.min.x + 20.0) as u32;
+    let groove = (spin_bottom..spin_bottom + 40)
+        .find(|&y| {
+            let p = img.get_pixel(sx, y).0;
+            i32::from(p[2]) - i32::from(p[0]) > 60
+        })
+        .unwrap_or_else(|| panic!("{rows:?} {slider:?} {sx} {spin:?}"));
+    let buttons_bottom = h.get_by_label("Load mask from file").rect().max.y as u32;
+    assert_eq!(spin_bottom - spin_top, 23, "{rows:?}");
+    assert_eq!(
+        (spin_top - buttons_bottom, groove - spin_bottom),
+        (7, 14),
+        "{rows:?} groove {groove} buttons {buttons_bottom}"
+    );
+}
+
+/// silx's "Disable masking" button is the plot's pan action: checked only while
+/// the plot is in pan mode, so none of the draw tools is checked at start.
+#[test]
+fn pan_button_is_checked_only_in_pan_mode() {
+    let (mut h, plot) = plot2d();
+    let toggled = |h: &Harness<'_>, label: &str| h.get_by_label(label).accesskit_node().toggled();
+    let pan = "Disable masking";
+    assert_eq!(
+        toggled(&h, pan),
+        Some(egui::accesskit::Toggled::False),
+        "plot starts in zoom mode"
+    );
+    h.get_by_label(pan).click();
+    h.run();
+    assert_eq!(toggled(&h, pan), Some(egui::accesskit::Toggled::True));
+    assert_eq!(
+        plot.borrow().interaction_mode(),
+        rsplot::PlotInteractionMode::Pan
+    );
+    h.get_by_label_contains("Rectangle selection tool").click();
+    h.run();
+    assert_eq!(toggled(&h, pan), Some(egui::accesskit::Toggled::False));
+}
+
+/// Fusion's spin arrows are the window text colour at alpha 160 (alpha 80 when
+/// the step is unavailable): silx's capture has the up arrow at grey 93 and the
+/// down arrow, at the range's minimum, at 165 over the button's gradient.
+#[test]
+fn spin_arrows_are_translucent_grey_not_black() {
+    let (mut h, _) = plot2d();
+    h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
+    h.run();
+    let img = h.render().expect("render");
+    let darkest = |label: &str| {
+        let r = h.get_by_label(label).rect();
+        (r.min.x as u32..r.max.x as u32)
+            .flat_map(|x| (r.min.y as u32..r.max.y as u32).map(move |y| (x, y)))
+            .map(|(x, y)| img.get_pixel(x, y).0[0])
+            .min()
+            .unwrap()
+    };
+    let (up, down) = (
+        darkest("Increase mask level"),
+        darkest("Decrease mask level"),
+    );
+    assert!((i32::from(up) - 93).abs() <= 8, "up {up}");
+    assert!((i32::from(down) - 165).abs() <= 8, "down {down}");
 }

@@ -67,3 +67,30 @@ fn the_dock_fill_is_the_visuals_panel_fill() {
     let p = img.get_pixel((close.min.x + 4.0) as u32, (close.min.y + 4.0) as u32);
     assert_eq!([p[0], p[1], p[2]], [100; 3]);
 }
+
+/// A host can put its own panel in the dock frame through the public
+/// `rsplot::widget::dock::dock_widget`.
+#[test]
+fn a_host_panel_sits_in_the_public_dock_frame_and_closes() {
+    use rsplot::widget::dock::dock_widget;
+    let open = Rc::new(RefCell::new(true));
+    let o = open.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1000.0, 620.0))
+        .build_ui(move |ui| {
+            if *o.borrow() {
+                let r = dock_widget(ui, egui::Id::new("host"), "Tools", None, |ui| {
+                    ui.label("panel body");
+                });
+                *o.borrow_mut() = !r.close_clicked;
+            }
+        });
+    h.run();
+    assert!(h.query_by_label("Tools").is_some());
+    assert!(h.query_by_label("panel body").is_some());
+    assert!(h.query_by_label("Float").is_some());
+    h.get_by_label("Close").click();
+    h.run();
+    assert!(!*open.borrow());
+    assert!(h.query_by_label("Tools").is_none());
+}

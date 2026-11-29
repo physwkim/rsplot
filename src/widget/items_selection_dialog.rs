@@ -331,7 +331,7 @@ impl ItemsSelectionDialog {
 
     /// Show or hide all rows of `kind` via the kind filter (silx
     /// `KindsSelector` selecting / deselecting a kind). A change drops every row
-    /// selection (see [`Self::set_shown_kinds`]).
+    /// selection (see `Self::set_shown_kinds`).
     pub fn set_kind_shown(&mut self, kind: PlotItemKind, shown: bool) {
         let mut kinds = self.shown_kinds.clone();
         match (shown, kinds.iter().position(|k| *k == kind)) {

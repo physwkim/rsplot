@@ -4,7 +4,7 @@
 //! [`Camera`], the scene bounds, and the scene geometry; on each frame it
 //! handles orbit/pan/zoom pointer interaction (driven by the pure helpers in
 //! [`crate::core::scene3d::interaction`]) and registers the wgpu paint callback
-//! ([`paint_scene3d`]) that renders the scene offscreen and blits it in.
+//! ([`paint_scene3d_with`]) that renders the scene offscreen and blits it in.
 //!
 //! Port of silx `Plot3DWidget` + `SceneWidget`'s default `RotateCameraControl`
 //! (`orbitAroundCenter=False`, wheel mode `"position"`): left-drag orbits around
@@ -21,6 +21,7 @@
 //! [`SceneWidget::tree`] is merged in beneath the chrome (every channel,
 //! via [`Scene3dGeometry::extend_from`]).
 
+use crate::widget::palette::FusionEnabled;
 use egui::{Color32, PointerButton, Pos2, Response, Sense, Ui};
 use egui_wgpu::RenderState;
 
@@ -1220,7 +1221,7 @@ impl SceneWidget {
     /// or the camera is singular.
     ///
     /// Port of silx `SceneWidget.pickItems`: it builds the picking segment
-    /// ([`picking_segment`]) and intersects it with the data triangles
+    /// ([`picking_segment_in`]) and intersects it with the data triangles
     /// ([`segment_triangles_intersection`] over
     /// `Scene3dGeometry::pick_triangles` — flat fills, lit meshes,
     /// iso-surfaces); scatter points are hit-tested by projecting each to NDC
@@ -1767,7 +1768,7 @@ pub fn interactive_mode_buttons_with(
     between(ui);
     // silx always lists the action and disables it without a plane to move.
     let tip = scene.plane_pan_tooltip;
-    ui.add_enabled_ui(scene.plane_pan_enabled(), |ui| {
+    ui.fusion_enabled_ui(scene.plane_pan_enabled(), |ui| {
         ui.selectable_value(&mut mode, SceneInteractiveMode::PanPlane, "Pan plane")
             .on_hover_text(tip)
             .on_disabled_hover_text(tip);
