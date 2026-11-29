@@ -441,6 +441,22 @@ fn paint_gradient_frame(ui: &Ui, rect: Rect, top: Color32, bottom: Color32, outl
     );
 }
 
+/// A `QLabel` of `text`: its size hint is Qt's `horizontalAdvance` of the
+/// text, which egui's galley width does not reproduce.
+pub(crate) fn qt_label(ui: &mut Ui, text: &str) -> egui::Response {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let width = crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, text);
+    let color = fusion_text_color(ui, ui.is_enabled());
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(width, galley.size().y), egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+    if ui.is_rect_visible(rect) {
+        ui.painter().galley(rect.min, galley, color);
+    }
+    response
+}
+
 /// Width of a Fusion `QPushButton` whose icon and text are `content` wide.
 pub(crate) fn push_button_width(content: f32) -> f32 {
     (content + 14.0).max(80.0).ceil()
@@ -482,7 +498,12 @@ pub(crate) fn push_button_sized(
     } else {
         0.0
     };
-    let content = icon_w + galley.size().x;
+    let advance = crate::widget::qt_font_metrics::horizontal_advance(
+        ui.ctx(),
+        &egui::TextStyle::Button.resolve(ui.style()),
+        text,
+    );
+    let content = icon_w + advance;
     let size = vec2(push_button_width(content).max(min_width.ceil()), 25.0);
     let sense = if enabled {
         egui::Sense::click()
@@ -1071,7 +1092,12 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
     let font = egui::TextStyle::Body.resolve(ui.style());
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     let height = galley.size().y.max(BOX);
-    let size = vec2(BOX + GAP + galley.size().x, height);
+    let advance = crate::widget::qt_font_metrics::horizontal_advance(
+        ui.ctx(),
+        &egui::TextStyle::Body.resolve(ui.style()),
+        text,
+    );
+    let size = vec2(BOX + GAP + advance, height);
     let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click());
     if response.clicked() {
         *value = !*value;
@@ -1640,6 +1666,71 @@ mod tests {
             let (icon, arrow, next) = rects.unwrap();
             assert_eq!(arrow.min.x, icon.max.x, "scoped={scoped}");
             assert_eq!(next.min.x, arrow.max.x + 1.0, "scoped={scoped}");
+        }
+    }
+
+    /// Widths of the widgets `add` draws, in one frame, with Qt's
+    /// `horizontalAdvance` of `text` in the body and button fonts.
+    fn text_widths(
+        text: &str,
+        add: impl FnOnce(&mut Ui, &str) -> egui::Response,
+    ) -> (f32, f32, f32) {
+        let ctx = Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 200.0))),
+            ..Default::default()
+        };
+        let mut add = Some(add);
+        let mut width = 0.0;
+        let mut advances = (0.0, 0.0);
+        let mut out = ctx.run_ui(input, |ui| {
+            if let Some(add) = add.take() {
+                width = add(ui, text).rect.width();
+            }
+            let advance = |style| {
+                let font = egui::TextStyle::resolve(&style, ui.style());
+                crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, text)
+            };
+            advances = (
+                advance(egui::TextStyle::Body),
+                advance(egui::TextStyle::Button),
+            );
+        });
+        out.textures_delta.clear();
+        (width, advances.0, advances.1)
+    }
+
+    const CAPTIONS: [&str; 6] = [
+        "Background",
+        "Reduced chisq:",
+        "Status:",
+        "A rather long caption",
+        "Weighted fit",
+        "Function",
+    ];
+
+    #[test]
+    fn a_qt_label_is_as_wide_as_its_horizontal_advance() {
+        for text in CAPTIONS {
+            let (width, body, _) = text_widths(text, qt_label);
+            assert_eq!(width, body, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_push_button_is_its_horizontal_advance_plus_14_but_at_least_80() {
+        for text in CAPTIONS {
+            let (width, _, button) =
+                text_widths(text, |ui, t| push_button(ui, t, None, false, false));
+            assert_eq!(width, (button + 14.0).max(80.0), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_checkbox_is_box_gap_and_horizontal_advance() {
+        for text in CAPTIONS {
+            let (width, body, _) = text_widths(text, |ui, t| fusion_checkbox(ui, &mut false, t));
+            assert_eq!(width, 14.0 + 6.0 + body, "{text}");
         }
     }
 

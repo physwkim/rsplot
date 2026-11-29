@@ -10,6 +10,7 @@ use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
 use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
+use crate::widget::qt_font_metrics;
 use std::collections::HashMap;
 
 /// Format a fitted parameter value together with its estimated error as
@@ -85,7 +86,7 @@ fn config_rows(
             .num_columns(3)
             .spacing(spacing)
             .show(ui, |ui| {
-                ui.label("Function");
+                icons::qt_label(ui, "Function");
                 icons::fusion_combo(
                     ui,
                     "fit_function_combo",
@@ -104,7 +105,7 @@ fn config_rows(
                     .clicked();
                 ui.end_row();
 
-                ui.label("Background");
+                icons::qt_label(ui, "Background");
                 icons::fusion_combo(
                     ui,
                     "fit_background_combo",
@@ -151,19 +152,17 @@ fn status_row(ui: &mut egui::Ui, status: &str, chisq: &str) {
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label("Status:");
-            let second_label = ui.fonts_mut(|f| {
-                f.layout_no_wrap(
-                    "Reduced chisq:".to_owned(),
-                    egui::TextStyle::Body.resolve(ui.style()),
-                    egui::Color32::PLACEHOLDER,
-                )
-            });
+            icons::qt_label(ui, "Status:");
+            let second_label = qt_font_metrics::horizontal_advance(
+                ui.ctx(),
+                &egui::TextStyle::Body.resolve(ui.style()),
+                "Reduced chisq:",
+            );
             // Both fields stretch equally over what the labels leave (QHBoxLayout).
-            let free = ui.available_width() - second_label.size().x - 2.0 * 6.0;
+            let free = ui.available_width() - second_label - 2.0 * 6.0;
             let (first, second) = status_field_widths(free);
             icons::read_only_line_edit(ui, status, first);
-            ui.label("Reduced chisq:");
+            icons::qt_label(ui, "Reduced chisq:");
             icons::read_only_line_edit(ui, chisq, second);
         },
     );
@@ -185,17 +184,15 @@ struct ActionClicks {
 fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let bg = ui.visuals().panel_fill;
     let outline = egui::Stroke::new(1.0, icons::scaled(bg, 100, 140));
-    let galley = ui.painter().layout_no_wrap(
-        title.to_owned(),
-        egui::TextStyle::Button.resolve(ui.style()),
-        ui.visuals().text_color(),
-    );
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let advance = qt_font_metrics::horizontal_advance(ui.ctx(), &font, title);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(title.to_owned(), font, ui.visuals().text_color());
     let spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 0.0;
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(galley.size().x + 24.0, 28.0),
-        egui::Sense::click(),
-    );
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(advance + 24.0, 28.0), egui::Sense::click());
     // The pane's outline starts on the tab's base row.
     ui.add_space(-1.0);
     ui.spacing_mut().item_spacing.y = spacing;
@@ -288,14 +285,7 @@ fn action_buttons(ui: &mut egui::Ui, has_data: bool) -> ActionClicks {
     let total: f32 = labels
         .iter()
         .map(|label| {
-            let text = ui.fonts_mut(|f| {
-                f.layout_no_wrap(
-                    (*label).to_owned(),
-                    font.clone(),
-                    egui::Color32::PLACEHOLDER,
-                )
-            });
-            icons::push_button_width(text.size().x)
+            icons::push_button_width(qt_font_metrics::horizontal_advance(ui.ctx(), &font, label))
         })
         .sum();
     // The buttons' own grid margins, inside the dialog's.
