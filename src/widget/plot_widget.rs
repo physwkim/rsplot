@@ -1651,7 +1651,7 @@ fn apply_interaction(
     // Skipped in full when wheel zoom is disabled for this plot — no scroll read,
     // no momentum guard, no zoom (box-drag / toolbar / context-menu zoom remain).
     if plot.scroll_zoom {
-        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+        let scroll = wheel_scroll(ui);
         if plot.reset_scroll_guard {
             // A recent Reset Zoom / Zoom Back armed the settle guard: swallow the
             // decaying pointer-scroll momentum instead of zooming, so it cannot undo
@@ -2362,6 +2362,25 @@ fn ui_pointer_moved(response: &egui::Response) -> bool {
     response
         .ctx
         .input(|i| i.pointer.delta() != egui::Vec2::ZERO)
+}
+
+/// The frame's wheel scroll along the axis silx reads: y, else x
+/// (BackendOpenGL.py:325-332). egui moves the delta to x under Shift and turns
+/// it into a zoom factor under Ctrl/Cmd; silx zooms on both.
+fn wheel_scroll(ui: &egui::Ui) -> f32 {
+    let zoom_speed = ui.ctx().options(|o| o.input_options.scroll_zoom_speed);
+    ui.input(|i| {
+        let delta = i.smooth_scroll_delta;
+        if delta.y != 0.0 {
+            delta.y
+        } else if delta.x != 0.0 {
+            delta.x
+        } else if i.modifiers.command {
+            i.zoom_delta().ln() / zoom_speed
+        } else {
+            0.0
+        }
+    })
 }
 
 /// Pan the plot by one arrow-key step in `dir`, mirroring silx
@@ -3214,6 +3233,47 @@ mod tests {
             modifiers: egui::Modifiers::default(),
         });
         let _ = run_frame(ctx, plot, f);
+    }
+
+    #[test]
+    fn wheel_zoom_works_with_shift_alt_and_ctrl_held() {
+        // silx reads `angleDelta().y()`, or `.x()` when the platform moved the
+        // delta there (BackendOpenGL.py:325-332); egui moves or consumes it
+        // under these modifiers.
+        use egui::Modifiers;
+        let ctrl = Modifiers {
+            ctrl: true,
+            command: true,
+            ..Modifiers::NONE
+        };
+        for (modifiers, x_zooms, y_zooms) in [
+            (Modifiers::SHIFT, false, true),
+            (Modifiers::ALT, true, false),
+            (ctrl, true, true),
+        ] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            let screen = egui::vec2(200.0, 200.0);
+            let (_r0, area) = run_frame(&ctx, &mut plot, screen_input(screen));
+            let mut warm = screen_input(screen);
+            warm.events.push(egui::Event::PointerMoved(area.center()));
+            let _ = run_frame(&ctx, &mut plot, warm);
+
+            let mut f = screen_input(screen);
+            f.events.push(egui::Event::ModifiersChanged(modifiers));
+            f.events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 7.0),
+                phase: egui::TouchPhase::Move,
+                modifiers,
+            });
+            let _ = run_frame(&ctx, &mut plot, f);
+
+            let (x0, x1, y0, y1) = plot.limits;
+            assert_eq!(x1 - x0 < 10.0, x_zooms, "{modifiers:?} x {x0} {x1}");
+            assert_eq!(y1 - y0 < 10.0, y_zooms, "{modifiers:?} y {y0} {y1}");
+        }
     }
 
     #[test]
