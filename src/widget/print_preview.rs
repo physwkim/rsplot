@@ -28,7 +28,9 @@ use crate::widget::palette::FusionEnabled;
 use crate::widget::print_dialog::{PrintGeometry, print_view_box};
 use crate::widget::qt_font_metrics::{text_font, text_width};
 
-/// Comment-text alignment under a page item (silx `commentPosition`).
+/// Comment-text alignment under a page item (silx `commentPosition`). An
+/// image added at its own size ([`PrintPreview::add_image`]) knows only left
+/// and centred, as silx `addPixmap`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum CommentPosition {
     /// Left-aligned under the item.
@@ -36,7 +38,7 @@ pub enum CommentPosition {
     /// Centered under the item (silx default).
     #[default]
     Center,
-    /// Right-aligned under the item.
+    /// Right-aligned under a plot snapshot; centred under an image.
     Right,
 }
 
@@ -796,15 +798,15 @@ impl PrintPreview {
             }
             if !it.comment.is_empty() {
                 let width = text_block_width(ui.ctx(), &it.comment);
-                let align = match it.comment_pos {
-                    CommentPosition::Left => 0.0,
-                    CommentPosition::Center => 0.5,
-                    CommentPosition::Right => 1.0,
+                // silx `addPixmap` sets no block alignment; `addSvgItem` does.
+                let align = match (it.layout, it.comment_pos) {
+                    (TextLayout::Pixmap, _) | (_, CommentPosition::Left) => 0.0,
+                    (TextLayout::Svg, CommentPosition::Center) => 0.5,
+                    (TextLayout::Svg, CommentPosition::Right) => 1.0,
                 };
                 let x = match (it.layout, it.comment_pos) {
                     (TextLayout::Pixmap, CommentPosition::Left) => r.left() + 1.0 + margin,
-                    (TextLayout::Pixmap, CommentPosition::Center) => r.center().x - width / 2.0,
-                    (TextLayout::Pixmap, CommentPosition::Right) => r.right() - margin - width,
+                    (TextLayout::Pixmap, _) => r.center().x - width / 2.0,
                     (TextLayout::Svg, CommentPosition::Left) => r.left() + margin,
                     // silx centres the document by its width before scaling.
                     (TextLayout::Svg, _) => {
@@ -1209,7 +1211,12 @@ mod tests {
     /// its title box at y 20..45 and its comment box at y 260..285.
     #[test]
     fn add_image_texts_sit_where_silx_add_pixmap_puts_them() {
-        for pos in [CommentPosition::Center, CommentPosition::Left] {
+        // PrintPreview.py:262-265: anything but "LEFT" is centred.
+        for pos in [
+            CommentPosition::Center,
+            CommentPosition::Left,
+            CommentPosition::Right,
+        ] {
             let mut pv = PrintPreview::new();
             pv.add_image(vec![0; 300 * 200 * 4], 300, 200, "Title", "Comment", pos);
             let Some((item, title, comment)) = drawn(pv) else {
@@ -1224,6 +1231,36 @@ mod tests {
             } else {
                 assert_near(comment.center().x, item.center().x, "comment centre");
             }
+        }
+    }
+
+    /// The screen x of each painted text line reading one of `lines`.
+    fn line_lefts(mut pv: PrintPreview, lines: [&str; 2]) -> [f32; 2] {
+        pv.view_scale = 1.0;
+        let mut h = egui_kittest::Harness::new_ui(|ui| pv.ui(ui));
+        h.run();
+        lines.map(|line| {
+            h.output()
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == line => Some(t.pos.x),
+                    _ => None,
+                })
+                .expect(line)
+        })
+    }
+
+    /// silx `addPixmap` only moves the comment item: its lines stay flush left
+    /// in the document, however the item is placed (PrintPreview.py:258-265).
+    #[test]
+    fn add_image_comment_lines_are_flush_left_in_their_box() {
+        for pos in [CommentPosition::Center, CommentPosition::Right] {
+            let mut pv = PrintPreview::new();
+            let comment = "a long first line\nx";
+            pv.add_image(vec![0; 16], 2, 2, "", comment, pos);
+            let [long, short] = line_lefts(pv, ["a long first line", "x"]);
+            assert_eq!(long, short, "{pos:?}");
         }
     }
 
