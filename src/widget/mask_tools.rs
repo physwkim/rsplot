@@ -1,7 +1,7 @@
 use crate::widget::palette::FusionEnabled;
 use std::io::{self, Read, Write};
 
-use crate::widget::form::{SpinSpec, float_edit, spin_box, spin_box_by};
+use crate::widget::form::{SpinSpec, float_edit, spin_box, spin_box_by_width};
 use crate::widget::fusion_slider::FusionSlider;
 use crate::widget::icons;
 use egui::Color32;
@@ -811,7 +811,7 @@ pub(crate) fn level_row(ui: &mut egui::Ui, level: &mut u8) -> bool {
 /// silx `_createPencilSettings` (`_BaseMaskToolsWidget.py:827-846`): a
 /// `QGridLayout` silx leaves at Qt's [`QT_CHILD_MARGIN`] and 6 px spacing, with
 /// "Pencil size:" in column 0 and, in column 1, the spin box (1-1024) over a
-/// 1-50 slider stretched to the grid's right edge, both editing `size`.
+/// 1-50 slider, both stretched to the grid's right edge and editing `size`.
 pub(crate) fn pencil_rows(ui: &mut egui::Ui, size: &mut u32) {
     const TIP: &str =
         "Set pencil drawing tool size in pixels of the image on which to make the mask.";
@@ -837,7 +837,8 @@ pub(crate) fn pencil_rows(ui: &mut egui::Ui, size: &mut u32) {
                     up_label: "Increase pencil size",
                     down_label: "Decrease pencil size",
                 };
-                spin_box_by(ui, size, &spec);
+                let width = ui.available_width();
+                spin_box_by_width(ui, size, &spec, width);
                 caption.rect.width().round() + ui.spacing().item_spacing.x
             });
             let thickness = crate::widget::fusion_slider::cross(false).thickness;
@@ -5767,6 +5768,34 @@ pub(crate) mod panel_hint_tests {
             ),
             (column, 200.0 - 9.0, 9.0 + 26.0 + 6.0),
             "{slider:?}"
+        );
+    }
+
+    /// silx's pencil `QSpinBox` (Minimum policy, hint 55) fills grid column 1
+    /// as the slider under it does: offscreen at Noto 9 pt both are 59 px wide
+    /// at x=76 in a 144 px grid, and 71 px in a 156 px one. Its step arrows
+    /// sit 1 px inside its right edge, so they end 1 px short of the slider's.
+    #[test]
+    fn the_pencil_spin_box_fills_grid_column_1() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(260.0, 200.0))
+            .build_ui(|ui| {
+                ui.set_width(200.0);
+                pencil_rows(ui, &mut 25);
+            });
+        if with_noto(&h.ctx).is_none() {
+            return;
+        }
+        set_body_pt(&h.ctx, 9.0);
+        h.run();
+        let slider = h.get_by_role(Role::Slider).rect();
+        let up = h.get_by_label("Increase pencil size").rect();
+        assert_eq!(
+            up.max.x,
+            slider.max.x - 1.0,
+            "arrows {up:?} slider {slider:?}"
         );
     }
 
