@@ -342,7 +342,8 @@ impl ScalarFieldProperties {
                 let committed = ui
                     .horizontal(|ui| {
                         ui.label(label);
-                        float_edit(ui, salt, bound, LineEditSpec::FLOAT_EDIT.at_size_hint(ui)).1
+                        let id = ui.make_persistent_id(salt);
+                        float_edit(ui, id, bound, LineEditSpec::FLOAT_EDIT.at_size_hint(ui)).1
                     })
                     .inner;
                 if let Some(value) = committed {
@@ -435,7 +436,8 @@ impl ScalarFieldProperties {
                 // silx `IsoSurfaceLevelItem`: a `FloatEdit` (SFViewParamTree.py:762-784).
                 let spec = LineEditSpec::FLOAT_EDIT.at_size_hint(ui);
                 let salt = format!("iso_level{i}");
-                let (field, lvl) = float_edit(ui, &salt, f64::from(*level), spec);
+                let id = ui.make_persistent_id(salt);
+                let (field, lvl) = float_edit(ui, id, f64::from(*level), spec);
                 field.on_hover_text("Iso-level");
                 if let Some(lvl) = lvl {
                     level_edits.push((i, lvl as f32));

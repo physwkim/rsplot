@@ -569,6 +569,20 @@ fn finished<V: LineEditValidator>(validator: &V, text: &str) -> Option<(String, 
     Some((text, value))
 }
 
+/// The text a focused [`committed_line_edit`] is editing, and whether an edit
+/// changed it since focus came or the last commit (`QLineEditPrivate::edited`).
+#[derive(Clone)]
+struct Editing {
+    text: String,
+    edited: bool,
+}
+
+/// What silx's `setText` on the field `id` does: from its next draw it shows
+/// its model's text, focused or not.
+pub(crate) fn reset_field(ctx: &egui::Context, id: egui::Id) {
+    ctx.data_mut(|d| d.remove::<Editing>(id));
+}
+
 /// silx's `FloatEdit` and `FrameBrowser` index field: a [`line_edit_with`]
 /// whose `QValidator` vets every edit and which commits on
 /// `editingFinished`. `value` is the model's text,
@@ -590,13 +604,6 @@ pub(crate) fn committed_line_edit<V: LineEditValidator>(
     validator: &V,
     spec: LineEditSpec,
 ) -> (egui::Response, Option<(String, V::Value)>) {
-    /// The text being edited, and whether an edit changed it since focus came
-    /// or the last commit (`QLineEditPrivate::edited`).
-    #[derive(Clone)]
-    struct Editing {
-        text: String,
-        edited: bool,
-    }
     let ctx = ui.ctx().clone();
     let held = ui.data(|d| d.get_temp::<Editing>(id));
     let mut editing = held.clone().unwrap_or_else(|| Editing {
@@ -668,15 +675,14 @@ fn group_thousands(digits: &str) -> String {
     grouped
 }
 
-/// silx `FloatEdit` over `value`, keyed by `salt`: a [`committed_line_edit`]
-/// showing `value` as [`float_edit_text`], and the value a commit reads.
+/// silx `FloatEdit` over `value`: a [`committed_line_edit`] `id` showing
+/// `value` as [`float_edit_text`], and the value a commit reads.
 pub(crate) fn float_edit(
     ui: &mut Ui,
-    salt: &str,
+    id: egui::Id,
     value: f64,
     spec: LineEditSpec,
 ) -> (egui::Response, Option<f64>) {
-    let id = ui.make_persistent_id(salt);
     let shown = float_edit_text(value);
     let validator = DoubleValidator::UNBOUNDED;
     let (response, committed) = committed_line_edit(ui, id, &shown, &validator, spec);
