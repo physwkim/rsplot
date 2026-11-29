@@ -3592,6 +3592,62 @@ mod tests {
         h.query_all_by_label(label).next().is_some()
     }
 
+    /// silx's undo / redo icons are `getIcon("edit-undo", SP_ArrowBack)` and
+    /// `SP_ArrowForward`: with no theme icon, Fusion's plain filled triangle,
+    /// no bar, in its 13 gray. At 16 px each pixel's alpha is within 48 levels
+    /// of Qt's pixmap (`SP_ArrowBack` alpha below, columns 3..13 of rows
+    /// 1..15; `SP_ArrowForward` is its mirror within 5 levels): tiny-skia's
+    /// coverage comes in quarter pixels, and Qt's corner pixels, 105 beside
+    /// its edge's 85, fall between them.
+    #[test]
+    fn undo_and_redo_are_qts_standard_arrows() {
+        const BACK: [[u8; 10]; 14] = [
+            [0, 0, 0, 0, 0, 0, 20, 201, 55, 0],
+            [0, 0, 0, 0, 0, 20, 238, 255, 105, 0],
+            [0, 0, 0, 0, 20, 237, 255, 255, 85, 0],
+            [0, 0, 0, 20, 237, 255, 255, 255, 85, 0],
+            [0, 0, 20, 237, 255, 255, 255, 255, 85, 0],
+            [0, 20, 237, 255, 255, 255, 255, 255, 85, 0],
+            [0, 234, 255, 255, 255, 255, 255, 255, 85, 0],
+            [0, 234, 255, 255, 255, 255, 255, 255, 85, 0],
+            [0, 18, 237, 255, 255, 255, 255, 255, 85, 0],
+            [0, 0, 18, 237, 255, 255, 255, 255, 85, 0],
+            [0, 0, 0, 18, 237, 255, 255, 255, 85, 0],
+            [0, 0, 0, 0, 18, 237, 255, 255, 85, 0],
+            [0, 0, 0, 0, 0, 19, 237, 255, 106, 0],
+            [0, 0, 0, 0, 0, 0, 20, 201, 55, 0],
+        ];
+        let qt_back = |x: usize, y: usize| match (x.checked_sub(3), y.checked_sub(1)) {
+            (Some(col), Some(row)) if col < 10 && row < 14 => BACK[row][col],
+            _ => 0,
+        };
+        for (name, mirrored) in [("mask-undo", false), ("mask-redo", true)] {
+            let svg = crate::widget::icons::svg_source(name).expect(name);
+            let tree = resvg::usvg::Tree::from_str(svg, &resvg::usvg::Options::default())
+                .expect("valid svg");
+            let mut pixmap = resvg::tiny_skia::Pixmap::new(16, 16).expect("pixmap");
+            let scale = 16.0 / tree.size().width();
+            resvg::render(
+                &tree,
+                resvg::tiny_skia::Transform::from_scale(scale, scale),
+                &mut pixmap.as_mut(),
+            );
+            for (i, p) in pixmap.pixels().iter().enumerate() {
+                let (x, y) = (i % 16, i / 16);
+                let want = qt_back(if mirrored { 15 - x } else { x }, y);
+                assert!(
+                    p.alpha().abs_diff(want) <= 48,
+                    "{name} ({x}, {y}): alpha {} against Qt's {want}",
+                    p.alpha()
+                );
+                if p.alpha() == 255 {
+                    let c = p.demultiply();
+                    assert_eq!((c.red(), c.green(), c.blue()), (13, 13, 13), "{name}");
+                }
+            }
+        }
+    }
+
     /// silx `_updateInteractiveMode`: the Mask/Unmask radios show only while a
     /// drawing tool is active.
     #[test]
