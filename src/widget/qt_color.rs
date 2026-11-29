@@ -1,0 +1,188 @@
+//! `QColor` and the raster engine's blend, as the Fusion style paints with
+//! them: 16 bit HSV with `float` conversions (qcolor.cpp), the 1024 entry
+//! gradient table (qpaintengine_raster.cpp) and `BYTE_MUL` coverage blending
+//! (qdrawhelper_p.h).
+
+use egui::Color32;
+
+/// `QColor`'s HSV: hue in hundredths of a degree (`ACHROMATIC` for grey),
+/// saturation and value 16 bit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hsv {
+    hue: i32,
+    sat: i32,
+    val: i32,
+}
+
+const ACHROMATIC: i32 = 65535;
+
+/// `QRgba64::div_257`: a 16 bit channel to 8 bit, rounded.
+pub fn div_257(x: i32) -> i32 {
+    ((x + 128) - ((x + 128) >> 8)) >> 8
+}
+
+/// `qRound(float)`.
+fn q_round(x: f32) -> i32 {
+    if x >= 0.0 {
+        (x + 0.5) as i32
+    } else {
+        (x - 0.5) as i32
+    }
+}
+
+pub fn rgb16(c: Color32) -> [i32; 3] {
+    [c.r(), c.g(), c.b()].map(|v| i32::from(v) * 257)
+}
+
+pub fn rgb8(c: [i32; 3]) -> [u8; 3] {
+    c.map(|v| div_257(v) as u8)
+}
+
+/// `QColor::toHsv` (qcolor.cpp:2146-2200).
+fn to_hsv(c: [i32; 3]) -> Hsv {
+    let [r, g, b] = c;
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    if max == min {
+        return Hsv {
+            hue: ACHROMATIC,
+            sat: 0,
+            val: max,
+        };
+    }
+    let chroma = (max - min) as f32;
+    let sat = q_round(chroma / max as f32 * 65535.0);
+    let mut hue = if max == r {
+        let h = (g - b) as f32 / chroma;
+        if h < 0.0 { h + 6.0 } else { h }
+    } else if max == g {
+        2.0 + (b - r) as f32 / chroma
+    } else {
+        4.0 + (r - g) as f32 / chroma
+    };
+    hue *= 6000.0;
+    Hsv {
+        hue: q_round(hue),
+        sat,
+        val: max,
+    }
+}
+
+/// `QColor::toRgb` from HSV (qcolor.cpp:2216-2290), 16 bit channels.
+fn to_rgb16(c: Hsv) -> [i32; 3] {
+    if c.sat == 0 || c.hue == ACHROMATIC {
+        return [c.val; 3];
+    }
+    let h = if c.hue == 36000 {
+        0.0
+    } else {
+        c.hue as f32 / 6000.0
+    };
+    let (s, v) = (c.sat as f32 / 65535.0, c.val as f32 / 65535.0);
+    let i = h as i32;
+    let f = h - i as f32;
+    let p = v * (1.0 - s);
+    let r = |x: f32| q_round(x * 65535.0);
+    if i & 1 == 1 {
+        let q = v * (1.0 - s * f);
+        match i {
+            1 => [r(q), r(v), r(p)],
+            3 => [r(p), r(q), r(v)],
+            _ => [r(v), r(p), r(q)],
+        }
+    } else {
+        let t = v * (1.0 - s * (1.0 - f));
+        match i {
+            0 => [r(v), r(t), r(p)],
+            2 => [r(p), r(v), r(t)],
+            _ => [r(t), r(p), r(v)],
+        }
+    }
+}
+
+/// `QColor::lighter(factor)` for `factor >= 100` (qcolor.cpp:2942-2970).
+fn lighter_hsv(c: Hsv, factor: i32) -> Hsv {
+    let (mut sat, mut val) = (c.sat, factor * c.val / 100);
+    if val > 65535 {
+        sat = (sat - (val - 65535)).max(0);
+        val = 65535;
+    }
+    Hsv { sat, val, ..c }
+}
+
+/// `QColor::darker(factor)` for `factor >= 100` (qcolor.cpp:2972-2999).
+fn darker_hsv(c: Hsv, factor: i32) -> Hsv {
+    Hsv {
+        val: c.val * 100 / factor,
+        ..c
+    }
+}
+
+impl Hsv {
+    pub fn of(c: Color32) -> Self {
+        to_hsv(rgb16(c))
+    }
+
+    /// `QColor::lighter(factor)`, `factor >= 100`.
+    pub fn lighter(self, factor: i32) -> Self {
+        lighter_hsv(self, factor)
+    }
+
+    /// `QColor::darker(factor)`, `factor >= 100`.
+    pub fn darker(self, factor: i32) -> Self {
+        darker_hsv(self, factor)
+    }
+
+    /// The colour's 16 bit channels, as the gradient table takes its stops.
+    pub fn rgb16(self) -> [i32; 3] {
+        to_rgb16(self)
+    }
+
+    pub fn rgb8(self) -> [u8; 3] {
+        rgb8(to_rgb16(self))
+    }
+}
+
+/// A linear two stop gradient sampled the way the raster engine does:
+/// 16 bit stops, the 1024 entry table and the fixed point lookup at `t`
+/// (qpaintengine_raster.cpp:4269-4350, qdrawhelper.cpp:3527-3541).
+pub fn gradient(first: [i32; 3], second: [i32; 3], t: f64) -> [u8; 3] {
+    let index = ((((t * 1023.0 * 256.0) as i64) + 128) >> 8).clamp(0, 1023);
+    let at = |a: i32, b: i32| {
+        let (a, b) = (i64::from(a), i64::from(b));
+        let delta = (((b - a) << 16) as f64 * (1.0 / 1023.0)).round() as i64;
+        let v = match index {
+            0 => a,
+            1023 => b,
+            i => (((a << 16) + (1 << 15) + i * delta) >> 16).min(65535),
+        };
+        div_257(v as i32) as u8
+    };
+    [
+        at(first[0], second[0]),
+        at(first[1], second[1]),
+        at(first[2], second[2]),
+    ]
+}
+
+/// `BYTE_MUL`.
+fn byte_mul(x: i32, a: i32) -> i32 {
+    let t = x * a;
+    (t + (t >> 8) + 0x80) >> 8
+}
+
+/// A source colour of alpha `alpha` painted at coverage `cov` (0..=255) over
+/// an opaque destination (the solid blend of qdrawhelper.cpp).
+pub fn over(dst: [u8; 3], src: [u8; 3], alpha: i32, cov: i32) -> [u8; 3] {
+    let a = byte_mul(alpha, cov);
+    let mut out = [0; 3];
+    for i in 0..3 {
+        let premul = byte_mul(byte_mul(i32::from(src[i]), alpha), cov);
+        out[i] = (premul + byte_mul(i32::from(dst[i]), 255 - a)) as u8;
+    }
+    out
+}
+
+/// `qGray`.
+pub fn gray(c: [u8; 3]) -> i32 {
+    (i32::from(c[0]) * 11 + i32::from(c[1]) * 16 + i32::from(c[2]) * 5) / 32
+}
