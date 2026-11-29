@@ -1,4 +1,5 @@
 use crate::core::transform::YAxis;
+use crate::widget::form::{DoubleValidator, LineEditSpec, committed_line_edit, float_edit_text};
 use crate::widget::high_level::Plot2D;
 
 /// A widget for interactively setting the plot limits, scaling, and grid options.
@@ -6,8 +7,8 @@ pub struct LimitsWidget {
     win: crate::widget::detached::DetachedWindow,
     pub open: bool,
 
-    // Staged limits. When the user types/drags values, they update these,
-    // and then apply them to the plot (or auto-apply if configured).
+    // Staged limits: a committed field updates its own, and the edited axis
+    // is then applied to the plot.
     x_min: f64,
     x_max: f64,
     y_min: f64,
@@ -106,19 +107,9 @@ impl LimitsWidget {
                     ui.heading("X Axis");
                     ui.horizontal(|ui| {
                         ui.label("Min:");
-                        if ui
-                            .add(egui::DragValue::new(&mut self.x_min).speed(0.1))
-                            .changed()
-                        {
-                            apply_x = true;
-                        }
+                        apply_x |= limit_edit(ui, "x_min", &mut self.x_min);
                         ui.label("Max:");
-                        if ui
-                            .add(egui::DragValue::new(&mut self.x_max).speed(0.1))
-                            .changed()
-                        {
-                            apply_x = true;
-                        }
+                        apply_x |= limit_edit(ui, "x_max", &mut self.x_max);
                     });
                     if ui.checkbox(&mut self.x_log, "Log Scale").changed() {
                         plot.set_graph_x_log(self.x_log);
@@ -129,19 +120,9 @@ impl LimitsWidget {
                     ui.heading("Y Axis");
                     ui.horizontal(|ui| {
                         ui.label("Min:");
-                        if ui
-                            .add(egui::DragValue::new(&mut self.y_min).speed(0.1))
-                            .changed()
-                        {
-                            apply_y = true;
-                        }
+                        apply_y |= limit_edit(ui, "y_min", &mut self.y_min);
                         ui.label("Max:");
-                        if ui
-                            .add(egui::DragValue::new(&mut self.y_max).speed(0.1))
-                            .changed()
-                        {
-                            apply_y = true;
-                        }
+                        apply_y |= limit_edit(ui, "y_max", &mut self.y_max);
                     });
                     if ui.checkbox(&mut self.y_log, "Log Scale").changed() {
                         plot.set_graph_y_log(self.y_log);
@@ -188,6 +169,20 @@ impl LimitsWidget {
     }
 }
 
+/// silx `FloatEdit(self, limit)` (LimitsToolBar.py:76-92): shows the staged
+/// `limit` and stores the value committed on `editingFinished`; `true` then.
+fn limit_edit(ui: &mut egui::Ui, id: &str, limit: &mut f64) -> bool {
+    let id = ui.make_persistent_id(id);
+    let spec = LineEditSpec::FLOAT_EDIT.at_size_hint(ui);
+    let text = float_edit_text(*limit);
+    let (_, committed) = committed_line_edit(ui, id, &text, &DoubleValidator::UNBOUNDED, spec);
+    let Some((_, value)) = committed else {
+        return false;
+    };
+    *limit = value;
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,6 +226,59 @@ mod tests {
         w.y_max = 3.0;
         w.apply(&mut plot, false, true);
         assert_eq!(plot.get_graph_y_limits(YAxis::Left), Some((3.0, 8.0)));
+    }
+
+    /// The open widget over [`plot`].
+    fn fields_harness() -> egui_kittest::Harness<'static, (LimitsWidget, Plot2D)> {
+        let mut w = LimitsWidget::new();
+        w.open = true;
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, (w, plot): &mut (LimitsWidget, Plot2D)| w.show(ui.ctx(), plot),
+            (w, plot()),
+        );
+        h.run();
+        h
+    }
+
+    /// silx `_xFloatEditChanged` and `_yFloatEditChanged` set the limits on
+    /// each field's `editingFinished`, by Enter or by focus leaving.
+    #[test]
+    fn limit_fields_commit_typed_values() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        let mut h = fields_harness();
+        type_into(&mut h, 0, "2");
+        assert_eq!(h.state().1.get_graph_x_limits(), (0.0, 10.0));
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state().1.get_graph_x_limits(), (2.0, 10.0));
+        type_into(&mut h, 3, "1e3");
+        h.key_press(egui::Key::Tab);
+        h.run();
+        h.run();
+        let (w, plot) = h.state();
+        assert_eq!((w.x_min, w.y_max), (2.0, 1000.0));
+        assert_eq!(plot.get_graph_y_limits(YAxis::Left), Some((0.0, 1000.0)));
+        assert_eq!(shown(&h, 3), "1,000");
+    }
+
+    /// `QDoubleValidator` undoes a letter, and holds `-` as Intermediate:
+    /// Enter sets nothing and focus leaving shows the staged limit again.
+    #[test]
+    fn limit_field_rejects_an_invalid_entry() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        let mut h = fields_harness();
+        type_into(&mut h, 1, "x");
+        assert_eq!(shown(&h, 1), "10");
+        type_into(&mut h, 1, "-");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(shown(&h, 1), "-");
+        h.key_press(egui::Key::Tab);
+        h.run();
+        h.run();
+        assert_eq!(shown(&h, 1), "10");
+        assert_eq!(h.state().0.x_max, 10.0);
+        assert_eq!(h.state().1.get_graph_x_limits(), (0.0, 10.0));
     }
 
     #[test]
