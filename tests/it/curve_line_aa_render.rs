@@ -141,3 +141,84 @@ fn line_edge_coverage_takes_sixteen_steps_and_blanks_under_a_sixteenth() {
         "the phases must reach the steps: {seen:?}"
     );
 }
+
+/// The columns a red line of `width_pt` covers, drawn between the screen
+/// positions `a` and `b` (pixels at 1x, in the data area).
+fn covered_columns(width_pt: f32, a: (f32, f32), b: (f32, f32)) -> Vec<usize> {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = PlotWidget::new(&rs, 0);
+    plot.set_show_colorbar(false);
+    plot.set_auto_reset_zoom(false);
+    plot.set_graph_x_limits(0.0, 1.0);
+    plot.set_graph_y_limits(0.0, 1.0, YAxis::Left);
+    let app = Rc::new(RefCell::new(plot));
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(W as f32, H as f32))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            app_ui.borrow_mut().show(ui);
+        });
+    harness.step();
+    harness.step();
+    let data = |(px, py): (f32, f32)| {
+        let plot = app.borrow();
+        let at = |x, y| plot.data_to_pixel(x, y, YAxis::Left).unwrap();
+        let (lo, hi) = (at(0.0, 0.0), at(1.0, 1.0));
+        (
+            f64::from((px - lo.x) / (hi.x - lo.x)),
+            f64::from((py - lo.y) / (hi.y - lo.y)),
+        )
+    };
+    let ((x0, y0), (x1, y1)) = (data(a), data(b));
+    let (xs, ys) = ([x0, x1], [y0, y1]);
+    let mut spec = CurveSpec::new(&xs, &ys, Color32::RED);
+    spec.line_width = width_pt;
+    app.borrow_mut().add_curve_spec(spec);
+    harness.step();
+    harness.step();
+    let image = harness.render().expect("headless wgpu render");
+    let raw = image.as_raw();
+    let rows = a.1.min(b.1) as usize - 4..a.1.max(b.1) as usize + 5;
+    (a.0.min(b.0) as usize - 4..a.0.max(b.0) as usize + 5)
+        .filter(|col| {
+            rows.clone().any(|row| {
+                let i = (row * W + col) * 4;
+                raw[i].saturating_sub(raw[i + 1]) > 8
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn thin_line_ends_cover_the_columns_a_gl_line_leaves_the_diamond_of() {
+    // Segment ends in pixels, and the first of the 20 columns the reference
+    // driver covers.
+    let cases = [
+        ((150.9, 100.5), (170.9, 100.5), 150),
+        ((151.1, 100.5), (171.1, 100.5), 151),
+        ((170.9, 100.5), (150.9, 100.5), 151),
+        // Sloped, 0.3 down per pixel: the row offset moves the diamond's exit.
+        ((150.5, 100.2), (170.5, 106.2), 150),
+        ((150.75, 100.2), (170.75, 106.2), 151),
+        ((170.75, 106.2), (150.75, 100.2), 151),
+    ];
+    for (a, b, first) in cases {
+        for width in [1.0, 1.5] {
+            assert_eq!(
+                covered_columns(width, a, b),
+                (first..first + 20).collect::<Vec<_>>(),
+                "width {width} pt from {a:?} to {b:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn wide_line_ends_stay_at_the_segment_ends() {
+    // 3 pt is 4 px: the columns whose centre lies on the segment.
+    let columns = covered_columns(3.0, (150.9, 100.5), (170.9, 100.5));
+    assert_eq!(columns, (151..171).collect::<Vec<_>>());
+}
