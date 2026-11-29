@@ -288,6 +288,10 @@ fn histogram_left_ticks(area: egui::Rect) -> [f32; 6] {
     })
 }
 
+/// silx's `ColormapPercentilesWidget` height: 9 px layout margins around the
+/// 26 px `QSpinBox`.
+const PERCENTILE_WIDGET_HEIGHT: f32 = 9.0 + 26.0 + 9.0;
+
 /// Fusion `QSlider` handle: 15 px wide, 14 px high.
 const PERCENTILE_HANDLE: egui::Vec2 = egui::vec2(15.0, 14.0);
 
@@ -1280,9 +1284,10 @@ impl ColormapDialog {
             ui.add_enabled_ui(
                 self.colormap.autoscale_mode == AutoscaleMode::Percentile,
                 |ui| {
-                    // silx's percentile widget: a 42 px high row whose
-                    // slider centre is 21 px and spin box top 10 px
-                    // below the row top, ending 12 px short of the edge.
+                    // silx's percentile widget: 9 px layout margins around
+                    // its tallest item, the 26 px spin box, so 44 px high;
+                    // the spin box top sits 10 px below the row top, and the
+                    // slider ends 12 px short of the edge.
                     ui.horizontal_top(|ui| {
                         ui.add_space(mode_left - ui.cursor().left());
                         let mut saturation = self.saturation_drag.unwrap_or(self.saturation());
@@ -1292,7 +1297,7 @@ impl ColormapDialog {
                                 .max(50.0);
                         let slider = ui
                             .vertical(|ui| {
-                                ui.set_min_height(42.0);
+                                ui.set_min_height(PERCENTILE_WIDGET_HEIGHT);
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 ui.add_space(12.0);
                                 let mut value = saturation;
@@ -1353,36 +1358,38 @@ impl ColormapDialog {
             let scale_to = source.visible_bounds.is_some()
                 && source.pixels.is_some()
                 && self.colormap.editable;
-            ui.horizontal(|ui| {
-                ui.label("Fixed scale on:");
-                if scale_to {
-                    if icons::push_button(ui, "Visible Area", None, false, false).clicked() {
-                        scale_visible = true;
+            // A `QLabel` row of 17 px (its hint) when the buttons are hidden.
+            ui.scope(|ui| {
+                ui.spacing_mut().interact_size.y = 17.0;
+                ui.horizontal(|ui| {
+                    ui.label("Fixed scale on:");
+                    if scale_to {
+                        if icons::push_button(ui, "Visible Area", None, false, false).clicked() {
+                            scale_visible = true;
+                        }
+                        let label = if self.selecting {
+                            "Draw Area..."
+                        } else {
+                            "Selection"
+                        };
+                        if icons::push_button(
+                            ui,
+                            label,
+                            Some("add-shape-rectangle"),
+                            self.selecting,
+                            false,
+                        )
+                        .clicked()
+                        {
+                            self.selecting = !self.selecting;
+                        }
                     }
-                    let label = if self.selecting {
-                        "Draw Area..."
-                    } else {
-                        "Selection"
-                    };
-                    if icons::push_button(
-                        ui,
-                        label,
-                        Some("add-shape-rectangle"),
-                        self.selecting,
-                        false,
-                    )
-                    .clicked()
-                    {
-                        self.selecting = !self.selecting;
-                    }
-                }
+                });
             });
             if !scale_to {
                 self.selecting = false;
             }
 
-            // silx's button box is 79 px below the mode combo, 1 more than the rows give.
-            ui.add_space(1.0);
             ui.horizontal(|ui| {
                 if self.modal {
                     if icons::push_button(ui, "OK", None, false, false).clicked() {
