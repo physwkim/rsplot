@@ -622,7 +622,11 @@ impl RangeSlider {
             // silx never sets `State_Sunken`, not even on the moving handle,
             // and `ClickFocus` never shows Fusion's keyboard focus outline.
             icons::paint_button_panel(ui, h_rect, enabled, hovered);
+            // `iconSize` 7x14 holds a 7 px square, which `CE_PushButtonLabel`
+            // places by integer division.
             let side = (h_rect.width().min(h_rect.height()) * 0.7).floor();
+            let margin = |extent: f32| ((extent - side) / 2.0).floor();
+            let icon_min = h_rect.min + vec2(margin(h_rect.width()), margin(h_rect.height()));
             let mode = if enabled {
                 icons::IconMode::Normal
             } else {
@@ -630,7 +634,7 @@ impl RangeSlider {
             };
             icons::paint_icon(
                 ui,
-                Rect::from_center_size(h_rect.center(), vec2(side, side)),
+                Rect::from_min_size(icon_min, vec2(side, side)),
                 icon,
                 mode,
             );
@@ -660,6 +664,27 @@ mod tests {
             assert_eq!(column(&img, left, 0..20), edge.map(|v| [v; 3]));
             assert_eq!(column(&img, left + 1, 0..20), inner.map(|v| [v; 3]));
         }
+    }
+
+    /// `CE_PushButtonLabel` centres the 7 px icon by integer division
+    /// (qcommonstyle.cpp, `iconRect`): one handle row of each arrow in silx's
+    /// grab, where the first handle is at x 5 and the second at x 185.
+    #[test]
+    fn handle_icons_are_centred_by_integer_division() {
+        let img = render(slider(0.0, 1.0), true);
+        let dark = |left: usize| {
+            let pixels = (left + 1..left + 9)
+                .flat_map(|x| (5..15).map(move |y| (x, y)))
+                .filter(|&(x, y)| img[y * 200 + x][0] < 60);
+            let xs: Vec<usize> = pixels.clone().map(|(x, _)| x - left).collect();
+            let ys: Vec<usize> = pixels.map(|(_, y)| y).collect();
+            (
+                xs.iter().copied().min().zip(xs.iter().copied().max()),
+                ys.iter().copied().min().zip(ys.iter().copied().max()),
+            )
+        };
+        assert_eq!(dark(5), (Some((3, 5)), Some((8, 10))));
+        assert_eq!(dark(185), (Some((3, 5)), Some((8, 10))));
     }
 
     /// `slider` shown 200 px wide at the window origin, rendered.
