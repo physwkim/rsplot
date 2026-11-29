@@ -329,7 +329,7 @@ fn create_profile(
             let profile = aligned_profile_values(w, h, &img.data, pos, width, true, method).ok()?;
             let coords = (0..profile.len()).map(|i| i as f64 * sx + ox).collect();
             let (lo, hi) = aligned_band(pos, h, width);
-            let (y_min, y_max) = (lo as f64 * sy + oy, (hi + 1) as f64 * sy + oy - 1.0);
+            let (y_min, y_max) = band_title_bounds((lo, hi), sy, oy);
             let title = if width <= 1 {
                 format!("{{ylabel}} = {}", format_g(y_min))
             } else {
@@ -343,7 +343,7 @@ fn create_profile(
                 aligned_profile_values(w, h, &img.data, pos, width, false, method).ok()?;
             let coords = (0..profile.len()).map(|i| i as f64 * sy + oy).collect();
             let (lo, hi) = aligned_band(pos, w, width);
-            let (x_min, x_max) = (lo as f64 * sx + ox, (hi + 1) as f64 * sx + ox - 1.0);
+            let (x_min, x_max) = band_title_bounds((lo, hi), sx, ox);
             let title = if width <= 1 {
                 format!("{{xlabel}} = {}", format_g(x_min))
             } else {
@@ -367,6 +367,15 @@ fn create_profile(
     }
 }
 
+/// The `[min, max]` an aligned profile's title gives its band of rows or
+/// columns (silx `createProfile`: `min(area)`, `max(area) - 1` of the band's
+/// plot coordinates, so a negative scale keeps them ordered).
+fn band_title_bounds((lo, hi): (i64, i64), scale: f64, origin: f64) -> (f64, f64) {
+    let a = lo as f64 * scale + origin;
+    let b = (hi + 1) as f64 * scale + origin;
+    (a.min(b), a.max(b) - 1.0)
+}
+
 impl ProfileRoi {
     /// silx `_DefaultImageProfileRoiMixIn.computeProfile` /
     /// `ProfileImageDirectedLineROI.computeProfile`.
@@ -374,7 +383,12 @@ impl ProfileRoi {
         let Some(ProfileData::Curve(curve)) = self.compute_image_data(img, labels) else {
             return None;
         };
-        let Some(ch) = &img.rgba else {
+        // silx's directed line profiles `getValueData` alone, no channels.
+        let channels = img
+            .rgba
+            .as_ref()
+            .filter(|_| self.kind != ProfileRoiKind::ImageDirectedLine);
+        let Some(ch) = channels else {
             return Some(ProfileData::Curve(curve));
         };
         let channel = |data: &Vec<f32>| {
@@ -830,6 +844,42 @@ struct StoredParams {
     profile_type: Option<StackProfileDimension>,
 }
 
+impl StoredParams {
+    /// silx `storeProperties`: every parameter of `kind`'s class.
+    fn store(&mut self, kind: ManagedKind, params: ProfileParams) {
+        let Some(class) = kind.store_class() else {
+            return;
+        };
+        if class.has_method_and_width() {
+            self.method = Some(params.method);
+            self.line_width = Some(params.line_width);
+        }
+        match class {
+            StoreClass::Image => {}
+            StoreClass::Stack => self.profile_type = Some(params.profile_type),
+            StoreClass::Scatter => self.n_points = Some(params.n_points),
+        }
+    }
+
+    /// silx `restoreProperties`: what was stored for `kind`'s class.
+    fn restore(&self, kind: ManagedKind, params: &mut ProfileParams) {
+        let Some(class) = kind.store_class() else {
+            return;
+        };
+        if class.has_method_and_width() {
+            params.method = self.method.unwrap_or(params.method);
+            params.line_width = self.line_width.unwrap_or(params.line_width);
+        }
+        match class {
+            StoreClass::Image => {}
+            StoreClass::Stack => {
+                params.profile_type = self.profile_type.unwrap_or(params.profile_type);
+            }
+            StoreClass::Scatter => params.n_points = self.n_points.unwrap_or(params.n_points),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Entry {
     kind: ManagedKind,
@@ -1028,20 +1078,8 @@ impl ProfileManager {
             self.clear_profile();
         }
         let mut params = ProfileParams::default();
-        let class = kind.store_class().filter(|_| restore);
-        if class.is_some_and(StoreClass::has_method_and_width) {
-            if let Some(m) = self.stored.method {
-                params.method = m;
-            }
-            if let Some(w) = self.stored.line_width {
-                params.line_width = w;
-            }
-        }
-        if let (Some(StoreClass::Stack), Some(t)) = (class, self.stored.profile_type) {
-            params.profile_type = t;
-        }
-        if let (Some(StoreClass::Scatter), Some(n)) = (class, self.stored.n_points) {
-            params.n_points = n;
+        if restore {
+            self.stored.restore(kind, &mut params);
         }
         let color = self.default_color();
         let root = self.push(kind, geometry, params, color, None);
@@ -1193,42 +1231,33 @@ impl ProfileManager {
         Some(e.focus_proxy.unwrap_or(id))
     }
 
-    /// The remembered-parameter class of the ROI whose parameters `id` edits,
-    /// `None` unless that ROI is the spied one.
-    fn store_class(&self, id: ProfileRoiId) -> Option<StoreClass> {
-        let owner = self.param_owner(id).filter(|o| Some(*o) == self.spied)?;
-        self.entry(owner)?.kind.store_class()
-    }
-
+    /// Edit the parameters `id` shares. An edit that changes the spied ROI
+    /// remembers all of them (silx `storeProperties` on
+    /// `sigProfilePropertyChanged`, tools/profile/manager.py:420-432).
     fn edit_params(&mut self, id: ProfileRoiId, f: impl FnOnce(&mut ProfileParams)) {
-        if let Some(owner) = self.param_owner(id) {
-            if let Some(e) = self.entry_mut(owner) {
-                f(&mut e.params);
-            }
-            self.update_all();
+        let Some(owner) = self.param_owner(id) else {
+            return;
+        };
+        let Some(e) = self.entry_mut(owner) else {
+            return;
+        };
+        let before = e.params;
+        f(&mut e.params);
+        let (kind, params) = (e.kind, e.params);
+        if self.spied == Some(owner) && params != before {
+            self.stored.store(kind, params);
         }
+        self.update_all();
     }
 
     /// silx `setProfileMethod`.
     pub fn set_method(&mut self, id: ProfileRoiId, method: ProfileMethod) {
-        if self
-            .store_class(id)
-            .is_some_and(StoreClass::has_method_and_width)
-        {
-            self.stored.method = Some(method);
-        }
         self.edit_params(id, |p| p.method = method);
     }
 
     /// silx `setProfileLineWidth`: the width is kept as given; profiles use
     /// `max(1, width)` (silx `createProfile`).
     pub fn set_line_width(&mut self, id: ProfileRoiId, width: u32) {
-        if self
-            .store_class(id)
-            .is_some_and(StoreClass::has_method_and_width)
-        {
-            self.stored.line_width = Some(width);
-        }
         self.edit_params(id, |p| p.line_width = width);
     }
 
@@ -1237,18 +1266,12 @@ impl ProfileManager {
         if n < 1 {
             return Err(UnsupportedNPoints(n));
         }
-        if self.store_class(id) == Some(StoreClass::Scatter) {
-            self.stored.n_points = Some(n as usize);
-        }
         self.edit_params(id, |p| p.n_points = n as usize);
         Ok(())
     }
 
     /// silx `setProfileType` (stack ROIs).
     pub fn set_profile_type(&mut self, id: ProfileRoiId, kind: StackProfileDimension) {
-        if self.store_class(id) == Some(StoreClass::Stack) {
-            self.stored.profile_type = Some(kind);
-        }
         self.edit_params(id, |p| p.profile_type = kind);
     }
 
@@ -1329,6 +1352,9 @@ impl ProfileManager {
                     ProfileItem::Scatter(s) => roi.compute_scatter(s, &self.labels, &self.limits),
                     ProfileItem::Stack(s) => roi.compute_stack(s, &self.labels),
                 };
+                // silx `__runnerFinished` returns early on a failed
+                // computation: the window keeps the last profile.
+                let data = data.or_else(|| self.entry_mut(id).and_then(|e| e.data.take()));
                 (false, data)
             }
             Some(_) => (true, None),
@@ -1396,10 +1422,10 @@ impl RoiWindow {
         }
     }
 
-    fn position(&self) -> Option<egui::Pos2> {
+    fn geometry(&self) -> Option<egui::Rect> {
         match self {
-            RoiWindow::Curve(w) => w.remembered_position(),
-            RoiWindow::Image(w) => w.remembered_position(),
+            RoiWindow::Curve(w) => w.remembered_geometry(),
+            RoiWindow::Image(w) => w.remembered_geometry(),
         }
     }
 }
@@ -1408,9 +1434,9 @@ impl RoiWindow {
 /// `ProfileManager._profileWindow` per ROI, `initProfileWindow`).
 pub struct ProfileWindows {
     windows: std::collections::BTreeMap<ProfileRoiId, RoiWindow>,
-    /// Positions of closed windows; a new window takes the last (silx
+    /// Geometries of closed windows; a new window takes the last (silx
     /// `_previousWindowGeometry`, popped when used).
-    previous_positions: Vec<egui::Pos2>,
+    previous_geometries: Vec<egui::Rect>,
     next_plot_id: PlotId,
     /// Whether [`Self::show`] pops the windows up (silx `initProfileWindow`'s
     /// `show()`); a host that embeds them with [`Self::ui`] turns it off.
@@ -1422,7 +1448,7 @@ impl ProfileWindows {
     pub fn new(first_plot_id: PlotId) -> Self {
         Self {
             windows: Default::default(),
-            previous_positions: Vec::new(),
+            previous_geometries: Vec::new(),
             next_plot_id: first_plot_id,
             popup: true,
         }
@@ -1473,14 +1499,14 @@ impl ProfileWindows {
                 let window = match kind {
                     WindowKind::Curve => {
                         let mut w = ProfileWindow::new(render_state, plot_id);
-                        w.set_remembered_position(self.previous_positions.pop());
+                        w.set_remembered_geometry(self.previous_geometries.pop());
                         w.set_options_shown(false);
                         w.set_open(true);
                         RoiWindow::Curve(Box::new(w))
                     }
                     WindowKind::Image => {
                         let mut w = StackProfileWindow::new(render_state, plot_id);
-                        w.set_remembered_position(self.previous_positions.pop());
+                        w.set_remembered_geometry(self.previous_geometries.pop());
                         w.set_open(true);
                         RoiWindow::Image(Box::new(w))
                     }
@@ -1548,23 +1574,23 @@ impl ProfileWindows {
     }
 
     fn close(&mut self, id: ProfileRoiId) {
-        if let Some(pos) = self.windows.remove(&id).and_then(|w| w.position()) {
-            self.previous_positions.push(pos);
+        if let Some(geometry) = self.windows.remove(&id).and_then(|w| w.geometry()) {
+            self.previous_geometries.push(geometry);
         }
     }
 
     /// Where the next window opens (silx `_previousWindowGeometry`): the last
-    /// closed window's position.
-    pub fn previous_position(&self) -> Option<egui::Pos2> {
-        self.previous_positions.last().copied()
+    /// closed window's geometry.
+    pub fn previous_geometry(&self) -> Option<egui::Rect> {
+        self.previous_geometries.last().copied()
     }
 
     /// Set where the next window opens; `None` forgets every remembered
-    /// position.
-    pub fn set_previous_position(&mut self, pos: Option<egui::Pos2>) {
-        match pos {
-            Some(p) => self.previous_positions.push(p),
-            None => self.previous_positions.clear(),
+    /// geometry.
+    pub fn set_previous_geometry(&mut self, geometry: Option<egui::Rect>) {
+        match geometry {
+            Some(p) => self.previous_geometries.push(p),
+            None => self.previous_geometries.clear(),
         }
     }
 
@@ -1576,9 +1602,9 @@ impl ProfileWindows {
         }
     }
 
-    /// Where a ROI's window was last seen.
-    pub fn window_position(&self, id: ProfileRoiId) -> Option<egui::Pos2> {
-        self.windows.get(&id)?.position()
+    /// The geometry a ROI's window was last seen with.
+    pub fn window_geometry(&self, id: ProfileRoiId) -> Option<egui::Rect> {
+        self.windows.get(&id)?.geometry()
     }
 
     /// ROIs whose window the user closed; the host removes them from the
@@ -2740,6 +2766,23 @@ mod tests {
         m.set_line_width(b, 7);
         let d = m.add_interactive_roi(ManagedKind::Roi(ImageHLine), ManagedGeometry::Position(4.0));
         assert_eq!(m.params(d).map(|p| p.line_width), Some(3));
+    }
+
+    /// An edit remembers the ROI's other parameters too, as they are, not as
+    /// last edited on another ROI.
+    #[test]
+    fn an_edit_remembers_every_parameter_of_the_roi() {
+        let mut m = image_manager();
+        let a = m.add_interactive_roi(ManagedKind::Roi(ImageHLine), ManagedGeometry::Position(1.0));
+        m.set_line_width(a, 5);
+        // Added in code, so it keeps the defaults: width 1.
+        let b = m.add_roi(ManagedKind::Roi(ImageHLine), ManagedGeometry::Position(2.0));
+        m.set_method(b, ProfileMethod::Sum);
+        let c = m.add_interactive_roi(ManagedKind::Roi(ImageHLine), ManagedGeometry::Position(3.0));
+        assert_eq!(
+            m.params(c).map(|p| (p.method, p.line_width)),
+            Some((ProfileMethod::Sum, 1))
+        );
     }
 
     #[test]

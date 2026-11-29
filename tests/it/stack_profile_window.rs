@@ -213,6 +213,39 @@ fn scrubbing_frames_recomputes_the_current_frame_profile() {
     assert_eq!(after.profile, expected);
 }
 
+/// silx `StackView.__init__` clears the profile when the plane changes
+/// (plot/StackView.py:297-300).
+#[test]
+fn changing_the_perspective_clears_the_profile() {
+    let (app, mut harness) = harness();
+    app.borrow_mut().set_profile_mode(ProfileMode::Horizontal);
+    drag_horizontal(&app, &mut harness, 1.5);
+
+    app.borrow_mut()
+        .set_perspective(rsplot::StackPerspective::Axis1);
+    harness.step();
+    harness.step();
+    let view = app.borrow();
+    assert!(view.profile_manager().rois().is_empty());
+    assert!(view.profile_windows().rois().is_empty());
+    assert_eq!(view.profile_mode(), ProfileMode::Horizontal);
+    drop(view);
+
+    drag_horizontal(&app, &mut harness, 0.5);
+    let (data, shape) = sample_volume();
+    app.borrow_mut()
+        .set_volume_with(
+            data,
+            shape,
+            Colormap::viridis(0.0, 200.0),
+            Some(rsplot::StackPerspective::Axis2),
+            true,
+            None,
+        )
+        .expect("volume matches shape");
+    assert!(app.borrow().profile_manager().rois().is_empty());
+}
+
 #[test]
 fn two_d_profile_requires_a_volume_or_frames() {
     // Flat frames (`set_stack`) stack along dimension 0, so the 2D profile has

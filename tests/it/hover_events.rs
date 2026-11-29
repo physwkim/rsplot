@@ -4,7 +4,7 @@
 use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::{self, Pos2};
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{PlotEvent, PlotWidget, YAxis};
+use rsplot::{PlotEvent, PlotInteractionMode, PlotWidget, RoiDrawKind, YAxis};
 
 fn run_frame(ctx: &egui::Context, raw: egui::RawInput, f: impl FnMut(&mut egui::Ui)) {
     let mut out = ctx.run_ui(raw, f);
@@ -31,6 +31,11 @@ fn hovers_at_centre(marker: bool) -> Vec<PlotEvent> {
 
 /// As [`hovers_at_centre`], with the marker's selectable flag set to `selectable`.
 fn hovers_with(marker: bool, selectable: bool) -> Vec<PlotEvent> {
+    hovers_in(PlotInteractionMode::Zoom, marker, selectable)
+}
+
+/// As [`hovers_with`], in interaction mode `mode`.
+fn hovers_in(mode: PlotInteractionMode, marker: bool, selectable: bool) -> Vec<PlotEvent> {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
@@ -41,6 +46,7 @@ fn hovers_with(marker: bool, selectable: bool) -> Vec<PlotEvent> {
     }
     plot.set_graph_x_limits(0.0, 10.0);
     plot.set_graph_y_limits(0.0, 10.0, YAxis::Left);
+    plot.set_interaction_mode(mode);
     let ctx = egui::Context::default();
     for t in [0.0, 0.05] {
         run_frame(&ctx, screen_input(t), |ui| {
@@ -90,5 +96,25 @@ fn hover_reports_the_marker_selectable_flag() {
             };
             assert_eq!(got, selectable);
         }
+    }
+}
+
+#[test]
+fn a_draw_mode_reports_no_marker_hover() {
+    // silx `DrawMode` has no `ItemsInteraction`; a point ROI is drawn in
+    // select mode (`tools/roi.py` `_restart`), which has one.
+    use PlotInteractionMode as Mode;
+    for (mode, hovers) in [
+        (Mode::Zoom, true),
+        (Mode::Pan, true),
+        (Mode::Select, true),
+        (Mode::RoiCreate(RoiDrawKind::Point), true),
+        (Mode::RoiCreate(RoiDrawKind::Cross), true),
+        (Mode::RoiCreate(RoiDrawKind::Rect), false),
+        (Mode::MaskDraw, false),
+        (Mode::Draw, false),
+    ] {
+        let got = hovers_in(mode, true, false);
+        assert_eq!(!got.is_empty(), hovers, "{mode:?}: {got:?}");
     }
 }

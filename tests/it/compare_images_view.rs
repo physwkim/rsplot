@@ -1,0 +1,199 @@
+//! `CompareImages` view behaviour driven through the widget.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use egui_kittest::Harness;
+use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use rsplot::egui;
+use rsplot::egui_wgpu::RendererOptions;
+use rsplot::{Colormap, CompareAlignment, CompareImages, CompareMode, YAxis};
+
+type App = Rc<RefCell<CompareImages>>;
+
+/// A shown `CompareImages` after `setup`, with two frames rendered so the
+/// transform and composite are cached.
+fn harness_with(setup: impl FnOnce(&mut CompareImages)) -> (App, Harness<'static>) {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut view = CompareImages::new(&rs, 0);
+    setup(&mut view);
+    let app = Rc::new(RefCell::new(view));
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(400.0, 400.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
+        .build_ui(move |ui| {
+            app_ui.borrow_mut().show(ui);
+        });
+    harness.step();
+    harness.step();
+    (app, harness)
+}
+
+fn two_8x8(view: &mut CompareImages) {
+    view.set_images(
+        (8, 8),
+        &[0.2; 64],
+        (8, 8),
+        &[0.8; 64],
+        Colormap::viridis(0.0, 1.0),
+    )
+    .expect("equal-length image data");
+}
+
+fn pixel(app: &App, x: f64, y: f64) -> egui::Pos2 {
+    app.borrow()
+        .data_to_pixel(x, y, YAxis::Left)
+        .expect("transform cached after a frame")
+}
+
+fn drag(harness: &mut Harness<'static>, p0: egui::Pos2, p1: egui::Pos2) {
+    harness.drag_at(p0);
+    harness.step();
+    for t in [0.2f32, 0.5, 0.8, 1.0] {
+        harness.hover_at(p0 + (p1 - p0) * t);
+        harness.step();
+    }
+    harness.drop_at(p1);
+    harness.step();
+    harness.step();
+}
+
+/// Two screen positions that pin the current view.
+fn view_of(app: &App) -> [egui::Pos2; 2] {
+    [pixel(app, 1.0, 1.0), pixel(app, 3.0, 3.0)]
+}
+
+/// silx resets the zoom only when the images are set (CompareImages.py:472,
+/// 493, 514); every redraw adds with `resetzoom=False` (:625-638).
+#[test]
+fn only_new_images_reset_the_zoom() {
+    let (app, mut harness) = harness_with(two_8x8);
+    let home = view_of(&app);
+    let (p0, p1) = (pixel(&app, 0.5, 0.5), pixel(&app, 3.5, 3.5));
+    drag(&mut harness, p0, p1);
+    let zoomed = view_of(&app);
+    assert_ne!(zoomed, home, "the rubber band must zoom");
+
+    // Separator drag, inside the zoomed view.
+    app.borrow_mut().set_vline_split(0.25);
+    harness.step();
+    let (p0, p1) = (pixel(&app, 2.0, 2.0), pixel(&app, 3.0, 2.0));
+    drag(&mut harness, p0, p1);
+    assert!(app.borrow().vline_split() > 0.3, "separator must move");
+    assert_eq!(view_of(&app), zoomed, "separator drag");
+
+    for mode in [
+        CompareMode::SplitHorizontal,
+        CompareMode::Subtract,
+        CompareMode::OnlyA,
+        CompareMode::HalfHalf,
+    ] {
+        app.borrow_mut().set_mode(mode);
+        harness.step();
+        harness.step();
+        assert_eq!(view_of(&app), zoomed, "{mode:?}");
+    }
+    app.borrow_mut().set_alignment(CompareAlignment::Center);
+    app.borrow_mut().set_keypoints_visible(true);
+    harness.step();
+    harness.step();
+    assert_eq!(view_of(&app), zoomed, "alignment and keypoints");
+
+    app.borrow_mut().set_image2((8, 8), &[0.5; 64]).unwrap();
+    harness.step();
+    harness.step();
+    assert_eq!(view_of(&app), home, "setImage2 resets");
+
+    // silx `setAutoResetZoom(False)` keeps the view across new images too.
+    app.borrow_mut().set_auto_reset_zoom(false);
+    let (p0, p1) = (pixel(&app, 0.5, 0.5), pixel(&app, 3.5, 3.5));
+    drag(&mut harness, p0, p1);
+    let zoomed = view_of(&app);
+    app.borrow_mut().set_image1((8, 8), &[0.1; 64]).unwrap();
+    harness.step();
+    harness.step();
+    assert_eq!(view_of(&app), zoomed, "auto reset zoom off");
+}
+
+fn opaque(pixels: &[[u8; 4]]) -> usize {
+    pixels.iter().filter(|p| p[3] == 255).count()
+}
+
+/// A missing image is empty, not black (CompareImages.py:536-547): a split
+/// shows image B alone, and the range is the present image's
+/// (tools/compare/core.py:166-183).
+#[test]
+fn image_b_alone_is_shown_and_sets_the_range() {
+    let b: Vec<f32> = (0..64).map(|i| 100.0 + i as f32).collect();
+    let (app, mut harness) = harness_with(|v| {
+        v.set_image2((8, 8), &b).unwrap();
+    });
+    assert!(app.borrow().has_composite());
+    let (pixels, w, h) = app.borrow().displayed_rgba();
+    assert_eq!((w, h, opaque(&pixels)), (8, 8, 64));
+    // The gray autoscale spans 100..163, with no zero pulling it down.
+    assert_eq!(pixels[0], [0, 0, 0, 255]);
+    assert_eq!(pixels[63], [255, 255, 255, 255]);
+
+    app.borrow_mut().set_mode(CompareMode::RedBlueGray);
+    harness.step();
+    let (pixels, ..) = app.borrow().displayed_rgba();
+    assert_eq!(
+        pixels[63],
+        [0, 127, 255, 255],
+        "missing A is zero intensity"
+    );
+
+    app.borrow_mut().set_mode(CompareMode::OnlyA);
+    harness.step();
+    assert_eq!(opaque(&app.borrow().displayed_rgba().0), 0);
+}
+
+/// With A alone the half left of the separator shows it and the rest is
+/// empty (CompareImages.py:422-433); A − B is A itself (:766-769).
+#[test]
+fn image_a_alone_leaves_the_b_half_empty() {
+    let a: Vec<f32> = (0..64).map(|i| 100.0 + i as f32).collect();
+    let (app, mut harness) = harness_with(|v| {
+        v.set_image1((8, 8), &a).unwrap();
+    });
+    let (pixels, ..) = app.borrow().displayed_rgba();
+    assert_eq!(opaque(&pixels), 32);
+    assert_eq!(pixels[3][3], 255);
+    assert_eq!(pixels[4][3], 0);
+
+    app.borrow_mut().set_mode(CompareMode::Subtract);
+    harness.step();
+    assert_eq!(opaque(&app.borrow().displayed_rgba().0), 64);
+}
+
+/// silx aligns only when both images exist (CompareImages.py:536-547), so
+/// AUTO with one image is not a failed registration.
+#[test]
+fn auto_alignment_survives_a_single_image() {
+    let (app, _harness) = harness_with(|v| {
+        v.set_alignment(CompareAlignment::Auto);
+        v.set_image1((8, 8), &[0.5; 64]).unwrap();
+    });
+    assert_eq!(app.borrow().alignment(), CompareAlignment::Auto);
+}
+
+/// The separator moves over whole pixels inside image A
+/// (silx `__separatorConstraint`, CompareImages.py:381-395).
+#[test]
+fn the_dragged_separator_snaps_to_whole_pixels() {
+    let (app, mut harness) = harness_with(two_8x8);
+    let (p0, p1) = (pixel(&app, 4.0, 4.0), pixel(&app, 6.4, 4.0));
+    drag(&mut harness, p0, p1);
+    assert_eq!(app.borrow().vline_split(), 0.75);
+
+    app.borrow_mut().set_mode(CompareMode::SplitHorizontal);
+    harness.step();
+    harness.step();
+    let (p0, p1) = (pixel(&app, 4.0, 4.0), pixel(&app, 4.0, 2.7));
+    drag(&mut harness, p0, p1);
+    assert_eq!(app.borrow().hline_split(), 0.25);
+}

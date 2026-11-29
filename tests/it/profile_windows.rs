@@ -76,8 +76,8 @@ fn harness() -> (Rc<RefCell<App>>, Harness<'static>) {
 #[test]
 fn a_new_window_opens_where_the_last_closed_one_was() {
     let (app, mut h) = harness();
-    let at = egui::pos2(300.0, 120.0);
-    app.borrow_mut().windows.set_previous_position(Some(at));
+    let at = egui::Rect::from_min_size(egui::pos2(300.0, 120.0), egui::vec2(500.0, 400.0));
+    app.borrow_mut().windows.set_previous_geometry(Some(at));
     let cross = app
         .borrow_mut()
         .manager
@@ -89,15 +89,15 @@ fn a_new_window_opens_where_the_last_closed_one_was() {
     // placed afresh.
     let at_count = lines
         .iter()
-        .filter(|l| app.borrow().windows.window_position(**l) == Some(at))
+        .filter(|l| app.borrow().windows.window_geometry(**l) == Some(at))
         .count();
     assert_eq!(at_count, 1);
-    assert_eq!(app.borrow().windows.previous_position(), None);
-    // Closing the ROI closes its windows and remembers their position.
+    assert_eq!(app.borrow().windows.previous_geometry(), None);
+    // Closing the ROI closes its windows and remembers their geometry.
     app.borrow_mut().manager.remove_roi(cross);
     h.run();
     assert!(app.borrow().windows.rois().is_empty());
-    assert_eq!(app.borrow().windows.previous_position(), Some(at));
+    assert_eq!(app.borrow().windows.previous_geometry(), Some(at));
 }
 
 #[test]
@@ -139,7 +139,7 @@ fn a_window_outlives_its_item_and_shows_the_profile_again() {
 #[test]
 fn a_2d_stack_profile_window_opens_where_the_last_closed_one_was() {
     let (app, mut h) = harness();
-    let at = egui::pos2(210.0, 90.0);
+    let at = egui::Rect::from_min_size(egui::pos2(210.0, 90.0), egui::vec2(300.0, 200.0));
     let id = {
         let mut a = app.borrow_mut();
         a.manager.set_item(Some(ProfileItem::Stack(StackItem {
@@ -151,7 +151,7 @@ fn a_2d_stack_profile_window_opens_where_the_last_closed_one_was() {
             scale: (2.0, 3.0),
             colormap: Colormap::viridis(0.0, 30.0),
         })));
-        a.windows.set_previous_position(Some(at));
+        a.windows.set_previous_geometry(Some(at));
         let id = a.manager.add_roi(
             ManagedKind::Roi(ProfileRoiKind::StackHLine),
             ManagedGeometry::Position(29.0),
@@ -160,7 +160,7 @@ fn a_2d_stack_profile_window_opens_where_the_last_closed_one_was() {
         id
     };
     h.run();
-    assert_eq!(app.borrow().windows.window_position(id), Some(at));
+    assert_eq!(app.borrow().windows.window_geometry(id), Some(at));
 }
 
 #[test]

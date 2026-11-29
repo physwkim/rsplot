@@ -578,16 +578,7 @@ impl PrintPreviewToolButton {
     /// this button's geometry and show the preview. A geometry the page does
     /// not fit shows the warning instead.
     pub fn send_plot(&mut self, plot: &crate::widget::high_level::PlotWidget) {
-        let size = plot.plot_bounds_in_pixels().map_or(
-            crate::widget::high_level::DEFAULT_SAVE_SIZE,
-            |r| {
-                (
-                    r.width().round().max(1.0) as u32,
-                    r.height().round().max(1.0) as u32,
-                )
-            },
-        );
-        let (w, h, rgba) = match plot.grab_rgba(size) {
+        let (w, h, rgba) = match plot.grab_rgba(plot.snapshot_size()) {
             Ok(img) => img,
             Err(e) => {
                 self.warning = Some((GRAB_FAILED, format!("Unable to grab the plot: {e}")));

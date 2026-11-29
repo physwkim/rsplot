@@ -3,6 +3,7 @@
 use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{ComplexDisplayedData, ComplexMode, PlotWidget};
+use std::f64::consts::PI;
 
 fn plot() -> PlotWidget {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
@@ -84,4 +85,32 @@ fn a_complex_colormap_is_edited_in_place_across_its_sharing_modes() {
         }
     )));
     assert!(!plot.edit_complex_colormap(9999, ComplexMode::Real, |_| {}));
+}
+
+/// silx `ColorBarWidget._activeImageChanged` takes the item's `getColormap`:
+/// in the two phase colour modes that is the hsv colormap over `[-pi, pi]`.
+#[test]
+fn a_phase_colour_mode_shows_the_phase_colorbar() {
+    let mut plot = plot();
+    let h = plot.add_complex_image(2, 2, &DATA).unwrap();
+    for mode in [
+        ComplexMode::AmplitudePhase,
+        ComplexMode::Log10AmplitudePhase,
+    ] {
+        assert!(plot.set_complex_mode(h, mode));
+        assert!(!plot.colorbar_is_empty(), "{mode:?}");
+        let bar = plot.colorbar_colormap().expect("phase colorbar");
+        assert_eq!(
+            (&bar.lut, bar.vmin, bar.vmax),
+            (&phase_lut(), -PI, PI),
+            "{mode:?}"
+        );
+    }
+    // Back to a scalar mode the bar follows the image again.
+    assert!(plot.set_complex_mode(h, ComplexMode::Absolute));
+    assert_eq!(plot.colorbar_colormap().unwrap().vmax, 5.0);
+}
+
+fn phase_lut() -> Vec<[u8; 4]> {
+    rsplot::Colormap::new(rsplot::ColormapName::Hsv, 0.0, 1.0).lut
 }

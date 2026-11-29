@@ -4,7 +4,7 @@
 use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::{self, Pos2};
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{Marker, PlotEvent, PlotInteractionMode, PlotWidget, YAxis};
+use rsplot::{ItemChangedType, Marker, PlotEvent, PlotInteractionMode, PlotWidget, YAxis};
 
 fn frame(ctx: &egui::Context, plot: &mut PlotWidget, time: f64, events: Vec<egui::Event>) {
     let raw = egui::RawInput {
@@ -111,4 +111,44 @@ fn marker_moved_carries_the_cursor_of_a_drag_and_none_for_a_programmatic_move() 
         )),
         "{moved:?}"
     );
+}
+
+#[test]
+fn a_marker_drag_reports_each_position_change() {
+    // silx `MarkerBase.setPosition`: `_updated(POSITION)` on every move that
+    // changes the position, none while the constraint holds it.
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = PlotWidget::new(&rs, 0);
+    plot.set_interaction_mode(PlotInteractionMode::Select);
+    let mut marker = Marker::vline(5.0);
+    marker.is_draggable = true;
+    let h = plot.add_marker_data(&marker);
+    plot.set_graph_x_limits(0.0, 10.0);
+    plot.set_graph_y_limits(0.0, 10.0, YAxis::Left);
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut plot, 0.0, vec![]);
+    frame(&ctx, &mut plot, 0.05, vec![]);
+    let at = |x, y| plot.data_to_pixel(x, y, YAxis::Left).unwrap();
+    let from = at(5.0, 5.0);
+    // Two x moves, then one along the line only.
+    let path = [at(6.0, 5.0), at(7.0, 5.0), at(7.0, 8.0)];
+    frame(&ctx, &mut plot, 0.10, vec![egui::Event::PointerMoved(from)]);
+    frame(&ctx, &mut plot, 0.12, vec![button(from, true)]);
+    plot.drain_events();
+    let mut counts = Vec::new();
+    for (i, pos) in path.into_iter().enumerate() {
+        let time = 0.14 + 0.02 * i as f64;
+        frame(&ctx, &mut plot, time, vec![egui::Event::PointerMoved(pos)]);
+        counts.push(
+            plot.drain_events()
+                .into_iter()
+                .filter(|e| {
+                    matches!(e, PlotEvent::ItemChanged { handle, change: ItemChangedType::Position } if *handle == h)
+                })
+                .count(),
+        );
+    }
+    frame(&ctx, &mut plot, 0.22, vec![button(path[2], false)]);
+    assert_eq!(counts, [1, 1, 0]);
 }

@@ -102,3 +102,72 @@ fn default_color_follows_the_colormap_cursor_color() {
     m.set_default_color_from_cursor_color(false);
     assert_eq!(m.default_color(), [255, 0, 0, 255]);
 }
+
+/// silx `__runnerFinished` (plot/tools/profile/manager.py:858-862): a ROI that
+/// computes nothing keeps its last profile.
+#[test]
+fn a_failed_computation_keeps_the_last_profile() {
+    let (app, mut h) = harness();
+    let line = |end| ManagedGeometry::Segment {
+        start: (1.5, 1.5),
+        end,
+    };
+    let id = app.borrow_mut().profile_manager_mut().add_roi(
+        ManagedKind::Roi(ProfileRoiKind::ImageDirectedLine),
+        line((5.5, 1.5)),
+    );
+    h.step();
+    let drawn = app.borrow().profile_manager().profile(id).cloned();
+    assert!(drawn.is_some());
+    app.borrow_mut()
+        .profile_manager_mut()
+        .set_geometry(id, line((1.5, 1.5)));
+    h.step();
+    h.step();
+    assert_eq!(app.borrow().profile_manager().profile(id).cloned(), drawn);
+}
+
+/// silx `createProfile` titles the band by `min(area)` and `max(area) - 1`
+/// (plot/tools/profile/core.py:380-402).
+#[test]
+fn a_negative_scale_titles_the_row_by_its_lower_edge() {
+    let (app, mut h) = harness();
+    let handle = app.borrow().active_image_handle().expect("an image");
+    let data: Vec<f32> = (0..48).map(|i| i as f32).collect();
+    let mut spec = ImageSpec::scalar(8, 6, &data, Colormap::viridis(0.0, 47.0));
+    spec.origin = (0.0, 10.0);
+    spec.scale = (1.0, -1.0);
+    assert!(app.borrow_mut().update_image_spec(handle, spec));
+    h.step();
+    let id = app.borrow_mut().profile_manager_mut().add_roi(
+        ManagedKind::Roi(ProfileRoiKind::ImageHLine),
+        ManagedGeometry::Position(7.5),
+    );
+    h.step();
+    match app.borrow().profile_manager().profile(id) {
+        Some(ProfileData::Curve(c)) => assert_eq!(c.title, "Rows = 7; width = 1"),
+        other => panic!("a curve, got {other:?}"),
+    }
+}
+
+/// silx `_alignedPartialProfile` (plot/tools/profile/core.py:316-325) takes
+/// `numpy.mean` of no rows: a line beside the image reads NaN, not zero.
+#[test]
+fn an_aligned_line_beside_the_image_profiles_to_nan() {
+    let (app, mut h) = harness();
+    let id = app.borrow_mut().profile_manager_mut().add_roi(
+        ManagedKind::Roi(ProfileRoiKind::ImageLine),
+        ManagedGeometry::Segment {
+            start: (1.0, 10.5),
+            end: (5.0, 10.5),
+        },
+    );
+    h.step();
+    match app.borrow().profile_manager().profile(id) {
+        Some(ProfileData::Curve(c)) => {
+            assert!(!c.profile.is_empty());
+            assert!(c.profile.iter().all(|v| v.is_nan()), "{:?}", c.profile);
+        }
+        other => panic!("a curve, got {other:?}"),
+    }
+}

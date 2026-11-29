@@ -1,6 +1,6 @@
 //! silx's OpenGL backend scissors the overlay to the plot area and draws a
-//! marker or shape line with `GL_LINE_SMOOTH` at `width / 72 * dpi` device px,
-//! centred on the boundary of the truncated device pixel, so its edge pixels
+//! marker or shape line with `GL_LINE_SMOOTH` at `width / 72 * dpi` device px
+//! (drawn to 1/8 px, at least 0.5, in 16 coverage steps), centred on the boundary of the truncated device pixel, so its edge pixels
 //! carry partial coverage (`GLPlotCurve.py:457, 490`, `GLPlotFrame.dataToPixel`).
 //! Needs a GPU (real or software).
 
@@ -86,8 +86,8 @@ fn shoot_with(add: impl FnOnce(&mut PlotWidget)) -> Shot {
 
 const RED: Color32 = Color32::RED;
 
-/// 1 pt is 1.33 px at 96 dpi: it covers 0.67 of the pixel either side of the
-/// truncated pixel's left (top) edge `e`.
+/// 1 pt is 1.33 px at 96 dpi, drawn as 1.375: it covers 11/16 of the pixel
+/// either side of the truncated pixel's left (top) edge `e`, shown as 189/255.
 #[test]
 fn a_vline_straddles_the_truncated_pixel_edge() {
     let s = shoot(&[Marker::vline(0.375).with_color(RED)]);
@@ -101,7 +101,7 @@ fn a_vline_straddles_the_truncated_pixel_edge() {
     let row = s.area.center().y as usize;
     for x in [e - 1, e] {
         assert!(
-            (s.cover(x, row) - 0.667).abs() < 0.05,
+            (s.cover(x, row) - 0.741).abs() < 0.05,
             "{x}: {:?}",
             s.px(x, row)
         );
@@ -122,7 +122,7 @@ fn an_hline_straddles_the_truncated_pixel_edge() {
     let col = s.area.center().x as usize;
     for y in [e - 1, e] {
         assert!(
-            (s.cover(col, y) - 0.667).abs() < 0.05,
+            (s.cover(col, y) - 0.741).abs() < 0.05,
             "{y}: {:?}",
             s.px(col, y)
         );
@@ -288,12 +288,12 @@ fn an_even_width_shape_line_is_centred_on_the_pixel_edge() {
     assert!(c[2..6].iter().all(|&v| v > 0.95), "{c:?}");
 }
 
-/// 0.2 pt is 0.27 device px: GL_LINE_SMOOTH keeps it at its partial coverage.
+/// 0.2 pt is 0.27 device px, drawn at the 0.5 px minimum: 4/16 of each side.
 #[test]
 fn a_sub_pixel_width_shape_line_keeps_its_partial_coverage() {
     let c = shape_columns(0.2);
-    assert_centred(&c, 0.267);
-    assert!(c.iter().all(|&v| v < 0.2), "{c:?}");
+    assert_centred(&c, 0.516);
+    assert!(c.iter().all(|&v| v < 0.3), "{c:?}");
 }
 
 /// The rows are the columns' mirror: GL_LINE_SMOOTH has no flipped-y rule.

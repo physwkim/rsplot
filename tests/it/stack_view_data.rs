@@ -40,15 +40,27 @@ fn get_data_flattens_frames_as_frames_height_width() {
     assert_eq!(data[6..], [1.0; 6]);
 }
 
+/// silx `getColormapRange` (colors.py:702-723): only an autoscale bound is
+/// read from the stack, a fixed one stays.
 #[test]
-fn scale_colormap_range_to_stack_pins_the_stack_range() {
+fn scale_colormap_range_to_stack_pins_the_autoscale_bounds_only() {
     let mut v = view();
     let data: Vec<f32> = (0..24).map(|i| i as f32).collect();
-    v.set_volume(data, [2, 3, 4], Colormap::viridis(0.0, 1.0))
-        .unwrap();
+    let mut colormap = Colormap::viridis(0.0, 1.0);
+    colormap.vmin_auto = true;
+    colormap.vmax_auto = true;
+    v.set_volume(data, [2, 3, 4], colormap.clone()).unwrap();
     v.scale_colormap_range_to_stack();
     let cm = v.colormap();
     assert_eq!((cm.vmin, cm.vmax), (0.0, 23.0));
+    assert!(!cm.vmin_auto && !cm.vmax_auto);
+
+    colormap.vmax_auto = false;
+    colormap.vmax = 100.0;
+    v.set_colormap(colormap);
+    v.scale_colormap_range_to_stack();
+    let cm = v.colormap();
+    assert_eq!((cm.vmin, cm.vmax), (0.0, 100.0));
 }
 
 #[test]
@@ -116,11 +128,13 @@ fn stack_and_frame_changes_are_reported_once_each() {
         v.drain_stack_events(),
         vec![StackViewEvent::FrameChanged(1)]
     );
-    // A perspective change reloads the stack and resets the frame to 0.
+    // A perspective change reloads the stack and resets the frame to 0,
+    // reported by the browser reset and again by silx `setPerspective`.
     v.set_perspective(rsplot::StackPerspective::Axis1);
     assert_eq!(
         v.drain_stack_events(),
         vec![
+            StackViewEvent::FrameChanged(0),
             StackViewEvent::FrameChanged(0),
             StackViewEvent::PlaneSelectionChanged(rsplot::StackPerspective::Axis1),
             StackViewEvent::StackChanged(24)
@@ -161,10 +175,12 @@ fn set_volume_with_applies_perspective_and_calibrations_in_one_load() {
     assert_eq!(v.perspective(), StackPerspective::Axis2);
     assert_eq!(v.calibrations()[2], cal[2]);
     assert_eq!(v.frame_count(), 4);
-    // One load reports one stack change, not one per applied option.
+    // One load reports one stack change, not one per applied option, after the
+    // plane's own signals (silx `setStack` calls `setPerspective` first).
     assert_eq!(
         v.drain_stack_events(),
         vec![
+            StackViewEvent::FrameChanged(0),
             StackViewEvent::PlaneSelectionChanged(StackPerspective::Axis2),
             StackViewEvent::StackChanged(24)
         ]
@@ -172,7 +188,7 @@ fn set_volume_with_applies_perspective_and_calibrations_in_one_load() {
 }
 
 #[test]
-fn set_volume_with_none_keeps_the_current_perspective_and_calibrations() {
+fn set_volume_with_none_keeps_the_current_perspective() {
     use rsplot::StackPerspective;
     let mut v = loaded();
     v.set_perspective(StackPerspective::Axis1);
@@ -240,11 +256,13 @@ fn set_stack_with_applies_perspective_calibrations_and_reset_in_one_load() {
     assert_eq!(
         v.drain_stack_events(),
         vec![
+            StackViewEvent::FrameChanged(0),
             StackViewEvent::PlaneSelectionChanged(StackPerspective::Axis1),
             StackViewEvent::StackChanged(12)
         ]
     );
-    // None keeps what is set.
+    // silx `setStack` (StackView.py:472-475): no perspective keeps the current
+    // one, no calibrations uncalibrates.
     v.set_stack_with(
         (3, 2),
         vec![vec![0.0; 6]],
@@ -255,7 +273,7 @@ fn set_stack_with_applies_perspective_calibrations_and_reset_in_one_load() {
     )
     .unwrap();
     assert_eq!(v.perspective(), StackPerspective::Axis1);
-    assert_eq!(v.calibrations()[0], cal[0]);
+    assert_eq!(v.calibrations(), &[Calibration::None; 3]);
 }
 
 #[test]
@@ -376,6 +394,17 @@ fn current_view_returns_the_stack_with_the_image_parameters() {
     assert!(!cv.selectable && !cv.draggable && cv.info.is_none());
 }
 
+/// silx `getColormap` is the plot default (StackView.py:886-897): gray,
+/// autoscaled, until one is set.
+#[test]
+fn a_new_stack_view_has_the_plot_default_colormap() {
+    let v = view();
+    let gray = Colormap::autoscale(rsplot::ColormapName::Gray);
+    assert!(v.colormap().eq_silx(&gray));
+    let bar = v.colorbar_colormap().expect("the bar shows it");
+    assert!(bar.eq_silx(&gray));
+}
+
 #[test]
 fn set_colormap_also_sets_the_plot_default_colormap() {
     let mut v = view();
@@ -466,6 +495,23 @@ fn naming_the_stack_leaves_the_title_until_the_next_update() {
     v.set_frame(1);
     frame(&mut v, 0.2);
     assert_eq!(v.graph_title(), Some("scan z=1"));
+}
+
+/// silx calls `_updateTitle` on a stack, plane, frame or callback change only
+/// (StackView.py:392,463,625,834).
+#[test]
+fn a_redraw_leaves_a_title_set_on_the_plot() {
+    let mut v = loaded();
+    frame(&mut v, 0.0);
+    v.set_graph_title("mine");
+    v.set_colormap(Colormap::viridis(0.0, 2.0));
+    frame(&mut v, 0.1);
+    v.set_aggregation(rsplot::AggregationMode::Max);
+    frame(&mut v, 0.2);
+    assert_eq!(v.graph_title(), Some("mine"));
+    v.set_frame(1);
+    frame(&mut v, 0.3);
+    assert_eq!(v.graph_title(), Some("Image z=1"));
 }
 
 /// silx `StackView` never turns `keepDataAspectRatio` on: the image fills the

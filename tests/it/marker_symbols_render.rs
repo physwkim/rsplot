@@ -20,7 +20,7 @@ use egui_kittest::Harness;
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui::{self, Color32, Pos2};
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{PlotWidget, Symbol, YAxis};
+use rsplot::{CurveSpec, LineStyle, Marker, PlotWidget, Symbol, YAxis};
 
 const W: usize = 400;
 const H: usize = 300;
@@ -126,5 +126,145 @@ fn newly_catalogued_marker_symbols_render_geometry() {
     assert!(
         !is_red(empty),
         "the data area away from any marker must be background, not red: empty={empty:?}"
+    );
+}
+
+const SILX_SYMBOLS: [Symbol; 19] = [
+    Symbol::Circle,
+    Symbol::Square,
+    Symbol::Diamond,
+    Symbol::Point,
+    Symbol::Pixel,
+    Symbol::Plus,
+    Symbol::Cross,
+    Symbol::VerticalLine,
+    Symbol::HorizontalLine,
+    Symbol::TickLeft,
+    Symbol::TickRight,
+    Symbol::TickUp,
+    Symbol::TickDown,
+    Symbol::CaretLeft,
+    Symbol::CaretRight,
+    Symbol::CaretUp,
+    Symbol::CaretDown,
+    Symbol::Heart,
+    Symbol::Triangle,
+];
+
+/// For each of [`SILX_SYMBOLS`], the green coverage lost in the 32 device px
+/// square around its grid point, where `add` draws it. `add` gets the data
+/// position of a point given in device px from the grid point.
+fn symbol_patches(
+    ppp: f32,
+    add: impl Fn(&mut PlotWidget, Symbol, &dyn Fn(f32, f32) -> (f64, f64)),
+) -> Vec<Vec<u8>> {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = PlotWidget::new(&rs, 0);
+    plot.set_show_colorbar(false);
+    plot.set_graph_grid(false);
+    plot.set_auto_reset_zoom(false);
+    plot.set_graph_x_limits(0.0, 1.0);
+    plot.set_graph_y_limits(0.0, 1.0, YAxis::Left);
+    let app = Rc::new(RefCell::new(plot));
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(W as f32, H as f32))
+        .with_pixels_per_point(ppp)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            app_ui.borrow_mut().show(ui);
+        });
+    harness.step();
+    harness.step();
+    let (lo, hi) = {
+        let plot = app.borrow();
+        let at = |x, y| plot.data_to_pixel(x, y, YAxis::Left).unwrap();
+        (at(0.0, 0.0), at(1.0, 1.0))
+    };
+    // Grid points on whole screen points, 40 points apart.
+    let grid = |i: usize| (100.0 + 40.0 * (i % 5) as f32, 60.0 + 40.0 * (i / 5) as f32);
+    for (i, &symbol) in SILX_SYMBOLS.iter().enumerate() {
+        let (gx, gy) = grid(i);
+        let data = move |dx: f32, dy: f32| {
+            (
+                f64::from((gx + dx / ppp - lo.x) / (hi.x - lo.x)),
+                f64::from((gy + dy / ppp - lo.y) / (hi.y - lo.y)),
+            )
+        };
+        add(&mut app.borrow_mut(), symbol, &data);
+    }
+    harness.step();
+    harness.step();
+    let image = harness.render().expect("headless wgpu render");
+    let (raw, width) = (image.as_raw(), image.width() as usize);
+    (0..SILX_SYMBOLS.len())
+        .map(|i| {
+            let (gx, gy) = grid(i);
+            let (cx, cy) = ((gx * ppp) as usize, (gy * ppp) as usize);
+            (cy - 16..cy + 16)
+                .flat_map(|r| (cx - 16..cx + 16).map(move |c| (r * width + c) * 4))
+                .map(|p| raw[p].saturating_sub(raw[p + 1]))
+                .collect()
+        })
+        .collect()
+}
+
+/// Whether the pixel at `(col, row)` of a patch sits exactly on the symbol's
+/// `> 0.5` or `< -0.5` threshold, where the side taken is the driver's
+/// interpolation rounding.
+fn on_threshold(symbol: Symbol, col: usize, row: usize) -> bool {
+    // Index 16 is centred half a pixel past the grid point, 15 half before.
+    match symbol {
+        Symbol::TickLeft | Symbol::CaretLeft | Symbol::CaretRight => col == 16,
+        Symbol::TickRight => col == 15,
+        Symbol::TickUp | Symbol::CaretUp | Symbol::CaretDown => row == 16,
+        Symbol::TickDown => row == 15,
+        _ => false,
+    }
+}
+
+/// silx draws curve symbols and point markers with one program (`Points2D`,
+/// BackendOpenGL.py:744), so the painter covers the pixels the marker shader
+/// does. The marker's position truncates to the pixel boundary the curve vertex
+/// is given (GLPlotFrame.py:758).
+#[test]
+fn a_point_marker_covers_the_pixels_a_curve_symbol_does() {
+    let mut off = Vec::new();
+    for ppp in [1.0, 2.0] {
+        for size in [7.0, 10.0] {
+            let curves = symbol_patches(ppp, |plot, symbol, data| {
+                let (x, y) = data(0.0, 0.0);
+                let (xs, ys) = ([x], [y]);
+                let mut spec = CurveSpec::new(&xs, &ys, Color32::RED);
+                spec.line_style = LineStyle::None;
+                spec.symbol = Some(symbol);
+                spec.symbol_size = size;
+                plot.add_curve_spec(spec);
+            });
+            let markers = symbol_patches(ppp, |plot, symbol, data| {
+                let (x, y) = data(0.3, 0.3);
+                plot.add_marker_data(
+                    &Marker::point(x, y)
+                        .with_color(Color32::RED)
+                        .with_symbol(symbol)
+                        .with_symbol_size(size),
+                );
+            });
+            for ((symbol, curve), marker) in SILX_SYMBOLS.iter().zip(&curves).zip(&markers) {
+                assert!(curve.iter().any(|&c| c > 100), "{symbol:?} drew nothing");
+                let worst = (0..curve.len())
+                    .filter(|&i| !on_threshold(*symbol, i % 32, i / 32))
+                    .map(|i| curve[i].abs_diff(marker[i]))
+                    .max();
+                if worst > Some(3) {
+                    off.push((ppp, size, symbol, worst.unwrap()));
+                }
+            }
+        }
+    }
+    assert!(
+        off.is_empty(),
+        "(ppp, pt, symbol, worst difference) {off:?}"
     );
 }

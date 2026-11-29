@@ -11,11 +11,20 @@ use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_set
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::widget::mask_tools::MaskTool;
-use rsplot::{Colormap, ColormapName, ImageSpec, Plot2D, YAxis};
+use rsplot::{Colormap, ColormapName, ImageSpec, Plot2D, PlotInteractionMode, YAxis};
 
 const W: usize = 10;
 
 fn shown() -> (Rc<RefCell<Plot2D>>, Harness<'static>) {
+    shown_by(500.0, |p, ui| {
+        p.show(ui);
+    })
+}
+
+fn shown_by(
+    width: f32,
+    show: fn(&mut Plot2D, &mut egui::Ui),
+) -> (Rc<RefCell<Plot2D>>, Harness<'static>) {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let mut plot = Plot2D::new(&rs, 0);
@@ -36,11 +45,11 @@ fn shown() -> (Rc<RefCell<Plot2D>>, Harness<'static>) {
     let app = Rc::new(RefCell::new(plot));
     let app_ui = app.clone();
     let mut harness = Harness::builder()
-        .with_size(egui::vec2(500.0, 400.0))
+        .with_size(egui::vec2(width, 400.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
         .build_ui(move |ui| {
-            app_ui.borrow_mut().show(ui);
+            show(&mut app_ui.borrow_mut(), ui);
         });
     harness.step();
     harness.step();
@@ -81,17 +90,27 @@ fn pencil_stroke_lands_on_the_pixel_under_the_cursor() {
     assert_eq!(p.mask().mask.iter().filter(|&&m| m != 0).count(), 1);
 }
 
-#[test]
-fn selection_button_rectangle_rescales_the_colormap_to_the_drawn_area() {
-    let (app, mut h) = shown();
-    {
-        let mut p = app.borrow_mut();
-        p.colormap_dialog_mut().selecting = true;
-    }
+fn selecting() -> (Rc<RefCell<Plot2D>>, Harness<'static>) {
+    // The toolbar host draws the dialog; wide enough to leave the area free.
+    let (app, mut h) = shown_by(1600.0, |p, ui| {
+        p.show_with_toolbar(ui);
+    });
+    app.borrow_mut().set_colormap_dialog_open(true);
     h.step();
-    // Rectangle over columns 2..4 and rows 1..3 of the image.
-    let a = px(&app.borrow(), 104.5, 203.5);
-    let b = px(&app.borrow(), 108.5, 209.5);
+    h.step();
+    app.borrow_mut().colormap_dialog_mut().selecting = true;
+    h.step();
+    (app, h)
+}
+
+fn draw_rectangle(
+    app: &Rc<RefCell<Plot2D>>,
+    h: &mut Harness<'static>,
+    from: (f64, f64),
+    to: (f64, f64),
+) {
+    let a = px(&app.borrow(), from.0, from.1);
+    let b = px(&app.borrow(), to.0, to.1);
     h.hover_at(a);
     h.step();
     h.drag_at(a);
@@ -105,15 +124,60 @@ fn selection_button_rectangle_rescales_the_colormap_to_the_drawn_area() {
     h.drop_at(b);
     h.step();
     h.step();
+}
+
+fn range(p: &Plot2D) -> (f64, f64) {
+    (p.colormap_dialog().vmin, p.colormap_dialog().vmax)
+}
+
+/// silx `__roiFinalized` (dialog/ColormapDialog.py:1920-1926) removes the
+/// rectangle and leaves the ROI manager drawing.
+#[test]
+fn selection_button_rectangle_rescales_the_colormap_to_the_drawn_area() {
+    let (app, mut h) = selecting();
+    // Columns 2..4 and rows 1..3 of the image: cols 2..5 x rows 1..4 hold
+    // 12..=34.
+    draw_rectangle(&app, &mut h, (104.5, 203.5), (108.5, 209.5));
+    {
+        let p = app.borrow();
+        assert!(p.colormap_dialog().selecting, "still drawing");
+        assert!(
+            p.rois().is_empty(),
+            "the selection rectangle leaves no ROI behind"
+        );
+        assert_eq!(range(&p), (12.0, 34.0));
+        // silx `__roiFinalized` sets the colormap's range: the image recolours.
+        let shown = p.colorbar_colormap().expect("image colormap");
+        assert_eq!((shown.vmin, shown.vmax), (12.0, 34.0));
+    }
+    // A second rectangle, over columns 6..8 and rows 5..7: 56..=78.
+    draw_rectangle(&app, &mut h, (112.5, 215.5), (116.5, 221.5));
+    assert_eq!(range(&app.borrow()), (56.0, 78.0));
+}
+
+/// silx `hideEvent` (dialog/ColormapDialog.py:1156-1160) unchecks "Selection".
+#[test]
+fn closing_the_dialog_ends_the_selection_draw() {
+    let (app, mut h) = selecting();
+    let armed = app.borrow().interaction_mode();
+    app.borrow_mut().set_colormap_dialog_open(false);
+    h.step();
+    h.step();
     let p = app.borrow();
-    assert!(!p.colormap_dialog().selecting, "selection finished");
-    assert!(
-        p.rois().is_empty(),
-        "the selection rectangle leaves no ROI behind"
-    );
-    // Pixels cols 2..5 x rows 1..4 hold 12..=34.
-    assert_eq!(
-        (p.colormap_dialog().vmin, p.colormap_dialog().vmax),
-        (12.0, 34.0)
-    );
+    assert!(!p.colormap_dialog().selecting);
+    assert_ne!(p.interaction_mode(), armed);
+}
+
+/// silx `__roiInteractiveModeFinished` (dialog/ColormapDialog.py:1917-1918):
+/// another interaction mode unchecks "Selection".
+#[test]
+fn another_interaction_mode_ends_the_selection_draw() {
+    let (app, mut h) = selecting();
+    app.borrow_mut()
+        .set_interaction_mode(PlotInteractionMode::Pan);
+    h.step();
+    h.step();
+    let p = app.borrow();
+    assert!(!p.colormap_dialog().selecting);
+    assert_eq!(p.interaction_mode(), PlotInteractionMode::Pan);
 }

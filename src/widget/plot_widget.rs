@@ -1499,6 +1499,14 @@ fn mode_clicks(mode: PlotInteractionMode) -> bool {
     )
 }
 
+/// Whether a bare move in `mode` announces the marker under it: the modes that
+/// click, plus point and cross ROI creation, which silx runs in select mode
+/// (`tools/roi.py` `_restart`).
+pub(crate) fn mode_hovers_items(mode: PlotInteractionMode) -> bool {
+    use interaction::RoiDrawKind::{Cross, Point};
+    mode_clicks(mode) || matches!(mode, PlotInteractionMode::RoiCreate(Point | Cross))
+}
+
 /// Whether `mode` allows the highest-precedence marker drag (and the marker
 /// hover cursor) to consume the primary drag. Every mode except
 /// [`PlotInteractionMode::MaskDraw`] and [`PlotInteractionMode::RoiCreate`] does;
@@ -2584,6 +2592,13 @@ mod tests {
         captured.expect("ui ran")
     }
 
+    /// Whether `color`, at any coverage, is mostly its channel `channel`.
+    fn tinted(color: egui::Color32, channel: usize) -> bool {
+        let [r, g, b, _] = color.to_array();
+        let c = [r, g, b];
+        (0..3).all(|i| i == channel || c[i] < c[channel] / 8)
+    }
+
     /// Full-width lines of both layers dash from the widget's left edge.
     #[test]
     fn full_width_lines_dash_from_the_widget_edge() {
@@ -2611,18 +2626,26 @@ mod tests {
             left = ui.available_rect_before_wrap().left();
             PlotView::new().show(ui, &mut plot);
         });
-        for color in [blue, green] {
-            let first = out
+        let width = crate::core::items::points_to_px(1.0);
+        let (_, [on, off, ..]) = LineStyle::Dashed.dash_lengths(width).expect("dashed");
+        for channel in [2, 1] {
+            // The left edge of each pixel quad of the line.
+            let columns: Vec<f32> = out
                 .shapes
                 .iter()
                 .filter_map(|s| match &s.shape {
-                    egui::Shape::Path(p) if p.fill == color => {
-                        Some(Rect::from_points(&p.points).left())
-                    }
+                    egui::Shape::Mesh(m) => Some(m),
                     _ => None,
                 })
-                .fold(f32::INFINITY, f32::min);
-            assert_eq!(first, (left - 0.5).ceil(), "{color:?}");
+                .flat_map(|m| m.vertices.as_chunks::<4>().0)
+                .filter(|quad| tinted(quad[0].color, channel))
+                .map(|quad| quad[0].pos.x)
+                .collect();
+            assert!(!columns.is_empty(), "channel {channel}");
+            for x in columns {
+                let phase = (x + 0.5 - left).rem_euclid(on + off);
+                assert!(phase < on, "channel {channel}: dash at {x}");
+            }
         }
     }
 
@@ -2659,6 +2682,9 @@ mod tests {
                     Some("shape")
                 }
                 egui::epaint::Shape::LineSegment { stroke, .. } if stroke.color == blue => {
+                    Some("shape")
+                }
+                egui::epaint::Shape::Mesh(m) if m.vertices.iter().any(|v| tinted(v.color, 2)) => {
                     Some("shape")
                 }
                 _ => None,

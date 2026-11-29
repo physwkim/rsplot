@@ -50,6 +50,15 @@ fn curves(app: &Rc<RefCell<ImageView>>, axis: ImageHistogramAxis) -> usize {
     app.borrow().histogram_plot(axis).get_all_curves().len()
 }
 
+fn legends(app: &Rc<RefCell<ImageView>>, axis: ImageHistogramAxis) -> Vec<String> {
+    let view = app.borrow();
+    let plot = view.histogram_plot(axis);
+    plot.get_all_curves()
+        .into_iter()
+        .map(|h| plot.item_legend(h).unwrap().to_owned())
+        .collect()
+}
+
 fn drag_row(app: &Rc<RefCell<ImageView>>, h: &mut Harness<'static>) {
     let (p0, p1) = {
         let v = app.borrow();
@@ -95,12 +104,12 @@ fn embedded_shows_horizontal_profiles_in_the_side_plot() {
             .rois()
             .is_empty()
     );
-    assert_eq!(
-        curves(&app, ImageHistogramAxis::X),
-        2,
-        "histogram + profile"
-    );
-    assert_eq!(curves(&app, ImageHistogramAxis::Y), 1);
+    assert_eq!(legends(&app, ImageHistogramAxis::X), ["profile"]);
+    assert_eq!(legends(&app, ImageHistogramAxis::Y), ["profilesum"]);
+    app.borrow_mut().set_profile_mode(ProfileMode::None);
+    h.step();
+    h.step();
+    assert_eq!(legends(&app, ImageHistogramAxis::X), ["profilesum"]);
 }
 
 #[test]
@@ -131,7 +140,23 @@ fn switching_behavior_clears_the_profile() {
         .set_profile_window_behavior(ProfileWindowBehavior::Popup);
     h.step();
     assert_eq!(curves(&app, ImageHistogramAxis::X), 1);
-    assert_eq!(app.borrow().profile_mode(), ProfileMode::None);
+    // silx `clearProfile` leaves the interaction mode alone.
+    assert_eq!(app.borrow().profile_mode(), ProfileMode::Horizontal);
+}
+
+#[test]
+fn an_embedded_profile_stays_in_its_side_plot_when_the_tool_changes() {
+    // silx routes by ROI class (ImageView.py:719-724).
+    let (app, mut h) = harness();
+    app.borrow_mut()
+        .set_profile_window_behavior(ProfileWindowBehavior::Embedded);
+    app.borrow_mut().set_profile_mode(ProfileMode::Horizontal);
+    drag_row(&app, &mut h);
+    app.borrow_mut().set_profile_mode(ProfileMode::Vertical);
+    h.step();
+    h.step();
+    assert_eq!(legends(&app, ImageHistogramAxis::X), ["profile"]);
+    assert_eq!(legends(&app, ImageHistogramAxis::Y), ["profilesum"]);
 }
 
 fn rgba_harness(channels: usize) -> (Rc<RefCell<ImageView>>, Harness<'static>) {
@@ -170,4 +195,17 @@ fn rgba_profile_shows_the_channels_and_rgb_leaves_alpha_out() {
         let roi = *windows.rois().first().expect("profile window");
         assert_eq!(windows.curve_legends(roi), expected, "{channels} channels");
     }
+}
+
+/// silx `ProfileImageDirectedLineROI.computeProfile` reads `getValueData`
+/// alone (plot/tools/profile/rois.py:412-470).
+#[test]
+fn rgba_directed_line_profile_has_the_intensity_only() {
+    let (app, mut h) = rgba_harness(4);
+    app.borrow_mut().set_profile_mode(ProfileMode::DirectedLine);
+    drag_row(&app, &mut h);
+    let v = app.borrow();
+    let windows = v.image_plot().profile_windows();
+    let roi = *windows.rois().first().expect("profile window");
+    assert_eq!(windows.curve_legends(roi).len(), 1);
 }

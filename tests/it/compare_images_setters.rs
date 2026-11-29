@@ -121,3 +121,48 @@ fn a_new_compare_images_has_no_colorbar() {
     // silx CompareImages is a plot with no ColorBarWidget.
     assert!(!view().show_colorbar());
 }
+
+#[test]
+fn hidden_modes_leave_the_toolbar_menus() {
+    // silx `setVisibleModes` hides the other actions, shortcuts included.
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use egui_kittest::wgpu::WgpuTestRenderer;
+    use rsplot::egui;
+    use rsplot::{CompareAlignment, CompareMode};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = CompareImages::new(&rs, 0);
+    v.set_visible_modes(&[CompareMode::OnlyB, CompareMode::HalfHalf]);
+    v.set_visible_alignments(&[CompareAlignment::Center, CompareAlignment::Origin]);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(900.0, 400.0))
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui_state(
+            |ui, v: &mut CompareImages| {
+                v.show_toolbar(ui);
+            },
+            v,
+        );
+    h.run();
+    h.key_press(egui::Key::A);
+    h.run();
+    assert_eq!(h.state().mode(), CompareMode::HalfHalf, "A is hidden");
+    h.key_press(egui::Key::B);
+    h.run();
+    assert_eq!(h.state().mode(), CompareMode::OnlyB);
+
+    h.get_by_label("Display the second image only").click();
+    h.run();
+    let shown = |h: &Harness<'_, CompareImages>, text: &str| h.query_all_by_label(text).count();
+    assert_eq!(shown(&h, "Vertical compare mode"), 1);
+    assert_eq!(shown(&h, "Display the first image only"), 0);
+    h.key_press(egui::Key::Escape);
+    h.run();
+
+    h.get_by_label("Align images on their upper-left pixel")
+        .click();
+    h.run();
+    assert_eq!(shown(&h, "Center images"), 1);
+    assert_eq!(shown(&h, "Stretch the second image on the first one"), 0);
+}

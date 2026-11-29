@@ -47,29 +47,39 @@ pub struct ColormapSource<'a> {
     pub pixels: Option<&'a [f64]>,
     /// Width of the image `pixels` come from.
     pub image_width: usize,
+    /// `(x, y)` of each value when `pixels` are a scatter's: "Visible Area" and
+    /// "Selection" then take the points inside the rectangle, not an image grid.
+    pub points: Option<(&'a [f64], &'a [f64])>,
     /// `(min, max)` to autoscale to when `pixels` is `None` (the image's
     /// aggregated stats).
     pub stats_range: Option<(f64, f64)>,
     /// Data rectangle `(x_min, x_max, y_min, y_max)` "Visible Area" scales to.
     pub visible_bounds: Option<(f64, f64, f64, f64)>,
+    /// A number that changes when `pixels` do (silx `ItemChangedType.DATA`):
+    /// the dialog bins and autoscales the data anew.
+    pub revision: u64,
 }
 
 impl<'a> ColormapSource<'a> {
-    /// The source a plot offers: its first image (`pixels` are that image's
-    /// raw pixels, fetched by the caller so they outlive the source).
-    fn from_plot(plot: &Plot2D, pixels: Option<&'a [f64]>) -> Self {
-        let stats = plot
-            .get_all_images()
-            .first()
-            .and_then(|&h| plot.image_stats(h));
+    /// The source a plot offers: the item whose colormap the dialog edits
+    /// (silx `setItem`; `pixels` are its [`Plot2D::item_value_data`], fetched
+    /// by the caller so they outlive the source). A scatter has `points` and no
+    /// `image_width`.
+    fn from_plot(plot: &'a Plot2D, pixels: Option<&'a [f64]>) -> Self {
+        let stats = plot.dialog_item().and_then(|h| plot.image_stats(h));
         Self {
             pixels,
             image_width: stats.as_ref().map_or(0, |s| s.width as usize),
+            points: plot.dialog_item().and_then(|h| plot.scatter_points(h)),
             stats_range: stats
                 .as_ref()
                 .and_then(|s| s.scalar.as_ref())
                 .and_then(|sc| Some((sc.min?, sc.max?))),
             visible_bounds: None,
+            revision: plot
+                .dialog_item()
+                .and_then(|h| plot.item_data_revision(h))
+                .unwrap_or(0),
         }
     }
 }
@@ -132,6 +142,8 @@ pub struct ColormapDialog {
     /// mirroring silx's per-norm `_histogramData` cache instead of rebinning the
     /// whole image every frame.
     histogram_norm: Option<Normalization>,
+    /// [`ColormapSource::revision`] of the last draw.
+    source_revision: u64,
     /// Data set with [`Self::set_data`]; it replaces the plot's active image as
     /// the source of the histogram and of the autoscale (silx `setData`).
     data: Option<Vec<f64>>,
@@ -143,6 +155,12 @@ pub struct ColormapDialog {
     /// open transition and refresh the auto histogram from current image data
     /// on (re)open (silx recomputes on `setData`).
     was_open: bool,
+    /// The NaN colour picker's state; `Color32` is premultiplied and would
+    /// drop the RGB of a transparent [`Self::nan_color`].
+    nan_picker: egui::ecolor::Hsva,
+    /// The last pointer press was on the dialog: an embedded window's
+    /// stand-in for window focus.
+    active: bool,
 
     win: crate::widget::detached::DetachedWindow,
     pub open: bool,
@@ -152,12 +170,21 @@ pub struct ColormapDialog {
     /// What Reset/Cancel revert to: the state when the dialog was opened or
     /// last accepted (silx `_colormapStoredState`).
     stored: Option<Settings>,
+    /// The caller's colormap as [`Self::ui`] last left it; a different one on
+    /// the next frame was changed outside the dialog.
+    host: Option<Colormap>,
+    /// [`Self::follow`] loaded an outside edit that [`Self::ui`] has not drawn.
+    reloaded: bool,
+    /// The plot item whose colormap [`Self::show`] last loaded.
+    item: Option<ItemHandle>,
     /// Geometry of the active image, for the "Fixed scale on" buttons. The
     /// owner of the plot sets it (the plot has no public getter).
     pub image_geometry: ImageGeometry,
     /// "Selection" toggled on: the next rectangle drawn on the plot is passed
     /// to [`Self::finish_selection`] (silx `_roiForColormapManager`).
     pub selecting: bool,
+    /// The finished selection rectangle, applied by the next [`Self::ui`].
+    selection: Option<(f64, f64, f64, f64)>,
     /// The saturation slider's value while it is held (silx tracking off:
     /// the colormap changes on release).
     saturation_drag: Option<u8>,
@@ -168,8 +195,6 @@ pub struct ColormapDialog {
     /// Data area of the histogram plot as last drawn: the strip and the
     /// outline are sized in pixels.
     histogram_area: Option<egui::Rect>,
-    /// The marker whose drag ended this frame, for [`Self::release_bound`].
-    released: Option<Bound>,
 }
 
 /// The editable colormap settings Reset/Cancel restore.
@@ -300,11 +325,13 @@ fn bound_field(
     auto: bool,
     value: f64,
     width: f32,
-) -> (Option<f64>, egui::Rect) {
+) -> (Option<f64>, egui::Response) {
     let id = ui.id().with(("cmap_bound_field", bound as u8));
-    let mut text = ui
-        .data(|d| d.get_temp::<String>(id))
-        .unwrap_or_else(|| crate::widget::profile_window::format_g(value));
+    // Only a text the user edited is kept, and only it is read back: the shown
+    // one is rounded (silx `__textWasEdited`).
+    let edit = ui.data(|d| d.get_temp::<String>(id));
+    let mut edited = edit.is_some();
+    let mut text = edit.unwrap_or_else(|| crate::widget::profile_window::format_g(value));
     // Room for the leading toggle the caller paints over the frame.
     let response = ui
         .scope(|ui| {
@@ -321,21 +348,23 @@ fn bound_field(
             )
         })
         .inner;
-    let rect = response.rect;
+    edited |= response.changed();
     if response.has_focus() {
-        ui.data_mut(|d| d.insert_temp(id, text.clone()));
-        return (None, rect);
+        if edited {
+            ui.data_mut(|d| d.insert_temp(id, text));
+        }
+        return (None, response);
     }
     ui.data_mut(|d| d.remove_temp::<String>(id));
-    if !response.lost_focus() {
-        return (None, rect);
+    if !response.lost_focus() || !edited {
+        return (None, response);
     }
-    let edited = text
+    let committed = text
         .trim()
         .parse::<f64>()
         .ok()
         .filter(|v| v.is_finite() && *v != value);
-    (edited, rect)
+    (committed, response)
 }
 
 /// silx `_BoundaryWidget._autoToggleAction` as `QLineEdit` shows it: a
@@ -407,6 +436,22 @@ pub(crate) fn pixels_in_bounds(
     out
 }
 
+/// Values of the scatter points inside `(xmin, xmax, ymin, ymax)`, edges
+/// included (silx `setColormapRangeFromDataBounds`,
+/// ColormapDialog.py:1518-1525).
+fn values_at_points_in_bounds(
+    values: &[f64],
+    (x, y): (&[f64], &[f64]),
+    (xmin, xmax, ymin, ymax): (f64, f64, f64, f64),
+) -> Vec<f64> {
+    values
+        .iter()
+        .zip(x.iter().zip(y))
+        .filter(|&(_, (x, y))| (xmin..=xmax).contains(x) && (ymin..=ymax).contains(y))
+        .map(|(&value, _)| value)
+        .collect()
+}
+
 impl Default for ColormapDialog {
     fn default() -> Self {
         Self {
@@ -425,10 +470,13 @@ impl Default for ColormapDialog {
             histogram_user_set: false,
             no_real_data: false,
             histogram_norm: None,
+            source_revision: 0,
             data: None,
             display_mode: DisplayMode::default(),
             data_range: None,
             was_open: false,
+            active: false,
+            nan_picker: Default::default(),
             win: crate::widget::detached::DetachedWindow::new(
                 egui::Id::new("colormap_dialog"),
                 egui::vec2(352.0, 499.0),
@@ -436,8 +484,12 @@ impl Default for ColormapDialog {
             open: false,
             modal: false,
             stored: None,
+            host: None,
+            reloaded: false,
+            item: None,
             image_geometry: ImageGeometry::default(),
             selecting: false,
+            selection: None,
             saturation_drag: None,
             dragging: None,
             histogram_plot: {
@@ -446,7 +498,6 @@ impl Default for ColormapDialog {
                 plot
             },
             histogram_area: None,
-            released: None,
         }
     }
 }
@@ -538,11 +589,11 @@ impl ColormapDialog {
         self.vmax_auto = false;
     }
 
-    /// Scale the colormap to the pixels of `plot`'s active image inside the
+    /// Scale the colormap to the pixels of `plot`'s dialog image inside the
     /// data rectangle (silx `setColormapRangeFromDataBounds`). No-op when the
     /// rectangle holds no pixel.
     pub fn scale_to_bounds(&mut self, plot: &Plot2D, bounds: (f64, f64, f64, f64)) -> bool {
-        let pixels = plot.get_image_pixels_raw();
+        let pixels = plot.dialog_item().and_then(|h| plot.item_value_data(h));
         self.scale_to_source_bounds(&ColormapSource::from_plot(plot, pixels.as_deref()), bounds)
     }
 
@@ -555,7 +606,10 @@ impl ColormapDialog {
         let Some(pixels) = source.pixels else {
             return false;
         };
-        let subset = pixels_in_bounds(pixels, source.image_width, &self.image_geometry, bounds);
+        let subset = match source.points {
+            Some(points) => values_at_points_in_bounds(pixels, points, bounds),
+            None => pixels_in_bounds(pixels, source.image_width, &self.image_geometry, bounds),
+        };
         if subset.is_empty() {
             return false;
         }
@@ -564,10 +618,11 @@ impl ColormapDialog {
         true
     }
 
-    /// Finish the "Selection" button: scale to the drawn rectangle and untoggle.
-    pub fn finish_selection(&mut self, plot: &Plot2D, bounds: (f64, f64, f64, f64)) -> bool {
-        self.selecting = false;
-        self.scale_to_bounds(plot, bounds)
+    /// A rectangle drawn with "Selection" on: the next [`Self::ui`] scales its
+    /// source to it and writes the colormap back. The button stays on, as silx
+    /// keeps drawing.
+    pub fn finish_selection(&mut self, bounds: (f64, f64, f64, f64)) {
+        self.selection = Some(bounds);
     }
 
     /// The "Autoscale" button (silx `_AutoScaleButton`): both bounds
@@ -629,15 +684,6 @@ impl ColormapDialog {
                 self.vmax_auto = false;
             }
             Bound::Gamma => self.gamma = gamma_from_marker(value, self.vmin, self.vmax),
-        }
-    }
-
-    /// A histogram drag ended (silx `_histogramRangeMoved`): after moving a
-    /// range marker both bounds are pinned at `shown`, the range displayed
-    /// while dragging. Moving the gamma marker pins nothing.
-    pub(crate) fn release_bound(&mut self, bound: Bound, shown: (f64, f64)) {
-        if bound != Bound::Gamma {
-            self.set_range_pinned(shown.0, shown.1);
         }
     }
 
@@ -763,6 +809,23 @@ impl ColormapDialog {
     /// remembers them as what Reset/Cancel go back to. A lookup table that is
     /// not one of the built-in names keeps the current name.
     pub fn set_colormap(&mut self, cmap: &Colormap) {
+        self.load(cmap);
+        self.host = None;
+        self.store_state();
+    }
+
+    /// A plot host calls this with its live colormap before each draw: show an
+    /// edit made outside the dialog (silx `_applyColormap` on
+    /// `Colormap.sigChanged`).
+    pub(crate) fn follow(&mut self, cmap: &Colormap) {
+        if self.host.as_ref().is_some_and(|c| c != cmap) {
+            self.load(cmap);
+            self.reloaded = true;
+        }
+    }
+
+    /// Show `cmap`'s settings, leaving what Reset goes back to.
+    fn load(&mut self, cmap: &Colormap) {
         self.lut = cmap.lut.clone();
         self.cursor_color = cmap.cursor_color;
         self.vmin = cmap.vmin;
@@ -773,7 +836,19 @@ impl ColormapDialog {
         self.gamma = cmap.gamma;
         self.nan_color = cmap.nan_color;
         self.colormap = cmap.clone();
-        self.store_state();
+    }
+
+    /// A host's check on every draw, closed ones included: whether the dialog
+    /// is open. A draw that finds it closed ends the session, so the next open
+    /// is seen as one.
+    pub(crate) fn poll_open(&mut self) -> bool {
+        if !self.open {
+            self.was_open = false;
+            self.selecting = false;
+            self.selection = None;
+            self.host = None;
+        }
+        self.open
     }
 
     /// Whether the dialog was opened since it last drew (silx `ColormapAction`
@@ -787,16 +862,26 @@ impl ColormapDialog {
     pub fn show(&mut self, ctx: &egui::Context, plot: &mut Plot2D) {
         // silx `ColormapAction`: the dialog opens on the colormap the plot
         // shows (the active item's, else the plot default).
-        if self.opening() {
+        // `ColormapAction._updateColormap`: and again when the active item
+        // changes, which also changes the data.
+        let item = plot.dialog_item();
+        if self.opening() || item != self.item {
             self.set_colormap(&plot.dialog_colormap());
+            self.item = item;
+            if !self.histogram_user_set {
+                self.histogram = None;
+            }
         }
-        let pixels = plot.get_image_pixels_raw();
+        let pixels = plot.dialog_item().and_then(|h| plot.item_value_data(h));
         let mut source = ColormapSource::from_plot(plot, pixels.as_deref());
         let (x0, x1) = plot.get_graph_x_limits();
+        // The rectangle scales need to know where each value is.
         source.visible_bounds = plot
             .get_graph_y_limits(crate::YAxis::Left)
+            .filter(|_| source.image_width > 0 || source.points.is_some())
             .map(|(y0, y1)| (x0.min(x1), x0.max(x1), y0.min(y1), y0.max(y1)));
-        let mut colormap = self.colormap();
+        let mut colormap = plot.dialog_colormap();
+        self.follow(&colormap);
         if self.show_colormap(ctx, &mut colormap, &source) {
             plot.set_dialog_colormap(colormap);
         }
@@ -807,26 +892,63 @@ impl ColormapDialog {
     /// [`Self::with_colormap`]; an edit is written back to `colormap` and the
     /// call returns `true`. `source` supplies the data for the histogram and
     /// autoscale, and the view rectangle for "Visible Area".
+    ///
+    /// Escape rejects; closing the window rejects a modal dialog and accepts a
+    /// non-modal one (silx `closeEvent`, Qt `QDialog`).
     pub fn show_colormap(
         &mut self,
         ctx: &egui::Context,
         colormap: &mut Colormap,
         source: &ColormapSource<'_>,
     ) -> bool {
-        if !self.open {
-            self.was_open = false;
+        if !self.poll_open() {
             return false;
         }
         let pos = self.win.position(ctx);
         let id = self.win.id();
         let size = self.win.size();
+        let embedded = ctx.embed_viewports();
         let mut changed = false;
+        let mut escape = false;
         let signals =
             crate::widget::detached::show_detached(ctx, id, "Colormap Dialog", size, pos, |ui| {
+                // Read before `ui`: an open popup takes the Escape.
+                escape |= self.escape_pressed(ui, embedded);
                 changed |= self.ui(ui, colormap, source);
             });
+        if escape || (signals.close_requested && self.modal) {
+            if self.reject() {
+                self.write(colormap, source);
+                changed = true;
+            }
+        } else if signals.close_requested {
+            self.accept();
+        }
         self.win.apply_signals(&signals, &mut self.open);
         changed
+    }
+
+    /// Whether Escape was pressed in the dialog's window.
+    fn escape_pressed(&mut self, ui: &egui::Ui, embedded: bool) -> bool {
+        let popup = egui::Popup::is_any_open(ui.ctx());
+        let press = ui.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()));
+        if self.opening() {
+            self.active = true;
+        } else if !popup && let Some(Some(pos)) = press {
+            self.active = ui.ctx().layer_id_at(pos) == Some(ui.layer_id());
+        }
+        // A native viewport only gets its own keys.
+        !popup
+            && (!embedded || self.modal || self.active)
+            && ui.input(|i| i.key_pressed(egui::Key::Escape))
+    }
+
+    /// Store the current settings in the host's `colormap`.
+    fn write(&mut self, colormap: &mut Colormap, source: &ColormapSource<'_>) {
+        let (vmin, vmax) = self.resolve_range(source);
+        self.sync_auto_bounds((vmin, vmax));
+        *colormap = self.build_colormap(vmin, vmax);
+        self.host = Some(colormap.clone());
     }
 
     /// The dialog's content, laid out in `ui` as silx's `ColormapDialog`
@@ -847,9 +969,12 @@ impl ColormapDialog {
         // rebinning the whole image every frame.
         let just_opened = !self.was_open;
         self.was_open = true;
-        let mut data_changed = just_opened;
+        // silx `__itemChanged` DATA → `_invalidateData`.
+        let new_data =
+            std::mem::replace(&mut self.source_revision, source.revision) != source.revision;
+        let mut data_changed = just_opened | new_data | std::mem::take(&mut self.reloaded);
         if !self.histogram_user_set {
-            if just_opened {
+            if just_opened || new_data {
                 self.histogram = None;
             }
             if self.histogram.is_none() || self.histogram_norm != Some(self.normalization) {
@@ -881,6 +1006,8 @@ impl ColormapDialog {
 
         let mut changed = false;
         let mut scale_visible = false;
+        // Focused once every widget is drawn, so none sees this frame's Enter.
+        let mut next_focus = None;
 
         // `QFormLayout` margin.
         egui::Frame::new().inner_margin(10.0).show(ui, |ui| {
@@ -902,6 +1029,7 @@ impl ColormapDialog {
             // Left edge of the autoscale-mode combo: the percentile
             // widget below starts there.
             let mut mode_left = 0.0;
+            let mut entered = None;
             ui.fusion_enabled_ui(editable, |ui| {
                 crate::widget::form::row(ui, LABEL_W, "Colormap:", |ui, _| {
                     let current = self.name();
@@ -996,67 +1124,78 @@ impl ColormapDialog {
                 });
 
                 // NaN color picker (silx Colormap.setNaNColor): the RGBA shown
-                // for Not-A-Number samples. The picker round-trips through an
-                // egui Color32 (unmultiplied sRGBA) so the stored bytes match the
-                // colormap's `nan_color` exactly.
+                // for Not-A-Number samples, unmultiplied as `Colormap::nan_color`.
                 crate::widget::form::row(ui, LABEL_W, "NaN color:", |ui, _| {
-                    let [r, g, b, a] = self.nan_color;
-                    let mut color = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
-                    if ui.color_edit_button_srgba(&mut color).changed() {
-                        self.nan_color = color.to_array();
+                    if self.nan_picker.to_srgba_unmultiplied() != self.nan_color {
+                        let [r, g, b, a] = self.nan_color;
+                        let linear = egui::ecolor::linear_f32_from_gamma_u8;
+                        self.nan_picker = egui::ecolor::Hsva::from_rgba_unmultiplied(
+                            linear(r),
+                            linear(g),
+                            linear(b),
+                            f32::from(a) / 255.0,
+                        );
+                    }
+                    egui::color_picker::color_edit_button_hsva(
+                        ui,
+                        &mut self.nan_picker,
+                        egui::color_picker::Alpha::OnlyBlend,
+                    );
+                    let picked = self.nan_picker.to_srgba_unmultiplied();
+                    if picked != self.nan_color {
+                        self.nan_color = picked;
                         changed = true;
                     }
                 });
             });
 
+            let (shown_min, shown_max) = self.shown_range(source);
+
             // silx's first spacer row, above the histogram (kept when the
             // histogram is hidden).
             crate::widget::form::spacer_row(ui);
-            // Data-distribution histogram behind the colormap range (silx
-            // ColormapDialog histogram mode). Only shown when a histogram is
-            // available (user-set or auto-derived from the active image).
-            if self.histogram.is_some() || self.data_range.is_some() {
-                // silx `_plotToolbar`: a vertical toolbar of two exclusive
-                // 8 px icon actions at the left of the histogram plot,
-                // 2 px apart (`plotBoxLayout.setSpacing(2)`).
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    // The 16 px buttons sit centred, 2 px in, in the 20 px column.
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(20.0, 0.0),
-                        egui::Layout::top_down(egui::Align::Center),
-                        |ui| {
-                            ui.set_min_width(20.0);
-                            // QToolBar: PM_ToolBarItemMargin above the buttons,
-                            // PM_ToolBarItemSpacing between them.
-                            ui.add_space(2.0);
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            for (mode, icon, tooltip) in [
-                                (
-                                    DisplayMode::Range,
-                                    "colormap-range",
-                                    "Display the data range within the colormap range. \
-                                     A fast data processing have to be done.",
-                                ),
-                                (
-                                    DisplayMode::Histogram,
-                                    "colormap-histogram",
-                                    "Display the data histogram within the colormap range. \
-                                     A slow data processing have to be done. ",
-                                ),
-                            ] {
-                                let checked = self.display_mode == mode;
-                                if icons::icon_button_sized(ui, icon, 8.0, checked, true, tooltip)
-                                    .clicked()
-                                {
-                                    self.display_mode = mode;
-                                }
+            // The data range or histogram behind the colormap range (silx
+            // `_ColormapHistogram`), drawn with or without data.
+            // silx `_plotToolbar`: a vertical toolbar of two exclusive
+            // 8 px icon actions at the left of the histogram plot,
+            // 2 px apart (`plotBoxLayout.setSpacing(2)`).
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                // The 16 px buttons sit centred, 2 px in, in the 20 px column.
+                ui.allocate_ui_with_layout(
+                    egui::vec2(20.0, 0.0),
+                    egui::Layout::top_down(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_width(20.0);
+                        // QToolBar: PM_ToolBarItemMargin above the buttons,
+                        // PM_ToolBarItemSpacing between them.
+                        ui.add_space(2.0);
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        for (mode, icon, tooltip) in [
+                            (
+                                DisplayMode::Range,
+                                "colormap-range",
+                                "Display the data range within the colormap range. \
+                                 A fast data processing have to be done.",
+                            ),
+                            (
+                                DisplayMode::Histogram,
+                                "colormap-histogram",
+                                "Display the data histogram within the colormap range. \
+                                 A slow data processing have to be done. ",
+                            ),
+                        ] {
+                            let checked = self.display_mode == mode;
+                            if icons::icon_button_sized(ui, icon, 8.0, checked, true, tooltip)
+                                .clicked()
+                            {
+                                self.display_mode = mode;
                             }
-                        },
-                    );
-                    changed |= self.draw_histogram_panel(ui);
-                });
-            }
+                        }
+                    },
+                );
+                changed |= self.draw_histogram_panel(ui, (shown_min, shown_max));
+            });
 
             ui.fusion_enabled_ui(editable, |ui| {
                 // silx range row: "Min" and "Max" captions over their
@@ -1079,9 +1218,9 @@ impl ColormapDialog {
                     ui.add_space(edge_gap);
                     for bound in [Bound::Min, Bound::Max] {
                         let (caption, auto, value) = if bound == Bound::Min {
-                            ("Min", &mut self.vmin_auto, self.vmin)
+                            ("Min", &mut self.vmin_auto, shown_min)
                         } else {
-                            ("Max", &mut self.vmax_auto, self.vmax)
+                            ("Max", &mut self.vmax_auto, shown_max)
                         };
                         ui.add_space(if bound == Bound::Max { middle_gap } else { 0.0 });
                         ui.allocate_ui_with_layout(
@@ -1091,14 +1230,24 @@ impl ColormapDialog {
                                 // silx `miniFont`: `setPixelSize(8)`.
                                 ui.label(egui::RichText::new(caption).size(8.0));
                                 ui.spacing_mut().interact_size.y = 25.0;
-                                let (edited, frame) = bound_field(ui, bound, *auto, value, FIELD_W);
+                                let (edited, field) = bound_field(ui, bound, *auto, value, FIELD_W);
+                                // silx `keyPressEvent`: Enter goes from Min to
+                                // Max, and on to Close.
+                                if field.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                {
+                                    entered = Some(bound);
+                                }
+                                if bound == Bound::Max && entered == Some(Bound::Min) && !*auto {
+                                    next_focus = Some(field.id);
+                                }
                                 if let Some(edited) = edited {
                                     edits.push((bound, edited));
                                 }
                                 // silx `_BoundaryWidget._autoToggleAction`: a leading
                                 // scale-auto / scale-fixed icon inside the frame.
                                 let icon = if *auto { "scale-auto" } else { "scale-fixed" };
-                                let toggle = bound_toggle(ui, bound, frame, icon);
+                                let toggle = bound_toggle(ui, bound, field.rect, icon);
                                 if toggle.clicked() {
                                     *auto = !*auto;
                                     changed = true;
@@ -1328,6 +1477,9 @@ impl ColormapDialog {
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let close = button(ui, "dialog-close", "Close", true);
+                        if entered == Some(Bound::Max) {
+                            next_focus = Some(close.id);
+                        }
                         if just_opened {
                             close.request_focus();
                         }
@@ -1339,19 +1491,19 @@ impl ColormapDialog {
             });
         });
 
-        if scale_visible && let Some(bounds) = source.visible_bounds {
+        if let Some(id) = next_focus {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+
+        let visible = source.visible_bounds.filter(|_| scale_visible);
+        if let Some(bounds) = self.selection.take().or(visible) {
             changed |= self.scale_to_source_bounds(source, bounds);
         }
 
-        if let Some(bound) = self.released.take() {
-            let shown = self.resolve_range(source);
-            self.release_bound(bound, shown);
-            changed = true;
-        }
         if changed {
-            let (vmin, vmax) = self.resolve_range(source);
-            self.sync_auto_bounds((vmin, vmax));
-            *colormap = self.build_colormap(vmin, vmax);
+            self.write(colormap, source);
+        } else {
+            self.host = Some(colormap.clone());
         }
         changed
     }
@@ -1386,7 +1538,9 @@ impl ColormapDialog {
         if let Some(pixels) = self.pixels(source) {
             self.autoscale_range(&pixels)
         } else {
-            source.stats_range.unwrap_or((0.0, 1.0))
+            source
+                .stats_range
+                .unwrap_or_else(|| self.normalization.default_autoscale_range())
         }
     }
 
@@ -1460,6 +1614,18 @@ impl ColormapDialog {
         }
     }
 
+    /// The range the fields and markers show: a pinned bound the
+    /// normalization cannot take shows what it resolves to (silx
+    /// `_updateWidgetRange`). The pinned value itself is kept.
+    fn shown_range(&self, source: &ColormapSource<'_>) -> (f64, f64) {
+        let invalid = |auto: bool, v: f64| !auto && !self.normalization.is_valid_autoscale_value(v);
+        if invalid(self.vmin_auto, self.vmin) || invalid(self.vmax_auto, self.vmax) {
+            self.resolve_range(source)
+        } else {
+            (self.vmin, self.vmax)
+        }
+    }
+
     /// Re-calculate the dialog's colormap over `source` and store it in
     /// `colormap`.
     pub fn apply(&self, colormap: &mut Colormap, source: &ColormapSource<'_>) {
@@ -1494,34 +1660,31 @@ impl ColormapDialog {
     /// Draw the data-distribution histogram as silx `_ColormapHistogram` does:
     /// a [`Plot`] with the normalized gray bars, the colormap strip under them
     /// and the Min / Gamma / Max markers, which the plot's own interaction
-    /// drags. Returns whether a marker moved the colormap. A no-op without a
-    /// histogram or with a degenerate data range.
-    fn draw_histogram_panel(&mut self, ui: &mut egui::Ui) -> bool {
-        let Some((counts, edges)) = self.displayed_bins() else {
-            return false;
-        };
-        if counts.is_empty() || edges.len() != counts.len() + 1 {
-            return false;
-        }
+    /// drags. Returns whether a marker moved the colormap.
+    fn draw_histogram_panel(&mut self, ui: &mut egui::Ui, range: (f64, f64)) -> bool {
         // silx clips leading bins whose lower edge is invalid under the
         // current normalization before displaying (a user-set histogram can
         // carry log/sqrt-invalid bins; the auto-computed one is already
-        // range-clipped, so its first valid bin is 0).
-        let Some(first) = first_valid_bin(&edges, counts.len(), self.normalization) else {
-            return false; // every bin invalid: nothing to display (silx (None, None))
-        };
-        let (counts, edges) = (&counts[first..], &edges[first..]);
-        let Some(bars) = histogram_bar_triangles(counts, edges) else {
-            return false;
-        };
+        // range-clipped, so its first valid bin is 0). With no data, or no
+        // valid bin, the range is drawn alone.
+        let (counts, edges) = self
+            .displayed_bins()
+            .filter(|(counts, edges)| !counts.is_empty() && edges.len() == counts.len() + 1)
+            .and_then(|(mut counts, mut edges)| {
+                let first = first_valid_bin(&edges, counts.len(), self.normalization)?;
+                Some((counts.split_off(first), edges.split_off(first)))
+            })
+            .unwrap_or_default();
+        let bars = histogram_bar_triangles(&counts, &edges);
+        let outlined = bars.is_some();
         let refit = self.dragging.is_none();
-        self.fill_histogram_plot(bars, edges, refit);
-        if let Some(area) = self.histogram_area {
+        self.fill_histogram_plot(bars, &edges, range, refit);
+        if let Some(area) = self.histogram_area.filter(|_| outlined) {
             let t = self.histogram_plot.transform(area);
             let ppp = ui.ctx().pixels_per_point();
             self.histogram_plot
                 .triangles
-                .extend(histogram_outline_triangles(counts, edges, &t, ppp));
+                .extend(histogram_outline_triangles(&counts, &edges, &t, ppp));
         }
 
         let response = ui
@@ -1571,9 +1734,8 @@ impl ColormapDialog {
             self.drag_bound(bound, self.histogram_plot.markers[index].position().0);
             changed = true;
         }
-        if let Some(handle) = response.marker_drag_finished {
+        if response.marker_drag_finished.is_some() {
             self.dragging = None;
-            self.released = bound_of(handle);
         }
         changed
     }
@@ -1581,16 +1743,21 @@ impl ColormapDialog {
     /// Put the bars, the strip, the markers and the silx view settings into
     /// [`Self::histogram_plot`]; `refit` frames the view on them (silx
     /// `resetZoom`, done when the plot content changes and after a drag).
-    fn fill_histogram_plot(&mut self, bars: Triangles, edges: &[f64], refit: bool) {
+    fn fill_histogram_plot(
+        &mut self,
+        bars: Option<Triangles>,
+        edges: &[f64],
+        (vmin, vmax): (f64, f64),
+        refit: bool,
+    ) {
         let norm = self.normalization;
-        let (vmin, vmax) = (self.vmin, self.vmax);
         let plot = &mut self.histogram_plot;
         plot.set_axes_displayed(false);
         plot.set_data_margins(HISTOGRAM_MARGINS);
         plot.x_label = Some("Data Values".to_owned());
         plot.x_scale = histogram_axis_scale(norm);
 
-        plot.triangles = vec![bars];
+        plot.triangles = bars.into_iter().collect();
         plot.triangles.extend(histogram_strip_triangles(
             &self.lut,
             norm,
@@ -1627,7 +1794,10 @@ impl ColormapDialog {
         }
 
         if refit {
-            let (dmin, dmax) = (edges[0], edges[edges.len() - 1]);
+            let (dmin, dmax) = match edges {
+                [first, .., last] => (*first, *last),
+                _ => (vmin, vmax),
+            };
             let (lo, hi) = histogram_view_range(dmin, dmax, vmin, vmax, norm);
             plot.force_reset_zoom_to_data_range(DataRange {
                 x: Some((lo, hi)),
@@ -1983,16 +2153,74 @@ mod tests {
     }
 
     #[test]
-    fn picking_a_nan_color_feeds_the_built_colormap() {
-        // The picker writes `self.nan_color`; the built colormap must carry it
-        // (the egui color picker round-trips an unmultiplied sRGBA Color32).
-        let mut dialog = ColormapDialog::new();
-        let picked = egui::Color32::from_rgba_unmultiplied(10, 20, 30, 255);
-        dialog.nan_color = picked.to_array();
-        assert_eq!(dialog.nan_color, [10, 20, 30, 255]);
+    fn enter_moves_from_the_min_field_to_max_and_on_to_close() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        dialog.borrow_mut().set_range_pinned(1.0, 3.0);
+        let mut h = dialog_harness(&dialog, &[1.0, 4.0]);
+        h.get_all_by_role(egui::accesskit::Role::TextInput)
+            .next()
+            .unwrap()
+            .click();
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        let max = h
+            .get_all_by_role(egui::accesskit::Role::TextInput)
+            .nth(1)
+            .unwrap();
+        assert!(max.accesskit_node().is_focused(), "Max after Min");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert!(h.get_by_label("Close").accesskit_node().is_focused());
+        assert!(dialog.borrow().open, "Enter did not press Close yet");
+    }
 
-        let cmap = dialog.build_colormap(0.0, 1.0);
-        assert_eq!(cmap.nan_color, [10, 20, 30, 255]);
+    #[test]
+    fn a_dialog_with_no_data_draws_the_default_range_markers() {
+        for (norm, range) in [
+            (Normalization::Linear, [0.0, 1.0]),
+            (Normalization::Log, [1.0, 10.0]),
+        ] {
+            let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+            dialog.borrow_mut().open = true;
+            dialog.borrow_mut().normalization = norm;
+            let d = dialog.clone();
+            let mut cmap = Colormap::autoscale(ColormapName::Gray);
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(500.0, 700.0))
+                .build_ui(move |ui| {
+                    d.borrow_mut()
+                        .show_colormap(ui.ctx(), &mut cmap, &ColormapSource::default());
+                });
+            h.run();
+            let d = dialog.borrow();
+            assert!(d.histogram_area.is_some(), "{norm:?}");
+            let markers: Vec<f64> = d
+                .histogram_plot
+                .markers
+                .iter()
+                .map(|m| m.position().0)
+                .collect();
+            assert_eq!(markers, range, "{norm:?}");
+        }
+    }
+
+    #[test]
+    fn raising_the_alpha_of_the_default_nan_color_keeps_it_white() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let mut h = dialog_harness(&dialog, &[1.0, 4.0]);
+        h.get_by_role(egui::accesskit::Role::ColorWell).click();
+        h.run();
+        h.get_by_value("A 0").click();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text("128".to_owned()));
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(dialog.borrow().nan_color, [255, 255, 255, 128]);
     }
 
     #[test]
@@ -2529,8 +2757,12 @@ mod tests {
 
     /// Press the Min marker of a histogram drawn for `editable` and drag it
     /// from data x 2 to x 4.
-    fn drag_min_marker(editable: bool) -> std::rc::Rc<std::cell::RefCell<ColormapDialog>> {
+    fn drag_min_marker(
+        editable: bool,
+        max_auto: bool,
+    ) -> std::rc::Rc<std::cell::RefCell<ColormapDialog>> {
         let dialog = range_dialog(Normalization::Linear, editable);
+        dialog.borrow_mut().vmax_auto = max_auto;
         let d = dialog.clone();
         let mut cmap = Colormap::autoscale(ColormapName::Gray);
         cmap.set_editable(editable);
@@ -2540,8 +2772,10 @@ mod tests {
                 let source = ColormapSource {
                     pixels: Some(&[1.0, 2.0, 8.0]),
                     image_width: 3,
+                    points: None,
                     stats_range: None,
                     visible_bounds: None,
+                    revision: 0,
                 };
                 d.borrow_mut().show_colormap(ui.ctx(), &mut cmap, &source);
             });
@@ -2595,17 +2829,27 @@ mod tests {
 
     #[test]
     fn dragging_the_min_marker_of_an_editable_colormap_moves_the_bound() {
-        let dialog = drag_min_marker(true);
+        let dialog = drag_min_marker(true, false);
         let d = dialog.borrow();
         assert!((d.vmin - 4.0).abs() < 0.1, "dragged to {}", d.vmin);
-        assert!(!d.vmin_auto);
-        assert!(!d.vmax_auto, "the release pins both bounds");
+        assert!(!d.vmin_auto && !d.vmax_auto);
         assert_eq!(d.vmax, 6.0);
+    }
+
+    /// silx `_histogramRangeMoved` (dialog/ColormapDialog.py:1842-1854) passes
+    /// the other bound's `getValue()`, `None` while it autoscales.
+    #[test]
+    fn dragging_one_marker_leaves_the_other_bound_autoscaling() {
+        let dialog = drag_min_marker(true, true);
+        let d = dialog.borrow();
+        assert!(!d.vmin_auto);
+        assert!(d.vmax_auto);
+        assert_eq!(d.vmax, 8.0);
     }
 
     #[test]
     fn dragging_the_min_marker_of_a_non_editable_colormap_moves_nothing() {
-        let dialog = drag_min_marker(false);
+        let dialog = drag_min_marker(false, false);
         let d = dialog.borrow();
         assert_eq!((d.vmin, d.vmax), (2.0, 6.0));
     }
@@ -2892,24 +3136,6 @@ mod tests {
         assert!(!dialog.vmin_auto && dialog.vmax_auto);
     }
 
-    #[test]
-    fn releasing_a_range_marker_pins_both_bounds_gamma_pins_nothing() {
-        // silx `_histogramRangeMoved`: `_setColormapRange(vmin, vmax)` pins the
-        // other, still-auto bound at the range shown during the drag.
-        let mut dialog = ColormapDialog::new();
-        dialog.vmin_auto = false;
-        dialog.vmax_auto = true;
-        dialog.drag_bound(Bound::Min, 4.0);
-        assert!(dialog.vmax_auto, "while moving only the dragged bound pins");
-        dialog.release_bound(Bound::Min, (4.0, 9.0));
-        assert_eq!((dialog.vmin, dialog.vmax), (4.0, 9.0));
-        assert!(!dialog.vmin_auto && !dialog.vmax_auto);
-
-        dialog.vmax_auto = true;
-        dialog.release_bound(Bound::Gamma, (4.0, 9.0));
-        assert!(dialog.vmax_auto, "a gamma drag leaves the range alone");
-    }
-
     /// silx `ColormapDialog` is not tied to a plot: `setColormap` plus
     /// `setData` are enough. With no plot, "Visible Area" rescales the edited
     /// colormap to the pixels under the given view.
@@ -2931,8 +3157,10 @@ mod tests {
                 let source = ColormapSource {
                     pixels: Some(&pixels),
                     image_width: 4,
+                    points: None,
                     stats_range: None,
                     visible_bounds: Some((0.0, 2.0, 0.0, 1.0)),
+                    revision: 0,
                 };
                 d.borrow_mut()
                     .show_colormap(ui.ctx(), &mut c.borrow_mut(), &source);
@@ -2969,8 +3197,10 @@ mod tests {
             let source = ColormapSource {
                 pixels: Some(pixels),
                 image_width: pixels.len(),
+                points: None,
                 stats_range: None,
                 visible_bounds: None,
+                revision: 0,
             };
             d.borrow_mut().show_colormap(ui.ctx(), &mut cmap, &source);
         });
@@ -3235,6 +3465,123 @@ mod tests {
         assert!(!dialog.borrow().vmin_auto);
     }
 
+    /// silx `_BoundaryWidget.__editingFinished`
+    /// (dialog/ColormapDialog.py:167-175) reads the field only after an edit.
+    #[test]
+    fn leaving_an_untouched_bound_field_keeps_the_unrounded_value() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        dialog.borrow_mut().set_range_pinned(1.23456789, 3.0);
+        let mut h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        h.get_all_by_role(egui::accesskit::Role::TextInput)
+            .next()
+            .unwrap()
+            .click();
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(dialog.borrow().vmin, 1.23456789);
+    }
+
+    #[test]
+    fn a_pinned_bound_the_log_scale_cannot_take_shows_what_it_resolves_to() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        dialog.borrow_mut().set_range_pinned(0.0, 50.0);
+        dialog.borrow_mut().normalization = Normalization::Log;
+        let mut h = dialog_harness(&dialog, &[2.0, 3.0, 4.0, 100.0]);
+        h.run();
+        let shown = h
+            .get_all_by_role(egui::accesskit::Role::TextInput)
+            .next()
+            .unwrap()
+            .accesskit_node()
+            .value();
+        assert_eq!(shown.as_deref(), Some("2"));
+        let d = dialog.borrow();
+        assert_eq!(d.histogram_plot.markers[0].position().0, 2.0);
+        assert_eq!(d.vmin, 0.0);
+    }
+
+    /// A dialog over `[1, 4]` whose host colormap is observable, with
+    /// "Autoscale" clicked off as the edit to keep or revert.
+    fn edited_dialog(
+        modal: bool,
+    ) -> (
+        std::rc::Rc<std::cell::RefCell<ColormapDialog>>,
+        std::rc::Rc<std::cell::RefCell<Colormap>>,
+        egui_kittest::Harness<'static>,
+    ) {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        dialog.borrow_mut().open = true;
+        dialog.borrow_mut().modal = modal;
+        let cmap = std::rc::Rc::new(std::cell::RefCell::new(Colormap::autoscale(
+            ColormapName::Gray,
+        )));
+        let (d, c) = (dialog.clone(), cmap.clone());
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 700.0))
+            .build_ui(move |ui| {
+                ui.allocate_space(ui.available_size());
+                let source = ColormapSource {
+                    pixels: Some(&[1.0, 4.0]),
+                    image_width: 2,
+                    points: None,
+                    stats_range: None,
+                    visible_bounds: None,
+                    revision: 0,
+                };
+                d.borrow_mut()
+                    .show_colormap(ui.ctx(), &mut c.borrow_mut(), &source);
+            });
+        h.run();
+        h.get_by_label("Autoscale").click();
+        h.run();
+        assert!(!cmap.borrow().vmin_auto);
+        (dialog, cmap, h)
+    }
+
+    #[test]
+    fn escape_rejects_the_dialog() {
+        for modal in [false, true] {
+            let (dialog, cmap, mut h) = edited_dialog(modal);
+            h.key_press(egui::Key::Escape);
+            h.run();
+            assert!(!dialog.borrow().open, "modal {modal}");
+            assert!(cmap.borrow().vmin_auto, "modal {modal}");
+        }
+    }
+
+    #[test]
+    fn escape_outside_a_non_modal_embedded_dialog_is_not_its_own() {
+        let (dialog, cmap, mut h) = edited_dialog(false);
+        let at = egui::pos2(2.0, 698.0);
+        h.drag_at(at);
+        h.drop_at(at);
+        h.run();
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(dialog.borrow().open);
+        assert!(!cmap.borrow().vmin_auto);
+    }
+
+    #[test]
+    fn closing_the_window_rejects_only_a_modal_dialog() {
+        for modal in [false, true] {
+            let (dialog, cmap, mut h) = edited_dialog(modal);
+            h.input_mut()
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .events
+                .push(egui::ViewportEvent::Close);
+            h.step();
+            assert!(!dialog.borrow().open, "modal {modal}");
+            assert_eq!(cmap.borrow().vmin_auto, modal, "modal {modal}");
+        }
+    }
+
     /// silx's display-mode toolbar: two exclusive icon actions with the silx
     /// tooltips (`colormap-range` / `colormap-histogram`).
     #[test]
@@ -3269,8 +3616,10 @@ mod tests {
                 let source = ColormapSource {
                     pixels: Some(&[1.0, 2.0, 3.0, 4.0]),
                     image_width: 2,
+                    points: None,
                     stats_range: None,
                     visible_bounds: Some((0.0, 2.0, 0.0, 2.0)),
+                    revision: 0,
                 };
                 dialog
                     .borrow_mut()
@@ -3422,8 +3771,10 @@ mod tests {
                     let source = ColormapSource {
                         pixels,
                         image_width: 2,
+                        points: None,
                         stats_range: None,
                         visible_bounds: bounds,
+                        revision: 0,
                     };
                     dialog
                         .borrow_mut()

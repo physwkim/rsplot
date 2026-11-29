@@ -26,8 +26,10 @@ fn open_window() -> egui_kittest::Harness<'static> {
             let source = ColormapSource {
                 pixels: Some(&PIXELS),
                 image_width: 2,
+                points: None,
                 stats_range: None,
                 visible_bounds: None,
+                revision: 0,
             };
             dialog
                 .borrow_mut()
@@ -80,8 +82,10 @@ fn open_dialog_with(
             let source = ColormapSource {
                 pixels: Some(&PIXELS),
                 image_width: 2,
+                points: None,
                 stats_range: None,
                 visible_bounds: None,
+                revision: 0,
             };
             // Exactly silx's client area, whatever frame the harness adds.
             let client = rsplot::egui::Rect::from_min_size(
