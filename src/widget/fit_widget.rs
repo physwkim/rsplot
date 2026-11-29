@@ -33,6 +33,18 @@ pub fn format_param_value_error(value: f64, error: f64) -> String {
 const ESTIMATE_FAILED: &str = "Estimate failed";
 const FIT_FAILED: &str = "Fit failed";
 
+/// What silx `FitWidget.sigFitWidgetSignal` emits (FitWidget.py:553-643); the
+/// results it carries are read from the widget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FitWidgetEvent {
+    EstimateStarted,
+    EstimateFinished,
+    EstimateFailed,
+    FitStarted,
+    FitFinished,
+    FitFailed,
+}
+
 /// The chi-square status text of silx `FitWidget.fitStatus`: `"%6.2f"`, or a
 /// single space when there is none.
 pub fn format_reduced_chisq(reduced_chisq: Option<f64>) -> String {
@@ -1856,6 +1868,8 @@ pub struct FitWidget {
     /// Per-sample uncertainties of `y_data` (silx `sigmay0`), the weights in
     /// place of `sqrt(y)`.
     sigma_data: Option<Vec<f64>>,
+    /// Signals not yet taken by [`Self::drain_events`].
+    events: Vec<FitWidgetEvent>,
 }
 
 impl FitWidget {
@@ -1896,7 +1910,14 @@ impl FitWidget {
             weight_flag: false,
             weight_box: false,
             sigma_data: None,
+            events: Vec::new(),
         }
+    }
+
+    /// The events of the Estimate and Start Fit runs since the last call, in
+    /// order. [`Self::perform_fit_choice`] emits none, as silx `FitManager.fit`.
+    pub fn drain_events(&mut self) -> Vec<FitWidgetEvent> {
+        std::mem::take(&mut self.events)
     }
 
     /// Whether the fit is weighted (silx `WeightFlag`).
@@ -2226,7 +2247,21 @@ impl FitWidget {
     /// silx `FitWidget.estimate`: fill the estimation column and the
     /// constraints from the selected function's estimator, without fitting.
     pub fn estimate(&mut self) {
-        let _ = self.run_estimate(true);
+        let _ = self.signalled_estimate();
+    }
+
+    /// silx `FitWidget.estimate` between its two signals.
+    fn signalled_estimate(&mut self) -> Result<(), FitError> {
+        if self.x_data.is_empty() {
+            return Ok(());
+        }
+        self.events.push(FitWidgetEvent::EstimateStarted);
+        let result = self.run_estimate(true);
+        self.events.push(match result {
+            Ok(()) => FitWidgetEvent::EstimateFinished,
+            Err(_) => FitWidgetEvent::EstimateFailed,
+        });
+        result
     }
 
     /// [`Self::estimate`]; `as_table_text` rounds the values as the table
@@ -2329,10 +2364,24 @@ impl FitWidget {
     /// the fit, which writes the Fit Value and Sigma columns only. An empty
     /// table fails, as silx's `runfit` does.
     pub fn start_fit(&mut self) {
-        let _ = self.run_fit();
+        let _ = self.signalled_fit();
     }
 
-    /// [`Self::start_fit`], returning the text of the exception silx would
+    /// silx `FitWidget.startFit` between its two signals.
+    fn signalled_fit(&mut self) -> Result<(), FitError> {
+        if self.x_data.is_empty() || self.y_data.is_empty() {
+            return Ok(());
+        }
+        self.events.push(FitWidgetEvent::FitStarted);
+        let result = self.run_fit();
+        self.events.push(match result {
+            Ok(()) => FitWidgetEvent::FitFinished,
+            Err(_) => FitWidgetEvent::FitFailed,
+        });
+        result
+    }
+
+    /// The fit of [`Self::start_fit`], returning the text of the exception silx would
     /// show in its "Fit Error" box. Like silx, only a singular matrix sets the
     /// "Fit failed" status; with no free row the status stays "Fit in progress".
     fn run_fit(&mut self) -> Result<(), FitError> {
@@ -2439,7 +2488,7 @@ impl FitWidget {
                 return;
             }
         }
-        self.start_fit();
+        let _ = self.run_fit();
     }
 
     /// Open the strip/snip parameter dialog on the current background theory
@@ -2521,7 +2570,7 @@ impl FitWidget {
     /// The Estimate button (silx `FitWidget.estimate`): a failed estimate also
     /// opens silx's "Estimate Error" message box.
     pub fn estimate_clicked(&mut self) {
-        if let Err(e) = self.run_estimate(true) {
+        if let Err(e) = self.signalled_estimate() {
             self.message = Some(("Estimate Error", format!("Error on estimate: {e}")));
         }
     }
@@ -2529,7 +2578,7 @@ impl FitWidget {
     /// The Start Fit button (silx `FitWidget.startFit`): a failed fit also
     /// opens silx's "Fit Error" message box.
     pub fn start_fit_clicked(&mut self) {
-        if let Err(e) = self.run_fit() {
+        if let Err(e) = self.signalled_fit() {
             self.message = Some(("Fit Error", format!("Error on Fit: {e}")));
         }
     }
@@ -5166,6 +5215,42 @@ mod tests {
         for (got, want) in fitted(&fit.borrow()).iter().zip(fitted(&plain)) {
             assert!((got - want).abs() < 1e-6, "{got} vs unweighted {want}");
         }
+    }
+
+    /// silx `sigFitWidgetSignal`: a Started and a Finished or Failed event
+    /// around each Estimate and Start Fit (FitWidget.py:553-643), none from
+    /// the one-step `FitManager.fit`.
+    #[test]
+    fn estimate_and_start_fit_signal_their_start_and_outcome() {
+        use FitWidgetEvent::*;
+        let x: Vec<f64> = (0..100).map(f64::from).collect();
+        let y: Vec<f64> = x
+            .iter()
+            .map(|&x| 10.0 * (-((x - 50.0) / 8.0).powi(2) / 2.0).exp())
+            .collect();
+        let mut fit = FitWidget::new(1);
+        fit.set_selected_choice(FitModelChoice::Gaussians);
+        fit.estimate();
+        fit.start_fit();
+        assert_eq!(fit.drain_events(), [], "no data");
+        fit.set_data(&x, &y);
+        fit.perform_fit_choice();
+        assert_eq!(fit.drain_events(), []);
+        fit.estimate_clicked();
+        fit.start_fit_clicked();
+        assert_eq!(
+            fit.drain_events(),
+            [EstimateStarted, EstimateFinished, FitStarted, FitFinished]
+        );
+        fit.set_data(&x, &[3.0; 100]);
+        fit.estimate();
+        let n = fit.initial_params().expect("kept").len();
+        fit.set_initial_params(Some(vec![0.0; n]));
+        fit.start_fit();
+        assert_eq!(
+            fit.drain_events(),
+            [EstimateStarted, EstimateFailed, FitStarted, FitFailed]
+        );
     }
 
     /// silx `__initialParameters` and `estimate` list the background theory's
