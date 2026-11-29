@@ -309,29 +309,16 @@ fn bound_field(
     width: f32,
 ) -> (Option<f64>, egui::Rect) {
     let id = ui.id().with(("cmap_bound_field", bound as u8));
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
-    let height = crate::widget::form::line_edit_height(font_height);
-    let line_top = crate::widget::form::line_edit_text_top(height, font_height);
-    let text_top = line_top + crate::widget::qt_font_metrics::galley_shift(ui, &font);
     let mut text = ui
         .data(|d| d.get_temp::<String>(id))
         .unwrap_or_else(|| crate::widget::profile_window::format_g(value));
-    let response = ui.add(
-        egui::TextEdit::singleline(&mut text)
-            .id(id)
-            .interactive(!auto)
-            .horizontal_align(egui::Align::RIGHT)
-            // Room for the leading toggle the caller paints over the frame.
-            .margin(egui::Margin {
-                left: BOUND_FIELD_ICON_INSET,
-                right: 4,
-                top: text_top as i8,
-                bottom: 2,
-            })
-            .desired_width(width)
-            .min_size(egui::vec2(width, height)),
-    );
+    // Room for the leading toggle the caller paints over the frame.
+    let response = ui
+        .scope(|ui| {
+            ui.set_max_width(width);
+            crate::widget::form::line_edit_with(ui, id, &mut text, BOUND_FIELD_ICON_INSET, !auto)
+        })
+        .inner;
     let rect = response.rect;
     if response.has_focus() {
         ui.data_mut(|d| d.insert_temp(id, text.clone()));
