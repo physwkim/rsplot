@@ -6,18 +6,39 @@
 /// line metrics of the face egui lays the text out with, each rounded up to a
 /// whole point. egui keeps no descent, so they are read from the face.
 pub(crate) fn font_metrics(ctx: &egui::Context, font_id: &egui::FontId) -> (f32, f32) {
+    with_face(ctx, font_id, |face, size| {
+        ((face.ascent * size).ceil(), (face.descent * size).ceil())
+    })
+    .unwrap_or_default()
+}
+
+/// `QFontMetrics::maxWidth` (`QFontEngineFT::maxCharWidth`): the face's `hhea`
+/// `advanceWidthMax` at the pixel size, as FreeType's `max_advance` is. A
+/// hinted TrueType face is sized at a whole `ppem` (Noto Sans 7, 9, 11 and
+/// 14 pt at 96 dpi are 9, 12, 15 and 19 ppem, not 9.33 and so on), and the
+/// scaled advance is rounded to a pixel.
+pub(crate) fn max_width(ctx: &egui::Context, font_id: &egui::FontId) -> f32 {
+    with_face(ctx, font_id, |face, size| {
+        (face.max_width * size.round()).round()
+    })
+    .unwrap_or_default()
+}
+
+/// The line metrics of the face egui lays `font_id` out with, and its size in
+/// pixels (egui's font size times the face's scale tweak).
+fn with_face<R>(
+    ctx: &egui::Context,
+    font_id: &egui::FontId,
+    read: impl FnOnce(FaceMetrics, f32) -> R,
+) -> Option<R> {
     ctx.fonts(|fonts| {
         let definitions = fonts.definitions();
-        definitions
+        let face = definitions
             .families
             .get(&font_id.family)
-            .and_then(|faces| definitions.font_data.get(faces.first()?))
-            .and_then(|face| {
-                let (ascent, descent) = line_metrics(&face.font, face.index)?;
-                let size = font_id.size * face.tweak.scale;
-                Some(((ascent * size).ceil(), (descent * size).ceil()))
-            })
-            .unwrap_or_default()
+            .and_then(|faces| definitions.font_data.get(faces.first()?))?;
+        let metrics = face_metrics(&face.font, face.index)?;
+        Some(read(metrics, font_id.size * face.tweak.scale))
     })
 }
 
@@ -44,9 +65,18 @@ fn q_round(x: f32) -> f32 {
     x.round()
 }
 
-/// A face's ascent and descent per em, as skrifa (egui's font reader) picks
-/// them: the `OS/2` typo metrics under `USE_TYPO_METRICS`, else `hhea`.
-fn line_metrics(font: &[u8], index: u32) -> Option<(f32, f32)> {
+/// A face's line metrics per em.
+#[derive(Clone, Copy)]
+struct FaceMetrics {
+    ascent: f32,
+    descent: f32,
+    max_width: f32,
+}
+
+/// The [`FaceMetrics`] as skrifa (egui's font reader) picks them: the `OS/2`
+/// typo metrics under `USE_TYPO_METRICS`, else `hhea`; `max_width` is `hhea`'s
+/// `advanceWidthMax`.
+fn face_metrics(font: &[u8], index: u32) -> Option<FaceMetrics> {
     use skrifa::MetadataProvider;
     let face = skrifa::FontRef::from_index(font, index).ok()?;
     let metrics = face.metrics(
@@ -54,7 +84,11 @@ fn line_metrics(font: &[u8], index: u32) -> Option<(f32, f32)> {
         skrifa::instance::LocationRef::default(),
     );
     let em = f32::from(metrics.units_per_em);
-    Some((metrics.ascent / em, -metrics.descent / em))
+    Some(FaceMetrics {
+        ascent: metrics.ascent / em,
+        descent: -metrics.descent / em,
+        max_width: metrics.max_width? / em,
+    })
 }
 
 /// How far below the top of a Qt text box egui must start a galley so the
@@ -164,5 +198,47 @@ mod tests {
                 });
             assert!(differs);
         });
+    }
+
+    /// Noto Sans under Fusion at 96 dpi, measured offscreen: 7, 9, 11 and
+    /// 14 pt are 26, 34, 43 and 54 px (`advanceWidthMax` 2840 of 1000 units).
+    #[test]
+    fn max_width_of_noto_sans_matches_qt() {
+        use crate::test_util::HeadlessRun;
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+            eprintln!("Noto Sans is not installed; skipped");
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data
+            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        defs.families
+            .insert(egui::FontFamily::Name("noto".into()), vec!["noto".into()]);
+        ctx.set_fonts(defs);
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+            for (pt, px) in [(7.0, 26.0), (9.0, 34.0), (11.0, 43.0), (14.0, 54.0)] {
+                let font =
+                    egui::FontId::new(pt * 96.0 / 72.0, egui::FontFamily::Name("noto".into()));
+                assert_eq!(max_width(ui.ctx(), &font), px, "{pt} pt");
+            }
+        });
+    }
+
+    /// DejaVu Sans `advanceWidthMax` is 3838 of 2048 units: 12 px is 22.49,
+    /// and 13.33 px is sized at 13 ppem, 24.36.
+    #[test]
+    fn max_width_sizes_the_face_at_a_whole_ppem() {
+        use crate::test_util::HeadlessRun;
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+                let at = |size| crate::widget::plot_font::font_id(ui.ctx(), size);
+                if at(12.0).family == crate::widget::plot_font::family() {
+                    assert_eq!(max_width(ui.ctx(), &at(12.0)), 22.0);
+                    assert_eq!(max_width(ui.ctx(), &at(40.0 / 3.0)), 24.0);
+                }
+            });
+        }
     }
 }
