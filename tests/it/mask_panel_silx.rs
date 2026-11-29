@@ -311,7 +311,10 @@ fn group_boxes_are_spaced_as_silx_and_the_dock_has_a_title() {
     let masks: Vec<_> = h.get_all_by_label("Mask").map(|n| n.rect()).collect();
     assert_eq!(masks.len(), 2, "dock title and group title: {masks:?}");
     assert!(
-        (masks[1].min.y - masks[0].min.y - 29.0).abs() < 2.0,
+        // Qt: the dock title's font box starts 2 px into the bar (y 41), the
+        // group title's at the group top (y 67), 26 px for Qt's 14 px lines;
+        // egui's 15 px lines add one.
+        (masks[1].min.y - masks[0].min.y - 27.0).abs() < 1.0,
         "{masks:?}"
     );
 }
@@ -700,4 +703,24 @@ fn a_disabled_mask_panel_has_text_190() {
         .unwrap();
     // 190 text, lightened by glyph antialiasing; egui's fade would reach ~130.
     assert!((190..=205).contains(&darkest), "{darkest}");
+}
+
+/// The Mask group's frame spans its rows' Qt hints: 142 px of group box less
+/// the 20 px above the frame, 122 rows (qtgeom: frame rows 87-208). The slider
+/// row's widgets measure more than Qt's 17 px, but the row keeps its slot.
+#[test]
+fn mask_group_frame_is_122_rows_tall() {
+    let (mut h, _) = plot2d();
+    let img = h.render().expect("render");
+    let bg = h.ctx.global_style().visuals.panel_fill;
+    let f = |v: u8| ((u32::from(v) * 215 + 119) / 239).min(255) as u8;
+    let outline = [f(bg.r()), f(bg.g()), f(bg.b())];
+    // A column just inside the frame's left edge crosses only the top and
+    // bottom edges.
+    let x = (h.get_by_label("Close").rect().max.x + 5.0 - 230.0 + 9.0 + 6.0) as u32;
+    let top = h.get_by_label("Float").rect().min.y as u32;
+    let edges: Vec<u32> = (top..top + 200)
+        .filter(|&y| img.get_pixel(x, y).0[..3] == outline)
+        .collect();
+    assert_eq!(edges[1] - edges[0] + 1, 122, "{edges:?}");
 }

@@ -505,7 +505,9 @@ const PANEL_MARGIN: f32 = 9.0;
 /// Display slider with its two caption lines.
 const TOOL_ROW: f32 = 23.0;
 const PUSH_ROW: f32 = 25.0;
-const DISPLAY_ROWS: f32 = 17.0 + QT_LAYOUT_SPACING + 14.0;
+const DISPLAY_SLIDER_ROW: f32 = 17.0;
+const DISPLAY_CAPTION_ROW: f32 = 14.0;
+const DISPLAY_ROWS: f32 = DISPLAY_SLIDER_ROW + QT_LAYOUT_SPACING + DISPLAY_CAPTION_ROW;
 
 /// A Fusion `QGroupBox`'s `sizeHint` height: its rows with the layout's 6 px
 /// between them, 32 px above the first (margin and title) and 12 below the last.
@@ -833,9 +835,14 @@ pub(crate) fn form_row<R>(
     height: f32,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let slot = egui::vec2(ui.available_width(), height);
-    ui.allocate_ui_with_layout(slot, egui::Layout::left_to_right(egui::Align::Center), add)
-        .inner
+    // The row takes exactly its Qt height, whatever its widgets measure.
+    let (_, slot) = ui.allocate_space(egui::vec2(ui.available_width(), height));
+    let mut row = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(slot)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    add(&mut row)
 }
 
 /// silx `levelSpinBox` row (`_BaseMaskToolsWidget.py:588`): returns whether
@@ -983,33 +990,30 @@ pub(crate) fn fusion_slider<N: egui::emath::Numeric>(
 pub(crate) fn display_rows(ui: &mut egui::Ui, alpha: &mut f32) -> bool {
     let mut changed = false;
     let mut label_width = 0.0;
-    ui.horizontal(|ui| {
+    form_row(ui, DISPLAY_SLIDER_ROW, |ui| {
         label_width = ui.label("Display:").rect.width() + ui.spacing().item_spacing.x;
         ui.spacing_mut().slider_width = ui.available_width();
         changed = fusion_slider(ui, alpha, 0.3..=1.0, Some(0.1))
             .on_hover_text("Set the transparency of the mask display")
             .changed();
     });
-    // The labels sit under the slider's two ends (grid columns 1 and 3), in a
-    // 12 px row 9 px below the slider's.
-    ui.add_space(1.0);
-    ui.scope(|ui| {
-        ui.spacing_mut().interact_size.y = 12.0;
-        ui.horizontal(|ui| {
-            ui.add_space(label_width);
-            // `<small><b>`: Qt's rich-text `<small>` scales the base font by 0.8.
-            let body = egui::TextStyle::Body.resolve(ui.style()).size;
-            let font = crate::widget::plot_font::bold_font_id(ui.ctx(), body * 0.8);
-            let caption = |t| egui::RichText::new(t).font(font.clone());
-            ui.label(caption("Transparent"));
-            let opaque = ui
-                .painter()
-                .layout_no_wrap("Opaque".into(), font.clone(), egui::Color32::WHITE)
-                .size()
-                .x;
-            ui.add_space((ui.available_width() - opaque).max(0.0));
-            ui.label(caption("Opaque"));
-        });
+    // The labels sit under the slider's two ends (grid columns 1 and 3), in
+    // their own 14 px grid row.
+    ui.add_space(QT_LAYOUT_SPACING - ui.spacing().item_spacing.y);
+    form_row(ui, DISPLAY_CAPTION_ROW, |ui| {
+        ui.add_space(label_width);
+        // `<small><b>`: Qt's rich-text `<small>` scales the base font by 0.8.
+        let body = egui::TextStyle::Body.resolve(ui.style()).size;
+        let font = crate::widget::plot_font::bold_font_id(ui.ctx(), body * 0.8);
+        let caption = |t| egui::RichText::new(t).font(font.clone());
+        ui.label(caption("Transparent"));
+        let opaque = ui
+            .painter()
+            .layout_no_wrap("Opaque".into(), font.clone(), egui::Color32::WHITE)
+            .size()
+            .x;
+        ui.add_space((ui.available_width() - opaque).max(0.0));
+        ui.label(caption("Opaque"));
     });
     changed
 }
