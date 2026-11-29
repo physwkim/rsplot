@@ -13385,8 +13385,8 @@ struct ProfileHost {
     windows: ProfileWindows,
     /// The root ROI the drag positions, with its kind.
     roi: Option<(ProfileRoiId, ManagedKind)>,
-    /// Data-space point where the current drag began.
-    drag_start: Option<(f64, f64)>,
+    /// Data-space start of the line being drawn.
+    line_start: Option<(f64, f64)>,
     /// The parameters new ROIs get and the toolbar edits (silx
     /// `_StoreLastParamBehavior`).
     params: ProfileParams,
@@ -13408,7 +13408,7 @@ impl ProfileHost {
             manager,
             windows: ProfileWindows::new(profile_window_plot_id(id)),
             roi: None,
-            drag_start: None,
+            line_start: None,
             params: ProfileParams::default(),
             embedded: false,
             item_key: None,
@@ -13461,26 +13461,39 @@ impl ProfileHost {
         }
     }
 
-    /// The `(start, end)` data-space points of the primary drag in progress.
-    fn drag(&mut self, response: &PlotResponse) -> Option<((f64, f64), (f64, f64))> {
+    /// The `(start, end)` data-space points the pointer draws the ROI between
+    /// this frame (silx `Select1Point` / `Select2Points`): a click or drag
+    /// places a one-point ROI at its end; a `line` is dragged, or clicked at
+    /// both ends and follows the pointer in between.
+    fn draw(&mut self, response: &PlotResponse, line: bool) -> Option<((f64, f64), (f64, f64))> {
         let r = &response.response;
         let t = &response.transform;
-        if r.drag_started()
-            && let Some(p) = r.interact_pointer_pos()
-        {
-            self.drag_start = Some(t.pixel_to_data(p));
+        let at = r.interact_pointer_pos().map(|p| t.pixel_to_data(p));
+        if !line {
+            return at.filter(|_| r.clicked() || r.dragged()).map(|p| (p, p));
         }
-        let drag = if r.dragged()
-            && let (Some(start), Some(p)) = (self.drag_start, r.interact_pointer_pos())
-        {
-            Some((start, t.pixel_to_data(p)))
-        } else {
-            None
-        };
-        if r.drag_stopped() {
-            self.drag_start = None;
+        if r.clicked() {
+            let end = at?;
+            return match self.line_start.take() {
+                Some(start) => Some((start, end)),
+                None => {
+                    self.line_start = Some(end);
+                    None
+                }
+            };
         }
-        drag
+        if r.drag_started() {
+            self.line_start = self.line_start.or(at);
+        }
+        if r.dragged() || r.drag_stopped() {
+            let drawn = self.line_start.zip(at);
+            if r.drag_stopped() {
+                self.line_start = None;
+            }
+            return drawn;
+        }
+        self.line_start
+            .zip(r.hover_pos().map(|p| t.pixel_to_data(p)))
     }
 
     /// Put the profile ROI at `geometry`: move the current one when it is of
@@ -13489,7 +13502,10 @@ impl ProfileHost {
         if let Some((id, k)) = self.roi
             && k == kind
         {
-            self.manager.set_geometry(id, geometry);
+            // Every change recomputes the profiles.
+            if self.manager.geometry(id) != Some(geometry) {
+                self.manager.set_geometry(id, geometry);
+            }
             return;
         }
         let id = self.manager.add_roi(kind, geometry);
@@ -13522,7 +13538,7 @@ impl ProfileHost {
     fn clear(&mut self) {
         self.manager.clear_profile();
         self.roi = None;
-        self.drag_start = None;
+        self.line_start = None;
         self.windows.sync(&self.manager, &self.render_state, None);
     }
 
@@ -13665,6 +13681,7 @@ impl ProfileTool {
 
     fn set_mode(&mut self, mode: ProfileMode) {
         self.mode = mode;
+        self.host.line_start = None;
         if mode == ProfileMode::None {
             self.host.clear();
         } else {
@@ -13702,7 +13719,12 @@ impl ProfileTool {
                 return;
             };
             let (origin, scale, dims) = (item.origin, item.scale, (item.width, item.height));
-            if let Some((start, end)) = self.host.drag(plot_response)
+            let line = matches!(
+                self.mode,
+                ProfileMode::Line | ProfileMode::DirectedLine | ProfileMode::Rectangle
+            );
+            if self.mode != ProfileMode::None
+                && let Some((start, end)) = self.host.draw(plot_response, line)
                 && let Some((kind, geometry)) = image_roi_from_drag(self.mode, start, end)
             {
                 self.host.place(kind, geometry);
@@ -13728,7 +13750,7 @@ impl ProfileTool {
                 );
             }
         } else {
-            self.host.drag_start = None;
+            self.host.line_start = None;
             self.host.follow_item(None, None, || None);
         }
         self.host.show_windows(ui.ctx());
@@ -19104,7 +19126,7 @@ impl ScatterView {
     /// profile menu).
     pub fn set_profile_scatter_mode(&mut self, mode: ScatterProfileMode) {
         self.profile_scatter_mode = mode;
-        self.profile.drag_start = None;
+        self.profile.line_start = None;
         self.set_profile_mode(true);
     }
 
@@ -19149,7 +19171,8 @@ impl ScatterView {
             },
         );
         if self.profile_mode && self.points.is_some() {
-            if let Some((start, end)) = self.profile.drag(plot_response) {
+            let line = self.profile_scatter_mode == ScatterProfileMode::Line;
+            if let Some((start, end)) = self.profile.draw(plot_response, line) {
                 let (kind, geometry) = self.profile_scatter_mode.roi_from_drag(start, end);
                 self.profile.place(kind, geometry);
             }
@@ -19185,7 +19208,7 @@ impl ScatterView {
                 );
             }
         } else {
-            self.profile.drag_start = None;
+            self.profile.line_start = None;
         }
         self.profile.show_windows(ui.ctx());
     }
@@ -20824,6 +20847,7 @@ impl StackView {
     /// disables the tool and removes the profile and its windows.
     pub fn set_profile_mode(&mut self, mode: ProfileMode) {
         self.profile_mode = mode;
+        self.profile.line_start = None;
         if mode != ProfileMode::None {
             self.profile_chosen = mode;
         }
@@ -20903,7 +20927,11 @@ impl StackView {
             },
         );
         if self.profile_mode != ProfileMode::None && !self.frames.is_empty() {
-            if let Some((start, end)) = self.profile.drag(plot_response)
+            let line = matches!(
+                self.profile_mode,
+                ProfileMode::Line | ProfileMode::DirectedLine
+            );
+            if let Some((start, end)) = self.profile.draw(plot_response, line)
                 && let Some((kind, geometry)) = stack_roi_from_drag(self.profile_mode, start, end)
             {
                 self.profile.place(kind, geometry);
@@ -20929,7 +20957,7 @@ impl StackView {
                 );
             }
         } else {
-            self.profile.drag_start = None;
+            self.profile.line_start = None;
         }
         self.profile.show_windows(ui.ctx());
     }
