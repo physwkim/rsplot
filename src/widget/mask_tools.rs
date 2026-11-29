@@ -1,3 +1,4 @@
+use crate::widget::palette::FusionEnabled;
 use std::io::{self, Read, Write};
 
 use crate::widget::icons;
@@ -1051,7 +1052,7 @@ pub(crate) fn column_push_button(
     tooltip: &str,
 ) -> bool {
     let width = ui.available_width();
-    ui.add_enabled_ui(enabled, |ui| {
+    ui.fusion_enabled_ui(enabled, |ui| {
         icons::push_button_sized(ui, text, None, false, false, width)
     })
     .inner
@@ -1739,7 +1740,7 @@ impl MaskToolsWidget {
     /// Show the masking tools toolbar.
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) {
         let enabled = self.enabled;
-        ui.add_enabled_ui(enabled, |ui| self.show_toolbar_enabled(ui));
+        ui.fusion_enabled_ui(enabled, |ui| self.show_toolbar_enabled(ui));
     }
 
     fn show_toolbar_enabled(&mut self, ui: &mut egui::Ui) {
@@ -2893,7 +2894,7 @@ impl MaskToolsWidget {
                 ui.separator();
                 ui.horizontal(|ui| {
                     let can_ok = picker.resolved_path().is_some();
-                    if ui.add_enabled(can_ok, egui::Button::new("OK")).clicked() {
+                    if ui.fusion_enabled(can_ok, egui::Button::new("OK")).clicked() {
                         action = Some(true);
                     }
                     if ui.button("Cancel").clicked() {
