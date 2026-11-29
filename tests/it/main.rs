@@ -155,6 +155,7 @@ mod roi_table_layout;
 mod ruler;
 mod save_data_files;
 mod save_dialog_filters;
+mod save_graph_chrome;
 mod save_graph_dpi_optional;
 mod scalar_field_pick;
 mod scalar_field_plane_pan;

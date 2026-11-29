@@ -456,9 +456,13 @@ pub(crate) enum BackendLook {
 }
 
 /// One plot.
+#[derive(Clone)]
 pub struct Plot {
     /// Instance identifier.
     pub id: PlotId,
+    /// Device pixels per logical point of the widget that last showed the plot,
+    /// which a snapshot keeps.
+    pub(crate) pixels_per_point: f32,
     /// Data-area background color (maps to silx `setBackgroundColors`' data background).
     pub data_background: Color32,
     /// Colour and style handed to curves added without them.
@@ -834,6 +838,7 @@ impl Plot {
     pub fn new(id: PlotId) -> Self {
         Self {
             id,
+            pixels_per_point: 1.0,
             data_background: Color32::WHITE,
             curve_cycle: CurveColorCycle::default(),
             background: Color32::WHITE,

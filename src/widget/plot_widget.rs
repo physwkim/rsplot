@@ -608,6 +608,7 @@ impl<'a> PlotView<'a> {
             }
         }
         cancel_on_mode_change(&response, interaction_mode);
+        plot.pixels_per_point = ui.ctx().pixels_per_point();
         if let Some(shape) = self.graph_cursor
             && response.hovered()
         {
