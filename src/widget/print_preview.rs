@@ -81,7 +81,8 @@ impl PagePreset {
 
 /// Minimum on-page item size (page units) a resize may shrink an item to.
 const MIN_ITEM_SIZE: f32 = 16.0;
-/// Side length of the bottom-right resize handle, in page units (silx 40px).
+/// Side length of the bottom-right resize handle on an item as placed (silx
+/// 40px).
 const RESIZE_HANDLE: f32 = 40.0;
 /// A4 portrait at 96 dpi — the default page (silx uses the live `QPrinter` page).
 const DEFAULT_PAGE: Vec2 = vec2(793.0, 1122.0);
@@ -692,10 +693,11 @@ impl PrintPreview {
         Ok(())
     }
 
-    /// The bottom-right resize handle of `rect`, never larger than the item.
-    fn handle_rect(rect: Rect) -> Rect {
-        let s = RESIZE_HANDLE.min(rect.width()).min(rect.height());
-        Rect::from_min_size(pos2(rect.max.x - s, rect.max.y - s), vec2(s, s))
+    /// The bottom-right resize handle of `item`, scaled with it as the child
+    /// of a transformed `QGraphicsItem` (PrintPreview.py:581, 682).
+    fn handle_rect(item: &PageItem) -> Rect {
+        let size = RESIZE_HANDLE * (item.rect.size() / item.base);
+        Rect::from_min_max(item.rect.max - size, item.rect.max)
     }
 
     /// Track the pointer over the page (page-space `p`, `None` when it left).
@@ -703,7 +705,7 @@ impl PrintPreview {
         self.hovered_handle = p.and_then(|p| {
             (0..self.items.len())
                 .rev()
-                .find(|&i| Self::handle_rect(self.items[i].rect).contains(p))
+                .find(|&i| Self::handle_rect(&self.items[i]).contains(p))
         });
         // silx `hoverEnterEvent`: the item the handle belongs to is deselected.
         if self.hovered_handle.is_some() && self.selected == self.hovered_handle {
@@ -981,7 +983,7 @@ impl PrintPreview {
                 it.comment_rect = Rect::from_min_size(at, size);
             }
             if self.hovered_handle == Some(i) {
-                let h = Self::handle_rect(it.rect);
+                let h = Self::handle_rect(it);
                 let hs = Rect::from_min_max(to_screen(h.min), to_screen(h.max));
                 painter.rect_filled(hs, egui::CornerRadius::ZERO, Color32::YELLOW);
                 ui.ctx().set_cursor_icon(if it.keep_ratio {
@@ -1028,7 +1030,7 @@ impl PrintPreview {
                     return;
                 }
             }
-            if Self::handle_rect(rect).contains(p) {
+            if Self::handle_rect(&self.items[i]).contains(p) {
                 // silx's handle press clears the scene selection.
                 self.selected = None;
                 self.drag = Some(Drag {
@@ -1630,6 +1632,31 @@ mod tests {
             assert_eq!(h.state().anchoring, 0, "settled");
         }
         check(&h, "through a fitting zoom");
+    }
+
+    /// The handle is a child item (PrintPreview.py:581), so the transform a
+    /// resize sets on its parent (PrintPreview.py:682) scales it too: 40 x 40
+    /// of the item as placed, however small the item.
+    #[test]
+    fn the_resize_handle_scales_with_the_item() {
+        let mut pv = PrintPreview::new();
+        pv.add_image(vec![0; 300 * 20 * 4], 300, 20, "", "", Default::default());
+        let min = pv.items[0].rect.min;
+        for (size, handle) in [
+            (vec2(300.0, 20.0), vec2(40.0, 40.0)),
+            (vec2(600.0, 40.0), vec2(80.0, 80.0)),
+            (vec2(150.0, 40.0), vec2(20.0, 80.0)),
+        ] {
+            pv.items[0].rect = Rect::from_min_size(min, size);
+            let max = pv.items[0].rect.max;
+            let inside = max - handle + vec2(1.0, 1.0);
+            pv.set_hover(Some(inside));
+            assert_eq!(pv.hovered_handle, Some(0), "{size:?}");
+            for outside in [vec2(-2.0, 0.0), vec2(0.0, -2.0)] {
+                pv.set_hover(Some(inside + outside));
+                assert_eq!(pv.hovered_handle, None, "{size:?} {outside:?}");
+            }
+        }
     }
 
     #[test]
