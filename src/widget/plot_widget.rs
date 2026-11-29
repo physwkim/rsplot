@@ -913,8 +913,17 @@ impl<'a> PlotView<'a> {
             && let Some(p) = response.hover_pos()
             && area.contains(p)
         {
+            // silx draws it after the overlay items, selection areas among
+            // them (BackendOpenGL.py:776-818). A sublayer also covers the
+            // previews that callers paint after `show`.
+            let parent = response.layer_id;
+            let layer = egui::LayerId::new(parent.order, response.id.with("crosshair"));
+            ui.ctx().set_sublayer(parent, layer);
+            if let Some(to_global) = ui.ctx().layer_transform_to_global(parent) {
+                ui.ctx().set_transform_layer(layer, to_global);
+            }
             chrome::draw_crosshair(
-                painter,
+                &painter.clone().with_layer_id(layer),
                 &transform,
                 p,
                 &style,
@@ -5593,6 +5602,64 @@ mod tests {
         assert_eq!(r.marker_moved, Some(42));
         let want = (2.0, r.transform.pixel_to_data(to).1);
         assert_eq!(plot.markers[0].position(), want);
+    }
+
+    /// silx renders the crosshair after the overlay items, selection areas
+    /// among them (BackendOpenGL.py:776-818).
+    #[test]
+    fn crosshair_is_drawn_over_the_selection_areas() {
+        use crate::core::plot::GraphCursor;
+        let cursor = egui::Color32::from_rgb(1, 250, 2);
+        let zoom = egui::Color32::from_rgb(250, 1, 2);
+        let preview = egui::Color32::from_rgb(2, 1, 250);
+        let screen = egui::vec2(200.0, 200.0);
+        for drawing in [false, true] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.crosshair = true;
+            plot.crosshair_style = GraphCursor {
+                color: cursor,
+                ..GraphCursor::default()
+            };
+            plot.zoom_color = Some(zoom);
+            let mut draw = interaction::DrawState::new(interaction::DrawMode::Rectangle);
+            let style = interaction::SelectionStyle::new(interaction::FillMode::None, preview);
+            let mut frame = |plot: &mut Plot, raw| {
+                let mut area = Rect::NOTHING;
+                let out = ctx.run_headless(raw, |ui| {
+                    let view = PlotView::new();
+                    area = if drawing {
+                        view.show_with_draw(ui, plot, &mut draw, style)
+                            .plot
+                            .transform
+                            .area
+                    } else {
+                        view.show(ui, plot).transform.area
+                    };
+                });
+                (out, area)
+            };
+            let c = frame(&mut plot, screen_input(screen)).1.center();
+            let _ = frame(&mut plot, press_at(screen, c));
+            let to = c + egui::vec2(30.0, 20.0);
+            let _ = frame(&mut plot, move_to(screen, to));
+            let (out, _) = frame(&mut plot, move_to(screen, to));
+            let colors: Vec<egui::Color32> = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::LineSegment { stroke, .. } => Some(stroke.color),
+                    _ => None,
+                })
+                .collect();
+            let selection = if drawing { preview } else { zoom };
+            let last = colors.iter().rposition(|&color| color == selection);
+            let first = colors.iter().position(|&color| color == cursor);
+            assert!(
+                last.expect("selection drawn") < first.expect("crosshair drawn"),
+                "drawing={drawing}: {colors:?}"
+            );
+        }
     }
 
     #[test]
