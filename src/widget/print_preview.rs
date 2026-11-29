@@ -330,8 +330,16 @@ pub struct PrintPreview {
     view_scale: f32,
     /// The file the page was last saved to (silx `printer.outputFileName()`).
     output_file: Option<std::path::PathBuf>,
-    /// Scroll the view to the page's centre on the next draw (`fitInView`).
+    /// Centre the view on the page on the next draw (`fitInView`).
     recentre: bool,
+    /// The page point at the viewport's centre
+    /// (`QGraphicsView`'s `lastCenterPoint`).
+    view_centre: Pos2,
+    /// While non-zero, scrolling to `view_centre`; counts down the draws the
+    /// view has stood still.
+    anchoring: u8,
+    /// Scroll offset, viewport size and zoom of the last draw.
+    last_view: Option<(Vec2, Vec2, f32)>,
     /// Whether the window is open.
     open: bool,
     /// The egui pass [`Self::show`] last drew in.
@@ -392,6 +400,9 @@ impl PrintPreview {
             view_scale: fit_scale(DEFAULT_PAGE),
             output_file: None,
             recentre: true,
+            view_centre: Pos2::ZERO,
+            anchoring: 0,
+            last_view: None,
             open: false,
             last_shown_pass: None,
             win: DetachedWindow::new(egui::Id::new("rsplot_print_preview"), vec2(560.0, 500.0)),
@@ -726,6 +737,42 @@ impl PrintPreview {
         }
     }
 
+    /// `QGraphicsView`'s default `AnchorViewCenter` (qgraphicsview.cpp:320):
+    /// a zoom keeps the page point at the viewport's centre there, while
+    /// scrolling or resizing the viewport picks a new one.
+    fn anchor_view(&mut self, ui: &egui::Ui, (content, origin): (Pos2, Pos2), view: Vec2) {
+        let port = ui.clip_rect();
+        let now = (port.min - content, port.size(), self.view_scale);
+        let recentre = std::mem::take(&mut self.recentre);
+        if recentre {
+            // The scene rect includes the outline pen.
+            self.view_centre = ((view + Vec2::splat(1.0)) / (2.0 * now.2)).to_pos2();
+        }
+        let moved = self.last_view != Some(now);
+        let zoomed = self.last_view.is_some_and(|last| last.2 != now.2);
+        self.last_view = Some(now);
+        // A scroll takes effect on the next draw, and the scroll bars resize
+        // the viewport a draw late.
+        if recentre || zoomed || (self.anchoring > 0 && moved) {
+            self.anchoring = 2;
+        } else if self.anchoring > 0 {
+            self.anchoring -= 1;
+        } else if moved {
+            self.view_centre = ((port.center() - origin) / now.2).to_pos2();
+        }
+        if self.anchoring > 0 {
+            // `centerOn` rounds the scroll position (qgraphicsview.cpp:1887).
+            let centre = origin - content + self.view_centre.to_vec2() * now.2;
+            let offset = (centre - port.size() / 2.0).round();
+            ui.scroll_to_rect_animation(
+                Rect::from_center_size(port.center() + (offset - now.0), Vec2::ZERO),
+                Some(egui::Align::Center),
+                egui::style::ScrollAnimation::none(),
+            );
+            ui.ctx().request_repaint();
+        }
+    }
+
     /// The page area: backdrop, page, items, and pointer interaction.
     fn page_ui(&mut self, ui: &mut egui::Ui, frame_width: f32) {
         let scale = self.view_scale;
@@ -740,16 +787,8 @@ impl PrintPreview {
             (port.y - view.y) / 2.0,
         );
         let origin = resp.rect.min + margin.max(Vec2::ZERO).floor();
+        self.anchor_view(ui, (resp.rect.min, origin), view);
         let to_screen = |p: Pos2| origin + (p.to_vec2() * scale);
-        if std::mem::take(&mut self.recentre) {
-            // The scene rect includes the outline pen.
-            ui.scroll_to_rect_animation(
-                Rect::from_min_size(origin, view + Vec2::splat(1.0)),
-                Some(egui::Align::Center),
-                egui::style::ScrollAnimation::none(),
-            );
-        }
-
         // silx `setBackgroundBrush(Qt.lightGray)`.
         painter.rect_filled(resp.rect, egui::CornerRadius::ZERO, Color32::from_gray(192));
         let page = Rect::from_min_size(origin, view);
@@ -1318,6 +1357,70 @@ mod tests {
         assert_eq!(pv.items[0].title_offset, vec2(10.0, 5.0));
         assert_eq!(pv.items[0].comment_offset, vec2(-3.0, 2.0));
         assert_eq!(pv.items[0].rect, rect);
+    }
+
+    /// silx zooms with `view.scale` (PrintPreview.py `_zoomPlus`), so
+    /// `QGraphicsView`'s `AnchorViewCenter` keeps the scene point at the
+    /// viewport's centre there, also across a zoom where the page fits.
+    #[test]
+    fn zooming_keeps_the_page_point_at_the_view_centre() {
+        let mut pv = PrintPreview::new();
+        pv.view_scale = 2.0;
+        let mut h = egui_kittest::Harness::new_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        h.run();
+        // The page's top left corner on screen.
+        let page_at = |h: &egui_kittest::Harness<PrintPreview>| {
+            let size = (h.state().page_size * h.state().view_scale).round();
+            h.output()
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.rect.size() == size => Some(r.rect.min),
+                    _ => None,
+                })
+                .expect("page")
+        };
+        // `fitInView` centred the page: this is the viewport's centre.
+        let centre = page_at(&h) + h.state().page_size + Vec2::splat(0.5);
+        h.hover_at(centre);
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(-150.0, -250.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::default(),
+        });
+        h.run();
+        let under_centre = |h: &egui_kittest::Harness<PrintPreview>| {
+            ((centre - page_at(h)) / h.state().view_scale).to_pos2()
+        };
+        let before = under_centre(&h);
+        assert!((before.x - h.state().page_size.x / 2.0).abs() > 20.0);
+        let check = |h: &egui_kittest::Harness<PrintPreview>, what: &str| {
+            let got = under_centre(h);
+            assert!(
+                (got - before).length() * h.state().view_scale <= 1.5,
+                "{what}: {got:?} {before:?}"
+            );
+        };
+        h.state_mut().zoom_in();
+        h.run_steps(8);
+        check(&h, "zoom in");
+        h.state_mut().zoom_out();
+        h.run_steps(8);
+        check(&h, "zoom out");
+        let scale = h.state().view_scale;
+        // The scroll bars come and go: more frames to settle.
+        for _ in 0..12 {
+            h.state_mut().zoom_out();
+            h.run_steps(8);
+            assert_eq!(h.state().anchoring, 0, "settled");
+        }
+        while h.state().view_scale < scale {
+            h.state_mut().zoom_in();
+            h.run_steps(8);
+            assert_eq!(h.state().anchoring, 0, "settled");
+        }
+        check(&h, "through a fitting zoom");
     }
 
     #[test]
