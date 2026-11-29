@@ -9631,7 +9631,7 @@ impl PlotWidget {
     /// window under the tool toolbar.
     fn show_mask_data_controls(
         &self,
-        ui: &mut egui::Ui,
+        panel: &mut crate::widget::mask_tools::MaskPanel<'_>,
         mask: &mut crate::widget::mask_tools::MaskToolsWidget,
         state: crate::widget::mask_tools::MaskPanelState,
     ) {
@@ -9652,13 +9652,13 @@ impl PlotWidget {
             .unwrap_or_default();
         let matches = image.is_some_and(|(_, w, h)| mask.width == w && mask.height == h);
         // silx `thresholdGroup.setEnabled(data.ndim == 2)`.
-        ui.fusion_enabled_ui(state.threshold_enabled(), |ui| {
+        panel.enabled(state.threshold_enabled(), |panel| {
             let data: &[f64] = image.map_or(&[], |(d, _, _)| d);
             let range = self.mask_threshold_range(data);
-            mask.show_threshold_group(ui, &pixels, matches, range);
+            mask.show_threshold_group(panel, &pixels, matches, range);
         });
         // silx "Other tools" group box (_BaseMaskToolsWidget.py:946-956).
-        crate::widget::mask_tools::group_box(ui, "Other tools", |ui| {
+        panel.group_box("Other tools", |ui| {
             if crate::widget::mask_tools::column_push_button(
                 ui,
                 "Mask not finite values",
@@ -13693,14 +13693,14 @@ impl Plot2D {
             crate::widget::mask_tools::panel_hint(),
             |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    crate::widget::mask_tools::panel_margins(ui, |ui| {
+                    crate::widget::mask_tools::MaskPanel::show(ui, |panel| {
                         let state = self.inner.mask_panel_state();
                         mask.set_enabled(state.panel_enabled());
                         mask.pan_checked =
                             self.inner.interaction_mode() == PlotInteractionMode::Pan;
-                        ui.fusion_enabled_ui(state.panel_enabled(), |ui| {
-                            mask.show_toolbar(ui);
-                            self.inner.show_mask_data_controls(ui, &mut mask, state);
+                        panel.enabled(state.panel_enabled(), |panel| {
+                            mask.show_tool_groups(panel);
+                            self.inner.show_mask_data_controls(panel, &mut mask, state);
                         });
                     });
                 });
@@ -19339,11 +19339,7 @@ impl ScatterView {
             // The bottom dock opens with a 260 px high panel.
             egui::vec2(0.0, 260.0),
             |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    crate::widget::mask_tools::panel_margins(ui, |ui| {
-                        self.mask.show_panel(ui, &points)
-                    })
-                });
+                egui::ScrollArea::vertical().show(ui, |ui| self.mask.show_panel(ui, &points));
             },
         );
         if response.close_clicked {
@@ -21182,7 +21178,11 @@ mod tests {
         let mut mask = crate::widget::mask_tools::MaskToolsWidget::new(4, 4);
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(600.0, 400.0))
-            .build_ui(move |ui| plot.inner.show_mask_data_controls(ui, &mut mask, state));
+            .build_ui(move |ui| {
+                crate::widget::mask_tools::MaskPanel::show(ui, |panel| {
+                    plot.inner.show_mask_data_controls(panel, &mut mask, state);
+                });
+            });
         h.run();
         assert!(h.query_by_label("Mask not finite values").is_some());
     }

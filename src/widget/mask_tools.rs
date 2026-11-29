@@ -546,16 +546,80 @@ pub(crate) fn panel_hint() -> egui::Vec2 {
     egui::vec2(panel_width(), panel_height())
 }
 
-/// The mask panel's own `QVBoxLayout` around its group boxes (the dock adds
-/// none): 9 px margins all round and 6 px between the boxes.
-pub(crate) fn panel_margins<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::Frame::NONE
-        .inner_margin(PANEL_MARGIN)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = QT_LAYOUT_SPACING;
-            add(ui)
+/// The mask panel's own `QVBoxLayout` (silx `_BaseMaskToolsWidget`; the dock
+/// adds none): 9 px margins all round and 6 px between its items. Group boxes
+/// are laid out only in it, so the gap between them is the layout's whatever
+/// the host's item spacing.
+pub(crate) struct MaskPanel<'u>(&'u mut egui::Ui);
+
+impl MaskPanel<'_> {
+    /// A new panel in `ui` holding the items `add` lays out.
+    pub(crate) fn show<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut MaskPanel<'_>) -> R) -> R {
+        egui::Frame::NONE
+            .inner_margin(PANEL_MARGIN)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = QT_LAYOUT_SPACING;
+                add(&mut MaskPanel(ui))
+            })
+            .inner
+    }
+
+    /// The items `add` lays out, in Fusion's disabled palette unless `enabled`.
+    pub(crate) fn enabled<R>(
+        &mut self,
+        enabled: bool,
+        add: impl FnOnce(&mut MaskPanel<'_>) -> R,
+    ) -> R {
+        self.0
+            .fusion_enabled_ui(enabled, |ui| add(&mut MaskPanel(ui)))
+            .inner
+    }
+
+    pub(crate) fn ctx(&self) -> &egui::Context {
+        self.0.ctx()
+    }
+
+    /// A widget between the group boxes.
+    pub(crate) fn add(&mut self, widget: impl egui::Widget) -> egui::Response {
+        self.0.add(widget)
+    }
+
+    /// A titled group box (silx Fusion `QGroupBox`, measured on its dock): the
+    /// title 2 px below the box's top, a 1 px framed column starting 20 px
+    /// below it with 11 px of padding on every side and the layout's 6 px
+    /// between its rows, so its first row starts 32 px below the top and the
+    /// frame ends 12 px below its last row, as [`group_box_hint_height`]
+    /// counts them.
+    pub(crate) fn group_box<R>(&mut self, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+        let ui = &mut *self.0;
+        let spacing = ui.spacing().item_spacing;
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let top = ui.cursor().min.y;
+            ui.add_space(2.0);
+            ui.label(title);
+            ui.add_space((top + 20.0 - ui.cursor().min.y).max(0.0));
+            let bg = ui.visuals().panel_fill;
+            egui::Frame::new()
+                .fill(icons::scaled(bg, 236, 239))
+                .stroke(egui::Stroke::new(1.0, icons::scaled(bg, 215, 239)))
+                .corner_radius(2.0)
+                .inner_margin(egui::Margin {
+                    left: 10,
+                    right: 11,
+                    top: 11,
+                    bottom: 11,
+                })
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = spacing;
+                    ui.spacing_mut().item_spacing.y = QT_LAYOUT_SPACING;
+                    ui.set_width(ui.available_width());
+                    add(ui)
+                })
+                .inner
         })
         .inner
+    }
 }
 
 pub(crate) fn float_edit(ui: &mut egui::Ui, salt: &str, value: &mut f32) {
@@ -1235,45 +1299,6 @@ pub(crate) fn mask_action_row(
     out.get()
 }
 
-/// A titled group box (silx Fusion `QGroupBox`, measured on its dock): the
-/// title 2 px below the box's top, a 1 px framed column starting 20 px below it
-/// with 11 px of padding on every side and the layout's 6 px between its rows,
-/// so its first row starts 32 px below the top and the frame ends 12 px below
-/// its last row, as [`group_box_hint_height`] counts them.
-pub(crate) fn group_box<R>(
-    ui: &mut egui::Ui,
-    title: &str,
-    add: impl FnOnce(&mut egui::Ui) -> R,
-) -> R {
-    let spacing = ui.spacing().item_spacing;
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        let top = ui.cursor().min.y;
-        ui.add_space(2.0);
-        ui.label(title);
-        ui.add_space((top + 20.0 - ui.cursor().min.y).max(0.0));
-        let bg = ui.visuals().panel_fill;
-        egui::Frame::new()
-            .fill(icons::scaled(bg, 236, 239))
-            .stroke(egui::Stroke::new(1.0, icons::scaled(bg, 215, 239)))
-            .corner_radius(2.0)
-            .inner_margin(egui::Margin {
-                left: 10,
-                right: 11,
-                top: 11,
-                bottom: 11,
-            })
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing = spacing;
-                ui.spacing_mut().item_spacing.y = QT_LAYOUT_SPACING;
-                ui.set_width(ui.available_width());
-                add(ui)
-            })
-            .inner
-    })
-    .inner
-}
-
 impl MaskToolsWidget {
     /// Create a new MaskToolsWidget for an image of the given dimensions.
     pub fn new(width: u32, height: u32) -> Self {
@@ -1759,14 +1784,14 @@ impl MaskToolsWidget {
     /// Between / Above buttons, the Min / Max fields the mode uses, the apply
     /// button, and "Set min-max from colormap". `pixels` are the active
     /// image's values, `applicable` whether they match the mask size.
-    pub fn show_threshold_group(
+    pub(crate) fn show_threshold_group(
         &mut self,
-        ui: &mut egui::Ui,
+        panel: &mut MaskPanel<'_>,
         pixels: &[f32],
         applicable: bool,
         colormap_range: (f32, f32),
     ) {
-        group_box(ui, "Threshold", |ui| {
+        panel.group_box("Threshold", |ui| {
             if threshold_mode_row(ui, &mut self.threshold_mode) {
                 self.threshold_min = colormap_range.0;
                 self.threshold_max = colormap_range.1;
@@ -1791,18 +1816,25 @@ impl MaskToolsWidget {
         });
     }
 
-    /// Show the masking tools toolbar.
+    /// Show the mask panel in its own Qt layout: the Mask and Draw tools group
+    /// boxes (silx `MaskToolsWidget`; its Threshold and Other tools groups need
+    /// the plot's image, so `Plot2D`'s mask dock adds them).
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) {
-        let enabled = self.enabled;
-        ui.fusion_enabled_ui(enabled, |ui| self.show_toolbar_enabled(ui));
+        MaskPanel::show(ui, |panel| self.show_tool_groups(panel));
     }
 
-    fn show_toolbar_enabled(&mut self, ui: &mut egui::Ui) {
+    /// The Mask and Draw tools group boxes, the top of the mask panel.
+    pub(crate) fn show_tool_groups(&mut self, panel: &mut MaskPanel<'_>) {
+        let enabled = self.enabled;
+        panel.enabled(enabled, |panel| self.show_tool_groups_enabled(panel));
+    }
+
+    fn show_tool_groups_enabled(&mut self, panel: &mut MaskPanel<'_>) {
         // silx single-key actions (`_BaseMaskToolsWidget.py:664,754,767`):
         // P pencil, S polygon, Delete clear. Rectangle/ellipse share `R` in silx,
         // which Qt treats as ambiguous and never fires, so `R` is not bound.
-        if !ui.ctx().egui_wants_keyboard_input() {
-            let (p, s, del) = ui.input_mut(|i| {
+        if !panel.ctx().egui_wants_keyboard_input() {
+            let (p, s, del) = panel.ctx().input_mut(|i| {
                 let n = egui::Modifiers::NONE;
                 (
                     i.consume_key(n, egui::Key::P),
@@ -1821,7 +1853,7 @@ impl MaskToolsWidget {
                 self.commit();
             }
         }
-        group_box(ui, "Mask", |ui| {
+        panel.group_box("Mask", |ui| {
             self.show_mask_actions(ui);
             if self.multiple_masks == MultipleMasks::Exclusive {
                 let mut level = self.level;
@@ -1838,7 +1870,7 @@ impl MaskToolsWidget {
             }
         });
 
-        group_box(ui, "Draw tools", |ui| {
+        panel.group_box("Draw tools", |ui| {
             self.pan_requested |= draw_tool_rows(
                 ui,
                 &mut self.active_tool,
@@ -1851,7 +1883,7 @@ impl MaskToolsWidget {
         });
 
         // The HDF5 "Select a 2D dataset" modal, when a load/save is pending.
-        self.show_h5_picker(ui);
+        self.show_h5_picker(panel.ctx());
     }
 
     /// The silx "Mask" group's action row: load, save, undo, redo, invert,
@@ -2910,7 +2942,7 @@ impl MaskToolsWidget {
     /// applies the pick via [`apply_h5_pick`](Self::apply_h5_pick) (errors stay
     /// inline so the modal can be retried); Cancel drops it. UI shim — the
     /// choice logic and `apply_h5_pick` are headlessly tested.
-    fn show_h5_picker(&mut self, ui: &mut egui::Ui) {
+    fn show_h5_picker(&mut self, ctx: &egui::Context) {
         let Some(mut picker) = self.pending_h5.take() else {
             return;
         };
@@ -2920,7 +2952,7 @@ impl MaskToolsWidget {
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ui.ctx(), |ui| {
+            .show(ctx, |ui| {
                 ui.label(match picker.mode {
                     H5PickerMode::Load => "Select a dataset",
                     H5PickerMode::Save => "Select a dataset or type a new dataset name",
@@ -4732,8 +4764,10 @@ mod tests {
             let mut h = egui_kittest::Harness::builder()
                 .with_size(egui::vec2(400.0, 300.0))
                 .build_ui(move |ui| {
-                    m2.borrow_mut()
-                        .show_threshold_group(ui, &[0.0; 4], true, (0.0, 1.0));
+                    MaskPanel::show(ui, |p| {
+                        m2.borrow_mut()
+                            .show_threshold_group(p, &[0.0; 4], true, (0.0, 1.0));
+                    });
                 });
             h.run();
             for b in ThresholdMode::ALL.map(ThresholdMode::tooltip) {
@@ -4756,8 +4790,10 @@ mod tests {
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(400.0, 300.0))
             .build_ui(move |ui| {
-                m2.borrow_mut()
-                    .show_threshold_group(ui, &[0.0; 4], true, (0.0, 1.0));
+                MaskPanel::show(ui, |p| {
+                    m2.borrow_mut()
+                        .show_threshold_group(p, &[0.0; 4], true, (0.0, 1.0));
+                });
             });
         h.run();
         h.get_by_label(ThresholdMode::Above.tooltip()).click();
@@ -5764,7 +5800,8 @@ mod panel_hint_tests {
         assert_eq!(panel_hint(), egui::vec2(230.0, 443.0));
     }
 
-    /// Each rendered group box is its hint.
+    /// Each rendered group box is its hint, and the panel puts its 6 px after
+    /// each whatever the host's item spacing (20 here).
     #[test]
     fn rendered_group_boxes_follow_their_rows() {
         let out = std::rc::Rc::new(std::cell::Cell::new([0.0f32; 4]));
@@ -5772,29 +5809,55 @@ mod panel_hint_tests {
         let mut h = Harness::builder()
             .with_size(egui::vec2(300.0, 600.0))
             .build_ui(move |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.spacing_mut().item_spacing.y = 20.0;
                 let mut w = MaskToolsWidget::new(4, 4);
-                let y0 = ui.cursor().min.y;
-                group_box(ui, "Mask", |ui| {
-                    w.show_mask_actions(ui);
-                    level_row(ui, &mut w.level);
-                    let mut alpha = w.alpha;
-                    display_rows(ui, &mut alpha);
+                MaskPanel::show(ui, |p| {
+                    let y0 = p.0.cursor().min.y;
+                    p.group_box("Mask", |ui| {
+                        w.show_mask_actions(ui);
+                        level_row(ui, &mut w.level);
+                        let mut alpha = w.alpha;
+                        display_rows(ui, &mut alpha);
+                    });
+                    let y1 = p.0.cursor().min.y;
+                    p.group_box("Draw tools", |ui| {
+                        draw_tool_rows(ui, &mut w.active_tool, &mut w.mask_state, true);
+                    });
+                    let y2 = p.0.cursor().min.y;
+                    w.show_threshold_group(p, &[], false, (0.0, 1.0));
+                    let y3 = p.0.cursor().min.y;
+                    p.group_box("Other tools", |ui| {
+                        column_push_button(ui, "Mask not finite values", false, "");
+                    });
+                    let y4 = p.0.cursor().min.y;
+                    o.set([y1 - y0, y2 - y1, y3 - y2, y4 - y3]);
                 });
-                let y1 = ui.cursor().min.y;
-                group_box(ui, "Draw tools", |ui| {
-                    draw_tool_rows(ui, &mut w.active_tool, &mut w.mask_state, true);
-                });
-                let y2 = ui.cursor().min.y;
-                w.show_threshold_group(ui, &[], false, (0.0, 1.0));
-                let y3 = ui.cursor().min.y;
-                group_box(ui, "Other tools", |ui| {
-                    column_push_button(ui, "Mask not finite values", false, "");
-                });
-                let y4 = ui.cursor().min.y;
-                o.set([y1 - y0, y2 - y1, y3 - y2, y4 - y3]);
             });
         h.run();
-        assert_eq!(out.get(), [142.0, 67.0, 129.0, 69.0]);
+        assert_eq!(out.get(), [142.0, 67.0, 129.0, 69.0].map(|hint| hint + 6.0));
+    }
+
+    /// The public `show_toolbar` lays its group boxes out in the panel's own
+    /// layout: with the host's item spacing at 20 the Mask title still sits
+    /// 9 + 2 px below the host's top, and Draw tools the Mask box's 142 px
+    /// plus the layout's 6 px below it.
+    #[test]
+    fn show_toolbar_keeps_qts_group_spacing_under_any_host_spacing() {
+        use egui_kittest::kittest::Queryable;
+        let top = std::rc::Rc::new(std::cell::Cell::new(0.0f32));
+        let t = top.clone();
+        let mut w = MaskToolsWidget::new(4, 4);
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(300.0, 600.0))
+            .build_ui(move |ui| {
+                ui.spacing_mut().item_spacing.y = 20.0;
+                t.set(ui.cursor().min.y);
+                w.show_toolbar(ui);
+            });
+        h.run();
+        let mask = h.get_by_label("Mask").rect();
+        let draw = h.get_by_label("Draw tools").rect();
+        assert_eq!(mask.min.y - top.get(), 9.0 + 2.0);
+        assert_eq!(draw.min.y - mask.min.y, 142.0 + 6.0);
     }
 }
