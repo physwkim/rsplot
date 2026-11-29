@@ -262,9 +262,11 @@ fn browser_widgets_have_the_sizes_qt_derives_from_the_font_height() {
     let h = harness();
     let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
     let (f, ink) = h.ctx.fonts_mut(|f| {
-        let height = f.row_height(&font).round();
         let g = f.layout_no_wrap("00009".into(), font.clone(), egui::Color32::BLACK);
         let glyphs = &g.rows[0].glyphs;
+        // QFontMetrics: ascent and descent each rounded up.
+        let height =
+            glyphs[0].font_ascent.ceil() + (glyphs[0].font_height - glyphs[0].font_ascent).ceil();
         let (a, b) = (glyphs.first().unwrap(), glyphs.last().unwrap());
         let ink = b.pos.x + b.uv_rect.offset.x + b.uv_rect.size.x - (a.pos.x + a.uv_rect.offset.x);
         (height, ink)

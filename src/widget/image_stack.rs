@@ -906,10 +906,10 @@ pub(crate) fn navigation_controls(
 }
 
 /// `fontMetrics().height()`: the unit Qt derives the browser's sizes from
-/// (`FrameBrowser.py:65`, `HorizontalSliderWithBrowser`), a whole number of pixels.
+/// (`FrameBrowser.py:65`, `HorizontalSliderWithBrowser`).
 fn font_height(ui: &egui::Ui) -> f32 {
     let font = egui::TextStyle::Body.resolve(ui.style());
-    ui.fonts_mut(|f| f.row_height(&font)).round()
+    crate::widget::plot_font::qt_metrics(ui, &font).height()
 }
 
 /// The size of a [`nav_icon_button`] for font height F: Fusion's `QPushButton`

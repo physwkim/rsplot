@@ -71,6 +71,33 @@ pub(crate) fn bold_font_id(ctx: &Context, size: f32) -> FontId {
     }
 }
 
+/// `QFontMetrics` of a font: Qt takes FreeType's ascent and descent each
+/// rounded up to a whole pixel, and a text box is their sum tall with the
+/// baseline `ascent` below its top. egui's `row_height` is the unrounded sum
+/// (16.34 px where Qt has 17 for Noto Sans at 12 px).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct QtFontMetrics {
+    pub ascent: f32,
+    pub descent: f32,
+}
+
+impl QtFontMetrics {
+    /// `QFontMetrics::height()`.
+    pub fn height(self) -> f32 {
+        self.ascent + self.descent
+    }
+}
+
+/// The [`QtFontMetrics`] of `font`.
+pub(crate) fn qt_metrics(ui: &egui::Ui, font: &FontId) -> QtFontMetrics {
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap("X".into(), font.clone(), egui::Color32::BLACK));
+    let glyph = &galley.rows[0].glyphs[0];
+    QtFontMetrics {
+        ascent: glyph.font_ascent.ceil(),
+        descent: (glyph.font_height - glyph.font_ascent).ceil(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,5 +151,23 @@ mod tests {
         // plot family, narrower than the bundled DejaVu Bold.
         let (bold, regular) = settled(&ctx);
         assert!((bold - regular).abs() < 0.01, "{bold} vs {regular}");
+    }
+
+    /// DejaVu Sans `hhea`: ascender 1901, descender -483 of 2048 units, so at
+    /// 12 px Qt has ascent ceil(11.14) = 12, descent ceil(2.83) = 3.
+    #[test]
+    fn qt_metrics_round_ascent_and_descent_up() {
+        let ctx = Context::default();
+        let mut m = None;
+        for _ in 0..3 {
+            ctx.run_headless(egui::RawInput::default(), |ui| {
+                let font = font_id(ui.ctx(), 12.0);
+                if font.family == family() {
+                    m = Some(qt_metrics(ui, &font));
+                }
+            });
+        }
+        let m = m.expect("the bundled font is registered");
+        assert_eq!((m.ascent, m.descent, m.height()), (12.0, 3.0, 15.0));
     }
 }
