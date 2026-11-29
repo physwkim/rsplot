@@ -89,3 +89,19 @@ fn fill_meets_the_baseline_where_a_segment_crosses_it() {
         ],
     );
 }
+
+/// Where a curve's x goes back on itself, silx's stencil empties the area two
+/// segments both cover.
+#[test]
+fn fill_is_empty_where_two_segments_cover_it() {
+    assert_fill(
+        &[1.0, 9.0, 9.0, 1.0],
+        &[2.0, 2.0, 6.0, 6.0],
+        &[
+            ((4.0, 0.5), false),
+            ((6.0, 1.7), false),
+            ((5.0, 4.0), true),
+            ((4.0, 2.5), true),
+        ],
+    );
+}

@@ -758,6 +758,7 @@ impl<'a> PlotView<'a> {
                     ortho_extra: ortho_extra.clone(),
                     axis_scale_extra: axis_scale_extra.clone(),
                     viewport_px,
+                    area,
                     x_window: (transform.x.min, transform.x.max),
                     decimate_columns,
                     plot_id: plot.id,
