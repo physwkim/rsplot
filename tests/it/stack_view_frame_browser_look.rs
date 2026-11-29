@@ -72,6 +72,32 @@ fn the_play_button_and_its_dropdown_arrow_are_framed() {
     }
 }
 
+/// `qt_fusion_draw_arrow` centres an 8 x 4 down triangle in the menu part
+/// (`qfusionstyle.cpp:148-176`): in the 24 px button its rows are 10 to 13,
+/// 8, 6, 4 and 2 px wide (`w5/stack_view.silx.png`: y=505-508, button y=495).
+#[test]
+fn the_play_menu_arrow_is_centred_in_the_menu_part() {
+    let Some(mut h) = qt_font_harness() else {
+        return;
+    };
+    h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
+    h.run();
+    let img = h.render().expect("headless wgpu render");
+    let r = h.get_by_label("Play options").rect();
+    assert_eq!(r.size(), egui::vec2(12.0, 24.0), "{r:?}");
+    let (left, top) = (r.min.x as u32, r.min.y as u32);
+    let rows: Vec<(u32, usize)> = (2..22)
+        .filter_map(|dy| {
+            let ground = luma(pixel!(img, left + 1, top + dy));
+            let width = (left + 1..left + 11)
+                .filter(|&x| luma(pixel!(img, x, top + dy)) + 60 < ground)
+                .count();
+            (width > 0).then_some((dy, width))
+        })
+        .collect();
+    assert_eq!(rows, [(10, 8), (11, 6), (12, 4), (13, 2)]);
+}
+
 /// A QLineEdit has a Base fill (the palette's text-field colour, not the
 /// widget grey) and an outline of its own colour around it.
 #[test]

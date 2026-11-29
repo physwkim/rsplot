@@ -724,19 +724,31 @@ fn play_split_button(ui: &mut egui::Ui, playing: bool) -> (egui::Response, egui:
             "camera",
             mode,
         );
-        let color = ui.visuals().text_color().gamma_multiply(160.0 / 255.0);
-        let (cx, y) = (arrow_rect.center().x, arrow_rect.min.y + 13.0);
-        ui.painter().add(egui::Shape::convex_polygon(
-            vec![
-                egui::pos2(cx - 4.0, y),
-                egui::pos2(cx + 4.0, y),
-                egui::pos2(cx, y + 4.5),
-            ],
-            color,
-            egui::Stroke::NONE,
-        ));
+        paint_menu_arrow(ui, arrow_rect);
     }
     (button, arrow)
+}
+
+/// `qt_fusion_draw_arrow`'s down triangle, 8 x 4 and centred in `rect`, in
+/// the text colour at alpha 160 (`qfusionstyle.cpp:148-176, 396-420`). Painted
+/// as its pixel coverage: egui's feathered path would smear it.
+fn paint_menu_arrow(ui: &egui::Ui, rect: egui::Rect) {
+    let color = ui.visuals().text_color().gamma_multiply(160.0 / 255.0);
+    let top_left = (rect.min + (rect.size() - egui::vec2(8.0, 4.0)) / 2.0).floor();
+    let mut mesh = egui::Mesh::default();
+    for row in 0..4u8 {
+        // Row `row` is inset by `row` pixels, its two end pixels half covered.
+        for x in row..8 - row {
+            let color = if x == row || x == 7 - row {
+                color.gamma_multiply(0.5)
+            } else {
+                color
+            };
+            let min = top_left + egui::vec2(f32::from(x), f32::from(row));
+            mesh.add_colored_rect(egui::Rect::from_min_size(min, egui::vec2(1.0, 1.0)), color);
+        }
+    }
+    ui.painter().add(egui::Shape::mesh(mesh));
 }
 
 /// silx `_HorizontalSlider`: a Fusion `QSlider` over the frames, `width` wide.
