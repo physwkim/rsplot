@@ -1296,7 +1296,7 @@ mod tests {
         h.run();
         h.get_by_label("Set colormap").click();
         h.run();
-        h.get_by_value("Gray").click();
+        h.get_by_label("Gray").click();
         h.run();
         h.get_by_label(ColormapName::Viridis.label()).click();
         h.run();
@@ -1344,7 +1344,7 @@ mod tests {
         // Reopened, the dialog shows the colormap it was cancelled back to.
         h.get_by_label("Set colormap").click();
         h.run();
-        h.get_by_value("Gray");
+        h.get_by_label("Gray");
     }
 
     #[test]

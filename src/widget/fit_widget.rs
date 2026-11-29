@@ -542,8 +542,20 @@ fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
     });
     for &c in columns {
         let (label, tip) = PARAMETER_HEADERS[c];
-        table_cell(ui, c + 1, HEADER_HEIGHT, true, |ui| {
-            ui.label(label).on_hover_text(tip);
+        // QHeaderView's default alignment is `Qt::AlignCenter`.
+        table_cell_inset(ui, c + 1, HEADER_HEIGHT, true, 0.0, |ui| {
+            let cell = ui.max_rect();
+            let galley = ui.painter().layout_no_wrap(
+                label.to_owned(),
+                egui::TextStyle::Body.resolve(ui.style()),
+                ui.visuals().text_color(),
+            );
+            let text = egui::Rect::from_center_size(cell.center(), galley.size());
+            let response = ui.put(
+                text,
+                egui::Label::new(galley).wrap_mode(egui::TextWrapMode::Extend),
+            );
+            response.on_hover_text(tip);
         });
     }
     let total: f32 = widths.iter().sum();
@@ -2584,14 +2596,14 @@ mod tests {
                 host.borrow_mut().ui(&mut client);
             });
         h.run();
-        let x = |label: &str| h.get_by_label(label).rect().min.x;
+        let x = |label: &str| h.get_by_label(label).rect().center().x;
         let steps = [
             x("Estimation") - x("Parameter"),
             x("Fit Value") - x("Estimation"),
             x("Sigma") - x("Fit Value"),
             x("Constraints") - x("Sigma"),
         ];
-        for (got, want) in steps.into_iter().zip([69.0, 69.0, 100.0, 41.0]) {
+        for (got, want) in steps.into_iter().zip([69.0, 84.5, 70.5, 70.5]) {
             assert!((got - want).abs() <= 1.5, "{got} vs {want}");
         }
         let header = h.get_by_label("Parameter").rect().center().y;
@@ -2624,9 +2636,40 @@ mod tests {
             (header - (header_top + HEADER_HEIGHT / 2.0)).abs() <= 0.75,
             "{header} vs header top {header_top}"
         );
-        let column = h.get_by_label("Parameter").rect().min.x - cell_margin(true);
+        let column = h.get_by_label("Parameter").rect().center().x - COLUMN_WIDTHS[1] / 2.0;
         let want = tab.min.x + 2.0 + 1.0 + COLUMN_WIDTHS[0];
         assert!((column - want).abs() <= 0.5, "{column} vs {want}");
+    }
+
+    /// QHeaderView's default alignment is `Qt::AlignCenter` and silx does not
+    /// change it: every header label is centred in its section.
+    #[test]
+    fn header_labels_are_centred_in_their_sections() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .build_ui(move |ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        let tab = h.get_by_label("Fit").rect();
+        let mut left = tab.min.x + 2.0 + 1.0 + COLUMN_WIDTHS[0];
+        for &c in &TABLE_COLUMNS {
+            let width = COLUMN_WIDTHS[c + 1];
+            let label = h.get_by_label(PARAMETER_HEADERS[c].0).rect();
+            let got = label.center().x;
+            assert!(
+                (got - (left + width / 2.0)).abs() <= 0.75,
+                "{} at {got}, section {left}+{width}",
+                PARAMETER_HEADERS[c].0
+            );
+            left += width;
+        }
     }
 
     /// silx sets the Constraints combo as the cell widget, so it fills the
@@ -2645,7 +2688,7 @@ mod tests {
                 host.borrow_mut().ui(&mut client);
             });
         h.run();
-        let column = h.get_by_label("Constraints").rect().min.x - cell_margin(true);
+        let column = h.get_by_label("Constraints").rect().center().x - COLUMN_WIDTHS[5] / 2.0;
         let combo = h
             .get_all_by_role(egui::accesskit::Role::ComboBox)
             .map(|n| n.rect())
@@ -2672,11 +2715,11 @@ mod tests {
                 host.borrow_mut().ui(&mut client);
             });
         h.run();
-        let x = |label: &str| h.get_by_label(label).rect().min.x;
+        let x = |label: &str| h.get_by_label(label).rect().center().x;
         let min = x("Min/Parame") - x("Constraints");
         let max = x("Max/Factor/Delta") - x("Min/Parame");
-        assert!((min - 100.0).abs() <= 1.5, "{min}");
-        assert!((max - 78.0).abs() <= 1.5, "{max}");
+        assert!((min - 89.0).abs() <= 1.5, "{min}");
+        assert!((max - 93.0).abs() <= 1.5, "{max}");
     }
 
     /// silx's `FitConfigWidget` grid spaces its rows 6 px (Fusion layout

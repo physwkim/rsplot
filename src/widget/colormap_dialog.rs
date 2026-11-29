@@ -232,49 +232,6 @@ fn fusion_combo_arrow(
     }
 }
 
-/// A combo box whose box and list entries carry an icon (a Qt `QComboBox` with
-/// item icons): the box text is shifted right to leave room for `icon`.
-fn icon_combo_box(
-    ui: &mut egui::Ui,
-    id_salt: &str,
-    text: String,
-    icon: Option<egui::Image<'static>>,
-    add_items: impl FnOnce(&mut egui::Ui),
-) {
-    const ICON_PX: f32 = 16.0;
-    let mut job = egui::text::LayoutJob::default();
-    job.append(
-        &text,
-        if icon.is_some() { ICON_PX + 4.0 } else { 0.0 },
-        egui::TextFormat::simple(
-            egui::TextStyle::Button.resolve(ui.style()),
-            ui.visuals().text_color(),
-        ),
-    );
-    // A Fusion `QComboBox` is 25 px high.
-    let response = ui
-        .scope(|ui| {
-            ui.spacing_mut().interact_size.y = 25.0;
-            egui::ComboBox::from_id_salt(id_salt)
-                .icon(fusion_combo_arrow(ui.spacing().button_padding.x))
-                .selected_text(job)
-                .width(ui.available_width())
-                .show_ui(ui, add_items)
-                .response
-        })
-        .inner;
-    if let Some(icon) = icon {
-        let at = egui::pos2(
-            response.rect.left() + ui.spacing().button_padding.x,
-            response.rect.center().y - ICON_PX / 2.0,
-        );
-        icon.paint_at(
-            ui,
-            egui::Rect::from_min_size(at, egui::vec2(ICON_PX, ICON_PX)),
-        );
-    }
-}
-
 /// silx draws the histogram with the matplotlib backend, whose outward y
 /// ticks are clipped to the figure: what remains is one pixel in the area's
 /// left column at each of the six ticks 0, 0.2 ... 1 of the normalised axis
@@ -1029,11 +986,13 @@ impl ColormapDialog {
                             .unwrap_or_else(|| self.build_colormap(0.0, 1.0));
                         icons::lut_icon(ui, name.unwrap_or("custom"), &colormap.n_colors(32))
                     };
-                    icon_combo_box(
+                    let width = ui.available_width();
+                    icons::fusion_combo_sized(
                         ui,
                         "cmap_name",
-                        colormap_choice_label(current.as_deref()),
-                        Some(lut_icon(ui, current.as_deref())),
+                        egui::vec2(width, 25.0),
+                        Some(lut_icon(ui, current.as_deref()).into()),
+                        &colormap_choice_label(current.as_deref()),
                         |ui| {
                             for name in colormap_choices(current.as_deref()) {
                                 let selected = current.as_deref() == Some(name.as_str());
@@ -1062,7 +1021,9 @@ impl ColormapDialog {
                         ui,
                         "cmap_norm",
                         egui::vec2(width, 25.0),
-                        Some(normalization_icon(self.normalization)),
+                        Some(icons::ComboIcon::Named(normalization_icon(
+                            self.normalization,
+                        ))),
                         normalization_label(self.normalization),
                         |ui| {
                             for (norm, label) in NORMALIZATIONS {
