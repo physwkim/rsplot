@@ -51,6 +51,13 @@ pub fn row<R>(
     .inner
 }
 
+/// silx's `QSpacerItem(1, 1, Fixed, Fixed)` between form rows
+/// (`ColormapDialog.py:1082`): a 1 px row on top of the grid spacing, so the
+/// gap around it is the spacing plus 1.
+pub fn spacer_row(ui: &mut Ui) {
+    ui.add_space(1.0);
+}
+
 /// A fixed-width, left-aligned, vertically centered cell: the generic column
 /// building block ([`label`] is `cell` holding a `ui.label`). Content wider
 /// than `width` widens the cell rather than truncating.

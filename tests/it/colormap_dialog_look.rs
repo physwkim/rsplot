@@ -679,13 +679,13 @@ fn the_combo_arrow_is_fusions_small_triangle() {
 
 /// silx's Min/Max caption is an 11 px `QLabel` between two 6 px spacings, so
 /// its frames sit 253 px below the Gamma row (capture: 75 -> 328); this
-/// dialog's kept NaN color row adds 21. The Gamma row is as tall as its spin
-/// box, so this gains 1 when the spin box takes Qt's 26 px allocation.
+/// dialog's kept NaN color row and the spacer above the histogram add 22. The Gamma row is as
+/// tall as its spin box, so this gains 1 when the spin box takes Qt's 26 px allocation.
 #[test]
 fn the_min_and_max_frames_sit_below_the_gamma_row_as_in_silx() {
     let h = open_dialog();
     let [min, _] = min_max_fields(&h);
-    assert_eq!(min.y0 - bounds(&h, "Gamma:").y0, 253.0 + 21.0);
+    assert_eq!(min.y0 - bounds(&h, "Gamma:").y0, 253.0 + 22.0);
 }
 
 /// The Scale row starts 7 px under the bound frames (silx capture: frames end
@@ -724,4 +724,23 @@ fn the_normalization_combo_is_the_shared_fusion_combo() {
     );
     let b = node.accesskit_node().raw_bounds().unwrap();
     assert_eq!((b.x1, b.y1 - b.y0), (342.0, 25.0), "{b:?}");
+}
+
+/// silx's `FormGridLayout` holds a 1 x 1 fixed `QSpacerItem` row before the
+/// histogram, so the 6 px grid spacing gives 7 px (qtgeom: Gamma ends at 98,
+/// the histogram starts at 105). Here the kept NaN color row ends the form.
+#[test]
+fn the_histogram_starts_7_px_below_the_form_rows() {
+    let h = open_dialog();
+    let nan = h
+        .get_by_role(rsplot::egui::accesskit::Role::ColorWell)
+        .accesskit_node()
+        .raw_bounds()
+        .unwrap();
+    let plot = h
+        .get_all_by_role(rsplot::egui::accesskit::Role::Unknown)
+        .map(|n| n.accesskit_node().raw_bounds().unwrap())
+        .find(|b| b.x1 - b.x0 == 310.0)
+        .expect("histogram plot");
+    assert_eq!(plot.y0 - nan.y1, 7.0, "{nan:?} {plot:?}");
 }

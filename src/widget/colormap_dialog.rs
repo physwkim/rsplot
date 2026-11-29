@@ -1118,6 +1118,9 @@ impl ColormapDialog {
                 });
             });
 
+            // silx's first spacer row, above the histogram (kept when the
+            // histogram is hidden).
+            crate::widget::form::spacer_row(ui);
             // Data-distribution histogram behind the colormap range (silx
             // ColormapDialog histogram mode). Only shown when a histogram is
             // available (user-set or auto-derived from the active image).
@@ -1229,8 +1232,8 @@ impl ColormapDialog {
                     changed = true;
                 }
 
-                // silx puts 7 px, not the grid's 6, under the bound frames.
-                ui.add_space(1.0);
+                // silx's second spacer row, under the bound frames.
+                crate::widget::form::spacer_row(ui);
                 // silx "Scale:" row: the `_AutoScaleButton`, checked when both
                 // bounds autoscale, beside the autoscale mode combo; the
                 // percentile slider below is enabled for Percentile only.
