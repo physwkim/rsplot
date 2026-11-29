@@ -61,13 +61,15 @@ const FORM_ROW_SPACING: f32 = 6.0;
 
 /// silx `FitConfigWidget`: Function and Background rows share the label,
 /// combo and Configure columns; "Weighted fit" sits right of the first
-/// Configure button. Returns `(function Configure, background Configure)`.
+/// Configure button. Returns `(function Configure, background Configure, combo
+/// entry activated)`.
 fn config_rows(
     ui: &mut egui::Ui,
     choice: &mut FitModelChoice,
     background: &mut Background,
     weight_flag: &mut bool,
-) -> (bool, bool) {
+) -> (bool, bool, bool) {
+    let mut activated = false;
     // The checkbox spans both rows (`addWidget(.., 0, 3, 2, 1)`), so it sits
     // beside the grid, centred on its height.
     // Both combos fill their grid column, which is as wide as the wider size
@@ -96,8 +98,10 @@ fn config_rows(
                     choice.label(),
                     |ui| {
                         for c in FitModelChoice::ALL {
-                            ui.selectable_value(choice, c, c.label())
-                                .on_hover_text(c.description());
+                            activated |= ui
+                                .selectable_value(choice, c, c.label())
+                                .on_hover_text(c.description())
+                                .clicked();
                         }
                     },
                 );
@@ -115,8 +119,10 @@ fn config_rows(
                     background_label(*background),
                     |ui| {
                         for (bg, label) in BACKGROUND_CHOICES {
-                            ui.selectable_value(background, bg, label)
-                                .on_hover_text(background_description(bg));
+                            activated |= ui
+                                .selectable_value(background, bg, label)
+                                .on_hover_text(background_description(bg))
+                                .clicked();
                         }
                     },
                 );
@@ -131,7 +137,8 @@ fn config_rows(
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| weight_checkbox(ui, weight_flag),
         );
-        grid.inner
+        let (function, bg) = grid.inner;
+        (function, bg, activated)
     })
     .inner
 }
@@ -2501,10 +2508,15 @@ impl FitWidget {
         let mut choice = self.selected_choice;
         let mut background = self.background;
         let mut weight = self.weight_flag;
-        let (configure_function, configure_background) =
+        let (configure_function, configure_background, activated) =
             config_rows(ui, &mut choice, &mut background, &mut weight);
         self.weight_flag = weight;
         self.set_selected_choice(choice);
+        // silx connects the combos' `textActivated` (FitWidgets.py:226-227),
+        // so re-picking the current entry starts over too.
+        if activated {
+            self.clear_estimate();
+        }
         if configure_function {
             self.open_config_dialog(ConfigTab::Constraints);
         }
@@ -4785,6 +4797,40 @@ mod tests {
         fit.borrow_mut().perform_fit_choice();
         let estimated = fit.borrow().initial_params().unwrap()[0];
         assert!((estimated - 20.0).abs() < 0.1, "{estimated}");
+    }
+
+    /// silx connects both combos' `textActivated` (FitWidgets.py:226-227):
+    /// picking the current entry again reinitializes the table
+    /// (FitWidget.py:663).
+    #[test]
+    fn picking_the_current_theory_again_empties_the_table() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(gaussian_fit_widget()));
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(430.0, 393.0))
+            .build_ui(move |ui| host.borrow_mut().ui(ui));
+        h.run();
+        for (combo, entry) in [(0, "Gaussians"), (1, "No Background")] {
+            h.get_by_label("Estimate").click();
+            h.run();
+            assert!(fit.borrow().initial_params().is_some());
+            h.get_all_by_role(egui::accesskit::Role::ComboBox)
+                .nth(combo)
+                .unwrap()
+                .click();
+            h.run();
+            h.get_by_role_and_label(egui::accesskit::Role::Button, entry)
+                .click();
+            h.run();
+            assert_eq!(fit.borrow().initial_params(), None, "{entry}");
+            assert!(
+                fit.borrow()
+                    .param_constraints()
+                    .iter()
+                    .all(|&c| c == Constraint::Free)
+            );
+        }
     }
 
     /// silx `startFit` on the zeros the table shows before any estimate:
