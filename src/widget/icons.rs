@@ -1419,6 +1419,12 @@ pub(crate) fn fusion_scroll_area<R>(
     );
     ui.painter()
         .rect_filled(frame, 0.0, ui.visuals().extreme_bg_color);
+    if let Some(&header) = columns.and_then(<[f32]>::first) {
+        // The vertical header is its own widget, Window-coloured where it has
+        // no section; the row-number sections are drawn over it.
+        let strip = Rect::from_min_size(viewport.min, vec2(header, viewport.height()));
+        ui.painter().rect_filled(strip.intersect(viewport), 0.0, bg);
+    }
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(viewport));
     inner.set_clip_rect(viewport);
     inner.spacing_mut().scroll.fade.strength = 0.0;
@@ -2665,6 +2671,46 @@ mod tests {
                 assert_eq!(got, expect, "horizontal {horizontal}, line {along}");
             }
         }
+    }
+
+    /// Under the last row a `QTableView`'s vertical header is the empty header
+    /// widget, Window 239; only the body area is Base white.
+    #[test]
+    fn the_row_header_column_is_window_grey_under_the_rows() {
+        let ctx = Context::default();
+        let mut vis = egui::Visuals::light();
+        vis.panel_fill = Color32::from_gray(239);
+        ctx.set_visuals(vis);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 200.0))),
+            ..Default::default()
+        };
+        let widths = [20.0, 69.0, 100.0];
+        let mut origin = pos2(0.0, 0.0);
+        let mut out = ctx.run_ui(input, |ui| {
+            origin = ui.cursor().min;
+            fusion_scroll_area(ui, "t", vec2(200.0, 120.0), Some(&widths), |ui| {
+                ui.allocate_space(vec2(100.0, 30.0));
+            });
+        });
+        out.textures_delta.clear();
+        let at = |p: egui::Pos2| {
+            out.shapes
+                .iter()
+                .rev()
+                .find_map(|c| match &c.shape {
+                    egui::Shape::Rect(r)
+                        if r.rect.contains(p) && r.fill != Color32::TRANSPARENT =>
+                    {
+                        Some(r.fill)
+                    }
+                    _ => None,
+                })
+                .expect("a painted pixel")
+        };
+        let y = origin.y + 100.0;
+        assert_eq!(at(pos2(origin.x + 10.0, y)), Color32::from_gray(239));
+        assert_eq!(at(pos2(origin.x + 30.0, y)), Color32::WHITE);
     }
 
     /// The thumb of a per-column bar is `page / (range + page)` of the track.
