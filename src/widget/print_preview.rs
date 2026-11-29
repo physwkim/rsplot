@@ -1117,8 +1117,14 @@ impl PrintPreview {
             }
             DragKind::Resize { start, total } => {
                 *total += delta;
-                let keep = self.items[i].keep_ratio;
-                self.items[i].rect = resize_item_rect(*start, *total, keep);
+                let it = &mut self.items[i];
+                // The ratios are taken on `boundingRect`, a pen wider than
+                // the item (PrintPreview.py:620-625).
+                let bounds = (it.base + Vec2::splat(1.0)) * (start.size() / it.base);
+                let bounds = Rect::from_min_size(start.min, bounds);
+                let grown = resize_item_rect(bounds, *total, it.keep_ratio);
+                let size = start.size() * (grown.size() / bounds.size());
+                it.rect = Rect::from_min_size(start.min, size);
             }
         }
     }
@@ -1352,8 +1358,11 @@ mod tests {
         pv.begin_drag(corner);
         pv.apply_drag(vec2(50.0, 0.0));
         pv.apply_drag(vec2(0.0, 100.0));
-        let expected = resize_item_rect(start, vec2(50.0, 100.0), true);
-        assert_eq!(pv.items[0].rect, expected);
+        let by_path = pv.items[0].rect;
+        pv.items[0].rect = start;
+        pv.begin_drag(corner);
+        pv.apply_drag(vec2(50.0, 100.0));
+        assert_eq!(pv.items[0].rect, by_path);
     }
 
     /// silx `_GraphicsResizeRectItem.hoverEnterEvent` deselects the item and
@@ -1733,6 +1742,27 @@ mod tests {
             // The pointer picks it up past the item's own rect.
             pv.set_hover(Some(want.max - vec2(0.25, 0.25)));
             assert_eq!(pv.hovered_handle, Some(0), "{want:?}");
+        }
+    }
+
+    /// silx takes the growth ratios against the 301 x 201 `boundingRect`, not
+    /// the 300 x 200 pixmap, and scales the item by the smaller
+    /// (PrintPreview.py:620-640, 674-682).
+    #[test]
+    fn a_resize_scales_by_the_bounding_rects_growth() {
+        for (keep, delta, size) in [
+            (true, vec2(30.1, 100.0), vec2(330.0, 220.0)),
+            (true, vec2(100.0, 20.1), vec2(330.0, 220.0)),
+            (false, vec2(30.1, 100.5), vec2(330.0, 300.0)),
+        ] {
+            let mut pv = PrintPreview::new();
+            pv.add_image(vec![0; 300 * 200 * 4], 300, 200, "", "", Default::default());
+            pv.items[0].keep_ratio = keep;
+            pv.begin_drag(PrintPreview::handle_rect(&pv.items[0]).center());
+            pv.apply_drag(delta);
+            pv.drag = None;
+            let got = pv.items[0].rect.size();
+            assert!((got - size).length() < 1e-3, "{keep} {delta:?}: {got:?}");
         }
     }
 
