@@ -13,24 +13,56 @@
 //! `Ui` — size a widget to `ui.available_width()` there to stretch it up to
 //! the trailing widgets (Qt's field stretch).
 
-use egui::{Align, Layout, Ui};
+use egui::{Align, Layout, Rect, Ui};
 
-/// A form row `height` px high, as a `QFormLayout` row is as tall as its
-/// tallest field: [`cell`]s in it (the caption) take that whole height and
-/// centre their content in it, as a `QLabel` does.
-pub fn row<R>(ui: &mut Ui, height: f32, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+/// A form row: a caption column `width` px wide (wider if the caption is),
+/// then the field laid out by `add_field`, which receives the caption's id
+/// (for `labelled_by`). As in a `QFormLayout` the row is as tall as its tallest
+/// field and the caption is stretched to that height, its text centred
+/// vertically (`QLabel`'s `AlignVCenter`): the caption's cell is reserved, the
+/// field is laid out, and the caption is painted last, once the height is known.
+pub fn row<R>(
+    ui: &mut Ui,
+    width: f32,
+    caption: &str,
+    add_field: impl FnOnce(&mut Ui, egui::Id) -> R,
+) -> R {
+    let id = ui.id().with(("form_caption", caption));
     ui.horizontal(|ui| {
-        ui.set_min_height(height);
-        add_contents(ui)
+        let galley = ui.painter().layout_no_wrap(
+            caption.to_owned(),
+            egui::TextStyle::Body.resolve(ui.style()),
+            ui.visuals().text_color(),
+        );
+        let cell_width = width.max(galley.size().x);
+        let origin = ui.cursor().min;
+        ui.add_space(cell_width + ui.spacing().item_spacing.x);
+        let inner = add_field(ui, id);
+        let height = ui.min_rect().bottom() - origin.y;
+        let cell = Rect::from_min_size(origin, egui::vec2(cell_width, height));
+        let response = ui.interact(cell, id, egui::Sense::hover());
+        let enabled = ui.is_enabled();
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, enabled, caption));
+        let at = egui::pos2(cell.left(), cell.center().y - galley.size().y / 2.0);
+        ui.painter().galley(at, galley, ui.visuals().text_color());
+        inner
     })
     .inner
+}
+
+/// silx's `QSpacerItem(1, 1, Fixed, Fixed)` between form rows
+/// (`ColormapDialog.py:1082`): a 1 px row on top of the grid spacing, so the
+/// gap around it is the spacing plus 1.
+pub fn spacer_row(ui: &mut Ui) {
+    ui.add_space(1.0);
 }
 
 /// A fixed-width, left-aligned, vertically centered cell: the generic column
 /// building block ([`label`] is `cell` holding a `ui.label`). Content wider
 /// than `width` widens the cell rather than truncating.
 pub fn cell<R>(ui: &mut Ui, width: f32, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
-    let h = ui.spacing().interact_size.y.max(ui.min_rect().height());
+    let h = ui.spacing().interact_size.y;
     ui.allocate_ui_with_layout(
         egui::vec2(width, h),
         Layout::left_to_right(Align::Center),
@@ -72,4 +104,37 @@ pub fn group<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> egui::I
         ui.set_width(ui.available_width());
         add_contents(ui)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_util::HeadlessRun;
+
+    /// The caption is centred on its row's field whatever the field's height.
+    #[test]
+    fn the_caption_is_centred_on_the_height_of_its_field() {
+        let ctx = egui::Context::default();
+        let mut fields = Vec::new();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            for (caption, h) in [("Short:", 25.0), ("Tall:", 40.0)] {
+                row(ui, 84.0, caption, |ui, _| {
+                    fields.push(
+                        ui.allocate_exact_size(egui::vec2(50.0, h), egui::Sense::hover())
+                            .0,
+                    );
+                });
+            }
+        });
+        let mut centres = Vec::new();
+        for clipped in &out.shapes {
+            if let egui::Shape::Text(t) = &clipped.shape {
+                centres.push(Rect::from_min_size(t.pos, t.galley.size()).center().y);
+            }
+        }
+        assert_eq!(centres.len(), 2);
+        for (c, f) in centres.iter().zip(&fields) {
+            assert!((c - f.center().y).abs() <= 0.5, "caption {c} field {f:?}");
+        }
+    }
 }
