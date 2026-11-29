@@ -121,6 +121,24 @@ impl RoiManagerWidget {
             .collect()
     }
 
+    /// The dock content's `QWidget::sizeHint`, at which a dock opens: the
+    /// hints of [`Self::panel`]'s items (creation toolbar, the mode-selector
+    /// toolbar while it is empty, the table) stacked `LAYOUT_SPACING` apart,
+    /// as wide as the widest, inside `LAYOUT_MARGIN`.
+    pub fn size_hint(&self) -> egui::Vec2 {
+        // `icons::icon_button_sized`'s `QToolButton`.
+        let button = egui::Vec2::splat(TOOLBAR_ICON_PX) + icons::BUTTON_PAD;
+        let items = [
+            tool_bar_hint(&vec![button; self.create_actions().len()]),
+            tool_bar_hint(&[]),
+            RegionOfInterestTableWidget::SIZE_HINT,
+        ];
+        let width = items.iter().map(|item| item.x).fold(0.0, f32::max);
+        let height = items.iter().map(|item| item.y).sum::<f32>()
+            + LAYOUT_SPACING * (items.len() - 1) as f32;
+        egui::vec2(width, height) + egui::Vec2::splat(2.0 * f32::from(LAYOUT_MARGIN))
+    }
+
     /// silx toolbar: one checkable "Add <ROI>" action per kind, then the
     /// interaction-mode selector of the current ROI, each a [`layout_item`]
     /// in the host's `spacing`.
@@ -284,6 +302,19 @@ fn tool_bar<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
             .inner
         })
         .inner
+}
+
+/// `QToolBarLayout::sizeHint` of a [`tool_bar`] holding items of these
+/// hints: their widths `TOOLBAR_SPACING` apart by the tallest (at least
+/// `TOOLBAR_HANDLE_EXTENT`), inside `TOOLBAR_MARGIN`.
+fn tool_bar_hint(items: &[egui::Vec2]) -> egui::Vec2 {
+    let width = items.iter().map(|item| item.x).sum::<f32>()
+        + TOOLBAR_SPACING * items.len().saturating_sub(1) as f32;
+    let height = items
+        .iter()
+        .map(|item| item.y)
+        .fold(TOOLBAR_HANDLE_EXTENT, f32::max);
+    egui::vec2(width, height) + egui::Vec2::splat(2.0 * f32::from(TOOLBAR_MARGIN))
 }
 
 /// One row of the ROI table, as silx `RegionOfInterestTableWidget._sync` fills
@@ -555,6 +586,9 @@ impl RegionOfInterestTableWidget {
     /// default) and Edit / delete `ResizeToContents` (38 px measured).
     const LABEL_SECTION: f32 = 100.0;
     const BUTTON_SECTION: f32 = 38.0;
+    /// `QAbstractScrollArea::sizeHint` under its default `AdjustIgnored`
+    /// size-adjust policy.
+    const SIZE_HINT: egui::Vec2 = egui::vec2(256.0, 192.0);
 
     /// The cell width of each of [`Self::HEADERS`]' sections in a viewport
     /// `width` wide, as silx's header sizes them: Label, Edit and delete
@@ -2303,8 +2337,12 @@ mod tests {
     /// silx's dock content `QWidget` in a 1000 x 620 window.
     const SILX_DOCK: egui::Vec2 = egui::vec2(325.0, 562.0);
 
-    fn dock_geometry(mut manager: RoiManagerWidget, roi: Roi) -> DockGeometry {
-        let size = SILX_DOCK;
+    fn dock_geometry(manager: RoiManagerWidget, roi: Roi) -> DockGeometry {
+        dock_geometry_at(manager, roi, SILX_DOCK)
+    }
+
+    /// [`dock_geometry`] in a host of `size`.
+    fn dock_geometry_at(mut manager: RoiManagerWidget, roi: Roi, size: egui::Vec2) -> DockGeometry {
         use egui_kittest::kittest::{NodeT, Queryable};
         let rs = egui_kittest::wgpu::create_render_state(
             egui_kittest::wgpu::default_wgpu_setup(),
@@ -2485,5 +2523,35 @@ mod tests {
             creation_bottom + LAYOUT_SPACING + empty + LAYOUT_SPACING
         );
         assert_eq!(g.frame.min.y, 69.0);
+    }
+
+    /// silx's dock content hint, 325 x 270: the creation toolbar's 24 x 23
+    /// buttons `PM_ToolBarItemSpacing` apart inside its margins (307 wide),
+    /// the empty mode-selector toolbar and the table's 256 x 192, stacked
+    /// inside the layout margins. At the hint the toolbar fills the width and
+    /// the table gets its hint height.
+    #[test]
+    fn size_hint_is_the_layout_of_the_items_hints() {
+        let manager = RoiManagerWidget::new();
+        let hint = manager.size_hint();
+        let margin = f32::from(LAYOUT_MARGIN);
+        let buttons = CREATE_ROI_KINDS.len() as f32;
+        let toolbar =
+            buttons * 24.0 + (buttons - 1.0) * TOOLBAR_SPACING + 2.0 * f32::from(TOOLBAR_MARGIN);
+        assert_eq!(toolbar, 307.0);
+        assert_eq!(hint.x, toolbar + 2.0 * margin);
+        assert_eq!(hint, egui::vec2(325.0, 270.0));
+
+        let g = dock_geometry_at(manager, rect_roi(), hint);
+        let last = g.toolbar_buttons.last().expect("creation buttons");
+        assert_eq!(
+            last.max.x + f32::from(TOOLBAR_MARGIN) + margin,
+            hint.x,
+            "{last:?}"
+        );
+        assert_eq!(
+            g.frame.size(),
+            egui::vec2(toolbar, RegionOfInterestTableWidget::SIZE_HINT.y)
+        );
     }
 }
