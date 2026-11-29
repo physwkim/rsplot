@@ -1043,9 +1043,7 @@ impl Plot {
     /// the caller decides, and `false` signals that nothing was restored).
     pub fn zoom_back(&mut self) -> bool {
         if let Some((limits, y2)) = self.limits_history.pop() {
-            self.limits = limits;
-            self.y2 = y2;
-            self.refit_aspect();
+            self.set_view(limits, y2, None);
             self.reset_scroll_guard = true;
             true
         } else {
@@ -1517,9 +1515,24 @@ impl Plot {
         (y_min, y_max) = DataMargins::expand_axis(y_min, y_max, m.y_min, m.y_max, self.y_scale);
         (y2_min, y2_max) = DataMargins::expand_axis(y2_min, y2_max, m.y_min, m.y_max, self.y_scale);
 
+        self.set_view((x_min, x_max, y_min, y_max), (y2_min, y2_max), None);
+    }
+
+    /// Display checked limits: the tail of silx `PlotWidget.setLimits`, which
+    /// every limits change goes through. The constraints bind X and the left Y
+    /// only (`_viewConstrains.normalize(*limits[:4])`, PlotWidget.py:2815), and
+    /// the aspect lock is applied last, as the OpenGL backend does.
+    pub(crate) fn set_view(
+        &mut self,
+        (x_min, x_max, y_min, y_max): (f64, f64, f64, f64),
+        y2: (f64, f64),
+        keep: Option<KeepDim>,
+    ) {
+        let (x_min, x_max) = self.x_constraints.apply(x_min, x_max);
+        let (y_min, y_max) = self.y_constraints.apply(y_min, y_max);
         self.limits = (x_min, x_max, y_min, y_max);
-        self.y2 = (y2_min, y2_max);
-        self.refit_aspect();
+        self.y2 = y2;
+        self.refit_aspect_keeping(keep);
     }
 
     /// Which axes `reset_zoom` refits: `(x, y, y2)` autoscale flags, each
@@ -1892,6 +1905,26 @@ mod tests {
         let (lo, hi) = c.apply(-2.0, 3.0);
         assert!((lo - 0.0).abs() < 1e-10, "lo={lo}");
         assert!((hi - 5.0).abs() < 1e-10, "hi={hi}");
+    }
+
+    #[test]
+    fn reset_zoom_and_zoom_back_honor_the_constraints() {
+        let mut plot = Plot::new(0);
+        plot.set_data_margins(DataMargins::default());
+        plot.limits = (-50.0, 50.0, -50.0, 50.0);
+        plot.push_limits();
+        plot.x_constraints.min_pos = Some(0.0);
+        plot.y_constraints.max_range = Some(4.0);
+
+        assert!(plot.zoom_back());
+        assert_eq!(plot.limits, (0.0, 100.0, -2.0, 2.0));
+
+        plot.reset_zoom_to_data_range(DataRange {
+            x: Some((-10.0, 10.0)),
+            y: Some((0.0, 10.0)),
+            y2: None,
+        });
+        assert_eq!(plot.limits, (0.0, 20.0, 3.0, 7.0));
     }
 
     #[test]
