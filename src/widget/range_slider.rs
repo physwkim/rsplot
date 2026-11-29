@@ -482,29 +482,35 @@ impl RangeSlider {
         let mut changed = false;
 
         if enabled {
-            let (pressed, down, latest) = ui.input(|i| {
-                (
-                    i.pointer.primary_pressed(),
-                    i.pointer.primary_down(),
-                    i.pointer.latest_pos(),
-                )
-            });
-            if pressed && let Some(p) = response.hover_pos() {
-                let picked = self.handle_at(local_x(p));
-                self.moving = picked;
-                self.focus = picked;
-                if picked.is_some() {
-                    response.request_focus();
+            // In event order: silx moves a handle in `mouseMoveEvent` only,
+            // never on the press, and the release ends the drag.
+            for event in ui.input(|i| i.events.clone()) {
+                match event {
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        ..
+                    } if response.hover_pos().is_some() => {
+                        let picked = self.handle_at(local_x(pos));
+                        self.moving = picked;
+                        self.focus = picked;
+                        if picked.is_some() {
+                            response.request_focus();
+                        }
+                    }
+                    egui::Event::PointerMoved(pos) => changed |= self.drag_to(local_x(pos)),
+                    egui::Event::PointerButton {
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        ..
+                    } => self.moving = None,
+                    _ => {}
                 }
             }
-            if self.moving.is_some() {
-                if down {
-                    if let Some(p) = latest {
-                        changed |= self.drag_to(local_x(p));
-                    }
-                } else {
-                    self.moving = None;
-                }
+            // A release egui reports without its event, as on focus loss.
+            if !ui.input(|i| i.pointer.primary_down()) {
+                self.moving = None;
             }
             if response.has_focus() && self.focus.is_some() {
                 use egui::Key::*;
@@ -1039,6 +1045,74 @@ mod tests {
         h.run();
         assert_eq!(s.borrow().second_position(), moved - 1);
         assert_eq!(s.borrow().first_position(), 0);
+    }
+
+    type Shared = std::rc::Rc<std::cell::RefCell<RangeSlider>>;
+
+    /// `slider` shown 200 px wide at the window origin, between two buttons.
+    fn harness(slider: RangeSlider) -> (Shared, egui_kittest::Harness<'static>) {
+        let s = std::rc::Rc::new(std::cell::RefCell::new(slider));
+        let shown = s.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(300.0, 100.0))
+            .build_ui(move |ui| {
+                let rect = Rect::from_min_size(pos2(0.0, 30.0), vec2(200.0, 20.0));
+                ui.put(
+                    Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 20.0)),
+                    egui::Button::new("a"),
+                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    shown.borrow_mut().show(ui)
+                });
+                ui.put(
+                    Rect::from_min_size(pos2(0.0, 60.0), vec2(200.0, 20.0)),
+                    egui::Button::new("b"),
+                );
+            });
+        h.run();
+        (s, h)
+    }
+
+    fn button(x: f32, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: pos2(x, 40.0),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// silx moves a handle in `mouseMoveEvent` only: a press leaves it alone.
+    #[test]
+    fn a_press_on_a_handle_does_not_move_it() {
+        let (s, mut h) = harness(slider(0.0, 189.0));
+        s.borrow_mut().set_positions(50, 100);
+        h.run();
+        // The left edge of the second handle, 5 px off its centre.
+        let x = s.borrow().handle_x(Handle::Second).0 as f32;
+        h.event(egui::Event::PointerMoved(pos2(x, 40.0)));
+        h.event(button(x, true));
+        h.run();
+        assert_eq!(s.borrow().positions(), (50, 100));
+        h.event(button(x, false));
+        h.run();
+        assert_eq!(s.borrow().positions(), (50, 100));
+    }
+
+    /// The move that precedes a release in one frame still reaches the handle,
+    /// and a move after it does not.
+    #[test]
+    fn a_release_ends_the_drag_after_the_moves_before_it() {
+        let (s, mut h) = harness(slider(0.0, 189.0));
+        h.event(egui::Event::PointerMoved(pos2(190.0, 40.0)));
+        h.event(button(190.0, true));
+        h.run();
+        h.event(egui::Event::PointerMoved(pos2(120.0, 40.0)));
+        h.event(button(120.0, false));
+        h.event(egui::Event::PointerMoved(pos2(60.0, 40.0)));
+        h.run();
+        let want = s.borrow().x_to_position(115);
+        assert_eq!(s.borrow().second_position(), want);
     }
 
     /// silx `setMinimumSize(50, 20)` / `sizeHint` 200: in a layout a
