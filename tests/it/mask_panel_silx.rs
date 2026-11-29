@@ -426,10 +426,11 @@ fn mask_level_spin_box_is_qt_size_hint_wide_and_24_high_with_left_text() {
     );
 }
 
-/// silx's Fusion slider groove is 6 px thick with a 1 px outline, grey right of
-/// the handle and blue left of it (measured on silx's mask dock).
+/// silx's Fusion slider groove has a 1 px outline, 5 grey rows right of the
+/// handle and 6 blue rows left of it (silx's mask dock: rows 166-170 and
+/// 166-171).
 #[test]
-fn display_slider_groove_is_six_px_with_an_outline() {
+fn display_slider_groove_is_five_rows_right_of_the_handle_and_six_left() {
     let (mut h, _) = plot2d();
     let img = h.render().expect("render");
     let r = h
@@ -445,7 +446,7 @@ fn display_slider_groove_is_six_px_with_an_outline() {
             .collect()
     };
     let right = rows_at((r.max.x - 12.0) as u32);
-    assert_eq!(right.len(), 6, "{right:?}");
+    assert_eq!(right.len(), 5, "{right:?}");
     // The outline row is darker than the groove interior.
     assert!(right[0][0] < right[2][0], "{right:?}");
     let left = rows_at((r.min.x + r.width() * 0.2) as u32);
@@ -661,11 +662,10 @@ fn level_and_display_rows_follow_silx_offsets() {
         .unwrap()
         .rect();
     let sx = (slider.min.x + 20.0) as u32;
-    let groove = (spin_bottom..spin_bottom + 40)
-        .find(|&y| {
-            let p = img.get_pixel(sx, y).0;
-            i32::from(p[2]) - i32::from(p[0]) > 60
-        })
+    // The groove's top row: the slider's first one off the panel beside it.
+    let panel = img.get_pixel(slider.min.x as u32 - 3, slider.center().y as u32);
+    let groove = (slider.min.y as u32..slider.max.y as u32)
+        .find(|&y| img.get_pixel(sx, y) != panel)
         .unwrap_or_else(|| panic!("{rows:?} {slider:?} {sx} {spin:?}"));
     assert_eq!(spin_bottom - spin_top, 23, "{rows:?}");
     assert_eq!(

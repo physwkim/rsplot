@@ -2,6 +2,7 @@ use crate::widget::palette::FusionEnabled;
 use std::io::{self, Read, Write};
 
 use crate::widget::form::{SpinSpec, float_edit, spin_box, spin_box_by};
+use crate::widget::fusion_slider::FusionSlider;
 use crate::widget::icons;
 use egui::Color32;
 
@@ -828,100 +829,9 @@ pub(crate) fn pencil_rows(ui: &mut egui::Ui, size: &mut u32) {
         };
         spin_box_by(ui, size, &spec);
     });
-    fusion_slider(ui, size, 1..=50, None).on_hover_text(TIP);
-}
-
-/// silx's Fusion `QSlider`: a 6 px groove with a 1 px outline, grey right of
-/// the handle and filled with the highlight colour left of it.
-pub(crate) fn fusion_slider<N: egui::emath::Numeric>(
-    ui: &mut egui::Ui,
-    value: &mut N,
-    range: std::ops::RangeInclusive<N>,
-    step: Option<f64>,
-) -> egui::Response {
-    ui.scope(|ui| {
-        let (lo, hi) = (range.start().to_f64(), range.end().to_f64());
-        let bg = ui.visuals().panel_fill;
-        ui.spacing_mut().slider_rail_height = 6.0;
-        ui.visuals_mut().selection.bg_fill = egui::Color32::from_rgb(67, 163, 224);
-        ui.visuals_mut().widgets.inactive.bg_fill = icons::scaled(bg, 217, 236);
-        // egui sizes the handle from the slider's height; silx's is a 14 px
-        // box, so give egui the same travel (half-width 7) and draw it zero
-        // wide, then paint the Fusion handle below.
-        let thickness = ui
-            .text_style_height(&egui::TextStyle::Body)
-            .max(ui.spacing().interact_size.y);
-        let radius = thickness / 2.5;
-        let widgets = &mut ui.visuals_mut().widgets;
-        for w in [
-            &mut widgets.inactive,
-            &mut widgets.hovered,
-            &mut widgets.active,
-        ] {
-            w.expansion = -7.0;
-            w.fg_stroke = egui::Stroke::NONE;
-        }
-        let mut slider = egui::Slider::new(value, range)
-            .trailing_fill(true)
-            .show_value(false)
-            .handle_shape(egui::style::HandleShape::Rect {
-                aspect_ratio: 7.0 / radius,
-            });
-        if let Some(step) = step {
-            slider = slider.step_by(step);
-        }
-        let response = ui.add(slider);
-        let rect = response.rect;
-        let t = if hi > lo {
-            ((value.to_f64() - lo) / (hi - lo)) as f32
-        } else {
-            0.0
-        };
-        let handle_x = egui::lerp((rect.left() + 7.0)..=(rect.right() - 7.0), t);
-        let cy = rect.center().y.round();
-        let rail = egui::Rect::from_min_max(
-            egui::pos2(rect.left(), cy - 3.0),
-            egui::pos2(rect.right(), cy + 3.0),
-        );
-        let outline = |color, clip: egui::Rect| {
-            ui.painter().with_clip_rect(clip).rect_stroke(
-                rail,
-                3.0,
-                egui::Stroke::new(1.0, color),
-                egui::StrokeKind::Inside,
-            );
-        };
-        let rail_y = rail.y_range();
-        outline(
-            icons::scaled(bg, 171, 236),
-            egui::Rect::from_x_y_ranges(handle_x..=rect.right(), rail_y),
-        );
-        outline(
-            egui::Color32::from_rgb(59, 143, 195),
-            egui::Rect::from_x_y_ranges(rect.left()..=handle_x, rail_y),
-        );
-        // silx's Fusion handle: a 14 px white box with a grey double outline.
-        let handle = egui::Rect::from_min_size(
-            egui::pos2((handle_x - 7.0).round(), cy - 7.0),
-            egui::vec2(14.0, 14.0),
-        );
-        let painter = ui.painter();
-        painter.rect_filled(handle, 3.0, egui::Color32::from_gray(251));
-        painter.rect_stroke(
-            handle,
-            3.0,
-            egui::Stroke::new(1.0, icons::scaled(bg, 190, 236)),
-            egui::StrokeKind::Inside,
-        );
-        painter.rect_stroke(
-            handle.shrink(1.0),
-            2.0,
-            egui::Stroke::new(1.0, icons::scaled(bg, 214, 236)),
-            egui::StrokeKind::Inside,
-        );
-        response
-    })
-    .inner
+    let length = ui.spacing().slider_width;
+    ui.add(FusionSlider::new(size, 1..=50).length(length))
+        .on_hover_text(TIP);
 }
 
 /// silx `_initTransparencyWidget` (`_BaseMaskToolsWidget.py:554-579`): the
@@ -933,8 +843,9 @@ pub(crate) fn display_rows(ui: &mut egui::Ui, alpha: &mut f32) -> bool {
     form_row(ui, DISPLAY_SLIDER_ROW, |ui| {
         label_width =
             form_caption(ui, "Display:").rect.width().round() + ui.spacing().item_spacing.x;
-        ui.spacing_mut().slider_width = ui.available_width();
-        changed = fusion_slider(ui, alpha, 0.3..=1.0, Some(0.1))
+        let length = ui.available_width();
+        changed = ui
+            .add(FusionSlider::new(alpha, 0.3..=1.0).step(0.1).length(length))
             .on_hover_text("Set the transparency of the mask display")
             .changed();
     });
@@ -5718,6 +5629,55 @@ pub(crate) mod panel_hint_tests {
         set_body_pt(&h.ctx, 9.0);
         h.run();
         assert_eq!(out.get(), [142.0, 67.0, 129.0, 69.0].map(|hint| hint + 6.0));
+    }
+
+    /// silx's `transparencySlider` and `pencilSlider` are Fusion `QSlider`s,
+    /// 15 px high (Qt probe at window 239, and silx's mask dock): the groove
+    /// is 5 rows of 171, 210, 217, 224, 171 right of the handle and 6 rows
+    /// filled with the highlight left of it.
+    #[test]
+    fn the_display_and_pencil_sliders_are_fusion_qsliders() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(260.0, 200.0))
+            .wgpu()
+            .build_ui(move |ui| {
+                ui.ctx()
+                    .set_visuals(crate::widget::palette::fusion_visuals());
+                ui.set_width(200.0);
+                let mut alpha = 0.8;
+                display_rows(ui, &mut alpha);
+                let mut size = 25;
+                pencil_rows(ui, &mut size);
+            });
+        if with_noto(&h.ctx).is_none() {
+            return;
+        }
+        set_body_pt(&h.ctx, 9.0);
+        h.run();
+        let img = h.render().expect("headless wgpu render");
+        let sliders: Vec<egui::Rect> = h
+            .get_all_by_role(egui::accesskit::Role::Slider)
+            .map(|n| n.rect())
+            .collect();
+        assert_eq!(sliders.len(), 2);
+        let column = |r: &egui::Rect, x: f32| -> Vec<[u8; 3]> {
+            (r.min.y as u32..r.max.y as u32)
+                .map(|y| {
+                    let p = img.get_pixel(x as u32, y).0;
+                    [p[0], p[1], p[2]]
+                })
+                .filter(|p| p != &[239; 3])
+                .collect()
+        };
+        for r in &sliders {
+            assert_eq!(r.height(), 15.0, "{r:?}");
+            let unfilled: Vec<u8> = column(r, r.max.x - 5.0).iter().map(|p| p[0]).collect();
+            assert_eq!(unfilled, [171, 210, 217, 224, 171], "{r:?}");
+            let filled = column(r, r.min.x + 5.0);
+            assert_eq!(filled.len(), 6, "{filled:?}");
+            assert_eq!(filled[3], [69, 169, 232], "{filled:?}");
+        }
     }
 
     /// Fusion's `QGroupBox` (qtgeom: box x=779 w=212, its rows x=791 w=188)
