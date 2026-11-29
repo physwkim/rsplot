@@ -9,7 +9,7 @@ use egui_kittest::Harness;
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui::{self, Color32};
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{CurveSpec, PlotWidget, YAxis};
+use rsplot::{CurveSpec, LineStyle, PlotWidget, Shape, YAxis};
 
 const W: usize = 400;
 const H: usize = 300;
@@ -142,10 +142,36 @@ fn line_edge_coverage_takes_sixteen_steps_and_blanks_under_a_sixteenth() {
     );
 }
 
+/// Which path draws a line: the curve shader or the overlay painter.
+#[derive(Clone, Copy)]
+enum Path {
+    Curve,
+    Overlay,
+}
+
 /// The columns a red line of `width_pt` covers, drawn between the screen
 /// positions `a` and `b` (pixels at 1x, in the data area), each with its
 /// largest coverage out of 255.
 fn column_ends(width_pt: f32, a: (f32, f32), b: (f32, f32)) -> Vec<(usize, u8)> {
+    let patch = line_patch(Path::Curve, &LineStyle::Solid, width_pt, a, b);
+    let left = a.0.min(b.0) as usize - 4;
+    (0..patch[0].len())
+        .filter_map(|i| {
+            let most = patch.iter().map(|row| row[i]).max()?;
+            (most > 8).then_some((left + i, most))
+        })
+        .collect()
+}
+
+/// The red coverage out of 255 of the pixels within 4 px of the box of the line
+/// from `a` to `b`, as rows.
+fn line_patch(
+    path: Path,
+    style: &LineStyle,
+    width_pt: f32,
+    a: (f32, f32),
+    b: (f32, f32),
+) -> Vec<Vec<u8>> {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
@@ -175,24 +201,72 @@ fn column_ends(width_pt: f32, a: (f32, f32), b: (f32, f32)) -> Vec<(usize, u8)> 
     };
     let ((x0, y0), (x1, y1)) = (data(a), data(b));
     let (xs, ys) = ([x0, x1], [y0, y1]);
-    let mut spec = CurveSpec::new(&xs, &ys, Color32::RED);
-    spec.line_width = width_pt;
-    app.borrow_mut().add_curve_spec(spec);
+    match path {
+        Path::Curve => {
+            let mut spec = CurveSpec::new(&xs, &ys, Color32::RED);
+            spec.line_width = width_pt;
+            spec.line_style = style.clone();
+            app.borrow_mut().add_curve_spec(spec);
+        }
+        Path::Overlay => {
+            let shape = Shape::polyline(xs.to_vec(), ys.to_vec())
+                .with_color(Color32::RED)
+                .with_line_width(width_pt)
+                .with_line_style(style.clone());
+            app.borrow_mut().add_shape_data(&shape);
+        }
+    }
     harness.step();
     harness.step();
     let image = harness.render().expect("headless wgpu render");
     let raw = image.as_raw();
-    let rows = a.1.min(b.1) as usize - 4..a.1.max(b.1) as usize + 5;
-    (a.0.min(b.0) as usize - 4..a.0.max(b.0) as usize + 5)
-        .filter_map(|col| {
-            let red = |row: usize| {
-                let i = (row * W + col) * 4;
-                raw[i].saturating_sub(raw[i + 1])
-            };
-            let most = rows.clone().map(red).max()?;
-            (most > 8).then_some((col, most))
+    let cols = a.0.min(b.0) as usize - 4..a.0.max(b.0) as usize + 5;
+    (a.1.min(b.1) as usize - 4..a.1.max(b.1) as usize + 5)
+        .map(|row| {
+            cols.clone()
+                .map(|col| {
+                    let i = (row * W + col) * 4;
+                    raw[i].saturating_sub(raw[i + 1])
+                })
+                .collect()
         })
         .collect()
+}
+
+/// silx draws curves and overlay lines with one program (`GLLines2D`,
+/// GLPlotCurve.py:457, 490), so the painter covers the pixels the curve shader
+/// does. The overlay vertices truncate to the pixel boundary the curve is
+/// given (GLPlotFrame.py:758). Where the covered area is a whole number of
+/// 16ths, the shader's interpolated distance may fall one step short (25 of 255
+/// at the half step).
+#[test]
+fn an_overlay_line_covers_the_pixels_a_curve_does() {
+    let lines = [
+        ((150.0, 100.0), (170.0, 100.0)),
+        ((170.0, 100.0), (150.0, 100.0)),
+        ((150.0, 100.0), (150.0, 120.0)),
+        ((150.0, 100.0), (170.0, 106.0)),
+        ((170.0, 107.0), (150.0, 100.0)),
+        ((150.0, 100.0), (158.0, 121.0)),
+    ];
+    for style in [LineStyle::Solid, LineStyle::Dashed] {
+        for width in [1.0, 1.5, 3.0] {
+            for (a, b) in lines {
+                let inside = |(x, y): (f32, f32)| (x + 0.3, y + 0.3);
+                let curve = line_patch(Path::Curve, &style, width, a, b);
+                let overlay = line_patch(Path::Overlay, &style, width, inside(a), inside(b));
+                let off: Vec<_> = (0..curve.len())
+                    .flat_map(|r| (0..curve[r].len()).map(move |c| (r, c)))
+                    .filter(|&(r, c)| curve[r][c].abs_diff(overlay[r][c]) > 25)
+                    .map(|(r, c)| (r, c, curve[r][c], overlay[r][c]))
+                    .collect();
+                assert!(
+                    off.is_empty(),
+                    "{style:?} {width} pt {a:?} to {b:?}: (row, col, curve, overlay) {off:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

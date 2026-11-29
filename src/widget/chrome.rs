@@ -7,7 +7,7 @@
 //! colorbar; this is the chrome counterpart of silx's `_PlotWidget` margins.
 
 use egui::epaint::TextShape;
-use egui::{Color32, FontId, Painter, Pos2, Rect, Stroke, pos2, vec2};
+use egui::{Color32, FontId, Painter, Pos2, Rect, Stroke, Vec2, pos2, vec2};
 
 use crate::core::dtime_ticks::{self, DateTime, TimeZone};
 use crate::core::items::{LineStyle, Symbol, points_to_px};
@@ -2048,9 +2048,12 @@ fn roi_label_placement(
 }
 
 /// Draw a polyline `path` honoring a [`LineStyle`]: solid for `Solid`, dashes
-/// (via egui's dashed-line builder) for the dashed styles, nothing for `None`.
-/// When `gap_color` is set on a dashed line, the gaps are first filled with a
-/// solid line in that color (silx `gapcolor`), then the dashes drawn on top.
+/// for the dashed styles, nothing for `None`. The gaps of a dashed line take
+/// `gap_color` when it is set (silx `gapcolor`).
+///
+/// The pixels are those of the curve shader: silx draws overlay lines with the
+/// same program (`GLLines2D`, GLPlotCurve.py:457, 490), each segment of the
+/// strip on its own.
 pub(crate) fn draw_styled_line(
     painter: &Painter,
     path: Vec<Pos2>,
@@ -2067,134 +2070,145 @@ pub(crate) fn draw_styled_line(
     // `width` is in points: silx `glLineWidth(width / 72 * dpi)`
     // (GLPlotCurve.py:490), where `dpi` includes the device pixel ratio.
     let width = points_to_px(width);
-    let stroke = Stroke::new(width, color);
-    match line_style.dash_lengths(width) {
-        None => add_segments(painter, &path, stroke),
-        Some((offset, pattern)) => {
-            if let Some(gc) = gap_color {
-                add_segments(painter, &path, Stroke::new(width, gc));
-            }
-            for [a, b] in gl_dash_spans(&path, pattern, offset, ppp) {
-                if a.x == b.x || a.y == b.y {
-                    // A filled box: egui feathers the end of a stroked path half a
-                    // pixel outward, the shader's discard leaves it hard.
-                    let h = vec2(
-                        0.5 * width * f32::from(a.x == b.x),
-                        0.5 * width * f32::from(a.y == b.y),
-                    );
-                    let (lo, hi) = (a.min(b) - h, a.max(b) + h);
-                    painter.add(egui::Shape::convex_polygon(
-                        vec![lo, pos2(hi.x, lo.y), hi, pos2(lo.x, hi.y)],
-                        color,
-                        Stroke::NONE,
-                    ));
-                } else {
-                    painter.add(egui::Shape::mesh(gl_dash_mesh(a, b, width, ppp, color)));
-                }
-            }
-        }
-    }
-}
-
-/// A dash from `a` to `b` of a smooth GL line `width` wide: coverage ramps over
-/// one device pixel across each side, and the ends are cut square, which egui's
-/// feathered stroke cannot do.
-fn gl_dash_mesh(a: Pos2, b: Pos2, width: f32, ppp: f32, color: Color32) -> egui::Mesh {
-    let px = 1.0 / ppp;
-    let normal = (b - a).normalized().rot90();
-    let core = 0.5 * (width - px).max(0.0);
-    let edge = 0.5 * (width + px);
-    // A line thinner than a pixel covers only that much of one.
-    let peak = color.gamma_multiply((width * ppp).min(1.0));
+    let half = 0.5 * gl_smooth_line_width(width * ppp);
+    let clip = painter.clip_rect() * ppp;
+    // The dash pattern and distance are in logical px and keep the unrounded
+    // width (GLPlotCurve.py:422). The distance runs on from one segment to the
+    // next (`distancesFromArrays`, GLPlotCurve.py:136).
+    let dash = line_style.dash_lengths(width);
+    let mut distance = dash.map_or(0.0, |(offset, _)| offset);
     let mut mesh = egui::Mesh::default();
-    for (across, color) in [
-        (-edge, Color32::TRANSPARENT),
-        (-core, peak),
-        (core, peak),
-        (edge, Color32::TRANSPARENT),
-    ] {
-        mesh.colored_vertex(a + normal * across, color);
-        mesh.colored_vertex(b + normal * across, color);
-    }
-    for i in [0, 2, 4] {
-        mesh.add_triangle(i, i + 1, i + 2);
-        mesh.add_triangle(i + 2, i + 1, i + 3);
-    }
-    mesh
-}
-
-/// The visible spans of a dashed GL line, as `[start, end]` pairs in logical
-/// px. `pattern` is `[on, off, on, off]` and `offset` the dash offset, both in
-/// logical px. The distance runs on from one edge to the next from the first
-/// vertex (`distancesFromArrays`, GLPlotCurve.py:136) and the fragment shader
-/// discards a fragment whose pixel centre is in a gap (GLPlotCurve.py:337-345),
-/// so on an axis-aligned edge a span covers exactly the pixels whose centre
-/// lies in a dash: its ends sit on pixel boundaries.
-fn gl_dash_spans(path: &[Pos2], pattern: [f32; 4], offset: f32, ppp: f32) -> Vec<[Pos2; 2]> {
-    let period: f32 = pattern.iter().sum();
-    let dashes = [
-        (0.0, pattern[0]),
-        (
-            pattern[0] + pattern[1],
-            pattern[0] + pattern[1] + pattern[2],
-        ),
-    ];
-    let mut spans = Vec::new();
-    let mut dist = offset;
     for edge in path.windows(2) {
         let (a, b) = (edge[0], edge[1]);
-        let length = (b - a).length();
-        if length == 0.0 {
-            continue;
-        }
-        let dir = (b - a) / length;
-        let axis_aligned = dir.x == 0.0 || dir.y == 0.0;
-        // Distance along the edge at which the pattern period containing its start begins.
-        let first = -dist.rem_euclid(period);
-        let mut base = first;
-        while base < length {
-            for (on0, on1) in dashes {
-                let (t0, t1) = ((base + on0).max(0.0), (base + on1).min(length));
-                if t1 <= t0 {
-                    continue;
-                }
-                let (mut p, mut q) = (a + dir * t0, a + dir * t1);
-                if axis_aligned {
-                    // Whole pixels along the edge axis: centres in `[t0, t1)`.
-                    let (axis, lo, hi) = if dir.x == 0.0 {
-                        (1, p.y, q.y)
-                    } else {
-                        (0, p.x, q.x)
-                    };
-                    let (lo, hi) = (lo.min(hi) * ppp, lo.max(hi) * ppp);
-                    let (k0, k1) = ((lo - 0.5).ceil() / ppp, (hi - 0.5).ceil() / ppp);
-                    if k1 <= k0 {
-                        continue;
-                    }
-                    let forward = if axis == 0 { dir.x > 0.0 } else { dir.y > 0.0 };
-                    let (s, e) = if forward { (k0, k1) } else { (k1, k0) };
-                    if axis == 0 {
-                        (p.x, q.x) = (s, e);
-                    } else {
-                        (p.y, q.y) = (s, e);
-                    }
-                }
-                spans.push([p, q]);
+        // The fragment shader picks dash or gap by the distance at the pixel
+        // centre (GLPlotCurve.py:337-345); `along` is in device px.
+        let color_at = |along: f32| {
+            let Some((_, [on, off, on2, off2])) = dash else {
+                return Some(color);
+            };
+            let phase = (distance + along / ppp).rem_euclid(on + off + on2 + off2);
+            if phase < on || (phase >= on + off && phase < on + off + on2) {
+                Some(color)
+            } else {
+                gap_color
             }
-            base += period;
-        }
-        dist += length;
+        };
+        let ends = [(a.to_vec2() * ppp), (b.to_vec2() * ppp)];
+        add_gl_segment(&mut mesh, ends, half, clip, ppp, color_at);
+        distance += (b - a).length();
     }
-    spans
+    if !mesh.is_empty() {
+        painter.add(egui::Shape::mesh(mesh));
+    }
 }
 
-/// Add `path` as one line segment per edge: GL rasterises each segment of a
-/// `GL_LINE_STRIP` on its own, so a vertex has no join and the overlap blends
-/// twice (GLPlotCurve.py:490).
-fn add_segments(painter: &Painter, path: &[Pos2], stroke: Stroke) {
-    for pair in path.windows(2) {
-        // A two-point path: egui snaps a `LineSegment` to pixel centres.
-        painter.add(egui::Shape::line(vec![pair[0], pair[1]], stroke));
+/// The width a silx GL_LINE_SMOOTH line of `width_px` is drawn at, as
+/// `render::gpu_curve` rounds it: to 0.125 px, at least 0.5.
+fn gl_smooth_line_width(width_px: f32) -> f32 {
+    ((width_px * 8.0).round() / 8.0).max(0.5)
+}
+
+// `gl_cross_coverage`, `gl_thin_line_end_covers` and `gl_line_coverage` are
+// those of `render/shaders/gl_line.wgsl`: silx only requests the smoothing
+// (GLPlotCurve.py:457, 490), and the rules are raw-GL measurements on the
+// reference driver (NVIDIA 620.70.06).
+
+/// Coverage across the line, `dist` px off its centre: the covered area in 16
+/// steps, under 1/16 left blank.
+fn gl_cross_coverage(half: f32, dist: f32) -> f32 {
+    let area = (half + 0.5 - dist.abs()).clamp(0.0, 1.0);
+    let step16 = (area * 16.0).floor().min(15.0);
+    (step16 + if step16 >= 8.0 { 0.5 } else { 0.0 }) / 15.5
+}
+
+/// Up to this width a smooth line keeps the ends of an aliased one.
+const GL_THIN_LINE_PX: f32 = 2.0;
+
+/// A wider line reaches this far past each endpoint, covered by area in 16ths.
+const GL_WIDE_LINE_END_PX: f32 = 0.125;
+
+/// Whether a thin line from `a` to `b` draws the pixel centred on `p`: it takes
+/// whole columns (rows if y-major), those whose pixel diamond the centre line
+/// leaves after `a` and no later than `b`. y points up, as in GL.
+fn gl_thin_line_end_covers(a: Vec2, b: Vec2, p: Vec2) -> bool {
+    let x_major = (b.x - a.x).abs() >= (b.y - a.y).abs();
+    let major_first = |v: Vec2| if x_major { v } else { vec2(v.y, v.x) };
+    let (a, b, p) = (major_first(a), major_first(b), major_first(p));
+    let along = (b.x - a.x).signum();
+    // Minor-axis step per pixel travelled, in [-1, 1].
+    let m = (b.y - a.y) / (b.x - a.x).abs();
+    // The centre line's offset in this column from the centre of its pixel.
+    let d = (a.y + m * along * (p.x - a.x) - p.y + 0.5).rem_euclid(1.0) - 0.5;
+    let u = if d >= -0.5 * m {
+        (0.5 - d) / (1.0 + m)
+    } else {
+        (0.5 + d) / (1.0 - m)
+    };
+    let leaves = along * p.x + u;
+    along * a.x < leaves && leaves <= along * b.x
+}
+
+/// Coverage of the pixel centred on `p` by the line from `a` to `b`, in device
+/// px with y down.
+fn gl_line_coverage(half: f32, a: Vec2, b: Vec2, p: Vec2) -> f32 {
+    let length = (b - a).length();
+    let dir = (b - a) / length;
+    let across = gl_cross_coverage(half, dir.x * (p.y - a.y) - dir.y * (p.x - a.x));
+    if 2.0 * half <= GL_THIN_LINE_PX {
+        let up = |v: Vec2| vec2(v.x, -v.y);
+        let covers = gl_thin_line_end_covers(up(a), up(b), up(p));
+        return if covers { across } else { 0.0 };
+    }
+    let s = (p - a).dot(dir);
+    let inside = (s + 0.5).min(length + GL_WIDE_LINE_END_PX) - (s - 0.5).max(-GL_WIDE_LINE_END_PX);
+    let step16 = (inside.clamp(0.0, 1.0) * 16.0).round_ties_even();
+    across * if step16 >= 16.0 { 1.0 } else { step16 / 15.5 }
+}
+
+/// Add to `mesh` one quad for each pixel within `clip` that the segment `ends`
+/// covers, all in device px. `color_at` takes the pixel's distance along the
+/// segment and returns `None` for a pixel it leaves blank.
+fn add_gl_segment(
+    mesh: &mut egui::Mesh,
+    [a, b]: [Vec2; 2],
+    half: f32,
+    clip: Rect,
+    ppp: f32,
+    color_at: impl Fn(f32) -> Option<Color32>,
+) {
+    let delta = b - a;
+    let length = delta.length();
+    if !length.is_finite() || length <= 1e-6 {
+        return;
+    }
+    // Walk the major axis: `swap` maps (major, minor) to (x, y) and back.
+    let x_major = delta.x.abs() >= delta.y.abs();
+    let swap = |v: Vec2| if x_major { v } else { vec2(v.y, v.x) };
+    let (a2, d2) = (swap(a), swap(delta));
+    let (lo, hi) = (swap(clip.min.to_vec2()), swap(clip.max.to_vec2()));
+    let reach = half + 1.0;
+    let across = reach * length / d2.x.abs();
+    let first = (a2.x.min(a2.x + d2.x) - reach).max(lo.x).floor() as i64;
+    let last = (a2.x.max(a2.x + d2.x) + reach).min(hi.x).ceil() as i64;
+    for major in first..last {
+        let major = major as f32 + 0.5;
+        let centre = a2.y + d2.y / d2.x * (major - a2.x);
+        let from = (centre - across).max(lo.y).floor() as i64;
+        let to = (centre + across).min(hi.y).ceil() as i64;
+        for minor in from..to {
+            let p = swap(vec2(major, minor as f32 + 0.5));
+            let coverage = gl_line_coverage(half, a, b, p);
+            if coverage <= 0.0 {
+                continue;
+            }
+            if let Some(color) = color_at((p - a).dot(delta) / length) {
+                let corner = ((p - Vec2::splat(0.5)) / ppp).to_pos2();
+                mesh.add_colored_rect(
+                    Rect::from_min_size(corner, Vec2::splat(1.0 / ppp)),
+                    color.gamma_multiply(coverage),
+                );
+            }
+        }
     }
 }
 
@@ -3143,6 +3157,34 @@ pub(crate) fn clamp_label_center(center: f32, lo_edge: f32, hi_edge: f32, half: 
 
 #[cfg(test)]
 mod tests {
+    /// The pixel quads of the line meshes in `out`: the device pixel and its
+    /// colour.
+    fn line_pixels(out: &egui::FullOutput) -> Vec<((i32, i32), Color32)> {
+        let ppp = out.pixels_per_point;
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Mesh(mesh) => Some(mesh),
+                _ => None,
+            })
+            .flat_map(|mesh| mesh.vertices.as_chunks::<4>().0)
+            .map(|quad| {
+                let corner = quad[0].pos * ppp;
+                let pixel = (corner.x.round() as i32, corner.y.round() as i32);
+                (pixel, quad[0].color)
+            })
+            .collect()
+    }
+
+    /// The coverage summed down device column `x`, in pixels.
+    fn column_sum(pixels: &[((i32, i32), Color32)], x: i32) -> f32 {
+        pixels
+            .iter()
+            .filter(|((px, _), _)| *px == x)
+            .map(|(_, c)| f32::from(c.a()) / 255.0)
+            .sum()
+    }
+
     /// silx's `getDotsPerInch` includes the device pixel ratio, so a line's GL
     /// width doubles at 2x and its width in logical pixels does not change.
     #[test]
@@ -3164,13 +3206,9 @@ mod tests {
                 None,
             );
         });
-        let [shape] = &out.shapes[..] else {
-            panic!("{:?}", out.shapes);
-        };
-        let egui::Shape::Path(path) = &shape.shape else {
-            panic!("{:?}", shape.shape);
-        };
-        assert_eq!(path.stroke.width, points_to_px(1.0));
+        // 2.667 device px, drawn as 2.625.
+        let sum = column_sum(&line_pixels(&out), 50);
+        assert!((sum - 2.625).abs() < 0.15, "{sum}");
     }
 
     /// silx draws overlay lines with `GL_LINE_SMOOTH` (GLPlotCurve.py:457): the
@@ -3197,31 +3235,22 @@ mod tests {
     fn a_polyline_is_drawn_as_separate_segments_without_joins() {
         let ctx = egui::Context::default();
         let corner = vec![pos2(0.0, 0.0), pos2(40.0, 0.0), pos2(40.0, 40.0)];
-        for style in [LineStyle::Solid, LineStyle::Dashed] {
-            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
-                draw_styled_line(
-                    ui.painter(),
-                    corner.clone(),
-                    Color32::WHITE,
-                    1.0,
-                    &style,
-                    None,
-                );
-            });
-            assert!(!out.shapes.is_empty());
-            for s in &out.shapes {
-                let egui::Shape::Path(p) = &s.shape else {
-                    panic!("{style:?}: {:?}", s.shape);
-                };
-                if p.fill == Color32::TRANSPARENT {
-                    assert_eq!(p.points.len(), 2, "{style:?}");
-                } else {
-                    // An axis-aligned dash: a box on one of the two edges.
-                    let r = Rect::from_points(&p.points);
-                    assert!(r.width().min(r.height()) < 2.0, "{r:?}");
-                }
-            }
-        }
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_styled_line(
+                ui.painter(),
+                corner.clone(),
+                Color32::WHITE,
+                1.0,
+                &LineStyle::Solid,
+                None,
+            );
+        });
+        // Pixel (39, 0) is on both edges and blends twice.
+        let shared = line_pixels(&out)
+            .iter()
+            .filter(|(pixel, _)| *pixel == (39, 0))
+            .count();
+        assert_eq!(shared, 2);
     }
 
     /// The dash shader tests each fragment's pixel centre and discards it, so
@@ -3244,22 +3273,18 @@ mod tests {
             );
         });
         crate::core::items::set_dots_per_inch(96.0);
-        let spans: Vec<(f32, f32)> = out
-            .shapes
+        let lit: Vec<i32> = line_pixels(&out)
             .iter()
-            .filter_map(|s| match &s.shape {
-                egui::Shape::Path(p) => Some((p.points[0].x, p.points[1].x)),
-                _ => None,
-            })
+            .filter(|((_, y), _)| *y == 302)
+            .map(|((x, _), _)| *x)
+            .take(16)
             .collect();
-        assert_eq!(
-            &spans[..3],
-            &[(137.0, 142.0), (144.0, 150.0), (152.0, 157.0)]
-        );
+        let want: Vec<i32> = (137..142).chain(144..150).chain(152..157).collect();
+        assert_eq!(lit, want);
     }
 
     /// The shader discards by distance along the line, so a diagonal dash ends
-    /// hard, square to the line; only its sides are smoothed
+    /// hard, on the pixels whose centre lies in it
     /// (GLPlotCurve.py:337-345, :457).
     #[test]
     fn a_diagonal_dash_ends_square_without_feathering() {
@@ -3277,26 +3302,14 @@ mod tests {
         let width = crate::core::items::points_to_px(2.0);
         let (offset, pattern) = LineStyle::Dashed.dash_lengths(width).unwrap();
         assert_eq!(offset, 0.0);
-        let dir = vec2(0.6, 0.8);
-        let egui::Shape::Mesh(first) = &out.shapes[0].shape else {
-            panic!("{:?}", out.shapes[0].shape);
-        };
-        for v in &first.vertices {
-            let d = v.pos - pos2(10.0, 10.0);
-            let (along, across) = (d.dot(dir), d.dot(dir.rot90()).abs());
-            assert!(
-                along.abs() < 1e-3 || (along - pattern[0]).abs() < 1e-3,
-                "{along}"
-            );
-            let want = if v.color == Color32::WHITE {
-                0.5 * (width - 1.0)
-            } else {
-                assert_eq!(v.color, Color32::TRANSPARENT);
-                0.5 * (width + 1.0)
-            };
-            assert!((across - want).abs() < 1e-3, "{across} vs {want}");
+        let [on, off, ..] = pattern;
+        let pixels = line_pixels(&out);
+        assert!(!pixels.is_empty());
+        for ((x, y), _) in pixels {
+            let d = pos2(x as f32 + 0.5, y as f32 + 0.5) - pos2(10.0, 10.0);
+            let along = d.dot(vec2(0.6, 0.8));
+            assert!(along.rem_euclid(on + off) < on + 1e-3, "{along}");
         }
-        assert_eq!(first.vertices.len(), 8);
     }
 
     #[test]
@@ -3323,20 +3336,13 @@ mod tests {
             );
         });
         crate::core::items::set_dots_per_inch(96.0);
-        let widths: Vec<(f32, f32)> = out
-            .shapes
-            .iter()
-            .filter_map(|s| match &s.shape {
-                egui::Shape::Path(p) => {
-                    Some((p.points[1].x - p.points[0].x, p.points[2].y - p.points[1].y))
-                }
-                _ => None,
-            })
-            .collect();
-        // 3.7 * 1.411 = 5.22 px, cut at the pixel centres to 5 px; the stroke
-        // keeps the unrounded GL width.
-        assert_eq!(widths[0].0, 5.0, "{widths:?}");
-        assert!((widths[0].1 - 101.6 / 72.0).abs() < 1e-3, "{widths:?}");
+        let pixels = line_pixels(&out);
+        // 3.7 * 1.411 = 5.22 px dashes take 5 pixel centres; 1.411 px is drawn
+        // as 1.375, two 11/16 pixels on a boundary.
+        let first_dash = (0..7).filter(|x| column_sum(&pixels, *x) > 0.0).count();
+        assert_eq!(first_dash, 5);
+        let sum = column_sum(&pixels, 2);
+        assert!((sum - 1.482).abs() < 1e-2, "{sum}");
     }
 
     /// silx's full-width and full-height GL lines run from the widget's edge
@@ -3350,10 +3356,6 @@ mod tests {
         let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
         let width = crate::core::items::points_to_px(1.0);
         let [on, off, ..] = LineStyle::Dashed.dash_lengths(width).unwrap().1;
-        // Where a dash can start: the first pixel centred at or after it.
-        let starts: Vec<f32> = (0..100)
-            .map(|n| (n as f32 * (on + off) - 0.5).ceil())
-            .collect();
         let dashed_marker = |m: Marker| m.with_line_style(LineStyle::Dashed);
         let dashed_shape = |s: Shape| s.with_line_style(LineStyle::Dashed);
         let dashed_roi = |roi: Roi| {
@@ -3407,25 +3409,27 @@ mod tests {
                     &Style::new(Color32::WHITE, Color32::from_gray(27), None),
                 );
             });
+            // The line through the area centre runs along the pixel row or
+            // column there; the pixels at the crossing are on both.
+            let centre = (area.center().x as i32, area.center().y as i32);
             let (mut xs, mut ys) = (Vec::new(), Vec::new());
-            for s in &out.shapes {
-                if let egui::Shape::Path(p) = &s.shape {
-                    assert!(area.contains_rect(s.clip_rect), "case {i}: unclipped");
-                    let r = Rect::from_points(&p.points);
-                    // Which of the lines through the area centre the dash lies
-                    // on; the one at the crossing is on both.
-                    let off = r.center() - area.center();
-                    match (off.x.abs() < 3.0, off.y.abs() < 3.0) {
-                        (false, true) => xs.push(r.left()),
-                        (true, false) => ys.push(r.top()),
-                        _ => {}
-                    }
+            for ((x, y), _) in line_pixels(&out) {
+                match ((x - centre.0).abs() < 3, (y - centre.1).abs() < 3) {
+                    (false, true) => xs.push(x),
+                    (true, false) => ys.push(y),
+                    _ => {}
                 }
             }
             assert_eq!(!xs.is_empty(), horizontal, "case {i}");
             assert_eq!(!ys.is_empty(), vertical, "case {i}");
             for at in xs.iter().chain(&ys) {
-                assert!(starts.contains(at), "case {i}: dash at {at}");
+                let phase = (*at as f32 + 0.5).rem_euclid(on + off);
+                assert!(phase < on, "case {i}: dash at {at}");
+            }
+            for s in &out.shapes {
+                if matches!(s.shape, egui::Shape::Mesh(_)) {
+                    assert!(area.contains_rect(s.clip_rect), "case {i}: unclipped");
+                }
             }
         }
     }
@@ -3449,15 +3453,9 @@ mod tests {
             )
         });
         crate::core::items::set_dots_per_inch(96.0);
-        let widest = out
-            .shapes
-            .iter()
-            .filter_map(|s| match &s.shape {
-                egui::Shape::Path(p) => Some(p.stroke.width),
-                _ => None,
-            })
-            .fold(0.0_f32, f32::max);
-        assert!((widest - 2.0 * 101.6 / 72.0).abs() < 1e-3, "{widest}");
+        // 2.82 px, drawn as 2.875.
+        let sum = column_sum(&line_pixels(&out), 100);
+        assert!((sum - 2.875).abs() < 0.15, "{sum}");
     }
 
     use super::*;
@@ -4457,6 +4455,7 @@ mod tests {
                     egui::epaint::ColorMode::Solid(c) => Some(*c),
                     _ => None,
                 },
+                egui::Shape::Mesh(m) => m.vertices.first().map(|v| v.color.to_opaque()),
                 _ => None,
             })
             .collect();

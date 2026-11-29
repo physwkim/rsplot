@@ -25352,8 +25352,10 @@ mod tests {
                 geometry_is_column.then_some(column),
             ]
         };
+        // The coverage of a GL line on a pixel boundary: 1.33 px sums to two
+        // 11/16 pixels, 2.67 px to two whole ones and two of 5/16.
         let is = |got: Option<f32>, pt: f32| {
-            let want = crate::core::items::points_to_px(pt);
+            let want = if pt == 1.0 { 1.48 } else { 2.65 };
             let got = got.expect("a line");
             assert!((got - want).abs() < 0.1, "{got} px, want {want}");
         };
