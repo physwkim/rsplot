@@ -22,6 +22,7 @@ use crate::widget::form::{LineEditSpec, body_line_edit_height, body_text_font, l
 use crate::widget::high_level::{Plot2D, PlotDataError, ToolbarResponse};
 use crate::widget::icons;
 use crate::widget::plot_widget::PlotResponse;
+use crate::widget::print_dialog::{enter_presses_default, escape_rejects};
 use crate::widget::qt_font_metrics;
 
 // The visualization mode is the shared silx `ComplexMixIn.ComplexMode`; it lives
@@ -344,6 +345,12 @@ fn format_float_edit(value: f32) -> String {
     crate::widget::profile_window::format_g(f64::from(value))
 }
 
+/// Enter in a field: `QLineEdit` finishes editing and passes the key on to the
+/// dialog's default button.
+fn entered(ui: &egui::Ui, field: &egui::Response) -> bool {
+    field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+}
+
 /// silx `_AmplitudeRangeDialog` (`ComplexImageView.py:50-155`), as a model plus
 /// an egui window: the amplitude range to display for
 /// [`ComplexMode::Log10AmplitudePhase`]. The line edits hold text like silx's
@@ -455,6 +462,9 @@ impl AmplitudeRangeDialog {
             .resizable(false)
             .open(&mut open)
             .show(ctx, |ui| {
+                // silx runs it with `QDialog.exec` (ComplexImageView.py:250).
+                cancelled = escape_rejects(ui);
+                done = enter_presses_default(ui);
                 if let Some(line) = self.data_range_line() {
                     ui.label(line);
                 }
@@ -466,6 +476,7 @@ impl AmplitudeRangeDialog {
                             float_field(ui, "max", &mut self.max_text)
                         })
                         .inner;
+                    done |= entered(ui, &edit);
                     if edit.lost_focus() {
                         if Self::acceptable(&self.max_text, MAX_BOTTOM) {
                             changed = true;
@@ -486,6 +497,7 @@ impl AmplitudeRangeDialog {
                     ui.label("Displayed delta (log10 unit):");
                     let before = self.delta_text.clone();
                     let edit = float_field(ui, "delta", &mut self.delta_text);
+                    done |= entered(ui, &edit);
                     if edit.lost_focus() {
                         if Self::acceptable(&self.delta_text, DELTA_BOTTOM) {
                             changed = true;
@@ -1392,6 +1404,59 @@ mod tests {
             .map(|n| n.rect().size())
             .collect();
         assert_eq!(sizes, [egui::vec2(108.0, 25.0); 2]);
+    }
+
+    /// The dialog after `key`, and the last range it reported. `focus` clicks
+    /// the max field first.
+    fn press_in_range_dialog(key: egui::Key, focus: bool) -> (Option<(Option<f32>, f32)>, bool) {
+        use egui_kittest::kittest::Queryable;
+        let d = AmplitudeRangeDialog::new(Some((0.5, 5.0)), (Some(4.0), 2.0));
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, state: &mut (AmplitudeRangeDialog, Option<(Option<f32>, f32)>, bool)| {
+                if !state.2 {
+                    let (range, done) = state.0.show(ui.ctx());
+                    state.1 = range.or(state.1);
+                    state.2 = done;
+                }
+            },
+            (d, None, false),
+        );
+        h.run();
+        h.state_mut().0.delta_text = "3".to_owned();
+        if focus {
+            h.get_all_by_role(egui::accesskit::Role::TextInput)
+                .next()
+                .unwrap()
+                .click();
+            h.run();
+        }
+        h.key_press(key);
+        h.run();
+        (h.state().1, h.state().2)
+    }
+
+    /// `QDialog.exec` (ComplexImageView.py:250): Escape rejects, which restores
+    /// the range the dialog opened with (:127-130).
+    #[test]
+    fn escape_rejects_the_range_dialog() {
+        for focus in [false, true] {
+            assert_eq!(
+                press_in_range_dialog(egui::Key::Escape, focus),
+                (Some((Some(4.0), 2.0)), true),
+                "focus={focus}"
+            );
+        }
+    }
+
+    /// Enter presses Ok (ComplexImageView.py:92-97), from a field too.
+    #[test]
+    fn enter_accepts_the_range_dialog() {
+        for focus in [false, true] {
+            assert!(
+                press_in_range_dialog(egui::Key::Enter, focus).1,
+                "focus={focus}"
+            );
+        }
     }
 
     #[test]
