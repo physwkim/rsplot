@@ -492,6 +492,8 @@ struct PageItem {
     layout: TextLayout,
     /// Preserve aspect ratio on resize (silx `keepRatio`).
     keep_ratio: bool,
+    /// Whether the item is selected (`QGraphicsItem.isSelected`).
+    selected: bool,
     /// Title drawn (centered) above the item.
     title: String,
     /// Comment drawn below the item.
@@ -517,8 +519,6 @@ pub struct PrintPreview {
     page_size: Vec2,
     /// Placed items, drawn bottom (first) to top (last).
     items: Vec<PageItem>,
-    /// Index of the selected item, if any.
-    selected: Option<usize>,
     /// The item whose resize handle the pointer is over (silx
     /// `_GraphicsResizeRectItem.hoverEnterEvent`).
     hovered_handle: Option<usize>,
@@ -571,6 +571,7 @@ impl PageItem {
             base: rect.size(),
             layout: TextLayout::Pixmap,
             keep_ratio: true,
+            selected: false,
             title,
             comment,
             comment_pos,
@@ -680,7 +681,6 @@ impl PrintPreview {
         Self {
             page_size: DEFAULT_PAGE,
             items: Vec::new(),
-            selected: None,
             hovered_handle: None,
             view_scale: fit_scale(DEFAULT_PAGE),
             output_file: None,
@@ -808,17 +808,12 @@ impl PrintPreview {
     pub fn clear_all(&mut self) {
         self.to_be_cleared = false;
         self.items.clear();
-        self.selected = None;
         self.drag = None;
     }
 
-    /// Remove the selected item, if any (silx `_remove`).
+    /// Remove the selected items (silx `_remove`).
     pub fn remove_selected(&mut self) {
-        if let Some(i) = self.selected.take()
-            && i < self.items.len()
-        {
-            self.items.remove(i);
-        }
+        self.items.retain(|it| !it.selected);
         self.drag = None;
     }
 
@@ -846,9 +841,9 @@ impl PrintPreview {
             ctx
         });
         let mut page = compose_page(pw, ph, &[]);
-        for (i, it) in self.items.iter().enumerate() {
+        for it in &self.items {
             // Under the item's pixmap, as on the screen.
-            if let Some(r) = it.selection_rect().filter(|_| self.selected == Some(i)) {
+            if let Some(r) = it.selection_rect().filter(|_| it.selected) {
                 for ((x, y), color) in selection_pixels(r, 1.0) {
                     if (0..pw as i32).contains(&x) && (0..ph as i32).contains(&y) {
                         let d = (y as usize * pw as usize + x as usize) * 4;
@@ -938,16 +933,52 @@ impl PrintPreview {
                 .find(|&i| Self::handle_rect(&self.items[i]).contains(p))
         });
         // silx `hoverEnterEvent`: the item the handle belongs to is deselected.
-        if self.hovered_handle.is_some() && self.selected == self.hovered_handle {
-            self.selected = None;
+        if let Some(i) = self.hovered_handle {
+            self.items[i].selected = false;
         }
     }
 
-    /// Topmost item index under page-space point `p`.
-    fn item_at(&self, p: Pos2) -> Option<usize> {
-        (0..self.items.len())
-            .rev()
-            .find(|&i| self.items[i].rect.contains(p))
+    /// What a press at page-space `p` lands on, in the topmost item there.
+    /// The texts sit above their item (silx z-value 2 / 1) and the resize
+    /// handle above its body.
+    fn hit(&self, p: Pos2) -> Option<(usize, DragKind)> {
+        self.items.iter().enumerate().rev().find_map(|(i, it)| {
+            let kind = if it.title_rect.contains(p) {
+                DragKind::Title
+            } else if it.comment_rect.contains(p) {
+                DragKind::Comment
+            } else if Self::handle_rect(it).contains(p) {
+                DragKind::Resize { total: Vec2::ZERO }
+            } else if it.rect.contains(p) {
+                DragKind::Move
+            } else {
+                return None;
+            };
+            Some((i, kind))
+        })
+    }
+
+    fn clear_selection(&mut self) {
+        for it in &mut self.items {
+            it.selected = false;
+        }
+    }
+
+    /// A click at page-space `p`, as `QGraphicsScene` selects: an item alone,
+    /// or toggled with Ctrl; the texts leave the selection as it is.
+    fn click(&mut self, p: Pos2, ctrl: bool) {
+        match self.hit(p) {
+            Some((_, DragKind::Title | DragKind::Comment)) => {}
+            // silx's handle press clears the scene selection.
+            Some((_, DragKind::Resize { .. })) => self.clear_selection(),
+            Some((i, DragKind::Move)) if ctrl => self.items[i].selected ^= true,
+            Some((i, DragKind::Move)) => {
+                self.clear_selection();
+                self.items[i].selected = true;
+            }
+            None if !ctrl => self.clear_selection(),
+            None => {}
+        }
     }
 
     /// Show the preview window (when open).
@@ -1043,7 +1074,7 @@ impl PrintPreview {
     }
 
     /// The Setup menu: paper and orientation (silx opens a printer dialog)
-    /// and the selected item's keep-aspect flag (silx `PrintGeometryDialog`
+    /// and the selected items' keep-aspect flag (silx `PrintGeometryDialog`
     /// keepAspectRatio).
     fn setup_ui(&mut self, ui: &mut egui::Ui) {
         let (pw, ph) = self.page_size();
@@ -1065,19 +1096,16 @@ impl PrintPreview {
             self.set_page_size(ph, pw);
         }
         ui.separator();
-        let has_sel = self.selected.is_some();
-        let mut keep = self
-            .selected
-            .and_then(|i| self.items.get(i))
-            .map(|it| it.keep_ratio)
-            .unwrap_or(true);
+        let selected = || self.items.iter().filter(|it| it.selected);
+        let has_sel = selected().next().is_some();
+        let mut keep = selected().all(|it| it.keep_ratio);
         if ui
             .fusion_enabled(has_sel, egui::Checkbox::new(&mut keep, "Keep aspect"))
             .changed()
-            && let Some(i) = self.selected
-            && let Some(it) = self.items.get_mut(i)
         {
-            it.keep_ratio = keep;
+            for it in self.items.iter_mut().filter(|it| it.selected) {
+                it.keep_ratio = keep;
+            }
         }
     }
 
@@ -1158,10 +1186,9 @@ impl PrintPreview {
         }
 
         let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-        let selected = self.selected;
         for (i, it) in self.items.iter_mut().enumerate() {
             let scr = Rect::from_min_max(to_screen(it.rect.min), to_screen(it.rect.max));
-            if let Some(r) = it.selection_rect().filter(|_| selected == Some(i)) {
+            if let Some(r) = it.selection_rect().filter(|_| it.selected) {
                 let outline = Rect::from_min_max(to_screen(r.min), to_screen(r.max));
                 painter.add(selection_outline(outline, ui.ctx().pixels_per_point()));
             }
@@ -1207,11 +1234,13 @@ impl PrintPreview {
             let hover = resp.hover_pos().map(|sp| ((sp - origin) / scale).to_pos2());
             self.set_hover(hover);
         }
+        // Qt's ControlModifier, Command on macOS.
+        let ctrl = ui.input(|i| i.modifiers.command);
         if resp.drag_started() {
             // egui calls it a drag only some pixels on from the press.
             let press = ui.input(|i| i.pointer.press_origin());
             if let Some((press, sp)) = press.zip(resp.interact_pointer_pos()) {
-                self.begin_drag(((press - origin) / scale).to_pos2());
+                self.begin_drag(((press - origin) / scale).to_pos2(), ctrl);
                 self.apply_drag((sp - press) / scale);
             }
         } else if resp.dragged() && self.drag.is_some() {
@@ -1221,47 +1250,29 @@ impl PrintPreview {
         } else if resp.clicked()
             && let Some(sp) = resp.interact_pointer_pos()
         {
-            self.selected = self.item_at(((sp - origin) / scale).to_pos2());
+            self.click(((sp - origin) / scale).to_pos2(), ctrl);
         }
     }
 
-    /// Begin a move/resize on the topmost item under page-space point `p`: the
-    /// resize handle takes priority over the body; an empty area deselects.
-    fn begin_drag(&mut self, p: Pos2) {
-        for i in (0..self.items.len()).rev() {
-            let rect = self.items[i].rect;
-            // The texts sit above their item (silx z-value 2 / 1): they take
-            // the press first and leave the selection alone.
-            for kind in [DragKind::Title, DragKind::Comment] {
-                let text = match kind {
-                    DragKind::Title => self.items[i].title_rect,
-                    _ => self.items[i].comment_rect,
-                };
-                if text.contains(p) {
-                    self.drag = Some(Drag { item: i, kind });
-                    return;
+    /// Begin a move/resize on what page-space `p` hits. A drag of an
+    /// unselected item selects it, alone unless Ctrl is held.
+    fn begin_drag(&mut self, p: Pos2, ctrl: bool) {
+        let hit = self.hit(p);
+        match hit {
+            Some((_, DragKind::Title | DragKind::Comment)) => {}
+            Some((_, DragKind::Resize { .. })) => self.clear_selection(),
+            Some((i, DragKind::Move)) => {
+                if !self.items[i].selected {
+                    if !ctrl {
+                        self.clear_selection();
+                    }
+                    self.items[i].selected = true;
                 }
             }
-            if Self::handle_rect(&self.items[i]).contains(p) {
-                // silx's handle press clears the scene selection.
-                self.selected = None;
-                self.drag = Some(Drag {
-                    item: i,
-                    kind: DragKind::Resize { total: Vec2::ZERO },
-                });
-                return;
-            }
-            if rect.contains(p) {
-                self.selected = Some(i);
-                self.drag = Some(Drag {
-                    item: i,
-                    kind: DragKind::Move,
-                });
-                return;
-            }
+            None if !ctrl => self.clear_selection(),
+            None => {}
         }
-        self.selected = None;
-        self.drag = None;
+        self.drag = hit.map(|(item, kind)| Drag { item, kind });
     }
 
     /// Apply a per-frame page-space `delta` to the dragged item.
@@ -1275,8 +1286,11 @@ impl PrintPreview {
             return;
         }
         match &mut drag.kind {
+            // Every selected item moves with the one dragged.
             DragKind::Move => {
-                self.items[i].rect = self.items[i].rect.translate(delta);
+                for it in self.items.iter_mut().filter(|it| it.selected) {
+                    it.rect = it.rect.translate(delta);
+                }
             }
             DragKind::Title | DragKind::Comment => {
                 let it = &mut self.items[i];
@@ -1531,13 +1545,13 @@ mod tests {
         add_plot(&mut pv, vec![0; 400 * 200 * 4], 400, 200, "", "");
         let start = pv.items[0].rect;
         let corner = start.max - vec2(5.0, 5.0);
-        pv.begin_drag(corner);
+        pv.begin_drag(corner, false);
         pv.apply_drag(vec2(50.0, 0.0));
         pv.apply_drag(vec2(0.0, 100.0));
         pv.end_drag();
         let by_path = pv.items[0].rect;
         pv.items[0].rect = start;
-        pv.begin_drag(corner);
+        pv.begin_drag(corner, false);
         pv.apply_drag(vec2(50.0, 100.0));
         pv.end_drag();
         assert_eq!(pv.items[0].rect, by_path);
@@ -1550,12 +1564,12 @@ mod tests {
         let mut pv = PrintPreview::new();
         add_plot(&mut pv, vec![0; 16], 2, 2, "", "");
         let rect = pv.items[0].rect;
-        pv.begin_drag(rect.center());
+        pv.begin_drag(rect.center(), false);
         pv.end_drag();
-        assert_eq!(pv.selected, Some(0));
+        assert_eq!(selection(&pv), [true]);
         pv.set_hover(Some(rect.max - vec2(5.0, 5.0)));
         assert_eq!(pv.hovered_handle, Some(0));
-        assert_eq!(pv.selected, None);
+        assert_eq!(selection(&pv), [false]);
         pv.set_hover(Some(rect.center()));
         assert_eq!(pv.hovered_handle, None);
     }
@@ -1627,7 +1641,7 @@ mod tests {
         };
         assert!(page(&pv).iter().all(|&c| c == 255), "unselected");
 
-        pv.selected = Some(0);
+        pv.items[0].selected = true;
         let buf = page(&pv);
         let bottom = line(&buf, &mut (19..35).map(|x| (x, 241)));
         assert_eq!(bottom, "..##..####..####");
@@ -1642,7 +1656,7 @@ mod tests {
         // `_GraphicsSvgRectItem.paint` (PrintPreview.py:565) draws none.
         let mut pv = PrintPreview::new();
         add_plot(&mut pv, vec![255; 16], 2, 2, "", "");
-        pv.selected = Some(0);
+        pv.items[0].selected = true;
         assert!(page(&pv).iter().all(|&c| c == 255), "plot image");
     }
 
@@ -1746,7 +1760,7 @@ mod tests {
                 let rect = pv.items[0].rect;
                 pv.items[0].rect = Rect::from_min_size(rect.min, rect.size() * vec2(sx, sy));
                 pv.items[0].title_rect = Rect::from_min_size(Pos2::ZERO, vec2(5.0, 5.0));
-                pv.begin_drag(pos2(1.0, 1.0));
+                pv.begin_drag(pos2(1.0, 1.0), false);
                 pv.apply_drag(dragged);
                 pv.end_drag();
                 drawn(pv)
@@ -1974,10 +1988,10 @@ mod tests {
             Rect::from_min_size(pos2(rect.min.x, rect.min.y - 20.0), vec2(40.0, 15.0));
         pv.items[0].comment_rect =
             Rect::from_min_size(pos2(rect.min.x, rect.max.y + 5.0), vec2(40.0, 15.0));
-        pv.begin_drag(pv.items[0].title_rect.center());
+        pv.begin_drag(pv.items[0].title_rect.center(), false);
         pv.apply_drag(vec2(10.0, 5.0));
         pv.end_drag();
-        pv.begin_drag(pv.items[0].comment_rect.center());
+        pv.begin_drag(pv.items[0].comment_rect.center(), false);
         pv.apply_drag(vec2(-3.0, 2.0));
         pv.end_drag();
         assert_eq!(pv.items[0].title_offset, vec2(10.0, 5.0));
@@ -2114,7 +2128,7 @@ mod tests {
             let mut pv = PrintPreview::new();
             pv.add_image(vec![0; 300 * 200 * 4], 300, 200, "", "", Default::default());
             pv.items[0].keep_ratio = keep;
-            pv.begin_drag(PrintPreview::handle_rect(&pv.items[0]).center());
+            pv.begin_drag(PrintPreview::handle_rect(&pv.items[0]).center(), false);
             pv.apply_drag(delta);
             pv.end_drag();
             let got = pv.items[0].rect.size();
@@ -2129,9 +2143,9 @@ mod tests {
         let mut pv = PrintPreview::new();
         add_plot(&mut pv, vec![0; 16], 2, 2, "", "");
         let rect = pv.items[0].rect;
-        pv.begin_drag(rect.center()); // select by pressing the body
+        pv.begin_drag(rect.center(), false); // select by pressing the body
         let handle = pv.items[0].rect.max - vec2(5.0, 5.0);
-        pv.begin_drag(handle);
+        pv.begin_drag(handle, false);
         pv.apply_drag(vec2(20.0, 20.0));
         pv.end_drag();
         assert!(pv.items[0].rect.width() > rect.width(), "item was resized");
@@ -2178,15 +2192,113 @@ mod tests {
         assert_eq!(pv.item_count(), 2);
         // Click the second item (it sits on top of the first) to select it.
         let p = pv.items[1].rect.center();
-        pv.begin_drag(p);
+        pv.begin_drag(p, false);
         pv.end_drag();
         pv.remove_selected();
         assert_eq!(pv.item_count(), 1);
-        assert_eq!(pv.selected, None);
+        assert_eq!(selection(&pv), [false]);
         add_plot(&mut pv, vec![9, 9, 9, 9], 1, 1, "", "");
         pv.clear_all();
         assert_eq!(pv.item_count(), 0);
-        assert_eq!(pv.selected, None);
+    }
+
+    fn selection(pv: &PrintPreview) -> Vec<bool> {
+        pv.items.iter().map(|it| it.selected).collect()
+    }
+
+    /// `QGraphicsScene`'s selection over silx's selectable, movable items
+    /// (PrintPreview.py:240-242, 527-534), as probed offscreen: Ctrl toggles
+    /// on release, a drag moves every selected item, and Remove takes all of
+    /// them.
+    #[test]
+    fn ctrl_click_selects_several_print_items() {
+        use egui_kittest::kittest::Queryable;
+        let mut pv = PrintPreview::new();
+        pv.view_scale = 0.5;
+        for x in [40.0, 400.0] {
+            add_plot(&mut pv, vec![0; 16], 2, 2, "", "");
+            let it = pv.items.last_mut().unwrap();
+            it.rect = Rect::from_min_size(pos2(x, 100.0), vec2(200.0, 100.0));
+        }
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(900.0, 800.0))
+            // A press and its release stay within egui's click duration.
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        h.run();
+        let corner = page_corner(&h);
+        let at = |x: f32, y: f32| corner + vec2(x, y) * 0.5;
+        let (a, b, empty) = (at(80.0, 130.0), at(440.0, 130.0), at(300.0, 400.0));
+        type H<'a> = egui_kittest::Harness<'a, PrintPreview>;
+        let button = |h: &mut H, pos: Pos2, pressed: bool, modifiers: egui::Modifiers| {
+            h.event(egui::Event::ModifiersChanged(modifiers));
+            h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers,
+            });
+            h.run();
+        };
+        let click = |h: &mut H, pos: Pos2, modifiers| {
+            h.hover_at(pos);
+            h.run();
+            button(h, pos, true, modifiers);
+            button(h, pos, false, modifiers);
+        };
+        let drag = |h: &mut H, from: Pos2, by: Vec2, modifiers| {
+            h.hover_at(from);
+            h.run();
+            button(h, from, true, modifiers);
+            h.hover_at(from + by);
+            h.run();
+            button(h, from + by, false, modifiers);
+        };
+        let corners = |h: &H| {
+            h.state()
+                .items
+                .iter()
+                .map(|i| i.rect.min)
+                .collect::<Vec<_>>()
+        };
+        let (none, ctrl) = (egui::Modifiers::NONE, egui::Modifiers::COMMAND);
+
+        click(&mut h, a, none);
+        assert_eq!(selection(h.state()), [true, false]);
+        click(&mut h, b, ctrl);
+        assert_eq!(selection(h.state()), [true, true]);
+        click(&mut h, a, ctrl);
+        assert_eq!(selection(h.state()), [false, true]);
+        click(&mut h, empty, ctrl);
+        assert_eq!(selection(h.state()), [false, true]);
+
+        // A Ctrl-drag adds the item and moves the whole selection.
+        drag(&mut h, a, vec2(20.0, 10.0), ctrl);
+        assert_eq!(selection(h.state()), [true, true]);
+        assert_eq!(corners(&h), [pos2(80.0, 120.0), pos2(440.0, 120.0)]);
+        // As does a plain drag of a selected one.
+        let moved = vec2(20.0, 10.0);
+        drag(&mut h, a + moved, moved, none);
+        assert_eq!(selection(h.state()), [true, true]);
+        assert_eq!(corners(&h), [pos2(120.0, 140.0), pos2(480.0, 140.0)]);
+        // A plain click on one of them leaves it alone selected.
+        click(&mut h, a + moved * 2.0, none);
+        assert_eq!(selection(h.state()), [true, false]);
+        // A plain drag of an unselected item takes the selection over.
+        drag(&mut h, b + moved * 2.0, moved, none);
+        assert_eq!(selection(h.state()), [false, true]);
+        assert_eq!(corners(&h), [pos2(120.0, 140.0), pos2(520.0, 160.0)]);
+
+        click(&mut h, a + moved * 2.0, ctrl);
+        // A resize handle deselects only its own item while hovered.
+        let handle = PrintPreview::handle_rect(&h.state().items[0]).center();
+        h.hover_at(at(handle.x, handle.y));
+        h.run();
+        assert_eq!(selection(h.state()), [false, true]);
+        click(&mut h, a + moved * 2.0, ctrl);
+        h.get_by_label("Remove").click();
+        h.run();
+        assert_eq!(h.state().item_count(), 0);
     }
 
     #[test]
@@ -2342,7 +2454,7 @@ mod tests {
         let mut pv = PrintPreview::new();
         let blue = [40, 90, 200, 255].repeat(300 * 200);
         pv.add_image(blue, 300, 200, "", "", Default::default());
-        pv.selected = Some(0);
+        pv.items[0].selected = true;
         let at = render(pv);
         let dashed = |on: bool| if on { 0 } else { 255 };
         for y in 37..=118 {
@@ -2363,7 +2475,7 @@ mod tests {
             let mut pv = PrintPreview::new();
             let blue = [40, 90, 200, 255].repeat(300 * 200);
             add_plot(&mut pv, blue, 300, 200, "", "");
-            pv.selected = selected;
+            pv.items[0].selected = selected;
             let at = render(pv);
             // The view, between the toolbar and the status bar.
             (30..470)
@@ -2371,7 +2483,7 @@ mod tests {
                 .map(|(x, y)| at(x, y))
                 .collect::<Vec<_>>()
         };
-        let (plain, selected) = (page(None), page(Some(0)));
+        let (plain, selected) = (page(false), page(true));
         let differing = plain.iter().zip(&selected).filter(|(a, b)| a != b).count();
         assert_eq!(differing, 0);
     }
