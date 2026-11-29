@@ -1137,6 +1137,11 @@ impl Backend for WgpuBackend {
     }
 
     fn pick_item(&self, p: Pos2, item: ItemHandle) -> Option<PickResult> {
+        // silx `pickItem` picks nothing from outside the data area
+        // (BackendOpenGL.py:1362-1367).
+        if !self.last_data_area?.contains(p) {
+            return None;
+        }
         match self.find_item(item)? {
             BackendItem::Curve { data, .. } => {
                 let transform = self
@@ -2209,6 +2214,25 @@ mod tests {
         let handle = backend.add_marker(spec);
         let marker = backend.marker(handle).expect("added");
         assert_eq!(marker.position(), (0.0, 1.0));
+    }
+
+    /// silx `pickItem` picks nothing from outside the data area
+    /// (BackendOpenGL.py:1362-1367).
+    #[test]
+    fn pick_item_misses_outside_the_data_area() {
+        let mut backend = right_axis_backend();
+        let pixels = [0.0; 4];
+        let colormap = Colormap::viridis(0.0, 1.0);
+        let image = backend.add_image(ImageSpec::scalar(2, 2, &pixels, colormap));
+        let curve = backend.add_curve(CurveSpec::new(&XS, &XS, Color32::RED));
+        backend.plot.limits = (0.0, 1.0, 0.0, 1.0);
+        let area = Rect::from_min_max(pos2(100.0, 100.0), pos2(200.0, 200.0));
+        backend.last_data_area = Some(area);
+        // Inside, at the curve's first vertex; then one pixel left of it.
+        for item in [image, curve] {
+            assert!(backend.pick_item(pos2(100.0, 200.0), item).is_some());
+            assert_eq!(backend.pick_item(pos2(99.0, 200.0), item), None);
+        }
     }
 
     #[test]
