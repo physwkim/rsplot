@@ -1392,25 +1392,11 @@ fn pick_curve(data: &CurveData, transform: &Transform, cursor: Pos2) -> Option<P
     })
 }
 
+/// silx `GLPlotImage.pick` (`GLPlotImage.py:57-65`): the pixel under the
+/// cursor, transparent ones included.
 fn pick_image_pixel(data: &ImageData, transform: &Transform, cursor: Pos2) -> Option<(u32, u32)> {
     let dims = (data.width, data.height);
-    let (col, row) = image_index(transform, data.origin, data.scale, dims, cursor)?;
-    image_pixel_pickable(data, col, row).then_some((col, row))
-}
-
-fn image_pixel_pickable(data: &ImageData, col: u32, row: u32) -> bool {
-    if data.alpha <= 0.0 {
-        return false;
-    }
-    match &data.pixels {
-        ImagePixels::Scalar { .. } => true,
-        ImagePixels::Rgba { data: pixels } => {
-            let index = (row as usize)
-                .saturating_mul(data.width as usize)
-                .saturating_add(col as usize);
-            pixels.get(index).is_some_and(|pixel| pixel[3] > 0)
-        }
-    }
+    image_index(transform, data.origin, data.scale, dims, cursor)
 }
 
 /// silx `GLPlotTriangles.pick`: the unique vertex indices of the triangles
@@ -2098,9 +2084,10 @@ mod tests {
             1.0,
             Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 100.0)),
         );
+        // silx `GLPlotImage.pick` (GLPlotImage.py:57-65) ignores alpha.
         assert_eq!(
             pick_image_pixel(&rgba, &rgba_transform, pos2(50.0, 50.0)),
-            None
+            Some((0, 0))
         );
         assert_eq!(
             pick_image_pixel(&rgba, &rgba_transform, pos2(150.0, 50.0)),
