@@ -269,7 +269,7 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
         egui::Stroke::new(1.0, icons::scaled(bg, 225, 239)),
     );
     // The selected tab is open towards the pane: wipe the pane border under it.
-    let y = rect.bottom() + 0.5;
+    let y = pane_rect.top() + 0.5;
     painter.line_segment(
         [
             egui::pos2(rect.left() + 1.0, y),
@@ -3189,6 +3189,29 @@ mod tests {
         let max = x("Max/Factor/Delta") - x("Min/Parame");
         assert!((min - 89.0).abs() <= 1.5, "{min}");
         assert!((max - 93.0).abs() <= 1.5, "{max}");
+    }
+
+    /// `PE_FrameTabWidget` leaves no outline between the selected tab and its
+    /// pane: from inside the tab to the table the column crosses no 171 row.
+    #[test]
+    fn the_selected_fit_tab_opens_into_its_pane() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(300.0, 100.0))
+            .wgpu()
+            .build_ui(|ui| {
+                ui.ctx()
+                    .set_visuals(crate::widget::palette::fusion_visuals());
+                parameters_tab(ui, "Fit", |ui| ui.add_space(20.0));
+            });
+        h.run();
+        let tab = h.get_by_label("Fit").rect();
+        let img = h.render().expect("headless wgpu render");
+        let x = tab.min.x as u32 + 3;
+        let column: Vec<u8> = (tab.min.y as u32 + 20..tab.max.y as u32 + 6)
+            .map(|y| img.get_pixel(x, y)[0])
+            .collect();
+        assert!(!column.contains(&171), "{column:?}");
     }
 
     /// silx's `FitConfigWidget` grid spaces its rows 6 px (Fusion layout
