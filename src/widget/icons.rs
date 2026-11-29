@@ -1306,6 +1306,8 @@ pub(crate) fn row_header_shapes(bg: Color32, section: Rect) -> Vec<egui::Shape> 
 
 /// Thickness of a Fusion scroll bar and of its end buttons.
 const SCROLL_BAR: f32 = 14.0;
+/// `PM_ScrollBarSliderMin` (`qfusionstyle.cpp:2557`).
+const SCROLL_BAR_SLIDER_MIN: f32 = 26.0;
 
 /// Pixels a click on a scroll bar's end button scrolls (Qt `singleStep`).
 const SCROLL_STEP: f32 = 20.0;
@@ -1559,7 +1561,7 @@ fn scroll_bar(
     let handle_len = if max > 0.0 {
         (track_len * view / content)
             .floor()
-            .clamp(SCROLL_BAR.min(track_len), track_len)
+            .clamp(SCROLL_BAR_SLIDER_MIN.min(track_len), track_len)
     } else {
         track_len
     };
@@ -2737,6 +2739,23 @@ mod tests {
             painted_at(&out.shapes, bar.min + vec2(5.5, 70.5)).r()
         };
         assert_eq!((low(60.0), low(0.0)), (230, 250), "no range");
+    }
+
+    /// A page far smaller than the range: Qt's slider keeps its 26 px
+    /// minimum, rows 14 to 39 of the bar.
+    #[test]
+    fn a_scroll_bar_slider_is_at_least_26_long() {
+        let ctx = Context::default();
+        let mut vis = egui::Visuals::light();
+        vis.panel_fill = Color32::from_gray(239);
+        ctx.set_visuals(vis);
+        let bar = Rect::from_min_size(pos2(50.0, 50.0), vec2(14.0, 100.0));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            scroll_bar(ui, bar, false, (0.0, 99.0, 1.0, 100.0), 1.0);
+        });
+        out.textures_delta.clear();
+        let at = |row: f32| painted_at(&out.shapes, bar.min + vec2(5.5, row)).r();
+        assert_eq!([at(38.5), at(45.5)], [250, 230]);
     }
 
     /// The opaque colour of the topmost rect or colored mesh quad at `p`.
