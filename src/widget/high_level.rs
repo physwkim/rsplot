@@ -20987,10 +20987,9 @@ impl StackView {
         // The row sits on the window grey (silx `QWidget` background), under
         // the widgets, across the full width.
         let background = ui.painter().add(egui::Shape::Noop);
-        // silx's layout spacing: 6 px of window grey above the widgets.
         let top = ui.cursor().top();
-        // The row centres its 23 px buttons 1 px down.
-        ui.add_space(5.0);
+        // silx `StackView`'s grid spacing: 6 px of window grey above the row.
+        ui.add_space(6.0);
         let row = ui.horizontal(|ui| {
             // silx's row layout spacing.
             ui.spacing_mut().item_spacing.x = 6.0;

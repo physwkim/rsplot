@@ -377,26 +377,52 @@ fn the_browser_buttons_are_a_top_to_bottom_gradient() {
     assert!((236..=239).contains(&bottom), "bottom {bottom}");
 }
 
-/// silx puts its 6 px layout spacing above the browser row, on the window grey,
-/// and the 23 px buttons sit 1 px down in the 25 px row: the grey starts 7 px
-/// above the buttons (qtgeom/stack_view.txt: row y=495, buttons y=496, grey 489).
+/// silx puts its 6 px layout spacing above the 25 px browser row, on the window
+/// grey, and the 23 px buttons sit 1 px down in the row (qtgeom/stack_view.txt,
+/// F = 17: plot to y=489, row y=495, buttons y=496).
 #[test]
 fn the_frame_row_has_seven_px_of_grey_above_the_buttons() {
-    let mut h = harness();
-    h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
-    h.run();
-    let img = h.render().expect("headless wgpu render");
-    let first = h.get_by_label("first").rect();
-    let x = first.min.x - 1.0;
-    let mut y = first.center().y.floor();
-    while pixel!(img, x, y - 1.0) == [239; 3] {
-        y -= 1.0;
-    }
-    assert_eq!(
-        first.min.y - y,
-        7.0,
-        "grey starts at {y}, button at {first:?}"
+    // F = 17 is Noto Sans at 12 px; without it there is nothing to compare.
+    let Ok(noto) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+        return;
+    };
+    let mut defs = egui::FontDefinitions::default();
+    defs.font_data.insert(
+        "noto".into(),
+        std::sync::Arc::new(egui::FontData::from_owned(noto)),
     );
+    defs.families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .insert(0, "noto".into());
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = StackView::new(&rs, 0);
+    v.set_volume(vec![0.0; 40], [10, 2, 2], Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    let height = Rc::new(std::cell::Cell::new(0.0));
+    let consumed = height.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1000.0, 80.0))
+        .with_pixels_per_point(1.0)
+        .build_ui(move |ui| {
+            let top = ui.cursor().top();
+            v.show_frame_controls(ui);
+            consumed.set(ui.min_rect().bottom() - top);
+        });
+    h.ctx.set_fonts(defs);
+    h.ctx.all_styles_mut(|s| {
+        for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
+            s.text_styles.get_mut(&style).expect("text style").size = 12.0;
+        }
+    });
+    h.run();
+    h.run();
+    assert_eq!(height.get(), 6.0 + 25.0, "the row and the spacing above it");
+    let first = h.get_by_label("first").rect();
+    assert_eq!(first.height(), 23.0, "F = 17: {first:?}");
+    // The harness panel's 8 px margin is where the grey starts.
+    assert_eq!(first.min.y - 8.0, 7.0, "{first:?}");
 }
 
 /// silx's row layout puts 6 px between the plane widget and the browser label
