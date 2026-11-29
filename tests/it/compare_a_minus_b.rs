@@ -153,7 +153,7 @@ fn the_colormap_dialog_edits_the_compare_colormap() {
     h.get_by_label("Change colormap").click();
     h.run();
     assert!(v.borrow().colormap_dialog_open());
-    h.get_by_value("Linear").click();
+    h.get_by_label("Linear").click();
     h.run();
     h.get_by_label("Logarithmic").click();
     h.run();

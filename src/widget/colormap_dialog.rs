@@ -1016,7 +1016,7 @@ impl ColormapDialog {
             // widget below starts there.
             let mut mode_left = 0.0;
             ui.add_enabled_ui(editable, |ui| {
-                ui.horizontal(|ui| {
+                crate::widget::form::row(ui, 25.0, |ui| {
                     crate::widget::form::label(ui, LABEL_W, "Colormap:");
                     let current = self.name();
                     let mut picked = None;
@@ -1052,14 +1052,16 @@ impl ColormapDialog {
                     }
                 });
 
-                ui.horizontal(|ui| {
+                crate::widget::form::row(ui, 25.0, |ui| {
                     crate::widget::form::label(ui, LABEL_W, "Normalization:");
                     let prev_norm = self.normalization;
-                    icon_combo_box(
+                    let width = ui.available_width();
+                    icons::fusion_combo_sized(
                         ui,
                         "cmap_norm",
-                        normalization_label(self.normalization).to_owned(),
-                        icons::combo_icon(ui, normalization_icon(self.normalization)),
+                        egui::vec2(width, 25.0),
+                        Some(normalization_icon(self.normalization)),
+                        normalization_label(self.normalization),
                         |ui| {
                             for (norm, label) in NORMALIZATIONS {
                                 let entry = match icons::combo_icon(ui, normalization_icon(norm)) {
@@ -1078,7 +1080,7 @@ impl ColormapDialog {
                 });
 
                 // silx `_gammaSpinBox`: always listed, enabled for Gamma only.
-                ui.horizontal(|ui| {
+                crate::widget::form::row(ui, 26.0, |ui| {
                     let caption = crate::widget::form::label(ui, LABEL_W, "Gamma:").id;
                     let prev = self.gamma;
                     ui.add_enabled_ui(self.normalization == Normalization::Gamma, |ui| {
