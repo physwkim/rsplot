@@ -888,11 +888,7 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
                     } else {
                         rect
                     };
-                    ui.painter().add(egui::Shape::convex_polygon(
-                        fusion_arrow(arrow_rect, up).to_vec(),
-                        color,
-                        egui::Stroke::NONE,
-                    ));
+                    crate::widget::icons::qt_fusion_draw_arrow(ui.painter(), arrow_rect, up, color);
                     if r.clicked() && enabled {
                         let to = step(*value, up).to_f64();
                         let to = to.clamp(range.start().to_f64(), range.end().to_f64());
@@ -924,29 +920,6 @@ fn spin_box_buttons(rect: egui::Rect) -> [egui::Rect; 2] {
         at(FRAME, center - FRAME),
         at(center, rect.height() - FRAME - center),
     ]
-}
-
-/// `qt_fusion_draw_arrow`'s up or down triangle in `rect`: Fusion's 14 x 8
-/// arrow scaled down to the rect's shorter side, at most 8 px, its height
-/// truncated to whole pixels, centred (qfusionstyle.cpp:148-193).
-fn fusion_arrow(rect: egui::Rect, up: bool) -> [egui::Pos2; 3] {
-    const ARROW: egui::Vec2 = egui::vec2(14.0, 8.0);
-    let size = ARROW.min_elem().min(rect.size().min_elem());
-    let arrow = egui::vec2(size, (ARROW.y * size / ARROW.x).floor());
-    let r = egui::Rect::from_min_size(rect.min + (rect.size() - arrow) / 2.0, arrow);
-    if up {
-        [
-            r.left_bottom(),
-            r.right_bottom(),
-            egui::pos2(r.center().x, r.top()),
-        ]
-    } else {
-        [
-            r.left_top(),
-            r.right_top(),
-            egui::pos2(r.center().x, r.bottom()),
-        ]
-    }
 }
 
 /// silx's `QSpacerItem(1, 1, Fixed, Fixed)` between form rows
@@ -1130,6 +1103,8 @@ mod tests {
         buttons: [egui::Rect; 2],
         /// The value's `DragValue` rect.
         value: egui::Rect,
+        /// The rendered harness's red channel by row, at 1 px per point.
+        red: Vec<Vec<u8>>,
     }
 
     /// silx's profile `W:` spin box (1-1000, at 1) at `pt` in Noto Sans under
@@ -1140,6 +1115,7 @@ mod tests {
         let o = out.clone();
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(200.0, 60.0))
+            .wgpu()
             .build_ui(move |ui| {
                 ui.ctx()
                     .set_visuals(crate::widget::palette::fusion_visuals());
@@ -1165,17 +1141,25 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         // By role: the value's `labelled_by` names no node here, which a
         // label query trips on.
-        let mut buttons = h
-            .query_all_by_role(egui::accesskit::Role::Button)
-            .map(|n| n.rect());
-        let buttons = [buttons.next()?, buttons.next()?];
+        let buttons = {
+            let mut rects = h
+                .query_all_by_role(egui::accesskit::Role::Button)
+                .map(|n| n.rect());
+            [rects.next()?, rects.next()?]
+        };
         let value = h.get_by_role(egui::accesskit::Role::SpinButton).rect();
         let shapes = h.output().shapes.iter().map(|c| c.shape.clone()).collect();
+        let image = h.render().expect("headless wgpu render");
+        let red = image
+            .rows()
+            .map(|row| row.map(|p| p[0]).collect())
+            .collect();
         Some(ProfileSpinBox {
             rect: out.get(),
             shapes,
             buttons,
             value,
+            red,
         })
     }
 
@@ -1270,34 +1254,84 @@ mod tests {
     /// triangle (14 x 8 scaled to fit) centred in the up rect, 1 px taller,
     /// and in the down rect (qfusionstyle.cpp:148-193, 1888-1891). Offscreen
     /// at Noto 9 and 14 pt the up rects are (w-15, 3, 14, 10) and (w-15, 3,
-    /// 14, 14), the down rects (w-15, 13, 14, 10) and (w-15, 17, 14, 15).
+    /// 14, 14), the down rects (w-15, 13, 14, 10) and (w-15, 17, 14, 15); the
+    /// arrows' pixels, 12 to 4 px in from the right, are Qt's grab of such a
+    /// `QSpinBox` there.
     #[test]
     fn the_spin_box_arrows_are_fusions_on_its_buttons() {
-        type Tri = [(f32, f32); 3];
-        let mut got: Vec<([egui::Rect; 2], Vec<Tri>)> = Vec::new();
-        for pt in [9.0, 14.0] {
+        // Per pt, each arrow's first row and Qt's red channel from there on.
+        type Arrow = (usize, &'static [[u8; 8]]);
+        const QT: [(f32, [Arrow; 2]); 2] = [
+            (
+                9.0,
+                [
+                    (
+                        6,
+                        &[
+                            [251, 251, 251, 231, 231, 251, 251, 251],
+                            [250, 250, 230, 112, 112, 230, 250, 250],
+                            [249, 229, 111, 93, 93, 111, 229, 249],
+                            [229, 111, 93, 93, 93, 93, 111, 229],
+                            [190, 170, 170, 170, 170, 170, 170, 190],
+                        ],
+                    ),
+                    (
+                        16,
+                        &[
+                            [205, 166, 166, 166, 166, 166, 166, 205],
+                            [242, 204, 165, 165, 165, 165, 204, 242],
+                            [241, 241, 203, 165, 165, 203, 241, 241],
+                            [240, 240, 240, 203, 203, 240, 240, 240],
+                        ],
+                    ),
+                ],
+            ),
+            (
+                14.0,
+                [
+                    (
+                        8,
+                        &[
+                            [251, 251, 251, 231, 231, 251, 251, 251],
+                            [250, 250, 230, 112, 112, 230, 250, 250],
+                            [250, 230, 112, 93, 93, 112, 230, 250],
+                            [229, 111, 93, 93, 93, 93, 111, 229],
+                            [190, 171, 171, 171, 171, 171, 171, 190],
+                        ],
+                    ),
+                    (
+                        22,
+                        &[
+                            [214, 205, 205, 205, 205, 205, 205, 214],
+                            [232, 174, 165, 165, 165, 165, 174, 232],
+                            [242, 232, 174, 165, 165, 174, 232, 242],
+                            [241, 241, 231, 174, 174, 231, 241, 241],
+                            [240, 240, 240, 230, 230, 240, 240, 240],
+                        ],
+                    ),
+                ],
+            ),
+        ];
+        let mut got = Vec::new();
+        for (pt, arrows) in QT {
             let Some(ProfileSpinBox {
-                rect,
-                shapes,
-                buttons,
-                ..
+                rect, buttons, red, ..
             }) = profile_width_spin_box(pt, false)
             else {
                 return;
             };
-            // From the box's top right.
-            let at = |p: egui::Pos2| (p.x - rect.max.x, p.y - rect.min.y);
-            let corner = rect.right_top().to_vec2();
-            let triangles = shapes
-                .iter()
-                .filter_map(|shape| match shape {
-                    egui::Shape::Path(p) if p.closed && p.points.len() == 3 => {
-                        Some([at(p.points[0]), at(p.points[1]), at(p.points[2])])
-                    }
-                    _ => None,
-                })
-                .collect();
-            got.push((buttons.map(|b| b.translate(-corner)), triangles));
+            got.push(buttons.map(|b| b.translate(-rect.right_top().to_vec2())));
+            let (right, top) = (rect.max.x as usize, rect.min.y as usize);
+            for (first, rows) in arrows {
+                for (dy, want) in rows.iter().enumerate() {
+                    let row = first + dy;
+                    let px = &red[top + row][right - 12..right - 4];
+                    assert!(
+                        px.iter().zip(want).all(|(p, w)| p.abs_diff(*w) <= 2),
+                        "{pt} pt, row {row}: {px:?}, Qt {want:?}"
+                    );
+                }
+            }
         }
         let r = |x: f32, y: f32, w: f32, h: f32| {
             egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
@@ -1305,20 +1339,8 @@ mod tests {
         assert_eq!(
             got,
             [
-                (
-                    [r(-15.0, 3.0, 14.0, 10.0), r(-15.0, 13.0, 14.0, 10.0)],
-                    vec![
-                        [(-12.0, 10.5), (-4.0, 10.5), (-8.0, 6.5)],
-                        [(-12.0, 16.0), (-4.0, 16.0), (-8.0, 20.0)],
-                    ]
-                ),
-                (
-                    [r(-15.0, 3.0, 14.0, 14.0), r(-15.0, 17.0, 14.0, 15.0)],
-                    vec![
-                        [(-12.0, 12.5), (-4.0, 12.5), (-8.0, 8.5)],
-                        [(-12.0, 22.5), (-4.0, 22.5), (-8.0, 26.5)],
-                    ]
-                ),
+                [r(-15.0, 3.0, 14.0, 10.0), r(-15.0, 13.0, 14.0, 10.0)],
+                [r(-15.0, 3.0, 14.0, 14.0), r(-15.0, 17.0, 14.0, 15.0)],
             ]
         );
     }
