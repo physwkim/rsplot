@@ -131,6 +131,14 @@ fn config_rows(
     .inner
 }
 
+/// The widths of the two equally stretching fields over `free` px. Qt's
+/// layout rounds each item's right edge half up, so the first field takes
+/// the odd pixel (265 px split 133 + 132) and the row ends on its edge.
+fn status_field_widths(free: f32) -> (f32, f32) {
+    let first = (free / 2.0).round();
+    (first.max(40.0), (free - first).max(40.0))
+}
+
 /// silx `FitStatusLines`: the read-only "Status:" and "Reduced chisq:" fields.
 fn status_row(ui: &mut egui::Ui, status: &str, chisq: &str) {
     // The 25 px fields set the row height, so the labels centre on them.
@@ -150,10 +158,10 @@ fn status_row(ui: &mut egui::Ui, status: &str, chisq: &str) {
             });
             // Both fields stretch equally over what the labels leave (QHBoxLayout).
             let free = ui.available_width() - second_label.size().x - 2.0 * 6.0;
-            let width = (free / 2.0).floor().max(40.0);
-            icons::read_only_line_edit(ui, status, width);
+            let (first, second) = status_field_widths(free);
+            icons::read_only_line_edit(ui, status, first);
             ui.label("Reduced chisq:");
-            icons::read_only_line_edit(ui, chisq, width);
+            icons::read_only_line_edit(ui, chisq, second);
         },
     );
 }
@@ -2817,6 +2825,14 @@ mod tests {
             );
         }
         assert!(widest.get() > h.get_by_label("Gaussians").rect().width() - 0.01);
+    }
+
+    /// The two status fields stretch equally over what the labels leave, the
+    /// first taking the odd pixel (silx: 265 px as 133 + 132).
+    #[test]
+    fn status_fields_split_the_free_width_with_the_odd_pixel_first() {
+        assert_eq!(status_field_widths(265.0), (133.0, 132.0));
+        assert_eq!(status_field_widths(264.0), (132.0, 132.0));
     }
 
     /// The table is as wide as its columns (11 + 69 + 69 + 100 + 41 + 100 +
