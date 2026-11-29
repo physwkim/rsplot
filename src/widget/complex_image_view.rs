@@ -571,14 +571,12 @@ pub fn mode_toolbar_ui(ui: &mut egui::Ui, current: ComplexMode) -> ModeToolbarEv
     let mut event = ModeToolbarEvent::default();
     egui::Popup::menu(&face).show(|ui| {
         for &mode in ComplexImageView::supported_complex_modes() {
-            let clicked = ui
-                .horizontal(|ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-                    icons::paint_icon(ui, rect, mode_icon(mode), icons::IconMode::Normal);
-                    ui.selectable_label(current == mode, mode.label()).clicked()
-                })
-                .inner;
+            let text = mode.label();
+            let entry = match icons::combo_icon(ui, mode_icon(mode)) {
+                Some(image) => egui::Button::image_and_text(image, text),
+                None => egui::Button::new(text),
+            };
+            let clicked = ui.add(entry).clicked();
             if clicked {
                 if mode != current {
                     event.mode = Some(mode);
@@ -1457,6 +1455,40 @@ mod tests {
                 "focus={focus}"
             );
         }
+    }
+
+    /// Each mode is one `QAction` with its icon, none checkable
+    /// (ComplexImageView.py:200-206).
+    #[test]
+    fn a_click_on_a_menu_entry_icon_picks_its_mode() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut picked = None;
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            picked = mode_toolbar_ui(ui, ComplexMode::Absolute).mode.or(picked);
+        });
+        h.get_by_label(&mode_tooltip(ComplexMode::Absolute)).click();
+        h.run();
+        let entry = h.get_by_label(ComplexMode::Phase.label()).rect();
+        let current = h.get_by_label(ComplexMode::Absolute.label());
+        assert_ne!(
+            current.accesskit_node().toggled(),
+            Some(egui::accesskit::Toggled::True)
+        );
+        // The icon column starts at the menu's left edge, in every entry's row.
+        let left = h.get_by_label(RANGE_DIALOG_TEXT).rect().left();
+        let icon = egui::pos2(left + 8.0, entry.center().y);
+        h.hover_at(icon);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: icon,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        h.run();
+        drop(h);
+        assert_eq!(picked, Some(ComplexMode::Phase));
     }
 
     #[test]
