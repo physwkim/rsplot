@@ -441,6 +441,22 @@ fn paint_gradient_frame(ui: &Ui, rect: Rect, top: Color32, bottom: Color32, outl
     );
 }
 
+/// A `QLabel` of `text`: its size hint is Qt's `horizontalAdvance` of the
+/// text, which egui's galley width does not reproduce.
+pub(crate) fn qt_label(ui: &mut Ui, text: &str) -> egui::Response {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let width = crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, text);
+    let color = fusion_text_color(ui, ui.is_enabled());
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(width, galley.size().y), egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+    if ui.is_rect_visible(rect) {
+        ui.painter().galley(rect.min, galley, color);
+    }
+    response
+}
+
 /// Width of a Fusion `QPushButton` whose icon and text are `content` wide.
 pub(crate) fn push_button_width(content: f32) -> f32 {
     (content + 14.0).max(80.0).ceil()
@@ -1692,6 +1708,14 @@ mod tests {
         "Weighted fit",
         "Function",
     ];
+
+    #[test]
+    fn a_qt_label_is_as_wide_as_its_horizontal_advance() {
+        for text in CAPTIONS {
+            let (width, body, _) = text_widths(text, qt_label);
+            assert_eq!(width, body, "{text}");
+        }
+    }
 
     #[test]
     fn a_push_button_is_its_horizontal_advance_plus_14_but_at_least_80() {
