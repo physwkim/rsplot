@@ -24,6 +24,39 @@ const PIXMAP_VOFFSET: i32 = 7;
 /// silx `drawRangeSliderBackground`'s `backgroundRect` height.
 const GROOVE_HEIGHT: usize = 8;
 
+/// Antialiased (fill, pen) coverage of the first three columns of Fusion's
+/// radius 2 progress groove, rows 0 to 2 then the last three, read from Qt's
+/// raster engine (white on black).
+const PROGRESS_LEFT: [[[u8; 6]; 2]; 3] = [
+    [[0, 52, 125, 125, 51, 0], [0, 139, 191, 191, 135, 0]],
+    [[52, 253, 255, 255, 253, 52], [139, 155, 0, 0, 156, 137]],
+    [[125, 255, 255, 255, 255, 125], [191, 0, 0, 0, 0, 191]],
+];
+/// The same for the last three columns.
+const PROGRESS_RIGHT: [[[u8; 6]; 2]; 3] = [
+    [[125, 255, 255, 255, 255, 125], [191, 0, 0, 0, 0, 191]],
+    [[51, 253, 255, 255, 253, 51], [135, 156, 0, 0, 157, 133]],
+    [[0, 52, 125, 125, 51, 0], [0, 137, 191, 191, 133, 0]],
+];
+/// The same for the columns between.
+const PROGRESS_MID: [[u8; 6]; 2] = [[128, 255, 255, 255, 255, 128], [255, 0, 0, 0, 0, 255]];
+
+/// (fill, pen) coverage at column `x` of `len` and row `y` of `rows`.
+fn progress_coverage(x: usize, len: usize, y: usize, rows: usize) -> (u8, u8) {
+    let [fill, pen] = match x {
+        _ if x + 3 >= len => PROGRESS_RIGHT[x + 3 - len],
+        0..3 => PROGRESS_LEFT[x],
+        _ => PROGRESS_MID,
+    };
+    match y {
+        0..3 => (fill[y], pen[y]),
+        _ if y + 3 >= rows => (fill[y + 6 - rows], pen[y + 6 - rows]),
+        // The straight sides: half covered in the first and last columns.
+        _ if x == 0 || x + 1 == len => (128, 255),
+        _ => (255, 0),
+    }
+}
+
 /// The uploaded groove pixmap (`TextureHandle` has no `Debug`).
 #[derive(Clone)]
 struct GrooveTexture(egui::TextureHandle);
@@ -510,20 +543,9 @@ impl RangeSlider {
     /// silx `paintEvent` with a groove pixmap: a progress-bar groove, a
     /// one-pixel frame, and (enabled only) the pixmap itself.
     fn paint_groove_pixmap(&self, ui: &Ui, rect: Rect, enabled: bool) {
-        let painter = ui.painter();
-        let visuals = ui.visuals();
         let (dl, dr) = self.draw_area();
-        let area = Rect::from_min_max(
-            pos2(rect.left() + dl as f32, rect.top()),
-            pos2(rect.left() + (dr + 1) as f32, rect.bottom()),
-        );
-        painter.rect(
-            area,
-            2.0,
-            visuals.extreme_bg_color,
-            visuals.widgets.noninteractive.bg_stroke,
-            egui::StrokeKind::Inside,
-        );
+        self.paint_progress_groove(ui, rect);
+        let painter = ui.painter();
         let (l, t, r, b) = self.pixmap_rect();
         let frame = Rect::from_min_max(
             pos2(
@@ -564,6 +586,43 @@ impl RangeSlider {
                 Color32::WHITE,
             );
         }
+    }
+
+    /// Fusion's `CE_ProgressBarGroove` (qfusionstyle.cpp:1122-1141) over
+    /// the draw area: a Base rounded rect of radius 2 in the outline pen and
+    /// the `topShadow` row inside it.
+    fn paint_progress_groove(&self, ui: &Ui, rect: Rect) {
+        let colors = QtPalette::of(ui.visuals());
+        let (dl, dr) = self.draw_area();
+        let len = (dr - dl + 1).max(0) as usize;
+        let rows = HEIGHT as usize;
+        let window = [colors.window.r(), colors.window.g(), colors.window.b()];
+        let base = ui.visuals().extreme_bg_color;
+        let base = [base.r(), base.g(), base.b()];
+        let outline = Hsv::of(colors.window).darker(140).rgb8();
+        let mut px = vec![window; len * rows];
+        for y in 0..rows {
+            for x in 0..len {
+                let p = &mut px[y * len + x];
+                let (fill_cov, pen_cov) = progress_coverage(x, len, y, rows);
+                blend(p, base, 255, fill_cov);
+                blend(p, outline, 255, pen_cov);
+                if y == 1 && (1..len - 1).contains(&x) {
+                    blend(p, [0; 3], 18, u8::MAX);
+                }
+            }
+        }
+        let px: Vec<Color32> = px
+            .into_iter()
+            .map(|c| Color32::from_rgb(c[0], c[1], c[2]))
+            .collect();
+        let min = rect.min + vec2(dl as f32, 0.0);
+        paint_pixels(ui, &px, len, colors.window, |x0, y, x1| {
+            Rect::from_min_max(
+                min + vec2(x0 as f32, y as f32),
+                min + vec2(x1 as f32, y as f32 + 1.0),
+            )
+        });
     }
 
     /// silx `drawRangeSliderBackground`: the 8 px groove centred on the draw
@@ -741,6 +800,33 @@ mod tests {
                 );
             }
             assert_eq!(column(&img, 100, 6..14), band, "band {enabled}");
+        }
+    }
+
+    /// silx draws the pixmap over `CE_ProgressBarGroove`: radius 2 corners
+    /// and the inner shadow row. Rows 0 to 2 and 17 to 19 of silx's grab.
+    #[test]
+    fn the_pixmap_sits_in_a_fusion_progress_groove() {
+        let mut s = slider(0.0, 1.0);
+        s.set_values(0.2, 0.8);
+        s.set_groove_pixmap_from_profile(Some(&[0.0, 1.0]), None);
+        let img = render(s, true);
+        for (x, top, bottom) in [
+            (10, [239, 203, 190], [190, 205, 239]),
+            (11, [203, 191, 255], [255, 204, 204]),
+            (12, [190, 237, 255], [255, 255, 190]),
+            (13, [171, 237, 255], [255, 255, 171]),
+            (186, [171, 237, 255], [255, 255, 171]),
+            (187, [190, 237, 255], [255, 255, 190]),
+            (188, [205, 190, 255], [255, 203, 205]),
+            (189, [239, 204, 190], [190, 205, 239]),
+        ] {
+            let got = [column(&img, x, 0..3), column(&img, x, 17..20)].concat();
+            let want = [top, bottom].concat();
+            assert!(
+                got.iter().zip(&want).all(|(g, &w)| g[0].abs_diff(w) <= 2),
+                "column {x}: {got:?} {want:?}"
+            );
         }
     }
 
