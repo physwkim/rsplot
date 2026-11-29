@@ -11,7 +11,9 @@
 //! the item is absent, mirroring silx's "no item → disabled" rule.
 
 use crate::widget::palette::FusionEnabled;
-use egui::{Response, Slider};
+use egui::Response;
+
+use crate::widget::fusion_slider::FusionSlider;
 
 use crate::core::backend::ItemHandle;
 use crate::widget::high_level::{PlotItemKind, PlotWidget};
@@ -98,8 +100,8 @@ impl AlphaSlider {
     /// Show the slider; returns its [`egui::Response`]. When the value changes
     /// the response reports `changed()`, matching silx's `valueChanged` signal.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Response {
-        // A bare track, as silx's QSlider: no text label, no value box.
-        let slider = Slider::new(&mut self.value, 0..=255).show_value(false);
+        // A bare Fusion track, as silx's QSlider: no text label, no value box.
+        let slider = FusionSlider::new(&mut self.value, 0..=255);
         match self.orientation {
             AlphaSliderOrientation::Horizontal => ui.add(slider),
             AlphaSliderOrientation::Vertical => ui.add(slider.vertical()),
@@ -460,6 +462,23 @@ mod tests {
                 h.query_by_label("alpha").is_none(),
                 "{orientation:?}: label"
             );
+        }
+    }
+
+    /// silx's `QSlider` is Fusion's: 84 long (`sizeHint`) and 15 thick.
+    #[test]
+    fn the_slider_is_a_fusion_qslider_of_size_hint() {
+        use egui_kittest::kittest::Queryable;
+        for (orientation, size) in [
+            (AlphaSliderOrientation::Horizontal, egui::vec2(84.0, 15.0)),
+            (AlphaSliderOrientation::Vertical, egui::vec2(15.0, 84.0)),
+        ] {
+            let mut slider = AlphaSlider::new(10).with_orientation(orientation);
+            let h = egui_kittest::Harness::new_ui(|ui| {
+                slider.ui(ui);
+            });
+            let rect = h.get_by_role(egui::accesskit::Role::Slider).rect();
+            assert_eq!(rect.size(), size, "{orientation:?}");
         }
     }
 }

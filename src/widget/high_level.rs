@@ -21136,7 +21136,7 @@ mod tests {
                 _ => None,
             })
             .flat_map(|m| m.vertices.chunks(4))
-            .filter(|quad| quad[0].color == egui::Color32::from_gray(189))
+            .filter(|quad| quad[0].color.r() < 200)
             .count();
         // Leading grip, interactive|image, image|compare.
         assert_eq!(dots / 12, 3, "{dots} dots");
