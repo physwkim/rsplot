@@ -579,7 +579,18 @@ pub(crate) fn push_button_sized(
                 hover: response.hovered(),
             },
         );
-        let x = rect.min.x + ((rect.width() - content) / 2.0).floor();
+        // `CE_PushButtonLabel` centres an icon with the text's bounding
+        // width, but a lone label by its line's advance.
+        let centred = if icon.is_some() {
+            content
+        } else {
+            crate::widget::qt_font_metrics::horizontal_advance(
+                ui.ctx(),
+                &egui::TextStyle::Button.resolve(ui.style()),
+                text,
+            )
+        };
+        let x = rect.min.x + ((rect.width() - centred) / 2.0).floor();
         if let Some(name) = icon {
             let mode = if enabled {
                 IconMode::Normal
@@ -2034,6 +2045,45 @@ mod tests {
             .find(|r| r.size() == vec2(16.0, 16.0))
             .expect("button icon");
         assert_eq!(icon.min.y - frame.min.y, 4.0);
+    }
+
+    /// `CE_PushButtonLabel` centres a text-only label by the line's advance
+    /// (`qcommonstyle.cpp:1396`, `qpainter.cpp:7428`), not by the wider rect
+    /// the size hint measures.
+    #[test]
+    fn a_push_button_label_is_centred_by_its_advance() {
+        use crate::widget::qt_font_metrics::{horizontal_advance, text_width};
+        let mut discriminating = 0;
+        for text in CAPTIONS {
+            let ctx = Context::default();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 200.0))),
+                ..Default::default()
+            };
+            let mut got = Rect::NOTHING;
+            let mut widths = (0.0, 0.0);
+            let mut out = ctx.run_ui(input, |ui| {
+                got = push_button(ui, text, None, false, false).rect;
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                widths = (
+                    horizontal_advance(ui.ctx(), &font, text),
+                    text_width(ui.ctx(), &font, text),
+                );
+            });
+            out.textures_delta.clear();
+            let label_x = out
+                .shapes
+                .iter()
+                .find_map(|c| match &c.shape {
+                    egui::Shape::Text(t) => Some(t.pos.x),
+                    _ => None,
+                })
+                .expect("label");
+            let x = |width: f32| ((got.width() - width) / 2.0).floor();
+            assert_eq!(label_x - got.min.x, x(widths.0), "{text}");
+            discriminating += usize::from(x(widths.0) != x(widths.1));
+        }
+        assert!(discriminating > 0, "no caption tells the two widths apart");
     }
 
     #[test]
