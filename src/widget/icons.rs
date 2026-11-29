@@ -542,21 +542,12 @@ pub(crate) fn push_button_sized(
     let enabled = ui.is_enabled();
     let color = fusion_text_color(ui, enabled);
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let galley = ui.painter().layout_no_wrap(
-        text.to_owned(),
-        crate::widget::qt_font_metrics::text_font(ui.ctx(), &font),
-        color,
-    );
-    let (icon_w, text_dx) = if icon.is_some() {
-        (ICON_PX + ICON_GAP, ICON_PX + ICON_GAP / 2.0)
+    let icon_w = if icon.is_some() {
+        ICON_PX + ICON_GAP
     } else {
-        (0.0, 0.0)
+        0.0
     };
-    let advance = crate::widget::qt_font_metrics::text_width(
-        ui.ctx(),
-        &egui::TextStyle::Button.resolve(ui.style()),
-        text,
-    );
+    let advance = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text);
     let content = icon_w + advance;
     let size = vec2(push_button_width(content).max(min_width.ceil()), 25.0);
     let sense = if enabled {
@@ -579,19 +570,11 @@ pub(crate) fn push_button_sized(
                 hover: response.hovered(),
             },
         );
-        // `CE_PushButtonLabel` centres an icon with the text's bounding
-        // width, but a lone label by its line's advance.
-        let centred = if icon.is_some() {
-            content
-        } else {
-            crate::widget::qt_font_metrics::horizontal_advance(
-                ui.ctx(),
-                &egui::TextStyle::Button.resolve(ui.style()),
-                text,
-            )
-        };
-        let x = rect.min.x + ((rect.width() - centred) / 2.0).floor();
-        if let Some(name) = icon {
+        // `CE_PushButtonLabel` centres an icon with the text's bounding width
+        // on whole pixels, but a lone label by its line's fractional advance
+        // (`qpainter.cpp:7460`), rasterized at the quarter device pixel below.
+        let (text_x, leading) = if let Some(name) = icon {
+            let x = rect.min.x + ((rect.width() - content) / 2.0).floor();
             let mode = if enabled {
                 IconMode::Normal
             } else {
@@ -600,9 +583,19 @@ pub(crate) fn push_button_sized(
             let y = rect.min.y + ((rect.height() - ICON_PX) / 2.0).floor();
             let icon_rect = Rect::from_min_size(pos2(x, y), vec2(ICON_PX, ICON_PX));
             paint_icon(ui, icon_rect, name, mode);
-        }
+            (x + ICON_PX + ICON_GAP / 2.0, 0.0)
+        } else {
+            let line = crate::widget::qt_font_metrics::horizontal_advance_f(ui.ctx(), &font, text);
+            let quarters = 4.0 * ui.ctx().pixels_per_point();
+            let x = (((rect.width() - line) / 2.0) * quarters).floor() / quarters;
+            (rect.min.x + x.floor(), x - x.floor())
+        };
+        let mut job = egui::text::LayoutJob::default();
+        let font = crate::widget::qt_font_metrics::text_font(ui.ctx(), &font);
+        job.append(text, leading, egui::TextFormat::simple(font, color));
+        let galley = ui.fonts_mut(|f| f.layout_job(job));
         ui.painter().galley(
-            pos2(x + text_dx, rect.center().y - galley.size().y / 2.0),
+            pos2(text_x, rect.center().y - galley.size().y / 2.0),
             galley,
             color,
         );
@@ -2050,43 +2043,75 @@ mod tests {
         assert_eq!(icon.min.y - frame.min.y, 4.0);
     }
 
-    /// `CE_PushButtonLabel` centres a text-only label by the line's advance
-    /// (`qcommonstyle.cpp:1396`, `qpainter.cpp:7428`), not by the wider rect
-    /// the size hint measures.
+    /// `drawItemText` centres a text-only label by its line's fractional
+    /// advance (`qpainter.cpp:7460`); Qt rasterizes at the quarter device
+    /// pixel below. Measured as the ink's centroid against the same caption
+    /// drawn at a whole x.
     #[test]
-    fn a_push_button_label_is_centred_by_its_advance() {
-        use crate::widget::qt_font_metrics::{horizontal_advance, text_width};
-        let mut discriminating = 0;
-        for text in CAPTIONS {
-            let ctx = Context::default();
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 200.0))),
-                ..Default::default()
+    fn a_push_button_label_starts_at_the_quarter_pixel_below_its_centre() {
+        use crate::widget::qt_font_metrics::{horizontal_advance_f, text_font};
+        // The caption's ink centroid x in device pixels, and its advance.
+        let centroid = |ppp: f32, text: &'static str, width: Option<f32>| {
+            let advance = std::rc::Rc::new(std::cell::Cell::new(0.0));
+            let seen = advance.clone();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(vec2(160.0, 45.0))
+                .with_pixels_per_point(ppp)
+                .wgpu()
+                .build_ui(move |ui| {
+                    ui.ctx()
+                        .set_visuals(crate::widget::palette::fusion_visuals());
+                    let font = egui::TextStyle::Button.resolve(ui.style());
+                    seen.set(horizontal_advance_f(ui.ctx(), &font, text));
+                    let at = Rect::from_min_size(pos2(10.0, 10.0), vec2(140.0, 25.0));
+                    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(at));
+                    match width {
+                        Some(w) => {
+                            push_button_sized(&mut c, text, None, false, false, w);
+                        }
+                        None => {
+                            let font = text_font(ui.ctx(), &font);
+                            let galley =
+                                ui.painter()
+                                    .layout_no_wrap(text.into(), font, Color32::BLACK);
+                            ui.painter()
+                                .galley(pos2(20.0, 15.0), galley, Color32::BLACK);
+                        }
+                    }
+                });
+            h.run();
+            let img = h.render().expect("headless wgpu render");
+            let grey = |x: u32, y: u32| {
+                let p = img.get_pixel(x, y);
+                let a = f64::from(p[3]);
+                (f64::from(p[0]) * a + 239.0 * (255.0 - a)) / 255.0
             };
-            let mut got = Rect::NOTHING;
-            let mut widths = (0.0, 0.0);
-            let mut out = ctx.run_ui(input, |ui| {
-                got = push_button(ui, text, None, false, false).rect;
-                let font = egui::TextStyle::Button.resolve(ui.style());
-                widths = (
-                    horizontal_advance(ui.ctx(), &font, text),
-                    text_width(ui.ctx(), &font, text),
-                );
-            });
-            out.textures_delta.clear();
-            let label_x = out
-                .shapes
-                .iter()
-                .find_map(|c| match &c.shape {
-                    egui::Shape::Text(t) => Some(t.pos.x),
-                    _ => None,
-                })
-                .expect("label");
-            let x = |width: f32| ((got.width() - width) / 2.0).floor();
-            assert_eq!(label_x - got.min.x, x(widths.0), "{text}");
-            discriminating += usize::from(x(widths.0) != x(widths.1));
+            let (mut ink, mut moment) = (0.0_f64, 0.0_f64);
+            let px = |v: f32| (v * ppp) as u32;
+            let right = 10.0 + width.unwrap_or(140.0) - 4.0;
+            for y in px(14.0)..px(31.0) {
+                // The fill left of the caption, which only varies down the rows.
+                let fill = grey(px(13.0), y);
+                for x in px(13.0)..px(right) {
+                    let dark = (fill - grey(x, y)).max(0.0);
+                    ink += dark;
+                    moment += dark * f64::from(x);
+                }
+            }
+            ((moment / ink) as f32, advance.get())
+        };
+        for ppp in [1.0_f32, 2.0] {
+            for text in ["Estimate", "Configure"] {
+                let (whole, _) = centroid(ppp, text, None);
+                for w in [100.0_f32, 101.0] {
+                    let (got, advance) = centroid(ppp, text, Some(w));
+                    let start = ((w - advance) / 2.0 * ppp * 4.0).floor() / 4.0;
+                    // The button starts at x 10, the whole-x caption at 20.
+                    let off = got - 10.0 * ppp - start - (whole - 20.0 * ppp);
+                    assert!(off.abs() < 0.1, "{text} {w} @{ppp}: {off}");
+                }
+            }
         }
-        assert!(discriminating > 0, "no caption tells the two widths apart");
     }
 
     #[test]
