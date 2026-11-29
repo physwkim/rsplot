@@ -28,6 +28,22 @@ pub(crate) fn height(ctx: &egui::Context, font_id: &egui::FontId) -> f32 {
     ascent + descent
 }
 
+/// `QFontMetrics::horizontalAdvance(text)`, which is also
+/// `boundingRect(text).width()` for a single line: the shaped width with
+/// kerning, `qRound`ed. Qt's FreeType engine uses design metrics under
+/// every hint style, so the glyph advances are fractional and only their sum
+/// is rounded (half up).
+pub(crate) fn horizontal_advance(ctx: &egui::Context, font_id: &egui::FontId, text: &str) -> f32 {
+    let galley =
+        ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font_id.clone(), egui::Color32::BLACK));
+    q_round(galley.size().x)
+}
+
+/// `qRound`: halves go away from zero.
+fn q_round(x: f32) -> f32 {
+    x.round()
+}
+
 /// A face's ascent and descent per em, as skrifa (egui's font reader) picks
 /// them: the `OS/2` typo metrics under `USE_TYPO_METRICS`, else `hhea`.
 fn line_metrics(font: &[u8], index: u32) -> Option<(f32, f32)> {
@@ -105,5 +121,48 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn q_round_takes_a_half_up() {
+        assert_eq!(q_round(11.5), 12.0);
+        assert_eq!(q_round(11.49), 11.0);
+        assert_eq!(q_round(0.5), 1.0);
+    }
+
+    /// The advance is the rounded sum of the fractional glyph advances, not
+    /// the sum of rounded ones, and egui's kerning of a pair is kept.
+    #[test]
+    fn horizontal_advance_rounds_the_kerned_sum() {
+        use crate::test_util::HeadlessRun;
+        let ctx = egui::Context::default();
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+            let font = egui::FontId::proportional(13.0);
+            let width = |text: &str| {
+                ui.fonts_mut(|f| {
+                    f.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::BLACK)
+                        .size()
+                        .x
+                })
+            };
+            for text in ["AV", "To", "Columns", "11.5 mm", ""] {
+                assert_eq!(
+                    horizontal_advance(ui.ctx(), &font, text),
+                    width(text).round()
+                );
+            }
+            let pair = width("AV");
+            let apart = width("A") + width("V");
+            assert!(pair < apart, "no kerning in {pair} vs {apart}");
+            // "il" at 13 px: each glyph rounds up alone, their sum does not.
+            let alone = |text: &str| horizontal_advance(ui.ctx(), &font, text);
+            let differs = ["il", "ilil", "Columns", "limits", "ijl"]
+                .into_iter()
+                .any(|text| {
+                    let each: f32 = text.chars().map(|c| alone(&c.to_string())).sum();
+                    each != alone(text)
+                });
+            assert!(differs);
+        });
     }
 }

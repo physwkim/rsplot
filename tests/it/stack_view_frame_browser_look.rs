@@ -267,9 +267,8 @@ fn browser_widgets_have_the_sizes_qt_derives_from_the_font_height() {
         // QFontMetrics: ascent and descent each rounded up.
         let height =
             glyphs[0].font_ascent.ceil() + (glyphs[0].font_height - glyphs[0].font_ascent).ceil();
-        let (a, b) = (glyphs.first().unwrap(), glyphs.last().unwrap());
-        let ink = b.pos.x + b.uv_rect.offset.x + b.uv_rect.size.x - (a.pos.x + a.uv_rect.offset.x);
-        (height, ink)
+        // `boundingRect("%05d" % last).width()`: the rounded design advance.
+        (height, g.size().x.round())
     });
     let first = h.get_by_label("first").rect();
     let next = h.get_by_label("next").rect();
@@ -288,7 +287,10 @@ fn browser_widgets_have_the_sizes_qt_derives_from_the_font_height() {
         "{play:?}"
     );
     assert_eq!(arrow.width(), 12.0, "{arrow:?}");
-    assert!((index.width() - ink).abs() < 0.01, "{index:?} ink {ink}");
+    assert!(
+        (index.width() - ink).abs() < 0.01,
+        "{index:?} advance {ink}"
+    );
 }
 
 /// `QHBoxLayout` centres a widget at `(row - height) / 2` in integer

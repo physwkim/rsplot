@@ -353,30 +353,16 @@ fn text_width(ui: &egui::Ui, font: &egui::FontId, text: &str) -> f32 {
 }
 
 /// `_PositionInfoLabel.sizeHint` (PositionInfo.py:36): the wider of the
-/// text and `QFontMetrics.boundingRect("##############")`, which is the ink
-/// extent of 14 `#`, not their advance, as a whole number of pixels.
+/// text and `QFontMetrics.boundingRect("##############")`, as a whole number
+/// of pixels.
 pub(crate) fn value_box_width(ui: &egui::Ui, font: &egui::FontId, value: &str) -> f32 {
     text_width(ui, font, value)
-        .max(ink_width(ui, font, &"#".repeat(14)))
+        .max(crate::widget::qt_font_metrics::horizontal_advance(
+            ui.ctx(),
+            font,
+            &"#".repeat(14),
+        ))
         .ceil()
-}
-
-/// `QFontMetrics.boundingRect(text).width()`: the ink extent of `text`, from
-/// the first glyph's left edge to the last glyph's right edge.
-pub(crate) fn ink_width(ui: &egui::Ui, font: &egui::FontId, text: &str) -> f32 {
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::BLACK);
-    let Some(glyphs) = galley.rows.first().map(|row| &row.glyphs) else {
-        return 0.0;
-    };
-    glyphs
-        .last()
-        .zip(glyphs.first())
-        .map_or(0.0, |(last, first)| {
-            last.pos.x + last.uv_rect.offset.x + last.uv_rect.size.x
-                - (first.pos.x + first.uv_rect.offset.x)
-        })
 }
 
 /// Gap between the layout's widgets (Qt `QHBoxLayout` default spacing).
