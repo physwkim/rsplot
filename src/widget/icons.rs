@@ -1135,13 +1135,14 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
     let enabled = ui.is_enabled();
     let color = fusion_text_color(ui, enabled);
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
-    let height = galley.size().y.max(BOX);
-    let advance = crate::widget::qt_font_metrics::text_width(
-        ui.ctx(),
-        &egui::TextStyle::Body.resolve(ui.style()),
-        text,
-    );
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), color);
+    let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+    // Fusion's `QCheckBox` is its text rect's height plus 5 tall (probed 7 to
+    // 14 pt), the box and the text each centred in that, rounded down.
+    let height = font_height + 5.0;
+    let advance = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text);
     let size = vec2(BOX + GAP + advance, height);
     let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click());
     if response.clicked() {
@@ -1154,7 +1155,7 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
     if ui.is_rect_visible(rect) {
         let bg = ui.visuals().panel_fill;
         let indicator = Rect::from_min_size(
-            pos2(rect.min.x, rect.center().y - BOX / 2.0),
+            pos2(rect.min.x, rect.min.y + ((height - BOX) / 2.0).floor()),
             vec2(BOX, BOX),
         );
         let painter = ui.painter();
@@ -1181,14 +1182,10 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
                 egui::Stroke::new(1.8, color),
             ));
         }
-        painter.galley(
-            pos2(
-                indicator.max.x + GAP,
-                rect.center().y - galley.size().y / 2.0,
-            ),
-            galley,
-            color,
-        );
+        let text_top = rect.min.y
+            + ((height - font_height) / 2.0).floor()
+            + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+        painter.galley(pos2(indicator.max.x + GAP, text_top), galley, color);
     }
     response
 }
@@ -1907,6 +1904,56 @@ mod tests {
             let (width, _, button) =
                 text_widths(text, |ui, t| push_button(ui, t, None, false, false));
             assert_eq!(width, (button + 14.0).max(80.0), "{text}");
+        }
+    }
+
+    /// Probed on Qt Fusion at 7, 9, 11 and 14 pt: a `QCheckBox` is the text
+    /// rect's height plus 5 tall; its box starts `(H - 14) / 2` and its text
+    /// `(H - fontHeight) / 2` below the top, both rounded down.
+    #[test]
+    fn a_checkbox_places_box_and_text_by_its_qt_height() {
+        for px in [9.0_f32, 12.0, 15.0, 19.0] {
+            let ctx = Context::default();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+                ..Default::default()
+            };
+            let mut rect = Rect::NOTHING;
+            let mut want = (0.0, 0.0, 0.0);
+            let mut out = ctx.run_ui(input, |ui| {
+                ui.style_mut()
+                    .text_styles
+                    .insert(egui::TextStyle::Body, egui::FontId::proportional(px));
+                rect = fusion_checkbox(ui, &mut false, "Weighted fit").rect;
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let h = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+                want = (
+                    h + 5.0,
+                    ((h + 5.0 - 14.0) / 2.0).floor(),
+                    ((5.0_f32) / 2.0).floor()
+                        + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font),
+                );
+            });
+            out.textures_delta.clear();
+            assert_eq!(rect.height(), want.0, "{px}px height");
+            let box_top = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::epaint::Shape::Rect(r) => Some(r.rect.min.y),
+                    _ => None,
+                })
+                .expect("box");
+            let text_top = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.pos.y),
+                    _ => None,
+                })
+                .expect("text");
+            assert_eq!(box_top - rect.min.y, want.1, "{px}px box");
+            assert_eq!(text_top - rect.min.y, want.2, "{px}px text");
         }
     }
 
