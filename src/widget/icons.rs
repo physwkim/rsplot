@@ -1152,7 +1152,10 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
 /// high box outlined at `darker(140)`, white with a 237 row under the top
 /// outline, the text 4 px in from the left edge.
 pub(crate) fn read_only_line_edit(ui: &mut Ui, text: &str, width: f32) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 25.0), egui::Sense::hover());
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+    let height = crate::widget::form::line_edit_height(font_height);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(egui::accesskit::Role::TextInput);
         node.set_read_only();
@@ -1174,10 +1177,11 @@ pub(crate) fn read_only_line_edit(ui: &mut Ui, text: &str, width: f32) -> egui::
             egui::StrokeKind::Inside,
         );
         let color = ui.visuals().text_color();
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let galley = painter.layout_no_wrap(text.to_owned(), font, color);
+        let galley = painter.layout_no_wrap(text.to_owned(), font.clone(), color);
+        let top = crate::widget::form::line_edit_text_top(height, font_height)
+            + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
         painter.with_clip_rect(rect.shrink(1.0)).galley(
-            pos2(rect.min.x + 4.0, rect.center().y - galley.size().y / 2.0),
+            pos2(rect.min.x + 4.0, rect.min.y + top),
             galley,
             color,
         );
@@ -1732,6 +1736,39 @@ mod tests {
             let (width, body, _) = text_widths(text, |ui, t| fusion_checkbox(ui, &mut false, t));
             assert_eq!(width, 14.0 + 6.0 + body, "{text}");
         }
+    }
+
+    /// A read-only line edit is `QLineEdit::sizeHint` high and starts its text
+    /// line where `QLineEdit::paintEvent` does.
+    #[test]
+    fn a_read_only_line_edit_follows_the_qt_line_edit_rules() {
+        let ctx = Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+            ..Default::default()
+        };
+        let mut rect = Rect::NOTHING;
+        let mut want = (0.0, 0.0);
+        let mut out = ctx.run_ui(input, |ui| {
+            rect = read_only_line_edit(ui, "Status", 100.0).rect;
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+            let height = crate::widget::form::line_edit_height(font_height);
+            let top = crate::widget::form::line_edit_text_top(height, font_height)
+                + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+            want = (height, top);
+        });
+        let text_y = out
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(t.pos.y),
+                _ => None,
+            })
+            .expect("text");
+        out.textures_delta.clear();
+        assert_eq!(rect.height(), want.0);
+        assert_eq!(text_y - rect.min.y, want.1);
     }
 
     #[test]

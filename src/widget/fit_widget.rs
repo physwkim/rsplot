@@ -8,7 +8,9 @@ use crate::core::fitting::{
 };
 use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
+use crate::widget::form;
 use crate::widget::icons;
+use crate::widget::mask_tools;
 use crate::widget::palette::FusionEnabled;
 use crate::widget::qt_font_metrics;
 use std::collections::HashMap;
@@ -146,7 +148,9 @@ fn status_field_widths(free: f32) -> (f32, f32) {
 /// silx `FitStatusLines`: the read-only "Status:" and "Reduced chisq:" fields.
 fn status_row(ui: &mut egui::Ui, status: &str, chisq: &str) {
     // The 25 px fields set the row height, so the labels centre on them.
-    let size = egui::vec2(ui.available_width(), 25.0);
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let height = form::line_edit_height(qt_font_metrics::height(ui.ctx(), &font));
+    let size = egui::vec2(ui.available_width(), height);
     ui.allocate_ui_with_layout(
         size,
         egui::Layout::left_to_right(egui::Align::Center),
@@ -339,6 +343,45 @@ fn weight_checkbox(ui: &mut egui::Ui, flag: &mut bool) {
     );
 }
 
+/// One arrow press of a `QSpinBox` with a single step of 1.
+fn step_by_one<T: egui::emath::Numeric>(value: T, up: bool) -> T {
+    T::from_f64(value.to_f64() + if up { 1.0 } else { -1.0 })
+}
+
+/// One arrow press of a `QSpinBox` with `setSingleStep(2)`.
+fn step_by_two<T: egui::emath::Numeric>(value: T, up: bool) -> T {
+    T::from_f64(value.to_f64() + if up { 2.0 } else { -2.0 })
+}
+
+/// A `QSpinBox` over `range` as Fusion sizes it (`form::spin_box_width` over
+/// the range's end texts), captioned by the label `caption` was drawn for.
+fn qt_spin_box<T: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    range: std::ops::RangeInclusive<T>,
+    step: fn(T, bool) -> T,
+    caption: egui::Id,
+    tooltip: &str,
+) -> egui::Response {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let text = |v: T| format!("{}", v.to_f64());
+    let width = form::spin_box_width(ui.ctx(), &font, &text(*range.start()), &text(*range.end()));
+    mask_tools::spin_box_by_width(
+        ui,
+        value,
+        &mask_tools::SpinSpec {
+            range,
+            decimals: None,
+            step,
+            caption,
+            tooltip,
+            up_label: "Increase value",
+            down_label: "Decrease value",
+        },
+        width,
+    )
+}
+
 /// silx `SearchPage`: the "Define FWHM manually" and "Define scaling manually"
 /// group boxes (checked = manual), "Sensitivity" and "Force peak presence".
 fn peak_search_group(ui: &mut egui::Ui, c: &mut PeakSearchConfig, flags: &mut FitConstraintFlags) {
@@ -356,9 +399,15 @@ fn peak_search_group(ui: &mut egui::Ui, c: &mut PeakSearchConfig, flags: &mut Fi
         }
         ui.fusion_enabled_ui(manual, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Fwhm Points");
-                ui.add(egui::DragValue::new(&mut c.fwhm_points).range(0..=999_999))
-                    .on_hover_text("Typical peak fwhm (number of data points)");
+                let caption = icons::qt_label(ui, "Fwhm Points").id;
+                qt_spin_box(
+                    ui,
+                    &mut c.fwhm_points,
+                    0..=999_999,
+                    step_by_one,
+                    caption,
+                    "Typical peak fwhm (number of data points)",
+                );
             });
         });
     });
@@ -379,7 +428,7 @@ fn peak_search_group(ui: &mut egui::Ui, c: &mut PeakSearchConfig, flags: &mut Fi
         }
         ui.fusion_enabled_ui(manual, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Y Scaling");
+                icons::qt_label(ui, "Y Scaling");
                 if let YScaling::Fixed(f) = &mut flags.yscaling {
                     ui.add(egui::DragValue::new(f).speed(0.1)).on_hover_text(
                         "Data values will be multiplied by this value prior to peak search",
@@ -389,7 +438,7 @@ fn peak_search_group(ui: &mut egui::Ui, c: &mut PeakSearchConfig, flags: &mut Fi
         });
     });
     ui.horizontal(|ui| {
-        ui.label("Sensitivity");
+        icons::qt_label(ui, "Sensitivity");
         ui.add(
             egui::DragValue::new(&mut c.sensitivity)
                 .range(1.0..=f64::MAX)
@@ -811,15 +860,27 @@ fn show_background_config(ui: &mut egui::Ui, c: &mut BackgroundConfig, strip: &m
             );
         ui.fusion_enabled_ui(*strip, |ui| {
             egui::Grid::new("fit_background_strip").show(ui, |ui| {
-                ui.label("Strip width (in samples)");
-                ui.add(egui::DragValue::new(&mut c.strip_width).range(1..=999_999))
-                    .on_hover_text("Width, in number of samples, of the strip operator");
+                let caption = icons::qt_label(ui, "Strip width (in samples)").id;
+                qt_spin_box(
+                    ui,
+                    &mut c.strip_width,
+                    1..=999_999,
+                    step_by_one,
+                    caption,
+                    "Width, in number of samples, of the strip operator",
+                );
                 ui.end_row();
-                ui.label("Number of iterations");
-                ui.add(egui::DragValue::new(&mut c.strip_iterations).range(1..=999_999))
-                    .on_hover_text("Number of iterations of the strip algorithm");
+                let caption = icons::qt_label(ui, "Number of iterations").id;
+                qt_spin_box(
+                    ui,
+                    &mut c.strip_iterations,
+                    1..=999_999,
+                    step_by_one,
+                    caption,
+                    "Number of iterations of the strip algorithm",
+                );
                 ui.end_row();
-                ui.label("Strip threshold factor");
+                icons::qt_label(ui, "Strip threshold factor");
                 ui.add(egui::DragValue::new(&mut c.strip_threshold_factor).speed(0.01))
                     .on_hover_text(
                         "Factor used by the strip algorithm to decide whether a sample value \
@@ -834,13 +895,13 @@ fn show_background_config(ui: &mut egui::Ui, c: &mut BackgroundConfig, strip: &m
                 );
             ui.fusion_enabled_ui(c.smoothing, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Smoothing width (Savitsky-Golay)");
-                    ui.add(
-                        egui::DragValue::new(&mut c.smoothing_width)
-                            .range(3..=101)
-                            .speed(0.1),
-                    )
-                    .on_hover_text(
+                    let caption = icons::qt_label(ui, "Smoothing width (Savitsky-Golay)").id;
+                    qt_spin_box(
+                        ui,
+                        &mut c.smoothing_width,
+                        3..=101,
+                        step_by_two,
+                        caption,
                         "Width parameter for Savitsky-Golay smoothing (number of samples, must be odd)",
                     );
                 });
@@ -848,7 +909,7 @@ fn show_background_config(ui: &mut egui::Ui, c: &mut BackgroundConfig, strip: &m
         });
     });
     ui.horizontal(|ui| {
-        ui.label("Snip");
+        icons::qt_label(ui, "Snip");
         ui.add(
             egui::DragValue::new(&mut c.snip_width)
                 .range(1..=usize::MAX)
@@ -3154,7 +3215,12 @@ mod tests {
             )),
             ..Default::default()
         };
-        let mut out = ctx.run_ui(input, |ui| status_row(ui, "Ready", ""));
+        let mut want = 0.0;
+        let mut out = ctx.run_ui(input, |ui| {
+            status_row(ui, "Ready", "");
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            want = form::line_edit_height(qt_font_metrics::height(ui.ctx(), &font));
+        });
         out.textures_delta.clear();
         let boxes: Vec<_> = out
             .shapes
@@ -3166,7 +3232,7 @@ mod tests {
             .collect();
         assert_eq!(boxes.len(), 2, "{boxes:?}");
         for b in &boxes {
-            assert_eq!(b.height(), 25.0);
+            assert_eq!(b.height(), want);
         }
         assert!(
             (boxes[0].width() - boxes[1].width()).abs() <= 1.0,
@@ -3308,6 +3374,67 @@ mod tests {
             toggled("Define scaling manually"),
             Some(egui::accesskit::Toggled::True)
         );
+    }
+
+    /// The dialogs' `QSpinBox`es are `QSpinBox::sizeHint` wide.
+    #[test]
+    fn dialog_spin_boxes_follow_the_qt_spin_box_rules() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        let mut value = 5usize;
+        let mut got = None;
+        let mut want = 0.0;
+        let mut out = ctx.run_ui(input, |ui| {
+            let rect = qt_spin_box(
+                ui,
+                &mut value,
+                3..=101,
+                step_by_two,
+                egui::Id::new("c"),
+                "t",
+            )
+            .rect;
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            want = form::spin_box_width(ui.ctx(), &font, "3", "101");
+            got = Some(rect.width());
+        });
+        out.textures_delta.clear();
+        assert_eq!(got, Some(want));
+    }
+
+    /// The dialogs' `QLabel`s are as wide as Qt's `horizontalAdvance` (a label
+    /// that captions a spin box is hidden from the accessibility tree).
+    #[test]
+    fn dialog_labels_are_as_wide_as_their_horizontal_advance() {
+        use egui_kittest::kittest::Queryable;
+        let mut search = PeakSearchConfig::default();
+        let mut flags = FitConstraintFlags::default();
+        let mut c = BackgroundConfig::default();
+        let mut on = true;
+        let pages: [(&str, egui_kittest::Harness<'static>); 2] = [
+            (
+                "peak",
+                labels_of(move |ui| peak_search_group(ui, &mut search, &mut flags)),
+            ),
+            (
+                "background",
+                labels_of(move |ui| show_background_config(ui, &mut c, &mut on)),
+            ),
+        ];
+        let labels = [("peak", "Sensitivity"), ("background", "Snip")];
+        for (page, label) in labels {
+            let h = &pages.iter().find(|(name, _)| *name == page).unwrap().1;
+            let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
+            let want = qt_font_metrics::horizontal_advance(&h.ctx, &font, label);
+            let node = h.get_by_label(label);
+            assert_eq!(node.rect().width(), want, "{label}");
+        }
     }
 
     /// silx `BackgroundPage` labels and ranges.
