@@ -456,8 +456,8 @@ impl<'a> SyncPlot<'a> {
 
     fn set_scale(&mut self, axis: SyncAxis, scale: Scale) {
         match axis {
-            SyncAxis::X => self.plot.x_scale = scale,
-            SyncAxis::Y => self.plot.y_scale = scale,
+            SyncAxis::X => self.plot.set_x_scale(scale),
+            SyncAxis::Y => self.plot.set_y_scale(scale),
         }
     }
 
@@ -587,6 +587,7 @@ fn sync_center(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::plot::DataRange;
 
     fn plot_with_limits(x0: f64, x1: f64, y0: f64, y1: f64) -> Plot {
         let mut p = Plot::new(0);
@@ -679,6 +680,43 @@ mod tests {
         sync.sync(&mut [&mut a, &mut b]).unwrap();
         assert_eq!(b.x_scale, Scale::Log10);
         assert_eq!(b.y_scale, Scale::Log10);
+    }
+
+    /// silx syncs a scale through `setScale`, which refits a log axis whose
+    /// lower limit is not positive (items/axis.py:409-418, 472-481).
+    #[test]
+    fn a_synced_log_scale_refits_a_non_positive_limit() {
+        let mut a = plot_with_limits(1.0, 10.0, 1.0, 10.0);
+        let mut b = plot_with_limits(-5.0, 50.0, -2.0, 8.0);
+        let mut sync = SyncAxes::new().with_sync_limits(false);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
+        a.x_scale = Scale::Log10;
+        a.y_scale = Scale::Log10;
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
+        // No data: silx takes (1, 100).
+        assert_eq!(b.limits, (1.0, 100.0, 1.0, 100.0));
+    }
+
+    /// The refit keeps a positive upper limit above the smallest positive
+    /// datum, and the follower's refit does not travel back.
+    #[test]
+    fn a_synced_log_scale_refits_to_the_followers_positive_data() {
+        let mut a = plot_with_limits(1.0, 10.0, 1.0, 10.0);
+        let mut b = plot_with_limits(-5.0, 50.0, -2.0, 8.0);
+        b.set_log_data_range(DataRange {
+            x: Some((0.5, 40.0)),
+            y: Some((9.0, 90.0)),
+            y2: None,
+        });
+        let mut sync = SyncAxes::new().with_sync_limits(false);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
+        a.x_scale = Scale::Log10;
+        a.y_scale = Scale::Log10;
+        for _ in 0..2 {
+            sync.sync(&mut [&mut a, &mut b]).unwrap();
+            assert_eq!(b.limits, (0.5, 50.0, 9.0, 90.0));
+            assert_eq!(a.limits, (1.0, 10.0, 1.0, 10.0));
+        }
     }
 
     #[test]
