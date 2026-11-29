@@ -206,11 +206,30 @@ fn face_metrics(font: &[u8], index: u32) -> Option<FaceMetrics> {
 }
 
 /// How far below the top of a Qt text box egui must start a galley so the
-/// baselines agree: Qt's rounded-up ascent less where egui puts the baseline
-/// in the galley (its glyph offset, rounded to a pixel).
+/// baselines agree: Qt's rounded ascent less where egui puts the baseline
+/// in a bottom-aligned galley (`Painter::text`, `TextEdit`): its glyph offset,
+/// rounded to a pixel.
 pub(crate) fn galley_shift(ctx: &egui::Context, font_id: &egui::FontId) -> f32 {
-    let galley =
-        ctx.fonts_mut(|f| f.layout_no_wrap("X".into(), font_id.clone(), egui::Color32::BLACK));
+    shift_for(ctx, font_id, egui::Align::Max)
+}
+
+/// [`galley_shift`] for an `egui::Label` in a `Ui`, which centres its glyphs
+/// in the row (`Ui::text_valign`) and so puts the baseline up to a pixel
+/// lower than a bottom-aligned galley does.
+pub(crate) fn label_shift(ctx: &egui::Context, font_id: &egui::FontId) -> f32 {
+    shift_for(ctx, font_id, egui::Align::Center)
+}
+
+fn shift_for(ctx: &egui::Context, font_id: &egui::FontId, valign: egui::Align) -> f32 {
+    let job = egui::text::LayoutJob::single_section(
+        "X".into(),
+        egui::TextFormat {
+            font_id: font_id.clone(),
+            valign,
+            ..Default::default()
+        },
+    );
+    let galley = ctx.fonts_mut(|f| f.layout_job(job));
     let (ascent, _) = font_metrics(ctx, font_id);
     ascent - galley.rows[0].glyphs[0].pos.y
 }

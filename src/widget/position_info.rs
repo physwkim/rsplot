@@ -332,7 +332,7 @@ impl PositionInfo {
 /// A `QLabel` cell: `width` wide, with the text's baseline where Qt puts it
 /// (`ascent` below the cell's top) rather than where egui would.
 fn qt_label(ui: &mut egui::Ui, font: &egui::FontId, width: f32, add: impl FnOnce(&mut egui::Ui)) {
-    let shift = crate::widget::qt_font_metrics::galley_shift(ui.ctx(), font);
+    let shift = crate::widget::qt_font_metrics::label_shift(ui.ctx(), font);
     ui.vertical(|ui| {
         ui.set_min_width(width);
         ui.add_space(shift);
