@@ -8,6 +8,7 @@ use crate::core::fitting::{
 };
 use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
+use crate::widget::background_widget::make_modal;
 use crate::widget::form::{self, DoubleValidator, LineEditSpec, committed_line_edit};
 use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
@@ -363,23 +364,6 @@ fn weight_checkbox(ui: &mut egui::Ui, flag: &mut bool) {
         "Enable usage of weights in the least-square problem.\n Use the \
          uncertainties (sigma) if provided, else use sqrt(y).",
     );
-}
-
-/// `QDialog::exec`: while `dialog` is open, nothing under it takes input.
-fn make_modal(ctx: &egui::Context, dialog: &egui::Response) {
-    let screen = ctx.content_rect();
-    // egui's modal layer only holds keyboard focus back; clicks need a widget
-    // over what is underneath.
-    let shield = egui::Area::new(dialog.layer_id.id.with("modal_shield"))
-        .fixed_pos(screen.min)
-        .show(ctx, |ui| {
-            ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
-        })
-        .response
-        .layer_id;
-    ctx.set_sublayer(shield, dialog.layer_id);
-    ctx.move_to_top(shield);
-    ctx.memory_mut(|memory| memory.set_modal_layer(shield));
 }
 
 /// One arrow press of a `QSpinBox` with a single step of 1.
