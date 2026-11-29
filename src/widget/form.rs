@@ -395,12 +395,13 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
                                 }
                             },
                         );
-                        // Fusion's button column: a 1 px separator and a vertical
-                        // gradient, 13 px wide, then the arrows over it.
-                        let arrow = egui::vec2(13.0, 11.0);
+                        // Fusion's button column: a 1 px separator on the
+                        // buttons' left edge and a vertical gradient right of
+                        // it, then the arrows over it.
+                        let buttons = spin_box_buttons(egui::Rect::from_min_size(bounds.min, slot));
                         let inner = ui.max_rect();
                         let column = egui::Rect::from_min_max(
-                            egui::pos2(inner.right() - arrow.x, inner.top()),
+                            egui::pos2(buttons[0].left() + 1.0, inner.top()),
                             inner.right_bottom(),
                         );
                         let bg = ui.visuals().panel_fill;
@@ -426,16 +427,13 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
                             egui::Stroke::new(1.0, crate::widget::icons::scaled(bg, 100, 140)),
                         );
                         let id = caption.with("spin_arrows");
-                        for (i, (up, label)) in [(true, *up_label), (false, *down_label)]
+                        for (i, ((up, label), rect)) in [(true, *up_label), (false, *down_label)]
                             .into_iter()
+                            .zip(buttons)
                             .enumerate()
                         {
                             // Placed on the column rather than laid out, so
                             // the digits never widen the box.
-                            let rect = egui::Rect::from_min_size(
-                                column.min + egui::vec2(0.0, arrow.y * i as f32),
-                                arrow,
-                            );
                             let r = ui.interact(rect, id.with(i), egui::Sense::click());
                             r.widget_info(|| {
                                 egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
@@ -451,14 +449,15 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
                             let alpha = if enabled { 160 } else { 80 };
                             let color =
                                 egui::Color32::from_rgba_unmultiplied(red, green, blue, alpha);
-                            let c = rect.center() - egui::vec2(0.5, 0.0);
-                            let (a, b) = if up { (-2.0, 2.0) } else { (2.0, -2.0) };
+                            // The up arrow is centred 1 px lower
+                            // (qfusionstyle.cpp:1888-1891).
+                            let arrow_rect = if up {
+                                rect.with_max_y(rect.max.y + 1.0)
+                            } else {
+                                rect
+                            };
                             ui.painter().add(egui::Shape::convex_polygon(
-                                vec![
-                                    c + egui::vec2(0.0, a),
-                                    c + egui::vec2(3.0, b),
-                                    c + egui::vec2(-3.0, b),
-                                ],
+                                fusion_arrow(arrow_rect, up).to_vec(),
                                 color,
                                 egui::Stroke::NONE,
                             ));
@@ -478,6 +477,46 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
         response.mark_changed();
     }
     response
+}
+
+/// Fusion's `SC_SpinBoxUp` and `SC_SpinBoxDown` in a spin box at `rect`: a
+/// 14 px column 15 px in from the right, inside the 3 px frame and split at
+/// the integer half height (qfusionstyle.cpp:2909-2928).
+fn spin_box_buttons(rect: egui::Rect) -> [egui::Rect; 2] {
+    const FRAME: f32 = 3.0;
+    const WIDTH: f32 = 14.0;
+    let center = (rect.height() / 2.0).floor();
+    let x = rect.width() - FRAME - WIDTH + 2.0;
+    let at = |y: f32, h: f32| {
+        egui::Rect::from_min_size(rect.min + egui::vec2(x, y), egui::vec2(WIDTH, h))
+    };
+    [
+        at(FRAME, center - FRAME),
+        at(center, rect.height() - FRAME - center),
+    ]
+}
+
+/// `qt_fusion_draw_arrow`'s up or down triangle in `rect`: Fusion's 14 x 8
+/// arrow scaled down to the rect's shorter side, at most 8 px, its height
+/// truncated to whole pixels, centred (qfusionstyle.cpp:148-193).
+fn fusion_arrow(rect: egui::Rect, up: bool) -> [egui::Pos2; 3] {
+    const ARROW: egui::Vec2 = egui::vec2(14.0, 8.0);
+    let size = ARROW.min_elem().min(rect.size().min_elem());
+    let arrow = egui::vec2(size, (ARROW.y * size / ARROW.x).floor());
+    let r = egui::Rect::from_min_size(rect.min + (rect.size() - arrow) / 2.0, arrow);
+    if up {
+        [
+            r.left_bottom(),
+            r.right_bottom(),
+            egui::pos2(r.center().x, r.top()),
+        ]
+    } else {
+        [
+            r.left_top(),
+            r.right_top(),
+            egui::pos2(r.center().x, r.bottom()),
+        ]
+    }
 }
 
 /// silx's `QSpacerItem(1, 1, Fixed, Fixed)` between form rows
@@ -612,10 +651,17 @@ mod tests {
         }
     }
 
-    /// silx's profile `W:` spin box (1-1000, at 1) and what [`spin_box_by`]
-    /// draws for it at `pt` in Noto Sans under Fusion: the box's rect and the
-    /// shapes it painted.
-    fn profile_width_spin_box(pt: f32, typing: bool) -> Option<(egui::Rect, Vec<egui::Shape>)> {
+    /// What [`spin_box_by`] lays out and draws for silx's profile `W:` spin box.
+    struct ProfileSpinBox {
+        rect: egui::Rect,
+        shapes: Vec<egui::Shape>,
+        /// The up and down buttons' rects.
+        buttons: [egui::Rect; 2],
+    }
+
+    /// silx's profile `W:` spin box (1-1000, at 1) at `pt` in Noto Sans under
+    /// Fusion, shown or with its value being typed in.
+    fn profile_width_spin_box(pt: f32, typing: bool) -> Option<ProfileSpinBox> {
         use crate::widget::mask_tools::panel_hint_tests::{set_body_pt, with_noto};
         let out = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
         let o = out.clone();
@@ -643,8 +689,19 @@ mod tests {
             h.get_by_role(egui::accesskit::Role::SpinButton).click();
             h.run();
         }
+        use egui_kittest::kittest::Queryable;
+        // By role: the value's `labelled_by` names no node here, which a
+        // label query trips on.
+        let mut buttons = h
+            .query_all_by_role(egui::accesskit::Role::Button)
+            .map(|n| n.rect());
+        let buttons = [buttons.next()?, buttons.next()?];
         let shapes = h.output().shapes.iter().map(|c| c.shape.clone()).collect();
-        Some((out.get(), shapes))
+        Some(ProfileSpinBox {
+            rect: out.get(),
+            shapes,
+            buttons,
+        })
     }
 
     /// Fusion's spin box puts its frameless line edit on `SC_SpinBoxEditField`,
@@ -658,7 +715,8 @@ mod tests {
     fn the_spin_box_text_sits_in_fusions_edit_field() {
         let mut got = Vec::new();
         for (pt, typing) in [(9.0, false), (14.0, false), (9.0, true), (14.0, true)] {
-            let Some((rect, shapes)) = profile_width_spin_box(pt, typing) else {
+            let Some(ProfileSpinBox { rect, shapes, .. }) = profile_width_spin_box(pt, typing)
+            else {
                 return;
             };
             for shape in &shapes {
@@ -680,6 +738,64 @@ mod tests {
                 (5.0, 25.0, 19.0),
                 (5.0, 18.0, 12.0),
                 (5.0, 25.0, 19.0)
+            ]
+        );
+    }
+
+    /// Fusion's spin box buttons are `SC_SpinBoxUp` and `SC_SpinBoxDown`: 14 px
+    /// wide, 15 px in from the right, split at half the height
+    /// (qfusionstyle.cpp:2909-2928). `qt_fusion_draw_arrow` draws an 8 x 4
+    /// triangle (14 x 8 scaled to fit) centred in the up rect, 1 px taller,
+    /// and in the down rect (qfusionstyle.cpp:148-193, 1888-1891). Offscreen
+    /// at Noto 9 and 14 pt the up rects are (w-15, 3, 14, 10) and (w-15, 3,
+    /// 14, 14), the down rects (w-15, 13, 14, 10) and (w-15, 17, 14, 15).
+    #[test]
+    fn the_spin_box_arrows_are_fusions_on_its_buttons() {
+        type Tri = [(f32, f32); 3];
+        let mut got: Vec<([egui::Rect; 2], Vec<Tri>)> = Vec::new();
+        for pt in [9.0, 14.0] {
+            let Some(ProfileSpinBox {
+                rect,
+                shapes,
+                buttons,
+            }) = profile_width_spin_box(pt, false)
+            else {
+                return;
+            };
+            // From the box's top right.
+            let at = |p: egui::Pos2| (p.x - rect.max.x, p.y - rect.min.y);
+            let corner = rect.right_top().to_vec2();
+            let triangles = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    egui::Shape::Path(p) if p.closed && p.points.len() == 3 => {
+                        Some([at(p.points[0]), at(p.points[1]), at(p.points[2])])
+                    }
+                    _ => None,
+                })
+                .collect();
+            got.push((buttons.map(|b| b.translate(-corner)), triangles));
+        }
+        let r = |x: f32, y: f32, w: f32, h: f32| {
+            egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
+        };
+        assert_eq!(
+            got,
+            [
+                (
+                    [r(-15.0, 3.0, 14.0, 10.0), r(-15.0, 13.0, 14.0, 10.0)],
+                    vec![
+                        [(-12.0, 10.5), (-4.0, 10.5), (-8.0, 6.5)],
+                        [(-12.0, 16.0), (-4.0, 16.0), (-8.0, 20.0)],
+                    ]
+                ),
+                (
+                    [r(-15.0, 3.0, 14.0, 14.0), r(-15.0, 17.0, 14.0, 15.0)],
+                    vec![
+                        [(-12.0, 12.5), (-4.0, 12.5), (-8.0, 8.5)],
+                        [(-12.0, 22.5), (-4.0, 22.5), (-8.0, 26.5)],
+                    ]
+                ),
             ]
         );
     }
