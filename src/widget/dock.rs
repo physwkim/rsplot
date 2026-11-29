@@ -5,11 +5,12 @@ use egui::{Color32, Id, Pos2, Rect, Sense, Shape, Ui, UiBuilder, vec2};
 
 /// Width of the splitter handle between the dock and the central widget.
 pub(crate) const HANDLE: f32 = 6.0;
-/// The title rect Qt centres the title text in (the bar is taller by the
-/// 3 px of the group box's own top).
-const QT_TITLE_RECT: f32 = 19.0;
-/// Height of the title bar, up to where the dock's contents start.
-pub(crate) const TITLE_BAR: f32 = 22.0;
+/// Fusion's `PM_DockWidgetTitleMargin`, above and below the title text.
+const TITLE_MARGIN: f32 = 1.0;
+/// The float and close buttons' rect; their `sizeHint` is 14 px high.
+const BUTTON: egui::Vec2 = vec2(18.0, 14.0);
+/// The frame painted in each button, centred in [`BUTTON`].
+const BUTTON_FRAME: f32 = 10.0;
 
 /// Where a dock sits (`Qt.RightDockWidgetArea` / `Qt.BottomDockWidgetArea`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,8 +49,8 @@ pub struct DockResponse {
 /// `hint` is the content's `sizeHint`, which already includes the content's own
 /// layout margins: like `QMainWindow`, the dock first opens that wide (right) or
 /// high (bottom) plus the splitter handle and title bar; the user can resize it
-/// afterwards. The contents start at the dock's left edge and draw their own
-/// margins.
+/// afterwards. The contents start at the dock's left edge, directly under the
+/// title bar, and draw their own margins.
 ///
 /// ```no_run
 /// # use rsplot::{Plot2D, widget::dock::dock_widget};
@@ -82,9 +83,11 @@ pub fn dock_widget(
         }
     });
     let frame = egui::Frame::NONE.fill(ui.visuals().panel_fill);
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let title_h = title_height(crate::widget::qt_font_metrics::height(ui.ctx(), &font));
     let size = match side {
         DockSide::Right => hint.x + HANDLE,
-        DockSide::Bottom => hint.y + TITLE_BAR + HANDLE,
+        DockSide::Bottom => hint.y + title_h + HANDLE,
     };
     let panel = match side {
         DockSide::Right => egui::Panel::right(id),
@@ -102,14 +105,30 @@ pub fn dock_widget(
                 DockSide::Right => Rect::from_min_max(rect.min + vec2(HANDLE, 0.0), rect.max),
                 DockSide::Bottom => Rect::from_min_max(rect.min + vec2(0.0, HANDLE), rect.max),
             };
-            ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
-                let response = title_bar(ui, title);
-                add_contents(ui);
-                response
-            })
-            .inner
+            let (bar, content) = inner.split_top_bottom_at_y(inner.min.y + title_h);
+            // The panel shrinks to what its ui covers; the title bar spans the
+            // dock whatever the contents' width.
+            ui.expand_to_include_rect(bar);
+            let response = title_bar(ui, bar, &font, title);
+            ui.scope_builder(UiBuilder::new().max_rect(content), add_contents);
+            response
         })
         .inner
+}
+
+/// `QDockWidgetLayout::titleHeight` for a title font `font_height` high: the
+/// taller of the buttons' hint plus 2 and the font with its title margins.
+fn title_height(font_height: f32) -> f32 {
+    (BUTTON.y + 2.0).max(font_height + 2.0 * TITLE_MARGIN)
+}
+
+/// The float and close button rects in the title bar `bar`: the close button
+/// 1 px from the right edge, the float button 1 px left of it, both at
+/// `(title height - 1 - 14) / 2` rounded down.
+fn title_buttons(bar: Rect) -> (Rect, Rect) {
+    let y = bar.min.y + ((bar.height() - 1.0 - BUTTON.y) / 2.0).floor();
+    let close = Rect::from_min_size(Pos2::new(bar.max.x - 1.0 - BUTTON.x, y), BUTTON);
+    (close.translate(vec2(-(BUTTON.x + 1.0), 0.0)), close)
 }
 
 /// One exactly-covered pixel. `rect_filled` turns a rect at most two pixels
@@ -154,26 +173,24 @@ fn paint_handle(ui: &Ui, rect: Rect, side: DockSide) {
     }
 }
 
-/// The title and the float and close buttons, 10 px frames 5 px from the
-/// right edge (measured on silx's mask dock).
-fn title_bar(ui: &mut Ui, title: &str) -> DockResponse {
-    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), TITLE_BAR), Sense::hover());
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    // Qt centres the font-height box in its 19 px title rect (integer
-    // division) and puts the baseline one integer ascent below the box top.
+/// The title text and the float and close buttons in the title bar `bar`.
+fn title_bar(ui: &mut Ui, bar: Rect, font: &egui::FontId, title: &str) -> DockResponse {
+    // Qt centres the font-height box in the title bar (integer division) and
+    // puts the baseline one integer ascent below the box top.
+    let qt = crate::widget::qt_font_metrics::height(ui.ctx(), font);
+    let top = ((bar.height() - qt) / 2.0).floor()
+        + crate::widget::qt_font_metrics::galley_shift(ui, font);
     let color = ui.visuals().text_color();
-    let galley = ui.painter().layout_no_wrap(title.to_owned(), font, color);
-    let glyph = &galley.rows[0].row.glyphs[0];
-    let box_top = ((QT_TITLE_RECT - galley.size().y) / 2.0).floor();
-    let top = box_top + glyph.font_ascent.ceil() - glyph.pos.y;
+    let galley = ui
+        .painter()
+        .layout_no_wrap(title.to_owned(), font.clone(), color);
     let text = Rect::from_min_size(Pos2::new(bar.min.x + 5.0, bar.min.y + top), galley.size());
     ui.painter().galley(text.min, galley, color);
     ui.interact(text, ui.id().with("dock_title"), Sense::hover())
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, title));
-    let button =
-        |x: f32| Rect::from_min_size(Pos2::new(bar.max.x - x, bar.min.y + 4.0), vec2(10.0, 10.0));
-    title_button(ui, button(34.0), "dock_float", "Float", TitleIcon::Float);
-    let close = title_button(ui, button(15.0), "dock_close", "Close", TitleIcon::Close);
+    let (float, close) = title_buttons(bar);
+    title_button(ui, float, "dock_float", "Float", TitleIcon::Float);
+    let close = title_button(ui, close, "dock_close", "Close", TitleIcon::Close);
     DockResponse {
         close_clicked: close,
     }
@@ -184,11 +201,12 @@ enum TitleIcon {
     Close,
 }
 
-/// One 10 px title button, its pixels as measured on silx: a rounded frame of
-/// two rings around the icon.
-fn title_button(ui: &mut Ui, rect: Rect, id: &str, label: &str, icon: TitleIcon) -> bool {
-    let response = ui.interact(rect, ui.id().with(id), Sense::click());
+/// One title button in `button`, its pixels as measured on silx: a rounded
+/// 10 px frame of two rings around the icon, centred in the button.
+fn title_button(ui: &mut Ui, button: Rect, id: &str, label: &str, icon: TitleIcon) -> bool {
+    let response = ui.interact(button, ui.id().with(id), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    let rect = Rect::from_center_size(button.center(), egui::Vec2::splat(BUTTON_FRAME));
     let g = Color32::from_gray;
     let mut pixels: Vec<(f32, f32, Color32)> = Vec::new();
     for i in 0..10 {
@@ -271,4 +289,130 @@ fn title_button(ui: &mut Ui, rect: Rect, id: &str, label: &str, icon: TitleIcon)
         }
     }
     response.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::widget::qt_font_metrics;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// One Qt title bar (`QMainWindow` and `QDockWidget`, Fusion): the font
+    /// height, the dock width, where the contents start, and the float and
+    /// close buttons' 18x14 rect origins.
+    struct QtTitleBar {
+        font_height: f32,
+        width: f32,
+        content_y: f32,
+        float: Pos2,
+        close: Pos2,
+    }
+
+    const fn qt(
+        font_height: f32,
+        width: f32,
+        content_y: f32,
+        float: Pos2,
+        close: Pos2,
+    ) -> QtTitleBar {
+        QtTitleBar {
+            font_height,
+            width,
+            content_y,
+            float,
+            close,
+        }
+    }
+
+    /// Measured at 7, 9, 11, 14 and 20 pt.
+    const QT_TITLE_BARS: [QtTitleBar; 5] = [
+        qt(13.0, 49.0, 16.0, Pos2::new(11.0, 0.0), Pos2::new(30.0, 0.0)),
+        qt(17.0, 52.0, 19.0, Pos2::new(14.0, 2.0), Pos2::new(33.0, 2.0)),
+        qt(20.0, 55.0, 22.0, Pos2::new(17.0, 3.0), Pos2::new(36.0, 3.0)),
+        qt(26.0, 61.0, 28.0, Pos2::new(23.0, 6.0), Pos2::new(42.0, 6.0)),
+        qt(
+            37.0,
+            72.0,
+            39.0,
+            Pos2::new(34.0, 12.0),
+            Pos2::new(53.0, 12.0),
+        ),
+    ];
+
+    #[test]
+    fn the_title_bar_is_qts_at_five_font_sizes() {
+        let button = |min: Pos2| Rect::from_min_size(min, vec2(18.0, 14.0));
+        for qt in QT_TITLE_BARS {
+            let title_h = title_height(qt.font_height);
+            assert_eq!(title_h, qt.content_y, "fm.height {}", qt.font_height);
+            let bar = Rect::from_min_size(Pos2::ZERO, vec2(qt.width, title_h));
+            assert_eq!(
+                title_buttons(bar),
+                (button(qt.float), button(qt.close)),
+                "fm.height {}",
+                qt.font_height
+            );
+        }
+    }
+
+    /// `dock_widget` in the pixel fonts of the five sizes, with a 20 px item
+    /// spacing: the contents start at the title height of the font's Qt
+    /// height, the buttons sit by Qt's rule and the title's baseline is one Qt
+    /// ascent below its font box, centred in the bar.
+    #[test]
+    fn the_contents_start_at_the_fonts_title_height() {
+        for pt in [7.0f32, 9.0, 11.0, 14.0, 20.0] {
+            let px = pt * 4.0 / 3.0;
+            let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING)));
+            let s = seen.clone();
+            let mut h = Harness::builder()
+                .with_size(vec2(1000.0, 620.0))
+                .build_ui(move |ui| {
+                    ui.spacing_mut().item_spacing.y = 20.0;
+                    let host = ui.available_rect_before_wrap();
+                    let mut content = Rect::NOTHING;
+                    let hint = vec2(325.0, 31.0);
+                    dock_widget(
+                        ui,
+                        Id::new("d"),
+                        "Tools",
+                        Some(DockSide::Right),
+                        hint,
+                        |ui| {
+                            content = ui.max_rect();
+                        },
+                    );
+                    s.set((host, content));
+                });
+            h.ctx.all_styles_mut(|style| {
+                style
+                    .text_styles
+                    .get_mut(&egui::TextStyle::Body)
+                    .unwrap()
+                    .size = px;
+            });
+            h.run();
+            let (host, content) = seen.get();
+            let dock = Rect::from_min_max(Pos2::new(host.max.x - 325.0, host.min.y), host.max);
+            let font = egui::FontId::proportional(px);
+            let (ascent, descent) = qt_font_metrics::font_metrics(&h.ctx, &font);
+            let title_h = 16.0f32.max(ascent + descent + 2.0);
+            assert_eq!(content.min, dock.min + vec2(0.0, title_h), "{pt} pt");
+            assert_eq!(content.width(), dock.width(), "{pt} pt");
+            let y = dock.min.y + ((title_h - 15.0) / 2.0).floor();
+            let close = Rect::from_min_size(Pos2::new(dock.max.x - 19.0, y), vec2(18.0, 14.0));
+            assert_eq!(h.get_by_label("Close").rect(), close, "{pt} pt");
+            let float = close.translate(vec2(-19.0, 0.0));
+            assert_eq!(h.get_by_label("Float").rect(), float, "{pt} pt");
+            let galley = h
+                .ctx
+                .fonts_mut(|f| f.layout_no_wrap("Tools".into(), font.clone(), Color32::BLACK));
+            let baseline = h.get_by_label("Tools").rect().min.y + galley.rows[0].glyphs[0].pos.y;
+            let box_top = ((title_h - ascent - descent) / 2.0).floor();
+            assert_eq!(baseline - dock.min.y, box_top + ascent, "{pt} pt");
+        }
+    }
 }
