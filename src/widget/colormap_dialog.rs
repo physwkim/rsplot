@@ -1239,14 +1239,33 @@ impl ColormapDialog {
                 |ui| {
                     // silx's percentile widget: 9 px layout margins around
                     // its tallest item, the 26 px spin box, so 44 px high; the
-                    // slider ends 12 px short of the edge.
+                    // slider and spin box sit inside those margins on both sides.
                     ui.horizontal_top(|ui| {
                         ui.add_space(mode_left - ui.cursor().left());
                         let mut saturation = self.saturation_drag.unwrap_or(self.saturation());
-                        // Leave room for the 42 px spin box and its gap.
-                        let slider_width =
-                            (ui.available_width() - 42.0 - ui.spacing().item_spacing.x - 12.0)
-                                .max(50.0);
+                        let spec = |caption| crate::widget::mask_tools::SpinSpec {
+                            range: 0..=100,
+                            decimals: None,
+                            step: |v: u8, up| {
+                                if up {
+                                    v.saturating_add(1)
+                                } else {
+                                    v.saturating_sub(1)
+                                }
+                            },
+                            caption,
+                            tooltip: "Percentile",
+                            up_label: "Increase percentile",
+                            down_label: "Decrease percentile",
+                        };
+                        let spin_width =
+                            crate::widget::mask_tools::spin_box_width(ui, &spec(egui::Id::NULL));
+                        let slider_width = (ui.available_width()
+                            - 2.0 * PERCENTILE_MARGIN
+                            - spin_width
+                            - ui.spacing().item_spacing.x)
+                            .max(50.0);
+                        ui.add_space(PERCENTILE_MARGIN);
                         let slider = ui
                             .vertical(|ui| {
                                 ui.set_min_height(PERCENTILE_WIDGET_HEIGHT);
@@ -1266,23 +1285,8 @@ impl ColormapDialog {
                                     crate::widget::mask_tools::spin_box_by_width(
                                         ui,
                                         &mut saturation,
-                                        &crate::widget::mask_tools::SpinSpec {
-                                            range: 0..=100,
-                                            decimals: None,
-                                            step: |v: u8, up| {
-                                                if up {
-                                                    v.saturating_add(1)
-                                                } else {
-                                                    v.saturating_sub(1)
-                                                }
-                                            },
-                                            caption: slider.id,
-                                            tooltip: "Percentile",
-                                            up_label: "Increase percentile",
-                                            down_label: "Decrease percentile",
-                                        },
-                                        // silx `ColormapPercentilesWidget` spin: 42 px.
-                                        42.0,
+                                        &spec(slider.id),
+                                        spin_width,
                                     )
                                 })
                                 .inner

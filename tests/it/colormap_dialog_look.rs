@@ -503,8 +503,8 @@ fn the_combos_and_plot_end_at_the_content_edge() {
 
 /// silx's percentile widget is a 42 px high row (slider, ticks, spin box)
 /// under the Scale row (capture: Close 78 px below the mode combo, slider
-/// centre 27 px below it), starting at the mode combo's left edge and ending
-/// 12 px short of the content edge.
+/// centre 27 px below it), starting 9 px in from the mode combo's left edge and ending
+/// 9 px short of the content edge (the widget's layout margins).
 #[test]
 fn the_percentile_row_aligns_with_the_mode_combo_and_is_42_px_high() {
     let h = open_dialog();
@@ -523,9 +523,11 @@ fn the_percentile_row_aligns_with_the_mode_combo_and_is_42_px_high() {
         27.0,
         "{slider:?} {mode:?}"
     );
-    assert_eq!(slider.x0, mode.x0, "{slider:?} {mode:?}");
+    // The widget's 9 px layout margins, both sides (qtgeom: widget 186..342,
+    // slider from 195, spin box to 333).
+    assert_eq!(slider.x0, mode.x0 + 9.0, "{slider:?} {mode:?}");
     // The spin frame ends 1 px (stroke) past the up button.
-    assert_eq!(close.x1 - (up.x1 + 1.0), 12.0, "{up:?} {close:?}");
+    assert_eq!(close.x1 - (up.x1 + 1.0), 9.0, "{up:?} {close:?}");
 }
 
 /// Without an item to scale to, silx keeps the "Fixed scale on:" label (ink
@@ -575,9 +577,9 @@ fn spin_frame(h: &egui_kittest::Harness<'_>, role_index: usize, up_label: &str) 
 }
 
 /// silx's gamma `QDoubleSpinBox` is 242 px wide and the percentile `QSpinBox`
-/// 42 px (capture: outline runs 242 and 42 wide).
+/// 48 px (qtgeom: QSpinBox hint 48 x 26).
 #[test]
-fn the_gamma_spin_is_242_px_wide_and_the_percentile_spin_42() {
+fn the_gamma_spin_is_242_px_wide_and_the_percentile_spin_48() {
     let h = open_dialog();
     let gamma = spin_frame(&h, 0, "Increase gamma");
     let percentile = spin_frame(&h, 1, "Increase percentile");
@@ -586,7 +588,10 @@ fn the_gamma_spin_is_242_px_wide_and_the_percentile_spin_42() {
     // the gamma spin fills it up to the content edge.
     assert_eq!(gamma.x0 - bounds(&h, "Colormap:").x0, 90.0, "{gamma:?}");
     assert_eq!(gamma.x1, bounds(&h, "Close").x1, "{gamma:?}");
-    assert_eq!(percentile.x1 - percentile.x0, 42.0, "{percentile:?}");
+    // Qt's hint is the advance of "100 " + 24; the host face's advance is
+    // 1 px wider than the Sans 9pt capture's.
+    let width = percentile.x1 - percentile.x0;
+    assert!((48.0..=49.0).contains(&width), "{percentile:?}");
 }
 
 /// Laid out in silx's 352 x 499 client area, the content keeps the 10 px
