@@ -81,6 +81,11 @@ pub fn horizontal_advance(ctx: &egui::Context, font_id: &egui::FontId, text: &st
     q_round(natural_width(ctx, font_id, text).0)
 }
 
+/// `QFontMetricsF::horizontalAdvance(text)`.
+pub(crate) fn horizontal_advance_f(ctx: &egui::Context, font_id: &egui::FontId, text: &str) -> f32 {
+    natural_width(ctx, font_id, text).0
+}
+
 /// `QFontMetrics::boundingRect(rect, flags, text).width()`, the width `QLabel`,
 /// `QPushButton` and `QCheckBox` size their text with: the float advance, plus
 /// how far the last glyph's pixel bitmap reaches past its rounded advance,
