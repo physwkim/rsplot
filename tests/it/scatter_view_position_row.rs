@@ -44,13 +44,15 @@ fn pixels(panel_fill: u8) -> (u32, u32, impl Fn(u32, u32) -> [u8; 3]) {
 #[test]
 fn the_position_row_is_window_grey_with_nothing_at_its_right_end() {
     let (w, h, at) = pixels(239);
-    // Right end of the row, inside the harness margin.
+    // Right end of the row, inside the harness margin; the row is 14 px high,
+    // sampled on its top pixel row above the glyphs
+    // (Ubuntu-Light at 13 ppem).
     assert_eq!(at(w - 8 - 5, h - 8 - 8), [239; 3]);
-    assert_eq!(at(w - 8 - 200, h - 8 - 16), [239; 3]);
+    assert_eq!(at(w - 8 - 200, h - 8 - 13), [239; 3]);
 }
 
 #[test]
 fn the_position_row_fill_is_the_visuals_panel_fill() {
     let (w, h, at) = pixels(100);
-    assert_eq!(at(w - 8 - 200, h - 8 - 16), [100; 3]);
+    assert_eq!(at(w - 8 - 200, h - 8 - 13), [100; 3]);
 }

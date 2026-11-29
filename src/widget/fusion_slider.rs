@@ -242,12 +242,41 @@ impl<N: Numeric> Widget for FusionSlider<'_, N> {
     }
 }
 
+/// The groove's filled part: its outline and the rows (offset from the groove
+/// top) painted inside it. Measured from `QSlider` in Fusion, enabled and
+/// disabled: the disabled highlight is a pure grey and the handle is unchanged.
+fn fill_colors(enabled: bool) -> (Color32, [(f32, Color32); 5]) {
+    let rgb = Color32::from_rgb;
+    if enabled {
+        (
+            rgb(59, 143, 195),
+            [
+                (1.0, rgb(103, 136, 156)),
+                (2.0, rgb(55, 133, 182)),
+                (3.0, rgb(67, 163, 224)),
+                (4.0, rgb(69, 169, 232)),
+                (6.0, rgb(136, 169, 190)),
+            ],
+        )
+    } else {
+        (
+            rgb(148, 148, 148),
+            [
+                (1.0, rgb(138, 138, 138)),
+                (2.0, rgb(137, 137, 137)),
+                (3.0, rgb(168, 168, 168)),
+                (4.0, rgb(175, 175, 175)),
+                (6.0, rgb(171, 171, 171)),
+            ],
+        )
+    }
+}
+
 /// The groove, ticks and handle, with greys scaled from the panel colour
 /// (Fusion's `darker`/`lighter` of the window colour; values are for 239).
 fn paint(ui: &Ui, f: &Frame, len: f32, cross: Cross, frac: f64, ticks: &[f32]) {
     let bg = ui.visuals().panel_fill;
     let g = |v: u32| scaled(bg, v, 239);
-    let rgb = Color32::from_rgb;
     let painter = ui.painter();
     let fill = |x0: f32, y0: f32, x1: f32, y1: f32, color: Color32| {
         painter.rect_filled(f.rect(x0, y0, x1, y1), 0.0, color);
@@ -267,14 +296,9 @@ fn paint(ui: &Ui, f: &Frame, len: f32, cross: Cross, frac: f64, ticks: &[f32]) {
     }
     // Filled to the handle's centre, the handle covers the rest.
     let centre = handle_x + HANDLE / 2.0;
-    let filled = bar(centre, rgb(59, 143, 195));
-    for (row, c) in [
-        (1.0, rgb(103, 136, 156)),
-        (2.0, rgb(55, 133, 182)),
-        (3.0, rgb(67, 163, 224)),
-        (4.0, rgb(69, 169, 232)),
-        (6.0, rgb(136, 169, 190)),
-    ] {
+    let (outline, rows) = fill_colors(ui.is_enabled());
+    let filled = bar(centre, outline);
+    for (row, c) in rows {
         filled.rect_filled(f.rect(2.0, gy + row, len - 2.0, gy + row + 1.0), 0.0, c);
     }
 
@@ -365,6 +389,18 @@ mod tests {
         assert_eq!(handle_offset(0.0, 150.0), 0.0);
         assert_eq!(handle_offset(0.5, 150.0), 68.0);
         assert_eq!(handle_offset(1.0, 150.0), 135.0);
+    }
+
+    /// Measured from a disabled Fusion `QSlider` (84 and 150 px, values 0, 50
+    /// and 98): no blue left of the handle, the fill rows are greys.
+    #[test]
+    fn a_disabled_slider_fills_with_grey_not_the_highlight() {
+        let (outline, rows) = fill_colors(false);
+        for c in std::iter::once(outline).chain(rows.map(|(_, c)| c)) {
+            assert!(c.r() == c.g() && c.g() == c.b(), "{c:?} is not grey");
+        }
+        assert_ne!(fill_colors(false), fill_colors(true));
+        assert_eq!(rows[3].1, Color32::from_gray(0xaf));
     }
 
     /// Measured ticks of a 0..100 slider with the default interval (the page
