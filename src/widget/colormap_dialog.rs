@@ -2,7 +2,7 @@ use crate::core::backend::ItemHandle;
 use crate::core::colormap::{AutoscaleMode, Colormap, ColormapName, Normalization};
 use crate::core::histogram::compute_histogram;
 use crate::core::marker::{Marker, MarkerConstraint, MarkerFilter};
-use crate::core::plot::{DataMargins, DataRange, Plot};
+use crate::core::plot::{BackendLook, DataMargins, DataRange, Plot};
 use crate::core::transform::Scale;
 use crate::core::triangles::Triangles;
 use crate::widget::high_level::{ImageGeometry, Plot2D};
@@ -512,7 +512,11 @@ impl Default for ColormapDialog {
             selecting: false,
             saturation_drag: None,
             dragging: None,
-            histogram_plot: Plot::new(internal_plot_id()),
+            histogram_plot: {
+                let mut plot = Plot::new(internal_plot_id());
+                plot.look = BackendLook::Matplotlib;
+                plot
+            },
             #[cfg(test)]
             histogram_area: egui::Rect::NOTHING,
             histogram_height_px: 200.0,
@@ -2431,6 +2435,14 @@ mod tests {
         assert!(
             histogram_strip_triangles(&lut, Normalization::Linear, 2.0, 5.0, 5.0, 200.0).is_none()
         );
+    }
+
+    /// silx's `_ColormapHistogram` is a default-backend (matplotlib) PlotWidget.
+    #[test]
+    fn the_histogram_plot_is_drawn_by_the_matplotlib_look() {
+        let d = ColormapDialog::new();
+        assert_eq!(d.histogram_plot.look, BackendLook::Matplotlib);
+        assert_eq!(Plot::new(internal_plot_id()).look, BackendLook::OpenGl);
     }
 
     #[test]

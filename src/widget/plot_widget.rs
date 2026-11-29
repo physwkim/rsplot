@@ -900,6 +900,7 @@ impl<'a> PlotView<'a> {
                 lines: plot.lines(),
                 markers: &plot.markers,
                 rois: &plot.rois,
+                look: plot.look,
             },
             plot.roi_color,
             &style,
