@@ -692,8 +692,9 @@ fn play_split_button(ui: &mut egui::Ui, playing: bool) -> (egui::Response, egui:
     let (arrow_rect, arrow) =
         ui.allocate_exact_size(egui::vec2(PLAY_ARROW_WIDTH, size.y), egui::Sense::click());
     ui.spacing_mut().item_spacing.x = spacing;
-    let button = button.on_hover_text("Display dataset movie.");
-    let arrow = arrow.on_hover_text("");
+    let tip = "Display dataset movie.";
+    let button = button.on_hover_text(tip);
+    let arrow = arrow.on_hover_text(tip);
     button.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::WidgetType::Button,
@@ -2352,6 +2353,25 @@ mod tests {
         h.get_by_label("Display dataset movie.").click();
         h.run();
         assert!(h.state().playing);
+    }
+
+    /// silx's tool tip is the whole `QToolButton`'s, its menu arrow included
+    /// (`FrameBrowser.py:333`).
+    #[test]
+    fn the_play_arrow_shows_the_play_buttons_tooltip() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, play: &mut PlayState| {
+                let _ = navigation_toolbar_ui(ui, 0, 3, play);
+                ui.add_space(100.0);
+            },
+            PlayState::default(),
+        );
+        h.run();
+        h.get_by_label("Play options").hover();
+        h.run_steps(8);
+        let tip = "Display dataset movie.";
+        assert_eq!(h.query_all_by_label(tip).count(), 2);
     }
 
     /// silx puts the spin boxes in the play button's `QMenu`
