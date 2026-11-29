@@ -1067,7 +1067,9 @@ pub fn draw_labels(
     // the Y label's edge sits `3 * left // 4` left of it and the y2 label's
     // `3 * right // 4` right of it.
     let x_label_offset = ((full.bottom() - area.bottom()) as i32).div_euclid(2) as f32;
-    let y_label_x = area.left() + (-3 * (area.left() - full.left()) as i32).div_euclid(4) as f32;
+    // The left axis runs half a device pixel outside the data area.
+    let y_axis_x = area.left() - 0.5 / painter.ctx().pixels_per_point();
+    let y_label_x = y_axis_x + (-3 * (area.left() - full.left()) as i32).div_euclid(4) as f32;
     let y2_label_x = area.right() + (3 * (full.right() - area.right()) as i32).div_euclid(4) as f32;
     if let Some(t) = labels.x {
         let galley = elided_singleline(painter, t, label_font.clone(), style.text, h_max);
@@ -3636,6 +3638,34 @@ mod tests {
             .collect();
         assert!(texts.len() >= 10, "{} texts", texts.len());
         texts
+    }
+
+    /// silx's left axis runs at `margins.left - 0.5` and the Y title's quad
+    /// ends on `int()` of that x plus `-3 * left // 4`
+    /// (`GLPlotFrame.py:596,910`, `_PlotAxis.getVerticesAndLabels`).
+    #[test]
+    fn y_title_hangs_from_the_half_pixel_left_axis() {
+        let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, 600.0));
+        let area = Rect::from_min_max(pos2(100.0, 60.0), pos2(700.0, 500.0));
+        let ctx = egui::Context::default();
+        let style = Style::new(Color32::WHITE, Color32::from_gray(27), None);
+        let labels = Labels {
+            y: Some("Rows"),
+            ..Default::default()
+        };
+        let mut right = None;
+        for _ in 0..3 {
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                draw_labels(ui.painter(), full, area, &labels, false, &style);
+            });
+            right = out.shapes.into_iter().find_map(|s| match s.shape {
+                egui::epaint::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => {
+                    Some(m.calc_bounds().right())
+                }
+                _ => None,
+            });
+        }
+        assert_eq!(right, Some(100.0 - 75.0 - 1.0));
     }
 
     /// silx puts the main title bottom-aligned 5 px above the frame line
