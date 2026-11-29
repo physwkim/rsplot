@@ -449,11 +449,12 @@ fn delete_button_rect(cell: egui::Rect) -> egui::Rect {
     )
 }
 
-/// A header section's text in a cell `width` wide, clipped at the section
-/// edge without an ellipsis, as Qt's `QHeaderView` draws it. The section is
-/// the font height between two `HEADER_MARGIN`s, its last pixel the header's
-/// bottom line; the text starts a `HEADER_MARGIN` into the section, its
-/// baseline the font ascent below the top margin.
+/// A header section's text in a cell `width` wide, as Qt's `QHeaderView`
+/// draws it. The section is the font height between two `HEADER_MARGIN`s,
+/// its last pixel the header's bottom line; the text starts a
+/// `HEADER_MARGIN` into the section, its baseline the font ascent below the
+/// top margin, clipped without an ellipsis to `SE_HeaderLabel`, the section
+/// less a `HEADER_MARGIN` on every side.
 fn header_cell(ui: &mut egui::Ui, text: &str, width: f32) -> egui::Response {
     let color = ui.visuals().text_color();
     let font = egui::TextStyle::Body.resolve(ui.style());
@@ -464,13 +465,11 @@ fn header_cell(ui: &mut egui::Ui, text: &str, width: f32) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), text));
-    let section = rect.with_max_x(rect.max.x + GRID_LINE_WIDTH);
+    let section = egui::Rect::from_min_max(rect.min, rect.max + egui::Vec2::splat(GRID_LINE_WIDTH));
     let top = rect.min.y + HEADER_MARGIN + ascent - galley_baseline(&galley, ascent);
-    ui.painter().with_clip_rect(section).galley(
-        egui::pos2(rect.min.x + HEADER_MARGIN, top),
-        galley,
-        color,
-    );
+    ui.painter()
+        .with_clip_rect(section.shrink(HEADER_MARGIN))
+        .galley(egui::pos2(rect.min.x + HEADER_MARGIN, top), galley, color);
     response
 }
 
@@ -1963,6 +1962,19 @@ mod tests {
         ctx: &egui::Context,
         visuals: egui::Visuals,
     ) -> Vec<egui::Shape> {
+        table_clipped_shapes_in(width, rois, ctx, visuals)
+            .into_iter()
+            .map(|(_, shape)| shape)
+            .collect()
+    }
+
+    /// [`table_shapes_in`], each shape with its clip rect.
+    fn table_clipped_shapes_in(
+        width: f32,
+        rois: usize,
+        ctx: &egui::Context,
+        visuals: egui::Visuals,
+    ) -> Vec<(egui::Rect, egui::Shape)> {
         let mut plot = test_plot();
         for _ in 0..rois {
             plot.add_roi(Roi::Rect {
@@ -1980,15 +1992,15 @@ mod tests {
         };
         let mut out = ctx.run_ui(input, |ui| RegionOfInterestTableWidget::ui(ui, &mut plot));
         out.textures_delta.clear();
-        fn flatten(shape: egui::Shape, out: &mut Vec<egui::Shape>) {
+        fn flatten(clip: egui::Rect, shape: egui::Shape, out: &mut Vec<(egui::Rect, egui::Shape)>) {
             match shape {
-                egui::Shape::Vec(shapes) => shapes.into_iter().for_each(|s| flatten(s, out)),
-                other => out.push(other),
+                egui::Shape::Vec(shapes) => shapes.into_iter().for_each(|s| flatten(clip, s, out)),
+                other => out.push((clip, other)),
             }
         }
         let mut flat = Vec::new();
         for clipped in out.shapes {
-            flatten(clipped.shape, &mut flat);
+            flatten(clipped.clip_rect, clipped.shape, &mut flat);
         }
         flat
     }
@@ -2479,6 +2491,45 @@ mod tests {
             .strip_suffix('…')
             .unwrap_or_else(|| panic!("{shown:?} is not elided"));
         assert!(kept.ends_with(' '), "{shown:?}");
+    }
+
+    /// Qt clips a header's overflowing text to its label rect, the section
+    /// less `PM_HeaderMargin` on each side, so the section's grid line stays
+    /// clear (silx: 'Coordinates' shows as 'Coordinate' in its 66 px
+    /// section).
+    #[test]
+    fn header_text_is_clipped_to_the_qt_label_rect() {
+        let shapes = table_clipped_shapes_in(
+            310.0,
+            1,
+            &egui::Context::default(),
+            crate::widget::palette::fusion_visuals(),
+        );
+        let (clip, width) = shapes
+            .iter()
+            .find_map(|(clip, s)| match s {
+                egui::Shape::Text(t) if t.galley.text() == "Coordinates" => {
+                    Some((*clip, t.galley.size().x))
+                }
+                _ => None,
+            })
+            .expect("Coordinates header");
+        let mut sections: Vec<f32> = shapes
+            .iter()
+            .filter_map(|(_, s)| match s {
+                egui::Shape::LineSegment { points, stroke }
+                    if stroke.color == fusion_grid() && points[0].x == points[1].x =>
+                {
+                    Some(points[0].x + GRID_LINE_WIDTH / 2.0)
+                }
+                _ => None,
+            })
+            .collect();
+        sections.sort_by(f32::total_cmp);
+        sections.dedup();
+        let end = sections[3];
+        assert!(width > clip.width(), "{clip:?} {width}");
+        assert_eq!(clip.max.x, end - HEADER_MARGIN, "{sections:?}");
     }
 
     #[test]
