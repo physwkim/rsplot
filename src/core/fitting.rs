@@ -3442,6 +3442,8 @@ pub fn fit_peak_constrained(
 
 /// Outcome of a fit over a [`Background`] theory ([`fit_peak_with_background`],
 /// [`fit_multi_gaussian_with_background`]).
+///
+/// [`Background`]: crate::core::background::Background
 #[derive(Debug, Clone)]
 pub struct BackgroundPeakFit {
     /// The combined fit. Its parameter vector (and names, covariance and
@@ -3589,6 +3591,8 @@ where
 /// Returns `None` on length mismatch, empty input, or when the fit fails.
 ///
 /// [`Background`]: crate::core::background::Background
+/// [`Background::param_names`]: crate::core::background::Background::param_names
+/// [`Background::None`]: crate::core::background::Background::None
 pub fn fit_peak_with_background(
     model: PeakModel,
     background: crate::core::background::BackgroundSetup<'_>,

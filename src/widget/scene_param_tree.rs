@@ -8,6 +8,7 @@
 //! written when a widget reports a change, so an idle panel leaves
 //! [`SceneTree::revision`] alone.
 
+use crate::widget::palette::FusionEnabled;
 use egui::collapsing_header::CollapsingState;
 use egui::{Color32, ComboBox, DragValue, Ui};
 
@@ -839,7 +840,7 @@ fn marker_widgets(
                 ui.selectable_value(marker, m, n);
             }
         });
-    ui.add_enabled_ui(size_enabled, |ui| {
+    ui.fusion_enabled_ui(size_enabled, |ui| {
         let range = 1..=MAX_MARKER_SIZE as i32;
         if let Some(v) = commit_slider(ui, id, "Marker size", *size as i32, range) {
             *size = v as f32;
@@ -895,10 +896,10 @@ fn scatter2d_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
         });
     ui.checkbox(&mut height, "Height map");
     colormap_rows(ui, tree, id);
-    ui.add_enabled_ui(symbol_on, |ui| {
+    ui.fusion_enabled_ui(symbol_on, |ui| {
         marker_widgets(ui, id, &mut marker, &mut size, true)
     });
-    ui.add_enabled_ui(width_on, |ui| {
+    ui.fusion_enabled_ui(width_on, |ui| {
         let range = 1..=MAX_LINE_WIDTH as i32;
         if let Some(v) = commit_slider(ui, id, "Line width", width as i32, range) {
             width = v as f32;
@@ -1082,7 +1083,7 @@ fn colormap_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
             let _ = cm.set_normalization(chosen);
         }
 
-        ui.add_enabled_ui(cm.normalization == Normalization::Gamma, |ui| {
+        ui.fusion_enabled_ui(cm.normalization == Normalization::Gamma, |ui| {
             let mut gamma = cm.gamma;
             ui.horizontal(|ui| {
                 ui.label("Gamma");
@@ -1117,7 +1118,7 @@ fn colormap_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
                     "Colormap {} bound:\nCheck to set bound manually, uncheck for autoscale",
                     name.to_lowercase()
                 ));
-                ui.add_enabled(*set, DragValue::new(value).speed(0.01));
+                ui.fusion_enabled(*set, DragValue::new(value).speed(0.01));
             });
         }
         let bounds = (lo_set.then_some(lo), hi_set.then_some(hi));

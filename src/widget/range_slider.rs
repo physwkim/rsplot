@@ -645,6 +645,7 @@ impl RangeSlider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::widget::palette::FusionEnabled;
 
     #[test]
     fn groove_pixmap_from_profile_colours_one_pixel_per_value() {
@@ -684,7 +685,7 @@ mod tests {
             let mut s = RangeSlider::new();
             s.set_groove_pixmap_from_profile(Some(&[0.0, 1.0, 2.0, 3.0]), None);
             let mut harness = egui_kittest::Harness::new_ui(|ui| {
-                ui.add_enabled_ui(enabled, |ui| s.show(ui));
+                ui.fusion_enabled_ui(enabled, |ui| s.show(ui));
             });
             harness.run();
             drop(harness);
@@ -861,7 +862,7 @@ mod tests {
             };
             let mut s = RangeSlider::new();
             let mut out = ctx.run_ui(input, |ui| {
-                ui.add_enabled_ui(enabled, |ui| {
+                ui.fusion_enabled_ui(enabled, |ui| {
                     s.show(ui);
                 });
             });

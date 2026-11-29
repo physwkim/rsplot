@@ -11,6 +11,7 @@
 //! [`PlotWidget`](crate::PlotWidget) performs the print / save (the same
 //! single-owner pattern as the plot context menu and the colorbar drag).
 
+use crate::widget::palette::FusionEnabled;
 use egui::{Rect, pos2, vec2};
 
 /// Units of a [`PrintGeometry`] (silx `units`: "page", "inch"/"inches",
@@ -245,7 +246,7 @@ impl PrintDialog {
             ui.horizontal(|ui| {
                 let can_print = !self.printer_names.is_empty();
                 if ui
-                    .add_enabled(can_print, egui::Button::new("Print"))
+                    .fusion_enabled(can_print, egui::Button::new("Print"))
                     .clicked()
                     && let Some(name) = self.printer_names.get(self.selected)
                 {

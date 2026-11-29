@@ -23,6 +23,7 @@
 
 use crate::core::scene3d::mat4::Vec3;
 use crate::render::gpu_scene3d::ImageInterpolation;
+use crate::widget::palette::FusionEnabled;
 use crate::widget::scene_param_tree::colour_dialog_button;
 use egui::Color32;
 
@@ -335,7 +336,7 @@ impl ScalarFieldProperties {
             let cm = view.cut_plane().colormap();
             (cm.vmin, cm.vmax)
         };
-        ui.add_enabled_ui(!auto, |ui| {
+        ui.fusion_enabled_ui(!auto, |ui| {
             let r_min = ui
                 .horizontal(|ui| {
                     ui.label("Min");

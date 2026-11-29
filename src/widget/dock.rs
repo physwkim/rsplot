@@ -6,7 +6,7 @@ use egui::{Color32, Id, Margin, Pos2, Rect, Sense, Shape, Ui, UiBuilder, vec2};
 /// Width of the splitter handle between the dock and the central widget.
 pub(crate) const HANDLE: f32 = 6.0;
 /// Height of the title bar, up to where the dock's contents start.
-pub(crate) const TITLE_BAR: f32 = 21.0;
+pub(crate) const TITLE_BAR: f32 = 22.0;
 /// Width of the dock's contents (silx `QDockWidget` of the mask tools).
 pub(crate) const CONTENT: f32 = 230.0;
 
@@ -15,8 +15,10 @@ const BOTTOM_CONTENT: f32 = 260.0;
 
 /// Where a dock sits (`Qt.RightDockWidgetArea` / `Qt.BottomDockWidgetArea`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DockSide {
+pub enum DockSide {
+    /// Beside the central widget.
     Right,
+    /// Below the central widget.
     Bottom,
 }
 
@@ -34,14 +36,28 @@ impl DockSide {
 
 /// What the user did to the title bar this frame.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct DockResponse {
-    pub(crate) close_clicked: bool,
+pub struct DockResponse {
+    /// The title bar's close button was clicked; hiding the dock is the host's job.
+    pub close_clicked: bool,
 }
 
-/// Show `add_contents` in a dock titled `title` on `side` (`None`: chosen by
-/// [`DockSide::for_central`] the first time and kept). Drawn before the
-/// central widget, which gets the space that is left.
-pub(crate) fn dock_widget(
+/// Show `add_contents` in silx's `QDockWidget` frame: title bar with its close
+/// button, splitter handle and contents margins. `side` of `None` picks the
+/// right side when the free area is wider than 1.25 times its height, else the
+/// bottom, the first time and keeps it. Call it before the central widget,
+/// which gets the space that is left.
+///
+/// ```no_run
+/// # use rsplot::{Plot2D, widget::dock::dock_widget, widget::roi_manager::RoiManagerWidget};
+/// # fn host(ui: &mut rsplot::egui::Ui, plot: &mut Plot2D, rois: &mut RoiManagerWidget, open: &mut bool) {
+/// if *open {
+///     let id = rsplot::egui::Id::new("roi_dock");
+///     let response = dock_widget(ui, id, "ROI", None, |ui| rois.ui(ui, plot));
+///     *open = !response.close_clicked;
+/// }
+/// # }
+/// ```
+pub fn dock_widget(
     ui: &mut Ui,
     id: Id,
     title: &str,

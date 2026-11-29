@@ -15,11 +15,22 @@
 
 use egui::{Align, Layout, Ui};
 
+/// A form row `height` px high, as a `QFormLayout` row is as tall as its
+/// tallest field: [`cell`]s in it (the caption) take that whole height and
+/// centre their content in it, as a `QLabel` does.
+pub fn row<R>(ui: &mut Ui, height: f32, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.horizontal(|ui| {
+        ui.set_min_height(height);
+        add_contents(ui)
+    })
+    .inner
+}
+
 /// A fixed-width, left-aligned, vertically centered cell: the generic column
 /// building block ([`label`] is `cell` holding a `ui.label`). Content wider
 /// than `width` widens the cell rather than truncating.
 pub fn cell<R>(ui: &mut Ui, width: f32, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
-    let h = ui.spacing().interact_size.y;
+    let h = ui.spacing().interact_size.y.max(ui.min_rect().height());
     ui.allocate_ui_with_layout(
         egui::vec2(width, h),
         Layout::left_to_right(Align::Center),
