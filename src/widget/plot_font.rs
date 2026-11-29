@@ -8,7 +8,11 @@ use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
 use egui::{Context, FontData, FontFamily, FontId};
 
 const FAMILY_NAME: &str = "rsplot-dejavu-sans";
-const BOLD_FAMILY_NAME: &str = "rsplot-dejavu-sans-bold";
+/// Name of the font family drawing Qt-style bold labels (`<b>` in silx's
+/// `PositionInfo`, the mask tools). A host that defines this family in its own
+/// `FontDefinitions` (its desktop bold font) is used as is; otherwise rsplot
+/// registers its bundled DejaVu Sans Bold under it.
+pub const BOLD_FAMILY_NAME: &str = "rsplot-bold";
 const DEJAVU_SANS_BOLD: &[u8] = include_bytes!("../../assets/fonts/DejaVuSans-Bold.ttf");
 pub(crate) const DEJAVU_SANS: &[u8] = include_bytes!("../../assets/fonts/DejaVuSans.ttf");
 
@@ -37,10 +41,12 @@ pub(crate) fn font_id(ctx: &Context, size: f32) -> FontId {
     if registered {
         return FontId::new(size, family());
     }
-    for (name, data, family) in [
+    let host_bold = ctx.fonts(|f| f.families().contains(&bold_family()));
+    let bundled = [
         (FAMILY_NAME, DEJAVU_SANS, family()),
         (BOLD_FAMILY_NAME, DEJAVU_SANS_BOLD, bold_family()),
-    ] {
+    ];
+    for (name, data, family) in bundled.into_iter().take(if host_bold { 1 } else { 2 }) {
         ctx.add_font(FontInsert::new(
             name,
             FontData::from_static(data),
@@ -62,5 +68,61 @@ pub(crate) fn bold_font_id(ctx: &Context, size: f32) -> FontId {
         FontId::new(size, bold_family())
     } else {
         regular
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_util::HeadlessRun;
+
+    fn width(ctx: &Context, font: FontId) -> f32 {
+        let mut w = 0.0;
+        for _ in 0..3 {
+            ctx.run_headless(egui::RawInput::default(), |ui| {
+                w = ui
+                    .painter()
+                    .layout_no_wrap("XXXXXXXX".into(), font.clone(), egui::Color32::BLACK)
+                    .size()
+                    .x;
+            });
+        }
+        w
+    }
+
+    fn settled(ctx: &Context) -> (f32, f32) {
+        for _ in 0..3 {
+            ctx.run_headless(egui::RawInput::default(), |ui| {
+                font_id(ui.ctx(), 12.0);
+            });
+        }
+        (
+            width(ctx, bold_font_id(ctx, 12.0)),
+            width(ctx, font_id(ctx, 12.0)),
+        )
+    }
+
+    #[test]
+    fn the_bundled_bold_is_registered_when_the_host_defines_none() {
+        let ctx = Context::default();
+        let (bold, regular) = settled(&ctx);
+        assert!(bold > regular + 1.0, "{bold} vs {regular}");
+    }
+
+    #[test]
+    fn a_host_defined_bold_family_is_used_as_is() {
+        let ctx = Context::default();
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data.insert(
+            "host-bold".into(),
+            FontData::from_static(DEJAVU_SANS).into(),
+        );
+        defs.families
+            .insert(bold_family(), vec!["host-bold".into()]);
+        ctx.set_fonts(defs);
+        // Regular DejaVu stands in for the host's bold: same advance as the
+        // plot family, narrower than the bundled DejaVu Bold.
+        let (bold, regular) = settled(&ctx);
+        assert!((bold - regular).abs() < 0.01, "{bold} vs {regular}");
     }
 }
