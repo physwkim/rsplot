@@ -632,13 +632,13 @@ impl RadarView {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, BACKGROUND);
 
-        // Qt snaps the item's corners to whole device pixels (the view translation
-        // is an int and the pens are not antialiased) and centres the pen on them.
+        // The view translation is a whole number of pixels and the pens are not
+        // antialiased: Qt rounds the item corners to pixels and centres the pen on them.
         let snapped = |r: &DataRect| {
             let r = mapping.data_rect_to_widget(r);
             Rect::from_min_max(
-                pos2(r.min.x.floor(), r.min.y.floor()),
-                pos2(r.max.x.floor(), r.max.y.floor()),
+                pos2(r.min.x.round(), r.min.y.round()),
+                pos2(r.max.x.round(), r.max.y.round()),
             )
         };
         let data_px = snapped(&self.data_extent);
@@ -802,8 +802,8 @@ mod tests {
         let m = view.mapping(view.rect());
         let want = m.data_rect_to_widget(&view.viewport);
         let snapped = Rect::from_min_max(
-            pos2(want.min.x.floor(), want.min.y.floor()),
-            pos2(want.max.x.floor(), want.max.y.floor()),
+            pos2(want.min.x.round(), want.min.y.round()),
+            pos2(want.max.x.round(), want.max.y.round()),
         );
         assert_eq!(outline.rect, snapped);
         assert_eq!(outline.stroke_kind, egui::StrokeKind::Middle);
