@@ -189,11 +189,6 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
     let outline = egui::Stroke::new(1.0, icons::scaled(bg, 100, 140));
     let font = egui::TextStyle::Button.resolve(ui.style());
     let label = qt_font_metrics::text_width(ui.ctx(), &font, title);
-    let galley = ui.painter().layout_no_wrap(
-        title.to_owned(),
-        qt_font_metrics::text_font(ui.ctx(), &font),
-        ui.visuals().text_color(),
-    );
     // `QTabBar::tabSizeHint` (`qtabbar.cpp:1640`) is the font height plus
     // `PM_TabBarTabVSpace` (`qfusionstyle.cpp:2618`); the last of those rows
     // lies under the pane.
@@ -229,8 +224,10 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
     ui.painter()
         .rect_stroke(rect, top_round, outline, egui::StrokeKind::Inside);
     // `SE_TabBarTabText` is the tab less 6 px above and below.
+    let color = ui.visuals().text_color();
+    let (text_x, galley) = icons::centred_line(ui.ctx(), rect.x_range(), title, &font, color);
     let text_pos = egui::pos2(
-        rect.center().x - galley.size().x / 2.0,
+        text_x,
         rect.top() + 6.0 + qt_font_metrics::galley_shift(ui.ctx(), &font),
     );
     ui.painter()
@@ -703,16 +700,21 @@ fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
         // QHeaderView's default alignment is `Qt::AlignCenter`.
         table_cell_inset(ui, c + 1, HEADER_HEIGHT, true, 0.0, |ui| {
             let cell = ui.max_rect();
-            let galley = ui.painter().layout_no_wrap(
-                label.to_owned(),
-                qt_font_metrics::text_font(ui.ctx(), &egui::TextStyle::Body.resolve(ui.style())),
-                ui.visuals().text_color(),
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let color = ui.visuals().text_color();
+            let (x, galley) = icons::centred_line(ui.ctx(), cell.x_range(), label, &font, color);
+            let size = egui::vec2(
+                qt_font_metrics::horizontal_advance(ui.ctx(), &font, label),
+                galley.size().y,
             );
-            let text = egui::Rect::from_center_size(cell.center(), galley.size());
-            let response = ui.put(
-                text,
-                egui::Label::new(galley).wrap_mode(egui::TextWrapMode::Extend),
+            let response = ui.allocate_rect(
+                egui::Rect::from_center_size(cell.center(), size),
+                egui::Sense::hover(),
             );
+            response
+                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
+            let pos = egui::pos2(x, cell.center().y - galley.size().y / 2.0);
+            ui.painter().galley(pos, galley, color);
             response.on_hover_text(tip);
         });
     }
@@ -2971,6 +2973,99 @@ mod tests {
                 PARAMETER_HEADERS[c].0
             );
             left += width;
+        }
+    }
+
+    /// The tab's and the header sections' captions are centred as
+    /// `drawText` centres them: [`icons::centred_line`], measured as in
+    /// `a_push_button_label_starts_at_the_quarter_pixel_below_its_centre`.
+    #[test]
+    fn the_tab_and_header_captions_start_at_the_quarter_pixel_below_their_centre() {
+        use egui_kittest::kittest::Queryable;
+        // The ink's centroid x in device pixels inside `area`.
+        fn centroid(h: &mut egui_kittest::Harness<'_>, ppp: f32, area: egui::Rect) -> f32 {
+            let img = h.render().expect("headless wgpu render");
+            let grey = |x: u32, y: u32| {
+                let p = img.get_pixel(x, y);
+                let a = f64::from(p[3]);
+                (f64::from(p[0]) * a + 239.0 * (255.0 - a)) / 255.0
+            };
+            let px = |v: f32| (v * ppp) as u32;
+            let (mut ink, mut moment) = (0.0_f64, 0.0_f64);
+            for y in px(area.top())..px(area.bottom()) {
+                let fill = grey(px(area.left()), y);
+                for x in px(area.left())..px(area.right()) {
+                    let dark = (fill - grey(x, y)).max(0.0);
+                    ink += dark;
+                    moment += dark * f64::from(x);
+                }
+            }
+            (moment / ink) as f32
+        }
+        for ppp in [1.0_f32, 2.0] {
+            let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+            fit.borrow_mut().set_open(true);
+            let host = fit.clone();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(429.0, 393.0))
+                .with_pixels_per_point(ppp)
+                .wgpu()
+                .build_ui(move |ui| {
+                    ui.ctx()
+                        .set_visuals(crate::widget::palette::fusion_visuals());
+                    let rect =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
+                    let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                    host.borrow_mut().ui(&mut client);
+                });
+            h.run();
+            let tab = h
+                .get_all_by_role(egui::accesskit::Role::Tab)
+                .map(|n| n.rect())
+                .next()
+                .expect("the Fit tab");
+            // (caption, section left, section width, its text rows)
+            let rows = tab.y_range().shrink(3.0);
+            let mut sections = vec![("Fit", tab.min.x, tab.width(), rows)];
+            let mut left = tab.min.x + 2.0 + 1.0 + COLUMN_WIDTHS[0];
+            for &c in &TABLE_COLUMNS {
+                let label = PARAMETER_HEADERS[c].0;
+                let rows = h.get_by_label(label).rect().y_range();
+                sections.push((label, left, COLUMN_WIDTHS[c + 1], rows));
+                left += COLUMN_WIDTHS[c + 1];
+            }
+            // The later sections lie past the viewport.
+            sections.retain(|(_, left, width, _)| left + width <= 429.0);
+            assert!(sections.len() > 3, "{sections:?}");
+            for (text, left, width, rows) in sections {
+                let area = egui::Rect::from_x_y_ranges(left + 1.0..=left + width - 2.0, rows);
+                let got = centroid(&mut h, ppp, area);
+                let advance = std::rc::Rc::new(std::cell::Cell::new(0.0));
+                let seen = advance.clone();
+                let mut plain = egui_kittest::Harness::builder()
+                    .with_size(egui::vec2(160.0, 45.0))
+                    .with_pixels_per_point(ppp)
+                    .wgpu()
+                    .build_ui(move |ui| {
+                        ui.ctx()
+                            .set_visuals(crate::widget::palette::fusion_visuals());
+                        let font = egui::TextStyle::Body.resolve(ui.style());
+                        seen.set(qt_font_metrics::horizontal_advance_f(ui.ctx(), &font, text));
+                        let font = qt_font_metrics::text_font(ui.ctx(), &font);
+                        let galley =
+                            ui.painter()
+                                .layout_no_wrap(text.into(), font, egui::Color32::BLACK);
+                        ui.painter()
+                            .galley(egui::pos2(20.0, 15.0), galley, egui::Color32::BLACK);
+                    });
+                plain.run();
+                let band =
+                    egui::Rect::from_min_max(egui::pos2(13.0, 14.0), egui::pos2(150.0, 33.0));
+                let whole = centroid(&mut plain, ppp, band) - 20.0 * ppp;
+                let start = ((width - advance.get()) / 2.0 * ppp * 4.0).floor() / 4.0;
+                let off = got - left * ppp - start - whole;
+                assert!(off.abs() < 0.12, "{text} @{ppp}: {off}");
+            }
         }
     }
 

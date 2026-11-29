@@ -582,9 +582,8 @@ pub(crate) fn push_button_sized(
             },
         );
         // `CE_PushButtonLabel` centres an icon with the text's bounding width
-        // on whole pixels, but a lone label by its line's fractional advance
-        // (`qpainter.cpp:7460`), rasterized at the quarter device pixel below.
-        let (text_x, leading) = if let Some(name) = icon {
+        // on whole pixels, but a lone label as any centred line.
+        let (text_x, galley) = if let Some(name) = icon {
             let x = rect.min.x + ((rect.width() - content) / 2.0).floor();
             let mode = if enabled {
                 IconMode::Normal
@@ -594,17 +593,12 @@ pub(crate) fn push_button_sized(
             let y = rect.min.y + ((rect.height() - ICON_PX) / 2.0).floor();
             let icon_rect = Rect::from_min_size(pos2(x, y), vec2(ICON_PX, ICON_PX));
             paint_icon(ui, icon_rect, name, mode);
-            (x + ICON_PX + ICON_GAP / 2.0, 0.0)
+            let font = crate::widget::qt_font_metrics::text_font(ui.ctx(), &font);
+            let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+            (x + ICON_PX + ICON_GAP / 2.0, galley)
         } else {
-            let line = crate::widget::qt_font_metrics::horizontal_advance_f(ui.ctx(), &font, text);
-            let quarters = 4.0 * ui.ctx().pixels_per_point();
-            let x = (((rect.width() - line) / 2.0) * quarters).floor() / quarters;
-            (rect.min.x + x.floor(), x - x.floor())
+            centred_line(ui.ctx(), rect.x_range(), text, &font, color)
         };
-        let mut job = egui::text::LayoutJob::default();
-        let font = crate::widget::qt_font_metrics::text_font(ui.ctx(), &font);
-        job.append(text, leading, egui::TextFormat::simple(font, color));
-        let galley = ui.fonts_mut(|f| f.layout_job(job));
         ui.painter().galley(
             pos2(text_x, rect.center().y - galley.size().y / 2.0),
             galley,
@@ -612,6 +606,28 @@ pub(crate) fn push_button_sized(
         );
     }
     response
+}
+
+/// One line centred across `span` as `QPainter::drawText` centres it: by its
+/// fractional advance (`qpainter.cpp:7460`), rasterized at the quarter device
+/// pixel below. `span` starts on a whole point; paint the galley at the
+/// returned x.
+pub(crate) fn centred_line(
+    ctx: &Context,
+    span: egui::Rangef,
+    text: &str,
+    font: &egui::FontId,
+    color: Color32,
+) -> (f32, std::sync::Arc<egui::Galley>) {
+    let advance = crate::widget::qt_font_metrics::horizontal_advance_f(ctx, font, text);
+    let quarters = 4.0 * ctx.pixels_per_point();
+    let x = (((span.span() - advance) / 2.0) * quarters).floor() / quarters;
+    // egui rounds a galley's position to pixels but not a section's leading
+    // space, which carries the fraction.
+    let mut job = egui::text::LayoutJob::default();
+    let font = crate::widget::qt_font_metrics::text_font(ctx, font);
+    job.append(text, x - x.floor(), egui::TextFormat::simple(font, color));
+    (span.min + x.floor(), ctx.fonts_mut(|f| f.layout_job(job)))
 }
 
 /// The shared button frame: size, hover/checked highlight, disabled mode and
