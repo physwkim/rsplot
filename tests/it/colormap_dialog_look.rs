@@ -956,3 +956,17 @@ fn the_min_max_captions_and_frames_follow_the_histogram_by_qts_spacing() {
     assert_eq!(ink as f64 - plot.y1, 9.0, "caption ink {ink} {plot:?}");
     assert_eq!(min.y0 - plot.y1, 23.0, "{min:?} {plot:?}");
 }
+
+/// silx's `_plotToolbar` is a 20 px column whose 16 px buttons sit 2 px in
+/// (capture: frames at x = 12 with the plot at x = 32).
+#[test]
+fn the_display_mode_buttons_sit_2_px_into_their_toolbar_column() {
+    let h = open_dialog();
+    let plot = histogram_plot_bounds(&h);
+    let range = h
+        .get_by_label_contains("Display the data range")
+        .accesskit_node()
+        .raw_bounds()
+        .unwrap();
+    assert_eq!(plot.x0 - range.x0, 20.0, "{range:?} {plot:?}");
+}

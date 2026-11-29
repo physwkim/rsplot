@@ -1091,31 +1091,36 @@ impl ColormapDialog {
                 // 2 px apart (`plotBoxLayout.setSpacing(2)`).
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    ui.vertical(|ui| {
-                        ui.set_min_width(20.0);
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        for (mode, icon, tooltip) in [
-                            (
-                                DisplayMode::Range,
-                                "colormap-range",
-                                "Display the data range within the colormap range. \
+                    // The 16 px buttons sit centred, 2 px in, in the 20 px column.
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(20.0, 0.0),
+                        egui::Layout::top_down(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_width(20.0);
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            for (mode, icon, tooltip) in [
+                                (
+                                    DisplayMode::Range,
+                                    "colormap-range",
+                                    "Display the data range within the colormap range. \
                                      A fast data processing have to be done.",
-                            ),
-                            (
-                                DisplayMode::Histogram,
-                                "colormap-histogram",
-                                "Display the data histogram within the colormap range. \
+                                ),
+                                (
+                                    DisplayMode::Histogram,
+                                    "colormap-histogram",
+                                    "Display the data histogram within the colormap range. \
                                      A slow data processing have to be done. ",
-                            ),
-                        ] {
-                            let checked = self.display_mode == mode;
-                            if icons::icon_button_sized(ui, icon, 8.0, checked, true, tooltip)
-                                .clicked()
-                            {
-                                self.display_mode = mode;
+                                ),
+                            ] {
+                                let checked = self.display_mode == mode;
+                                if icons::icon_button_sized(ui, icon, 8.0, checked, true, tooltip)
+                                    .clicked()
+                                {
+                                    self.display_mode = mode;
+                                }
                             }
-                        }
-                    });
+                        },
+                    );
                     changed |= self.draw_histogram_panel(ui);
                 });
             }
