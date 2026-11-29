@@ -315,9 +315,10 @@ fn blit_nearest(page: &mut [u8], pw: u32, ph: u32, it: &PagePlacement) {
 enum DragKind {
     /// Translating the whole item.
     Move,
-    /// Translating the item's title text.
+    /// Dragging the item's title: [`PageItem`]'s text, with the selected
+    /// items when it is a snapshot's.
     Title,
-    /// Translating the item's comment text.
+    /// Dragging the item's comment, as [`Self::Title`].
     Comment,
     /// Resizing from the bottom-right handle: the handle's total displacement
     /// since the press (silx `pos() - _point0`).
@@ -337,6 +338,138 @@ struct Editing {
     which: usize,
     /// The page point of the click that is still to place the caret.
     caret: Option<Pos2>,
+    /// The menu entry the text has yet to carry out.
+    action: Option<TextAction>,
+}
+
+impl Editing {
+    /// What a left press at page point `p` on `hit` focuses.
+    fn at(hit: &Option<(usize, DragKind)>, p: Pos2) -> Option<Self> {
+        let (item, which) = match hit {
+            Some((item, DragKind::Title)) => (*item, 0),
+            Some((item, DragKind::Comment)) => (*item, 1),
+            _ => return None,
+        };
+        let caret = Some(p);
+        Some(Self {
+            item,
+            which,
+            caret,
+            action: None,
+        })
+    }
+}
+
+/// `QWidgetTextControl::createStandardContextMenu` on a page text, `None` for
+/// its separators.
+const TEXT_MENU: [Option<(TextAction, &str, &str)>; 9] = [
+    Some((TextAction::Undo, "Undo", "Ctrl+Z")),
+    Some((TextAction::Redo, "Redo", "Ctrl+Y")),
+    None,
+    Some((TextAction::Cut, "Cut", "Ctrl+X")),
+    Some((TextAction::Copy, "Copy", "Ctrl+C")),
+    Some((TextAction::Paste, "Paste", "Ctrl+V")),
+    Some((TextAction::Delete, "Delete", "")),
+    None,
+    Some((TextAction::SelectAll, "Select All", "Ctrl+A")),
+];
+
+#[derive(Clone, Copy)]
+enum TextAction {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    Delete,
+    SelectAll,
+}
+
+/// The context menu of a page text, from the right press on it.
+struct TextMenu {
+    item: usize,
+    /// As [`Editing::which`].
+    which: usize,
+    /// The page point pressed.
+    at: Pos2,
+    /// Where on screen the menu opens, once the button is released.
+    screen: Pos2,
+    open: bool,
+}
+
+/// The `TextEdit` of the text being edited in the page `ui`.
+fn text_edit_id(ui: &egui::Ui) -> egui::Id {
+    ui.id().with("print_page_text")
+}
+
+/// A `TextEdit`'s selection and text, as its history holds them.
+type TextState = (egui::text::CCursorRange, String);
+
+/// Where an undo, or a `redo`, takes the text of `state`. egui's history also
+/// holds caret moves, which `QTextDocument`'s does not.
+fn history_step(
+    undoer: &mut egui::util::undoer::Undoer<TextState>,
+    mut state: TextState,
+    redo: bool,
+) -> Option<TextState> {
+    loop {
+        let next = if redo {
+            undoer.redo(&state)
+        } else {
+            undoer.undo(&state)
+        };
+        let next = next?.clone();
+        if next.1 != state.1 {
+            return Some(next);
+        }
+        state = next;
+    }
+}
+
+/// Carry out `action` on the focused `TextEdit` of `text`, as the input it
+/// knows where there is one.
+fn perform(ctx: &egui::Context, id: egui::Id, text: &mut String, action: TextAction) {
+    let key = |key, modifiers| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    let event = match action {
+        TextAction::Undo | TextAction::Redo => {
+            let Some(mut state) = egui::text_edit::TextEditState::load(ctx, id) else {
+                return;
+            };
+            let mut undoer = state.undoer();
+            let range = state.cursor.char_range().unwrap_or_default();
+            let redo = matches!(action, TextAction::Redo);
+            if let Some((range, to)) = history_step(&mut undoer, (range, text.clone()), redo) {
+                *text = to;
+                state.cursor.set_char_range(Some(range));
+                state.set_undoer(undoer);
+                state.store(ctx, id);
+            }
+            return;
+        }
+        TextAction::Cut => egui::Event::Cut,
+        TextAction::Copy => egui::Event::Copy,
+        TextAction::Delete => key(egui::Key::Delete, egui::Modifiers::NONE),
+        // The clipboard comes back as an `Event::Paste`.
+        TextAction::Paste => {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            return;
+        }
+        TextAction::SelectAll => {
+            let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+            let end = egui::text::CCursor::new(text.chars().count());
+            let all = egui::text::CCursorRange::two(egui::text::CCursor::default(), end);
+            state.cursor.set_char_range(Some(all));
+            state.store(ctx, id);
+            return;
+        }
+    };
+    ctx.input_mut(|i| i.events.push(event));
 }
 
 /// Which silx method placed an item, deciding where its texts go.
@@ -508,15 +641,15 @@ fn text_box(at: Pos2, place: &TextPlace, size: Vec2, unit: f32) -> Rect {
 }
 
 /// The focused `QGraphicsTextItem` (silx `TextEditorInteraction`): `text`
-/// edited where it is painted, `caret` placing the cursor on the first draw.
-/// Returns the text's size on screen and whether it keeps the focus.
+/// edited where it is painted, `caret` placing the cursor on the first draw
+/// and `action` carried out, `menu` its context menu being up. Returns the text's size on screen and whether it keeps the focus.
 fn edit_text(
     ui: &mut egui::Ui,
     (place, at, view_scale): (&TextPlace, Pos2, f32),
     text: &mut String,
-    caret: Option<Pos2>,
+    (caret, action, menu): (Option<Pos2>, Option<TextAction>, bool),
 ) -> (Vec2, bool) {
-    let id = ui.id().with("print_page_text");
+    let id = text_edit_id(ui);
     let ctx = ui.ctx().clone();
     let (offset, galley) = place.layout(&ctx, view_scale, text);
     let first = caret.is_some();
@@ -526,8 +659,20 @@ fn edit_text(
         let range = egui::text::CCursorRange::one(cursor);
         state.cursor.set_char_range(Some(range));
         state.store(&ctx, id);
+    }
+    if first || action.is_some() {
         ui.memory_mut(|m| m.request_focus(id));
     }
+    if let Some(action) = action {
+        perform(&ctx, id, text, action);
+        ctx.request_repaint();
+    }
+    // The menu leaves the `QTextCursor` alone, while `TextEdit` takes its
+    // right click and Escape to itself.
+    let selection = menu
+        .then(|| egui::text_edit::TextEditState::load(&ctx, id))
+        .flatten()
+        .and_then(|state| state.cursor.char_range());
     let rect = Rect::from_min_size(at + offset, galley.size() + vec2(2.0, 0.0));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     child.visuals_mut().text_cursor.stroke = egui::Stroke::new(1.0, Color32::BLACK);
@@ -546,7 +691,13 @@ fn edit_text(
     if edit.response.changed() {
         ctx.request_repaint();
     }
-    let focused = first || edit.response.has_focus();
+    if selection.is_some()
+        && let Some(mut state) = egui::text_edit::TextEditState::load(&ctx, id)
+    {
+        state.cursor.set_char_range(selection);
+        state.store(&ctx, id);
+    }
+    let focused = first || action.is_some() || edit.response.has_focus();
     (edit.galley.size(), focused)
 }
 
@@ -626,6 +777,7 @@ pub struct PrintPreview {
     drag: Option<Drag>,
     /// The page text holding the keyboard focus.
     editing: Option<Editing>,
+    text_menu: Option<TextMenu>,
     /// Set once the page was printed: the items are cleared the next time the
     /// preview is opened or an item is added (silx `_toBeCleared`).
     to_be_cleared: bool,
@@ -792,6 +944,7 @@ impl PrintPreview {
             win: DetachedWindow::new(egui::Id::new("rsplot_print_preview"), vec2(560.0, 500.0)),
             drag: None,
             editing: None,
+            text_menu: None,
             to_be_cleared: false,
         }
     }
@@ -909,6 +1062,7 @@ impl PrintPreview {
         self.items.clear();
         self.drag = None;
         self.editing = None;
+        self.text_menu = None;
     }
 
     /// Remove the selected items (silx `_remove`).
@@ -916,6 +1070,7 @@ impl PrintPreview {
         self.items.retain(|it| !it.selected);
         self.drag = None;
         self.editing = None;
+        self.text_menu = None;
     }
 
     /// Zoom the page view in (silx `_zoomPlus`, ×1.2).
@@ -996,6 +1151,7 @@ impl PrintPreview {
             .open(&mut open)
             .collapsible(false)
             .show(ui.ctx(), |ui| {
+                ui.style_mut().interaction.selectable_labels = false;
                 ui.label(text);
                 accepted = ui.button("OK").clicked();
             });
@@ -1070,20 +1226,7 @@ impl PrintPreview {
     /// there, and leaves the selection as it is.
     fn click(&mut self, p: Pos2, ctrl: bool) {
         let hit = self.hit(p);
-        let caret = Some(p);
-        self.editing = match hit {
-            Some((item, DragKind::Title)) => Some(Editing {
-                item,
-                which: 0,
-                caret,
-            }),
-            Some((item, DragKind::Comment)) => Some(Editing {
-                item,
-                which: 1,
-                caret,
-            }),
-            _ => None,
-        };
+        self.editing = Editing::at(&hit, p);
         match hit {
             Some((_, DragKind::Title | DragKind::Comment)) => {}
             // silx's handle press clears the scene selection.
@@ -1120,8 +1263,8 @@ impl PrintPreview {
         self.ctx = Some(ui.ctx().clone());
         // The message box takes the keys before the preview.
         self.error_box_ui(ui);
-        // "Hide" is the default button.
-        if escape_rejects(ui) || enter_presses_default(ui) {
+        // "Hide" is the default button. An open menu takes the keys.
+        if self.text_menu.is_none() && (escape_rejects(ui) || enter_presses_default(ui)) {
             self.set_open(false);
         }
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -1287,6 +1430,9 @@ impl PrintPreview {
         painter.rect_filled(page, egui::CornerRadius::ZERO, Color32::WHITE);
         painter.add(page_outline(page, scale));
 
+        // Before the texts are drawn: the one pressed keeps its focus.
+        self.open_text_menu(ui, (resp.rect, origin));
+
         // Upload each item's texture lazily on its first frame.
         for it in &mut self.items {
             if it.texture.is_none() {
@@ -1317,15 +1463,19 @@ impl PrintPreview {
                 let at = to_screen(place.at);
                 let size = if let Some(mut editing) = edited {
                     let caret = editing.caret.take().map(to_screen);
+                    let action = editing.action.take();
                     let text = if k == 0 {
                         &mut it.title
                     } else {
                         &mut it.comment
                     };
-                    let (size, focused) = edit_text(ui, (&place, at, scale), text, caret);
+                    let menu = self.text_menu.as_ref();
+                    let menu = menu.is_some_and(|m| m.item == i && m.which == k);
+                    let input = (caret, action, menu);
+                    let (size, focused) = edit_text(ui, (&place, at, scale), text, input);
                     let outline = text_box(at, &place, size / scale, scale);
                     painter.add(selection_outline(outline, ui.ctx().pixels_per_point()));
-                    if focused {
+                    if focused || menu {
                         self.editing = Some(editing);
                     }
                     size
@@ -1395,18 +1545,131 @@ impl PrintPreview {
             self.apply_drag(resp.drag_delta() / scale);
         } else if resp.drag_stopped_by(left) {
             self.end_drag();
-        } else if resp.clicked()
+        } else if resp.clicked_by(left)
             && let Some(sp) = resp.interact_pointer_pos()
         {
             self.click(((sp - origin) / scale).to_pos2(), ctrl);
         }
+        self.text_menu_ui(ui);
+    }
+
+    /// A right press on a page text readies its menu, which opens with the
+    /// click.
+    fn open_text_menu(&mut self, ui: &egui::Ui, (view, origin): (Rect, Pos2)) {
+        let button = egui::PointerButton::Secondary;
+        let (pressed, clicked, down, pos) = ui.input(|i| {
+            let p = &i.pointer;
+            (
+                p.button_pressed(button),
+                p.button_clicked(button),
+                p.button_down(button),
+                p.interact_pos(),
+            )
+        });
+        if pressed && let Some(screen) = pos.filter(|_| ui.rect_contains_pointer(view)) {
+            let at = ((screen - origin) / self.view_scale).to_pos2();
+            self.text_menu = Editing::at(&self.hit(at), at).map(|text| TextMenu {
+                item: text.item,
+                which: text.which,
+                at,
+                screen,
+                open: false,
+            });
+        }
+        if let Some(menu) = &mut self.text_menu
+            && !menu.open
+        {
+            if clicked {
+                menu.open = true;
+            } else if !down {
+                self.text_menu = None;
+            }
+        }
+    }
+
+    /// The open text menu; the entry chosen goes to its text.
+    fn text_menu_ui(&mut self, ui: &egui::Ui) {
+        let Some(menu) = self.text_menu.as_ref().filter(|m| m.open) else {
+            return;
+        };
+        let (item, which, at, screen) = (menu.item, menu.which, menu.at, menu.screen);
+        let Some(text) = self.items.get(item).map(|it| it.text(which).to_owned()) else {
+            self.text_menu = None;
+            return;
+        };
+        let editing = self
+            .editing
+            .as_ref()
+            .is_some_and(|e| e.item == item && e.which == which);
+        let state = editing
+            .then(|| egui::text_edit::TextEditState::load(ui.ctx(), text_edit_id(ui)))
+            .flatten();
+        let current = state
+            .as_ref()
+            .and_then(|s| s.cursor.char_range())
+            .unwrap_or_default();
+        let selected = !current.is_empty();
+        let history = (current, text);
+        let undoer = state.map(|s| s.undoer());
+        let can = |redo| {
+            let mut undoer = undoer.clone();
+            undoer
+                .as_mut()
+                .is_some_and(|u| history_step(u, history.clone(), redo).is_some())
+        };
+        let (undo, redo) = (can(false), can(true));
+        let enabled = |action| match action {
+            TextAction::Undo => undo,
+            TextAction::Redo => redo,
+            TextAction::Cut | TextAction::Copy | TextAction::Delete => selected,
+            // The clipboard cannot be asked whether it holds text.
+            TextAction::Paste | TextAction::SelectAll => true,
+        };
+        let mut open = true;
+        let mut chosen = None;
+        let id = ui.id().with("print_text_menu");
+        egui::Popup::new(id, ui.ctx().clone(), screen, ui.layer_id())
+            .kind(egui::PopupKind::Menu)
+            .layout(egui::Layout::top_down_justified(egui::Align::Min))
+            .style(egui::containers::menu::menu_style)
+            .gap(0.0)
+            .open_bool(&mut open)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                for entry in TEXT_MENU {
+                    let Some((action, label, keys)) = entry else {
+                        ui.separator();
+                        continue;
+                    };
+                    let button = egui::Button::new(label).shortcut_text(keys);
+                    if ui.add_enabled(enabled(action), button).clicked() {
+                        chosen = Some(action);
+                    }
+                }
+            });
+        if open && chosen.is_none() {
+            return;
+        }
+        self.text_menu = None;
+        if let Some(action) = chosen {
+            let caret = (!editing).then_some(at);
+            self.editing = Some(Editing {
+                item,
+                which,
+                caret,
+                action: Some(action),
+            });
+        } else if editing {
+            ui.memory_mut(|m| m.request_focus(text_edit_id(ui)));
+        }
+        ui.ctx().request_repaint();
     }
 
     /// Begin a move/resize on what page-space `p` hits. A drag of an
     /// unselected item selects it, alone unless Ctrl is held.
     fn begin_drag(&mut self, p: Pos2, ctrl: bool) {
-        self.editing = None;
         let hit = self.hit(p);
+        self.editing = Editing::at(&hit, p);
         match hit {
             Some((_, DragKind::Title | DragKind::Comment)) => {}
             Some((_, DragKind::Resize { .. })) => self.clear_selection(),
@@ -1442,11 +1705,28 @@ impl PrintPreview {
                 }
             }
             DragKind::Title | DragKind::Comment => {
-                let it = &mut self.items[i];
-                let local = delta / (it.rect.size() / it.base);
-                match drag.kind {
-                    DragKind::Title => it.title_offset += local,
-                    _ => it.comment_offset += local,
+                // silx makes a snapshot's texts movable (PrintPreview.py:331-377),
+                // so `QGraphicsItem` drags the selected items with one, and a
+                // child of a selected item only rides along. A pixmap's texts
+                // are not movable there; here they move alone.
+                let snapshot = matches!(self.items[i].layout, TextLayout::Svg);
+                let rides = snapshot && self.items[i].selected;
+                if snapshot {
+                    for it in self.items.iter_mut().filter(|it| it.selected) {
+                        it.rect = it.rect.translate(delta);
+                    }
+                }
+                if !rides {
+                    let it = &mut self.items[i];
+                    let local = delta / it.scale();
+                    match drag.kind {
+                        DragKind::Title => it.title_offset += local,
+                        _ => it.comment_offset += local,
+                    }
+                }
+                // A caret still to be placed stays on its letter.
+                if let Some(caret) = self.editing.as_mut().and_then(|e| e.caret.as_mut()) {
+                    *caret += delta;
                 }
             }
             DragKind::Resize { total } => *total += delta,
@@ -1503,6 +1783,24 @@ mod tests {
         );
         approx(r.width(), 140.0);
         approx(r.height(), 90.0);
+    }
+
+    #[test]
+    fn the_error_box_text_is_not_selectable() {
+        use egui_kittest::kittest::Queryable;
+        let mut preview = PrintPreview::new();
+        preview.error = Some("Printing problem".to_owned());
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, preview: &mut PrintPreview| preview.error_box_ui(ui),
+            preview,
+        );
+        h.run();
+        h.get_by_label("Printing problem").hover();
+        h.run();
+        assert_eq!(
+            h.output().platform_output.cursor_icon,
+            egui::CursorIcon::Default
+        );
     }
 
     #[test]
@@ -2151,6 +2449,214 @@ mod tests {
         assert_eq!(pv.items[0].title_offset, vec2(10.0, 5.0));
         assert_eq!(pv.items[0].comment_offset, vec2(-3.0, 2.0));
         assert_eq!(pv.items[0].rect, rect);
+    }
+
+    /// A snapshot's texts are movable children of an item that selects
+    /// (PrintPreview.py:331-377): Qt drags the selected items with the text
+    /// under the pointer, and a child of one of them only rides along.
+    #[test]
+    fn a_dragged_snapshot_title_moves_the_selected_items() {
+        let delta = vec2(10.0, 5.0);
+        // (selected items, whether each rect moves, whether the text itself does)
+        for (selected, moved, text_moved) in [
+            ([false, false], [false, false], true),
+            ([true, false], [true, false], false),
+            ([false, true], [false, true], true),
+            ([true, true], [true, true], false),
+        ] {
+            let mut pv = PrintPreview::new();
+            add_plot(&mut pv, vec![0; 16], 2, 2, "t", "");
+            add_plot(&mut pv, vec![0; 16], 2, 2, "u", "");
+            for (it, selected) in pv.items.iter_mut().zip(selected) {
+                it.selected = selected;
+                it.title_rect = Rect::NOTHING;
+                it.comment_rect = Rect::NOTHING;
+            }
+            pv.items[0].title_rect = Rect::from_min_size(pos2(1.0, 1.0), vec2(40.0, 15.0));
+            let before: Vec<Rect> = pv.items.iter().map(|it| it.rect).collect();
+            pv.begin_drag(pv.items[0].title_rect.center(), false);
+            pv.apply_drag(delta);
+            pv.end_drag();
+            for i in 0..2 {
+                let by = if moved[i] { delta } else { Vec2::ZERO };
+                assert_eq!(pv.items[i].rect, before[i].translate(by), "{selected:?}");
+                assert_eq!(pv.items[i].selected, selected[i]);
+            }
+            let it = &pv.items[0];
+            let own = if text_moved {
+                delta / it.scale()
+            } else {
+                Vec2::ZERO
+            };
+            assert_eq!(it.title_offset, own, "{selected:?}");
+        }
+    }
+
+    /// The margin around a focused text is the text item's, not its caret's:
+    /// a drag there moves as above and leaves the focus in the text.
+    #[test]
+    fn a_drag_on_a_focused_text_margin_moves_it_and_keeps_the_focus() {
+        let mut pv = PrintPreview::new();
+        pv.view_scale = 1.0;
+        add_plot(&mut pv, vec![0; 300 * 200 * 4], 300, 200, "Title", "");
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(900.0, 1200.0))
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        h.run_steps(4);
+        let corner = page_corner(&h);
+        let button = |h: &mut egui_kittest::Harness<PrintPreview>, pos: Pos2, pressed| {
+            h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        };
+        let drag = |h: &mut egui_kittest::Harness<PrintPreview>, from: Pos2, by: Vec2| {
+            h.hover_at(from);
+            button(h, from, true);
+            for step in 1..=4 {
+                h.hover_at(from + by * step as f32 / 4.0);
+                h.run_steps(2);
+            }
+            button(h, from + by, false);
+            h.run_steps(4);
+        };
+        let title = h.state().items[0].title_rect;
+        let rect = h.state().items[0].rect;
+        let centre = corner + title.center().to_vec2();
+        h.hover_at(centre);
+        button(&mut h, centre, true);
+        button(&mut h, centre, false);
+        h.run_steps(4);
+        h.state_mut().items[0].selected = true;
+
+        // Inside the margin the drag selects text and moves nothing.
+        drag(&mut h, centre, vec2(8.0, 0.0));
+        assert_eq!(h.state().items[0].rect, rect);
+        assert_eq!(h.state().items[0].title_rect.min, title.min);
+
+        let by = vec2(30.0, 20.0);
+        let margin = pos2(title.center().x, title.top() + 0.5);
+        drag(&mut h, corner + margin.to_vec2(), by);
+        let moved = h.state().items[0].rect;
+        assert!((moved.min - rect.min - by).length() < 0.1, "{moved:?}");
+        let title_now = h.state().items[0].title_rect;
+        assert!((title_now.min - title.min - by).length() < 0.1);
+        let len = h.state().items[0].title.len();
+        h.event(egui::Event::Text("x".into()));
+        h.run_steps(2);
+        assert_eq!(h.state().items[0].title.len(), len + 1);
+    }
+
+    /// A right click on a page text opens `QWidgetTextControl`'s menu, which
+    /// acts on the text's selection and leaves the preview's keys alone.
+    #[test]
+    fn a_right_click_on_a_page_text_opens_the_text_menu() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut pv = PrintPreview::new();
+        pv.view_scale = 1.0;
+        pv.open = true;
+        add_plot(&mut pv, vec![0; 300 * 200 * 4], 300, 200, "Title", "");
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(900.0, 1200.0))
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        h.run_steps(4);
+        let corner = page_corner(&h);
+        let title = h.state().items[0].title_rect;
+        let centre = corner + title.center().to_vec2();
+        let margin = corner + vec2(title.center().x, title.top() + 0.5);
+        let click = |h: &mut egui_kittest::Harness<PrintPreview>, pos: Pos2, button| {
+            h.hover_at(pos);
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                h.run_steps(2);
+            }
+            h.run_steps(4);
+        };
+        let right = egui::PointerButton::Secondary;
+        const ENTRIES: [&str; 7] = [
+            "Undo",
+            "Redo",
+            "Cut",
+            "Copy",
+            "Paste",
+            "Delete",
+            "Select All",
+        ];
+        let enabled = |h: &egui_kittest::Harness<PrintPreview>| -> Vec<&str> {
+            ENTRIES
+                .into_iter()
+                // The toolbar has no entry of these names.
+                .filter(|name| {
+                    let node = h.get_by_label_contains(name);
+                    !node.accesskit_node().is_disabled()
+                })
+                .collect()
+        };
+        let choose = |h: &mut egui_kittest::Harness<PrintPreview>, name: &str| {
+            h.get_by_label_contains(name).click();
+            h.run_steps(6);
+        };
+
+        // Unfocused: nothing is selected and nothing was edited.
+        click(&mut h, centre, right);
+        assert_eq!(enabled(&h), ["Paste", "Select All"]);
+        choose(&mut h, "Select All");
+        assert!(h.query_by_label_contains("Select All").is_none());
+
+        // A right click keeps the selection, on the margin too. A selection
+        // that has settled is nothing to undo.
+        h.key_press(egui::Key::ArrowRight);
+        h.run_steps(90);
+        click(&mut h, centre, right);
+        assert_eq!(enabled(&h), ["Paste", "Select All"]);
+        choose(&mut h, "Select All");
+        h.run_steps(90);
+        for at in [centre, margin] {
+            click(&mut h, at, right);
+            assert_eq!(
+                enabled(&h),
+                ["Cut", "Copy", "Paste", "Delete", "Select All"]
+            );
+            h.key_press(egui::Key::Escape);
+            h.run_steps(4);
+            assert!(h.query_by_label_contains("Select All").is_none());
+            assert!(h.state().open, "Escape closes the menu only");
+        }
+
+        click(&mut h, centre, right);
+        choose(&mut h, "Cut");
+        assert_eq!(h.state().items[0].title, "");
+
+        let blank = corner + h.state().items[0].title_rect.center().to_vec2();
+        click(&mut h, blank, right);
+        assert_eq!(enabled(&h), ["Undo", "Paste", "Select All"]);
+        choose(&mut h, "Undo");
+        assert_eq!(h.state().items[0].title, "Title");
+        click(&mut h, centre, right);
+        assert!(enabled(&h).contains(&"Redo"));
+        choose(&mut h, "Redo");
+        assert_eq!(h.state().items[0].title, "");
+        click(&mut h, blank, right);
+        choose(&mut h, "Undo");
+
+        click(&mut h, centre, right);
+        choose(&mut h, "Select All");
+        click(&mut h, centre, right);
+        choose(&mut h, "Delete");
+        assert_eq!(h.state().items[0].title, "");
+        // The text kept the keyboard.
+        h.event(egui::Event::Text("new".into()));
+        h.run_steps(2);
+        assert_eq!(h.state().items[0].title, "new");
     }
 
     /// silx zooms with `view.scale` (PrintPreview.py `_zoomPlus`), so
