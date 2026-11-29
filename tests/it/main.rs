@@ -44,6 +44,7 @@ mod colormap_dialog_look;
 mod compare_auto;
 mod compare_images_lines;
 mod compare_images_setters;
+mod compare_images_view;
 mod compare_separator;
 mod complex_amplitude_controls;
 mod complex_field3d_modes;

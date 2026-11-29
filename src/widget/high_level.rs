@@ -14808,6 +14808,11 @@ pub struct CompareImages {
     /// Alignment of A and B on the common display grid (silx `AlignmentMode`).
     alignment: CompareAlignment,
     dirty: bool,
+    /// silx `isAutoResetZoom`. The inner plot's own flag stays off: only a
+    /// new image may refit, never a redraw.
+    auto_reset_zoom: bool,
+    /// Refit once the new images are composed.
+    reset_zoom_pending: bool,
     /// Latest pointer data position over the plot (silx status bar `self._pos`),
     /// updated each frame in [`Self::show`]; `None` before any pointer move.
     cursor: Option<[f64; 2]>,
@@ -14860,6 +14865,7 @@ impl CompareImages {
         inner.set_axes_displayed(false);
         // silx `CompareImages` has no `ColorBarWidget`.
         inner.set_show_colorbar(false);
+        inner.set_auto_reset_zoom(false);
         inner.set_graph_x_label("Columns");
         inner.set_graph_y_label("Rows", YAxis::Left);
         let dialog = crate::widget::colormap_dialog::ColormapDialog::for_plot(inner.plot().id);
@@ -14885,6 +14891,8 @@ impl CompareImages {
             mode: CompareMode::HalfHalf,
             alignment: CompareAlignment::default(),
             dirty: false,
+            auto_reset_zoom: true,
+            reset_zoom_pending: false,
             cursor: None,
             separator: None,
             separator_horizontal: false,
@@ -14944,7 +14952,7 @@ impl CompareImages {
         self.rgba_a = None;
         self.rgba_b = None;
         self.colormap = colormap;
-        self.dirty = true;
+        self.images_changed();
         Ok(())
     }
 
@@ -14954,7 +14962,7 @@ impl CompareImages {
         (self.width_a, self.height_a) = shape;
         self.data_a = data.to_vec();
         self.rgba_a = None;
-        self.dirty = true;
+        self.images_changed();
         Ok(())
     }
 
@@ -14964,7 +14972,7 @@ impl CompareImages {
         (self.width_b, self.height_b) = shape;
         self.data_b = data.to_vec();
         self.rgba_b = None;
-        self.dirty = true;
+        self.images_changed();
         Ok(())
     }
 
@@ -15000,7 +15008,14 @@ impl CompareImages {
         self.data_b.clear();
         self.rgba_a = None;
         self.rgba_b = None;
+        self.images_changed();
+    }
+
+    /// silx `setData`/`setImage1`/`setImage2` (CompareImages.py:470-473):
+    /// recompose, then reset the zoom if asked to.
+    fn images_changed(&mut self) {
         self.dirty = true;
+        self.reset_zoom_pending |= self.auto_reset_zoom;
     }
 
     /// Whether a composite image is currently displayed.
@@ -15010,12 +15025,12 @@ impl CompareImages {
 
     /// Whether setting images resets the zoom (silx `isAutoResetZoom`).
     pub fn auto_reset_zoom(&self) -> bool {
-        self.inner.auto_reset_zoom()
+        self.auto_reset_zoom
     }
 
     /// Set whether setting images resets the zoom (silx `setAutoResetZoom`).
     pub fn set_auto_reset_zoom(&mut self, on: bool) {
-        self.inner.set_auto_reset_zoom(on);
+        self.auto_reset_zoom = on;
     }
 
     /// Current image-alignment mode (silx `getAlignmentMode`).
@@ -15334,6 +15349,9 @@ impl CompareImages {
             }
             self.sync_keypoint_overlay();
             self.dirty = false;
+        }
+        if mem::take(&mut self.reset_zoom_pending) {
+            self.inner.reset_zoom_to_data();
         }
         // Place/reposition the on-plot draggable split separator before drawing
         // (silx `__updateSeparators`).
