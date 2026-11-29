@@ -1054,10 +1054,7 @@ pub fn draw_labels(
         gl_text(
             painter,
             galley,
-            pos2(
-                area.center().x,
-                area.top() - 1.0 / painter.ctx().pixels_per_point() - 5.0,
-            ),
+            pos2(area.center().x, area.top() - 5.0),
             (HAlign::Center, VAlign::Bottom),
             Raster::Plain,
             style.text,
@@ -3668,9 +3665,9 @@ mod tests {
         assert_eq!(right, Some(100.0 - 75.0 - 1.0));
     }
 
-    /// silx puts the main title bottom-aligned 5 px above the frame line
-    /// (`GLPlotFrame2D`: y = top margin - 5), centred on the plot; its quad
-    /// keeps one blank row under the ink, so the ink ends 2 px above the anchor.
+    /// silx puts the main title's bottom at `margins.top - 5`
+    /// (`GLPlotFrame.py:335`), the data area's top edge less 5 px, centred on the
+    /// plot; its quad keeps one blank row under the ink.
     #[test]
     fn title_bottom_sits_five_px_above_the_plot_area() {
         let area = Rect::from_min_max(pos2(120.0, 60.0), pos2(720.0, 510.0));
@@ -3697,7 +3694,7 @@ mod tests {
         }
         let t = painted_texts(&ctx).into_iter().next().unwrap();
         let (ink, _) = ink_box(&t);
-        assert_eq!(ink.bottom(), area.top() - 1.0 - 5.0 - 1.0);
+        assert_eq!(ink.bottom(), area.top() - 5.0 - 1.0);
         let (quad_left, quad_right) = quad_span(&t, Raster::Plain);
         let width = quad_right - quad_left;
         assert_eq!(quad_left, area.center().x + (-width / 2.0).floor());
