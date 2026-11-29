@@ -61,13 +61,15 @@ const FORM_ROW_SPACING: f32 = 6.0;
 
 /// silx `FitConfigWidget`: Function and Background rows share the label,
 /// combo and Configure columns; "Weighted fit" sits right of the first
-/// Configure button. Returns `(function Configure, background Configure)`.
+/// Configure button. Returns `(function Configure, background Configure, combo
+/// entry activated)`.
 fn config_rows(
     ui: &mut egui::Ui,
     choice: &mut FitModelChoice,
     background: &mut Background,
     weight_flag: &mut bool,
-) -> (bool, bool) {
+) -> (bool, bool, bool) {
+    let mut activated = false;
     // The checkbox spans both rows (`addWidget(.., 0, 3, 2, 1)`), so it sits
     // beside the grid, centred on its height.
     // Both combos fill their grid column, which is as wide as the wider size
@@ -96,8 +98,10 @@ fn config_rows(
                     choice.label(),
                     |ui| {
                         for c in FitModelChoice::ALL {
-                            ui.selectable_value(choice, c, c.label())
-                                .on_hover_text(c.description());
+                            activated |= ui
+                                .selectable_value(choice, c, c.label())
+                                .on_hover_text(c.description())
+                                .clicked();
                         }
                     },
                 );
@@ -115,8 +119,10 @@ fn config_rows(
                     background_label(*background),
                     |ui| {
                         for (bg, label) in BACKGROUND_CHOICES {
-                            ui.selectable_value(background, bg, label)
-                                .on_hover_text(background_description(bg));
+                            activated |= ui
+                                .selectable_value(background, bg, label)
+                                .on_hover_text(background_description(bg))
+                                .clicked();
                         }
                     },
                 );
@@ -131,7 +137,8 @@ fn config_rows(
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| weight_checkbox(ui, weight_flag),
         );
-        grid.inner
+        let (function, bg) = grid.inner;
+        (function, bg, activated)
     })
     .inner
 }
@@ -386,7 +393,12 @@ fn qt_spin_box<T: egui::emath::Numeric>(
 
 /// silx `SearchPage`: the "Define FWHM manually" and "Define scaling manually"
 /// group boxes (checked = manual), "Sensitivity" and "Force peak presence".
-fn peak_search_group(ui: &mut egui::Ui, c: &mut PeakSearchConfig, flags: &mut FitConstraintFlags) {
+fn peak_search_group(
+    ui: &mut egui::Ui,
+    c: &mut PeakSearchConfig,
+    flags: &mut FitConstraintFlags,
+    yscaling: &mut f64,
+) {
     ui.group(|ui| {
         let mut manual = !c.auto_fwhm;
         if ui
@@ -423,7 +435,7 @@ fn peak_search_group(ui: &mut egui::Ui, c: &mut PeakSearchConfig, flags: &mut Fi
             .changed()
         {
             flags.yscaling = if manual {
-                YScaling::default()
+                YScaling::Fixed(*yscaling)
             } else {
                 YScaling::Auto
             };
@@ -431,11 +443,13 @@ fn peak_search_group(ui: &mut egui::Ui, c: &mut PeakSearchConfig, flags: &mut Fi
         ui.fusion_enabled_ui(manual, |ui| {
             ui.horizontal(|ui| {
                 icons::qt_label(ui, "Y Scaling");
-                if let YScaling::Fixed(f) = &mut flags.yscaling {
-                    ui.add(egui::DragValue::new(f).speed(0.1)).on_hover_text(
-                        "Data values will be multiplied by this value prior to peak search",
-                    );
+                let entry = ui.add(egui::DragValue::new(yscaling).speed(0.1));
+                if entry.changed() {
+                    flags.yscaling = YScaling::Fixed(*yscaling);
                 }
+                entry.on_hover_text(
+                    "Data values will be multiplied by this value prior to peak search",
+                );
             });
         });
     });
@@ -741,7 +755,8 @@ fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
                 .with_min_x(origin.x.max(ui.clip_rect().min.x) + COLUMN_WIDTHS[0]),
         )
         .set(strip, egui::Shape::Vec(shapes));
-    // The corner stays at the viewport's left edge with the row numbers.
+    // The corner stays at the viewport's left edge with the row numbers; Qt's is
+    // a lone section, without a separator (`qtableview.cpp:573`).
     let shift = (ui.clip_rect().min.x - origin.x).max(0.0);
     let corner = egui::Rect::from_min_size(
         origin + egui::vec2(shift, 0.0),
@@ -750,7 +765,7 @@ fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
     ui.painter().extend(icons::header_view_shapes(
         ui.visuals().panel_fill,
         corner,
-        &[corner.max.x - 1.0],
+        &[],
         origin.y + HEADER_HEIGHT - 0.5,
         corner.min.x..corner.max.x,
     ));
@@ -792,9 +807,8 @@ fn fit_ready_indices(x_data: &[f64], y_data: &[f64], range: Option<(f64, f64)>) 
 }
 
 /// Per-sample uncertainties of [`fit_ready_data`]'s samples, as silx
-/// `FitManager` sets them: the given `sigma` (which enables weighting), else
-/// `sqrt(y)` when `weight_flag`, else `None` (all weights 1). `None` in the
-/// result's `Err` means the fit must fail: a non-finite sigma (a negative `y`
+/// `FitManager` sets them: `None` (all weights 1) without `weight_flag`, else
+/// the given `sigma`, else `sqrt(y)`. `Err` means the fit must fail: a non-finite sigma (a negative `y`
 /// under `sqrt`) makes silx's `leastsq` raise.
 fn fit_ready_sigma(
     x_data: &[f64],
@@ -803,14 +817,16 @@ fn fit_ready_sigma(
     weight_flag: bool,
     range: Option<(f64, f64)>,
 ) -> Result<Option<Vec<f64>>, ()> {
+    if !weight_flag {
+        return Ok(None);
+    }
     let idx = fit_ready_indices(x_data, y_data, range);
     let out: Vec<f64> = match sigma {
         Some(s) => idx
             .iter()
             .map(|&i| s.get(i).copied().unwrap_or(f64::NAN))
             .collect(),
-        None if weight_flag => idx.iter().map(|&i| y_data[i].sqrt()).collect(),
-        None => return Ok(None),
+        None => idx.iter().map(|&i| y_data[i].sqrt()).collect(),
     };
     if out.iter().all(|s| s.is_finite()) {
         Ok(Some(out))
@@ -868,6 +884,8 @@ struct FitConfigDraft {
     peak_search: PeakSearchConfig,
     flags: FitConstraintFlags,
     background: BackgroundConfig,
+    /// The "Y Scaling" entry, which `flags.yscaling` takes while manual.
+    yscaling: f64,
 }
 
 /// The tabs of silx `getFitConfigDialog`, in its order.
@@ -910,7 +928,12 @@ fn fit_config_dialog_ui(
     match *tab {
         ConfigTab::Constraints => constraints_group(ui, &mut draft.flags),
         ConfigTab::PeakSearch => {
-            peak_search_group(ui, &mut draft.peak_search, &mut draft.flags);
+            peak_search_group(
+                ui,
+                &mut draft.peak_search,
+                &mut draft.flags,
+                &mut draft.yscaling,
+            );
         }
         ConfigTab::Background => {
             show_background_config(ui, &mut draft.background, &mut draft.flags.strip.enabled)
@@ -1721,6 +1744,9 @@ pub struct FitWidget {
     background_dialog: crate::widget::background_widget::BackgroundDialog,
     /// The text of silx's "Status:" line (`FitManager.state`).
     status: &'static str,
+    /// silx `FitManager.chisq`, the "Reduced chisq:" field. With `status` it
+    /// is written only where Estimate and Start Fit run (silx `fitStatus`).
+    chisq: Option<f64>,
     /// silx `QMessageBox` raised by Estimate / Start Fit: window title and text.
     message: Option<(&'static str, String)>,
     /// silx `FitConfig` dialog while open (`Some`); edits a draft until OK.
@@ -1742,6 +1768,9 @@ pub struct FitWidget {
     /// populates it; the next fit then starts from these (possibly edited)
     /// values. Reset on data or model change.
     initial_params: Option<Vec<f64>>,
+    /// `initial_params` was estimated or entered since the data was set, so
+    /// [`Self::perform_fit_choice`] fits it as it is.
+    seeded: bool,
     /// Row names of the estimation table for choices without a fixed
     /// parameter list (Linear, Gaussian estimate, multi-peak Gaussians);
     /// filled with `initial_params` by [`FitWidget::estimate`].
@@ -1752,10 +1781,12 @@ pub struct FitWidget {
     peak_search: PeakSearchConfig,
     /// Constraint switches for the multi-gaussian estimate (silx `FitConfig`).
     fit_flags: FitConstraintFlags,
-    /// silx `WeightFlag`: weight the fit by `sqrt(y)` uncertainties.
+    /// silx `Yscaling` as last configured, kept while the scaling is automatic.
+    yscaling: f64,
+    /// silx `WeightFlag`: weight the fit.
     weight_flag: bool,
-    /// Explicit per-sample uncertainties of `y_data` (silx `sigmay`); when set
-    /// they weight the fit whatever `weight_flag` says.
+    /// Per-sample uncertainties of `y_data` (silx `sigmay0`), the weights in
+    /// place of `sqrt(y)`.
     sigma_data: Option<Vec<f64>>,
 }
 
@@ -1782,27 +1813,31 @@ impl FitWidget {
             background_dialog: Default::default(),
             config_dialog: None,
             status: "Ready",
+            chisq: None,
             message: None,
             constraints: Vec::new(),
             estimated_constraints: Vec::new(),
             quoted_typed: HashMap::new(),
             fit_rows: 0,
             initial_params: None,
+            seeded: false,
             estimation_names: Vec::new(),
             background_config: BackgroundConfig::default(),
             peak_search: PeakSearchConfig::default(),
             fit_flags: FitConstraintFlags::default(),
+            yscaling: 1.0,
             weight_flag: false,
             sigma_data: None,
         }
     }
 
-    /// Whether the fit is weighted by `sqrt(y)` (silx `WeightFlag`).
+    /// Whether the fit is weighted (silx `WeightFlag`).
     pub fn weight_flag(&self) -> bool {
         self.weight_flag
     }
 
-    /// Enable or disable `sqrt(y)` weighting of the fit (silx `WeightFlag`).
+    /// Weight the fit by the data's `sigma`, or `sqrt(y)` without one (silx
+    /// `WeightFlag`).
     pub fn set_weight_flag(&mut self, flag: bool) {
         self.weight_flag = flag;
     }
@@ -1934,6 +1969,7 @@ impl FitWidget {
     /// Set the initial parameters the next single-peak fit starts from. Dropped
     /// if the length stops matching the selected model's parameter count.
     pub fn set_initial_params(&mut self, params: Option<Vec<f64>>) {
+        self.seeded = true;
         self.initial_params = params;
     }
 
@@ -2002,18 +2038,18 @@ impl FitWidget {
     }
 
     /// silx `FitWidget.__initialParameters`: a new theory or background
-    /// empties the parameter table and the previous fit.
+    /// empties the parameter table. It emits nothing, so the fit curve stays.
     fn clear_estimate(&mut self) {
-        self.clear_fit();
+        self.fit_result = None;
+        self.iterative_result = None;
         self.initial_params = None;
         self.estimation_names.clear();
         self.constraints.clear();
         self.estimated_constraints.clear();
-        self.status = "Ready";
     }
 
-    /// The most recent iterative-fit result (covariance / chi-square), if the
-    /// last successful fit used an iterative peak model.
+    /// The result (covariance / chi-square) of the fit whose values the table
+    /// shows: the last successful one, kept through a failed Estimate or fit.
     pub fn iterative_result(&self) -> Option<&IterativeFitResult> {
         self.iterative_result.as_ref()
     }
@@ -2049,7 +2085,8 @@ impl FitWidget {
         self.popup = popup;
     }
 
-    /// Set the data to fit.
+    /// Set the data to fit. The parameter table and the status line stay
+    /// (silx `setData`); [`Self::fit_curve`] is `None` until the next fit.
     pub fn set_data(&mut self, x: &[f64], y: &[f64]) {
         self.set_data_with_sigma(x, y, None);
     }
@@ -2067,23 +2104,15 @@ impl FitWidget {
     }
 
     /// Set the data to fit with per-sample uncertainties `sigma` (silx
-    /// `setData(sigmay=...)`), which weight the fit.
+    /// `setData(sigmay=...)`), which turn the weight flag on.
     pub fn set_data_with_sigma(&mut self, x: &[f64], y: &[f64], sigma: Option<&[f64]>) {
         self.x_data = x.to_vec();
         self.y_data = y.to_vec();
         self.sigma_data = sigma.map(<[f64]>::to_vec);
+        self.weight_flag |= sigma.is_some();
 
-        self.clear_fit();
-        self.initial_params = None;
-        self.estimation_names.clear();
-        self.estimated_constraints.clear();
-    }
-
-    /// Drop the previous fit's results.
-    fn clear_fit(&mut self) {
-        self.fit_result = None;
         self.fit_points = None;
-        self.iterative_result = None;
+        self.seeded = false;
     }
 
     /// Restrict the data to the configured fit range, if any, keeping only
@@ -2134,6 +2163,7 @@ impl FitWidget {
         if self.x_data.is_empty() {
             return Ok(());
         }
+        self.begin_run("Estimate in progress");
         let (xs, ys) = self.function_data();
         let model = self
             .selected_choice
@@ -2158,16 +2188,18 @@ impl FitWidget {
                 }
                 self.estimation_names = names;
                 self.initial_params = Some(p0);
+                self.seeded = true;
                 self.constraints = constraints.clone();
                 self.estimated_constraints = constraints;
+                // The new rows have no fit value; the fit curve stays.
+                self.fit_result = None;
+                self.iterative_result = None;
                 self.status = "Ready to Fit";
                 Ok(())
             }
             Err(e) => {
-                self.initial_params = None;
-                self.estimation_names.clear();
                 // silx sets "Estimate failed" only for the LinAlgError it
-                // catches; any other exception leaves the state alone.
+                // catches; any other exception leaves it "in progress".
                 if e.is_lin_alg_error() {
                     self.status = ESTIMATE_FAILED;
                 }
@@ -2218,6 +2250,10 @@ impl FitWidget {
         if self.x_data.is_empty() || self.y_data.is_empty() {
             return Ok(());
         }
+        self.begin_run("Fit in progress");
+        // silx hides the fit curve on `FitStarted` (actions/fit.py:449-451);
+        // only a successful fit draws it again.
+        self.fit_points = None;
         let Some(p0) = self.initial_params.clone() else {
             self.fail_fit();
             return Err(FitError::SingularMatrix);
@@ -2234,7 +2270,6 @@ impl FitWidget {
         let background_free =
             !self.background.param_names().is_empty() && !self.background.params_are_fixed();
         if !rows_free && !background_free {
-            self.status = "Fit in progress";
             return Err(FitError::NoFreeParameters);
         }
         let (xs, ys) = self.ranged_data();
@@ -2263,20 +2298,29 @@ impl FitWidget {
                 let fit = ir.fit.clone();
                 self.iterative_result = Some(ir);
                 self.fit_rows = p0.len();
+                self.chisq = self
+                    .iterative_result
+                    .as_ref()
+                    .and_then(IterativeFitResult::reduced_chisq);
                 self.show_fit(fit);
                 Ok(())
             }
             Err(e) => {
                 // silx sets "Fit failed" only for the LinAlgError it catches;
-                // any other exception leaves the state, and the fit, alone.
+                // any other exception leaves it "in progress".
                 if e.is_lin_alg_error() {
                     self.fail_fit();
-                } else {
-                    self.status = "Fit in progress";
                 }
                 Err(e)
             }
         }
+    }
+
+    /// silx `fitStatus` as an estimate or a fit starts: its state, and no
+    /// chi-square until it has one.
+    fn begin_run(&mut self, status: &'static str) {
+        self.status = status;
+        self.chisq = None;
     }
 
     /// Draw `result` as the fit curve and report "Ready".
@@ -2288,22 +2332,23 @@ impl FitWidget {
         self.status = "Ready";
     }
 
-    /// silx `FitManager.state == "Fit failed"`: drop the previous fit.
+    /// silx `FitManager.state == "Fit failed"`; the table is not refilled.
     fn fail_fit(&mut self) {
         self.status = FIT_FAILED;
-        self.clear_fit();
     }
 
-    /// Estimate and fit in one step (silx `FitManager.fit`). A table already
-    /// filled (by Estimate or [`Self::set_initial_params`]) is fitted as it
-    /// is; otherwise the function is estimated first.
+    /// Estimate and fit in one step (silx `FitManager.fit`). A table filled
+    /// for the current data (by Estimate, by hand or by
+    /// [`Self::set_initial_params`]) is fitted as it is; otherwise the
+    /// function is estimated first.
     pub fn perform_fit_choice(&mut self) {
         if self.x_data.is_empty() || self.y_data.is_empty() {
             return;
         }
-        if self.initial_params.is_none() {
-            let _ = self.run_estimate(false);
-            if self.initial_params.is_none() {
+        if !self.seeded || self.initial_params.is_none() {
+            let estimate = self.run_estimate(false);
+            if estimate.is_err() || self.initial_params.is_none() {
+                self.fit_points = None;
                 self.fail_fit();
                 return;
             }
@@ -2326,7 +2371,11 @@ impl FitWidget {
 
     /// Open silx's `FitConfig` dialog on `tab` with the current settings.
     fn open_config_dialog(&mut self, tab: ConfigTab) {
+        if let YScaling::Fixed(factor) = self.fit_flags.yscaling {
+            self.yscaling = factor;
+        }
         let current = FitConfigDraft {
+            yscaling: self.yscaling,
             peak_search: self.peak_search,
             flags: self.fit_flags,
             background: self.background_config.clone(),
@@ -2366,6 +2415,7 @@ impl FitWidget {
                 self.peak_search = draft.peak_search;
                 self.fit_flags = draft.flags;
                 self.background_config = draft.background;
+                self.yscaling = draft.yscaling;
                 self.config_dialog = None;
                 self.clear_estimate();
             }
@@ -2477,10 +2527,15 @@ impl FitWidget {
         let mut choice = self.selected_choice;
         let mut background = self.background;
         let mut weight = self.weight_flag;
-        let (configure_function, configure_background) =
+        let (configure_function, configure_background, activated) =
             config_rows(ui, &mut choice, &mut background, &mut weight);
         self.weight_flag = weight;
         self.set_selected_choice(choice);
+        // silx connects the combos' `textActivated` (FitWidgets.py:226-227),
+        // so re-picking the current entry starts over too.
+        if activated {
+            self.clear_estimate();
+        }
         if configure_function {
             self.open_config_dialog(ConfigTab::Constraints);
         }
@@ -2561,6 +2616,7 @@ impl FitWidget {
                                         });
                                         if let Some(v) = typed.and_then(|t| parse_cell_number(&t)) {
                                             p0[i] = v;
+                                            self.seeded = true;
                                         }
                                     }
                                     _ => {
@@ -2618,17 +2674,14 @@ impl FitWidget {
             );
             if new_estimation.is_some() {
                 self.initial_params = new_estimation;
+                self.seeded = true;
             }
             if add_requested {
                 self.add_peak_group();
             }
         });
 
-        let chisq = format_reduced_chisq(
-            self.iterative_result
-                .as_ref()
-                .and_then(IterativeFitResult::reduced_chisq),
-        );
+        let chisq = format_reduced_chisq(self.chisq);
         status_row(ui, self.status, &chisq);
         let clicks = action_buttons(ui, !self.x_data.is_empty());
         if clicks.estimate {
@@ -3859,7 +3912,7 @@ mod tests {
         use egui_kittest::kittest::{NodeT, Queryable};
         let mut search = PeakSearchConfig::default();
         let mut flags = FitConstraintFlags::default();
-        let h = labels_of(move |ui| peak_search_group(ui, &mut search, &mut flags));
+        let h = labels_of(move |ui| peak_search_group(ui, &mut search, &mut flags, &mut 1.0));
         for label in [
             "Define FWHM manually",
             "Fwhm Points",
@@ -3880,6 +3933,38 @@ mod tests {
             toggled("Define scaling manually"),
             Some(egui::accesskit::Toggled::True)
         );
+    }
+
+    /// silx's "Y Scaling" entry keeps its value while "Define scaling
+    /// manually" is unchecked, disabled, across openings of the dialog
+    /// (`SearchPage.setDefault` / `get`, FitConfig.py:365, :378).
+    #[test]
+    fn y_scaling_survives_automatic_scaling() {
+        use egui_kittest::kittest::Queryable;
+        let mut widget = gaussian_fit_widget();
+        widget.set_open(true);
+        widget.set_constraint_flags(FitConstraintFlags {
+            yscaling: YScaling::Fixed(2.5),
+            ..FitConstraintFlags::default()
+        });
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(widget));
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(700.0, 900.0))
+            .build_ui(move |ui| host.borrow_mut().show(ui.ctx()));
+        h.run();
+        for want in [YScaling::Auto, YScaling::Fixed(2.5)] {
+            h.query_all_by_label("Configure").next().unwrap().click();
+            h.run();
+            h.get_by_label("Peak search").click();
+            h.run();
+            h.get_by_label("Define scaling manually").click();
+            h.run();
+            assert!(h.query_all_by_value("2.5").next().is_some(), "{want:?}");
+            h.get_by_label("OK").click();
+            h.run();
+            assert_eq!(fit.borrow().constraint_flags().yscaling, want);
+        }
     }
 
     /// The dialogs' `QSpinBox`es are `QSpinBox::sizeHint` wide.
@@ -3926,7 +4011,7 @@ mod tests {
         let pages: [(&str, egui_kittest::Harness<'static>); 2] = [
             (
                 "peak",
-                labels_of(move |ui| peak_search_group(ui, &mut search, &mut flags)),
+                labels_of(move |ui| peak_search_group(ui, &mut search, &mut flags, &mut 1.0)),
             ),
             (
                 "background",
@@ -3970,6 +4055,7 @@ mod tests {
         use std::cell::{Cell, RefCell};
         use std::rc::Rc;
         let opened = FitConfigDraft {
+            yscaling: 1.0,
             peak_search: PeakSearchConfig::default(),
             flags: FitConstraintFlags::default(),
             background: BackgroundConfig::default(),
@@ -4100,6 +4186,21 @@ mod tests {
             "the line below the header"
         );
         assert!(col.windows(2).all(|w| w[0].1 >= w[1].1), "{col:?}");
+        // `QTableCornerButton` is an `OnlyOneSection` header
+        // (`qtableview.cpp:573`): no separator down its right edge.
+        let corner = meshes
+            .iter()
+            .find(|m| {
+                let r = m.calc_bounds();
+                r.width() < 30.0 && r.min.y == b.min.y
+            })
+            .expect("the corner section");
+        let r = corner.calc_bounds();
+        assert_eq!(
+            column(corner, r.max.x - 1.0),
+            column(corner, r.min.x),
+            "the corner's last column"
+        );
         let rows: Vec<_> = meshes
             .iter()
             .filter(|m| {
@@ -4559,6 +4660,303 @@ mod tests {
         fit.set_data(&x, &y);
         fit.set_selected_choice(FitModelChoice::Gaussians);
         fit
+    }
+
+    /// The status line's two fields are written only by Estimate and Start
+    /// Fit (silx `fitStatus`, FitWidget.py:721-732): a new theory refills the
+    /// table (:663) and leaves them, an estimate or a fit clears the chi-square
+    /// before it runs (fitmanager.py:417-421, :874-878).
+    #[test]
+    fn status_line_changes_only_on_estimate_and_fit() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(gaussian_fit_widget()));
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(430.0, 393.0))
+            .build_ui(move |ui| host.borrow_mut().ui(ui));
+        let shows =
+            |h: &egui_kittest::Harness<'_>, text: &str| h.query_all_by_value(text).next().is_some();
+        h.run();
+        h.get_by_label("Estimate").click();
+        h.run();
+        h.get_by_label("Start Fit").click();
+        h.run();
+        let chisq = format_reduced_chisq(fit.borrow().iterative_result().unwrap().reduced_chisq());
+        assert!(shows(&h, "Ready") && shows(&h, &chisq), "{chisq:?}");
+
+        fit.borrow_mut()
+            .set_selected_choice(FitModelChoice::Lorentz);
+        h.run();
+        assert!(shows(&h, "Ready") && shows(&h, &chisq), "new theory");
+        fit.borrow_mut()
+            .set_selected_choice(FitModelChoice::Gaussians);
+        h.run();
+        h.get_by_label("Estimate").click();
+        h.run();
+        assert!(shows(&h, "Ready to Fit"));
+        assert!(!shows(&h, &chisq), "chi-square after Estimate");
+    }
+
+    /// silx refills the table only after an estimate or a fit succeeds
+    /// (FitWidget.py:550-554, :584-587): a failed one leaves every column,
+    /// while `FitStarted` hides the fit curve (actions/fit.py:449-451).
+    #[test]
+    fn failed_estimate_and_fit_keep_the_table() {
+        use egui_kittest::kittest::Queryable;
+        let x: Vec<f64> = (0..200).map(f64::from).collect();
+        let y: Vec<f64> = x
+            .iter()
+            .map(|&x| {
+                let noise = if x < 40.0 {
+                    0.0
+                } else {
+                    0.01 * (x * 7.0).sin()
+                };
+                3.0 + 10.0 * (-((x - 120.0) / 8.0).powi(2) / 2.0).exp() * f64::from(x >= 40.0)
+                    + noise
+            })
+            .collect();
+        let mut widget = FitWidget::new(1);
+        widget.set_data(&x, &y);
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(widget));
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(430.0, 393.0))
+            .build_ui(move |ui| host.borrow_mut().ui(ui));
+        h.run();
+        h.get_by_label("Estimate").click();
+        h.run();
+        h.get_by_label("Start Fit").click();
+        h.run();
+        let table = |fit: &FitWidget| {
+            (
+                fit.initial_params().map(<[f64]>::to_vec),
+                fit.param_constraints().to_vec(),
+                fit.fitted_parameters(),
+                fit.parameter_sigmas(),
+            )
+        };
+        let fitted = table(&fit.borrow());
+        assert!(fitted.2.is_some() && fit.borrow().fit_curve().is_some());
+
+        // Flat data: the estimate meets a singular matrix.
+        fit.borrow_mut().set_fit_range(Some((0.0, 39.0)));
+        h.get_by_label("Estimate").click();
+        h.run();
+        assert_eq!(fit.borrow().message_title(), Some("Estimate Error"));
+        assert_eq!(table(&fit.borrow()), fitted, "failed estimate");
+
+        h.get_by_label("OK").click();
+        h.run();
+        let n = fitted.1.len();
+        fit.borrow_mut()
+            .set_param_constraints(vec![Constraint::Fixed; n]);
+        h.get_by_label("Start Fit").click();
+        h.run();
+        assert_eq!(fit.borrow().message_title(), Some("Fit Error"));
+        let after = table(&fit.borrow());
+        assert_eq!((after.2, after.3), (fitted.2.clone(), fitted.3.clone()));
+        assert!(fit.borrow().fit_curve().is_none(), "no free parameter");
+
+        // Zero estimates: "Fit failed".
+        h.get_by_label("OK").click();
+        h.run();
+        fit.borrow_mut().set_param_constraints(fitted.1.clone());
+        fit.borrow_mut().set_initial_params(Some(vec![0.0; n]));
+        h.get_by_label("Start Fit").click();
+        h.run();
+        assert_eq!(fit.borrow().status, "Fit failed");
+        let after = table(&fit.borrow());
+        assert_eq!((after.2, after.3), (fitted.2, fitted.3));
+    }
+
+    /// A successful estimate refills every row with `fitresult` and `sigma` 0
+    /// (fitmanager.py:495-508) and leaves the fit curve, which silx's
+    /// FitAction changes on fit events only (actions/fit.py:429-451).
+    #[test]
+    fn estimate_zeroes_fit_value_and_sigma() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(gaussian_fit_widget()));
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(430.0, 393.0))
+            .build_ui(move |ui| host.borrow_mut().ui(ui));
+        h.run();
+        h.get_by_label("Estimate").click();
+        h.run();
+        h.get_by_label("Start Fit").click();
+        h.run();
+        assert!(fit.borrow().fitted_parameters().is_some());
+        h.get_by_label("Estimate").click();
+        h.run();
+        assert_eq!(fit.borrow().fitted_parameters(), None);
+        assert_eq!(fit.borrow().parameter_sigmas(), None);
+        assert!(fit.borrow().fit_curve().is_some(), "curve stays");
+    }
+
+    /// silx `setData` hands the data to `FitManager.setdata` alone
+    /// (FitWidget.py:352-361): the table and the status line stay, Start Fit
+    /// starts from them, and `FitManager.fit` estimates anew
+    /// (fitmanager.py:518-523).
+    #[test]
+    fn new_data_keeps_the_table_and_start_fit_uses_it() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(gaussian_fit_widget()));
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(430.0, 393.0))
+            .build_ui(move |ui| host.borrow_mut().ui(ui));
+        h.run();
+        h.get_by_label("Estimate").click();
+        h.run();
+        h.get_by_label("Start Fit").click();
+        h.run();
+        let table = |fit: &FitWidget| {
+            (
+                fit.parameter_names(),
+                fit.initial_params().map(<[f64]>::to_vec),
+                fit.param_constraints().to_vec(),
+                fit.fitted_parameters(),
+                fit.parameter_sigmas(),
+                fit.chisq,
+                fit.status,
+            )
+        };
+        let before = table(&fit.borrow());
+        let x = fit.borrow().x_data().unwrap().to_vec();
+        let y: Vec<f64> = fit
+            .borrow()
+            .y_data()
+            .unwrap()
+            .iter()
+            .map(|v| 2.0 * v)
+            .collect();
+        fit.borrow_mut().set_data(&x, &y);
+        h.run();
+        assert_eq!(table(&fit.borrow()), before);
+        assert!(
+            fit.borrow().fit_curve().is_none(),
+            "no curve for the new data"
+        );
+
+        h.get_by_label("Start Fit").click();
+        h.run();
+        assert_eq!(fit.borrow().initial_params().map(<[f64]>::to_vec), before.1);
+        let height = fit.borrow().fitted_parameters().expect("refitted")[0];
+        assert!((height - 20.0).abs() < 0.1, "{height}");
+
+        fit.borrow_mut().set_data(&x, &y);
+        fit.borrow_mut().perform_fit_choice();
+        let estimated = fit.borrow().initial_params().unwrap()[0];
+        assert!((estimated - 20.0).abs() < 0.1, "{estimated}");
+    }
+
+    /// silx connects both combos' `textActivated` (FitWidgets.py:226-227):
+    /// picking the current entry again reinitializes the table
+    /// (FitWidget.py:663).
+    #[test]
+    fn picking_the_current_theory_again_empties_the_table() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(gaussian_fit_widget()));
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(430.0, 393.0))
+            .build_ui(move |ui| host.borrow_mut().ui(ui));
+        h.run();
+        for (combo, entry) in [(0, "Gaussians"), (1, "No Background")] {
+            h.get_by_label("Estimate").click();
+            h.run();
+            assert!(fit.borrow().initial_params().is_some());
+            h.get_all_by_role(egui::accesskit::Role::ComboBox)
+                .nth(combo)
+                .unwrap()
+                .click();
+            h.run();
+            h.get_by_role_and_label(egui::accesskit::Role::Button, entry)
+                .click();
+            h.run();
+            assert_eq!(fit.borrow().initial_params(), None, "{entry}");
+            assert!(
+                fit.borrow()
+                    .param_constraints()
+                    .iter()
+                    .all(|&c| c == Constraint::Free)
+            );
+        }
+    }
+
+    /// silx `__initialParameters` refills the table without a signal, so
+    /// FitAction's curve stays on the plot (actions/fit.py:429-451).
+    #[test]
+    fn a_new_theory_keeps_the_fit_curve() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(gaussian_fit_widget()));
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(430.0, 393.0))
+            .build_ui(move |ui| host.borrow_mut().ui(ui));
+        h.run();
+        h.get_by_label("Estimate").click();
+        h.run();
+        h.get_by_label("Start Fit").click();
+        h.run();
+        assert!(fit.borrow().fit_curve().is_some());
+        h.get_all_by_role(egui::accesskit::Role::ComboBox)
+            .next()
+            .unwrap()
+            .click();
+        h.run();
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Lorentz")
+            .click();
+        h.run();
+        assert_eq!(fit.borrow().initial_params(), None);
+        assert!(fit.borrow().iterative_result().is_none());
+        assert!(fit.borrow().fit_curve().is_some());
+    }
+
+    /// silx `setData(sigmay=..)` turns `WeightFlag` on (fitmanager.py:788),
+    /// and unchecking "Weighted fit" drops the weights, the given ones too
+    /// (:826-830).
+    #[test]
+    fn unchecking_weighted_fit_drops_the_given_sigma() {
+        use egui_kittest::kittest::Queryable;
+        let fitted = |fit: &FitWidget| fit.iterative_result().unwrap().fit.parameters.clone();
+        // A shoulder no single Gaussian follows, so the weights move the fit.
+        let x: Vec<f64> = (0..100).map(f64::from).collect();
+        let y: Vec<f64> = x
+            .iter()
+            .map(|&x| {
+                10.0 * (-((x - 50.0) / 8.0).powi(2) / 2.0).exp()
+                    + 2.0 * (-((x - 70.0) / 5.0).powi(2) / 2.0).exp()
+            })
+            .collect();
+        let mut plain = gaussian_fit_widget();
+        plain.set_data(&x, &y);
+        plain.perform_fit_choice();
+
+        let mut fit = gaussian_fit_widget();
+        let sigma: Vec<f64> = x.iter().map(|x| 0.01 + 0.01 * x).collect();
+        fit.set_data_with_sigma(&x, &y, Some(&sigma));
+        assert!(fit.weight_flag());
+        fit.perform_fit_choice();
+        let off = (fitted(&fit)[0] - fitted(&plain)[0]).abs();
+        assert!(off > 1e-4, "weighted by sigma: {off}");
+
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(fit));
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(430.0, 393.0))
+            .build_ui(move |ui| host.borrow_mut().ui(ui));
+        h.run();
+        h.get_by_label("Weighted fit").click();
+        h.run();
+        h.get_by_label("Estimate").click();
+        h.run();
+        h.get_by_label("Start Fit").click();
+        h.run();
+        for (got, want) in fitted(&fit.borrow()).iter().zip(fitted(&plain)) {
+            assert!((got - want).abs() < 1e-6, "{got} vs unweighted {want}");
+        }
     }
 
     /// silx `startFit` on the zeros the table shows before any estimate:

@@ -48,7 +48,8 @@ impl Default for ProfileToolButton {
 }
 
 impl ProfileToolButton {
-    /// silx `menu.setTitle("Select profile dimension")`.
+    /// silx `menu.setTitle("Select profile dimension")`; the popup does not
+    /// draw it.
     pub const MENU_TITLE: &'static str = "Select profile dimension";
 
     /// A 1D-profile button (the silx default).
@@ -113,21 +114,17 @@ impl ProfileToolButton {
         }
     }
 
-    /// silx's menu: a titled, checkable action per dimension, each with its icon.
+    /// silx's menu: a checkable action per dimension, each with its icon.
     fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<u8> {
         let mut changed = None;
-        ui.label(Self::MENU_TITLE);
         for dim in [1u8, 2u8] {
-            let clicked = ui
-                .horizontal(|ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-                    icons::paint_icon(ui, rect, Self::icon_name(dim), icons::IconMode::Normal);
-                    ui.selectable_label(self.dimension == dim, Self::action_label(dim))
-                        .on_hover_text(Self::state_tooltip(dim))
-                        .clicked()
-                })
-                .inner;
+            let clicked = icon_action(
+                ui,
+                Self::icon_name(dim),
+                Self::action_label(dim),
+                Some(self.dimension == dim),
+            )
+            .clicked();
             if clicked {
                 if self.set_dimension(dim) {
                     changed = Some(dim);
@@ -137,6 +134,38 @@ impl ProfileToolButton {
         }
         changed
     }
+}
+
+/// A menu action with its icon (silx `setIconVisibleInMenu`), highlighted
+/// when it is checkable and `checked`.
+fn icon_action(
+    ui: &mut egui::Ui,
+    icon: &'static str,
+    label: &str,
+    checked: Option<bool>,
+) -> egui::Response {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+        icons::paint_icon(ui, rect, icon, icons::IconMode::Normal);
+        match checked {
+            Some(checked) => ui.selectable_label(checked, label),
+            None => ui.button(label),
+        }
+    })
+    .inner
+}
+
+/// A submenu entry with its icon.
+fn submenu(
+    ui: &mut egui::Ui,
+    icon: &'static str,
+    title: &str,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    match icons::combo_icon(ui, icon) {
+        Some(image) => ui.menu_image_text_button(image, title, add_contents),
+        None => ui.menu_button(title, add_contents),
+    };
 }
 
 /// silx `ProfileOptionToolButton` (`PlotToolButtons.py:383-458`): a dropdown
@@ -215,16 +244,13 @@ impl ProfileOptionToolButton {
     fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<ProfileMethod> {
         let mut changed = None;
         for method in [ProfileMethod::Sum, ProfileMethod::Mean] {
-            let clicked = ui
-                .horizontal(|ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-                    icons::paint_icon(ui, rect, Self::icon_name(method), icons::IconMode::Normal);
-                    ui.selectable_label(self.method == method, Self::action_label(method))
-                        .on_hover_text(Self::state_tooltip(method))
-                        .clicked()
-                })
-                .inner;
+            let clicked = icon_action(
+                ui,
+                Self::icon_name(method),
+                Self::action_label(method),
+                Some(self.method == method),
+            )
+            .clicked();
             if clicked {
                 if self.set_method(method) {
                     changed = Some(method);
@@ -327,7 +353,6 @@ impl SymbolToolButton {
             self.size,
             &mut self.pending_size,
             Self::MIN_SIZE..=Self::MAX_SIZE,
-            "Size",
         ) {
             self.set_size(size);
             change = Some(SymbolToolChange::Size(self.size));
@@ -335,10 +360,7 @@ impl SymbolToolButton {
         ui.separator();
         // Symbol list (silx `_addSymbolsToMenu`).
         for symbol in Symbol::MENU {
-            if ui
-                .selectable_label(self.symbol == symbol, Symbol::menu_name(symbol))
-                .clicked()
-            {
+            if ui.button(Symbol::menu_name(symbol)).clicked() {
                 self.set_symbol(symbol);
                 change = Some(SymbolToolChange::Symbol(symbol));
                 ui.close();
@@ -356,15 +378,11 @@ fn deferred_slider<T: egui::emath::Numeric>(
     value: T,
     pending: &mut Option<T>,
     range: std::ops::RangeInclusive<T>,
-    text: &str,
 ) -> Option<T> {
     let mut shown = pending.unwrap_or(value);
     // silx sliders are `QSlider`s, which step by whole numbers.
-    let mut slider = egui::Slider::new(&mut shown, range).integer();
-    if !text.is_empty() {
-        slider = slider.text(text);
-    }
-    let response = ui.add(slider);
+    let slider = egui::Slider::new(&mut shown, range).integer();
+    let response = ui.add(slider.show_value(false));
     if response.drag_stopped() || (response.changed() && !response.dragged()) {
         *pending = None;
         Some(shown)
@@ -448,16 +466,8 @@ impl AspectToolButton {
     fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<bool> {
         let mut changed = None;
         for keep in [true, false] {
-            let clicked = ui
-                .horizontal(|ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-                    icons::paint_icon(ui, rect, Self::icon_name(keep), icons::IconMode::Normal);
-                    ui.selectable_label(self.keep == keep, Self::action_label(keep))
-                        .on_hover_text(Self::state_tooltip(keep))
-                        .clicked()
-                })
-                .inner;
+            let clicked =
+                icon_action(ui, Self::icon_name(keep), Self::action_label(keep), None).clicked();
             if clicked {
                 if self.set_keep(keep) {
                     changed = Some(keep);
@@ -558,16 +568,13 @@ impl AxisOriginToolButton {
     fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<bool> {
         let mut changed = None;
         for inverted in [false, true] {
-            let clicked = ui
-                .horizontal(|ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-                    icons::paint_icon(ui, rect, self.icon_name(inverted), icons::IconMode::Normal);
-                    ui.selectable_label(self.inverted == inverted, self.action_label(inverted))
-                        .on_hover_text(self.state_tooltip(inverted))
-                        .clicked()
-                })
-                .inner;
+            let clicked = icon_action(
+                ui,
+                self.icon_name(inverted),
+                self.action_label(inverted),
+                None,
+            )
+            .clicked();
             if clicked {
                 if self.set_inverted(inverted) {
                     changed = Some(inverted);
@@ -698,7 +705,7 @@ impl ScatterVisualizationToolButton {
             ui.separator();
             ui.menu_button("N Bins", |ui| {
                 if let Some(bins) =
-                    deferred_slider(ui, self.bins, &mut self.pending_bins, Self::BINS_RANGE, "")
+                    deferred_slider(ui, self.bins, &mut self.pending_bins, Self::BINS_RANGE)
                 {
                     self.set_bins(bins);
                     change = Some(ScatterToolChange::Bins(self.bins));
@@ -706,7 +713,7 @@ impl ScatterVisualizationToolButton {
             });
         });
         ui.separator();
-        ui.menu_button("Symbol", |ui| {
+        submenu(ui, "plot-symbols", "Symbol", |ui| {
             for symbol in Symbol::MENU {
                 if ui.button(Symbol::menu_name(symbol)).clicked() {
                     change = Some(ScatterToolChange::Symbol(symbol));
@@ -714,13 +721,12 @@ impl ScatterVisualizationToolButton {
                 }
             }
         });
-        ui.menu_button("Symbol Size", |ui| {
+        submenu(ui, "plot-symbols", "Symbol Size", |ui| {
             if let Some(size) = deferred_slider(
                 ui,
                 self.size,
                 &mut self.pending_size,
                 SymbolToolButton::MIN_SIZE..=SymbolToolButton::MAX_SIZE,
-                "",
             ) {
                 self.size = size.clamp(SymbolToolButton::MIN_SIZE, SymbolToolButton::MAX_SIZE);
                 change = Some(ScatterToolChange::Size(self.size));
@@ -840,16 +846,8 @@ impl AxisScaleToolButton {
     fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<Scale> {
         let mut changed = None;
         for scale in [Scale::Linear, Scale::Log10, Scale::Asinh] {
-            let clicked = ui
-                .horizontal(|ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-                    icons::paint_icon(ui, rect, self.icon_name(scale), icons::IconMode::Normal);
-                    ui.selectable_label(self.scale == scale, self.action_label(scale))
-                        .on_hover_text(self.state_tooltip(scale))
-                        .clicked()
-                })
-                .inner;
+            let clicked =
+                icon_action(ui, self.icon_name(scale), &self.action_label(scale), None).clicked();
             if clicked {
                 if self.set_scale(scale) {
                     changed = Some(scale);
@@ -1064,6 +1062,117 @@ mod tests {
         );
     }
 
+    /// The button `ui` draws, with its menu open (`face` is the button's
+    /// tooltip).
+    fn open_menu<'a>(face: &str, ui: impl FnMut(&mut egui::Ui) + 'a) -> egui_kittest::Harness<'a> {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(400.0, 500.0))
+            .build_ui(ui);
+        h.get_by_label(face).click();
+        h.run();
+        h
+    }
+
+    /// A `QMenu` popped up from its button draws its actions only; its title
+    /// names it where it is a submenu (silx PlotToolButtons.py:507).
+    #[test]
+    fn the_profile_dimension_menu_shows_no_title() {
+        use egui_kittest::kittest::Queryable;
+        let mut b = ProfileToolButton::new();
+        let h = open_menu(ProfileToolButton::state_tooltip(1), move |ui| {
+            b.ui(ui);
+        });
+        assert!(
+            h.query_by_label(ProfileToolButton::action_label(2))
+                .is_some()
+        );
+        assert!(h.query_by_label(ProfileToolButton::MENU_TITLE).is_none());
+    }
+
+    /// silx leaves these menus' actions uncheckable (PlotToolButtons.py:91-98,
+    /// :155-157, :270-273, :585): none shows the current state.
+    #[test]
+    fn uncheckable_menu_actions_show_no_selection() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        fn check(face: &str, labels: &[&str], ui: impl FnMut(&mut egui::Ui)) {
+            let h = open_menu(face, ui);
+            for label in labels {
+                let node = h.get_by_label(label);
+                assert_eq!(node.accesskit_node().toggled(), None, "{label}");
+            }
+        }
+        let mut aspect = AspectToolButton::new();
+        check(
+            AspectToolButton::state_tooltip(false),
+            &[
+                AspectToolButton::action_label(true),
+                AspectToolButton::action_label(false),
+            ],
+            move |ui| {
+                aspect.ui(ui);
+            },
+        );
+        let mut origin = AxisOriginToolButton::y_axis();
+        check(
+            origin.state_tooltip(false),
+            &[origin.action_label(false), origin.action_label(true)],
+            move |ui| {
+                origin.ui(ui);
+            },
+        );
+        let mut scale = AxisScaleToolButton::y_axis();
+        let labels = [Scale::Linear, Scale::Log10, Scale::Asinh].map(|s| scale.action_label(s));
+        check(
+            &scale.state_tooltip(Scale::Linear),
+            &labels.each_ref().map(String::as_str),
+            move |ui| {
+                scale.ui(ui);
+            },
+        );
+        let mut symbol = SymbolToolButton::new();
+        check(
+            SymbolToolButton::TOOLTIP,
+            &Symbol::MENU.map(Symbol::menu_name),
+            move |ui| {
+                symbol.ui(ui);
+            },
+        );
+    }
+
+    /// `QMenu` shows no action tooltips unless `toolTipsVisible` is set,
+    /// which silx leaves off.
+    #[test]
+    fn menu_actions_show_no_tooltip() {
+        use egui_kittest::kittest::Queryable;
+        let mut aspect = AspectToolButton::new();
+        let mut h = open_menu(AspectToolButton::state_tooltip(false), move |ui| {
+            aspect.ui(ui);
+        });
+        h.get_by_label(AspectToolButton::action_label(true)).hover();
+        // Past egui's tooltip delay.
+        for _ in 0..8 {
+            h.step();
+        }
+        assert!(
+            h.query_by_label(AspectToolButton::state_tooltip(true))
+                .is_none()
+        );
+    }
+
+    /// silx adds a bare `QSlider` to the menu (PlotToolButtons.py:565-572).
+    #[test]
+    fn the_symbol_size_slider_has_no_caption() {
+        use egui_kittest::kittest::Queryable;
+        let mut b = SymbolToolButton::new();
+        let h = open_menu(SymbolToolButton::TOOLTIP, move |ui| {
+            b.ui(ui);
+        });
+        assert_eq!(h.query_all_by_label("Size").count(), 0);
+        let boxes = h.query_all_by_role(egui::accesskit::Role::SpinButton);
+        assert_eq!(boxes.count(), 0);
+    }
+
     #[test]
     fn profile_option_button_follows_silx_states() {
         // silx `ProfileOptionToolButton`: starts on "mean"; only sum or mean.
@@ -1266,6 +1375,19 @@ mod tests {
                 b.ui(ui);
             }),
             1
+        );
+    }
+
+    /// silx's "Symbol" and "Symbol Size" submenus carry the plot-symbols icon
+    /// (PlotToolButtons.py:698-701).
+    #[test]
+    fn scatter_symbol_submenus_paint_the_plot_symbols_icon() {
+        let mut b = ScatterVisualizationToolButton::new();
+        assert_eq!(
+            icons::textured_meshes(|ui| {
+                b.menu_ui(ui);
+            }),
+            2
         );
     }
 

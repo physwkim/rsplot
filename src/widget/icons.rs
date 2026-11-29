@@ -30,6 +30,8 @@ mod cosmetic_stroker;
 mod fusion_paint;
 mod gray_raster;
 mod qstroker;
+mod svg_filter;
+mod svg_gradient;
 mod svg_paint;
 
 use std::sync::Arc;
@@ -3410,6 +3412,116 @@ mod tests {
             row,
             [
                 0, 0, 2, 117, 249, 219, 130, 91, 94, 140, 231, 239, 91, 0, 0, 0
+            ]
+        );
+    }
+
+    /// `QSvgRenderer`'s rows through the shadows' `feGaussianBlur`: three box
+    /// blurs of a whole-pixel width, none at all for a width of one.
+    #[test]
+    fn a_blurred_shadow_matches_qt_to_the_grey_level() {
+        let row = |name, px: usize, y: usize| -> Vec<u8> {
+            let img =
+                rasterize(name, px as u32, false, IconMode::Normal, BG, icon_options()).unwrap();
+            img.pixels[y * px..][..px].iter().map(|p| p.a()).collect()
+        };
+        // Width one: the shadow stays hidden under the arrow.
+        assert_eq!(
+            row("crosshair", 24, 10),
+            [
+                0, 0, 0, 0, 252, 255, 255, 255, 255, 255, 255, 252, 115, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0
+            ]
+        );
+        // Wider boxes, the second under a half-opaque node.
+        assert_eq!(
+            row("edit-copy", 24, 18),
+            [
+                0, 0, 8, 41, 64, 103, 147, 188, 243, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+                255, 255, 255, 255, 24, 0
+            ]
+        );
+        assert_eq!(
+            row("document-open", 24, 23),
+            [
+                0, 0, 2, 4, 8, 13, 17, 21, 23, 23, 21, 19, 17, 15, 13, 11, 9, 7, 5, 3, 2, 1, 0, 0
+            ]
+        );
+    }
+
+    /// Premultiplied pixels of row 7, every other column, as `QSvgRenderer`
+    /// draws a 16 px square: Qt's 1024-entry table and its span fetches.
+    #[test]
+    fn gradients_match_qt_to_the_grey_level() {
+        let translucent = r##"<stop offset="0" stop-color="#00aeef" stop-opacity=".6"/>
+            <stop offset=".6832" stop-color="#9bd1ea" stop-opacity=".5317"/>
+            <stop offset="1" stop-color="#e6e7e8" stop-opacity=".5"/>"##;
+        let hard = r##"<stop offset=".2" stop-color="#f00"/>
+            <stop offset=".5" stop-color="#0f0" stop-opacity=".3"/>
+            <stop offset=".8" stop-color="#00f"/>"##;
+        let row = |gradient: &str| -> Vec<[u8; 4]> {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48">
+                <defs>{gradient}</defs><path d="M0 0H48V48H0Z" fill="url(#g)"/></svg>"#
+            );
+            let tree = resvg::usvg::Tree::from_str(&svg, icon_options()).unwrap();
+            let mut canvas = resvg::tiny_skia::Pixmap::new(16, 16).unwrap();
+            svg_paint::paint(&tree, 1.0 / 3.0, &mut canvas);
+            (1..16)
+                .step_by(2)
+                .map(|x| {
+                    let p = canvas.pixels()[7 * 16 + x];
+                    [p.red(), p.green(), p.blue(), p.alpha()]
+                })
+                .collect()
+        };
+        let linear = format!(
+            r#"<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="3" y1="5" x2="31"
+            y2="22">{translucent}</linearGradient>"#
+        );
+        assert_eq!(
+            row(&linear),
+            [
+                [41, 108, 134, 145],
+                [59, 110, 130, 141],
+                [77, 111, 126, 137],
+                [93, 113, 122, 133],
+                [109, 115, 118, 129],
+                [115, 116, 116, 128],
+                [115, 116, 116, 128],
+                [115, 116, 116, 128],
+            ]
+        );
+        let radial = |spread: &str, stops: &str| {
+            format!(
+                r#"<radialGradient id="g" gradientUnits="userSpaceOnUse" cx="20" cy="22"
+                r="17" spreadMethod="{spread}">{stops}</radialGradient>"#
+            )
+        };
+        assert_eq!(
+            row(&radial("pad", translucent)),
+            [
+                [106, 114, 118, 130],
+                [69, 110, 128, 139],
+                [27, 107, 138, 148],
+                [20, 106, 139, 149],
+                [63, 110, 129, 140],
+                [100, 114, 120, 131],
+                [115, 116, 116, 128],
+                [115, 116, 116, 128],
+            ]
+        );
+        assert_eq!(
+            row(&radial("reflect", hard)),
+            [
+                [0, 0, 255, 255],
+                [0, 90, 22, 111],
+                [243, 7, 0, 250],
+                [255, 0, 0, 255],
+                [0, 77, 0, 77],
+                [0, 0, 255, 255],
+                [0, 5, 247, 252],
+                [22, 90, 0, 111],
             ]
         );
     }
