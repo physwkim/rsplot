@@ -1220,12 +1220,18 @@ pub(crate) struct GestureFrame {
     /// The button of a drag still in progress after this frame's events (egui's
     /// `dragged_by`: false on the frame the drag ends).
     dragging: Option<interaction::MouseButton>,
+    /// The buttons still down that were pressed on the plot, with their press
+    /// positions, oldest first (silx `_pressedButtons`).
+    pressed: Vec<(interaction::MouseButton, Pos2)>,
+    /// Where on the plot the pointer last moved to this frame.
+    moved: Option<Pos2>,
 }
 
 #[derive(Clone, Default)]
 struct GestureMemory {
     machine: interaction::ClickOrDrag,
     last_drag_pos: Option<Pos2>,
+    pressed: Vec<(interaction::MouseButton, Pos2)>,
     /// `(cumulative_pass_nr, frame)` of the last advance, so the machine steps
     /// once per pass however many consumers ask.
     cached: Option<(u64, GestureFrame)>,
@@ -1313,7 +1319,9 @@ pub(crate) fn pointer_gesture(response: &egui::Response) -> GestureFrame {
                 pressed: true,
                 ..
             } if on_plot(pos) => {
-                mem.machine.press(pos, MouseButton::from_egui(button));
+                let button = MouseButton::from_egui(button);
+                mem.pressed.push((button, pos));
+                mem.machine.press(pos, button);
             }
             egui::Event::PointerButton {
                 pos,
@@ -1321,10 +1329,16 @@ pub(crate) fn pointer_gesture(response: &egui::Response) -> GestureFrame {
                 pressed: false,
                 ..
             } => {
-                mem.machine
-                    .release(pos, MouseButton::from_egui(button), &mut out);
+                let button = MouseButton::from_egui(button);
+                mem.pressed.retain(|(b, _)| *b != button);
+                mem.machine.release(pos, button, &mut out);
             }
-            egui::Event::PointerMoved(pos) => mem.machine.move_to(pos, &mut out),
+            egui::Event::PointerMoved(pos) => {
+                if on_plot(pos) {
+                    frame.moved = Some(pos);
+                }
+                mem.machine.move_to(pos, &mut out);
+            }
             _ => {}
         }
         for step in out.drain(..) {
@@ -1349,6 +1363,7 @@ pub(crate) fn pointer_gesture(response: &egui::Response) -> GestureFrame {
     if mem.machine.is_dragging() {
         frame.dragging = mem.machine.active_button();
     }
+    frame.pressed = mem.pressed.clone();
     mem.cached = Some((pass, frame.clone()));
     ctx.data_mut(|d| d.insert_temp(key, mem));
     frame
@@ -2348,28 +2363,22 @@ fn detect_pointer_event(
         return Some(PlotPointerEvent::clicked(MouseButton::Right, view, p));
     }
 
-    // Bare move: the cursor moved over the data area this frame. silx leaves the
-    // button unset for a hover move; report the held button when one is down.
-    if let Some(p) = response.hover_pos()
+    // A move over the data area, with the last button pressed in it that is
+    // still down (silx `onMouseMove`, PlotWidget.py:3714-3737).
+    if let Some(p) = gesture.moved
         && area.contains(p)
-        && ui_pointer_moved(response)
+        && response.enabled()
     {
-        let button = [MouseButton::Left, MouseButton::Right, MouseButton::Middle]
-            .into_iter()
-            .find(|b| gesture.dragged_by(*b));
+        let button = gesture
+            .pressed
+            .iter()
+            .rev()
+            .find(|(_, at)| area.contains(*at))
+            .map(|(button, _)| *button);
         return Some(PlotPointerEvent::moved(button, view, p));
     }
 
     None
-}
-
-/// Whether the pointer moved this frame (silx hover "mouseMoved" only fires on
-/// actual movement). Uses the egui per-frame pointer delta via the response's
-/// context.
-fn ui_pointer_moved(response: &egui::Response) -> bool {
-    response
-        .ctx
-        .input(|i| i.pointer.delta() != egui::Vec2::ZERO)
 }
 
 /// The frame's wheel scroll along the axis silx reads: y, else x
@@ -3588,6 +3597,60 @@ mod tests {
             }
             other => panic!("expected Moved, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn move_events_report_the_last_pressed_button() {
+        // silx `onMouseMove` reports `_pressedButtons[-1]`, which holds the
+        // presses made inside the plot area (PlotWidget.py:3708-3737), whether
+        // or not they became a drag.
+        use egui::PointerButton::{Primary, Secondary};
+        use interaction::MouseButton::{Left, Right};
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let screen = egui::vec2(200.0, 200.0);
+        let (_r0, area) = run_frame(&ctx, &mut plot, screen_input(screen));
+        let p = area.center();
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut raw = screen_input(screen);
+            raw.events = events;
+            run_frame(&ctx, &mut plot, raw).0.pointer_event
+        };
+        let button = |pos, button, pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        let _ = frame(vec![egui::Event::PointerMoved(p)]);
+        let mut step = |events: Vec<egui::Event>, x: f32| {
+            let mut events = events;
+            events.push(egui::Event::PointerMoved(p + egui::vec2(x, 0.0)));
+            match frame(events) {
+                Some(interaction::PlotPointerEvent::Moved { button, .. }) => button,
+                other => panic!("expected Moved, got {other:?}"),
+            }
+        };
+        assert_eq!(step(vec![], 1.0), None);
+        assert_eq!(step(vec![button(p, Primary, true)], 2.0), Some(Left));
+        assert_eq!(step(vec![button(p, Secondary, true)], 3.0), Some(Right));
+        // A release away from the press ends without a click.
+        let away = p + egui::vec2(40.0, 0.0);
+        let events = vec![
+            egui::Event::PointerMoved(away),
+            button(away, Secondary, false),
+        ];
+        assert_eq!(step(events, 2.0), Some(Left));
+        let events = vec![button(away, Primary, false)];
+        assert_eq!(step(events, 1.0), None);
+        let margin = egui::pos2(2.0, 2.0);
+        assert!(!area.contains(margin));
+        let events = vec![
+            egui::Event::PointerMoved(margin),
+            button(margin, Primary, true),
+        ];
+        assert_eq!(step(events, 0.0), None);
     }
 
     /// Press + release `button` at `px` across two frames and return the
