@@ -183,6 +183,10 @@ impl Frame {
     }
 }
 
+/// `QAbstractSlider`'s default `pageStep` in single steps
+/// (qabstractslider.cpp:180).
+const PAGE_STEPS: f64 = 10.0;
+
 impl<N: Numeric> Widget for FusionSlider<'_, N> {
     fn ui(self, ui: &mut Ui) -> Response {
         let len = self.length.unwrap_or(HINT_LENGTH);
@@ -223,6 +227,26 @@ impl<N: Numeric> Widget for FusionSlider<'_, N> {
             }
             if up {
                 now = self.snap(now + step);
+            }
+            let (page_down, page_up, home, end) = ui.input(|i| {
+                (
+                    i.key_pressed(egui::Key::PageDown),
+                    i.key_pressed(egui::Key::PageUp),
+                    i.key_pressed(egui::Key::Home),
+                    i.key_pressed(egui::Key::End),
+                )
+            });
+            if page_down {
+                now = self.snap(now - PAGE_STEPS * step);
+            }
+            if page_up {
+                now = self.snap(now + PAGE_STEPS * step);
+            }
+            if home {
+                now = lo;
+            }
+            if end {
+                now = hi;
             }
         }
         if now != before {
@@ -827,6 +851,31 @@ mod tests {
             h.run();
             assert_eq!(*h.state(), want, "{key:?}");
             assert!(h.get_by_label("frame").is_focused(), "{key:?} moved focus");
+        }
+    }
+
+    /// `QAbstractSlider::keyPressEvent` (qabstractslider.cpp:765-776): the page
+    /// keys step by `pageStep` (10) and Home/End go to the ends.
+    #[test]
+    fn page_and_home_end_keys_move_a_focused_slider() {
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, value: &mut i32| {
+                ui.add(FusionSlider::new(value, 0..=99));
+            },
+            40,
+        );
+        h.key_press(egui::Key::Tab);
+        h.run();
+        for (key, want) in [
+            (egui::Key::PageUp, 50),
+            (egui::Key::PageDown, 40),
+            (egui::Key::End, 99),
+            (egui::Key::Home, 0),
+            (egui::Key::PageDown, 0),
+        ] {
+            h.key_press(key);
+            h.run();
+            assert_eq!(*h.state(), want, "{key:?}");
         }
     }
 
