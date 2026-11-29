@@ -10,8 +10,8 @@
 //! [`PrintPreview::add_plot_image`] (or [`PrintPreview::add_image`] at its own size). Each item can be dragged to reposition and
 //! resized from its bottom-right handle (keep-aspect by default, silx
 //! `_GraphicsResizeRectItem`); a toolbar offers Clear All, Remove,
-//! Zoom +/- (silx `_zoomPlus`/`_zoomMinus`), a per-item keep-aspect toggle, and
-//! Save Page.
+//! Zoom +/- (silx `_zoomPlus`/`_zoomMinus`), Save Page, and a Setup menu with
+//! the paper size, orientation and a per-item keep-aspect toggle.
 //!
 //! Deviation: silx's final step renders the scene to a `QPrinter` (a native
 //! print dialog + device). That OS print path is not portable, so the no-dep
@@ -24,6 +24,7 @@ use crate::widget::palette::FusionEnabled;
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 
 use crate::widget::detached::{DetachedWindow, show_detached};
+use crate::widget::icons::{push_button, push_button_width};
 use crate::widget::print_dialog::{PrintGeometry, print_view_box};
 
 /// Comment-text alignment under a page item (silx `commentPosition`).
@@ -516,86 +517,90 @@ impl PrintPreview {
 
     /// Toolbar + page view, rendered into the detached window's `ui`.
     fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            if ui
-                .button("Hide")
-                .on_hover_text("Hide print preview dialog")
-                .clicked()
-            {
-                self.set_open(false);
-            }
-            if ui
-                .button("Clear All")
-                .on_hover_text("Remove all items")
-                .clicked()
-            {
-                self.clear_all();
-            }
-            let has_sel = self.selected.is_some();
-            if ui
-                .fusion_enabled(has_sel, egui::Button::new("Remove"))
-                .on_hover_text("Remove selected item (use left click to select)")
-                .clicked()
-            {
-                self.remove_selected();
-            }
-            ui.separator();
-            if ui.button("Zoom +").clicked() {
-                self.zoom_in();
-            }
-            if ui.button("Zoom -").clicked() {
-                self.zoom_out();
-            }
-            ui.separator();
-            // Page setup (silx "Setup" button).
-            let (pw, ph) = self.page_size();
-            let mut landscape = pw > ph;
-            let current = PagePreset::ALL
-                .into_iter()
-                .find(|p| p.size_px(landscape) == (pw, ph));
-            let mut chosen = None;
-            egui::ComboBox::from_id_salt("print_preview_page")
-                .selected_text(current.map_or("Custom", PagePreset::label))
-                .show_ui(ui, |ui| {
-                    for p in PagePreset::ALL {
-                        if ui.selectable_label(current == Some(p), p.label()).clicked() {
-                            chosen = Some(p);
-                        }
-                    }
-                });
-            let flipped = ui.checkbox(&mut landscape, "Landscape").changed();
-            if let Some(p) = chosen.or(if flipped { current } else { None }) {
-                let (w, h) = p.size_px(landscape);
-                self.set_page_size(w, h);
-            } else if flipped {
-                self.set_page_size(ph, pw);
-            }
-            ui.separator();
-            // Per-item keep-aspect toggle (silx PrintGeometryDialog keepAspectRatio).
-            let mut keep = self
-                .selected
-                .and_then(|i| self.items.get(i))
-                .map(|it| it.keep_ratio)
-                .unwrap_or(true);
-            if ui
-                .fusion_enabled(has_sel, egui::Checkbox::new(&mut keep, "Keep aspect"))
-                .changed()
-                && let Some(i) = self.selected
-                && let Some(it) = self.items.get_mut(i)
-            {
-                it.keep_ratio = keep;
-            }
-            ui.separator();
-            if ui
-                .button("Save Page…")
-                .on_hover_text("Save the arranged page as PNG")
-                .clicked()
-            {
-                let _ = self.save_page_dialog();
-            }
-        });
-        ui.separator();
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.horizontal(|ui| self.toolbar_ui(ui));
         egui::ScrollArea::both().show(ui, |ui| self.page_ui(ui));
+    }
+
+    /// silx `_buildToolbar`: `QPushButton`s without spacing, the zoom pair at
+    /// the right edge. "Save…" (Save Page) stands where silx has "Print".
+    fn toolbar_ui(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let button = |ui: &mut egui::Ui, text| push_button(ui, text, None, false, false);
+        if button(ui, "Hide")
+            .on_hover_text("Hide print preview dialog")
+            .clicked()
+        {
+            self.set_open(false);
+        }
+        if button(ui, "Save…")
+            .on_hover_text("Save the arranged page as PNG")
+            .clicked()
+        {
+            let _ = self.save_page_dialog();
+        }
+        if button(ui, "Clear All")
+            .on_hover_text("Remove all items")
+            .clicked()
+        {
+            self.clear_all();
+        }
+        let has_sel = self.selected.is_some();
+        let remove = ui
+            .fusion_enabled_ui(has_sel, |ui| button(ui, "Remove"))
+            .inner
+            .on_hover_text("Remove selected item (use left click to select)");
+        if remove.clicked() {
+            self.remove_selected();
+        }
+        let setup = button(ui, "Setup").on_hover_text("Select the page size and orientation");
+        egui::Popup::menu(&setup).show(|ui| self.setup_ui(ui));
+        ui.add_space((ui.available_width() - 2.0 * push_button_width(0.0)).max(0.0));
+        if button(ui, "Zoom +").clicked() {
+            self.zoom_in();
+        }
+        if button(ui, "Zoom -").clicked() {
+            self.zoom_out();
+        }
+    }
+
+    /// The Setup menu: paper and orientation (silx opens a printer dialog)
+    /// and the selected item's keep-aspect flag (silx `PrintGeometryDialog`
+    /// keepAspectRatio).
+    fn setup_ui(&mut self, ui: &mut egui::Ui) {
+        let (pw, ph) = self.page_size();
+        let mut landscape = pw > ph;
+        let current = PagePreset::ALL
+            .into_iter()
+            .find(|p| p.size_px(landscape) == (pw, ph));
+        let mut chosen = None;
+        for p in PagePreset::ALL {
+            if ui.selectable_label(current == Some(p), p.label()).clicked() {
+                chosen = Some(p);
+            }
+        }
+        let flipped = ui.checkbox(&mut landscape, "Landscape").changed();
+        if let Some(p) = chosen.or(if flipped { current } else { None }) {
+            let (w, h) = p.size_px(landscape);
+            self.set_page_size(w, h);
+        } else if flipped {
+            self.set_page_size(ph, pw);
+        }
+        ui.separator();
+        let has_sel = self.selected.is_some();
+        let mut keep = self
+            .selected
+            .and_then(|i| self.items.get(i))
+            .map(|it| it.keep_ratio)
+            .unwrap_or(true);
+        if ui
+            .fusion_enabled(has_sel, egui::Checkbox::new(&mut keep, "Keep aspect"))
+            .changed()
+            && let Some(i) = self.selected
+            && let Some(it) = self.items.get_mut(i)
+        {
+            it.keep_ratio = keep;
+        }
     }
 
     /// The page area: backdrop, white page, items, and pointer interaction.
@@ -1179,6 +1184,53 @@ mod tests {
         assert_eq!(pv.item_count(), 1);
         pv.set_page_size(0, 0);
         assert_eq!(pv.page_size(), (1, 1));
+    }
+
+    /// silx `_buildToolbar` (PrintPreview.py): 80x25 push buttons without
+    /// spacing, Hide, Print, Clear All, Remove, Setup, a stretch, Zoom +/-.
+    #[test]
+    fn the_toolbar_is_silx_row_of_push_buttons() {
+        use egui_kittest::kittest::Queryable;
+        let mut pv = PrintPreview::new();
+        let area = std::cell::Cell::new(Rect::NOTHING);
+        let h = egui_kittest::Harness::builder()
+            // silx's 560 px dialog inside the harness's 8 px margin.
+            .with_size(vec2(576.0, 516.0))
+            .build_ui(|ui| {
+                area.set(ui.max_rect());
+                pv.ui(ui);
+            });
+        let origin = area.get().min;
+        let right = area.get().width();
+        for (label, x) in [
+            ("Hide", 0.0),
+            ("Save…", 80.0),
+            ("Clear All", 160.0),
+            ("Remove", 240.0),
+            ("Setup", 320.0),
+            ("Zoom +", right - 160.0),
+            ("Zoom -", right - 80.0),
+        ] {
+            assert_eq!(
+                h.get_by_label(label).rect(),
+                Rect::from_min_size(origin + vec2(x, 0.0), vec2(80.0, 25.0)),
+                "{label}"
+            );
+        }
+    }
+
+    /// The page setup sits in the Setup button's menu.
+    #[test]
+    fn the_setup_menu_sets_the_page() {
+        use egui_kittest::kittest::Queryable;
+        let mut pv = PrintPreview::new();
+        let mut h = egui_kittest::Harness::new_ui(|ui| pv.ui(ui));
+        h.get_by_label("Setup").click();
+        h.run();
+        h.get_by_label("Landscape").click();
+        h.run();
+        drop(h);
+        assert_eq!(pv.page_size(), (1123, 794));
     }
 
     /// silx `_buildToolbar`: a "Hide" button (tooltip "Hide print preview
