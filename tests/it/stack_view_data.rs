@@ -172,7 +172,7 @@ fn set_volume_with_applies_perspective_and_calibrations_in_one_load() {
 }
 
 #[test]
-fn set_volume_with_none_keeps_the_current_perspective_and_calibrations() {
+fn set_volume_with_none_keeps_the_current_perspective() {
     use rsplot::StackPerspective;
     let mut v = loaded();
     v.set_perspective(StackPerspective::Axis1);
@@ -244,7 +244,8 @@ fn set_stack_with_applies_perspective_calibrations_and_reset_in_one_load() {
             StackViewEvent::StackChanged(12)
         ]
     );
-    // None keeps what is set.
+    // silx `setStack` (StackView.py:472-475): no perspective keeps the current
+    // one, no calibrations uncalibrates.
     v.set_stack_with(
         (3, 2),
         vec![vec![0.0; 6]],
@@ -255,7 +256,7 @@ fn set_stack_with_applies_perspective_calibrations_and_reset_in_one_load() {
     )
     .unwrap();
     assert_eq!(v.perspective(), StackPerspective::Axis1);
-    assert_eq!(v.calibrations()[0], cal[0]);
+    assert_eq!(v.calibrations(), &[Calibration::None; 3]);
 }
 
 #[test]

@@ -20563,7 +20563,7 @@ impl StackView {
     /// [`set_volume`](Self::set_volume) with the other `silx StackView.setStack`
     /// arguments: `perspective` (`None` keeps the current one), `reset` (refit
     /// the view to the new stack; `false` keeps the current limits) and
-    /// `calibrations` (`None` keeps the current ones). The whole load reports
+    /// `calibrations` (`None` is uncalibrated). The whole load reports
     /// one [`StackViewEvent::StackChanged`].
     pub fn set_volume_with(
         &mut self,
@@ -20591,9 +20591,9 @@ impl StackView {
             self.stack_events
                 .push(StackViewEvent::PlaneSelectionChanged(perspective));
         }
-        if let Some(calibrations) = calibrations {
-            self.calibrations = calibrations;
-        }
+        // silx `setStack` replaces all three, `None` included
+        // (StackView.py:472-475,585).
+        self.calibrations = calibrations.unwrap_or_default();
         // The rebuild drops the image item, so the new perspective and
         // calibrations apply when it is re-added.
         self.rebuild_volume_frames();
