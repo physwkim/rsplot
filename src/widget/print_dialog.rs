@@ -12,6 +12,7 @@
 //! single-owner pattern as the plot context menu and the colorbar drag).
 
 use crate::widget::form::{DoubleValidator, LineEditSpec, committed_line_edit, locale_to_double};
+use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
 use egui::{Rect, pos2, vec2};
 
@@ -616,25 +617,21 @@ impl PrintPreviewToolButton {
     pub fn ui(&mut self, ui: &mut egui::Ui, plot: &crate::widget::high_level::PlotWidget) {
         let mut send = false;
         let mut configure = false;
-        ui.menu_button("Print preview", |ui| {
-            if ui
-                .button("Print geometry")
-                .on_hover_text(
-                    "Define a print geometry prior to sending the plot to the print preview dialog",
-                )
-                .clicked()
-            {
-                configure = true;
-                ui.close();
-            }
-            if ui
-                .button("Print preview")
-                .on_hover_text("Send plot to the print preview dialog")
-                .clicked()
-            {
-                send = true;
-                ui.close();
-            }
+        // silx sets no tooltip; the text names the button to accessibility.
+        let face = icons::popup_icon_button(ui, "document-print", false, true, "Print preview");
+        egui::Popup::menu(&face).show(|ui| {
+            configure = menu_entry(
+                ui,
+                "shape-rectangle",
+                "Print geometry",
+                "Define a print geometry prior to sending the plot to the print preview dialog",
+            );
+            send = menu_entry(
+                ui,
+                "document-print",
+                "Print preview",
+                "Send plot to the print preview dialog",
+            );
         });
         if configure {
             self.geometry_dialog.open_with(&self.geometry);
@@ -662,6 +659,20 @@ impl PrintPreviewToolButton {
         }
         self.preview.borrow_mut().show(ui.ctx());
     }
+}
+
+/// A menu action with its icon; true when it is triggered.
+fn menu_entry(ui: &mut egui::Ui, icon: &'static str, text: &str, tooltip: &str) -> bool {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
+        icons::paint_icon(ui, rect, icon, icons::IconMode::Normal);
+        let clicked = ui.button(text).on_hover_text(tooltip).clicked();
+        if clicked {
+            ui.close();
+        }
+        clicked
+    })
+    .inner
 }
 
 #[cfg(test)]
@@ -943,6 +954,31 @@ mod tests {
         assert_eq!(preview.item_count(), 1);
         assert!(preview.is_open());
         assert!(!preview.item_keeps_ratio(0));
+    }
+
+    /// silx: an icon-only `QToolButton` on "document-print" whose two menu
+    /// actions carry their icons (PrintPreviewToolButton.py:137-155).
+    #[test]
+    fn the_button_and_its_menu_entries_draw_silxs_icons() {
+        use egui_kittest::kittest::Queryable;
+        let plot = plot_widget();
+        let mut b = PrintPreviewToolButton::new();
+        let mut h = egui_kittest::Harness::new_ui(|ui| b.ui(ui, &plot));
+        let textured = |h: &egui_kittest::Harness<'_>| {
+            let shapes = &h.output().shapes;
+            let is_icon = |c: &&egui::epaint::ClippedShape| match &c.shape {
+                egui::Shape::Mesh(m) => m.texture_id != egui::TextureId::default(),
+                egui::Shape::Rect(r) => r.fill_texture_id() != egui::TextureId::default(),
+                _ => false,
+            };
+            shapes.iter().filter(is_icon).count()
+        };
+        let face = h.get_by_label("Print preview").rect();
+        assert_eq!(face.size(), egui::vec2(32.0, 31.0));
+        assert_eq!(textured(&h), 1);
+        h.get_by_label("Print preview").click();
+        h.run();
+        assert_eq!(textured(&h), 3);
     }
 
     #[test]
