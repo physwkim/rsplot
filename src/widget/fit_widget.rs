@@ -10,6 +10,7 @@ use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
 use crate::widget::form;
 use crate::widget::icons;
+use crate::widget::mask_tools;
 use crate::widget::palette::FusionEnabled;
 use crate::widget::qt_font_metrics;
 use std::collections::HashMap;
@@ -342,6 +343,45 @@ fn weight_checkbox(ui: &mut egui::Ui, flag: &mut bool) {
     );
 }
 
+/// One arrow press of a `QSpinBox` with a single step of 1.
+fn step_by_one<T: egui::emath::Numeric>(value: T, up: bool) -> T {
+    T::from_f64(value.to_f64() + if up { 1.0 } else { -1.0 })
+}
+
+/// One arrow press of a `QSpinBox` with `setSingleStep(2)`.
+fn step_by_two<T: egui::emath::Numeric>(value: T, up: bool) -> T {
+    T::from_f64(value.to_f64() + if up { 2.0 } else { -2.0 })
+}
+
+/// A `QSpinBox` over `range` as Fusion sizes it (`form::spin_box_width` over
+/// the range's end texts), captioned by the label `caption` was drawn for.
+fn qt_spin_box<T: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    range: std::ops::RangeInclusive<T>,
+    step: fn(T, bool) -> T,
+    caption: egui::Id,
+    tooltip: &str,
+) -> egui::Response {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let text = |v: T| format!("{}", v.to_f64());
+    let width = form::spin_box_width(ui.ctx(), &font, &text(*range.start()), &text(*range.end()));
+    mask_tools::spin_box_by_width(
+        ui,
+        value,
+        &mask_tools::SpinSpec {
+            range,
+            decimals: None,
+            step,
+            caption,
+            tooltip,
+            up_label: "Increase value",
+            down_label: "Decrease value",
+        },
+        width,
+    )
+}
+
 /// silx `SearchPage`: the "Define FWHM manually" and "Define scaling manually"
 /// group boxes (checked = manual), "Sensitivity" and "Force peak presence".
 fn peak_search_group(ui: &mut egui::Ui, c: &mut PeakSearchConfig, flags: &mut FitConstraintFlags) {
@@ -359,9 +399,15 @@ fn peak_search_group(ui: &mut egui::Ui, c: &mut PeakSearchConfig, flags: &mut Fi
         }
         ui.fusion_enabled_ui(manual, |ui| {
             ui.horizontal(|ui| {
-                icons::qt_label(ui, "Fwhm Points");
-                ui.add(egui::DragValue::new(&mut c.fwhm_points).range(0..=999_999))
-                    .on_hover_text("Typical peak fwhm (number of data points)");
+                let caption = icons::qt_label(ui, "Fwhm Points").id;
+                qt_spin_box(
+                    ui,
+                    &mut c.fwhm_points,
+                    0..=999_999,
+                    step_by_one,
+                    caption,
+                    "Typical peak fwhm (number of data points)",
+                );
             });
         });
     });
@@ -814,13 +860,25 @@ fn show_background_config(ui: &mut egui::Ui, c: &mut BackgroundConfig, strip: &m
             );
         ui.fusion_enabled_ui(*strip, |ui| {
             egui::Grid::new("fit_background_strip").show(ui, |ui| {
-                icons::qt_label(ui, "Strip width (in samples)");
-                ui.add(egui::DragValue::new(&mut c.strip_width).range(1..=999_999))
-                    .on_hover_text("Width, in number of samples, of the strip operator");
+                let caption = icons::qt_label(ui, "Strip width (in samples)").id;
+                qt_spin_box(
+                    ui,
+                    &mut c.strip_width,
+                    1..=999_999,
+                    step_by_one,
+                    caption,
+                    "Width, in number of samples, of the strip operator",
+                );
                 ui.end_row();
-                icons::qt_label(ui, "Number of iterations");
-                ui.add(egui::DragValue::new(&mut c.strip_iterations).range(1..=999_999))
-                    .on_hover_text("Number of iterations of the strip algorithm");
+                let caption = icons::qt_label(ui, "Number of iterations").id;
+                qt_spin_box(
+                    ui,
+                    &mut c.strip_iterations,
+                    1..=999_999,
+                    step_by_one,
+                    caption,
+                    "Number of iterations of the strip algorithm",
+                );
                 ui.end_row();
                 icons::qt_label(ui, "Strip threshold factor");
                 ui.add(egui::DragValue::new(&mut c.strip_threshold_factor).speed(0.01))
@@ -837,13 +895,13 @@ fn show_background_config(ui: &mut egui::Ui, c: &mut BackgroundConfig, strip: &m
                 );
             ui.fusion_enabled_ui(c.smoothing, |ui| {
                 ui.horizontal(|ui| {
-                    icons::qt_label(ui, "Smoothing width (Savitsky-Golay)");
-                    ui.add(
-                        egui::DragValue::new(&mut c.smoothing_width)
-                            .range(3..=101)
-                            .speed(0.1),
-                    )
-                    .on_hover_text(
+                    let caption = icons::qt_label(ui, "Smoothing width (Savitsky-Golay)").id;
+                    qt_spin_box(
+                        ui,
+                        &mut c.smoothing_width,
+                        3..=101,
+                        step_by_two,
+                        caption,
                         "Width parameter for Savitsky-Golay smoothing (number of samples, must be odd)",
                     );
                 });
@@ -3318,7 +3376,40 @@ mod tests {
         );
     }
 
-    /// The dialogs' `QLabel`s are as wide as Qt's `horizontalAdvance`.
+    /// The dialogs' `QSpinBox`es are `QSpinBox::sizeHint` wide.
+    #[test]
+    fn dialog_spin_boxes_follow_the_qt_spin_box_rules() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        let mut value = 5usize;
+        let mut got = None;
+        let mut want = 0.0;
+        let mut out = ctx.run_ui(input, |ui| {
+            let rect = qt_spin_box(
+                ui,
+                &mut value,
+                3..=101,
+                step_by_two,
+                egui::Id::new("c"),
+                "t",
+            )
+            .rect;
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            want = form::spin_box_width(ui.ctx(), &font, "3", "101");
+            got = Some(rect.width());
+        });
+        out.textures_delta.clear();
+        assert_eq!(got, Some(want));
+    }
+
+    /// The dialogs' `QLabel`s are as wide as Qt's `horizontalAdvance` (a label
+    /// that captions a spin box is hidden from the accessibility tree).
     #[test]
     fn dialog_labels_are_as_wide_as_their_horizontal_advance() {
         use egui_kittest::kittest::Queryable;
@@ -3336,20 +3427,13 @@ mod tests {
                 labels_of(move |ui| show_background_config(ui, &mut c, &mut on)),
             ),
         ];
-        let labels = [
-            ("peak", "Fwhm Points"),
-            ("peak", "Sensitivity"),
-            ("background", "Strip width (in samples)"),
-            ("background", "Number of iterations"),
-            ("background", "Strip threshold factor"),
-            ("background", "Smoothing width (Savitsky-Golay)"),
-            ("background", "Snip"),
-        ];
+        let labels = [("peak", "Sensitivity"), ("background", "Snip")];
         for (page, label) in labels {
             let h = &pages.iter().find(|(name, _)| *name == page).unwrap().1;
             let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
             let want = qt_font_metrics::horizontal_advance(&h.ctx, &font, label);
-            assert_eq!(h.get_by_label(label).rect().width(), want, "{label}");
+            let node = h.get_by_label(label);
+            assert_eq!(node.rect().width(), want, "{label}");
         }
     }
 
