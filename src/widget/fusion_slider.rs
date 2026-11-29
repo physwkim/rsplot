@@ -136,12 +136,29 @@ impl<'a, N: Numeric> FusionSlider<'a, N> {
         (self.range.start().to_f64(), self.range.end().to_f64())
     }
 
-    /// The value `pos` along the track picks, snapped to the step.
-    fn value_at(&self, pos: f32, len: f32) -> f64 {
+    /// `pixelPosToRangeValue` (qslider.cpp:66-86): the value of a handle
+    /// starting at `start` along the track, snapped to the step.
+    fn value_at(&self, start: f32, len: f32) -> f64 {
         let (lo, hi) = self.bounds();
         let travel = (len - HANDLE).max(1.0);
-        let t = f64::from(((pos - HANDLE / 2.0) / travel).clamp(0.0, 1.0));
+        let t = f64::from((start / travel).clamp(0.0, 1.0));
         self.snap(lo + t * (hi - lo))
+    }
+
+    fn fraction(&self, value: f64) -> f64 {
+        let (lo, hi) = self.bounds();
+        if hi > lo {
+            (value - lo) / (hi - lo)
+        } else {
+            0.0
+        }
+    }
+
+    /// Where the handle's centre pixel is from its start along the track
+    /// (`sr.center() - sr.topLeft()`; a vertical track runs upwards).
+    fn centre(&self) -> f32 {
+        let half = (HANDLE / 2.0).floor();
+        if self.vertical { HANDLE - half } else { half }
     }
 
     fn step_size(&self) -> f64 {
@@ -160,6 +177,14 @@ impl<'a, N: Numeric> FusionSlider<'a, N> {
         };
         v.clamp(lo, hi)
     }
+}
+
+/// The mouse press a slider is following: the pointer's offset from the
+/// handle's start, and where along the track it was last applied.
+#[derive(Clone, Copy)]
+struct Press {
+    offset: f32,
+    at: Option<f32>,
 }
 
 /// Local slider coordinates (along the track `x`, across it `y`) on screen.
@@ -200,13 +225,42 @@ impl<N: Numeric> Widget for FusionSlider<'_, N> {
         let (lo, hi) = self.bounds();
         let before = self.value.to_f64();
         let mut now = before;
-        if let Some(p) = response.interact_pointer_pos() {
-            let pos = if self.vertical {
+        let along = |p: Pos2| {
+            if self.vertical {
                 rect.bottom() - p.y
             } else {
                 p.x - rect.left()
-            };
-            now = self.value_at(pos, len);
+            }
+        };
+        let press_id = response.id.with("press");
+        if let Some(p) = response.interact_pointer_pos() {
+            let pos = along(p);
+            let mut press = ui
+                .data(|d| d.get_temp::<Press>(press_id))
+                .unwrap_or_else(|| {
+                    // A drag is only reported past the click threshold.
+                    let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(p);
+                    let grab = along(origin) - handle_offset(self.fraction(before), len);
+                    if (0.0..HANDLE).contains(&grab) {
+                        Press {
+                            offset: grab,
+                            at: Some(along(origin)),
+                        }
+                    } else {
+                        Press {
+                            offset: self.centre(),
+                            at: None,
+                        }
+                    }
+                });
+            if press.at != Some(pos) {
+                now = self.value_at(pos - press.offset, len);
+                press.at = Some(pos);
+            }
+            ui.data_mut(|d| d.insert_temp(press_id, press));
+        }
+        if !response.is_pointer_button_down_on() {
+            ui.data_mut(|d| d.remove::<Press>(press_id));
         }
         if response.has_focus() {
             let arrows = egui::EventFilter {
@@ -257,11 +311,7 @@ impl<N: Numeric> Widget for FusionSlider<'_, N> {
         let enabled = ui.is_enabled();
         response.widget_info(|| egui::WidgetInfo::slider(enabled, shown, self.name.unwrap_or("")));
         if ui.is_rect_visible(rect) {
-            let frac = if hi > lo {
-                (shown - lo) / (hi - lo)
-            } else {
-                0.0
-            };
+            let frac = self.fraction(shown);
             let ticks = self
                 .tick_interval
                 .map(|i| tick_offsets(len, hi - lo, i))
@@ -907,6 +957,40 @@ mod tests {
         }
     }
 
+    /// A 114 px slider of 0..=99 at `value`: one value per pixel of the
+    /// handle's travel. Returns it with its left centre.
+    fn pixel_slider(value: i32) -> (egui_kittest::Harness<'static, i32>, Pos2) {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, value: &mut i32| {
+                ui.add(FusionSlider::new(value, 0..=99).length(114.0).name("px"));
+            },
+            value,
+        );
+        h.run();
+        let left = h.get_by_label("px").rect().left_center();
+        (h, left)
+    }
+
+    /// `QSlider` drags its handle by the point it was grabbed at
+    /// (qslider.cpp:373-374, 390); the press alone moves nothing.
+    #[test]
+    fn a_grabbed_handle_keeps_the_grab_offset() {
+        let (mut h, left) = pixel_slider(10);
+        let at = |x: f32| left + Vec2::new(x, 0.0);
+        h.drag_at(at(22.0));
+        h.run_steps(2);
+        assert_eq!(*h.state(), 10, "press");
+        for (x, want) in [(52.0, 40), (13.0, 1), (0.0, 0), (112.0, 99), (62.0, 50)] {
+            h.hover_at(at(x));
+            h.run_steps(2);
+            assert_eq!(*h.state(), want, "at {x}");
+        }
+        h.drop_at(at(62.0));
+        h.run_steps(2);
+        assert_eq!(*h.state(), 50);
+    }
+
     /// Measured: the widget is 15 high without ticks (groove y=4, handle y=0)
     /// and 20 with `TicksBelow` (groove y=3, handle y=-1).
     #[test]
@@ -1170,21 +1254,24 @@ mod tests {
         }
     }
 
-    /// The value under the pointer is the handle's centre, snapped to the step
-    /// from the range start and clamped to the range.
+    /// A handle's start picks the value, snapped to the step from the range
+    /// start and clamped to the range; a press off the handle puts its centre
+    /// pixel under the pointer.
     #[test]
-    fn the_pointer_picks_the_value_under_the_handle_centre() {
+    fn the_handle_start_picks_the_value() {
         let mut v = 0.0_f64;
         let plain = FusionSlider::new(&mut v, 0.0..=100.0);
-        assert_eq!(plain.value_at(7.5, 150.0), 0.0);
-        assert_eq!(plain.value_at(142.5, 150.0), 100.0);
+        assert_eq!(plain.value_at(0.0, 150.0), 0.0);
+        assert_eq!(plain.value_at(135.0, 150.0), 100.0);
         assert_eq!(plain.value_at(300.0, 150.0), 100.0);
+        assert_eq!(plain.centre(), 7.0);
+        assert_eq!(plain.vertical().centre(), 8.0);
         let mut v = 0.0_f64;
         let stepped = FusionSlider::new(&mut v, 3.0..=103.0).step(5.0);
-        assert_eq!(stepped.value_at(75.0, 150.0), 53.0);
+        assert_eq!(stepped.value_at(67.5, 150.0), 53.0);
         let mut n = 0_u8;
         let integral = FusionSlider::new(&mut n, 0..=255);
-        assert_eq!(integral.value_at(75.0, 150.0), 128.0);
+        assert_eq!(integral.value_at(67.5, 150.0), 128.0);
     }
 
     /// A grey-on-grey slider (Window = Button = 239, a grey Highlight, 100 px,
