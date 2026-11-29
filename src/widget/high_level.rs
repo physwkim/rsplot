@@ -1417,7 +1417,7 @@ fn toolbar_area_shape(ui: &egui::Ui, left: f32, right: f32, top: f32) -> egui::S
     // Fusion's `QToolBar` gradient runs from `window.lighter(104)` (Qt's integer
     // `v * 104 / 100`) at the top to the window colour at the bottom.
     let window = ui.visuals().panel_fill;
-    let lighter = |v: u8| (u32::from(v) * 104 / 100) as u8;
+    let lighter = |v: u8| (u32::from(v) * 104 / 100).min(255) as u8;
     let bg = egui::Color32::from_rgb(
         lighter(window.r()),
         lighter(window.g()),
@@ -21322,9 +21322,13 @@ mod tests {
     /// Shapes and the allocated height of one `toolbar_row` at the origin of a
     /// window whose panel colour is 239 (silx's Fusion window colour).
     fn toolbar_row_paint() -> (Vec<egui::Shape>, f32) {
+        toolbar_row_paint_on(239)
+    }
+
+    fn toolbar_row_paint_on(window: u8) -> (Vec<egui::Shape>, f32) {
         let ctx = egui::Context::default();
         let mut visuals = egui::Visuals::light();
-        visuals.panel_fill = egui::Color32::from_gray(239);
+        visuals.panel_fill = egui::Color32::from_gray(window);
         ctx.set_visuals(visuals);
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -21398,6 +21402,24 @@ mod tests {
         for (y, row) in rows.iter().enumerate().skip(1) {
             assert_eq!(*row, Some(248 - (y / 4) as u8), "row {y}");
         }
+    }
+
+    /// Qt's `lighter(104)` clamps at 255: a 248 window gives a 255 top row,
+    /// not the 257 that wraps to 1.
+    #[test]
+    fn toolbar_gradient_top_clamps_at_255() {
+        let (shapes, _) = toolbar_row_paint_on(248);
+        let top = shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r) if r.fill.r() == r.fill.g() && r.rect.width() >= 399.0 => {
+                    Some(r.fill.r())
+                }
+                _ => None,
+            })
+            .max()
+            .unwrap();
+        assert_eq!(top, 255);
     }
 
     /// silx plot2d_image: the checked button's frame spans y=4..34 of the
