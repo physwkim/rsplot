@@ -18,6 +18,27 @@ pub const DEFAULT_ROI_COLOR: Color32 = Color32::RED;
 /// silx `RegionOfInterest._DEFAULT_LINEWIDTH` (`items/_roi_base.py:245`).
 pub const DEFAULT_ROI_LINE_WIDTH: f32 = 1.0;
 
+/// silx `BackendOpenGL._PICK_OFFSET`: how far in logical px from a line marker
+/// the cursor still picks it.
+const RANGE_PICK_PX: f32 = 3.0;
+
+/// The first of a range ROI's `lines` (front to back) within [`RANGE_PICK_PX`]
+/// of `cursor_px`, the cursor coordinate along the range axis.
+fn range_line_at(
+    t: &Transform,
+    cursor: Pos2,
+    cursor_px: f32,
+    lines: [(RoiEdge, f32); 3],
+) -> Option<RoiEdge> {
+    if !t.area.contains(cursor) {
+        return None;
+    }
+    lines
+        .into_iter()
+        .find(|&(_, px)| (cursor_px - px).abs() <= RANGE_PICK_PX)
+        .map(|(edge, _)| edge)
+}
+
 /// A draggable edge of an ROI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoiEdge {
@@ -40,6 +61,10 @@ pub enum RoiEdge {
     /// Generic vertex handle at `index`; used by [`Roi::Point`], [`Roi::Line`],
     /// and [`Roi::Polygon`] variants.
     Vertex(usize),
+    /// The centre line of a [`Roi::VRange`]: moves both limits along X.
+    XCenter,
+    /// The centre line of a [`Roi::HRange`]: moves both limits along Y.
+    YCenter,
 }
 
 /// A region of interest in data coordinates. Bounds are kept normalized
@@ -392,7 +417,9 @@ impl Roi {
                         RoiEdge::BottomRight => (x.1, y.0),
                         RoiEdge::TopLeft => (x.0, y.1),
                         RoiEdge::TopRight => (x.1, y.1),
-                        RoiEdge::Vertex(_) => (mid(x.0, x.1), mid(y.0, y.1)),
+                        RoiEdge::Vertex(_) | RoiEdge::XCenter | RoiEdge::YCenter => {
+                            (mid(x.0, x.1), mid(y.0, y.1))
+                        }
                     };
                     t.data_to_pixel(dx, dy)
                 }
@@ -437,6 +464,10 @@ impl Roi {
 
     /// The edge under `cursor` (screen pixels) within `grab_px`, or `None`.
     /// When several edges are in range, the perpendicularly-closest one wins.
+    ///
+    /// The two ranges are line markers (silx `HorizontalRangeROI`): they ignore
+    /// `grab_px`, are picked within `RANGE_PICK_PX` of a line inside the plot
+    /// area, and the frontmost line wins (max, then min, then centre).
     pub fn edge_at(&self, t: &Transform, cursor: Pos2, grab_px: f32) -> Option<RoiEdge> {
         match self {
             Roi::Point { .. }
@@ -460,8 +491,34 @@ impl Roi {
                 }
                 best.map(|(e, _)| e)
             }
+            Roi::VRange { x: (a, b) } => {
+                let px = |v: f64| t.data_to_pixel(v, t.y.min).x;
+                range_line_at(
+                    t,
+                    cursor,
+                    cursor.x,
+                    [
+                        (RoiEdge::Right, px(*b)),
+                        (RoiEdge::Left, px(*a)),
+                        (RoiEdge::XCenter, px((a + b) * 0.5)),
+                    ],
+                )
+            }
+            Roi::HRange { y: (a, b) } => {
+                let py = |v: f64| t.data_to_pixel(t.x.min, v).y;
+                range_line_at(
+                    t,
+                    cursor,
+                    cursor.y,
+                    [
+                        (RoiEdge::Top, py(*b)),
+                        (RoiEdge::Bottom, py(*a)),
+                        (RoiEdge::YCenter, py((a + b) * 0.5)),
+                    ],
+                )
+            }
             _ => {
-                // Rect, HRange, VRange: edge detection by *data* identity.
+                // Rect: edge detection by *data* identity.
                 //
                 // Each [`RoiEdge`] names a data edge (`Left`=x.min, `Right`=x.max,
                 // `Bottom`=y.min, `Top`=y.max) — that is how [`Roi::move_edge`]
@@ -493,30 +550,6 @@ impl Roi {
                             (ty.min(by), ty.max(by)),
                         )
                     }
-                    Roi::HRange { y } => {
-                        let by = t.data_to_pixel(t.x.min, y.0).y;
-                        let ty = t.data_to_pixel(t.x.min, y.1).y;
-                        (
-                            None,
-                            None,
-                            Some(by),
-                            Some(ty),
-                            (area.left(), area.right()),
-                            (ty.min(by), ty.max(by)),
-                        )
-                    }
-                    Roi::VRange { x } => {
-                        let lx = t.data_to_pixel(x.0, t.y.min).x;
-                        let rx = t.data_to_pixel(x.1, t.y.min).x;
-                        (
-                            Some(lx),
-                            Some(rx),
-                            None,
-                            None,
-                            (lx.min(rx), lx.max(rx)),
-                            (area.top(), area.bottom()),
-                        )
-                    }
                     // Single horizontal line: its sole edge is `Bottom` at the
                     // line's screen y, grabbable anywhere across the full width.
                     Roi::HLine { y } => {
@@ -543,9 +576,7 @@ impl Roi {
                             (area.top(), area.bottom()),
                         )
                     }
-                    _ => unreachable!(
-                        "outer match restricts this arm to Rect/HRange/VRange/HLine/VLine"
-                    ),
+                    _ => unreachable!("outer match restricts this arm to Rect/HLine/VLine"),
                 };
                 // Corner handles (Rect only) take priority: a cursor near a
                 // corner is also near both adjoining edges, so resolve corners
@@ -649,18 +680,27 @@ impl Roi {
                         *x = (dx.min(x0), dx.max(x0));
                         *y = (dy.min(y0), dy.max(y0));
                     }
-                    RoiEdge::Vertex(_) => {}
+                    RoiEdge::Vertex(_) | RoiEdge::XCenter | RoiEdge::YCenter => {}
                 }
             }
             Roi::HRange { y } => match edge {
                 // silx limit markers are constrained not to cross each other.
                 RoiEdge::Bottom => y.0 = dy.min(y.1),
                 RoiEdge::Top => y.1 = dy.max(y.0),
+                // silx `_cenPositionChanged`: `setCenter(marker position)`.
+                RoiEdge::YCenter => {
+                    let half = (y.1 - y.0) * 0.5;
+                    *y = (dy - half, dy + half);
+                }
                 _ => {}
             },
             Roi::VRange { x } => match edge {
                 RoiEdge::Left => x.0 = dx.min(x.1),
                 RoiEdge::Right => x.1 = dx.max(x.0),
+                RoiEdge::XCenter => {
+                    let half = (x.1 - x.0) * 0.5;
+                    *x = (dx - half, dx + half);
+                }
                 _ => {}
             },
             // Single line: the sole edge sets the line's scalar position (silx
@@ -2283,7 +2323,7 @@ mod tests {
             Some(RoiEdge::Bottom)
         );
         // A vertical-edge probe finds nothing (no Left/Right on a band).
-        assert_eq!(roi.edge_at(&t(), pos2(0.0, 50.0), 4.0), None);
+        assert_eq!(roi.edge_at(&t(), pos2(0.0, 40.0), 4.0), None);
     }
 
     #[test]

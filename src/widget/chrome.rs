@@ -2061,12 +2061,12 @@ pub(crate) fn draw_styled_line(
     if path.len() < 2 || !line_style.draws_line() {
         return;
     }
-    // `width` is in points (silx `glLineWidth(width / 72 * dpi)`,
-    // GLPlotCurve.py:490), then rastered as GL does.
-    let (path, width) =
-        gl_line_raster(&path, points_to_px(width), painter.ctx().pixels_per_point());
-    let stroke = Stroke::new(width, color);
     let ppp = painter.ctx().pixels_per_point();
+    let path = gl_line_raster(&path, ppp);
+    // `width` is in points: silx `glLineWidth(width / 72 * dpi)`
+    // (GLPlotCurve.py:490), where `dpi` includes the device pixel ratio.
+    let width = points_to_px(width);
+    let stroke = Stroke::new(width, color);
     match line_style.dash_lengths(width) {
         None => add_segments(painter, &path, stroke),
         Some((offset, pattern)) => {
@@ -2455,23 +2455,20 @@ fn snap_pos(p: Pos2, ppp: f32) -> Pos2 {
 }
 
 /// silx draws every stroked overlay item (markers, shapes, ROIs, lines) with
-/// `GLLines2D`: `GL_LINE_SMOOTH` at `glLineWidth(width / 72 * dpi)`
-/// (GLPlotCurve.py:457, 490), so the width is not rounded and the coverage is
+/// `GLLines2D`: `GL_LINE_SMOOTH` (GLPlotCurve.py:457), so the coverage is
 /// analytic, and each vertex sits on the boundary of its truncated device
-/// pixel (`GLPlotFrame.dataToPixel`, GLPlotFrame.py:758). Returns the path and
-/// the stroke width, both in logical pixels. The frame, grid and ticks are not
-/// smooth lines and keep [`vline_span`] and [`hline_span`].
-fn gl_line_raster(path: &[Pos2], width_px: f32, ppp: f32) -> (Vec<Pos2>, f32) {
-    let moved = path
-        .iter()
+/// pixel (`GLPlotFrame.dataToPixel`, GLPlotFrame.py:758). Takes and returns
+/// logical pixels. The frame, grid and ticks are not smooth lines and keep
+/// [`vline_span`] and [`hline_span`].
+fn gl_line_raster(path: &[Pos2], ppp: f32) -> Vec<Pos2> {
+    path.iter()
         .map(|p| {
             pos2(
                 (p.x * ppp + 1e-3).floor() / ppp,
                 (p.y * ppp + 1e-3).floor() / ppp,
             )
         })
-        .collect();
-    (moved, width_px / ppp)
+        .collect()
 }
 
 fn snap_all(pts: Vec<Pos2>, painter: &Painter) -> Vec<Pos2> {
@@ -3106,25 +3103,51 @@ pub(crate) fn clamp_label_center(center: f32, lo_edge: f32, hi_edge: f32, half: 
 
 #[cfg(test)]
 mod tests {
-    /// silx draws overlay lines with `GL_LINE_SMOOTH` at `glLineWidth(width * dpi / 72)`
-    /// (GLPlotCurve.py:457, 490): the width is not rounded and the vertex
-    /// sits on the truncated device pixel's boundary. A 1.41 px line at y = 307
-    /// then covers rows 306 and 307 by 0.705 each.
+    /// silx's `getDotsPerInch` includes the device pixel ratio, so a line's GL
+    /// width doubles at 2x and its width in logical pixels does not change.
     #[test]
-    fn gl_line_raster_keeps_the_gl_line_width_and_the_pixel_boundary() {
+    fn a_line_keeps_its_logical_width_at_2x() {
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .expect("root viewport")
+            .native_pixels_per_point = Some(2.0);
+        let out = ctx.run_headless(raw, |ui| {
+            assert_eq!(ui.ctx().pixels_per_point(), 2.0);
+            draw_styled_line(
+                ui.painter(),
+                vec![pos2(0.0, 10.0), pos2(100.0, 10.0)],
+                Color32::WHITE,
+                1.0,
+                &LineStyle::Solid,
+                None,
+            );
+        });
+        let [shape] = &out.shapes[..] else {
+            panic!("{:?}", out.shapes);
+        };
+        let egui::Shape::Path(path) = &shape.shape else {
+            panic!("{:?}", shape.shape);
+        };
+        assert_eq!(path.stroke.width, points_to_px(1.0));
+    }
+
+    /// silx draws overlay lines with `GL_LINE_SMOOTH` (GLPlotCurve.py:457): the
+    /// vertex sits on the truncated device pixel's boundary.
+    #[test]
+    fn gl_line_raster_puts_vertices_on_device_pixel_boundaries() {
         let line = [pos2(10.4, 0.0), pos2(10.4, 50.0)];
         assert_eq!(
-            gl_line_raster(&line, 1.411, 1.0),
-            (vec![pos2(10.0, 0.0), pos2(10.0, 50.0)], 1.411)
+            gl_line_raster(&line, 1.0),
+            vec![pos2(10.0, 0.0), pos2(10.0, 50.0)]
         );
-        assert_eq!(gl_line_raster(&line, 0.27, 1.0).1, 0.27);
-        // Device pixels at 2x: the vertex is on a device boundary, the width in logical px.
         assert_eq!(
-            gl_line_raster(&line, 1.5, 2.0),
-            (vec![pos2(10.0, 0.0), pos2(10.0, 50.0)], 0.75)
+            gl_line_raster(&[pos2(10.6, 0.0)], 2.0),
+            vec![pos2(10.5, 0.0)]
         );
         let flat = [pos2(0.0, 306.9), pos2(50.0, 306.9)];
-        assert_eq!(gl_line_raster(&flat, 1.411, 1.0).0[0].y, 306.0);
+        assert_eq!(gl_line_raster(&flat, 1.0)[0].y, 306.0);
     }
 
     /// `GL_LINE_STRIP` with `GL_LINE_SMOOTH` (GLPlotCurve.py:457, 490) rasterises
@@ -3239,7 +3262,7 @@ mod tests {
     #[test]
     fn gl_line_raster_moves_a_diagonal_on_both_axes() {
         let line = [pos2(1.9, 2.9), pos2(8.2, 9.1)];
-        let (moved, _) = gl_line_raster(&line, 1.0, 1.0);
+        let moved = gl_line_raster(&line, 1.0);
         assert_eq!(moved, vec![pos2(1.0, 2.0), pos2(8.0, 9.0)]);
     }
 
