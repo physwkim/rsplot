@@ -5275,9 +5275,6 @@ impl PlotWidget {
                 (xmin, xmax, ymin, ymax, y2)
             }
         };
-        // silx `setLimits` ends with `_viewConstrains.normalize` (x and y only).
-        let (xmin, xmax) = self.backend.plot().x_constraints.apply(xmin, xmax);
-        let (ymin, ymax) = self.backend.plot().y_constraints.apply(ymin, ymax);
         // silx scales the right axis with the left Y log state (`setLimits`
         // takes `getYAxis(axis="right")`, whose `_isLogarithmic` tracks left).
         let before = self.limits_snapshot();
