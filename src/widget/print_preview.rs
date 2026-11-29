@@ -27,7 +27,7 @@ use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 use crate::widget::detached::{DetachedWindow, show_detached};
 use crate::widget::icons::{fusion_scroll_area, push_button, push_button_width};
 use crate::widget::palette::FusionEnabled;
-use crate::widget::print_dialog::{PrintGeometry, print_view_box};
+use crate::widget::print_dialog::{PrintGeometry, escape_rejects, print_view_box};
 use crate::widget::qt_font_metrics::{text_font, text_width};
 
 /// Comment-text alignment under a page item (silx `commentPosition`). An
@@ -917,6 +917,9 @@ impl PrintPreview {
     /// Toolbar + page view, rendered into the detached window's `ui`.
     fn ui(&mut self, ui: &mut egui::Ui) {
         self.ctx = Some(ui.ctx().clone());
+        if escape_rejects(ui) {
+            self.set_open(false);
+        }
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.horizontal(|ui| self.toolbar_ui(ui));
         let size = ui.available_size() - vec2(0.0, STATUS_BAR);
@@ -2486,5 +2489,22 @@ mod tests {
         drop(h);
         assert!(!pv.is_open());
         assert_eq!(pv.item_count(), 1);
+    }
+
+    #[test]
+    fn escape_hides_the_preview_once_its_setup_menu_is_closed() {
+        use egui_kittest::kittest::Queryable;
+        let mut pv = PrintPreview::new();
+        pv.set_open(true);
+        let mut h = egui_kittest::Harness::new_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        h.get_by_label("Setup").click();
+        h.run();
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(h.query_by_label("Landscape").is_none());
+        assert!(h.state().is_open());
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(!h.state().is_open());
     }
 }

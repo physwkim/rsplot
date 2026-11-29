@@ -143,6 +143,15 @@ pub enum PrintDialogAction {
     SaveToFile,
 }
 
+/// `QDialog::keyPressEvent`: Escape rejects a dialog, unless a popup menu,
+/// which takes the key first, is open. Ask before drawing the contents.
+pub(crate) fn escape_rejects(ui: &egui::Ui) -> bool {
+    !egui::Popup::is_any_open(ui.ctx())
+        && ui.input_mut(|i| {
+            i.modifiers.is_none() && i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+        })
+}
+
 /// The index the printer combo preselects: the system default when present,
 /// else the first printer, clamped to the list (0 for an empty list).
 pub fn preselected_printer_index(count: usize, default_index: Option<usize>) -> usize {
@@ -221,6 +230,9 @@ impl PrintDialog {
         let size = self.win.size();
 
         let signals = crate::widget::detached::show_detached(ctx, id, "Print", size, pos, |ui| {
+            if escape_rejects(ui) {
+                self.open = false;
+            }
             ui.horizontal(|ui| {
                 crate::widget::form::label(ui, 60.0, "Printer:");
                 if self.printer_names.is_empty() {
@@ -379,6 +391,7 @@ impl PrintGeometryDialog {
 
     /// The dialog's fields and buttons; the choice made this frame.
     fn ui(&mut self, ui: &mut egui::Ui) -> Option<PrintGeometryAction> {
+        let rejected = escape_rejects(ui);
         ui.vertical_centered(|ui| ui.label("Units"));
         ui.horizontal(|ui| {
             ui.radio_value(&mut self.units, PrintUnits::Page, "Page");
@@ -401,7 +414,7 @@ impl PrintGeometryDialog {
             }
         });
         ui.checkbox(&mut self.keep_aspect_ratio, "Keep screen aspect ratio");
-        let mut action = None;
+        let mut action = rejected.then_some(PrintGeometryAction::Dismiss);
         ui.horizontal(|ui| {
             if ui.button("Accept").clicked() {
                 action = Some(PrintGeometryAction::Accept(self.print_geometry()));
@@ -609,7 +622,7 @@ impl PrintPreviewToolButton {
             self.apply_print_geometry(g);
         }
         if let Some((title, text)) = self.warning.clone() {
-            let mut open = true;
+            let mut open = !escape_rejects(ui);
             egui::Window::new(title)
                 .open(&mut open)
                 .collapsible(false)
@@ -982,5 +995,48 @@ mod tests {
             assert!(dlg.show(ui.ctx()).is_none());
         });
         assert!(dlg.is_open());
+    }
+
+    #[test]
+    fn escape_rejects_the_print_dialog() {
+        let mut dlg = PrintDialog::new();
+        dlg.open_with(vec!["Office".into()], None);
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, d: &mut PrintDialog| assert_eq!(d.show(ui.ctx()), None),
+            dlg,
+        );
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(!h.state().is_open());
+    }
+
+    #[test]
+    fn escape_dismisses_the_geometry_dialog() {
+        let mut got = Vec::new();
+        let mut d = PrintGeometryDialog::new();
+        d.open_with(&PrintGeometry::default());
+        let mut h = egui_kittest::Harness::new_ui(|ui| got.extend(d.show(ui.ctx())));
+        h.key_press(egui::Key::Escape);
+        h.run();
+        drop(h);
+        assert_eq!(got, [PrintGeometryAction::Dismiss]);
+        assert!(!d.is_open());
+    }
+
+    #[test]
+    fn escape_closes_the_message_box() {
+        let plot = plot_widget();
+        let mut b = PrintPreviewToolButton::new();
+        b.apply_print_geometry(PrintGeometry {
+            width: Some(0.95),
+            ..PrintGeometry::default()
+        });
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, b: &mut PrintPreviewToolButton| b.ui(ui, &plot),
+            b,
+        );
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert_eq!(h.state().warning(), None);
     }
 }
