@@ -331,12 +331,7 @@ fn scatter_threshold_controls_are_fusion_widgets() {
         .find(|r| r.min.x < 300.0 && r.width() > 50.0)
         .expect("threshold edit");
     let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
-    let font_height = h.ctx.fonts_mut(|f| {
-        let g = f.layout_no_wrap("0".into(), font, egui::Color32::BLACK);
-        let glyph = &g.rows[0].glyphs[0];
-        // QFontMetrics: ascent and descent each rounded up.
-        glyph.font_ascent.ceil() + (glyph.font_height - glyph.font_ascent).ceil()
-    });
+    let font_height = rsplot::widget::form::font_height(&h.ctx, &font);
     // The whole field, its outline included: `QLineEdit::sizeHint` high.
     assert_eq!(
         edit.height(),

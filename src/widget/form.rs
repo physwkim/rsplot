@@ -106,10 +106,14 @@ pub fn spin_box_height(font_height: f32) -> f32 {
     line_edit_height(font_height) + 1.0
 }
 
-/// `QFontMetrics::height` of `ui`'s Body font.
+/// `QFontMetrics::height` of `font`, the text line the fields here size from.
+pub fn font_height(ctx: &egui::Context, font: &egui::FontId) -> f32 {
+    crate::widget::qt_font_metrics::height(ctx, font)
+}
+
+/// [`font_height`] of `ui`'s Body font.
 fn body_font_height(ui: &Ui) -> f32 {
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    crate::widget::qt_font_metrics::height(ui.ctx(), &font)
+    font_height(ui.ctx(), &egui::TextStyle::Body.resolve(ui.style()))
 }
 
 /// [`spin_box_height`] in `ui`'s Body font: the height [`spin_box_by`] takes.
