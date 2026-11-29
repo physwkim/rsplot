@@ -679,12 +679,13 @@ fn the_combo_arrow_is_fusions_small_triangle() {
 
 /// silx's Min/Max caption is an 11 px `QLabel` between two 6 px spacings, so
 /// its frames sit 253 px below the Gamma row (capture: 75 -> 328); this
-/// dialog's kept NaN color row adds 21.
+/// dialog's kept NaN color row adds 22 (a 26 px Gamma row, qtgeom y=72 h=26,
+/// one more than the 25 px the capture's row had).
 #[test]
 fn the_min_and_max_frames_sit_below_the_gamma_row_as_in_silx() {
     let h = open_dialog();
     let [min, _] = min_max_fields(&h);
-    assert_eq!(min.y0 - bounds(&h, "Gamma:").y0, 253.0 + 21.0);
+    assert_eq!(min.y0 - bounds(&h, "Gamma:").y0, 253.0 + 22.0);
 }
 
 /// The Scale row starts 7 px under the bound frames (silx capture: frames end
@@ -694,4 +695,18 @@ fn the_scale_row_is_7_px_below_the_bound_frames() {
     let h = open_dialog();
     let [min, _] = min_max_fields(&h);
     assert_eq!(bounds(&h, "Autoscale").y0 - min.y1, 7.0);
+}
+
+/// A `QLabel` takes its row's full height and centres its text vertically
+/// (qtgeom: "Colormap:" y=10 h=25 beside the 25 px combo at y=10), so each
+/// caption is centred on the field of its row.
+#[test]
+fn the_captions_are_centred_on_their_rows() {
+    let h = open_dialog();
+    let combos = combo_bounds(&h);
+    for (caption, field) in [("Colormap:", combos[0]), ("Normalization:", combos[1])] {
+        let c = bounds(&h, caption);
+        let (text, row) = ((c.y0 + c.y1) / 2.0, (field.y0 + field.y1) / 2.0);
+        assert!((text - row).abs() <= 0.5, "{caption} {c:?} row {field:?}");
+    }
 }
