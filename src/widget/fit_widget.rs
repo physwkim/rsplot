@@ -51,7 +51,7 @@ fn total_curve(bp: BackgroundPeakFit) -> IterativeFitResult {
 /// Margin around the fit widget's layout, from its client-area edge.
 const LAYOUT_MARGIN: i8 = 11;
 
-/// Vertical spacing of silx's grid layouts under Fusion.
+/// Spacing of silx's grid layouts under Fusion, both ways.
 const FORM_ROW_SPACING: f32 = 6.0;
 
 /// Width of the Function and Background combos, so both rows line up.
@@ -69,7 +69,8 @@ fn config_rows(
     // The checkbox spans both rows (`addWidget(.., 0, 3, 2, 1)`), so it sits
     // beside the grid, centred on its height.
     ui.horizontal(|ui| {
-        let spacing = egui::vec2(ui.spacing().item_spacing.x, FORM_ROW_SPACING);
+        ui.spacing_mut().item_spacing.x = FORM_ROW_SPACING;
+        let spacing = egui::vec2(FORM_ROW_SPACING, FORM_ROW_SPACING);
         let grid = egui::Grid::new("fit_config_grid")
             .num_columns(3)
             .spacing(spacing)
@@ -2733,6 +2734,43 @@ mod tests {
         assert!(
             (169..=173).contains(&outline),
             "{outline} at {x},{y} in {r:?}"
+        );
+    }
+
+    /// silx's grid layouts space columns by 6 px under Fusion: the
+    /// Background label's column, the combos, the Configure buttons and the
+    /// "Weighted fit" checkbox follow each other 6 px apart.
+    #[test]
+    fn config_row_columns_are_six_pixels_apart() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .build_ui(move |ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        let label = h.get_by_label("Background").rect();
+        let combo = h.get_by_label("No Background").rect();
+        let configure = h
+            .get_all_by_label("Configure")
+            .map(|n| n.rect())
+            .next()
+            .unwrap();
+        let weighted = h.get_by_label("Weighted fit").rect();
+        let close = |a: f32, b: f32| (a - b).abs() <= 0.01;
+        assert!(close(combo.min.x - label.max.x, 6.0), "{label:?} {combo:?}");
+        assert!(
+            close(configure.min.x - combo.max.x, 6.0),
+            "{combo:?} {configure:?}"
+        );
+        assert!(
+            close(weighted.min.x - configure.max.x, 6.0),
+            "{configure:?} {weighted:?}"
         );
     }
 
