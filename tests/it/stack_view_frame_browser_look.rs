@@ -105,12 +105,9 @@ fn the_slider_is_fusions_white_handle_on_an_outlined_groove() {
         let f = |c: u8| ((u32::from(c) * v + 119) / 239) as u8;
         [f(bg.r()), f(bg.g()), f(bg.b())]
     };
-    // Frame 0: the handle is at the left end; its interior is white.
-    assert_eq!(
-        pixel!(img, r.min.x + 7.0, r.min.y + 7.0),
-        [251; 3],
-        "handle"
-    );
+    // Frame 0: the handle is at the left end; its interior is the Button
+    // gradient (Fusion over Button 60: 82 on row 7; 251 over Button 239).
+    assert_eq!(pixel!(img, r.min.x + 7.0, r.min.y + 7.0), [82; 3], "handle");
     let x = r.max.x - 20.0;
     assert_eq!(pixel!(img, x, r.min.y + 5.0), darker(171), "groove outline");
     // The fill follows Button (egui dark: 60), not the panel: Fusion's 64 for it.
