@@ -152,6 +152,16 @@ pub(crate) fn escape_rejects(ui: &egui::Ui) -> bool {
         })
 }
 
+/// `QDialog::keyPressEvent`: Enter or Return presses the default button,
+/// unless a focused widget or a popup menu takes the key first.
+pub(crate) fn enter_presses_default(ui: &egui::Ui) -> bool {
+    !egui::Popup::is_any_open(ui.ctx())
+        && ui.memory(|m| m.focused()).is_none()
+        && ui.input_mut(|i| {
+            i.modifiers.is_none() && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+        })
+}
+
 /// The index the printer combo preselects: the system default when present,
 /// else the first printer, clamped to the list (0 for an empty list).
 pub fn preselected_printer_index(count: usize, default_index: Option<usize>) -> usize {
@@ -233,6 +243,7 @@ impl PrintDialog {
             if escape_rejects(ui) {
                 self.open = false;
             }
+            let enter = enter_presses_default(ui);
             ui.horizontal(|ui| {
                 crate::widget::form::label(ui, 60.0, "Printer:");
                 if self.printer_names.is_empty() {
@@ -258,9 +269,8 @@ impl PrintDialog {
 
             ui.horizontal(|ui| {
                 let can_print = !self.printer_names.is_empty();
-                if ui
-                    .fusion_enabled(can_print, egui::Button::new("Print"))
-                    .clicked()
+                let print = ui.fusion_enabled(can_print, egui::Button::new("Print"));
+                if (print.clicked() || enter)
                     && let Some(name) = self.printer_names.get(self.selected)
                 {
                     action = Some(PrintDialogAction::Print {
@@ -622,7 +632,7 @@ impl PrintPreviewToolButton {
             self.apply_print_geometry(g);
         }
         if let Some((title, text)) = self.warning.clone() {
-            let mut open = !escape_rejects(ui);
+            let mut open = !(escape_rejects(ui) || enter_presses_default(ui));
             egui::Window::new(title)
                 .open(&mut open)
                 .collapsible(false)
@@ -1036,6 +1046,36 @@ mod tests {
             b,
         );
         h.key_press(egui::Key::Escape);
+        h.run();
+        assert_eq!(h.state().warning(), None);
+    }
+
+    #[test]
+    fn enter_presses_print_on_the_print_dialog() {
+        let mut dlg = PrintDialog::new();
+        dlg.open_with(vec!["Office".into()], None);
+        let mut got = Vec::new();
+        let mut h = egui_kittest::Harness::new_ui(|ui| got.extend(dlg.show(ui.ctx())));
+        h.key_press(egui::Key::Enter);
+        h.run();
+        drop(h);
+        let printer = "Office".to_owned();
+        assert_eq!(got, [PrintDialogAction::Print { printer }]);
+    }
+
+    #[test]
+    fn enter_presses_ok_on_the_message_box() {
+        let plot = plot_widget();
+        let mut b = PrintPreviewToolButton::new();
+        b.apply_print_geometry(PrintGeometry {
+            width: Some(0.95),
+            ..PrintGeometry::default()
+        });
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, b: &mut PrintPreviewToolButton| b.ui(ui, &plot),
+            b,
+        );
+        h.key_press(egui::Key::Enter);
         h.run();
         assert_eq!(h.state().warning(), None);
     }

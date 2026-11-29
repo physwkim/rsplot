@@ -27,7 +27,9 @@ use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 use crate::widget::detached::{DetachedWindow, show_detached};
 use crate::widget::icons::{fusion_scroll_area, push_button, push_button_width};
 use crate::widget::palette::FusionEnabled;
-use crate::widget::print_dialog::{PrintGeometry, escape_rejects, print_view_box};
+use crate::widget::print_dialog::{
+    PrintGeometry, enter_presses_default, escape_rejects, print_view_box,
+};
 use crate::widget::qt_font_metrics::{text_font, text_width};
 
 /// Comment-text alignment under a page item (silx `commentPosition`). An
@@ -917,7 +919,8 @@ impl PrintPreview {
     /// Toolbar + page view, rendered into the detached window's `ui`.
     fn ui(&mut self, ui: &mut egui::Ui) {
         self.ctx = Some(ui.ctx().clone());
-        if escape_rejects(ui) {
+        // "Hide" is the default button.
+        if escape_rejects(ui) || enter_presses_default(ui) {
             self.set_open(false);
         }
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -2504,6 +2507,28 @@ mod tests {
         assert!(h.query_by_label("Landscape").is_none());
         assert!(h.state().is_open());
         h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(!h.state().is_open());
+    }
+
+    #[test]
+    fn enter_presses_hide_unless_another_button_has_the_focus() {
+        use egui_kittest::kittest::Queryable;
+        let mut pv = PrintPreview::new();
+        pv.set_open(true);
+        let mut h = egui_kittest::Harness::new_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        let scale = h.state().view_scale;
+        h.get_by_label("Zoom +").focus();
+        h.run();
+        h.key_press(egui::Key::Enter);
+        // The zoom repaints until the view is anchored.
+        h.run_steps(4);
+        assert!(h.state().view_scale > scale);
+        assert!(h.state().is_open());
+        let focused = h.ctx.memory(|m| m.focused()).unwrap();
+        h.ctx.memory_mut(|m| m.surrender_focus(focused));
+        h.run();
+        h.key_press(egui::Key::Enter);
         h.run();
         assert!(!h.state().is_open());
     }
