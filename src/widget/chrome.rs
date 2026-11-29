@@ -7,7 +7,7 @@
 //! colorbar; this is the chrome counterpart of silx's `_PlotWidget` margins.
 
 use egui::epaint::TextShape;
-use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, pos2, vec2};
+use egui::{Color32, FontId, Painter, Pos2, Rect, Stroke, pos2, vec2};
 
 use crate::core::dtime_ticks::{self, DateTime, TimeZone};
 use crate::core::items::{LineStyle, Symbol, points_to_px};
@@ -1004,16 +1004,10 @@ pub fn draw_extra_y_ticks(
     }
 
     if let Some(text) = label {
-        // Left axes read bottom→top (−90°), right axes top→bottom (+90°),
-        // matching the built-in left / y2 labels in `draw_labels`.
-        let angle = match side {
-            AxisSide::Left => -std::f32::consts::FRAC_PI_2,
-            AxisSide::Right => std::f32::consts::FRAC_PI_2,
-        };
         draw_rotated_label(
             painter,
-            (pos2(label_x, area.center().y), 0.0),
-            angle,
+            pos2(label_x, area.center().y),
+            VAlign::Center,
             text,
             plot_font::font_id(painter.ctx(), plot_font::text_px()),
             style.text,
@@ -1092,8 +1086,8 @@ pub fn draw_labels(
     if let Some(t) = labels.y {
         draw_rotated_label(
             painter,
-            (pos2(y_label_x, area.center().y), -0.5),
-            -std::f32::consts::FRAC_PI_2,
+            pos2(y_label_x, area.center().y),
+            VAlign::Bottom,
             t,
             label_font.clone(),
             style.text,
@@ -1105,8 +1099,8 @@ pub fn draw_labels(
     if with_y2 && let Some(t) = labels.y2 {
         draw_rotated_label(
             painter,
-            (pos2(y2_label_x, area.center().y), 0.5),
-            std::f32::consts::FRAC_PI_2,
+            pos2(y2_label_x, area.center().y),
+            VAlign::Top,
             t,
             label_font,
             style.text,
@@ -1115,32 +1109,40 @@ pub fn draw_labels(
     }
 }
 
-/// Draw `text` rotated by `angle` (a quarter turn) so its visual center lands
-/// exactly at `center`.
-///
-/// epaint's [`TextShape::with_angle_and_anchor`] with [`Align2::CENTER_CENTER`]
-/// lands the galley center at `pos + galley_center`, not at `pos` (the `a1`
-/// rotation term cancels, leaving a `+galley_center` offset). Left uncorrected,
-/// that pushes a long left label into the data area and a long right (y2) label
-/// past the gutter and out of the clip rect entirely. Pre-subtracting the galley
-/// center cancels the offset so both axis labels sit centered in their gutters
-/// regardless of length. `lift` then moves the center along x by that many
-/// text heights, so `center.x` can be the label's inner edge (silx anchors an axis
-/// title by its edge: `-0.5` for text lying left of it, `0.5` for right).
+/// Draw `text` as silx's rotated axis title: a `Text2D` with `ROTATE_270`,
+/// centre aligned along the text and `valign` across it (left axis `Bottom`:
+/// the quad ends on `int(anchor.x)`; y2 axis `Top`: it starts there). The
+/// [`TextImage`] rotated by 270° maps image column `c` to screen
+/// `y = int(anchor.y) + ceil(w / 2) - c` and image row `r` to
+/// `x = quad_left + r` (`GLText.getVertices`).
 fn draw_rotated_label(
     painter: &Painter,
-    (center, lift): (Pos2, f32),
-    angle: f32,
+    anchor: Pos2,
+    valign: VAlign,
     text: &str,
     font: FontId,
     color: Color32,
     max_len: f32,
 ) {
     let galley = elided_singleline(painter, text, font, color, max_len);
-    let center = center + vec2(lift * galley.size().y, 0.0);
-    let pos = center - galley.rect.center().to_vec2();
+    let ppp = painter.ctx().pixels_per_point();
+    let Some(image) = TextImage::of(painter, &galley, Raster::Plain) else {
+        return;
+    };
+    let across = match valign {
+        VAlign::Top => 0.0,
+        VAlign::Center => (-image.height / 2.0).floor(),
+        VAlign::Bottom => -image.height,
+    };
+    let quad_left = (anchor.x * ppp).trunc() + across;
+    let quad_bottom = (anchor.y * ppp).trunc() + (image.width / 2.0).ceil();
+    // Galley point (gx, gy) lands on screen (pos.x + gy, pos.y - gx).
+    let pos = pos2(
+        quad_left - (image.glyph_baseline * ppp - image.to_baseline),
+        quad_bottom + image.ink_x0 * ppp - 1.0,
+    ) / ppp;
     painter.add(egui::Shape::Text(
-        TextShape::new(pos, galley, color).with_angle_and_anchor(angle, Align2::CENTER_CENTER),
+        TextShape::new(pos, galley, color).with_angle(-std::f32::consts::FRAC_PI_2),
     ));
 }
 
@@ -4710,50 +4712,43 @@ mod tests {
         );
     }
 
-    /// A rotated axis label must land its *visual* center exactly at the target
-    /// gutter point — for both the left (−90°) and right/y2 (+90°) turns, at any
-    /// label length. Guards the [`draw_rotated_label`] correction: epaint's
-    /// `with_angle_and_anchor(_, CENTER_CENTER)` otherwise offsets the center by
-    /// `+galley_center`, which pushes a long y2 label out of the clip rect.
+    /// silx's `Rows` title at 101.6 dpi (`Text2D` log: anchor (21.5, 220.5),
+    /// `ROTATE_270`, centre / bottom, image 15 x 37): the quad spans screen
+    /// x 6..21 and y 202..239, so the baseline is at x = 6 + 13 and the first
+    /// ink column (image column 1) starts at y = 238.
     #[test]
-    fn rotated_label_visual_center_lands_at_target() {
-        use egui::epaint::TextShape;
-
+    fn the_rotated_label_is_silxs_rotated_quad() {
+        crate::core::items::set_dots_per_inch(101.6);
         let ctx = egui::Context::default();
-        let mut galley = None;
-        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
-            galley = Some(ui.painter().layout_no_wrap(
-                "Temperature [\u{b0}C]".to_owned(),
-                FontId::proportional(12.0),
-                Color32::WHITE,
-            ));
-        });
-        let galley = galley.expect("run closure executes once");
-        // A non-trivial label so the offset is large enough to matter.
-        assert!(galley.rect.width() > 40.0, "fixture label should be wide");
-
-        let target = Pos2::new(1124.0, 456.0);
-        for angle in [std::f32::consts::FRAC_PI_2, -std::f32::consts::FRAC_PI_2] {
-            // Corrected placement (mirrors `draw_rotated_label`).
-            let pos = target - galley.rect.center().to_vec2();
-            let fixed = TextShape::new(pos, galley.clone(), Color32::WHITE)
-                .with_angle_and_anchor(angle, Align2::CENTER_CENTER);
-            let c = fixed.visual_bounding_rect().center();
-            assert!(
-                (c.x - target.x).abs() < 1.0 && (c.y - target.y).abs() < 1.0,
-                "angle={angle}: corrected center {c:?} should equal target {target:?}"
-            );
-
-            // The naive placement (pos == target) is offset by +galley_center
-            // (here ~half the label width, tens of px), i.e. it does NOT land at
-            // the target — that was the rendered bug.
-            let naive = TextShape::new(target, galley.clone(), Color32::WHITE)
-                .with_angle_and_anchor(angle, Align2::CENTER_CENTER);
-            let nc = naive.visual_bounding_rect().center();
-            assert!(
-                (nc - target).length() > 10.0,
-                "angle={angle}: naive center {nc:?} must be offset from target {target:?}"
-            );
+        let mut shape = None;
+        for _ in 0..3 {
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                let font = plot_font::font_id(ui.ctx(), plot_font::text_px());
+                draw_rotated_label(
+                    ui.painter(),
+                    pos2(21.5, 220.5),
+                    VAlign::Bottom,
+                    "Rows",
+                    font,
+                    Color32::WHITE,
+                    400.0,
+                );
+            });
+            shape = out.shapes.into_iter().find_map(|s| match s.shape {
+                egui::epaint::Shape::Text(t) => Some(t),
+                _ => None,
+            });
         }
+        crate::core::items::set_dots_per_inch(96.0);
+        let t = shape.expect("a text shape");
+        let g = t.galley.rows[0]
+            .row
+            .glyphs
+            .iter()
+            .find(|g| !g.uv_rect.is_nothing())
+            .expect("ink");
+        assert_eq!(t.pos.x + g.pos.y, 6.0 + 13.0, "baseline column");
+        let ink_start = t.pos.y - (g.pos.x + g.uv_rect.offset.x);
+        assert_eq!(ink_start, 238.0, "first ink column");
     }
 }
