@@ -4190,13 +4190,13 @@ impl PlotWidget {
             crate::widget::actions::control::zoom_out(self);
         }
         if save {
-            let _ = self.save_dialog(DEFAULT_SAVE_SIZE);
+            let _ = self.save_dialog(self.snapshot_size());
         }
         if print {
             self.print_dialog.open_with_system_printers();
         }
         if copy {
-            let _ = self.copy_to_clipboard(DEFAULT_SAVE_SIZE);
+            let _ = self.copy_to_clipboard(self.snapshot_size());
         }
     }
 
@@ -8639,7 +8639,7 @@ impl PlotWidget {
                     let _ = self.print_graph_to(&printer, self.snapshot_size());
                 }
                 crate::widget::print_dialog::PrintDialogAction::SaveToFile => {
-                    let _ = self.save_dialog(DEFAULT_SAVE_SIZE);
+                    let _ = self.save_dialog(self.snapshot_size());
                 }
             }
         }
@@ -9107,7 +9107,7 @@ impl PlotWidget {
                 {
                     // The save dialog + GPU readback are native shims; ignore the
                     // result here (the toolbar only reports the click).
-                    let _ = self.save_dialog(DEFAULT_SAVE_SIZE);
+                    let _ = self.save_dialog(self.snapshot_size());
                     out.save = true;
                 }
             }
@@ -9116,7 +9116,7 @@ impl PlotWidget {
                     .clicked()
                 {
                     // GPU readback + clipboard are native shims; ignore the result here.
-                    let _ = self.copy_to_clipboard(DEFAULT_SAVE_SIZE);
+                    let _ = self.copy_to_clipboard(self.snapshot_size());
                     out.copy = true;
                 }
             }
