@@ -16066,7 +16066,14 @@ fn sunken_panel(ui: &mut egui::Ui, text: String, tooltip: Option<String>) {
         .inner_margin(egui::Margin::symmetric((2.0 + indent) as i8, 0))
         .show(ui, |ui| {
             ui.set_min_size(egui::vec2(text_width, 21.0));
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            // `QLabel` centres its text rect inside the 2 px frame; egui's
+            // centred layout would put the baseline on a half pixel.
+            let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+            let top = ((21.0 - font_height) / 2.0).floor()
+                + crate::widget::qt_font_metrics::label_shift(ui.ctx(), &font);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add_space(top);
                 let response = ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
                 match tooltip {
                     Some(tip) => response.on_hover_text(tip),
