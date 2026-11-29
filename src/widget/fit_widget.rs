@@ -3166,6 +3166,26 @@ mod tests {
                 let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
                 host.borrow_mut().ui(&mut client);
             });
+        // silx's capture is Noto Sans at 9 pt (12 px), whose 17 px font height
+        // makes the line edits 25 px; egui's own default font is 14 px high.
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+            eprintln!("Noto Sans is not installed; skipped");
+            return;
+        };
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data
+            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        defs.families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "noto".into());
+        h.ctx.set_fonts(defs);
+        h.ctx.all_styles_mut(|s| {
+            for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
+                s.text_styles
+                    .insert(style, egui::FontId::proportional(12.0));
+            }
+        });
         h.run();
         let status = h.get_by_label("Status:").rect().center().y;
         let dismiss = h.get_by_label("Dismiss").rect();
