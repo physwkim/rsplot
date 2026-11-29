@@ -540,7 +540,7 @@ pub(crate) fn push_button_sized(
                 paint_gradient_frame(ui, rect, top, bottom, outline);
             }
         }
-        let x = rect.center().x - content / 2.0;
+        let x = rect.min.x + ((rect.width() - content) / 2.0).floor();
         if let Some(name) = icon {
             let mode = if enabled {
                 IconMode::Normal
@@ -1858,6 +1858,41 @@ mod tests {
             differs |= bound != body;
         }
         assert!(differs, "no caption tells ceil from round");
+    }
+
+    /// Qt centres a button's text in whole pixels (integer division), so the
+    /// text starts at a whole offset from the frame even when the leftover
+    /// width is odd.
+    #[test]
+    fn push_button_text_starts_on_a_whole_pixel_of_the_frame() {
+        let mut odd = false;
+        for text in ["Estimate", "Dismiss", "Start Fit", "Configure"] {
+            let ctx = Context::default();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 200.0))),
+                ..Default::default()
+            };
+            let mut frame_left = 0.0;
+            let mut content = 0.0;
+            let mut out = ctx.run_ui(input, |ui| {
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                content = crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, text);
+                frame_left = push_button(ui, text, None, false, false).rect.min.x;
+            });
+            out.textures_delta.clear();
+            let text_x = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.pos.x),
+                    _ => None,
+                })
+                .expect("button text");
+            let left = text_x - frame_left;
+            assert_eq!(left, left.floor(), "{text}");
+            odd |= (push_button_width(content) - content) % 2.0 != 0.0;
+        }
+        assert!(odd, "no caption leaves an odd margin");
     }
 
     #[test]
