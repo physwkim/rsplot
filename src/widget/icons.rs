@@ -826,6 +826,28 @@ pub(crate) fn combo_icon(ui: &Ui, name: &'static str) -> Option<egui::Image<'sta
     )))
 }
 
+/// The icon of a `fusion_combo`: a named SVG icon, or an image built at run
+/// time (the colormap gradient). Either fills the same 16 px box.
+pub(crate) enum ComboIcon {
+    Named(&'static str),
+    Image(egui::Image<'static>),
+}
+
+impl From<egui::Image<'static>> for ComboIcon {
+    fn from(image: egui::Image<'static>) -> Self {
+        Self::Image(image)
+    }
+}
+
+impl ComboIcon {
+    fn image(self, ui: &Ui) -> Option<egui::Image<'static>> {
+        match self {
+            Self::Named(name) => combo_icon(ui, name),
+            Self::Image(image) => Some(image),
+        }
+    }
+}
+
 /// Icon of a colormap entry (silx `ColormapNameComboBox.createIconPreview`): a
 /// 32 px square whose columns are the `lut`'s first 32 colours, cached by `key`.
 pub(crate) fn lut_icon(ui: &Ui, key: &str, lut: &[[u8; 4]]) -> egui::Image<'static> {
@@ -867,18 +889,25 @@ pub(crate) fn icon_combo(
 ) -> usize {
     let (icon, text) = &items[selected];
     let mut picked = selected;
-    fusion_combo(ui, id_salt, None, Some(icon), text, |ui| {
-        for (index, (icon, text)) in items.iter().enumerate() {
-            let entry = match combo_icon(ui, icon) {
-                Some(image) => egui::Button::image_and_text(image, text.as_str()),
-                None => egui::Button::new(text.as_str()),
-            };
-            if ui.add(entry.selected(index == selected)).clicked() {
-                picked = index;
-                ui.close();
+    fusion_combo(
+        ui,
+        id_salt,
+        None,
+        Some(ComboIcon::Named(icon)),
+        text,
+        |ui| {
+            for (index, (icon, text)) in items.iter().enumerate() {
+                let entry = match combo_icon(ui, icon) {
+                    Some(image) => egui::Button::image_and_text(image, text.as_str()),
+                    None => egui::Button::new(text.as_str()),
+                };
+                if ui.add(entry.selected(index == selected)).clicked() {
+                    picked = index;
+                    ui.close();
+                }
             }
-        }
-    });
+        },
+    );
     picked
 }
 
@@ -910,7 +939,7 @@ pub(crate) fn fusion_combo(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     width: Option<f32>,
-    icon: Option<&'static str>,
+    icon: Option<ComboIcon>,
     text: &str,
     popup: impl FnOnce(&mut Ui),
 ) {
@@ -937,7 +966,7 @@ pub(crate) fn fusion_combo_sized(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     size: egui::Vec2,
-    icon: Option<&'static str>,
+    icon: Option<ComboIcon>,
     text: &str,
     popup: impl FnOnce(&mut Ui),
 ) {
@@ -978,7 +1007,7 @@ pub(crate) fn fusion_combo_sized(
         );
         let color = ui.visuals().text_color();
         let mut x = rect.min.x + PAD_LEFT;
-        if let Some(image) = icon.and_then(|name| combo_icon(ui, name)) {
+        if let Some(image) = icon.and_then(|icon| icon.image(ui)) {
             let icon_rect = Rect::from_min_size(
                 egui::pos2(x, rect.center().y - COMBO_ICON_PX / 2.0),
                 vec2(COMBO_ICON_PX, COMBO_ICON_PX),
@@ -1580,7 +1609,9 @@ mod tests {
                         .layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE);
                 inks.push(ink_width(&galley));
                 for icon in [None, Some("cube-front")] {
-                    let scope = ui.scope(|ui| fusion_combo(ui, text, None, icon, text, |_| {}));
+                    let scope = ui.scope(|ui| {
+                        fusion_combo(ui, text, None, icon.map(ComboIcon::Named), text, |_| {})
+                    });
                     widths.push(scope.response.rect.width());
                 }
             }
@@ -1637,6 +1668,38 @@ mod tests {
         // The arrow sits on whole pixels, the frame edge need not.
         assert!((frame.max.x - arrow.center().x - 11.5).abs() <= 0.5);
         assert!(frame.contains_rect(arrow));
+    }
+
+    /// An image icon takes the same 16 px box and 4 px gap as a named one, so
+    /// the combo's natural width is the same.
+    #[test]
+    fn an_image_icon_takes_the_icon_box_of_a_named_one() {
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(300.0, 150.0))
+            .build_ui(|ui| {
+                let image = egui::Image::new(egui::load::SizedTexture::new(
+                    egui::TextureId::Managed(0),
+                    vec2(32.0, 32.0),
+                ));
+                fusion_combo(
+                    ui,
+                    0,
+                    None,
+                    Some(ComboIcon::Named("cube-front")),
+                    "Gray",
+                    |_| {},
+                );
+                fusion_combo(ui, 1, None, Some(image.into()), "Gray", |_| {});
+                fusion_combo(ui, 2, None, None, "Gray", |_| {});
+            });
+        h.run();
+        use egui_kittest::kittest::Queryable;
+        let w: Vec<f32> = h
+            .get_all_by_role(egui::accesskit::Role::ComboBox)
+            .map(|n| n.rect().width())
+            .collect();
+        assert_eq!(w[0], w[1], "{w:?}");
+        assert_eq!(w[0] - w[2], COMBO_ICON_PX + 4.0, "{w:?}");
     }
 
     /// A combo given a size (a table cell widget) is exactly that size and
