@@ -1,4 +1,4 @@
-//! The StackView frame number is an editable spin box (silx `HorizontalSliderWithBrowser`).
+//! The StackView frame number is an editable line edit (silx `FrameBrowser`).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -10,8 +10,10 @@ use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, StackView};
 
+/// silx `FrameBrowser._textChangedSlot` goes to the frame typed into the
+/// index edit once Enter finishes it.
 #[test]
-fn dragging_the_frame_number_browses_the_stack() {
+fn typing_the_frame_number_browses_the_stack() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let mut v = StackView::new(&rs, 0);
@@ -28,22 +30,21 @@ fn dragging_the_frame_number_browses_the_stack() {
     harness.step();
     harness.step();
 
-    let rect = harness
-        .get_all_by_role(egui::accesskit::Role::SpinButton)
-        .find(|n| n.value().as_deref() == Some("0"))
-        .expect("0-based frame index edit")
-        .rect();
-    let start = rect.center();
-    let end = start + egui::vec2(60.0, 0.0);
-    harness.drag_at(start);
+    harness
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .click();
     harness.step();
-    for t in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
-        harness.hover_at(start + (end - start) * t);
-        harness.step();
-    }
-    harness.drop_at(end);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     harness.step();
-    assert!(app.borrow().frame() > 0, "frame {}", app.borrow().frame());
+    harness
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .type_text("7");
+    harness.step();
+    assert_eq!(app.borrow().frame(), 0, "typing alone browses nothing");
+    harness.key_press(egui::Key::Enter);
+    harness.step();
+    harness.step();
+    assert_eq!(app.borrow().frame(), 7);
 }
 
 #[test]
@@ -63,17 +64,17 @@ fn hiding_the_options_hides_the_frame_controls() {
             app_ui.borrow_mut().show_frame_controls(ui);
         });
     harness.step();
-    let spin_values = |h: &Harness<'_>| {
-        h.query_all_by_role(egui::accesskit::Role::SpinButton)
+    let index_values = |h: &Harness<'_>| {
+        h.query_all_by_role(egui::accesskit::Role::TextInput)
             .map(|n| n.value())
             .collect::<Vec<_>>()
     };
     // The 0-based index edit of silx `FrameBrowser` carries the role.
-    let before = spin_values(&harness);
+    let before = index_values(&harness);
     assert_eq!(before, [Some("0".to_owned())]);
     app.borrow_mut().set_option_visible(false);
     harness.step();
     harness.step();
-    let after = spin_values(&harness);
+    let after = index_values(&harness);
     assert!(after.is_empty(), "{after:?}");
 }

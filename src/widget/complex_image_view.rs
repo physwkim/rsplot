@@ -18,12 +18,14 @@ use crate::core::backend::{ImageSpec, ItemHandle};
 use crate::core::colormap::{Colormap, ColormapName};
 use crate::core::plot::PlotId;
 use crate::widget::colormap_dialog::ColormapSource;
-use crate::widget::form::{LineEditSpec, body_line_edit_height, body_text_font, line_edit_with};
+use crate::widget::form::{
+    DoubleValidator, LineEditSpec, committed_line_edit, float_edit_text, line_edit_with,
+    locale_to_double,
+};
 use crate::widget::high_level::{Plot2D, PlotDataError, ToolbarResponse};
 use crate::widget::icons;
 use crate::widget::plot_widget::PlotResponse;
 use crate::widget::print_dialog::{enter_presses_default, escape_rejects};
-use crate::widget::qt_font_metrics;
 
 // The visualization mode is the shared silx `ComplexMixIn.ComplexMode`; it lives
 // in `core` so the 2D image view and the 3D `ComplexField3D` share one enum
@@ -325,30 +327,18 @@ fn data_amplitude_range(data: &[(f32, f32)]) -> Option<(f32, f32)> {
 /// A dialog's `FloatEdit` over `text`, at its size hint.
 pub(crate) fn float_field(ui: &mut egui::Ui, salt: &str, text: &mut String) -> egui::Response {
     let id = ui.make_persistent_id(salt);
-    let spec = LineEditSpec {
-        size: Some(float_edit_size(ui)),
-        ..LineEditSpec::FLOAT_EDIT
-    };
-    line_edit_with(ui, id, text, spec)
+    line_edit_with(ui, id, text, LineEditSpec::FLOAT_EDIT.at_size_hint(ui))
 }
 
-/// `QLineEdit::sizeHint` of a silx `FloatEdit` (qlineedit.cpp:664-669): 17
-/// 'x' advances and the 2 px horizontal margins, inside a 1 px frame.
-fn float_edit_size(ui: &egui::Ui) -> egui::Vec2 {
-    let font = body_text_font(ui);
-    let x = qt_font_metrics::horizontal_advance(ui.ctx(), &font, "x");
-    egui::vec2(17.0 * x + 6.0, body_line_edit_height(ui))
-}
-
-/// A float as silx `FloatEdit.setValue` / `f"{v:g}"` print it.
+/// A float as silx `FloatEdit.setValue` prints it.
 fn format_float_edit(value: f32) -> String {
-    crate::widget::profile_window::format_g(f64::from(value))
+    float_edit_text(f64::from(value))
 }
 
 /// Enter in a field: `QLineEdit` finishes editing and passes the key on to the
 /// dialog's default button.
 fn entered(ui: &egui::Ui, field: &egui::Response) -> bool {
-    field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+    field.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
 }
 
 /// silx `_AmplitudeRangeDialog` (`ComplexImageView.py:50-155`), as a model plus
@@ -364,9 +354,10 @@ pub(crate) struct AmplitudeRangeDialog {
     delta_text: String,
 }
 
-/// silx `FloatEdit` validator bottoms: `0.0` for the max, `1.0` for the delta.
-const MAX_BOTTOM: f32 = 0.0;
-const DELTA_BOTTOM: f32 = 1.0;
+/// The fields' `FloatEdit` validators, bottomed at `0.0` for the max and
+/// `1.0` for the delta (ComplexImageView.py:75-87).
+const MAX_VALIDATOR: DoubleValidator = DoubleValidator { bottom: 0.0 };
+const DELTA_VALIDATOR: DoubleValidator = DoubleValidator { bottom: 1.0 };
 
 impl AmplitudeRangeDialog {
     pub(crate) const TITLE: &'static str = "Set Displayed Amplitude Range";
@@ -399,29 +390,23 @@ impl AmplitudeRangeDialog {
         self.autoscale = max.is_none();
     }
 
-    /// silx "Data Amplitude Range: [min, max]" row.
+    /// silx "Data Amplitude Range: [{min_:g}, {max_:g}]" row.
     pub(crate) fn data_range_line(&self) -> Option<String> {
-        self.amplitude_range.map(|(lo, hi)| {
-            format!(
-                "Data Amplitude Range: [{}, {}]",
-                format_float_edit(lo),
-                format_float_edit(hi)
-            )
-        })
+        let g = |v: f32| crate::widget::profile_window::format_g(f64::from(v));
+        self.amplitude_range
+            .map(|(lo, hi)| format!("Data Amplitude Range: [{}, {}]", g(lo), g(hi)))
     }
 
-    /// silx `getRangeInfo`: `(max, delta)`, `max` `None` when autoscaling.
+    /// silx `getRangeInfo`: `(max, delta)`, `max` `None` when autoscaling,
+    /// each field read by `FloatEdit.value`, an empty delta 2.
     pub(crate) fn range_info(&self) -> (Option<f32>, f32) {
-        let max = if self.autoscale {
-            None
+        let value = |text: &str| locale_to_double(text).unwrap_or(0.0) as f32;
+        let max = (!self.autoscale && !self.max_text.is_empty()).then(|| value(&self.max_text));
+        let delta = if self.delta_text.is_empty() {
+            DEFAULT_AMPLITUDE_DELTA
         } else {
-            self.max_text.trim().parse::<f64>().ok().map(|v| v as f32)
+            value(&self.delta_text)
         };
-        let delta = self
-            .delta_text
-            .trim()
-            .parse::<f64>()
-            .map_or(DEFAULT_AMPLITUDE_DELTA, |v| v as f32);
         (max, delta)
     }
 
@@ -434,14 +419,6 @@ impl AmplitudeRangeDialog {
                 .map(|(_, hi)| format_float_edit(hi))
                 .unwrap_or_default();
         }
-    }
-
-    /// Whether `text` finishes editing as a value `>= bottom` (the
-    /// `QDoubleValidator` bottom): otherwise silx emits nothing.
-    fn acceptable(text: &str, bottom: f32) -> bool {
-        text.trim()
-            .parse::<f64>()
-            .is_ok_and(|v| !v.is_nan() && v >= f64::from(bottom))
     }
 
     /// silx `_handleRejected`: back to the range the dialog opened with.
@@ -470,19 +447,17 @@ impl AmplitudeRangeDialog {
                 }
                 egui::Grid::new("amplitude_range_dialog").show(ui, |ui| {
                     ui.label("Displayed Max.:");
-                    let before = self.max_text.clone();
-                    let edit = ui
+                    let id = ui.make_persistent_id("max");
+                    let (field, max) = ui
                         .fusion_enabled_ui(!self.autoscale, |ui| {
-                            float_field(ui, "max", &mut self.max_text)
+                            let spec = LineEditSpec::FLOAT_EDIT.at_size_hint(ui);
+                            committed_line_edit(ui, id, &self.max_text, &MAX_VALIDATOR, spec)
                         })
                         .inner;
-                    done |= entered(ui, &edit);
-                    if edit.lost_focus() {
-                        if Self::acceptable(&self.max_text, MAX_BOTTOM) {
-                            changed = true;
-                        } else {
-                            self.max_text = before;
-                        }
+                    done |= entered(ui, &field);
+                    if let Some((text, _)) = max {
+                        self.max_text = text;
+                        changed = true;
                     }
                     ui.end_row();
 
@@ -495,15 +470,14 @@ impl AmplitudeRangeDialog {
                     ui.end_row();
 
                     ui.label("Displayed delta (log10 unit):");
-                    let before = self.delta_text.clone();
-                    let edit = float_field(ui, "delta", &mut self.delta_text);
-                    done |= entered(ui, &edit);
-                    if edit.lost_focus() {
-                        if Self::acceptable(&self.delta_text, DELTA_BOTTOM) {
-                            changed = true;
-                        } else {
-                            self.delta_text = before;
-                        }
+                    let id = ui.make_persistent_id("delta");
+                    let spec = LineEditSpec::FLOAT_EDIT.at_size_hint(ui);
+                    let (field, delta) =
+                        committed_line_edit(ui, id, &self.delta_text, &DELTA_VALIDATOR, spec);
+                    done |= entered(ui, &field);
+                    if let Some((text, _)) = delta {
+                        self.delta_text = text;
+                        changed = true;
                     }
                     ui.end_row();
                 });
@@ -1404,6 +1378,83 @@ mod tests {
         assert_eq!(sizes, [egui::vec2(108.0, 25.0); 2]);
     }
 
+    /// The dialog and every `(range, done)` its `show` returned.
+    type RangeDialogRun = (
+        AmplitudeRangeDialog,
+        Vec<(Option<(Option<f32>, f32)>, bool)>,
+    );
+
+    fn range_dialog_harness(
+        dialog: AmplitudeRangeDialog,
+    ) -> egui_kittest::Harness<'static, RangeDialogRun> {
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, (dialog, shown): &mut RangeDialogRun| {
+                let out = dialog.show(ui.ctx());
+                if out != (None, false) {
+                    shown.push(out);
+                }
+            },
+            (dialog, Vec::new()),
+        );
+        h.run();
+        h
+    }
+
+    /// silx `_rangeUpdated` emits `getRangeInfo` on each field's
+    /// `editingFinished`, `FloatEdit.value` reading the text in en_US.
+    #[test]
+    fn range_dialog_fields_commit_typed_values() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        use egui_kittest::kittest::Queryable;
+        let mut h = range_dialog_harness(AmplitudeRangeDialog::new(Some((0.5, 5.0)), (None, 2.0)));
+        h.get_by_label("autoscale").click();
+        h.run();
+        type_into(&mut h, 0, "1,000");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        type_into(&mut h, 1, "3");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(
+            h.state().1,
+            [
+                (Some((Some(5.0), 2.0)), false),
+                (Some((Some(1000.0), 2.0)), true),
+                (Some((Some(1000.0), 3.0)), true)
+            ]
+        );
+        assert_eq!(
+            (h.state().0.max_text.as_str(), shown(&h, 0)),
+            ("1,000", "1,000".into())
+        );
+        assert_eq!(h.state().0.range_info(), (Some(1000.0), 3.0));
+    }
+
+    /// The delta's validator bottom is 1: an Invalid keystroke is undone, and
+    /// `0.5` commits nothing on Enter and reverts on focus-out.
+    #[test]
+    fn range_dialog_field_rejects_an_invalid_entry() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        use egui_kittest::kittest::Queryable;
+        let mut h = range_dialog_harness(AmplitudeRangeDialog::new(Some((0.5, 5.0)), (None, 2.0)));
+        type_into(&mut h, 1, "x");
+        assert_eq!(shown(&h, 1), "2");
+        type_into(&mut h, 1, "0.5");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(shown(&h, 1), "0.5");
+        h.get_by_label("OK").click();
+        h.run();
+        h.run();
+        // Enter presses Ok too, committing nothing.
+        assert_eq!(h.state().1, [(None, true), (None, true)]);
+        assert_eq!(
+            (h.state().0.delta_text.as_str(), shown(&h, 1)),
+            ("2", "2".into())
+        );
+        assert_eq!(h.state().0.range_info(), (None, 2.0));
+    }
+
     /// The dialog after `key`, and the last range it reported. `focus` clicks
     /// the max field first.
     fn press_in_range_dialog(key: egui::Key, focus: bool) -> (Option<(Option<f32>, f32)>, bool) {
@@ -1489,14 +1540,5 @@ mod tests {
         h.run();
         drop(h);
         assert_eq!(picked, Some(ComplexMode::Phase));
-    }
-
-    #[test]
-    fn range_dialog_validator_bottoms() {
-        assert!(AmplitudeRangeDialog::acceptable("0", MAX_BOTTOM));
-        assert!(!AmplitudeRangeDialog::acceptable("-1", MAX_BOTTOM));
-        assert!(AmplitudeRangeDialog::acceptable("1", DELTA_BOTTOM));
-        assert!(!AmplitudeRangeDialog::acceptable("0.5", DELTA_BOTTOM));
-        assert!(!AmplitudeRangeDialog::acceptable("", DELTA_BOTTOM));
     }
 }
