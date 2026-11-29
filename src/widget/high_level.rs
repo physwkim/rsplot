@@ -21667,74 +21667,71 @@ mod tests {
         assert_eq!([xs[1] - xs[0], xs[2] - xs[1]], [pitch, pitch]);
     }
 
-    /// Shapes a toolbar button paints: (textured meshes, hand-drawn strokes).
-    fn toolbar_button_shapes(icon: ToolbarIcon) -> (usize, usize) {
-        let ctx = egui::Context::default();
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(200.0, 100.0),
-            )),
-            ..Default::default()
-        };
-        let mut out = ctx.run_ui(input, |ui| {
-            toolbar_icon_button(ui, icon, false, "tip");
-        });
-        out.textures_delta.clear();
-        let (mut textured, mut strokes) = (0, 0);
-        for clipped in &out.shapes {
-            match &clipped.shape {
-                egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => textured += 1,
-                egui::Shape::LineSegment { .. } | egui::Shape::Path(_) | egui::Shape::Circle(_) => {
-                    strokes += 1
-                }
-                _ => {}
-            }
-        }
-        (textured, strokes)
+    /// The pixels `add` renders in a small window.
+    fn button_pixels(add: impl Fn(&mut egui::Ui)) -> Vec<u8> {
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(100.0, 60.0))
+            .wgpu()
+            .build_ui(move |ui| add(ui));
+        h.ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        h.run();
+        h.render().expect("headless wgpu render").into_raw()
+    }
+
+    /// The pixels of a toolbar button showing silx's icon `name`.
+    fn icon_pixels(name: &'static str) -> Vec<u8> {
+        button_pixels(move |ui| {
+            icons::icon_button(ui, name, false, true, "tip");
+        })
     }
 
     #[test]
-    fn converted_buttons_paint_silx_icon_textures() {
-        use crate::widget::icons::textured_meshes;
+    fn converted_buttons_show_silx_icons() {
+        let blank = button_pixels(|_| {});
+        // The icons render at all, and differ from one another.
+        assert!(icon_pixels("shape-horizontal") != blank);
+        assert!(icon_pixels("shape-horizontal") != icon_pixels("shape-vertical"));
         // Profile modes: silx has icons for H/V/L, none for the rectangle mode.
-        let mode_button = |this, icon, text| {
-            textured_meshes(|ui| {
-                icons::icon_or_text_button(ui, icon, text, this == ProfileMode::None, "tip");
+        let mode_button = |icon, text| {
+            button_pixels(move |ui| {
+                icons::icon_or_text_button(ui, icon, text, false, "tip");
             })
         };
-        assert_eq!(
-            mode_button(ProfileMode::Horizontal, Some("shape-horizontal"), "H"),
-            1
-        );
-        assert_eq!(
-            mode_button(ProfileMode::Vertical, Some("shape-vertical"), "V"),
-            1
-        );
-        assert_eq!(
-            mode_button(ProfileMode::Line, Some("shape-diagonal"), "L"),
-            1
-        );
-        assert_eq!(mode_button(ProfileMode::Rectangle, None, "R"), 0);
+        for (name, text) in [
+            ("shape-horizontal", "H"),
+            ("shape-vertical", "V"),
+            ("shape-diagonal", "L"),
+        ] {
+            assert!(mode_button(Some(name), text) == icon_pixels(name), "{name}");
+        }
+        assert!(mode_button(None, "R") != blank);
+        assert!(mode_button(None, "R") != mode_button(None, "L"), "no text");
         // Window-opener buttons.
         let opener = |icon| {
-            textured_meshes(|ui| {
+            button_pixels(move |ui| {
                 ImageView::settings_window_button(ui, egui::Id::new("w"), icon, "t", false, "tip");
             })
         };
-        assert_eq!(opener(Some("profile1D")), 1);
-        assert_eq!(opener(Some("aggregation-mode")), 1);
-        assert_eq!(opener(None), 0);
+        for name in ["profile1D", "aggregation-mode"] {
+            assert!(opener(Some(name)) == icon_pixels(name), "{name}");
+        }
+        assert!(opener(None) != blank);
+        assert!(opener(None) != icon_pixels("profile1D"));
     }
 
     #[test]
-    fn toolbar_button_paints_silx_icon_texture_not_strokes() {
-        assert_eq!(toolbar_button_shapes(ToolbarIcon::ZoomIn), (1, 0));
-        assert_eq!(toolbar_button_shapes(ToolbarIcon::Home), (1, 0));
+    fn toolbar_button_shows_its_silx_icon() {
+        let button = |icon| {
+            button_pixels(move |ui| {
+                toolbar_icon_button(ui, icon, false, "tip");
+            })
+        };
+        assert!(button(ToolbarIcon::ZoomIn) == icon_pixels("zoom-in"));
+        assert!(button(ToolbarIcon::Home) == icon_pixels("zoom-original"));
         // MinorGrid has no silx icon and keeps its hand-painted glyph.
-        let (textured, strokes) = toolbar_button_shapes(ToolbarIcon::MinorGrid);
-        assert_eq!(textured, 0);
-        assert!(strokes > 0);
+        let minor = button(ToolbarIcon::MinorGrid);
+        assert!(minor != button_pixels(|_| {}));
+        assert!(minor != icon_pixels("plot-grid"));
     }
 
     #[test]
