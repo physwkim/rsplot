@@ -447,7 +447,11 @@ pub(crate) fn qt_label(ui: &mut Ui, text: &str) -> egui::Response {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let width = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text);
     let color = fusion_text_color(ui, ui.is_enabled());
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        crate::widget::qt_font_metrics::text_font(ui.ctx(), &font),
+        color,
+    );
     let (rect, response) =
         ui.allocate_exact_size(vec2(width, galley.size().y), egui::Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
@@ -492,7 +496,11 @@ pub(crate) fn push_button_sized(
     let enabled = ui.is_enabled();
     let color = fusion_text_color(ui, enabled);
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        crate::widget::qt_font_metrics::text_font(ui.ctx(), &font),
+        color,
+    );
     let icon_w = if icon.is_some() {
         ICON_PX + ICON_GAP
     } else {
@@ -1051,9 +1059,11 @@ pub(crate) fn fusion_combo_sized(
     const ICON_SLOT_PAD: f32 = 4.0;
     const TEXT_INSET: f32 = 1.0;
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), font, ui.visuals().text_color());
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        crate::widget::qt_font_metrics::text_font(ui.ctx(), &font),
+        ui.visuals().text_color(),
+    );
     let slot_w = if icon.is_some() {
         COMBO_ICON_PX + ICON_SLOT_PAD
     } else {
@@ -1120,9 +1130,11 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
     let enabled = ui.is_enabled();
     let color = fusion_text_color(ui, enabled);
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), font.clone(), color);
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        crate::widget::qt_font_metrics::text_font(ui.ctx(), &font),
+        color,
+    );
     let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
     // Fusion's `QCheckBox` is its text rect's height plus 5 tall (probed 7 to
     // 14 pt), the box and the text each centred in that, rounded down.
@@ -1204,7 +1216,11 @@ pub(crate) fn read_only_line_edit(ui: &mut Ui, text: &str, width: f32) -> egui::
             egui::StrokeKind::Inside,
         );
         let color = ui.visuals().text_color();
-        let galley = painter.layout_no_wrap(text.to_owned(), font.clone(), color);
+        let galley = painter.layout_no_wrap(
+            text.to_owned(),
+            crate::widget::qt_font_metrics::text_font(ui.ctx(), &font),
+            color,
+        );
         let top = crate::widget::form::line_edit_text_top(height, font_height)
             + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
         painter.with_clip_rect(rect.shrink(1.0)).galley(

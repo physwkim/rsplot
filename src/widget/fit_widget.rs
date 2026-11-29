@@ -189,9 +189,11 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
     let outline = egui::Stroke::new(1.0, icons::scaled(bg, 100, 140));
     let font = egui::TextStyle::Button.resolve(ui.style());
     let advance = qt_font_metrics::horizontal_advance(ui.ctx(), &font, title);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(title.to_owned(), font, ui.visuals().text_color());
+    let galley = ui.painter().layout_no_wrap(
+        title.to_owned(),
+        qt_font_metrics::text_font(ui.ctx(), &font),
+        ui.visuals().text_color(),
+    );
     let spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 0.0;
     let (rect, response) =
@@ -651,9 +653,11 @@ fn table_cell_inset<R>(
 fn item_label(ui: &mut egui::Ui, text: &str) {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let color = ui.visuals().text_color();
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), font.clone(), color);
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        crate::widget::qt_font_metrics::text_font(ui.ctx(), &font),
+        color,
+    );
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(galley.size().x, ui.available_height()),
         egui::Sense::hover(),
@@ -685,7 +689,7 @@ fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
             let cell = ui.max_rect();
             let galley = ui.painter().layout_no_wrap(
                 label.to_owned(),
-                egui::TextStyle::Body.resolve(ui.style()),
+                qt_font_metrics::text_font(ui.ctx(), &egui::TextStyle::Body.resolve(ui.style())),
                 ui.visuals().text_color(),
             );
             let text = egui::Rect::from_center_size(cell.center(), galley.size());
