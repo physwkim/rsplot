@@ -42,6 +42,7 @@ mod colorbar_gamma_drag;
 mod colormap_autoscale_render;
 mod colormap_dialog_follows_item;
 mod colormap_dialog_look;
+mod colormap_dialog_new_data;
 mod compare_auto;
 mod compare_images_lines;
 mod compare_images_setters;

@@ -773,6 +773,10 @@ impl ComplexImageView {
             if std::mem::take(&mut self.reset_zoom) {
                 self.plot.reset_zoom();
             }
+            // The toolbar drew the dialog before the new image.
+            if self.plot.colormap_dialog().open {
+                ui.ctx().request_repaint();
+            }
         }
         let response = self.plot.show(ui);
         use crate::widget::interaction::PlotPointerEvent;
@@ -859,6 +863,10 @@ impl ComplexImageView {
                 image_width: self.state.width as usize,
                 stats_range: None,
                 visible_bounds: None,
+                revision: self
+                    .image_handle
+                    .and_then(|h| self.plot.item_data_revision(h))
+                    .unwrap_or(0),
             };
             let (x0, x1) = self.plot.get_graph_x_limits();
             source.visible_bounds = self

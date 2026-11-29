@@ -15489,6 +15489,10 @@ impl CompareImages {
             image_width: cw as usize,
             stats_range: None,
             visible_bounds: None,
+            revision: self
+                .composite_handle
+                .and_then(|h| self.inner.item_data_revision(h))
+                .unwrap_or(0),
         };
         let mut dialog = std::mem::take(&mut self.colormap_dialog);
         let mut colormap = self.colormap.clone();
@@ -15558,6 +15562,10 @@ impl CompareImages {
             }
             self.sync_keypoint_overlay();
             self.dirty = false;
+            // The toolbar drew the dialog before the new composite.
+            if self.colormap_dialog.open {
+                ui.ctx().request_repaint();
+            }
         }
         if mem::take(&mut self.reset_zoom_pending) {
             self.inner.reset_zoom_to_data();
@@ -18936,6 +18944,10 @@ impl ScatterView {
         let source = crate::widget::colormap_dialog::ColormapSource {
             pixels: values.as_deref(),
             image_width: values.as_ref().map_or(0, Vec::len),
+            revision: self
+                .inner
+                .item_data_revision(self.scatter_handle)
+                .unwrap_or(0),
             ..Default::default()
         };
         let mut dialog = std::mem::take(&mut self.colormap_dialog);

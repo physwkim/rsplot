@@ -229,6 +229,7 @@ pub fn scene_group_properties(
         image_width: 0,
         stats_range: None,
         visible_bounds: None,
+        revision: 0,
     };
     // silx `exec()`: the group changes only when the dialog is accepted. Edits
     // stay in the dialog; Cancel or closing the window reverts it.

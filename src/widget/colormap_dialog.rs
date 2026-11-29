@@ -52,6 +52,9 @@ pub struct ColormapSource<'a> {
     pub stats_range: Option<(f64, f64)>,
     /// Data rectangle `(x_min, x_max, y_min, y_max)` "Visible Area" scales to.
     pub visible_bounds: Option<(f64, f64, f64, f64)>,
+    /// A number that changes when `pixels` do (silx `ItemChangedType.DATA`):
+    /// the dialog bins and autoscales the data anew.
+    pub revision: u64,
 }
 
 impl<'a> ColormapSource<'a> {
@@ -69,6 +72,10 @@ impl<'a> ColormapSource<'a> {
                 .and_then(|s| s.scalar.as_ref())
                 .and_then(|sc| Some((sc.min?, sc.max?))),
             visible_bounds: None,
+            revision: plot
+                .dialog_item()
+                .and_then(|h| plot.item_data_revision(h))
+                .unwrap_or(0),
         }
     }
 }
@@ -131,6 +138,8 @@ pub struct ColormapDialog {
     /// mirroring silx's per-norm `_histogramData` cache instead of rebinning the
     /// whole image every frame.
     histogram_norm: Option<Normalization>,
+    /// [`ColormapSource::revision`] of the last draw.
+    source_revision: u64,
     /// Data set with [`Self::set_data`]; it replaces the plot's active image as
     /// the source of the histogram and of the autoscale (silx `setData`).
     data: Option<Vec<f64>>,
@@ -441,6 +450,7 @@ impl Default for ColormapDialog {
             histogram_user_set: false,
             no_real_data: false,
             histogram_norm: None,
+            source_revision: 0,
             data: None,
             display_mode: DisplayMode::default(),
             data_range: None,
@@ -936,9 +946,12 @@ impl ColormapDialog {
         // rebinning the whole image every frame.
         let just_opened = !self.was_open;
         self.was_open = true;
-        let mut data_changed = just_opened | std::mem::take(&mut self.reloaded);
+        // silx `__itemChanged` DATA → `_invalidateData`.
+        let new_data =
+            std::mem::replace(&mut self.source_revision, source.revision) != source.revision;
+        let mut data_changed = just_opened | new_data | std::mem::take(&mut self.reloaded);
         if !self.histogram_user_set {
-            if just_opened {
+            if just_opened || new_data {
                 self.histogram = None;
             }
             if self.histogram.is_none() || self.histogram_norm != Some(self.normalization) {
@@ -2738,6 +2751,7 @@ mod tests {
                     image_width: 3,
                     stats_range: None,
                     visible_bounds: None,
+                    revision: 0,
                 };
                 d.borrow_mut().show_colormap(ui.ctx(), &mut cmap, &source);
             });
@@ -3121,6 +3135,7 @@ mod tests {
                     image_width: 4,
                     stats_range: None,
                     visible_bounds: Some((0.0, 2.0, 0.0, 1.0)),
+                    revision: 0,
                 };
                 d.borrow_mut()
                     .show_colormap(ui.ctx(), &mut c.borrow_mut(), &source);
@@ -3159,6 +3174,7 @@ mod tests {
                 image_width: pixels.len(),
                 stats_range: None,
                 visible_bounds: None,
+                revision: 0,
             };
             d.borrow_mut().show_colormap(ui.ctx(), &mut cmap, &source);
         });
@@ -3487,6 +3503,7 @@ mod tests {
                     image_width: 2,
                     stats_range: None,
                     visible_bounds: None,
+                    revision: 0,
                 };
                 d.borrow_mut()
                     .show_colormap(ui.ctx(), &mut c.borrow_mut(), &source);
@@ -3574,6 +3591,7 @@ mod tests {
                     image_width: 2,
                     stats_range: None,
                     visible_bounds: Some((0.0, 2.0, 0.0, 2.0)),
+                    revision: 0,
                 };
                 dialog
                     .borrow_mut()
@@ -3727,6 +3745,7 @@ mod tests {
                         image_width: 2,
                         stats_range: None,
                         visible_bounds: bounds,
+                        revision: 0,
                     };
                     dialog
                         .borrow_mut()

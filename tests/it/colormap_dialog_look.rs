@@ -28,6 +28,7 @@ fn open_window() -> egui_kittest::Harness<'static> {
                 image_width: 2,
                 stats_range: None,
                 visible_bounds: None,
+                revision: 0,
             };
             dialog
                 .borrow_mut()
@@ -82,6 +83,7 @@ fn open_dialog_with(
                 image_width: 2,
                 stats_range: None,
                 visible_bounds: None,
+                revision: 0,
             };
             // Exactly silx's client area, whatever frame the harness adds.
             let client = rsplot::egui::Rect::from_min_size(
