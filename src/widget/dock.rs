@@ -7,6 +7,9 @@ use egui::{Color32, Id, Pos2, Rect, Sense, Shape, Ui, UiBuilder, vec2};
 pub(crate) const HANDLE: f32 = 6.0;
 /// Fusion's `PM_DockWidgetTitleMargin`, above and below the title text.
 const TITLE_MARGIN: f32 = 1.0;
+/// Where Fusion starts the title text in the bar; the glyphs' own left
+/// bearing comes on top of it.
+const TITLE_TEXT_X: f32 = 4.0;
 /// The float and close buttons' rect; their `sizeHint` is 14 px high.
 const BUTTON: egui::Vec2 = vec2(18.0, 14.0);
 /// The frame painted in each button, centred in [`BUTTON`].
@@ -184,7 +187,10 @@ fn title_bar(ui: &mut Ui, bar: Rect, font: &egui::FontId, title: &str) -> DockRe
     let galley = ui
         .painter()
         .layout_no_wrap(title.to_owned(), font.clone(), color);
-    let text = Rect::from_min_size(Pos2::new(bar.min.x + 5.0, bar.min.y + top), galley.size());
+    let text = Rect::from_min_size(
+        Pos2::new(bar.min.x + TITLE_TEXT_X, bar.min.y + top),
+        galley.size(),
+    );
     ui.painter().galley(text.min, galley, color);
     ui.interact(text, ui.id().with("dock_title"), Sense::hover())
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, title));
@@ -356,6 +362,34 @@ mod tests {
                 qt.font_height
             );
         }
+    }
+
+    /// silx's capture: in the dock at x 770 the "Mask" title's first ink
+    /// column is 775, where Noto Sans' "M" (left bearing 1.16 px at 12 px)
+    /// puts it when the text starts 4 px into the bar.
+    #[test]
+    fn the_title_text_starts_4_px_into_the_bar() {
+        let dock = Rc::new(Cell::new(Rect::NOTHING));
+        let d = dock.clone();
+        let mut h = Harness::builder()
+            .with_size(vec2(1000.0, 620.0))
+            .build_ui(move |ui| {
+                let host = ui.available_rect_before_wrap();
+                d.set(Rect::from_min_max(
+                    Pos2::new(host.max.x - 230.0, host.min.y),
+                    host.max,
+                ));
+                dock_widget(
+                    ui,
+                    Id::new("d"),
+                    "Mask",
+                    Some(DockSide::Right),
+                    vec2(230.0, 443.0),
+                    |_| {},
+                );
+            });
+        h.run();
+        assert_eq!(h.get_by_label("Mask").rect().min.x - dock.get().min.x, 4.0);
     }
 
     /// `dock_widget` in the pixel fonts of the five sizes, with a 20 px item
