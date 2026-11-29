@@ -239,7 +239,7 @@ impl LoadSchedule {
 pub enum StackEvent {
     /// A source finished loading (also when the load failed).
     Loaded(String),
-    /// The current slot changed.
+    /// The current url changed.
     CurrentUrlChanged(String),
 }
 
@@ -692,8 +692,9 @@ fn play_split_button(ui: &mut egui::Ui, playing: bool) -> (egui::Response, egui:
     let (arrow_rect, arrow) =
         ui.allocate_exact_size(egui::vec2(PLAY_ARROW_WIDTH, size.y), egui::Sense::click());
     ui.spacing_mut().item_spacing.x = spacing;
-    let button = button.on_hover_text("Display dataset movie.");
-    let arrow = arrow.on_hover_text("");
+    let tip = "Display dataset movie.";
+    let button = button.on_hover_text(tip);
+    let arrow = arrow.on_hover_text(tip);
     button.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::WidgetType::Button,
@@ -920,6 +921,7 @@ fn play_option(
     (up_label, down_label): (&str, &str),
 ) {
     ui.horizontal(|ui| {
+        ui.style_mut().interaction.selectable_labels = false;
         let caption = ui.label(caption).on_hover_text(tooltip).id;
         let spec = SpinSpec {
             range: 1..=1_000_000,
@@ -1061,14 +1063,15 @@ pub struct ImageStack {
     loader: Option<Arc<dyn FrameLoader>>,
     /// Pure per-slot load bookkeeping (silx `_urlData` keys + in-flight set).
     schedule: LoadSchedule,
-    /// Sends `(slot index, loaded frame or None)` from a load thread back to the
+    /// Sends `(source, loaded frame or None)` from a load thread back to the
     /// UI thread (silx `UrlLoader.finished` → `_urlLoaded`, queued connection).
-    load_tx: Sender<(usize, Option<Frame>)>,
+    /// Keyed by source, not slot: a removal shifts the slots under a load.
+    load_tx: Sender<(String, Option<Frame>)>,
     /// Receives load results, drained each frame in [`Self::ui`].
-    load_rx: Receiver<(usize, Option<Frame>)>,
+    load_rx: Receiver<(String, Option<Frame>)>,
     cache: FrameCache,
-    /// Slot last announced through [`StackEvent::CurrentUrlChanged`].
-    announced: Option<usize>,
+    /// Url last announced through [`StackEvent::CurrentUrlChanged`].
+    announced: Option<String>,
     events: Vec<StackEvent>,
     /// Whether the table lets sources be removed (silx `setUrlsEditable`,
     /// default off).
@@ -1125,15 +1128,12 @@ impl ImageStack {
         }
     }
 
-    /// Announce the current slot if it changed since the last announcement.
+    /// Announce the current url if it changed since the last announcement.
     fn note_current(&mut self) {
-        let now = (!self.nav.is_empty()).then_some(self.nav.current);
+        let now = self.current_url();
         if now != self.announced {
-            self.announced = now;
-            if let Some(i) = now {
-                self.events
-                    .push(StackEvent::CurrentUrlChanged(self.row_label(i)));
-            }
+            self.announced.clone_from(&now);
+            self.events.extend(now.map(StackEvent::CurrentUrlChanged));
         }
     }
 
@@ -1223,6 +1223,7 @@ impl ImageStack {
     /// then re-add). Leaves the lazy-loading mode: any source list and pending
     /// load state are cleared, so these resident frames are shown as-is.
     pub fn set_frames(&mut self, frames: Vec<Option<Frame>>) {
+        self.forget_loads();
         self.nav.set_frames(frames);
         self.sources.clear();
         self.schedule.reset(0);
@@ -1231,6 +1232,12 @@ impl ImageStack {
         self.image_handle = None;
         self.plot.clear_images();
         self.note_current();
+    }
+
+    /// Drop the results of the running loads (silx `_freeLoadingThreads`): they
+    /// belong to the sources being replaced.
+    fn forget_loads(&mut self) {
+        (self.load_tx, self.load_rx) = std::sync::mpsc::channel();
     }
 
     /// Set the loader used to turn a source string into a [`Frame`] off the UI
@@ -1251,6 +1258,7 @@ impl ImageStack {
         let len = sources.len();
         // Every slot empty -> the existing None-slot waiting-overlay path covers
         // "not yet loaded"; a completed load fills the slot in place.
+        self.forget_loads();
         self.nav.set_frames(vec![None; len]);
         self.sources = sources;
         self.schedule.reset(len);
@@ -1445,29 +1453,33 @@ impl ImageStack {
         prefetch_candidates(self.nav.current, self.nav.len(), self.n_prefetch)
     }
 
-    /// Move every completed background load into its slot and update its load
-    /// state (silx `_urlLoaded`): a `Some` frame becomes resident and, if it is
-    /// the current slot, marks the display dirty; a `None` marks the slot failed
-    /// (terminal, not retried).
+    /// Move every completed background load into the slots of its source and
+    /// update their load state (silx `_urlLoaded`): a `Some` frame becomes
+    /// resident and, in the current slot, marks the display dirty; a `None`
+    /// marks the slot failed (terminal, not retried). The result of a removed
+    /// source is dropped.
     fn drain_loaded(&mut self) {
-        while let Ok((index, frame)) = self.load_rx.try_recv() {
-            match frame {
-                Some(frame) => {
-                    if let Some(slot) = self.nav.frames.get_mut(index) {
-                        *slot = Some(frame);
+        while let Ok((source, frame)) = self.load_rx.try_recv() {
+            let slots: Vec<usize> = (0..self.sources.len())
+                .filter(|&i| self.sources[i] == source)
+                .collect();
+            if slots.is_empty() {
+                continue;
+            }
+            for index in slots {
+                match &frame {
+                    Some(frame) => {
+                        self.nav.frames[index] = Some(frame.clone());
                         self.schedule.mark_loaded(index);
                         self.cache.touch(index);
                         if index == self.nav.current {
                             self.nav.dirty = true;
                         }
                     }
+                    None => self.schedule.mark_failed(index),
                 }
-                None => self.schedule.mark_failed(index),
             }
-            if index < self.sources.len() {
-                self.events
-                    .push(StackEvent::Loaded(self.sources[index].clone()));
-            }
+            self.events.push(StackEvent::Loaded(source));
         }
         self.evict_frames();
     }
@@ -1494,7 +1506,7 @@ impl ImageStack {
             // QThread (`_loadingThreads`), freed implicitly on drop here.
             std::thread::spawn(move || {
                 let frame = loader.load(&source);
-                let _ = tx.send((index, frame));
+                let _ = tx.send((source, frame));
                 ctx.request_repaint();
             });
         }
@@ -1595,7 +1607,7 @@ impl ImageStack {
         let lazy = !self.sources.is_empty();
         let mut to_remove = None;
         egui::ScrollArea::vertical()
-            .max_height(120.0)
+            .auto_shrink([false, false])
             .show(ui, |ui| {
                 for index in 0..len {
                     ui.horizontal(|ui| {
@@ -1618,8 +1630,29 @@ impl ImageStack {
                             to_remove = Some(index);
                         }
                         let label = self.row_label(index);
-                        if ui.selectable_label(index == current, label).clicked() {
+                        let row = ui.selectable_label(index == current, label);
+                        // A Qt item view selects on either button and takes
+                        // the focus its `Delete` shortcut needs.
+                        if row.clicked() || row.secondary_clicked() {
+                            row.request_focus();
                             self.nav.set_current(index);
+                        }
+                        if lazy && self.urls_editable {
+                            // silx `UrlList._removeAction`.
+                            row.context_menu(|ui| {
+                                let remove = egui::Button::new("Remove").shortcut_text("Del");
+                                if ui.add(remove).clicked() {
+                                    to_remove = Some(index);
+                                    ui.close();
+                                }
+                            });
+                            if row.has_focus()
+                                && ui.input_mut(|i| {
+                                    i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
+                                })
+                            {
+                                to_remove = Some(index);
+                            }
                         }
                     });
                 }
@@ -2356,6 +2389,25 @@ mod tests {
         assert!(h.state().playing);
     }
 
+    /// silx's tool tip is the whole `QToolButton`'s, its menu arrow included
+    /// (`FrameBrowser.py:333`).
+    #[test]
+    fn the_play_arrow_shows_the_play_buttons_tooltip() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, play: &mut PlayState| {
+                let _ = navigation_toolbar_ui(ui, 0, 3, play);
+                ui.add_space(100.0);
+            },
+            PlayState::default(),
+        );
+        h.run();
+        h.get_by_label("Play options").hover();
+        h.run_steps(8);
+        let tip = "Display dataset movie.";
+        assert_eq!(h.query_all_by_label(tip).count(), 2);
+    }
+
     /// silx puts the spin boxes in the play button's `QMenu`
     /// (`FrameBrowser.py:224-254`), which stays open while they are used.
     #[test]
@@ -2378,6 +2430,38 @@ mod tests {
         h.get_by_label("outside").click();
         h.run();
         assert!(h.query_by_label("FPS:").is_none(), "after a click outside");
+    }
+
+    #[test]
+    fn the_play_option_captions_are_not_selectable() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, play: &mut PlayState| {
+                let _ = navigation_toolbar_ui(ui, 0, 3, play);
+            },
+            PlayState::default(),
+        );
+        h.run();
+        h.get_by_label("Play options").click();
+        h.run_steps(2);
+        // By its text: the label query finds the spin box it names.
+        let caption = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) if t.galley.job.text == "Step:" => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("the Step: caption");
+        h.hover_at(caption);
+        h.run();
+        assert_eq!(
+            h.output().platform_output.cursor_icon,
+            egui::CursorIcon::Default
+        );
     }
 
     /// silx `_SliderPlayWidgetAction`: a `QSpinBox` of range 1..1000000

@@ -451,6 +451,7 @@ impl AmplitudeRangeDialog {
             .resizable(false)
             .open(&mut open)
             .show(ctx, |ui| {
+                ui.style_mut().interaction.selectable_labels = false;
                 cancelled = escape_rejects(ui);
                 done = enter_presses_default(ui);
                 if let Some(line) = self.data_range_line() {
@@ -1462,6 +1463,18 @@ mod tests {
             ("1,000", "1,000".into())
         );
         assert_eq!(h.state().0.range_info(), (Some(1000.0), 3.0));
+    }
+
+    #[test]
+    fn range_dialog_labels_are_not_selectable() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = range_dialog_harness(AmplitudeRangeDialog::new(Some((0.5, 5.0)), (None, 2.0)));
+        h.get_by_label("Displayed Max.:").hover();
+        h.run();
+        assert_eq!(
+            h.output().platform_output.cursor_icon,
+            egui::CursorIcon::Default
+        );
     }
 
     /// The delta's validator bottom is 1: an Invalid keystroke is undone, and

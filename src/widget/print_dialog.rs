@@ -177,6 +177,7 @@ pub fn preselected_printer_index(count: usize, default_index: Option<usize>) -> 
 /// [`Self::open_with_system_printers`].
 pub struct PrintDialog {
     open: bool,
+    title: String,
     /// System printer names captured when the dialog opened (a native
     /// enumeration; not refreshed per frame).
     printer_names: Vec<String>,
@@ -192,10 +193,17 @@ impl Default for PrintDialog {
 }
 
 impl PrintDialog {
-    /// A closed dialog with no printers captured.
+    /// A closed dialog with no printers captured, titled "Print Plot"
+    /// (silx `PrintAction`).
     pub fn new() -> Self {
+        Self::with_title("Print Plot")
+    }
+
+    /// [`Self::new`] under another window title.
+    pub fn with_title(title: impl Into<String>) -> Self {
         Self {
             open: false,
+            title: title.into(),
             printer_names: Vec::new(),
             selected: 0,
             win: crate::widget::detached::DetachedWindow::new(
@@ -240,58 +248,59 @@ impl PrintDialog {
         let id = self.win.id();
         let size = self.win.size();
 
-        let signals =
-            crate::widget::detached::show_detached(ctx, id, "Print Plot", size, pos, |ui| {
-                if escape_rejects(ui) {
+        let title = self.title.clone();
+        let signals = crate::widget::detached::show_detached(ctx, id, &title, size, pos, |ui| {
+            ui.style_mut().interaction.selectable_labels = false;
+            if escape_rejects(ui) {
+                self.open = false;
+            }
+            let enter = enter_presses_default(ui);
+            ui.horizontal(|ui| {
+                crate::widget::form::label(ui, 60.0, "Printer:");
+                if self.printer_names.is_empty() {
+                    ui.label("No printers found");
+                } else {
+                    let current = self
+                        .printer_names
+                        .get(self.selected)
+                        .cloned()
+                        .unwrap_or_default();
+                    egui::ComboBox::from_id_salt("print_dialog_printer")
+                        .selected_text(current)
+                        .width(ui.available_width())
+                        .show_ui(ui, |ui| {
+                            for (i, name) in self.printer_names.iter().enumerate() {
+                                ui.selectable_value(&mut self.selected, i, name);
+                            }
+                        });
+                }
+            });
+
+            ui.separator();
+
+            ui.horizontal(|ui| {
+                let can_print = !self.printer_names.is_empty();
+                let print = ui.fusion_enabled(can_print, egui::Button::new("Print"));
+                if (print.clicked() || enter)
+                    && let Some(name) = self.printer_names.get(self.selected)
+                {
+                    action = Some(PrintDialogAction::Print {
+                        printer: name.clone(),
+                    });
+                }
+                if ui
+                    .button("Save to file…")
+                    .on_hover_text("Save the figure as PNG / JPEG / TIFF / PDF / … instead")
+                    .clicked()
+                {
+                    action = Some(PrintDialogAction::SaveToFile);
+                }
+                if ui.button("Cancel").clicked() {
+                    action = None;
                     self.open = false;
                 }
-                let enter = enter_presses_default(ui);
-                ui.horizontal(|ui| {
-                    crate::widget::form::label(ui, 60.0, "Printer:");
-                    if self.printer_names.is_empty() {
-                        ui.label("No printers found");
-                    } else {
-                        let current = self
-                            .printer_names
-                            .get(self.selected)
-                            .cloned()
-                            .unwrap_or_default();
-                        egui::ComboBox::from_id_salt("print_dialog_printer")
-                            .selected_text(current)
-                            .width(ui.available_width())
-                            .show_ui(ui, |ui| {
-                                for (i, name) in self.printer_names.iter().enumerate() {
-                                    ui.selectable_value(&mut self.selected, i, name);
-                                }
-                            });
-                    }
-                });
-
-                ui.separator();
-
-                ui.horizontal(|ui| {
-                    let can_print = !self.printer_names.is_empty();
-                    let print = ui.fusion_enabled(can_print, egui::Button::new("Print"));
-                    if (print.clicked() || enter)
-                        && let Some(name) = self.printer_names.get(self.selected)
-                    {
-                        action = Some(PrintDialogAction::Print {
-                            printer: name.clone(),
-                        });
-                    }
-                    if ui
-                        .button("Save to file…")
-                        .on_hover_text("Save the figure as PNG / JPEG / TIFF / PDF / … instead")
-                        .clicked()
-                    {
-                        action = Some(PrintDialogAction::SaveToFile);
-                    }
-                    if ui.button("Cancel").clicked() {
-                        action = None;
-                        self.open = false;
-                    }
-                });
             });
+        });
 
         if action.is_some() {
             self.open = false;
@@ -408,6 +417,7 @@ impl PrintGeometryDialog {
 
     /// The dialog's fields and buttons; the choice made this frame.
     fn ui(&mut self, ui: &mut egui::Ui) -> Option<PrintGeometryAction> {
+        ui.style_mut().interaction.selectable_labels = false;
         let rejected = escape_rejects(ui);
         ui.vertical_centered(|ui| ui.label("Units"));
         ui.horizontal(|ui| {
@@ -611,18 +621,8 @@ impl PrintPreviewToolButton {
         // silx sets no tooltip; the text names the button to accessibility.
         let face = icons::popup_icon_button(ui, "document-print", false, true, "Print preview");
         egui::Popup::menu(&face).show(|ui| {
-            configure = menu_entry(
-                ui,
-                "shape-rectangle",
-                "Print geometry",
-                "Define a print geometry prior to sending the plot to the print preview dialog",
-            );
-            send = menu_entry(
-                ui,
-                "document-print",
-                "Print preview",
-                "Send plot to the print preview dialog",
-            );
+            configure = menu_entry(ui, "shape-rectangle", "Print geometry");
+            send = menu_entry(ui, "document-print", "Print preview");
         });
         if configure {
             self.geometry_dialog.open_with(&self.geometry);
@@ -639,6 +639,7 @@ impl PrintPreviewToolButton {
                 .open(&mut open)
                 .collapsible(false)
                 .show(ui.ctx(), |ui| {
+                    ui.style_mut().interaction.selectable_labels = false;
                     ui.label(text);
                     if ui.button("OK").clicked() {
                         self.warning = None;
@@ -652,12 +653,13 @@ impl PrintPreviewToolButton {
     }
 }
 
-/// A menu action with its icon; true when it is triggered.
-fn menu_entry(ui: &mut egui::Ui, icon: &'static str, text: &str, tooltip: &str) -> bool {
+/// A menu action with its icon, true when it is triggered. A `QMenu` shows no
+/// action tool tips.
+fn menu_entry(ui: &mut egui::Ui, icon: &'static str, text: &str) -> bool {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
         icons::paint_icon(ui, rect, icon, icons::IconMode::Normal);
-        let clicked = ui.button(text).on_hover_text(tooltip).clicked();
+        let clicked = ui.button(text).clicked();
         if clicked {
             ui.close();
         }
@@ -818,6 +820,38 @@ mod tests {
         assert_eq!(
             (shown(&h, 3), h.state_mut().print_geometry().height),
             ("-".to_owned(), Some(0.0))
+        );
+    }
+
+    #[test]
+    fn geometry_dialog_labels_are_not_selectable() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = geometry_harness();
+        h.get_by_label("Width:").hover();
+        h.run();
+        assert_eq!(
+            h.output().platform_output.cursor_icon,
+            egui::CursorIcon::Default
+        );
+    }
+
+    #[test]
+    fn print_dialog_labels_are_not_selectable() {
+        use egui_kittest::kittest::Queryable;
+        let mut d = PrintDialog::new();
+        d.open = true;
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, d: &mut PrintDialog| {
+                d.show(ui.ctx());
+            },
+            d,
+        );
+        h.run();
+        h.get_by_label("No printers found").hover();
+        h.run();
+        assert_eq!(
+            h.output().platform_output.cursor_icon,
+            egui::CursorIcon::Default
         );
     }
 
@@ -987,6 +1021,23 @@ mod tests {
         h.run();
         drop(h);
         assert!(b.geometry_dialog.is_open());
+    }
+
+    /// silx's two actions set a tool tip (PrintPreviewToolButton.py:138-146),
+    /// which a `QMenu` never shows without `setToolTipsVisible`.
+    #[test]
+    fn the_menu_entries_show_no_tooltip() {
+        use egui_kittest::kittest::Queryable;
+        let plot = plot_widget();
+        let mut b = PrintPreviewToolButton::new();
+        let mut h = egui_kittest::Harness::new_ui(|ui| b.ui(ui, &plot));
+        h.get_by_label("Print preview").click();
+        h.run();
+        let entry = h.get_by_label("Print geometry");
+        entry.hover();
+        h.run_steps(8);
+        let tip = "Define a print geometry";
+        assert!(h.query_by_label_contains(tip).is_none());
     }
 
     #[test]
@@ -1189,5 +1240,17 @@ mod tests {
             dlg.show(ui.ctx());
         });
         h.get_by_label("Print Plot");
+    }
+
+    #[test]
+    fn a_titled_print_dialog_shows_its_title() {
+        use egui_kittest::kittest::Queryable;
+        let mut dlg = PrintDialog::with_title("Print Plot3D snapshot");
+        dlg.open_with(Vec::new(), None);
+        let h = egui_kittest::Harness::new_ui(|ui| {
+            dlg.show(ui.ctx());
+        });
+        h.get_by_label("Print Plot3D snapshot");
+        assert!(h.query_by_label("Print Plot").is_none());
     }
 }
