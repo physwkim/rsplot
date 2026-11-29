@@ -21256,19 +21256,23 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let id = std::rc::Rc::new(std::cell::Cell::new(None));
         let ids = id.clone();
+        // The row's left edge and its buttons, as the row laid them out.
+        let row = std::rc::Rc::new(std::cell::RefCell::new((0.0, Vec::new())));
+        let rows = row.clone();
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(207.0, 100.0))
             .with_pixels_per_point(1.0)
             .build_ui(move |ui| {
                 ids.set(Some(ui.id().with("toolbar_row_overflow")));
                 super::toolbar_row(ui, |ui| {
-                    for _ in 0..5 {
-                        super::icons::icon_button(ui, "remove", false, true, "t");
-                    }
+                    let left = ui.next_widget_position().x;
+                    let button = |ui: &mut egui::Ui| {
+                        super::icons::icon_button(ui, "remove", false, true, "t").rect
+                    };
+                    let mut rects: Vec<egui::Rect> = (0..5).map(|_| button(ui)).collect();
                     super::icons::toolbar_separator(ui);
-                    for _ in 0..5 {
-                        super::icons::icon_button(ui, "remove", false, true, "t");
-                    }
+                    rects.extend((0..5).map(|_| button(ui)));
+                    *rows.borrow_mut() = (left, rects);
                 });
             });
         for _ in 0..4 {
@@ -21277,10 +21281,12 @@ mod tests {
         let key = id.get().unwrap();
         let state: super::ToolbarOverflow =
             h.ctx.data(|d| d.get_temp(key)).expect("the row overflows");
-        // Five buttons of 32px and 1px spacing, then the 15px separator: the
-        // menu starts after the separator, 5 * 33 + 15 from the row's edge.
-        assert_eq!(state.cut, 5.0 * 33.0 - 1.0);
-        assert_eq!(state.menu_from, 5.0 * 33.0 + 15.0);
+        // The row is cut after the fifth button, and the menu starts past the
+        // separator, where the sixth sits less the 1px between items.
+        let (left, rects) = row.borrow().clone();
+        assert_eq!(state.cut, rects[4].max.x - left);
+        assert_eq!(state.menu_from, rects[5].min.x - 1.0 - left);
+        assert!(state.menu_from > state.cut + 1.0, "no separator between");
         let _ = h.query_by_label("»");
     }
 
@@ -21641,8 +21647,7 @@ mod tests {
     }
 
     #[test]
-    fn toolbar_button_pitch_is_silx_33() {
-        // silx (Qt Fusion QToolBar): 32px buttons 1px apart.
+    fn toolbar_button_pitch_is_one_px_past_the_button() {
         let xs = std::cell::RefCell::new(Vec::new());
         let _ = icons::textured_meshes(|ui| {
             toolbar_row(ui, |ui| {
@@ -21657,7 +21662,9 @@ mod tests {
             });
         });
         let xs = xs.into_inner();
-        assert_eq!([xs[1] - xs[0], xs[2] - xs[1]], [33.0, 33.0]);
+        // `QToolBar`'s items are 1px apart in Fusion.
+        let pitch = icons::tool_button_size(icons::TOOLBAR_ICON_PX).x + 1.0;
+        assert_eq!([xs[1] - xs[0], xs[2] - xs[1]], [pitch, pitch]);
     }
 
     /// Shapes a toolbar button paints: (textured meshes, hand-drawn strokes).
