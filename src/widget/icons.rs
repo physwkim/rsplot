@@ -535,6 +535,8 @@ pub(crate) fn push_button_sized(
     min_width: f32,
 ) -> egui::Response {
     const ICON_PX: f32 = 16.0;
+    // qcommonstyle.cpp:1339: the label is pixmap + 4 + text, centred whole; the
+    // text then starts `ICON_GAP / 2` after the pixmap.
     const ICON_GAP: f32 = 4.0;
     let enabled = ui.is_enabled();
     let color = fusion_text_color(ui, enabled);
@@ -544,10 +546,10 @@ pub(crate) fn push_button_sized(
         crate::widget::qt_font_metrics::text_font(ui.ctx(), &font),
         color,
     );
-    let icon_w = if icon.is_some() {
-        ICON_PX + ICON_GAP
+    let (icon_w, text_dx) = if icon.is_some() {
+        (ICON_PX + ICON_GAP, ICON_PX + ICON_GAP / 2.0)
     } else {
-        0.0
+        (0.0, 0.0)
     };
     let advance = crate::widget::qt_font_metrics::text_width(
         ui.ctx(),
@@ -590,7 +592,7 @@ pub(crate) fn push_button_sized(
             paint_icon(ui, icon_rect, name, mode);
         }
         ui.painter().galley(
-            pos2(x + icon_w, rect.center().y - galley.size().y / 2.0),
+            pos2(x + text_dx, rect.center().y - galley.size().y / 2.0),
             galley,
             color,
         );
@@ -1969,6 +1971,37 @@ mod tests {
             odd |= (push_button_width(content) - content) % 2.0 != 0.0;
         }
         assert!(odd, "no caption leaves an odd margin");
+    }
+
+    /// `CE_PushButtonLabel` (qcommonstyle.cpp:1339) centres pixmap + 4 + text
+    /// as one label, then starts the text at the pixmap's right edge + 2
+    /// (`iconSpacing / 2`): the text sits 2 px closer to the icon than the
+    /// 4 px `sizeHint` reserves.
+    #[test]
+    fn a_push_button_with_an_icon_starts_its_text_two_pixels_after_the_icon() {
+        let ctx = Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 200.0))),
+            ..Default::default()
+        };
+        let mut frame = Rect::NOTHING;
+        let mut advance = 0.0;
+        let mut out = ctx.run_ui(input, |ui| {
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            advance = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, "Close");
+            frame = push_button(ui, "Close", Some("dialog-close"), false, true).rect;
+        });
+        out.textures_delta.clear();
+        let text_x = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) => Some(t.pos.x),
+                _ => None,
+            })
+            .expect("button text");
+        let icon_x = frame.min.x + ((frame.width() - (16.0 + 4.0 + advance)) / 2.0).floor();
+        assert_eq!(text_x, icon_x + 16.0 + 2.0);
     }
 
     #[test]
