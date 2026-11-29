@@ -268,12 +268,15 @@ impl PositionInfo {
         snapped: bool,
         extra: &[(&str, String)],
     ) {
-        // `QWidget` background, no rule and no margin (PositionInfo.py:123).
+        // `QWidget` background, no rule and no margin (PositionInfo.py:123);
+        // one `QLabel` high: `QFontMetrics.height()`.
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let row_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
         let fill = ui.visuals().panel_fill;
         egui::Panel::bottom(id)
             .frame(egui::Frame::NONE.fill(fill))
             .show_separator_line(false)
-            .exact_size(ROW_HEIGHT)
+            .exact_size(row_height)
             .show(ui, |ui| self.ui_with_extra(ui, cursor, snapped, extra));
     }
 
@@ -287,10 +290,12 @@ impl PositionInfo {
         snapped: bool,
         extra: &[(&str, String)],
     ) {
-        // `horizontal` sizes its row from the parent's `interact_size`.
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let row_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+        // The labels are top-aligned, whole-pixel boxes, as in a QHBoxLayout.
         ui.scope(|ui| {
-            ui.spacing_mut().interact_size.y = ROW_HEIGHT;
-            ui.horizontal(|ui| {
+            ui.spacing_mut().interact_size.y = row_height;
+            ui.horizontal_top(|ui| {
                 // QHBoxLayout's default spacing between the labels.
                 ui.spacing_mut().item_spacing.x = LAYOUT_SPACING;
                 let values = self.values(cursor);
@@ -302,44 +307,58 @@ impl PositionInfo {
                     .chain(extra.iter().map(|(label, value)| (*label, value.clone())));
                 for (label, value) in columns {
                     // silx `QLabel("<b>" + name + ":</b>")` (PositionInfo.py:128).
-                    let size = ui.style().text_styles[&egui::TextStyle::Body].size;
+                    let bold = crate::widget::plot_font::bold_font_id(ui.ctx(), font.size);
                     let text_color = ui.visuals().text_color();
-                    ui.label(
-                        egui::RichText::new(format!("{label}:"))
-                            .font(crate::widget::plot_font::bold_font_id(ui.ctx(), size))
-                            .color(text_color),
-                    );
-                    let font = egui::TextStyle::Body.resolve(ui.style());
-                    let min_width = value_box_width(ui, &font, &value);
-                    let size = egui::vec2(min_width, ui.spacing().interact_size.y);
-                    ui.allocate_ui_with_layout(
-                        size,
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            ui.set_min_width(min_width);
-                            if snapped {
-                                ui.label(value);
-                            } else {
-                                ui.colored_label(egui::Color32::RED, value);
-                            }
-                        },
-                    );
+                    let name = egui::RichText::new(format!("{label}:"))
+                        .font(bold.clone())
+                        .color(text_color);
+                    qt_label(ui, &bold, name_width(ui, &bold, label), |ui| {
+                        ui.label(name);
+                    });
+                    let box_width = value_box_width(ui, &font, &value);
+                    qt_label(ui, &font, box_width, |ui| {
+                        if snapped {
+                            ui.label(value);
+                        } else {
+                            ui.colored_label(egui::Color32::RED, value);
+                        }
+                    });
                 }
             });
         });
     }
 }
 
+/// A `QLabel` cell: `width` wide, with the text's baseline where Qt puts it
+/// (`ascent` below the cell's top) rather than where egui would.
+fn qt_label(ui: &mut egui::Ui, font: &egui::FontId, width: f32, add: impl FnOnce(&mut egui::Ui)) {
+    let shift = crate::widget::qt_font_metrics::galley_shift(ui, font);
+    ui.vertical(|ui| {
+        ui.set_min_width(width);
+        ui.add_space(shift);
+        add(ui);
+    });
+}
+
+/// The width of a bold field name, a whole number of pixels (`QLabel.sizeHint`).
+fn name_width(ui: &egui::Ui, font: &egui::FontId, label: &str) -> f32 {
+    text_width(ui, font, &format!("{label}:")).ceil()
+}
+
+fn text_width(ui: &egui::Ui, font: &egui::FontId, text: &str) -> f32 {
+    ui.painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::BLACK)
+        .size()
+        .x
+}
+
 /// `_PositionInfoLabel.sizeHint` (PositionInfo.py:36): the wider of the
 /// text and `QFontMetrics.boundingRect("##############")`, which is the ink
-/// extent of 14 `#`, not their advance.
+/// extent of 14 `#`, not their advance, as a whole number of pixels.
 pub(crate) fn value_box_width(ui: &egui::Ui, font: &egui::FontId, value: &str) -> f32 {
-    let text = ui
-        .painter()
-        .layout_no_wrap(value.to_owned(), font.clone(), egui::Color32::BLACK)
-        .size()
-        .x;
-    text.max(ink_width(ui, font, &"#".repeat(14)))
+    text_width(ui, font, value)
+        .max(ink_width(ui, font, &"#".repeat(14)))
+        .ceil()
 }
 
 /// `QFontMetrics.boundingRect(text).width()`: the ink extent of `text`, from
@@ -359,10 +378,6 @@ pub(crate) fn ink_width(ui: &egui::Ui, font: &egui::FontId, text: &str) -> f32 {
                 - (first.pos.x + first.uv_rect.offset.x)
         })
 }
-
-/// Height of a `QLabel` line in silx's 9 pt Fusion font, which is the whole
-/// row (measured on w5/plot2d_image.silx.png: 17 px).
-const ROW_HEIGHT: f32 = 17.0;
 
 /// Gap between the layout's widgets (Qt `QHBoxLayout` default spacing).
 const LAYOUT_SPACING: f32 = 6.0;
@@ -1106,19 +1121,22 @@ mod converter_error_tests {
     #[test]
     fn the_row_is_one_label_high() {
         // silx lays the labels out with zero margins: the strip is one
-        // 17 px `QLabel` tall (w5/plot2d_image.silx.png rows 503..520).
+        // `QFontMetrics.height()` `QLabel` tall (17 px in w5/plot2d_image.silx.png).
         use crate::test_util::HeadlessRun;
         let bar = PositionInfo::with_xy();
         let ctx = egui::Context::default();
         let mut height = 0.0;
+        let mut font_height = 0.0;
         for _ in 0..2 {
             ctx.run_headless(egui::RawInput::default(), |ui| {
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
                 let top = ui.cursor().min.y;
                 bar.ui_with_extra(ui, None, true, &[("Data", "1".into())]);
                 height = ui.min_rect().max.y - top;
             });
         }
-        assert_eq!(height, 17.0);
+        assert_eq!(height, font_height);
     }
 
     #[test]
