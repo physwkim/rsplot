@@ -750,9 +750,14 @@ fn frame_slider(ui: &mut egui::Ui, value: &mut usize, last: usize, width: f32) -
     .changed()
 }
 
+/// The Body font at the whole ppem Qt measures and draws it at.
+fn qt_body(ui: &egui::Ui) -> egui::FontId {
+    crate::widget::qt_font_metrics::text_font(ui.ctx(), &egui::TextStyle::Body.resolve(ui.style()))
+}
+
 /// The width of the [`index_edit`] box: `"%05d" % last` (`setFixedWidth(boundingRect(..).width())`).
 fn index_width(ui: &egui::Ui, last: usize) -> f32 {
-    let font = egui::TextStyle::Body.resolve(ui.style());
+    let font = qt_body(ui);
     crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, &format!("{last:05}"))
 }
 
@@ -828,10 +833,16 @@ fn browser_row(
     len: usize,
     play: &mut PlayState,
 ) -> Option<NavAction> {
-    let font = egui::TextStyle::Body.resolve(ui.style());
+    let font = qt_body(ui);
     let label_top = crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
     let mut action = None;
     let caller_spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, HSLIDER_SPACING);
+    // Qt draws Body and Button text at the whole ppem it measures them at.
+    let caller_styles = ui.style().text_styles.clone();
+    for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
+        let font = crate::widget::qt_font_metrics::text_font(ui.ctx(), &style.resolve(ui.style()));
+        ui.style_mut().text_styles.insert(style, font);
+    }
     let width = (ui.available_width() - browser_width(ui, len - 1)).max(fusion_slider::HANDLE);
     let mut idx = current;
     if qt_centred(ui, row, fusion_slider::cross(false).thickness, |ui| {
@@ -890,6 +901,7 @@ fn browser_row(
         });
     });
     ui.spacing_mut().item_spacing.x = caller_spacing;
+    ui.style_mut().text_styles = caller_styles;
     action
 }
 
@@ -917,7 +929,7 @@ fn qt_centred<R>(
 /// `fontMetrics().height()`: the unit Qt derives the browser's sizes from
 /// (`FrameBrowser.py:65`, `HorizontalSliderWithBrowser`).
 fn font_height(ui: &egui::Ui) -> f32 {
-    let font = egui::TextStyle::Body.resolve(ui.style());
+    let font = qt_body(ui);
     crate::widget::qt_font_metrics::height(ui.ctx(), &font)
 }
 
@@ -955,16 +967,7 @@ fn browser_width(ui: &egui::Ui, last: usize) -> f32 {
 
 /// The `limits` label's width, a whole number of pixels (`QLabel.sizeHint`).
 fn limits_width(ui: &egui::Ui, last: usize) -> f32 {
-    ui.fonts_mut(|f| {
-        f.layout_no_wrap(
-            limits_text(last),
-            egui::TextStyle::Body.resolve(ui.style()),
-            egui::Color32::WHITE,
-        )
-        .size()
-        .x
-    })
-    .ceil()
+    crate::widget::qt_font_metrics::text_width(ui.ctx(), &qt_body(ui), &limits_text(last))
 }
 
 /// Browse an in-memory ordered list of 2D frames.

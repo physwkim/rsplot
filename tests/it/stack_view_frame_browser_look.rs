@@ -7,6 +7,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
+use rsplot::widget::qt_font_metrics;
 use rsplot::{Colormap, StackView};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -112,7 +113,8 @@ fn the_slider_is_fusions_white_handle_on_an_outlined_groove() {
     );
     let x = r.max.x - 20.0;
     assert_eq!(pixel!(img, x, r.min.y + 5.0), darker(171), "groove outline");
-    assert_eq!(pixel!(img, x, r.min.y + 7.0), darker(217), "groove fill");
+    // The fill follows Button (egui dark: 60), not the panel: Fusion's 64 for it.
+    assert_eq!(pixel!(img, x, r.min.y + 7.0), [64; 3], "groove fill");
     assert_eq!(
         pixel!(img, x, r.min.y + 4.0),
         darker(239),
@@ -271,16 +273,12 @@ fn the_frame_row_is_window_grey() {
 #[test]
 fn browser_widgets_have_the_sizes_qt_derives_from_the_font_height() {
     let h = harness();
-    let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
-    let (f, ink) = h.ctx.fonts_mut(|f| {
-        let g = f.layout_no_wrap("00009".into(), font.clone(), egui::Color32::BLACK);
-        let glyphs = &g.rows[0].glyphs;
-        // QFontMetrics: ascent and descent each rounded up.
-        let height =
-            glyphs[0].font_ascent.ceil() + (glyphs[0].font_height - glyphs[0].font_ascent).ceil();
-        // `boundingRect("%05d" % last).width()`: the rounded design advance.
-        (height, g.size().x.round())
-    });
+    let font = qt_font_metrics::text_font(
+        &h.ctx,
+        &egui::TextStyle::Body.resolve(&h.ctx.global_style()),
+    );
+    let f = qt_font_metrics::height(&h.ctx, &font);
+    let ink = qt_font_metrics::horizontal_advance(&h.ctx, &font, "00009");
     let first = h.get_by_label("first").rect();
     let next = h.get_by_label("next").rect();
     let play = h.get_by_label("Display dataset movie.").rect();
