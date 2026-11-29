@@ -40,10 +40,6 @@ fn open_window() -> egui_kittest::Harness<'static> {
 /// The dialog's content in a 352 x 499 `ui`: silx's `ColormapDialog` client
 /// area.
 fn open_dialog() -> egui_kittest::Harness<'static> {
-    open_dialog_with(false)
-}
-
-fn open_dialog_with(fusion: bool) -> egui_kittest::Harness<'static> {
     let mut cmap = Colormap::viridis(0.0, 1.0);
     let dialog = Rc::new(RefCell::new(ColormapDialog::new().with_colormap(&cmap)));
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
@@ -65,10 +61,8 @@ fn open_dialog_with(fusion: bool) -> egui_kittest::Harness<'static> {
                 rsplot::egui::vec2(352.0, 499.0),
             );
             // silx's palette: the host sets it, as the demos do.
-            if fusion {
-                ui.ctx()
-                    .set_visuals(rsplot::widget::palette::fusion_visuals());
-            }
+            ui.ctx()
+                .set_visuals(rsplot::widget::palette::fusion_visuals());
             // A viewport's backdrop is the host's: the window colour.
             ui.painter()
                 .rect_filled(ui.ctx().content_rect(), 0.0, ui.visuals().panel_fill);
@@ -661,7 +655,7 @@ fn the_percentile_slider_draws_a_groove_and_a_handle() {
     assert_eq!(px(r.x1 - 18.0, top + 3.0), 175, "groove left of the handle");
 }
 
-/// silx's Fusion combo arrow (capture, over a 247 box): rows of 7, 7, 5, 3
+/// silx's Fusion combo arrow (capture, over the box gradient): rows of 7, 7, 5, 3
 /// and 0 pixels at least 40 darker than the box, from 10 px below the box
 /// top, centred 11.5 px in from its right edge; the tip row stays that light.
 #[test]
@@ -672,10 +666,13 @@ fn the_combo_arrow_is_fusions_small_triangle() {
         let px =
             |x: f64, y: f64| img.pixels[y.round() as usize * img.width() + x.round() as usize].r();
         let (top, cx) = (combo.y0 + 10.0, combo.x1 - 11.5);
-        let bg = i32::from(px(cx - 8.0, top + 1.0));
         let width_at = |row: f64| {
             (0..16)
-                .filter(|dx| bg - i32::from(px(cx - 8.0 + f64::from(*dx), top + row)) >= 40)
+                .filter(|dx| {
+                    // The box is a vertical gradient: compare with its own row.
+                    let bg = i32::from(px(cx - 8.0, top + row));
+                    bg - i32::from(px(cx - 8.0 + f64::from(*dx), top + row)) >= 40
+                })
                 .count()
         };
         assert_eq!(
@@ -820,7 +817,7 @@ fn the_autoscale_mode_combo_is_the_shared_fusion_combo() {
 /// egui's fade (silx capture, w5/colormap_dialog.silx.png).
 #[test]
 fn the_disabled_gamma_spin_box_is_text_190_on_base_239() {
-    let mut h = open_dialog_with(true);
+    let mut h = open_dialog();
     let spin = bounds(&h, "Gamma:");
     let img = image(&mut h);
     let px = |x: f64, y: f64| img.pixels[y as usize * img.width() + x as usize].r();
