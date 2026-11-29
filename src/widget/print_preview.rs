@@ -721,11 +721,18 @@ impl PrintPreview {
         Ok(())
     }
 
-    /// The bottom-right resize handle of `item`, scaled with it as the child
-    /// of a transformed `QGraphicsItem` (PrintPreview.py:581, 682).
+    /// The resize handle: the bottom-right corner of `item`'s bounding rect,
+    /// scaled with it as the child of a transformed `QGraphicsItem`
+    /// (PrintPreview.py:581, 682).
     fn handle_rect(item: &PageItem) -> Rect {
-        let size = RESIZE_HANDLE * (item.rect.size() / item.base);
-        Rect::from_min_max(item.rect.max - size, item.rect.max)
+        let scale = item.rect.size() / item.base;
+        // The 1 px pen's half width, past the rect item's origin at (1, 1).
+        let margin = match item.layout {
+            TextLayout::Pixmap => 1.5,
+            TextLayout::Svg => 0.5,
+        };
+        let max = item.rect.max + margin * scale;
+        Rect::from_min_max(max - RESIZE_HANDLE * scale, max)
     }
 
     /// Track the pointer over the page (page-space `p`, `None` when it left).
@@ -1679,7 +1686,7 @@ mod tests {
             (vec2(150.0, 40.0), vec2(20.0, 80.0)),
         ] {
             pv.items[0].rect = Rect::from_min_size(min, size);
-            let max = pv.items[0].rect.max;
+            let max = pv.items[0].rect.max + 1.5 * size / pv.items[0].base;
             let inside = max - handle + vec2(1.0, 1.0);
             pv.set_hover(Some(inside));
             assert_eq!(pv.hovered_handle, Some(0), "{size:?}");
@@ -1687,6 +1694,45 @@ mod tests {
                 pv.set_hover(Some(inside + outside));
                 assert_eq!(pv.hovered_handle, None, "{size:?} {outside:?}");
             }
+        }
+    }
+
+    /// Handle scene rects grabbed from silx: the child covers the bottom-right
+    /// 40 x 40 of the parent's `boundingRect` (PrintPreview.py:576-581), which
+    /// is the rect item at (1, 1) (PrintPreview.py:202) or the SVG view box,
+    /// plus half the 1 px pen.
+    #[test]
+    fn the_resize_handle_sits_on_the_bounding_rect() {
+        for (layout, min, size, handle) in [
+            (
+                TextLayout::Pixmap,
+                pos2(20.0, 40.0),
+                vec2(300.0, 200.0),
+                (281.5, 201.5, 40.0),
+            ),
+            (
+                TextLayout::Pixmap,
+                pos2(20.0, 40.0),
+                vec2(150.0, 100.0),
+                (150.75, 120.75, 20.0),
+            ),
+            (
+                TextLayout::Svg,
+                pos2(0.0, 0.0),
+                vec2(300.0, 200.0),
+                (260.5, 160.5, 40.0),
+            ),
+        ] {
+            let mut pv = PrintPreview::new();
+            pv.add_image(vec![0; 300 * 200 * 4], 300, 200, "", "", Default::default());
+            pv.items[0].layout = layout;
+            pv.items[0].rect = Rect::from_min_size(min, size);
+            let (x, y, side) = handle;
+            let want = Rect::from_min_size(pos2(x, y), Vec2::splat(side));
+            assert_eq!(PrintPreview::handle_rect(&pv.items[0]), want);
+            // The pointer picks it up past the item's own rect.
+            pv.set_hover(Some(want.max - vec2(0.25, 0.25)));
+            assert_eq!(pv.hovered_handle, Some(0), "{want:?}");
         }
     }
 
