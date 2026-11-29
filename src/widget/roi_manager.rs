@@ -66,6 +66,9 @@ const TOOLBAR_HANDLE_EXTENT: f32 = 9.0;
 /// Fusion `PM_LayoutLeftMargin` (and top, right, bottom) of a child widget's
 /// layout: the dock content's `QVBoxLayout` margins.
 const LAYOUT_MARGIN: i8 = 9;
+/// Fusion `PM_LayoutVerticalSpacing`: the gap the dock content's
+/// `QVBoxLayout` leaves between its items.
+const LAYOUT_SPACING: f32 = 6.0;
 
 impl Default for RoiManagerWidget {
     fn default() -> Self {
@@ -119,17 +122,22 @@ impl RoiManagerWidget {
     }
 
     /// silx toolbar: one checkable "Add <ROI>" action per kind, then the
-    /// interaction-mode selector of the current ROI.
-    fn creation_toolbar(&mut self, ui: &mut egui::Ui, plot: &mut PlotWidget) {
+    /// interaction-mode selector of the current ROI, each a [`layout_item`]
+    /// in the host's `spacing`.
+    fn creation_toolbar(&mut self, ui: &mut egui::Ui, plot: &mut PlotWidget, spacing: egui::Vec2) {
         let roi_created = std::mem::take(&mut self.roi_created);
-        tool_bar(ui, |ui| {
-            for action in self.create_actions() {
-                action.ui(ui, plot, roi_created);
-            }
+        layout_item(ui, spacing, |ui| {
+            tool_bar(ui, |ui| {
+                for action in self.create_actions() {
+                    action.ui(ui, plot, roi_created);
+                }
+            })
         });
         // The mode-selector toolbar (`AutoHideToolBar`) stays laid out even
         // while it has nothing to show.
-        tool_bar(ui, |ui| RoiModeSelectorAction::ui(ui, plot));
+        layout_item(ui, spacing, |ui| {
+            tool_bar(ui, |ui| RoiModeSelectorAction::ui(ui, plot))
+        });
     }
 
     /// Show the ROI Manager floating window: a row per plot ROI (current-ROI
@@ -166,7 +174,9 @@ impl RoiManagerWidget {
         egui::Frame::NONE
             .inner_margin(LAYOUT_MARGIN)
             .show(ui, |ui| {
-                self.creation_toolbar(ui, plot);
+                let spacing = ui.spacing().item_spacing;
+                ui.spacing_mut().item_spacing.y = LAYOUT_SPACING;
+                self.creation_toolbar(ui, plot, spacing);
                 // The plot owns the fallback colour; read it before the row loop.
                 let default_color = plot.plot().roi_color;
                 let header = appearance.then_some("Appearance");
@@ -174,65 +184,84 @@ impl RoiManagerWidget {
                 let below = if plot.rois().is_empty() || !self.clear_all {
                     0.0
                 } else {
-                    ui.spacing().interact_size.y + ui.spacing().item_spacing.y
+                    ui.spacing().interact_size.y + LAYOUT_SPACING
                 };
-                RegionOfInterestTableWidget::ui_with(ui, plot, header, below, |ui, i, r| {
-                    // Per-ROI color (defaults to the plot's ROI color).
-                    let mut color = r.color.unwrap_or(default_color);
-                    if ui.color_edit_button_srgba(&mut color).changed() {
-                        r.color = Some(color);
-                    }
-                    // Line width (silx setLineWidth).
-                    ui.add(
-                        egui::DragValue::new(&mut r.line_width)
-                            .speed(0.1)
-                            .range(0.1..=20.0)
-                            .prefix("w "),
-                    )
-                    .on_hover_text("Line width");
-                    // Line style (silx setLineStyle).
-                    icons::fusion_combo(
-                        ui,
-                        ("roi_line_style", i),
-                        None,
-                        None,
-                        r.line_style.label(),
-                        |ui| {
-                            for s in [
-                                RoiLineStyle::Solid,
-                                RoiLineStyle::Dashed,
-                                RoiLineStyle::Dotted,
-                            ] {
-                                ui.selectable_value(&mut r.line_style, s, s.label());
-                            }
-                        },
-                    );
-                    // Gap color for dashed/dotted outlines (silx setLineGapColor): a
-                    // checkbox enables it, then a swatch edits it. Only affects
-                    // non-solid line styles.
-                    let mut has_gap = r.gap_color.is_some();
-                    if ui
-                        .checkbox(&mut has_gap, "gap")
-                        .on_hover_text("Fill dash/dot gaps with a color")
-                        .changed()
-                    {
-                        r.gap_color = has_gap.then_some(default_color);
-                    }
-                    if let Some(mut gap) = r.gap_color
-                        && ui.color_edit_button_srgba(&mut gap).changed()
-                    {
-                        r.gap_color = Some(gap);
-                    }
-                    // Fill toggle (silx setFill).
-                    ui.checkbox(&mut r.fill, "fill")
-                        .on_hover_text("Fill interior");
+                layout_item(ui, spacing, |ui| {
+                    RegionOfInterestTableWidget::ui_with(ui, plot, header, below, |ui, i, r| {
+                        // Per-ROI color (defaults to the plot's ROI color).
+                        let mut color = r.color.unwrap_or(default_color);
+                        if ui.color_edit_button_srgba(&mut color).changed() {
+                            r.color = Some(color);
+                        }
+                        // Line width (silx setLineWidth).
+                        ui.add(
+                            egui::DragValue::new(&mut r.line_width)
+                                .speed(0.1)
+                                .range(0.1..=20.0)
+                                .prefix("w "),
+                        )
+                        .on_hover_text("Line width");
+                        // Line style (silx setLineStyle).
+                        icons::fusion_combo(
+                            ui,
+                            ("roi_line_style", i),
+                            None,
+                            None,
+                            r.line_style.label(),
+                            |ui| {
+                                for s in [
+                                    RoiLineStyle::Solid,
+                                    RoiLineStyle::Dashed,
+                                    RoiLineStyle::Dotted,
+                                ] {
+                                    ui.selectable_value(&mut r.line_style, s, s.label());
+                                }
+                            },
+                        );
+                        // Gap color for dashed/dotted outlines (silx setLineGapColor): a
+                        // checkbox enables it, then a swatch edits it. Only affects
+                        // non-solid line styles.
+                        let mut has_gap = r.gap_color.is_some();
+                        if ui
+                            .checkbox(&mut has_gap, "gap")
+                            .on_hover_text("Fill dash/dot gaps with a color")
+                            .changed()
+                        {
+                            r.gap_color = has_gap.then_some(default_color);
+                        }
+                        if let Some(mut gap) = r.gap_color
+                            && ui.color_edit_button_srgba(&mut gap).changed()
+                        {
+                            r.gap_color = Some(gap);
+                        }
+                        // Fill toggle (silx setFill).
+                        ui.checkbox(&mut r.fill, "fill")
+                            .on_hover_text("Fill interior");
+                    });
                 });
 
-                if self.clear_all && !plot.rois().is_empty() && ui.button("Clear all").clicked() {
+                if self.clear_all
+                    && !plot.rois().is_empty()
+                    && layout_item(ui, spacing, |ui| ui.button("Clear all")).clicked()
+                {
                     plot.clear_rois();
                 }
             });
     }
+}
+
+/// One item of the dock content's `QVBoxLayout`, which `panel` stacks
+/// `LAYOUT_SPACING` apart: `add` lays it out in the host's `spacing`.
+fn layout_item<R>(
+    ui: &mut egui::Ui,
+    spacing: egui::Vec2,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = spacing;
+        add(ui)
+    })
+    .inner
 }
 
 /// A `QToolBar`: `add` lays its items out in one row, `TOOLBAR_SPACING`
@@ -2034,16 +2063,22 @@ mod tests {
         }
     }
 
-    /// [`RoiManagerWidget::panel`] (one rectangle ROI) in a host `size`
-    /// large, as silx's dock content `QWidget` of that size; rects are
-    /// relative to the host's top-left corner.
+    /// `manager`'s [`RoiManagerWidget::panel`], with `roi` current, in a host
+    /// of silx's dock content size; rects are relative to the host's top-left
+    /// corner.
     struct DockGeometry {
         host: egui::Rect,
         toolbar_buttons: Vec<egui::Rect>,
+        mode_combo: Option<egui::Rect>,
         frame: egui::Rect,
+        clear_all: Option<egui::Rect>,
     }
 
-    fn dock_geometry(size: egui::Vec2) -> DockGeometry {
+    /// silx's dock content `QWidget` in a 1000 x 620 window.
+    const SILX_DOCK: egui::Vec2 = egui::vec2(325.0, 562.0);
+
+    fn dock_geometry(mut manager: RoiManagerWidget, roi: Roi) -> DockGeometry {
+        let size = SILX_DOCK;
         use egui_kittest::kittest::{NodeT, Queryable};
         let rs = egui_kittest::wgpu::create_render_state(
             egui_kittest::wgpu::default_wgpu_setup(),
@@ -2051,13 +2086,10 @@ mod tests {
         );
         crate::install(&rs);
         let mut plot = PlotWidget::new(&rs, 0);
-        plot.add_roi(Roi::Rect {
-            x: (1.0, 4.0),
-            y: (2.0, 3.0),
-        });
+        let i = plot.add_roi(roi);
+        plot.set_current_roi(Some(i));
         let host = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
         let host_ui = host.clone();
-        let mut manager = RoiManagerWidget::new();
         // The harness frames the ui with an 8 px outer margin.
         let mut harness = egui_kittest::Harness::builder()
             .with_size(size + egui::vec2(16.0, 16.0))
@@ -2083,6 +2115,11 @@ mod tests {
             .filter(|r| r.max.y < header.min.y)
             .collect();
         toolbar_buttons.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+        let mode_combo = harness
+            .query_all_by_role(egui::accesskit::Role::ComboBox)
+            .map(bounds)
+            .find(|r| r.max.y < header.min.y);
+        let clear_all = harness.query_by_label("Clear all").map(bounds);
         fn flatten(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
             match shape {
                 egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| flatten(s, out)),
@@ -2105,7 +2142,9 @@ mod tests {
         DockGeometry {
             host: at(host),
             toolbar_buttons,
+            mode_combo,
             frame,
+            clear_all,
         }
     }
 
@@ -2114,9 +2153,9 @@ mod tests {
     /// bottom.
     #[test]
     fn panel_content_has_the_layout_margins() {
-        let g = dock_geometry(egui::vec2(325.0, 562.0));
+        let g = dock_geometry(RoiManagerWidget::new(), rect_roi());
         let margin = f32::from(LAYOUT_MARGIN);
-        assert_eq!(g.host.size(), egui::vec2(325.0, 562.0));
+        assert_eq!(g.host.size(), SILX_DOCK);
         assert_eq!(g.frame.min.x, margin, "{:?}", g.frame);
         assert_eq!(g.frame.max.x, g.host.max.x - margin, "{:?}", g.frame);
         assert_eq!(g.frame.max.y, g.host.max.y - margin, "{:?}", g.frame);
@@ -2127,7 +2166,7 @@ mod tests {
     /// `PM_ToolBarItemSpacing` apart.
     #[test]
     fn creation_toolbar_has_the_qtoolbar_margins_and_spacing() {
-        let g = dock_geometry(egui::vec2(325.0, 562.0));
+        let g = dock_geometry(RoiManagerWidget::new(), rect_roi());
         let inset = f32::from(LAYOUT_MARGIN + TOOLBAR_MARGIN);
         assert_eq!(g.toolbar_buttons.len(), CREATE_ROI_KINDS.len());
         assert_eq!(g.toolbar_buttons[0].min, egui::pos2(inset, inset));
@@ -2179,5 +2218,46 @@ mod tests {
                 "{bar:?} {item:?}"
             );
         }
+    }
+
+    fn rect_roi() -> Roi {
+        Roi::Rect {
+            x: (1.0, 4.0),
+            y: (2.0, 3.0),
+        }
+    }
+
+    /// silx's dock content `QVBoxLayout` stacks the creation toolbar, the
+    /// mode-selector toolbar, the table and (in rsplot) "Clear all"
+    /// `PM_LayoutVerticalSpacing` apart; an arc ROI shows the mode combo.
+    #[test]
+    fn panel_stacks_its_items_with_the_layout_spacing() {
+        let g = dock_geometry(
+            RoiManagerWidget::new().with_clear_all(true),
+            Roi::Arc {
+                center: (0.0, 0.0),
+                radius: 1.0,
+                weight: 0.5,
+                start_angle: 0.0,
+                end_angle: 1.0,
+            },
+        );
+        let margin = f32::from(TOOLBAR_MARGIN);
+        let combo = g.mode_combo.expect("mode combo");
+        let clear_all = g.clear_all.expect("Clear all");
+        let creation_bottom = g.toolbar_buttons[0].max.y + margin;
+        assert_eq!(combo.min.y, creation_bottom + LAYOUT_SPACING + margin);
+        assert_eq!(g.frame.min.y, combo.max.y + margin + LAYOUT_SPACING);
+        assert_eq!(clear_all.min.y, g.frame.max.y + LAYOUT_SPACING);
+        // A rectangle has one mode, so its mode-selector toolbar is empty and
+        // the table starts where silx's does, 69 px into the dock content.
+        let g = dock_geometry(RoiManagerWidget::new(), rect_roi());
+        let empty = TOOLBAR_HANDLE_EXTENT + 2.0 * margin;
+        let creation_bottom = g.toolbar_buttons[0].max.y + margin;
+        assert_eq!(
+            g.frame.min.y,
+            creation_bottom + LAYOUT_SPACING + empty + LAYOUT_SPACING
+        );
+        assert_eq!(g.frame.min.y, 69.0);
     }
 }
