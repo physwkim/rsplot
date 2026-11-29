@@ -186,6 +186,26 @@ impl LineEditSpec {
     };
 }
 
+impl LineEditSpec {
+    /// `self` at `QLineEdit::sizeHint` in `ui`'s Body font
+    /// (qlineedit.cpp:664-669, qcommonstyle.cpp:4968-4971,
+    /// qfusionstyle.cpp:2691-2692): 17 `x` advances, the 2 px
+    /// `horizontalMargin` a side and the 1 px frame a side when framed;
+    /// [`body_line_edit_height`] high, 2 px less when frameless.
+    pub(crate) fn at_size_hint(self, ui: &Ui) -> Self {
+        let x =
+            crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &body_text_font(ui), "x");
+        let frameless = if self.frame { 0.0 } else { 2.0 };
+        Self {
+            size: Some(egui::vec2(
+                17.0 * x + 6.0 - frameless,
+                body_line_edit_height(ui) - frameless,
+            )),
+            ..self
+        }
+    }
+}
+
 /// A Fusion `QLineEdit` as `spec` sets it up, its text line
 /// [`line_edit_text_top`] below its top as `QLineEdit::paintEvent` centres it.
 /// Enter ends the edit, the field giving up focus.
@@ -314,8 +334,24 @@ impl LineEditValidator for DoubleValidator {
     }
 
     fn value(&self, text: &str) -> Option<f64> {
-        validate_chars(text).and_then(|p| c_to_double(&p.buff))
+        locale_to_double(text)
     }
+}
+
+/// en_US `QLocale::toDouble`, what silx `FloatEdit.value` reads
+/// (`numberToCLocale`, qlocale.cpp:4860-5014, and `qt_asciiToDouble`,
+/// qlocale_tools.cpp:256-295): `text` trimmed, then a number as
+/// [`DoubleValidator`] reads one, or `inf` or `nan` in any case, `inf` signed.
+pub(crate) fn locale_to_double(text: &str) -> Option<f64> {
+    let text = text.trim();
+    match text.to_ascii_lowercase().as_str() {
+        "inf" | "+inf" => return Some(f64::INFINITY),
+        "-inf" => return Some(f64::NEG_INFINITY),
+        "nan" => return Some(f64::NAN),
+        _ => {}
+    }
+    let parsed = validate_chars(text).filter(|p| p.complete && !p.buff.is_empty())?;
+    locale_number(text, &parsed.buff, c_to_double)
 }
 
 /// `QLocaleData::ParsingResult`: the number in C-locale characters, group
@@ -867,6 +903,42 @@ pub fn group<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> egui::I
         ui.set_width(ui.available_width());
         add_contents(ui)
     })
+}
+
+/// Typing into the line edits of a kittest harness.
+#[cfg(test)]
+pub(crate) mod line_edit_keys {
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    /// Selects all text of the `field`th line edit and types `text` into it.
+    pub(crate) fn type_into<S>(h: &mut egui_kittest::Harness<'_, S>, field: usize, text: &str) {
+        h.get_all_by_role(egui::accesskit::Role::TextInput)
+            .nth(field)
+            .expect("line edit")
+            .click();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run();
+        for ch in text.chars() {
+            h.get_all_by_role(egui::accesskit::Role::TextInput)
+                .nth(field)
+                .expect("line edit")
+                .type_text(&ch.to_string());
+            h.run();
+        }
+    }
+
+    /// The text the `field`th line edit shows.
+    pub(crate) fn shown<S>(h: &egui_kittest::Harness<'_, S>, field: usize) -> String {
+        let node = h
+            .get_all_by_role(egui::accesskit::Role::TextInput)
+            .nth(field)
+            .expect("line edit");
+        node.accesskit_node()
+            .value()
+            .unwrap_or_default()
+            .to_string()
+    }
 }
 
 #[cfg(test)]
@@ -1437,6 +1509,31 @@ mod tests {
         }
     }
 
+    /// en_US `QLocale::toDouble` measured with offscreen PySide6 6.12.0.
+    #[test]
+    fn locale_to_double_reads_as_qlocale_to_double() {
+        for (text, v) in [
+            (" 1 ", Some(1.0)),
+            ("1,000", Some(1000.0)),
+            ("\u{2212}1", Some(-1.0)),
+            ("1.", Some(1.0)),
+            ("1e3", Some(1000.0)),
+            ("\u{200e}1", Some(1.0)),
+            ("Inf", Some(f64::INFINITY)),
+            (" +inf", Some(f64::INFINITY)),
+            ("-INF", Some(f64::NEG_INFINITY)),
+            ("1,00", None),
+            (".", None),
+            ("1e", None),
+            ("", None),
+            ("-nan", None),
+            ("infinity", None),
+        ] {
+            assert_eq!(locale_to_double(text), v, "{text:?}");
+        }
+        assert!(locale_to_double("NaN").is_some_and(f64::is_nan));
+    }
+
     /// `FloatEdit.setValue` measured with offscreen PySide6 6.12.0 in en_US.
     #[test]
     fn float_edit_text_prints_as_float_edit_set_value() {
@@ -1495,25 +1592,11 @@ mod tests {
     }
 
     fn type_into(h: &mut egui_kittest::Harness<'static, Field>, text: &str) {
-        use egui_kittest::kittest::Queryable;
-        h.get_by_role(egui::accesskit::Role::TextInput).click();
-        h.run();
-        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-        h.run();
-        for ch in text.chars() {
-            h.get_by_role(egui::accesskit::Role::TextInput)
-                .type_text(&ch.to_string());
-            h.run();
-        }
+        line_edit_keys::type_into(h, 0, text);
     }
 
     fn shown(h: &egui_kittest::Harness<'static, Field>) -> String {
-        use egui_kittest::kittest::{NodeT, Queryable};
-        let node = h.get_by_role(egui::accesskit::Role::TextInput);
-        node.accesskit_node()
-            .value()
-            .unwrap_or_default()
-            .to_string()
+        line_edit_keys::shown(h, 0)
     }
 
     fn click_elsewhere(h: &mut egui_kittest::Harness<'static, Field>) {
