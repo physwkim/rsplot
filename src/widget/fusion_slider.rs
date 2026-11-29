@@ -243,86 +243,353 @@ impl<N: Numeric> Widget for FusionSlider<'_, N> {
     }
 }
 
-/// Rows 1 to 6 (from the groove top) of the groove's filled part, as
-/// `QFusionStyle::drawComplexControl(CC_Slider)` paints them
-/// (qfusionstyle.cpp:2338-2418) over the unfilled groove, whose outline is
-/// `Window.darker(140)`: the highlight gradient from `highlight` to
-/// `.lighter(130)` over rows 2 to 5 (t = (row - 0.5) / 6), `grooveOutline`
-/// at half coverage on rows 1, 2, 5 and 6 and the white contrast line
-/// (alpha 30) on rows 2 to 5. Half coverage is 127 or 128 as the pen's
-/// anti-aliased edge falls (probed: 127 on rows 1 and 5 and the contrast of
-/// rows 2 and 4, 128 on rows 2 and 6 and the contrast of rows 3 and 5).
-fn fill_rows(window: Color32, highlight: Color32) -> [Color32; 6] {
-    let outline = Hsv::of(window).darker(140);
-    let highlight_hsv = Hsv::of(highlight);
-    let dark_highlight = highlight_hsv.darker(140).rgb8();
-    // `grooveOutline`: the outline, unless it is lighter than the darkened
-    // highlight (qfusionstyle_p_p.h).
-    let groove_outline = if gray(outline.rgb8()) > gray(dark_highlight) {
+// Pixel coverage of the shapes Fusion draws, read from Qt's raster engine
+// (white pen or brush on black at the alpha Fusion uses, so an entry is the
+// effective alpha). `QFusionStyle::drawComplexControl(CC_Slider)`,
+// qfusionstyle.cpp:2338-2530, draws rounded rects of radius 1 (groove) and 2
+// (handle), whose anti-aliased edge is geometry, independent of colour.
+/// Handle coverage of the gradient fill, [row][column].
+const HANDLE_FILL: [[u8; 15]; 15] = [
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [
+        0, 0, 76, 232, 255, 255, 255, 255, 255, 255, 255, 255, 232, 76, 0,
+    ],
+    [
+        0, 0, 232, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 232, 0,
+    ],
+    [
+        0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0,
+    ],
+    [
+        0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0,
+    ],
+    [
+        0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0,
+    ],
+    [
+        0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0,
+    ],
+    [
+        0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0,
+    ],
+    [
+        0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0,
+    ],
+    [
+        0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0,
+    ],
+    [
+        0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0,
+    ],
+    [
+        0, 0, 232, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 232, 0,
+    ],
+    [
+        0, 0, 76, 232, 255, 255, 255, 255, 255, 255, 255, 255, 232, 76, 0,
+    ],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+];
+
+/// Handle coverage of the `outline` pen, [row][column].
+const HANDLE_OUTLINE: [[u8; 15]; 15] = [
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [
+        0, 0, 0, 75, 127, 127, 127, 127, 127, 127, 127, 127, 75, 0, 0,
+    ],
+    [
+        0, 0, 155, 183, 128, 128, 128, 128, 128, 128, 128, 128, 184, 151, 0,
+    ],
+    [0, 75, 183, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 184, 74],
+    [0, 127, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 127, 128],
+    [0, 127, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 127, 128],
+    [0, 127, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 127, 128],
+    [0, 127, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 127, 128],
+    [0, 127, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 127, 128],
+    [0, 127, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 127, 128],
+    [0, 127, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 127, 128],
+    [0, 127, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 127, 128],
+    [0, 75, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 186, 73],
+    [
+        0, 0, 151, 184, 127, 127, 127, 127, 127, 127, 127, 127, 186, 147, 0,
+    ],
+    [
+        0, 0, 0, 74, 128, 128, 128, 128, 128, 128, 128, 128, 73, 0, 0,
+    ],
+];
+
+/// Handle alpha of the contrast pen, [row][column].
+const HANDLE_CONTRAST: [[u8; 15]; 15] = [
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 9, 15, 15, 15, 15, 15, 15, 9, 0, 0, 0],
+    [0, 0, 0, 22, 22, 15, 15, 15, 15, 15, 15, 23, 22, 0, 0],
+    [0, 0, 9, 22, 0, 0, 0, 0, 0, 0, 0, 0, 22, 9, 0],
+    [0, 0, 15, 15, 0, 0, 0, 0, 0, 0, 0, 0, 15, 15, 0],
+    [0, 0, 15, 15, 0, 0, 0, 0, 0, 0, 0, 0, 15, 15, 0],
+    [0, 0, 15, 15, 0, 0, 0, 0, 0, 0, 0, 0, 15, 15, 0],
+    [0, 0, 15, 15, 0, 0, 0, 0, 0, 0, 0, 0, 15, 15, 0],
+    [0, 0, 15, 15, 0, 0, 0, 0, 0, 0, 0, 0, 15, 15, 0],
+    [0, 0, 15, 15, 0, 0, 0, 0, 0, 0, 0, 0, 15, 15, 0],
+    [0, 0, 9, 23, 0, 0, 0, 0, 0, 0, 0, 0, 23, 9, 0],
+    [0, 0, 0, 22, 22, 15, 15, 15, 15, 15, 15, 23, 20, 0, 0],
+    [0, 0, 0, 0, 9, 15, 15, 15, 15, 15, 15, 9, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+];
+
+/// Groove coverage of the unfilled groove fill, [column][row] for the first four columns.
+const A_FILL_LEFT: [[u8; 7]; 4] = [
+    [0, 0, 0, 0, 0, 0, 0],
+    [0, 18, 123, 128, 123, 18, 0],
+    [0, 115, 255, 255, 255, 115, 0],
+    [0, 128, 255, 255, 255, 128, 0],
+];
+
+/// The same for every column between the ends.
+const A_FILL_MID: [u8; 7] = [0, 128, 255, 255, 255, 128, 0];
+
+/// The same for the last three columns.
+const A_FILL_RIGHT: [[u8; 7]; 3] = [
+    [0, 123, 255, 255, 255, 123, 0],
+    [0, 20, 123, 128, 123, 20, 0],
+    [0, 0, 0, 0, 0, 0, 0],
+];
+
+/// Groove coverage of its `outline` pen, [column][row] for the first four columns.
+const A_STROKE_LEFT: [[u8; 7]; 4] = [
+    [0, 0, 0, 0, 0, 0, 0],
+    [0, 62, 196, 255, 196, 59, 0],
+    [0, 196, 0, 0, 0, 196, 0],
+    [0, 255, 0, 0, 0, 255, 0],
+];
+
+/// The same for every column between the ends.
+const A_STROKE_MID: [u8; 7] = [0, 255, 0, 0, 0, 255, 0];
+
+/// The same for the last three columns.
+const A_STROKE_RIGHT: [[u8; 7]; 3] = [
+    [0, 197, 0, 0, 0, 196, 0],
+    [0, 59, 196, 255, 196, 55, 0],
+    [0, 0, 0, 0, 0, 0, 0],
+];
+
+/// Groove coverage of the highlight fill, [column][row] for the first four columns.
+const B_FILL_LEFT: [[u8; 7]; 4] = [
+    [0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 191, 255, 255, 191, 0],
+    [0, 0, 255, 255, 255, 255, 0],
+];
+
+/// The same for every column between the ends.
+const B_FILL_MID: [u8; 7] = [0, 0, 255, 255, 255, 255, 0];
+
+/// Groove coverage of its `grooveOutline` pen, [column][row] for the first four columns.
+const B_STROKE_LEFT: [[u8; 7]; 4] = [
+    [0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 55, 127, 127, 53, 0],
+    [0, 55, 191, 128, 128, 191, 53],
+    [0, 127, 128, 0, 0, 127, 128],
+];
+
+/// The same for every column between the ends.
+const B_STROKE_MID: [u8; 7] = [0, 127, 128, 0, 0, 127, 128];
+
+/// Groove alpha of its contrast pen, [column][row] for the first four columns.
+const B_CONTRAST_LEFT: [[u8; 7]; 4] = [
+    [0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 6, 6, 0, 0],
+    [0, 0, 6, 29, 29, 6, 0],
+];
+
+/// The same for every column between the ends.
+const B_CONTRAST_MID: [u8; 7] = [0, 0, 15, 15, 15, 15, 0];
+
+/// The handle shadow's three lines (qfusionstyle.cpp:2523-2528) as
+/// (column, row, alpha) in the order Qt draws them: bottom, right, corner.
+const HANDLE_SHADOW: [(usize, usize, u8); 38] = [
+    (3, 13, 2),
+    (4, 13, 5),
+    (5, 13, 5),
+    (6, 13, 5),
+    (7, 13, 5),
+    (8, 13, 5),
+    (9, 13, 5),
+    (10, 13, 5),
+    (11, 13, 2),
+    (3, 14, 3),
+    (4, 14, 5),
+    (5, 14, 5),
+    (6, 14, 5),
+    (7, 14, 5),
+    (8, 14, 5),
+    (9, 14, 5),
+    (10, 14, 5),
+    (11, 14, 3),
+    (13, 5, 2),
+    (14, 5, 3),
+    (13, 6, 5),
+    (14, 6, 5),
+    (13, 7, 5),
+    (14, 7, 5),
+    (13, 8, 5),
+    (14, 8, 5),
+    (13, 9, 5),
+    (14, 9, 5),
+    (13, 10, 2),
+    (14, 10, 3),
+    (14, 9, 2),
+    (13, 10, 5),
+    (14, 10, 3),
+    (12, 11, 5),
+    (13, 11, 5),
+    (11, 12, 2),
+    (12, 12, 5),
+    (11, 13, 3),
+];
+
+/// The colours Fusion's slider reads from its `QPalette`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SliderColors {
+    pub window: Color32,
+    pub button: Color32,
+    pub highlight: Color32,
+}
+
+/// Rows 0..7 of a groove layer at column `x` of a slider `len` long.
+fn groove_cov(
+    left: &[[u8; 7]; 4],
+    mid: &[u8; 7],
+    right: Option<&[[u8; 7]; 3]>,
+    x: usize,
+    len: usize,
+) -> [u8; 7] {
+    match right {
+        Some(r) if x + 3 >= len => r[x + 3 - len],
+        _ if x < 4 => left[x],
+        _ => *mid,
+    }
+}
+
+fn blend(px: &mut [u8; 3], src: [u8; 3], alpha: i32, cov: u8) {
+    if cov > 0 {
+        *px = over(*px, src, alpha, i32::from(cov));
+    }
+}
+
+/// Every pixel of the slider, row-major `len` x `cross.thickness`, with the
+/// handle `hx` px along the track: the layers of `QFusionStyle`'s `CC_Slider`
+/// composed in Qt's order over the Window colour (the unfilled groove, the
+/// highlighted groove clipped to the handle, the handle's shadow, outlined
+/// gradient, contrast ring and shadow lines), so anti-aliased edge pixels
+/// blend exactly as Qt's raster engine does. Ticks are not part of it.
+pub(crate) fn slider_pixels(
+    colors: &SliderColors,
+    len: usize,
+    cross: Cross,
+    hx: usize,
+) -> Vec<Color32> {
+    let rows = cross.thickness as usize;
+    let window = [colors.window.r(), colors.window.g(), colors.window.b()];
+    let mut px = vec![window; len * rows];
+    let outline = Hsv::of(colors.window).darker(140).rgb8();
+    let white = [255; 3];
+    let black = [0; 3];
+
+    // The unfilled groove: gradient of `grooveColor` at row / 6.
+    let groove = groove_color(colors.button);
+    let (first, second) = (groove.darker(110).rgb16(), groove.lighter(110).rgb16());
+    // The filled groove: highlight gradient at (row - 0.5) / 6, its pen is
+    // `grooveOutline`, the `outline` unless that is lighter than the
+    // darkened highlight.
+    let highlight = Hsv::of(colors.highlight);
+    let dark_highlight = highlight.darker(140).rgb8();
+    let groove_outline = if gray(outline) > gray(dark_highlight) {
         dark_highlight
     } else {
-        outline.rgb8()
+        outline
     };
-    let (first, second) = (highlight_hsv.rgb16(), highlight_hsv.lighter(130).rgb16());
-    let white = [255; 3];
-    // Pen coverage per row; 0 where the pen does not reach.
-    let outline_cov = [127, 128, 0, 0, 127, 128];
-    let contrast_cov = [0, 127, 128, 127, 128, 0];
-    std::array::from_fn(|i| {
-        let row = i + 1;
-        let mut c = match row {
-            1 => outline.rgb8(),
-            6 => [window.r(), window.g(), window.b()],
-            r => gradient(first, second, (r as f64 - 0.5) / 6.0),
-        };
-        if outline_cov[i] > 0 {
-            c = over(c, groove_outline, 255, outline_cov[i]);
+    let (lit_first, lit_second) = (highlight.rgb16(), highlight.lighter(130).rgb16());
+    let gy = cross.groove_y as usize;
+    // The fill reaches one pixel past the handle's left edge (the clip
+    // rectangle is `adjusted(0, 0, 1, 1)`) and two before its end.
+    let lit_end = (hx + 2).min(len);
+    for r in 0..7 {
+        let y = gy + r;
+        let unfilled = gradient(first, second, r as f64 / 6.0);
+        let lit = gradient(lit_first, lit_second, (r as f64 - 0.5) / 6.0);
+        for x in 0..len {
+            let p = &mut px[y * len + x];
+            let cov = |l, m, rt| groove_cov(l, m, rt, x, len)[r];
+            blend(
+                p,
+                unfilled,
+                255,
+                cov(&A_FILL_LEFT, &A_FILL_MID, Some(&A_FILL_RIGHT)),
+            );
+            blend(
+                p,
+                outline,
+                255,
+                cov(&A_STROKE_LEFT, &A_STROKE_MID, Some(&A_STROKE_RIGHT)),
+            );
+            if x < lit_end {
+                blend(p, lit, 255, cov(&B_FILL_LEFT, &B_FILL_MID, None));
+                blend(
+                    p,
+                    groove_outline,
+                    255,
+                    cov(&B_STROKE_LEFT, &B_STROKE_MID, None),
+                );
+                let alpha = cov(&B_CONTRAST_LEFT, &B_CONTRAST_MID, None);
+                blend(p, white, i32::from(alpha), u8::MAX);
+            }
         }
-        if contrast_cov[i] > 0 {
-            c = over(c, white, 30, contrast_cov[i]);
+    }
+
+    // The handle: shadow rectangle, outlined gradient, contrast ring and the
+    // three shadow lines, over a 15x15 box at (hx, handle_y).
+    let button = button_color(colors.button);
+    let (grad_first, grad_second) = (button.lighter(124).rgb16(), button.lighter(102).rgb16());
+    for dy in 0..15 {
+        let y = cross.handle_y as i32 + dy as i32;
+        if y < 0 || y as usize >= rows {
+            continue;
         }
-        Color32::from_rgb(c[0], c[1], c[2])
-    })
+        let fill = gradient(grad_first, grad_second, (dy as f64 - 2.5) / 10.0);
+        for dx in 0..15 {
+            let x = hx + dx;
+            if x >= len {
+                continue;
+            }
+            let p = &mut px[y as usize * len + x];
+            if (4..=11).contains(&dy) && dx >= 1 {
+                blend(p, black, 40, u8::MAX);
+            }
+            blend(p, fill, 255, HANDLE_FILL[dy][dx]);
+            blend(p, outline, 255, HANDLE_OUTLINE[dy][dx]);
+            blend(p, white, i32::from(HANDLE_CONTRAST[dy][dx]), u8::MAX);
+        }
+    }
+    for (dx, dy, alpha) in HANDLE_SHADOW {
+        let y = cross.handle_y as i32 + dy as i32;
+        if y >= 0 && (y as usize) < rows && hx + dx < len {
+            blend(
+                &mut px[y as usize * len + hx + dx],
+                black,
+                i32::from(alpha),
+                u8::MAX,
+            );
+        }
+    }
+    px.into_iter()
+        .map(|c| Color32::from_rgb(c[0], c[1], c[2]))
+        .collect()
 }
 
-/// The three inner rows (2 to 4 from the groove top) of the unfilled groove
-/// for a Button colour, as `QFusionStyle::drawComplexControl(CC_Slider)`
-/// paints them (qfusionstyle.cpp:2356-2373, qfusionstyle_p_p.h:93-99): a
-/// top-down gradient from `grooveColor.darker(110)` to `.lighter(110)` read
-/// at row/6, where `grooveColor` keeps the button colour's hue and
-/// saturation at 0.9 of its value. Colour maths and the gradient table are
-/// `qt_color`'s.
-fn groove_rows(button: Color32) -> [Color32; 3] {
-    let groove = groove_color(button);
-    let (first, second) = (groove.darker(110).rgb16(), groove.lighter(110).rgb16());
-    [2.0, 3.0, 4.0].map(|row| {
-        let c = gradient(first, second, row / 6.0);
-        Color32::from_rgb(c[0], c[1], c[2])
-    })
-}
-
-/// Handle rows 3 to 12 (the ink rows 2 to 11) across x 2..12: the
-/// `qt_fusion_gradient` from `buttonColor.lighter(124)` to `.lighter(102)`
-/// over `gradRect` (y 2..12 of the handle, qfusionstyle.cpp:112-146,
-/// 2377-2395), read at row 2.5 + i, with the contrast pen (alpha 30) over
-/// the first row and the last (coverage 128 and 127).
-fn handle_rows(button: Color32) -> [Color32; 10] {
-    let button = button_color(button);
-    let (first, second) = (button.lighter(124).rgb16(), button.lighter(102).rgb16());
-    std::array::from_fn(|i| {
-        let row = 3 + i;
-        let mut c = gradient(first, second, (row as f64 - 2.5) / 10.0);
-        match row {
-            3 => c = over(c, [255; 3], 30, 128),
-            12 => c = over(c, [255; 3], 30, 127),
-            _ => {}
-        }
-        Color32::from_rgb(c[0], c[1], c[2])
-    })
-}
-
-/// The groove, ticks and handle, with greys scaled from the panel colour
-/// (Fusion's `darker`/`lighter` of the window colour; values are for 239).
+/// The groove, ticks and handle: the pixels of [`slider_pixels`] painted in
+/// runs, skipping what is the Window colour.
 fn paint(ui: &Ui, f: &Frame, len: f32, cross: Cross, frac: f64, ticks: &[f32]) {
     let bg = ui.visuals().panel_fill;
     let g = |v: u32| scaled(bg, v, 239);
@@ -330,85 +597,77 @@ fn paint(ui: &Ui, f: &Frame, len: f32, cross: Cross, frac: f64, ticks: &[f32]) {
     let fill = |x0: f32, y0: f32, x1: f32, y1: f32, color: Color32| {
         painter.rect_filled(f.rect(x0, y0, x1, y1), 0.0, color);
     };
-    let handle_x = handle_offset(frac, len);
-    let gy = cross.groove_y;
-
-    // The groove: an outlined rounded bar, 5 rows from gy+1.
-    let bar = |clip_right: f32, outline: Color32| {
-        let painter = painter.with_clip_rect(f.rect(0.0, 0.0, clip_right, cross.thickness));
-        painter.rect_filled(f.rect(1.0, gy + 1.0, len - 1.0, gy + 6.0), 2.0, outline);
-        painter
+    let colors = SliderColors {
+        window: bg,
+        button: ui.visuals().widgets.inactive.weak_bg_fill,
+        highlight: ui.visuals().selection.bg_fill,
     };
-    let unfilled = bar(len, g(171));
-    let button = ui.visuals().widgets.inactive.weak_bg_fill;
-    for (row, c) in [2.0, 3.0, 4.0].into_iter().zip(groove_rows(button)) {
-        unfilled.rect_filled(f.rect(2.0, gy + row, len - 2.0, gy + row + 1.0), 0.0, c);
+    let hx = handle_offset(frac, len);
+    let (n, rows) = (len as usize, cross.thickness as usize);
+    let px = slider_pixels(&colors, n, cross, hx as usize);
+    for y in 0..rows {
+        let mut x = 0;
+        while x < n {
+            let c = px[y * n + x];
+            let mut end = x + 1;
+            while end < n && px[y * n + end] == c {
+                end += 1;
+            }
+            if c != bg {
+                fill(x as f32, y as f32, end as f32, y as f32 + 1.0, c);
+            }
+            x = end;
+        }
     }
-    // Filled to the handle's centre, the handle covers the rest.
-    let centre = handle_x + HANDLE / 2.0;
-    let rows = fill_rows(bg, ui.visuals().selection.bg_fill);
-    let filled = bar(centre, rows[4]);
-    for (row, c) in (1..).zip(rows) {
-        let row = row as f32;
-        filled.rect_filled(f.rect(2.0, gy + row, len - 2.0, gy + row + 1.0), 0.0, c);
-    }
-
     for x in ticks {
         fill(*x, TICK_TOP, *x + 1.0, TICK_TOP + TICK_LENGTH, g(171));
-    }
-
-    // The handle: a 14x14 ink at (+1, +1) of its 15x15 box, a translucent
-    // outer ring, an opaque inner ring and a white gradient.
-    let (hx, hy) = (handle_x + 1.0, cross.handle_y + 1.0);
-    let px = |u: f32, v: f32, c: Color32| fill(hx + u, hy + v, hx + u + 1.0, hy + v + 1.0, c);
-    let run = |u0: f32, v0: f32, u1: f32, v1: f32, c: Color32| {
-        fill(hx + u0, hy + v0, hx + u1, hy + v1, c);
-    };
-    let edge = Color32::from_rgba_unmultiplied(g(147).r(), g(147).g(), g(147).b(), 147);
-    let faint = Color32::from_rgba_unmultiplied(g(147).r(), g(147).g(), g(147).b(), 51);
-    run(0.0, 3.0, 1.0, 11.0, edge);
-    run(13.0, 3.0, 14.0, 11.0, edge);
-    for u in [0.0, 13.0] {
-        px(u, 2.0, faint);
-        px(u, 11.0, faint);
-    }
-    run(3.0, 0.0, 11.0, 1.0, g(205));
-    run(3.0, 13.0, 11.0, 14.0, g(201));
-    px(2.0, 0.0, g(219));
-    px(11.0, 0.0, g(219));
-    px(2.0, 13.0, g(218));
-    px(11.0, 13.0, g(218));
-    run(3.0, 1.0, 11.0, 2.0, g(215));
-    run(3.0, 12.0, 11.0, 13.0, g(207));
-    run(1.0, 3.0, 2.0, 11.0, g(214));
-    run(12.0, 3.0, 13.0, 11.0, g(210));
-    for (u, v) in [
-        (2.0, 1.0),
-        (1.0, 2.0),
-        (11.0, 1.0),
-        (12.0, 2.0),
-        (2.0, 12.0),
-        (1.0, 11.0),
-        (11.0, 12.0),
-        (12.0, 11.0),
-    ] {
-        px(u, v, g(195));
-    }
-    for (u, v) in [(1.0, 1.0), (12.0, 1.0), (1.0, 12.0), (12.0, 12.0)] {
-        px(u, v, g(200));
-    }
-    for (i, c) in handle_rows(ui.visuals().widgets.inactive.weak_bg_fill)
-        .into_iter()
-        .enumerate()
-    {
-        let row = 2.0 + i as f32;
-        run(2.0, row, 12.0, row + 1.0, c);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Column `x` of a 100 px slider with the handle at `hx`, rows `ys`.
+    fn column(
+        colors: &SliderColors,
+        hx: usize,
+        x: usize,
+        ys: std::ops::Range<usize>,
+    ) -> Vec<Color32> {
+        let px = slider_pixels(colors, 100, cross(false), hx);
+        ys.map(|y| px[y * 100 + x]).collect()
+    }
+
+    /// Rows 1 to 6 of the filled groove, left of the handle.
+    fn fill_rows(window: Color32, highlight: Color32) -> [Color32; 6] {
+        let colors = SliderColors {
+            window,
+            button: Color32::from_gray(239),
+            highlight,
+        };
+        column(&colors, 60, 30, 5..11).try_into().unwrap()
+    }
+
+    /// Rows 2 to 4 of the unfilled groove, right of the handle.
+    fn groove_rows(button: Color32) -> [Color32; 3] {
+        let colors = SliderColors {
+            window: Color32::from_gray(239),
+            button,
+            highlight: Color32::from_rgb(48, 140, 198),
+        };
+        column(&colors, 0, 60, 6..9).try_into().unwrap()
+    }
+
+    /// Handle rows 3 to 12 across its interior.
+    fn handle_rows(button: Color32) -> [Color32; 10] {
+        let colors = SliderColors {
+            window: Color32::from_gray(239),
+            button,
+            highlight: Color32::from_rgb(48, 140, 198),
+        };
+        column(&colors, 0, 7, 3..13).try_into().unwrap()
+    }
 
     /// Measured: the widget is 15 high without ticks (groove y=4, handle y=0)
     /// and 20 with `TicksBelow` (groove y=3, handle y=-1).
@@ -650,5 +909,232 @@ mod tests {
         let mut n = 0_u8;
         let integral = FusionSlider::new(&mut n, 0..=255);
         assert_eq!(integral.value_at(75.0, 150.0), 128.0);
+    }
+
+    /// A grey-on-grey slider (Window = Button = 239, a grey Highlight, 100 px,
+    /// value 37 so the handle sits at x=31) read from a Fusion `QSlider`'s
+    /// pixels: the groove's left and right end columns and the whole 15x15
+    /// handle, ring, corners and shadow included. The anti-aliased edge
+    /// pixels are within 1 of Qt's raster (2 on the right end), the rest exact.
+    #[test]
+    fn the_handle_ring_and_groove_ends_are_fusions_rounded_rects() {
+        let grey = Color32::from_gray(239);
+        let colors = SliderColors {
+            window: grey,
+            button: grey,
+            highlight: Color32::from_gray(145),
+        };
+        let (len, hx) = (100, 31);
+        let px = slider_pixels(&colors, len, cross(false), hx);
+        let at = |x: usize, y: usize| px[y * len + x].r();
+        let left: [[u8; 4]; 15] = [
+            [239, 239, 239, 239],
+            [239, 239, 239, 239],
+            [239, 239, 239, 239],
+            [239, 239, 239, 239],
+            [239, 239, 239, 239],
+            [239, 220, 166, 138],
+            [239, 166, 121, 133],
+            [239, 138, 136, 173],
+            [239, 145, 140, 180],
+            [239, 198, 123, 144],
+            [239, 239, 211, 171],
+            [239, 239, 239, 239],
+            [239, 239, 239, 239],
+            [239, 239, 239, 239],
+            [239, 239, 239, 239],
+        ];
+        let handle: [[u8; 15]; 15] = [
+            [
+                239, 239, 239, 239, 239, 239, 239, 239, 239, 239, 239, 239, 239, 239, 239,
+            ],
+            [
+                239, 239, 239, 219, 205, 205, 205, 205, 205, 205, 205, 205, 219, 239, 239,
+            ],
+            [
+                239, 239, 200, 195, 214, 215, 215, 215, 215, 215, 215, 214, 195, 201, 239,
+            ],
+            [
+                239, 219, 195, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 194, 220,
+            ],
+            [
+                239, 186, 214, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 214, 187,
+            ],
+            [
+                138, 143, 215, 253, 253, 253, 253, 253, 253, 253, 253, 253, 253, 213, 156,
+            ],
+            [
+                137, 143, 215, 252, 252, 252, 252, 252, 252, 252, 252, 252, 252, 210, 171,
+            ],
+            [
+                168, 156, 214, 251, 251, 251, 251, 251, 251, 251, 251, 251, 251, 210, 174,
+            ],
+            [
+                175, 159, 214, 250, 250, 250, 250, 250, 250, 250, 250, 250, 250, 209, 176,
+            ],
+            [
+                148, 148, 213, 249, 249, 249, 249, 249, 249, 249, 249, 249, 249, 209, 154,
+            ],
+            [
+                171, 157, 213, 248, 248, 248, 248, 248, 248, 248, 248, 248, 248, 206, 183,
+            ],
+            [
+                239, 186, 211, 248, 247, 247, 247, 247, 247, 247, 247, 247, 243, 207, 187,
+            ],
+            [
+                239, 219, 192, 246, 247, 247, 247, 247, 247, 247, 247, 245, 241, 191, 220,
+            ],
+            [
+                239, 239, 199, 189, 206, 207, 207, 207, 207, 207, 207, 206, 191, 201, 239,
+            ],
+            [
+                239, 239, 239, 217, 201, 201, 201, 201, 201, 201, 201, 203, 220, 239, 239,
+            ],
+        ];
+        let right: [[u8; 3]; 15] = [
+            [239, 239, 239],
+            [239, 239, 239],
+            [239, 239, 239],
+            [239, 239, 239],
+            [239, 239, 239],
+            [182, 220, 239],
+            [210, 183, 239],
+            [217, 171, 239],
+            [224, 185, 239],
+            [185, 223, 239],
+            [239, 239, 239],
+            [239, 239, 239],
+            [239, 239, 239],
+            [239, 239, 239],
+            [239, 239, 239],
+        ];
+        for y in 0..15 {
+            for (i, want) in left[y].into_iter().enumerate() {
+                assert!(at(i, y).abs_diff(want) <= 1, "left ({i}, {y})");
+            }
+            for (i, want) in handle[y].into_iter().enumerate() {
+                assert!(at(hx + i, y).abs_diff(want) <= 1, "handle ({i}, {y})");
+            }
+            for (i, want) in right[y].into_iter().enumerate() {
+                assert!(at(len - 3 + i, y).abs_diff(want) <= 2, "right ({i}, {y})");
+            }
+        }
+    }
+
+    /// The same for coloured palettes (Button 68/32/130, Window 60/253/230,
+    /// Highlight 241/194/107): the handle's top-left corner and the groove's
+    /// left end, where the ring blends the Window and the outline is
+    /// `Window.darker(140)`.
+    #[test]
+    fn the_ring_and_ends_follow_the_palette_colours() {
+        let rgb = Color32::from_rgb;
+        let colors = SliderColors {
+            window: rgb(60, 253, 230),
+            button: rgb(68, 32, 130),
+            highlight: rgb(241, 194, 107),
+        };
+        let (len, hx) = (100, 31);
+        let px = slider_pixels(&colors, len, cross(false), hx);
+        let at = |x: usize, y: usize| px[y * len + x];
+        let corner: [[[u8; 3]; 5]; 4] = [
+            [
+                [60, 253, 230],
+                [60, 253, 230],
+                [60, 253, 230],
+                [55, 232, 210],
+                [51, 217, 197],
+            ],
+            [
+                [60, 253, 230],
+                [60, 253, 230],
+                [57, 189, 185],
+                [64, 158, 173],
+                [90, 137, 181],
+            ],
+            [
+                [60, 253, 230],
+                [55, 232, 210],
+                [63, 158, 173],
+                [134, 97, 198],
+                [135, 98, 197],
+            ],
+            [
+                [60, 253, 230],
+                [47, 197, 179],
+                [88, 136, 179],
+                [132, 97, 194],
+                [121, 82, 188],
+            ],
+        ];
+        for (j, row) in corner.iter().enumerate() {
+            for (i, want) in row.iter().enumerate() {
+                let c = at(hx + i, 1 + j);
+                assert!(
+                    [c.r(), c.g(), c.b()]
+                        .iter()
+                        .zip(want)
+                        .all(|(a, b)| a.abs_diff(*b) <= 1),
+                    "corner ({i}, {}): {c:?} for {want:?}",
+                    1 + j
+                );
+            }
+        }
+        let left: [[[u8; 3]; 4]; 7] = [
+            [
+                [60, 253, 230],
+                [60, 253, 230],
+                [60, 253, 230],
+                [60, 253, 230],
+            ],
+            [
+                [60, 253, 230],
+                [58, 224, 208],
+                [47, 178, 168],
+                [43, 181, 164],
+            ],
+            [
+                [60, 253, 230],
+                [48, 177, 168],
+                [83, 177, 155],
+                [147, 193, 146],
+            ],
+            [
+                [60, 253, 230],
+                [43, 181, 164],
+                [148, 195, 151],
+                [247, 213, 148],
+            ],
+            [
+                [60, 253, 230],
+                [46, 178, 167],
+                [149, 198, 156],
+                [249, 217, 157],
+            ],
+            [
+                [60, 253, 230],
+                [55, 218, 201],
+                [83, 188, 163],
+                [150, 200, 162],
+            ],
+            [
+                [60, 253, 230],
+                [60, 253, 230],
+                [57, 238, 216],
+                [52, 217, 197],
+            ],
+        ];
+        for (j, row) in left.iter().enumerate() {
+            for (i, want) in row.iter().enumerate() {
+                let c = at(i, 4 + j);
+                assert!(
+                    [c.r(), c.g(), c.b()]
+                        .iter()
+                        .zip(want)
+                        .all(|(a, b)| a.abs_diff(*b) <= 1),
+                    "left ({i}, {}): {c:?} for {want:?}",
+                    4 + j
+                );
+            }
+        }
     }
 }
