@@ -609,6 +609,8 @@ fn paint(ui: &Ui, f: &Frame, len: f32, cross: Cross, frac: f64, ticks: &[(f32, b
     let (n, rows) = (len as usize, cross.thickness as usize);
     let ticks: Vec<(usize, bool)> = ticks.iter().map(|t| (t.0 as usize, t.1)).collect();
     let px = slider_pixels(&colors, n, cross, hx as usize, &ticks);
+    // A mesh, not rect shapes: the tessellator feathers a 1 px rect away.
+    let mut mesh = egui::Mesh::default();
     for y in 0..rows {
         let mut x = 0;
         while x < n {
@@ -619,11 +621,12 @@ fn paint(ui: &Ui, f: &Frame, len: f32, cross: Cross, frac: f64, ticks: &[(f32, b
             }
             if c != bg {
                 let rect = f.rect(x as f32, y as f32, end as f32, y as f32 + 1.0);
-                ui.painter().rect_filled(rect, 0.0, c);
+                mesh.add_colored_rect(rect, c);
             }
             x = end;
         }
     }
+    ui.painter().add(mesh);
 }
 
 #[cfg(test)]
@@ -664,6 +667,36 @@ mod tests {
             highlight: Color32::from_rgb(48, 140, 198),
         };
         column(&colors, 0, 7, 3..13).try_into().unwrap()
+    }
+
+    /// The screen shows [`slider_pixels`] one for one, the 1 px runs of the
+    /// handle's ring and corners included.
+    #[test]
+    fn the_painted_slider_is_slider_pixels() {
+        use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+        let rs = create_render_state(default_wgpu_setup(), Default::default());
+        let rect = std::rc::Rc::new(std::cell::Cell::new(Rect::NOTHING));
+        let shown = rect.clone();
+        let mut value = 0;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(120.0, 40.0))
+            .with_pixels_per_point(1.0)
+            .renderer(WgpuTestRenderer::from_render_state(rs))
+            .build_ui(move |ui| {
+                let slider = FusionSlider::new(&mut value, 0..=9).length(92.0);
+                shown.set(ui.add(slider).rect);
+            });
+        h.ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        h.run();
+        let img = h.render().expect("headless wgpu render");
+        let colors = QtPalette::of(&h.ctx.global_style().visuals);
+        let want = slider_pixels(&colors, 92, cross(false), 0, &[]);
+        let min = rect.get().min;
+        for (i, c) in want.iter().enumerate() {
+            let (x, y) = (i % 92, i / 92);
+            let got = img.get_pixel(min.x as u32 + x as u32, min.y as u32 + y as u32);
+            assert_eq!(got.0[..3], [c.r(), c.g(), c.b()], "pixel ({x}, {y})");
+        }
     }
 
     /// Measured: the widget is 15 high without ticks (groove y=4, handle y=0)
