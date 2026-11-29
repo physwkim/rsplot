@@ -835,21 +835,31 @@ pub(crate) fn form_row<R>(
     height: f32,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    // The row takes exactly its Qt height, whatever its widgets measure.
+    // The row takes exactly its Qt height, whatever its widgets measure, and
+    // its cells sit the layout's 6 px apart.
     let (_, slot) = ui.allocate_space(egui::vec2(ui.available_width(), height));
     let mut row = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(slot)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
+    row.spacing_mut().item_spacing.x = QT_LAYOUT_SPACING;
     add(&mut row)
+}
+
+/// A form row's caption: Qt's `QLabel::sizeHint` width is the text advance in
+/// whole pixels, so the field after it starts a whole number of pixels on.
+pub(crate) fn form_caption(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let response = ui.label(text);
+    ui.add_space(response.rect.width().round() - response.rect.width());
+    response
 }
 
 /// silx `levelSpinBox` row (`_BaseMaskToolsWidget.py:588`): returns whether
 /// `level` changed.
 pub(crate) fn level_row(ui: &mut egui::Ui, level: &mut u8) -> bool {
     form_row(ui, SPIN_SLOT, |ui| {
-        let caption = ui.label("Mask level:");
+        let caption = form_caption(ui, "Mask level:");
         spin_box(
             ui,
             level,
@@ -870,7 +880,7 @@ pub(crate) fn pencil_rows(ui: &mut egui::Ui, size: &mut u32) {
     const TIP: &str =
         "Set pencil drawing tool size in pixels of the image on which to make the mask.";
     form_row(ui, SPIN_SLOT, |ui| {
-        let caption = ui.label("Pencil size:");
+        let caption = form_caption(ui, "Pencil size:");
         let spec = SpinSpec {
             range: 1..=1024u32,
             decimals: None,
@@ -991,7 +1001,8 @@ pub(crate) fn display_rows(ui: &mut egui::Ui, alpha: &mut f32) -> bool {
     let mut changed = false;
     let mut label_width = 0.0;
     form_row(ui, DISPLAY_SLIDER_ROW, |ui| {
-        label_width = ui.label("Display:").rect.width() + ui.spacing().item_spacing.x;
+        label_width =
+            form_caption(ui, "Display:").rect.width().round() + ui.spacing().item_spacing.x;
         ui.spacing_mut().slider_width = ui.available_width();
         changed = fusion_slider(ui, alpha, 0.3..=1.0, Some(0.1))
             .on_hover_text("Set the transparency of the mask display")
@@ -1754,13 +1765,13 @@ impl MaskToolsWidget {
             let mode = self.threshold_mode;
             if mode.shows_min() {
                 form_row(ui, 25.0, |ui| {
-                    ui.label("Min:");
+                    form_caption(ui, "Min:");
                     float_edit(ui, "threshold_min", &mut self.threshold_min);
                 });
             }
             if mode.shows_max() {
                 form_row(ui, 25.0, |ui| {
-                    ui.label("Max:");
+                    form_caption(ui, "Max:");
                     float_edit(ui, "threshold_max", &mut self.threshold_max);
                 });
             }

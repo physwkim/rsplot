@@ -672,14 +672,14 @@ impl ScatterMaskWidget {
             let mode = self.threshold.mode;
             if mode != ThresholdMode::Above {
                 crate::widget::mask_tools::form_row(ui, 25.0, |ui| {
-                    ui.label("Min:");
+                    crate::widget::mask_tools::form_caption(ui, "Min:");
                     let id = ui.make_persistent_id("scatter_threshold_min");
                     framed_line_edit(ui, id, &mut self.threshold.min);
                 });
             }
             if mode != ThresholdMode::Below {
                 crate::widget::mask_tools::form_row(ui, 25.0, |ui| {
-                    ui.label("Max:");
+                    crate::widget::mask_tools::form_caption(ui, "Max:");
                     let id = ui.make_persistent_id("scatter_threshold_max");
                     framed_line_edit(ui, id, &mut self.threshold.max);
                 });

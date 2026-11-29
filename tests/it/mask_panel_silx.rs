@@ -365,6 +365,12 @@ fn mask_level_spin_box_is_qt_size_hint_wide_and_24_high_with_left_text() {
         .filter(|&x| near(img.get_pixel(x, y).0))
         .collect();
     let (left, right) = (*cols.first().unwrap(), *cols.last().unwrap());
+    // qtgeom: the spin box starts 89 px into the dock (label 62 + 6 spacing
+    // after the group's 21 px).
+    assert_eq!(
+        left as f32 - (h.get_by_label("Close").rect().max.x + 5.0 - 230.0),
+        89.0
+    );
     // Qt: advance("255 ") + 2 + 22 = 48 in Noto Sans 12 px; egui's font adds 1.
     assert!((47..=49).contains(&(right - left + 1)), "{cols:?}");
     assert!(spin.min.x - (left as f32) <= 9.0, "{spin:?} {left}");
