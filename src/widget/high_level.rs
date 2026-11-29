@@ -11800,7 +11800,10 @@ impl PlotWidget {
     /// reads as its own limits.
     fn reset_data_range(&self) -> DataRange {
         let plot = self.backend.plot();
-        let (x_auto, y_auto, y2_auto) = plot.reset_axes_auto();
+        // The autoscale flags alone: a log axis forced to reset still
+        // contributes its limits here.
+        let (x_auto, y_auto, y2_auto) =
+            (plot.x_autoscale(), plot.y_autoscale(), plot.y2_autoscale());
         let fixed = FixedAxes {
             x: (!x_auto).then_some((plot.limits.0, plot.limits.1)),
             y_left: (!y_auto).then_some((plot.limits.2, plot.limits.3)),
