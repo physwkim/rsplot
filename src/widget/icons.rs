@@ -938,20 +938,37 @@ pub(crate) fn fusion_combo(
     popup: impl FnOnce(&mut Ui),
 ) {
     const HEIGHT: f32 = 25.0;
+    let width = width.unwrap_or_else(|| fusion_combo_hint_width(ui, [text], icon.is_some()));
+    fusion_combo_sized(ui, id_salt, vec2(width, HEIGHT), icon, text, popup);
+}
+
+/// `QComboBox::sizeHint` width: the widest of `items`' text plus the icon
+/// slot, plus 30 px for the frame and the arrow.
+pub(crate) fn fusion_combo_hint_width<'a>(
+    ui: &Ui,
+    items: impl IntoIterator<Item = &'a str>,
+    with_icon: bool,
+) -> f32 {
     const ICON_GAP: f32 = 4.0;
-    // Qt's `QComboBox::sizeHint` adds this to the text's `boundingRect`.
     const SIZE_HINT_EXTRA: f32 = 30.0;
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), font, ui.visuals().text_color());
-    let icon_w = if icon.is_some() {
+    let widest = items
+        .into_iter()
+        .map(|text| {
+            let galley = ui.painter().layout_no_wrap(
+                text.to_owned(),
+                font.clone(),
+                ui.visuals().text_color(),
+            );
+            ink_width(&galley)
+        })
+        .fold(0.0, f32::max);
+    let icon_w = if with_icon {
         COMBO_ICON_PX + ICON_GAP
     } else {
         0.0
     };
-    let width = width.unwrap_or(ink_width(&galley) + icon_w + SIZE_HINT_EXTRA);
-    fusion_combo_sized(ui, id_salt, vec2(width, HEIGHT), icon, text, popup);
+    widest + icon_w + SIZE_HINT_EXTRA
 }
 
 /// `fusion_combo` at a given `size`, for a combo whose geometry is not its
@@ -1378,24 +1395,42 @@ fn scroll_bar(
             offset += dir * SCROLL_STEP;
         }
         let painter = ui.painter();
+        // The side next to the area frame (bottom of a horizontal bar, right
+        // of a vertical one) is the frame's own line, not a second outline.
+        let inner = Rect::from_min_max(rect.min + vec2(1.0, 1.0), rect.max);
         painter.add(vertical_gradient_along(
-            rect.shrink(1.0),
+            inner,
             horizontal,
             scaled(bg, 253, 239),
             scaled(bg, 236, 239),
         ));
-        painter.rect_stroke(
-            rect,
-            0.0,
-            egui::Stroke::new(1.0, scaled(bg, 184, 239)),
-            egui::StrokeKind::Inside,
-        );
-        let c = rect.center();
+        let outline = scaled(bg, 171, 239);
+        let outline = Color32::from_rgba_unmultiplied(outline.r(), outline.g(), outline.b(), 180);
+        let (min, max) = (rect.min, rect.max);
+        let sides = if horizontal {
+            [
+                (min, pos2(max.x, min.y + 1.0)),
+                (min, pos2(min.x + 1.0, max.y)),
+                (pos2(max.x - 1.0, min.y), max),
+            ]
+        } else {
+            [
+                (min, pos2(min.x + 1.0, max.y)),
+                (min, pos2(max.x, min.y + 1.0)),
+                (pos2(min.x, max.y - 1.0), max),
+            ]
+        };
+        for (from, to) in sides {
+            painter.rect_filled(Rect::from_min_max(from, to), 0.0, outline);
+        }
+        let c = Rect::from_min_max(min + vec2(1.0, 1.0), max).center();
+        let c = pos2((c.x + 0.5).floor(), (c.y + 0.5).floor());
+        // 4 deep, 8 across the base.
         let (tip, a, b) = match (horizontal, dir < 0.0) {
-            (true, true) => (vec2(-1.5, 0.0), vec2(2.5, -4.0), vec2(2.5, 4.0)),
-            (true, false) => (vec2(1.5, 0.0), vec2(-2.5, -4.0), vec2(-2.5, 4.0)),
-            (false, true) => (vec2(0.0, -1.5), vec2(-4.0, 2.5), vec2(4.0, 2.5)),
-            (false, false) => (vec2(0.0, 1.5), vec2(-4.0, -2.5), vec2(4.0, -2.5)),
+            (true, true) => (vec2(-2.0, 0.0), vec2(2.0, -4.0), vec2(2.0, 4.0)),
+            (true, false) => (vec2(2.0, 0.0), vec2(-2.0, -4.0), vec2(-2.0, 4.0)),
+            (false, true) => (vec2(0.0, -2.0), vec2(-4.0, 2.0), vec2(4.0, 2.0)),
+            (false, false) => (vec2(0.0, 2.0), vec2(-4.0, -2.0), vec2(4.0, -2.0)),
         };
         painter.add(egui::Shape::convex_polygon(
             vec![c + tip, c + a, c + b],
@@ -1889,6 +1924,55 @@ mod tests {
         h.drop_at(button);
         h.run();
         assert_eq!(before - content_x.get(), SCROLL_STEP);
+    }
+
+    /// A scroll bar's end button is outlined on the three sides away from
+    /// the area frame; its fourth side is the frame itself, so the last row
+    /// of the bar is button fill, and the arrow is 4 deep and 8 wide.
+    #[test]
+    fn a_scroll_bar_end_button_shares_its_frame_side_with_the_area() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(200.0, 100.0))
+            .wgpu()
+            .build_ui(|ui| {
+                ui.ctx()
+                    .set_visuals(crate::widget::palette::fusion_visuals());
+                fusion_scroll_area(ui, "area", vec2(150.0, 60.0), |ui| {
+                    ui.allocate_space(vec2(600.0, 20.0));
+                });
+            });
+        h.run();
+        h.run();
+        let track = h
+            .get_all_by_role(egui::accesskit::Role::ScrollBar)
+            .next()
+            .unwrap()
+            .accesskit_node()
+            .raw_bounds()
+            .unwrap();
+        let img = h.render().expect("headless wgpu render");
+        let w = img.width();
+        let raw = img.into_raw();
+        let px = |x: f64, y: f64| -> i32 {
+            let i = ((y as u32 * w + x as u32) * 4) as usize;
+            let a = i32::from(raw[i + 3]);
+            (i32::from(raw[i]) * a + 239 * (255 - a)) / 255
+        };
+        let x = track.x0 - 7.0;
+        // The bar's last row is fill, not outline.
+        assert!(px(x, track.y1 - 1.0) > 200, "{}", px(x, track.y1 - 1.0));
+        // The first row is the outline.
+        assert!(px(x, track.y0) < 200, "{}", px(x, track.y0));
+        // The arrow: 4 columns deep on the centre row, 8 rows tall at the base.
+        let dark = |x: f64, y: f64| px(x, y) < 180;
+        let base_x = track.x0 - 14.0 + 9.0;
+        let cy = ((track.y0 + 1.0 + track.y1) / 2.0).ceil();
+        let rows = (0..14)
+            .filter(|d| dark(base_x, cy - 7.0 + f64::from(*d)))
+            .count();
+        let depth = (0..8).filter(|d| dark(base_x - f64::from(*d), cy)).count();
+        assert_eq!((rows, depth), (8, 4));
     }
 
     /// Qt's `ScrollBarAsNeeded`: no bar for content that fits, and only the
