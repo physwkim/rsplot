@@ -465,12 +465,7 @@ fn header_cell(ui: &mut egui::Ui, text: &str, width: f32) -> egui::Response {
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), text));
     let section = rect.with_max_x(rect.max.x + GRID_LINE_WIDTH);
-    let baseline = galley
-        .rows
-        .first()
-        .and_then(|row| Some(row.pos.y + row.row.glyphs.first()?.pos.y))
-        .unwrap_or(ascent);
-    let top = rect.min.y + HEADER_MARGIN + ascent - baseline;
+    let top = rect.min.y + HEADER_MARGIN + ascent - galley_baseline(&galley, ascent);
     ui.painter().with_clip_rect(section).galley(
         egui::pos2(rect.min.x + HEADER_MARGIN, top),
         galley,
@@ -479,10 +474,21 @@ fn header_cell(ui: &mut egui::Ui, text: &str, width: f32) -> egui::Response {
     response
 }
 
+/// The offset of `galley`'s first baseline below its top, `fallback` when it
+/// has no glyph.
+fn galley_baseline(galley: &egui::Galley, fallback: f32) -> f32 {
+    galley
+        .rows
+        .first()
+        .and_then(|row| Some(row.pos.y + row.row.glyphs.first()?.pos.y))
+        .unwrap_or(fallback)
+}
+
 /// Qt's item view text in a cell's display rect `display`, as
 /// `QCommonStyle` draws it: one line an `ITEM_TEXT_MARGIN` in from either
-/// side, elided on the right. `selected` fills the rect with the selection
-/// colour.
+/// side, elided on the right, centred vertically as a `QFontMetrics` height
+/// line with its baseline the font ascent below the line's top. `selected`
+/// fills the rect with the selection colour.
 fn item_text(
     ui: &mut egui::Ui,
     display: egui::Rect,
@@ -496,8 +502,8 @@ fn item_text(
     } else {
         visuals.text_color()
     };
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    let font_id = egui::TextStyle::Body.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font_id.clone(), color);
     job.wrap =
         egui::text::TextWrapping::truncate_at_width(display.width() - 2.0 * ITEM_TEXT_MARGIN);
     let galley = ui.painter().layout_job(job);
@@ -509,7 +515,10 @@ fn item_text(
         ui.painter()
             .rect_filled(display, 0.0, ui.visuals().selection.bg_fill);
     }
-    let top = display.center().y - galley.size().y / 2.0;
+    // `QStyle::alignedRect` centres the line in the rect by integer division.
+    let (ascent, _) = font_metrics(ui.ctx(), &font_id);
+    let free = display.height() - qt_font_metrics::height(ui.ctx(), &font_id);
+    let top = display.min.y + (free / 2.0).trunc() + ascent - galley_baseline(&galley, ascent);
     ui.painter().galley(
         egui::pos2(display.min.x + ITEM_TEXT_MARGIN, top),
         galley,
@@ -2388,6 +2397,58 @@ mod tests {
             sections[3] - sections[2],
             kind_width.ceil() + 2.0 * ITEM_TEXT_MARGIN + GRID_LINE_WIDTH
         );
+    }
+
+    /// Qt centres an item's text line, `QFontMetrics::height` high, in its
+    /// cell by integer division and draws it with its baseline the ascent
+    /// below the line's top (silx: baselines 19 px into the 29 px cells).
+    /// Centring the galley instead puts the baseline a pixel off at 11 and
+    /// 18 px.
+    #[test]
+    fn item_text_baseline_is_the_qt_centred_line_ascent() {
+        for body in [
+            None,
+            Some(egui::FontId::proportional(11.0)),
+            Some(egui::FontId::monospace(18.0)),
+        ] {
+            let ctx = egui::Context::default();
+            if let Some(font) = &body {
+                ctx.all_styles_mut(|s| {
+                    s.text_styles.insert(egui::TextStyle::Body, font.clone());
+                });
+            }
+            let shapes = table_shapes_of(500.0, 1, &ctx);
+            let font = egui::TextStyle::Body.resolve(&ctx.style_of(ctx.theme()));
+            let (ascent, _) = font_metrics(&ctx, &font);
+            let height = qt_font_metrics::height(&ctx, &font);
+            let header = shapes
+                .iter()
+                .find_map(|s| match s {
+                    egui::Shape::Mesh(m)
+                        if m.texture_id == egui::TextureId::default()
+                            && m.calc_bounds().width() > 100.0 =>
+                    {
+                        Some(m.calc_bounds())
+                    }
+                    _ => None,
+                })
+                .expect("header section");
+            let cell = ROW_SECTION - GRID_LINE_WIDTH;
+            let expected = header.max.y + ((cell - height) / 2.0).trunc() + ascent;
+            for needle in ["(unnamed)", "Rectangle", "Origin"] {
+                let baseline = shapes
+                    .iter()
+                    .find_map(|s| match s {
+                        egui::Shape::Text(t) if t.galley.text().starts_with(needle) => {
+                            let row = t.galley.rows.first()?;
+                            Some(t.pos.y + row.pos.y + row.row.glyphs.first()?.pos.y)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{needle} text"));
+                assert_eq!(baseline, expected, "{needle} {font:?}");
+            }
+        }
     }
 
     #[test]
