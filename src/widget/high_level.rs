@@ -21766,9 +21766,16 @@ mod tests {
         };
         assert!(button(ToolbarIcon::ZoomIn) == icon_pixels("zoom-in"));
         assert!(button(ToolbarIcon::Home) == icon_pixels("zoom-original"));
-        // MinorGrid has no silx icon and keeps its hand-painted glyph.
+        // MinorGrid has no silx icon and keeps its hand-painted glyph, in the
+        // green of silx's `plot-grid`; the bare button has no green.
         let minor = button(ToolbarIcon::MinorGrid);
-        assert!(minor != button_pixels(|_| {}));
+        let green = |p: &[u8]| {
+            p.as_chunks::<4>()
+                .0
+                .iter()
+                .any(|c| c[1] > c[0].saturating_add(60) && c[1] > c[2].saturating_add(30))
+        };
+        assert!(green(&minor), "no glyph");
         assert!(minor != icon_pixels("plot-grid"));
     }
 
