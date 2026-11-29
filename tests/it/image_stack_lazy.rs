@@ -21,7 +21,7 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{Frame, FrameLoader, ImageStack, YAxis};
+use rsplot::{Frame, FrameLoader, ImageStack, StackEvent, YAxis};
 
 /// Synthesise a `width×height` ramp frame from a `"WxH"` source string, or
 /// `None` if the source does not parse (the loader's failure path).
@@ -403,6 +403,24 @@ fn a_load_follows_its_source_across_a_removal() {
     );
     assert_eq!(app.borrow().frame_label(0), "6x6");
     loader.release("4x4");
+}
+
+/// silx `setCurrentUrl` announces a url only when it differs from the current
+/// one, wherever that url now sits.
+#[test]
+fn current_url_changed_follows_the_url_not_the_slot() {
+    let sources = ["a", "b", "c"].map(str::to_string).to_vec();
+    let (app, _harness) = harness_lazy(Arc::new(PerSourceLoader::default()), sources);
+    app.borrow_mut().set_current(1).unwrap();
+    app.borrow_mut().drain_events();
+
+    app.borrow_mut().remove_source(0);
+    assert_eq!(app.borrow_mut().drain_events(), []);
+    app.borrow_mut().remove_source(0);
+    assert_eq!(
+        app.borrow_mut().drain_events(),
+        [StackEvent::CurrentUrlChanged("c".to_string())]
+    );
 }
 
 /// silx `ImageStack` docks the URL table on the right and the slider at the

@@ -239,7 +239,7 @@ impl LoadSchedule {
 pub enum StackEvent {
     /// A source finished loading (also when the load failed).
     Loaded(String),
-    /// The current slot changed.
+    /// The current url changed.
     CurrentUrlChanged(String),
 }
 
@@ -1069,8 +1069,8 @@ pub struct ImageStack {
     /// Receives load results, drained each frame in [`Self::ui`].
     load_rx: Receiver<(String, Option<Frame>)>,
     cache: FrameCache,
-    /// Slot last announced through [`StackEvent::CurrentUrlChanged`].
-    announced: Option<usize>,
+    /// Url last announced through [`StackEvent::CurrentUrlChanged`].
+    announced: Option<String>,
     events: Vec<StackEvent>,
     /// Whether the table lets sources be removed (silx `setUrlsEditable`,
     /// default off).
@@ -1127,15 +1127,12 @@ impl ImageStack {
         }
     }
 
-    /// Announce the current slot if it changed since the last announcement.
+    /// Announce the current url if it changed since the last announcement.
     fn note_current(&mut self) {
-        let now = (!self.nav.is_empty()).then_some(self.nav.current);
+        let now = self.current_url();
         if now != self.announced {
-            self.announced = now;
-            if let Some(i) = now {
-                self.events
-                    .push(StackEvent::CurrentUrlChanged(self.row_label(i)));
-            }
+            self.announced.clone_from(&now);
+            self.events.extend(now.map(StackEvent::CurrentUrlChanged));
         }
     }
 
