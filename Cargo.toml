@@ -22,6 +22,9 @@ resolver = "3"
 # egui-wgpu re-export to avoid version skew (a duplicate wgpu).
 [dependencies]
 egui = "0.36"
+# The font reader epaint lays text out with (0.36.2 pins 0.44.0): the same
+# typo/hhea choice for Qt font metrics (src/widget/qt_font_metrics.rs).
+skrifa = "0.44"
 # Rasterizes the bundled silx toolbar SVG icons (src/widget/icons.rs). No text,
 # font or raster-image features: the icons are plain vector paths + gradients.
 resvg = { version = "0.50", default-features = false, features = ["text"] }
