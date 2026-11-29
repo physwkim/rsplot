@@ -813,7 +813,8 @@ mod tests {
         ];
         let em = 10.0 * 101.6 / 72.0;
         for (raster, text, width, ink_x, height, sums) in cases {
-            let img = glyph_image(raster, text, em, 101.6).expect(text);
+            let baseline = f64::from(text_rows(raster, text, em, 101.6).baseline);
+            let img = glyph_image(raster, text, em, 101.6, (0.0, baseline)).expect(text);
             assert_eq!(
                 (img.width, img.height, img.ink_x),
                 (width, height, ink_x),
