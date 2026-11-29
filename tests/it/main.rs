@@ -131,6 +131,7 @@ mod profile_item_revision;
 mod profile_roi_drawn;
 mod profile_toolbar_state;
 mod profile_tracking;
+mod profile_window_geometry;
 mod profile_windows;
 mod qt_numeric_fields;
 mod reset_zoom_defaults;

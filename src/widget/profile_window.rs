@@ -433,6 +433,19 @@ struct ProfileSource {
     roi: Roi,
 }
 
+/// The geometry of the viewport being drawn: its outer position and client
+/// size. `None` for an embedded window, whose viewport info is its parent's.
+pub(crate) fn live_geometry(ctx: &egui::Context, class: egui::ViewportClass) -> Option<egui::Rect> {
+    if class == egui::ViewportClass::EmbeddedWindow {
+        return None;
+    }
+    ctx.input(|i| {
+        let vp = i.viewport();
+        let (outer, inner) = (vp.outer_rect?, vp.inner_rect?);
+        Some(egui::Rect::from_min_size(outer.min, inner.size()))
+    })
+}
+
 /// A window widget to display the 1D profile of an image based on an ROI.
 pub struct ProfileWindow {
     plot: Plot1D,
@@ -458,11 +471,11 @@ pub struct ProfileWindow {
     /// Position chosen for the *current* open session. Computed once when the
     /// window opens and then left untouched so the user can freely drag it
     /// (re-passing an unchanged position never re-issues `OuterPosition`).
-    placement: Option<egui::Pos2>,
-    /// Last observed outer position of the profile viewport, restored as the
-    /// initial placement on the next open — mirrors silx
+    placement: Option<egui::Rect>,
+    /// Last observed geometry of the profile viewport (see [`live_geometry`]),
+    /// restored on the next open — silx
     /// `ProfileManager._previousWindowGeometry`.
-    remembered_pos: Option<egui::Pos2>,
+    remembered: Option<egui::Rect>,
     /// The source plot's X/Y axis labels, threaded in by [`update_profile`] so
     /// the computed title/axis labels relabel `{xlabel}`/`{ylabel}` from the
     /// originating image plot (silx `_relabelAxes`). Default `"Columns"`/
@@ -507,7 +520,7 @@ impl ProfileWindow {
             method: ProfileMethod::Mean,
             size: egui::vec2(640.0, 536.0),
             placement: None,
-            remembered_pos: None,
+            remembered: None,
             src_x_label: "Columns".to_string(),
             src_y_label: "Rows".to_string(),
             options_shown: true,
@@ -600,16 +613,17 @@ impl ProfileWindow {
         }
     }
 
-    /// Where the user last left the window (silx
-    /// `ProfileManager._previousWindowGeometry`).
-    pub fn remembered_position(&self) -> Option<egui::Pos2> {
-        self.remembered_pos
+    /// Where the user last left the window, as its outer position and client
+    /// size (silx `ProfileManager._previousWindowGeometry`).
+    pub fn remembered_geometry(&self) -> Option<egui::Rect> {
+        self.remembered
     }
 
-    /// Reopen at `pos` instead of beside the main window; a manager hands the
-    /// last closed window's position to the next one.
-    pub fn set_remembered_position(&mut self, pos: Option<egui::Pos2>) {
-        self.remembered_pos = pos;
+    /// Reopen with `geometry` instead of at the default size beside the main
+    /// window; a manager hands the last closed window's geometry to the next
+    /// one (silx `initProfileWindow`, tools/profile/manager.py:1025-1028).
+    pub fn set_remembered_geometry(&mut self, geometry: Option<egui::Rect>) {
+        self.remembered = geometry;
     }
 
     /// Open or close the window.
@@ -871,34 +885,28 @@ impl ProfileWindow {
         // Choose the initial position once per open session: restore the last
         // place the user left it, else sit beside the main window.
         if self.placement.is_none() {
-            self.placement = self
-                .remembered_pos
-                .or_else(|| crate::widget::detached::beside_main_window(ctx, self.size));
+            self.placement = self.remembered.or_else(|| {
+                crate::widget::detached::beside_main_window(ctx, self.size)
+                    .map(|pos| egui::Rect::from_min_size(pos, self.size))
+            });
         }
 
         let viewport_id = egui::ViewportId::from_hash_of(self.window_id);
-        let mut builder = viewport_builder(self.size);
-        if let Some(pos) = self.placement {
-            builder = builder.with_position(pos);
+        let mut builder = viewport_builder(self.placement.map_or(self.size, |r| r.size()));
+        if let Some(rect) = self.placement {
+            builder = builder.with_position(rect.min);
         }
 
         let mut close_requested = false;
-        let mut live_pos = None;
-        ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
+        let mut live = None;
+        ctx.show_viewport_immediate(viewport_id, builder, |ui, class| {
             self.ui(ui);
-            ui.ctx().input(|i| {
-                let vp = i.viewport();
-                if vp.close_requested() {
-                    close_requested = true;
-                }
-                // Track where the user has moved the window so the next open
-                // restores it (silx `_previousWindowGeometry`).
-                live_pos = vp.outer_rect.map(|r| r.min);
-            });
+            close_requested = ui.ctx().input(|i| i.viewport().close_requested());
+            live = live_geometry(ui.ctx(), class);
         });
 
-        if let Some(pos) = live_pos {
-            self.remembered_pos = Some(pos);
+        if live.is_some() {
+            self.remembered = live;
         }
         if close_requested {
             self.open = false;

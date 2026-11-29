@@ -1413,10 +1413,10 @@ impl RoiWindow {
         }
     }
 
-    fn position(&self) -> Option<egui::Pos2> {
+    fn geometry(&self) -> Option<egui::Rect> {
         match self {
-            RoiWindow::Curve(w) => w.remembered_position(),
-            RoiWindow::Image(w) => w.remembered_position(),
+            RoiWindow::Curve(w) => w.remembered_geometry(),
+            RoiWindow::Image(w) => w.remembered_geometry(),
         }
     }
 }
@@ -1425,9 +1425,9 @@ impl RoiWindow {
 /// `ProfileManager._profileWindow` per ROI, `initProfileWindow`).
 pub struct ProfileWindows {
     windows: std::collections::BTreeMap<ProfileRoiId, RoiWindow>,
-    /// Positions of closed windows; a new window takes the last (silx
+    /// Geometries of closed windows; a new window takes the last (silx
     /// `_previousWindowGeometry`, popped when used).
-    previous_positions: Vec<egui::Pos2>,
+    previous_geometries: Vec<egui::Rect>,
     next_plot_id: PlotId,
     /// Whether [`Self::show`] pops the windows up (silx `initProfileWindow`'s
     /// `show()`); a host that embeds them with [`Self::ui`] turns it off.
@@ -1439,7 +1439,7 @@ impl ProfileWindows {
     pub fn new(first_plot_id: PlotId) -> Self {
         Self {
             windows: Default::default(),
-            previous_positions: Vec::new(),
+            previous_geometries: Vec::new(),
             next_plot_id: first_plot_id,
             popup: true,
         }
@@ -1490,14 +1490,14 @@ impl ProfileWindows {
                 let window = match kind {
                     WindowKind::Curve => {
                         let mut w = ProfileWindow::new(render_state, plot_id);
-                        w.set_remembered_position(self.previous_positions.pop());
+                        w.set_remembered_geometry(self.previous_geometries.pop());
                         w.set_options_shown(false);
                         w.set_open(true);
                         RoiWindow::Curve(Box::new(w))
                     }
                     WindowKind::Image => {
                         let mut w = StackProfileWindow::new(render_state, plot_id);
-                        w.set_remembered_position(self.previous_positions.pop());
+                        w.set_remembered_geometry(self.previous_geometries.pop());
                         w.set_open(true);
                         RoiWindow::Image(Box::new(w))
                     }
@@ -1565,23 +1565,23 @@ impl ProfileWindows {
     }
 
     fn close(&mut self, id: ProfileRoiId) {
-        if let Some(pos) = self.windows.remove(&id).and_then(|w| w.position()) {
-            self.previous_positions.push(pos);
+        if let Some(geometry) = self.windows.remove(&id).and_then(|w| w.geometry()) {
+            self.previous_geometries.push(geometry);
         }
     }
 
     /// Where the next window opens (silx `_previousWindowGeometry`): the last
-    /// closed window's position.
-    pub fn previous_position(&self) -> Option<egui::Pos2> {
-        self.previous_positions.last().copied()
+    /// closed window's geometry.
+    pub fn previous_geometry(&self) -> Option<egui::Rect> {
+        self.previous_geometries.last().copied()
     }
 
     /// Set where the next window opens; `None` forgets every remembered
-    /// position.
-    pub fn set_previous_position(&mut self, pos: Option<egui::Pos2>) {
-        match pos {
-            Some(p) => self.previous_positions.push(p),
-            None => self.previous_positions.clear(),
+    /// geometry.
+    pub fn set_previous_geometry(&mut self, geometry: Option<egui::Rect>) {
+        match geometry {
+            Some(p) => self.previous_geometries.push(p),
+            None => self.previous_geometries.clear(),
         }
     }
 
@@ -1593,9 +1593,9 @@ impl ProfileWindows {
         }
     }
 
-    /// Where a ROI's window was last seen.
-    pub fn window_position(&self, id: ProfileRoiId) -> Option<egui::Pos2> {
-        self.windows.get(&id)?.position()
+    /// The geometry a ROI's window was last seen with.
+    pub fn window_geometry(&self, id: ProfileRoiId) -> Option<egui::Rect> {
+        self.windows.get(&id)?.geometry()
     }
 
     /// ROIs whose window the user closed; the host removes them from the
