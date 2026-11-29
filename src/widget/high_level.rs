@@ -8524,9 +8524,12 @@ impl PlotWidget {
             let result = body(self, ui, &mut out);
             if kind.has_options_button() {
                 icons::toolbar_separator(ui);
-                let rest = ui.available_width() - icons::tool_button_size(icons::TOOLBAR_ICON_PX).x;
+                // The option button's own QToolBar keeps Fusion's margins:
+                // PM_ToolBarFrameWidth + PM_ToolBarItemMargin = 2 + 2 px.
+                let rest =
+                    ui.available_width() - icons::tool_button_size(icons::TOOLBAR_ICON_PX).x - 4.0;
                 if rest > 0.0 {
-                    ui.add_space(rest - ui.spacing().item_spacing.x);
+                    ui.add_space(rest);
                 }
                 let face = icons::popup_icon_button(ui, "mdi6-menu", false, true, "Plot options");
                 egui::Popup::menu(&face).show(|ui| self.options_menu_ui(ui, &mut out, &mut *menu));
