@@ -14812,6 +14812,9 @@ pub struct CompareImages {
     mode: CompareMode,
     /// Alignment of A and B on the common display grid (silx `AlignmentMode`).
     alignment: CompareAlignment,
+    /// The modes and alignments the toolbar menus offer.
+    visible_modes: Vec<CompareMode>,
+    visible_alignments: Vec<CompareAlignment>,
     dirty: bool,
     /// silx `isAutoResetZoom`. The inner plot's own flag stays off: only a
     /// new image may refit, never a redraw.
@@ -14897,6 +14900,8 @@ impl CompareImages {
             hline_split: 0.5,
             mode: CompareMode::HalfHalf,
             alignment: CompareAlignment::default(),
+            visible_modes: CompareMode::MENU.to_vec(),
+            visible_alignments: CompareAlignment::MENU.to_vec(),
             dirty: false,
             auto_reset_zoom: true,
             reset_zoom_pending: false,
@@ -15053,6 +15058,21 @@ impl CompareImages {
             self.compare_events
                 .push(CompareImagesEvent::ConfigurationChanged);
         }
+    }
+
+    /// Offer only `modes` in the toolbar's visualization menu, in the menu's
+    /// own order (silx `VisualizationModeToolButton.setVisibleModes`). A hidden
+    /// mode loses its shortcut; the current mode is kept.
+    pub fn set_visible_modes(&mut self, modes: &[CompareMode]) {
+        self.visible_modes = CompareMode::MENU.to_vec();
+        self.visible_modes.retain(|m| modes.contains(m));
+    }
+
+    /// Offer only `alignments` in the toolbar's alignment menu (silx
+    /// `AlignmentModeToolButton.setVisibleModes`).
+    pub fn set_visible_alignments(&mut self, alignments: &[CompareAlignment]) {
+        self.visible_alignments = CompareAlignment::MENU.to_vec();
+        self.visible_alignments.retain(|a| alignments.contains(a));
     }
 
     /// The colormap of the composite modes (silx `CompareImages.getColormap`).
@@ -15229,7 +15249,7 @@ impl CompareImages {
         let mut alignment = self.alignment;
         let mut keypoints = self.keypoints_visible;
         if !ui.ctx().egui_wants_keyboard_input() {
-            for m in CompareMode::MENU {
+            for &m in &self.visible_modes {
                 if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, m.shortcut())) {
                     mode = m;
                 }
@@ -15240,7 +15260,7 @@ impl CompareImages {
             // silx `VisualizationModeToolButton` (InstantPopup).
             let face = icons::popup_icon_button(ui, mode.icon(), false, true, mode.tooltip());
             egui::Popup::menu(&face).show(|ui| {
-                for m in CompareMode::MENU {
+                for &m in &self.visible_modes {
                     if ui
                         .selectable_label(mode == m, m.tooltip())
                         .on_hover_text(format!("{:?}", m.shortcut()))
@@ -15255,7 +15275,7 @@ impl CompareImages {
             let face =
                 icons::popup_icon_button(ui, alignment.icon(), false, true, alignment.tooltip());
             egui::Popup::menu(&face).show(|ui| {
-                for a in CompareAlignment::MENU {
+                for &a in &self.visible_alignments {
                     if ui.selectable_label(alignment == a, a.tooltip()).clicked() {
                         alignment = a;
                         ui.close();
