@@ -798,7 +798,7 @@ mod tests {
             h.ctx.set_visuals(visuals);
             h.run();
             let min = rect.get().min;
-            let mut read = |h: &mut egui_kittest::Harness<'_>| {
+            let read = |h: &mut egui_kittest::Harness<'_>| {
                 let img = h.render().expect("headless wgpu render");
                 want.map(|(x, y, _)| {
                     let p = img.get_pixel(min.x as u32 + x, min.y as u32 + y);
