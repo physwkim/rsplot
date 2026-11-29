@@ -652,7 +652,10 @@ fn spin_frame(h: &egui_kittest::Harness<'_>, role_index: usize, up_label: &str) 
 /// 48 px (qtgeom: QSpinBox hint 48 x 26).
 #[test]
 fn the_gamma_spin_is_242_px_wide_and_the_percentile_spin_48() {
-    let h = open_dialog();
+    let Some(h) = open_noto_dialog() else {
+        eprintln!("Noto Sans is not installed; skipped");
+        return;
+    };
     let gamma = spin_frame(&h, 0, "Increase gamma");
     let percentile = spin_frame(&h, 1, "Increase percentile");
     assert_eq!(gamma.x1 - gamma.x0, 242.0, "{gamma:?}");
@@ -660,10 +663,8 @@ fn the_gamma_spin_is_242_px_wide_and_the_percentile_spin_48() {
     // the gamma spin fills it up to the content edge.
     assert_eq!(gamma.x0 - bounds(&h, "Colormap:").x0, 90.0, "{gamma:?}");
     assert_eq!(gamma.x1, bounds(&h, "Close").x1, "{gamma:?}");
-    // Qt's hint is the advance of "100 " + 24; the host face's advance is
-    // 1 px wider than the Sans 9pt capture's.
-    let width = percentile.x1 - percentile.x0;
-    assert!((48.0..=49.0).contains(&width), "{percentile:?}");
+    // Qt's hint is the advance of "100 " + 24.
+    assert_eq!(percentile.x1 - percentile.x0, 48.0, "{percentile:?}");
 }
 
 /// Laid out in silx's 352 x 499 client area, the content keeps the 10 px

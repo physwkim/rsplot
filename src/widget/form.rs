@@ -91,6 +91,23 @@ pub fn line_edit_text_top(height: f32, font_height: f32) -> f32 {
     ((height - font_height + 1.0) / 2.0).floor()
 }
 
+/// `QSpinBox::sizeHint` width: the wider advance of the range's minimum and
+/// maximum text, each followed by a space, plus 24 px (2 cursor, 16 buttons,
+/// 2 x 3 `PM_SpinBoxFrameWidth`). Qt sizes the face at a whole ppem, so the
+/// advance is taken at the rounded size (11 pt, 14.67 px, is 15 ppem).
+pub fn spin_box_width(ctx: &egui::Context, font: &egui::FontId, min: &str, max: &str) -> f32 {
+    let font = &egui::FontId::new(font.size.round(), font.family.clone());
+    let advance = |text: &str| {
+        crate::widget::qt_font_metrics::horizontal_advance(ctx, font, &format!("{text} "))
+    };
+    advance(min).max(advance(max)) + 24.0
+}
+
+/// `QSpinBox::sizeHint` height: one px more than a line edit's.
+pub fn spin_box_height(font_height: f32) -> f32 {
+    line_edit_height(font_height) + 1.0
+}
+
 /// silx's `QSpacerItem(1, 1, Fixed, Fixed)` between form rows
 /// (`ColormapDialog.py:1082`): a 1 px row on top of the grid spacing, so the
 /// gap around it is the spacing plus 1.
@@ -150,6 +167,42 @@ pub fn group<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> egui::I
 mod tests {
     use super::*;
     use crate::test_util::HeadlessRun;
+
+    /// `QSpinBox::sizeHint` for the percentile range 0..100 in Noto Sans under
+    /// Fusion, measured offscreen: 7, 9, 11 and 14 pt are 42, 48, 54 and 62 px
+    /// wide and one px higher than a line edit.
+    #[test]
+    fn spin_box_size_follows_qspinbox_size_hint() {
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+            eprintln!("Noto Sans is not installed; skipped");
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data
+            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        defs.families
+            .insert(egui::FontFamily::Name("noto".into()), vec!["noto".into()]);
+        ctx.set_fonts(defs);
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+            // Qt's `fm.height()` is 14, 17, 20 and 26 at these sizes.
+            for (pt, width, font_height, height) in [
+                (7.0, 42.0, 14.0, 23.0),
+                (9.0, 48.0, 17.0, 26.0),
+                (11.0, 54.0, 20.0, 29.0),
+                (14.0, 62.0, 26.0, 35.0),
+            ] {
+                let font =
+                    egui::FontId::new(pt * 96.0 / 72.0, egui::FontFamily::Name("noto".into()));
+                assert_eq!(
+                    spin_box_width(ui.ctx(), &font, "0", "100"),
+                    width,
+                    "{pt} pt"
+                );
+                assert_eq!(spin_box_height(font_height), height, "{pt} pt");
+            }
+        });
+    }
 
     /// The caption is centred on its row's field whatever the field's height.
     #[test]

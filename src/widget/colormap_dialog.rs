@@ -1265,8 +1265,9 @@ impl ColormapDialog {
                             up_label: "Increase percentile",
                             down_label: "Decrease percentile",
                         };
+                        let font = egui::TextStyle::Body.resolve(ui.style());
                         let spin_width =
-                            crate::widget::mask_tools::spin_box_width(ui, &spec(egui::Id::NULL));
+                            crate::widget::form::spin_box_width(ui.ctx(), &font, "0", "100");
                         let slider_width = (ui.available_width()
                             - 2.0 * PERCENTILE_MARGIN
                             - spin_width
