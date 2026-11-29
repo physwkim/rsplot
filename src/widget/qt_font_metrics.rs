@@ -3,33 +3,48 @@
 //! which egui's row height does not reproduce, so they are read from the face.
 
 /// `QFontMetrics::ascent` and `descent` of `font_id` in the host's fonts: the
-/// line metrics of the face egui lays the text out with, each rounded up to a
-/// whole point. egui keeps no descent, so they are read from the face.
+/// face's line metrics at the whole-pixel size ([`whole_ppem`]), each rounded
+/// to a pixel on its own (Noto Sans: `round(1069 * ppem / 1000)` and
+/// `round(293 * ppem / 1000)` fit every size from 6 to 20 pt). egui keeps no
+/// descent, so they are read from the face.
 pub(crate) fn font_metrics(ctx: &egui::Context, font_id: &egui::FontId) -> (f32, f32) {
-    with_face(ctx, font_id, |face, size| {
-        ((face.ascent * size).ceil(), (face.descent * size).ceil())
+    with_face(ctx, font_id, |face| {
+        (
+            (face.metrics.ascent * face.ppem).round(),
+            (face.metrics.descent * face.ppem).round(),
+        )
     })
     .unwrap_or_default()
 }
 
 /// `QFontMetrics::maxWidth` (`QFontEngineFT::maxCharWidth`): the face's `hhea`
-/// `advanceWidthMax` at the pixel size, as FreeType's `max_advance` is. A
-/// hinted TrueType face is sized at a whole `ppem` (Noto Sans 7, 9, 11 and
-/// 14 pt at 96 dpi are 9, 12, 15 and 19 ppem, not 9.33 and so on), and the
-/// scaled advance is rounded to a pixel.
+/// `advanceWidthMax` at the whole-pixel size, rounded to a pixel.
 pub(crate) fn max_width(ctx: &egui::Context, font_id: &egui::FontId) -> f32 {
-    with_face(ctx, font_id, |face, size| {
-        (face.max_width * size.round()).round()
+    with_face(ctx, font_id, |face| {
+        (face.metrics.max_width * face.ppem).round()
     })
     .unwrap_or_default()
 }
 
-/// The line metrics of the face egui lays `font_id` out with, and its size in
-/// pixels (egui's font size times the face's scale tweak).
+/// A face's line metrics with the size Qt lays it out at: Qt sizes the face at
+/// a whole pixel (`round(pt * dpi / 72)`), so two point sizes with the same
+/// ppem have identical metrics. Every function here reads its size from this
+/// and never from the fractional `font_id.size`.
+struct SizedFace<'a> {
+    font: &'a [u8],
+    index: u32,
+    metrics: FaceMetrics,
+    ppem: f32,
+    /// The egui font size that lays the face out at `ppem` pixels (egui's
+    /// per-face scale tweak included).
+    egui_size: f32,
+}
+
+/// The [`SizedFace`] egui lays `font_id` out with.
 fn with_face<R>(
     ctx: &egui::Context,
     font_id: &egui::FontId,
-    read: impl FnOnce(FaceMetrics, f32) -> R,
+    read: impl FnOnce(SizedFace<'_>) -> R,
 ) -> Option<R> {
     ctx.fonts(|fonts| {
         let definitions = fonts.definitions();
@@ -37,27 +52,126 @@ fn with_face<R>(
             .families
             .get(&font_id.family)
             .and_then(|faces| definitions.font_data.get(faces.first()?))?;
-        let metrics = face_metrics(&face.font, face.index)?;
-        Some(read(metrics, font_id.size * face.tweak.scale))
+        let ppem = (font_id.size * face.tweak.scale).round();
+        Some(read(SizedFace {
+            font: &face.font,
+            index: face.index,
+            metrics: face_metrics(&face.font, face.index)?,
+            ppem,
+            egui_size: ppem / face.tweak.scale,
+        }))
     })
 }
 
-/// `QFontMetrics::height`: the ascent plus the descent, each rounded up on
-/// its own as `font_metrics` gives them.
+/// `QFontMetrics::height`: the ascent plus the descent as `font_metrics`
+/// gives them.
 pub(crate) fn height(ctx: &egui::Context, font_id: &egui::FontId) -> f32 {
     let (ascent, descent) = font_metrics(ctx, font_id);
     ascent + descent
 }
 
 /// `QFontMetrics::horizontalAdvance(text)`, which is also
-/// `boundingRect(text).width()` for a single line: the shaped width with
-/// kerning, `qRound`ed. Qt's FreeType engine uses design metrics under
-/// every hint style, so the glyph advances are fractional and only their sum
-/// is rounded (half up).
+/// `boundingRect(text).width()` for a single line, at the whole-pixel size.
+/// Qt's FreeType engine uses design metrics under every hint style: each
+/// glyph's advance is truncated to FreeType's 26.6 fixed point, each kerning
+/// adjustment rounded to it, and only the sum is `qRound`ed. That fits all
+/// five strings of the 6 to 20 pt sweep. egui snaps its glyph positions to
+/// whole pixels, so the shaping is redone here.
 pub(crate) fn horizontal_advance(ctx: &egui::Context, font_id: &egui::FontId, text: &str) -> f32 {
-    let galley =
-        ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font_id.clone(), egui::Color32::BLACK));
-    q_round(galley.size().x)
+    q_round(natural_width(ctx, font_id, text).0)
+}
+
+/// `QFontMetrics::boundingRect(rect, flags, text).width()`, the width `QLabel`,
+/// `QPushButton` and `QCheckBox` size their text with: the float advance, plus
+/// how far the last glyph's pixel bitmap reaches past its rounded advance,
+/// `ceil`ed. Fits all 70 rows of the 7 to 14 pt label probe.
+pub(crate) fn text_width(ctx: &egui::Context, font_id: &egui::FontId, text: &str) -> f32 {
+    let (width, overhang) = natural_width(ctx, font_id, text);
+    (width + overhang).ceil()
+}
+
+/// The shaped width of `text` in pixels, and the overhang of its last glyph:
+/// `ceil(xMax)` of its outline minus its advance rounded, never negative.
+fn natural_width(ctx: &egui::Context, font_id: &egui::FontId, text: &str) -> (f32, f32) {
+    let shaped = with_face(ctx, font_id, |face| shaped(&face, text)).flatten();
+    match shaped {
+        Some(shaped) => (shaped.sixty_fourths as f32 / 64.0, shaped.overhang as f32),
+        None => {
+            let font_id = whole_ppem_font(ctx, font_id);
+            let galley =
+                ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font_id, egui::Color32::BLACK));
+            (galley.size().x, 0.0)
+        }
+    }
+}
+
+struct Shaped {
+    /// The width in 26.6 pixels.
+    sixty_fourths: f64,
+    /// See [`natural_width`].
+    overhang: f64,
+}
+
+/// `text` shaped at the face's ppem: the glyph advances shaped without kerning
+/// (truncated) plus the kerning shaping adds (rounded).
+fn shaped(face: &SizedFace<'_>, text: &str) -> Option<Shaped> {
+    use skrifa::MetadataProvider;
+    use skrifa::raw::TableProvider;
+    let font = skrifa::FontRef::from_index(face.font, face.index).ok()?;
+    let units_per_em = f64::from(font.head().ok()?.units_per_em());
+    let shaper_data = harfrust::ShaperData::new(&font);
+    let shaper = shaper_data.shaper(&font).build();
+    let shape = |features: &[harfrust::Feature]| {
+        let mut buffer = harfrust::UnicodeBuffer::new();
+        buffer.push_str(text);
+        buffer.guess_segment_properties();
+        shaper.shape(buffer, harfrust::ShapeOptions::new().features(features))
+    };
+    let no_kern = [harfrust::Feature::new(harfrust::Tag::new(b"kern"), 0, ..)];
+    let plain = shape(&no_kern);
+    let kerned = shape(&[]);
+    let scale = f64::from(face.ppem) * 64.0 / units_per_em;
+    let advances: Vec<f64> = plain
+        .glyph_positions()
+        .iter()
+        .map(|p| (f64::from(p.x_advance) * scale + 1e-4).floor())
+        .collect();
+    let sixty_fourths = advances.iter().sum::<f64>()
+        + plain
+            .glyph_positions()
+            .iter()
+            .zip(kerned.glyph_positions())
+            .map(|(plain, kerned)| {
+                (f64::from(kerned.x_advance - plain.x_advance) * scale + 0.5).floor()
+            })
+            .sum::<f64>();
+    let overhang = plain
+        .glyph_infos()
+        .last()
+        .zip(advances.last())
+        .and_then(|(info, advance)| {
+            let bounds = font
+                .glyph_metrics(
+                    skrifa::instance::Size::unscaled(),
+                    skrifa::instance::LocationRef::default(),
+                )
+                .bounds(skrifa::GlyphId::new(info.glyph_id))?;
+            let ink_right = (f64::from(bounds.x_max) * scale / 64.0 - 1e-6).ceil();
+            Some((ink_right - (advance / 64.0 + 0.5).floor()).max(0.0))
+        })
+        .unwrap_or(0.0);
+    Some(Shaped {
+        sixty_fourths,
+        overhang,
+    })
+}
+
+/// `font_id` at its whole ppem, for laying text out as Qt does.
+fn whole_ppem_font(ctx: &egui::Context, font_id: &egui::FontId) -> egui::FontId {
+    with_face(ctx, font_id, |face| {
+        egui::FontId::new(face.egui_size, font_id.family.clone())
+    })
+    .unwrap_or_else(|| font_id.clone())
 }
 
 /// `qRound`: halves go away from zero.
@@ -106,12 +220,11 @@ mod tests {
     use super::*;
 
     /// `QFontMetrics` ascent and descent of the face egui lays text out with,
-    /// each rounded up: egui's Ubuntu-Light (`hhea` 932 and -189 per 1000
+    /// each rounded at the whole ppem: egui's Ubuntu-Light (`hhea` 932 and -189 per 1000
     /// units) and Hack (`hhea` 1901 and -483 per 2048 units), neither flagged
-    /// `USE_TYPO_METRICS`. The height adds the two rounded values: Hack's
-    /// 11.14 and 2.83 at 12 px make 15, not 14.
+    /// `USE_TYPO_METRICS`. The height adds the two rounded values.
     #[test]
-    fn font_metrics_round_up_the_faces_line_metrics() {
+    fn font_metrics_round_the_faces_line_metrics() {
         use crate::test_util::HeadlessRun;
         let ctx = egui::Context::default();
         let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
@@ -126,7 +239,7 @@ mod tests {
             ] {
                 let em = font.size / units_per_em;
                 let metrics = font_metrics(ui.ctx(), &font);
-                let (ascent, descent) = ((ascent * em).ceil(), (descent * em).ceil());
+                let (ascent, descent) = ((ascent * em).round(), (descent * em).round());
                 assert_eq!(metrics, (ascent, descent), "{font:?}");
                 assert_eq!(height(ui.ctx(), &font), ascent + descent, "{font:?}");
                 // The face egui puts the baseline with.
@@ -135,13 +248,13 @@ mod tests {
                     face.styled_metrics(1.0, font.size, &Default::default())
                         .ascent
                 });
-                assert_eq!(metrics.0, laid_out.ceil(), "{font:?}");
+                assert_eq!(metrics.0, laid_out.round(), "{font:?}");
             }
         });
     }
 
-    /// A DejaVu Sans 12 px line is 12 + 3 high in Qt and egui starts its
-    /// glyphs 1 px above where Qt's baseline is.
+    /// A DejaVu Sans 12 px line is 11 + 3 high in Qt and egui starts its
+    /// glyphs on Qt's baseline.
     #[test]
     fn dejavu_ascent_descent_and_galley_shift() {
         use crate::test_util::HeadlessRun;
@@ -150,8 +263,8 @@ mod tests {
             let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
                 let font = crate::widget::plot_font::font_id(ui.ctx(), 12.0);
                 if font.family == crate::widget::plot_font::family() {
-                    assert_eq!(font_metrics(ui.ctx(), &font), (12.0, 3.0));
-                    assert_eq!(galley_shift(ui.ctx(), &font), 1.0);
+                    assert_eq!(font_metrics(ui.ctx(), &font), (11.0, 3.0));
+                    assert_eq!(galley_shift(ui.ctx(), &font), 0.0);
                 }
             });
         }
@@ -240,5 +353,344 @@ mod tests {
                 }
             });
         }
+    }
+
+    /// Noto Sans under Fusion at 96 dpi, swept offscreen from 6 to 20 pt in
+    /// half-point steps: every metric depends on the whole ppem alone
+    /// (`round(pt * 96 / 72)`). Columns: pt, ascent, descent, height,
+    /// maxWidth, and the horizontalAdvance of "100 ", "1000 ",
+    /// "Axes selection:", "Image index (Dim0):" and "Scale:".
+    #[test]
+    fn noto_sans_matches_qts_sweep_at_every_size() {
+        use crate::test_util::HeadlessRun;
+        const SWEEP: [(f32, f32, f32, f32, f32, [f32; 5]); 29] = [
+            (6.00, 9.0, 2.0, 11.0, 23.0, [16.0, 20.0, 55.0, 76.0, 21.0]),
+            (6.50, 10.0, 3.0, 13.0, 26.0, [18.0, 23.0, 62.0, 85.0, 24.0]),
+            (7.00, 10.0, 3.0, 13.0, 26.0, [18.0, 23.0, 62.0, 85.0, 24.0]),
+            (7.50, 11.0, 3.0, 14.0, 28.0, [20.0, 25.0, 69.0, 94.0, 27.0]),
+            (8.00, 12.0, 3.0, 15.0, 31.0, [22.0, 28.0, 76.0, 104.0, 29.0]),
+            (8.50, 12.0, 3.0, 15.0, 31.0, [22.0, 28.0, 76.0, 104.0, 29.0]),
+            (9.00, 13.0, 4.0, 17.0, 34.0, [24.0, 31.0, 83.0, 113.0, 32.0]),
+            (9.50, 14.0, 4.0, 18.0, 37.0, [26.0, 33.0, 90.0, 123.0, 35.0]),
+            (
+                10.00,
+                14.0,
+                4.0,
+                18.0,
+                37.0,
+                [26.0, 33.0, 90.0, 123.0, 35.0],
+            ),
+            (
+                10.50,
+                15.0,
+                4.0,
+                19.0,
+                40.0,
+                [28.0, 36.0, 97.0, 132.0, 37.0],
+            ),
+            (
+                11.00,
+                16.0,
+                4.0,
+                20.0,
+                43.0,
+                [30.0, 38.0, 103.0, 142.0, 40.0],
+            ),
+            (
+                11.50,
+                16.0,
+                4.0,
+                20.0,
+                43.0,
+                [30.0, 38.0, 103.0, 142.0, 40.0],
+            ),
+            (
+                12.00,
+                17.0,
+                5.0,
+                22.0,
+                45.0,
+                [32.0, 41.0, 110.0, 151.0, 43.0],
+            ),
+            (
+                12.50,
+                18.0,
+                5.0,
+                23.0,
+                48.0,
+                [34.0, 43.0, 117.0, 161.0, 46.0],
+            ),
+            (
+                13.00,
+                18.0,
+                5.0,
+                23.0,
+                48.0,
+                [34.0, 43.0, 117.0, 161.0, 46.0],
+            ),
+            (
+                13.50,
+                19.0,
+                5.0,
+                24.0,
+                51.0,
+                [36.0, 46.0, 124.0, 170.0, 48.0],
+            ),
+            (
+                14.00,
+                20.0,
+                6.0,
+                26.0,
+                54.0,
+                [38.0, 48.0, 131.0, 180.0, 51.0],
+            ),
+            (
+                14.50,
+                20.0,
+                6.0,
+                26.0,
+                54.0,
+                [38.0, 48.0, 131.0, 180.0, 51.0],
+            ),
+            (
+                15.00,
+                21.0,
+                6.0,
+                27.0,
+                57.0,
+                [40.0, 51.0, 138.0, 189.0, 54.0],
+            ),
+            (
+                15.50,
+                22.0,
+                6.0,
+                28.0,
+                60.0,
+                [41.0, 53.0, 145.0, 199.0, 56.0],
+            ),
+            (
+                16.00,
+                22.0,
+                6.0,
+                28.0,
+                60.0,
+                [41.0, 53.0, 145.0, 199.0, 56.0],
+            ),
+            (
+                16.50,
+                24.0,
+                6.0,
+                30.0,
+                62.0,
+                [43.0, 56.0, 152.0, 208.0, 59.0],
+            ),
+            (
+                17.00,
+                25.0,
+                7.0,
+                32.0,
+                65.0,
+                [45.0, 59.0, 159.0, 217.0, 62.0],
+            ),
+            (
+                17.50,
+                25.0,
+                7.0,
+                32.0,
+                65.0,
+                [45.0, 59.0, 159.0, 217.0, 62.0],
+            ),
+            (
+                18.00,
+                26.0,
+                7.0,
+                33.0,
+                68.0,
+                [47.0, 61.0, 166.0, 227.0, 64.0],
+            ),
+            (
+                18.50,
+                27.0,
+                7.0,
+                34.0,
+                71.0,
+                [49.0, 64.0, 173.0, 236.0, 67.0],
+            ),
+            (
+                19.00,
+                27.0,
+                7.0,
+                34.0,
+                71.0,
+                [49.0, 64.0, 173.0, 236.0, 67.0],
+            ),
+            (
+                19.50,
+                28.0,
+                8.0,
+                36.0,
+                74.0,
+                [51.0, 66.0, 179.0, 246.0, 70.0],
+            ),
+            (
+                20.00,
+                29.0,
+                8.0,
+                37.0,
+                77.0,
+                [53.0, 69.0, 186.0, 255.0, 72.0],
+            ),
+        ];
+        const TEXTS: [&str; 5] = [
+            "100 ",
+            "1000 ",
+            "Axes selection:",
+            "Image index (Dim0):",
+            "Scale:",
+        ];
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+            eprintln!("Noto Sans is not installed; skipped");
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data
+            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        defs.families
+            .insert(egui::FontFamily::Name("noto".into()), vec!["noto".into()]);
+        ctx.set_fonts(defs);
+        let mut wrong = Vec::new();
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+            for (pt, ascent, descent, h, max_width_px, advances) in SWEEP {
+                let font =
+                    egui::FontId::new(pt * 96.0 / 72.0, egui::FontFamily::Name("noto".into()));
+                let ctx = ui.ctx();
+                let got = (
+                    font_metrics(ctx, &font),
+                    height(ctx, &font),
+                    max_width(ctx, &font),
+                    TEXTS.map(|t| horizontal_advance(ctx, &font, t)),
+                );
+                if got != ((ascent, descent), h, max_width_px, advances) {
+                    wrong.push(format!(
+                        "{pt} pt: got {got:?}, Qt {:?}",
+                        ((ascent, descent), h, max_width_px, advances)
+                    ));
+                }
+            }
+        });
+        assert!(
+            wrong.is_empty(),
+            "{} sizes differ:\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
+    }
+
+    /// `QLabel`, `QPushButton` and `QCheckBox` size their text with
+    /// `boundingRect(rect, flags, text).width()`: `(pt, text, width)` in Noto
+    /// Sans at 96 dpi, probed over 10 strings at 7 to 14 pt.
+    #[test]
+    fn text_width_matches_qts_bounding_rect_in_noto_sans() {
+        use crate::test_util::HeadlessRun;
+        const ROWS: [(f32, &str, f32); 70] = [
+            (7.0, "ImageA: NA", 51.0),
+            (7.0, "ImageB: NA", 51.0),
+            (7.0, "Axes selection:", 62.0),
+            (7.0, "Image index (Dim0):", 85.0),
+            (7.0, "AV", 12.0),
+            (7.0, "To", 10.0),
+            (7.0, "Mask level:", 47.0),
+            (7.0, "Function", 37.0),
+            (7.0, "Background", 52.0),
+            (7.0, "Reduced chisq:", 64.0),
+            (8.0, "ImageA: NA", 63.0),
+            (8.0, "ImageB: NA", 63.0),
+            (8.0, "Axes selection:", 76.0),
+            (8.0, "Image index (Dim0):", 104.0),
+            (8.0, "AV", 14.0),
+            (8.0, "To", 12.0),
+            (8.0, "Mask level:", 57.0),
+            (8.0, "Function", 45.0),
+            (8.0, "Background", 63.0),
+            (8.0, "Reduced chisq:", 78.0),
+            (9.0, "ImageA: NA", 67.0),
+            (9.0, "ImageB: NA", 68.0),
+            (9.0, "Axes selection:", 83.0),
+            (9.0, "Image index (Dim0):", 114.0),
+            (9.0, "AV", 16.0),
+            (9.0, "To", 14.0),
+            (9.0, "Mask level:", 62.0),
+            (9.0, "Function", 49.0),
+            (9.0, "Background", 69.0),
+            (9.0, "Reduced chisq:", 85.0),
+            (10.0, "ImageA: NA", 74.0),
+            (10.0, "ImageB: NA", 74.0),
+            (10.0, "Axes selection:", 90.0),
+            (10.0, "Image index (Dim0):", 123.0),
+            (10.0, "AV", 16.0),
+            (10.0, "To", 15.0),
+            (10.0, "Mask level:", 67.0),
+            (10.0, "Function", 53.0),
+            (10.0, "Background", 74.0),
+            (10.0, "Reduced chisq:", 92.0),
+            (11.0, "ImageA: NA", 84.0),
+            (11.0, "ImageB: NA", 84.0),
+            (11.0, "Axes selection:", 104.0),
+            (11.0, "Image index (Dim0):", 142.0),
+            (11.0, "AV", 18.0),
+            (11.0, "To", 17.0),
+            (11.0, "Mask level:", 78.0),
+            (11.0, "Function", 62.0),
+            (11.0, "Background", 86.0),
+            (11.0, "Reduced chisq:", 106.0),
+            (12.0, "ImageA: NA", 91.0),
+            (12.0, "ImageB: NA", 91.0),
+            (12.0, "Axes selection:", 111.0),
+            (12.0, "Image index (Dim0):", 152.0),
+            (12.0, "AV", 20.0),
+            (12.0, "To", 18.0),
+            (12.0, "Mask level:", 83.0),
+            (12.0, "Function", 66.0),
+            (12.0, "Background", 91.0),
+            (12.0, "Reduced chisq:", 113.0),
+            (14.0, "ImageA: NA", 107.0),
+            (14.0, "ImageB: NA", 108.0),
+            (14.0, "Axes selection:", 132.0),
+            (14.0, "Image index (Dim0):", 180.0),
+            (14.0, "AV", 24.0),
+            (14.0, "To", 21.0),
+            (14.0, "Mask level:", 98.0),
+            (14.0, "Function", 78.0),
+            (14.0, "Background", 109.0),
+            (14.0, "Reduced chisq:", 134.0),
+        ];
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data
+            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        defs.families
+            .insert(egui::FontFamily::Name("noto".into()), vec!["noto".into()]);
+        ctx.set_fonts(defs);
+        let mut wrong = Vec::new();
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+            for (pt, text, width) in ROWS {
+                let font =
+                    egui::FontId::new(pt * 96.0 / 72.0, egui::FontFamily::Name("noto".into()));
+                let got = text_width(ui.ctx(), &font, text);
+                if got != width {
+                    wrong.push(format!("{pt} pt {text:?}: got {got}, Qt {width}"));
+                }
+            }
+        });
+        assert!(
+            wrong.is_empty(),
+            "{} rows differ:\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
     }
 }
