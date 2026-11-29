@@ -1151,6 +1151,7 @@ impl PrintPreview {
             .open(&mut open)
             .collapsible(false)
             .show(ui.ctx(), |ui| {
+                ui.style_mut().interaction.selectable_labels = false;
                 ui.label(text);
                 accepted = ui.button("OK").clicked();
             });
@@ -1782,6 +1783,24 @@ mod tests {
         );
         approx(r.width(), 140.0);
         approx(r.height(), 90.0);
+    }
+
+    #[test]
+    fn the_error_box_text_is_not_selectable() {
+        use egui_kittest::kittest::Queryable;
+        let mut preview = PrintPreview::new();
+        preview.error = Some("Printing problem".to_owned());
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, preview: &mut PrintPreview| preview.error_box_ui(ui),
+            preview,
+        );
+        h.run();
+        h.get_by_label("Printing problem").hover();
+        h.run();
+        assert_eq!(
+            h.output().platform_output.cursor_icon,
+            egui::CursorIcon::Default
+        );
     }
 
     #[test]

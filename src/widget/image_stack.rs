@@ -920,6 +920,7 @@ fn play_option(
     (up_label, down_label): (&str, &str),
 ) {
     ui.horizontal(|ui| {
+        ui.style_mut().interaction.selectable_labels = false;
         let caption = ui.label(caption).on_hover_text(tooltip).id;
         let spec = SpinSpec {
             range: 1..=1_000_000,
@@ -2396,6 +2397,38 @@ mod tests {
         h.get_by_label("outside").click();
         h.run();
         assert!(h.query_by_label("FPS:").is_none(), "after a click outside");
+    }
+
+    #[test]
+    fn the_play_option_captions_are_not_selectable() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, play: &mut PlayState| {
+                let _ = navigation_toolbar_ui(ui, 0, 3, play);
+            },
+            PlayState::default(),
+        );
+        h.run();
+        h.get_by_label("Play options").click();
+        h.run_steps(2);
+        // By its text: the label query finds the spin box it names.
+        let caption = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) if t.galley.job.text == "Step:" => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("the Step: caption");
+        h.hover_at(caption);
+        h.run();
+        assert_eq!(
+            h.output().platform_output.cursor_icon,
+            egui::CursorIcon::Default
+        );
     }
 
     /// silx `_SliderPlayWidgetAction`: a `QSpinBox` of range 1..1000000

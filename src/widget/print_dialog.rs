@@ -250,6 +250,7 @@ impl PrintDialog {
 
         let title = self.title.clone();
         let signals = crate::widget::detached::show_detached(ctx, id, &title, size, pos, |ui| {
+            ui.style_mut().interaction.selectable_labels = false;
             if escape_rejects(ui) {
                 self.open = false;
             }
@@ -416,6 +417,7 @@ impl PrintGeometryDialog {
 
     /// The dialog's fields and buttons; the choice made this frame.
     fn ui(&mut self, ui: &mut egui::Ui) -> Option<PrintGeometryAction> {
+        ui.style_mut().interaction.selectable_labels = false;
         let rejected = escape_rejects(ui);
         ui.vertical_centered(|ui| ui.label("Units"));
         ui.horizontal(|ui| {
@@ -637,6 +639,7 @@ impl PrintPreviewToolButton {
                 .open(&mut open)
                 .collapsible(false)
                 .show(ui.ctx(), |ui| {
+                    ui.style_mut().interaction.selectable_labels = false;
                     ui.label(text);
                     if ui.button("OK").clicked() {
                         self.warning = None;
@@ -815,6 +818,38 @@ mod tests {
         h.get_by_label("Keep screen aspect ratio").click();
         h.run();
         assert_eq!(shown(&h, 3), "0.9");
+    }
+
+    #[test]
+    fn geometry_dialog_labels_are_not_selectable() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = geometry_harness();
+        h.get_by_label("Width:").hover();
+        h.run();
+        assert_eq!(
+            h.output().platform_output.cursor_icon,
+            egui::CursorIcon::Default
+        );
+    }
+
+    #[test]
+    fn print_dialog_labels_are_not_selectable() {
+        use egui_kittest::kittest::Queryable;
+        let mut d = PrintDialog::new();
+        d.open = true;
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, d: &mut PrintDialog| {
+                d.show(ui.ctx());
+            },
+            d,
+        );
+        h.run();
+        h.get_by_label("No printers found").hover();
+        h.run();
+        assert_eq!(
+            h.output().platform_output.cursor_icon,
+            egui::CursorIcon::Default
+        );
     }
 
     /// silx `setPrintGeometry` replaces the fields' text, whatever was typed

@@ -299,6 +299,8 @@ impl PositionInfo {
         ui.scope(|ui| {
             ui.spacing_mut().interact_size.y = row_height;
             ui.horizontal_top(|ui| {
+                // A `QLabel` takes no selection; the values opt back in.
+                ui.style_mut().interaction.selectable_labels = false;
                 // QHBoxLayout's default spacing between the labels.
                 ui.spacing_mut().item_spacing.x = LAYOUT_SPACING;
                 let values = self.values(cursor);
@@ -349,7 +351,7 @@ impl PositionInfo {
                             value = value.color(egui::Color32::RED);
                         }
                         // Elided with the full text as the tooltip.
-                        ui.add(egui::Label::new(value).truncate());
+                        ui.add(egui::Label::new(value).truncate().selectable(true));
                     });
                 }
             });
@@ -761,6 +763,37 @@ mod tests {
         let (used, elided) = shown(160.0);
         assert!(used <= 144.0, "row width {used}");
         assert_eq!(elided, ["-1.234567e-08"]);
+    }
+
+    /// silx names are plain `QLabel`s; only the values are
+    /// `TextSelectableByMouse` (`_PositionInfoLabel`).
+    #[test]
+    fn only_the_values_are_selectable() {
+        let info = PositionInfo::with_xy();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 40.0))
+            .build_ui(move |ui| {
+                info.ui(ui, Some([2.0, 3.0]));
+            });
+        h.run();
+        let mut cursor_over = |wanted: &str| {
+            let at = h
+                .output()
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(t) if t.galley.job.text.starts_with(wanted) => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .expect(wanted);
+            h.hover_at(at);
+            h.run();
+            h.output().platform_output.cursor_icon
+        };
+        assert_eq!(cursor_over("X:"), egui::CursorIcon::Default);
+        assert_eq!(cursor_over("3"), egui::CursorIcon::Text);
     }
 
     /// `qGeomCalc` below the size hints (qlayoutengine.cpp:160-185): equal
