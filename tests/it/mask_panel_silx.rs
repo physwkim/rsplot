@@ -603,7 +603,9 @@ fn level_and_display_rows_follow_silx_offsets() {
         .unwrap()
         .rect();
     let x = spin.min.x as u32 + 3;
-    let rows: Vec<u32> = (60..img.height())
+    // Only below the toolbar: its disabled buttons draw the same edge colour.
+    let buttons_bottom = h.get_by_label("Load mask from file").rect().max.y as u32;
+    let rows: Vec<u32> = (buttons_bottom..img.height())
         .filter(|&y| img.get_pixel(x, y).0[..3] == outline)
         .collect();
     let (spin_top, spin_bottom) = (rows[0], rows[1]);
@@ -619,7 +621,6 @@ fn level_and_display_rows_follow_silx_offsets() {
             i32::from(p[2]) - i32::from(p[0]) > 60
         })
         .unwrap_or_else(|| panic!("{rows:?} {slider:?} {sx} {spin:?}"));
-    let buttons_bottom = h.get_by_label("Load mask from file").rect().max.y as u32;
     assert_eq!(spin_bottom - spin_top, 23, "{rows:?}");
     assert_eq!(
         (spin_top - buttons_bottom, groove - spin_bottom),
