@@ -1306,6 +1306,21 @@ pub(crate) fn row_header_shapes(bg: Color32, section: Rect) -> Vec<egui::Shape> 
 
 /// Thickness of a Fusion scroll bar and of its end buttons.
 const SCROLL_BAR: f32 = 14.0;
+
+/// The 14 pixels across a Fusion scroll bar's slider (window 239), read off a
+/// Qt 6.12 offscreen `QScrollBar` render: the outline line at each end, the
+/// body line next to it, and every other body line. Qt's gradient fill,
+/// the `innerContrastLine` highlight (the 254 column) and the alpha outline
+/// are flat per line, so the slider is drawn as one strip per column.
+const SLIDER_OUTLINE: [u8; 14] = [
+    185, 191, 192, 192, 192, 192, 191, 191, 191, 191, 191, 190, 190, 192,
+];
+const SLIDER_EDGE: [u8; 14] = [
+    186, 254, 253, 252, 251, 251, 250, 248, 247, 246, 245, 244, 244, 207,
+];
+const SLIDER_BODY: [u8; 14] = [
+    186, 254, 253, 252, 251, 250, 249, 247, 246, 245, 244, 243, 242, 219,
+];
 /// Pixels a click on a scroll bar's end button scrolls (Qt `singleStep`).
 const SCROLL_STEP: f32 = 20.0;
 
@@ -1631,25 +1646,34 @@ fn scroll_bar(
     let groove = track.rect;
     ui.painter().rect_filled(groove, 0.0, scaled(bg, 230, 239));
     if max > 0.0 {
-        // Fusion strokes `drawRect(slider.adjusted(-1, 0, 0, -1))`
-        // (`qfusionstyle.cpp:2186`): the far outline line is one column past
-        // the slider, under the end button at the largest offset.
-        let handle = span(
-            SCROLL_BAR + handle_at,
-            SCROLL_BAR + handle_at + handle_len + 1.0,
-        );
-        ui.painter().add(vertical_gradient_along(
-            handle.shrink(1.0),
-            horizontal,
-            scaled(bg, 254, 239),
-            scaled(bg, 242, 239),
-        ));
-        ui.painter().rect_stroke(
-            handle,
-            0.0,
-            egui::Stroke::new(1.0, scaled(bg, 184, 239)),
-            egui::StrokeKind::Inside,
-        );
+        // `CC_ScrollBar` (`qfusionstyle.cpp:2186`) strokes the slider's outline
+        // one line before its start and one past its end, so the slider is
+        // `handle_len + 2` lines; the end buttons, drawn after, cover the part
+        // that reaches into them.
+        let top = SCROLL_BAR + handle_at - 1.0;
+        let last = top + handle_len + 1.0;
+        for (t, ((outline, edge), body)) in SLIDER_OUTLINE
+            .iter()
+            .zip(SLIDER_EDGE)
+            .zip(SLIDER_BODY)
+            .enumerate()
+        {
+            let strip = |from: f32, to: f32, v: u8| {
+                let r = span(from, to);
+                let r = if horizontal {
+                    Rect::from_min_size(r.min + vec2(0.0, t as f32), vec2(r.width(), 1.0))
+                } else {
+                    Rect::from_min_size(r.min + vec2(t as f32, 0.0), vec2(1.0, r.height()))
+                };
+                ui.painter()
+                    .rect_filled(r, 0.0, scaled(bg, u32::from(v), 239));
+            };
+            strip(top, top + 1.0, *outline);
+            strip(top + 1.0, top + 2.0, edge);
+            strip(top + 2.0, last - 1.0, body);
+            strip(last - 1.0, last, edge);
+            strip(last, last + 1.0, *outline);
+        }
     }
     arrow(ui, 0.0, SCROLL_BAR, -1.0);
     arrow(ui, length - SCROLL_BAR, length, 1.0);
@@ -2575,6 +2599,74 @@ mod tests {
         assert_eq!(scroll.first_at(0.0), 0);
     }
 
+    /// The slider of a Fusion `QScrollBar` (range 60, page 40, value 10, 100
+    /// long, window 239), read off a Qt 6.12 offscreen render: its outline sits
+    /// one line before the slider start (14 + 7) and one past its end (28
+    /// long), with the 254 highlight column and a flat body between.
+    #[test]
+    fn a_scroll_bar_slider_has_qts_pixels() {
+        const OUTLINE: [u8; 14] = [
+            185, 191, 192, 192, 192, 192, 191, 191, 191, 191, 191, 190, 190, 192,
+        ];
+        const EDGE: [u8; 14] = [
+            186, 254, 253, 252, 251, 251, 250, 248, 247, 246, 245, 244, 244, 207,
+        ];
+        const BODY: [u8; 14] = [
+            186, 254, 253, 252, 251, 250, 249, 247, 246, 245, 244, 243, 242, 219,
+        ];
+        for horizontal in [false, true] {
+            let ctx = Context::default();
+            let mut vis = egui::Visuals::light();
+            vis.panel_fill = Color32::from_gray(239);
+            ctx.set_visuals(vis);
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 300.0))),
+                ..Default::default()
+            };
+            let size = if horizontal {
+                vec2(100.0, 14.0)
+            } else {
+                vec2(14.0, 100.0)
+            };
+            let bar = Rect::from_min_size(pos2(50.0, 50.0), size);
+            let mut out = ctx.run_ui(input, |ui| {
+                scroll_bar(ui, bar, horizontal, (10.0, 60.0, 40.0, 100.0), 1.0);
+            });
+            out.textures_delta.clear();
+            let at = |along: f32, t: usize| {
+                let p = if horizontal {
+                    pos2(bar.min.x + along + 0.5, bar.min.y + t as f32 + 0.5)
+                } else {
+                    pos2(bar.min.x + t as f32 + 0.5, bar.min.y + along + 0.5)
+                };
+                out.shapes
+                    .iter()
+                    .rev()
+                    .find_map(|c| match &c.shape {
+                        egui::Shape::Rect(r)
+                            if r.rect.contains(p) && r.fill != Color32::TRANSPARENT =>
+                        {
+                            Some(r.fill.r())
+                        }
+                        _ => None,
+                    })
+                    .expect("a painted pixel")
+            };
+            for (along, expect) in [
+                (20.0, OUTLINE),
+                (21.0, EDGE),
+                (22.0, BODY),
+                (35.0, BODY),
+                (47.0, BODY),
+                (48.0, EDGE),
+                (49.0, OUTLINE),
+            ] {
+                let got: Vec<u8> = (0..14).map(|t| at(along, t)).collect();
+                assert_eq!(got, expect, "horizontal {horizontal}, line {along}");
+            }
+        }
+    }
+
     /// The thumb of a per-column bar is `page / (range + page)` of the track.
     #[test]
     fn a_per_column_scroll_bar_draws_a_thumb_of_page_over_count() {
@@ -2595,27 +2687,28 @@ mod tests {
                 });
             });
             out.textures_delta.clear();
-            thumb = out
+            // The two outline lines of the slider's 192 column.
+            let lines: Vec<Rect> = out
                 .shapes
                 .iter()
                 .filter_map(|c| match &c.shape {
                     egui::Shape::Rect(r)
-                        if r.stroke.color == scaled(Color32::from_gray(239), 184, 239)
-                            && r.rect.height() == SCROLL_BAR =>
+                        if r.fill == scaled(Color32::from_gray(239), 192, 239)
+                            && r.rect.width() == 1.0 =>
                     {
-                        Some(r.rect.width())
+                        Some(r.rect)
                     }
                     _ => None,
                 })
-                .next()
-                .unwrap_or(0.0);
+                .collect();
+            thumb = lines.iter().map(|r| r.max.x).fold(0.0, f32::max)
+                - lines.iter().map(|r| r.min.x).fold(f32::MAX, f32::min);
         }
-        // Track: 403 px frame less two 14 px buttons. Fusion strokes the slider
-        // `drawRect(slider.adjusted(-1, 0, 0, -1))`, whose right line is one
-        // column past the slider (`qfusionstyle.cpp:2186`): silx's outline
-        // spans the slider's length plus one.
+        // Track: 403 px frame less two 14 px buttons. Fusion outlines the slider
+        // one line before it and one past it (`qfusionstyle.cpp:2186`): silx's
+        // outline spans the slider's length plus two.
         let track = 403.0 - 28.0;
-        assert_eq!(thumb, (track * 4.0 / 7.0_f32).floor() + 1.0, "{thumb}");
+        assert_eq!(thumb, (track * 4.0 / 7.0_f32).floor() + 2.0, "{thumb}");
     }
 
     /// Qt's `ScrollBarAsNeeded`: no bar for content that fits, and only the
