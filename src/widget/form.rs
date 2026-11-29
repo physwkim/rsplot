@@ -90,13 +90,23 @@ pub fn line_edit_text_top(height: f32, font_height: f32) -> f32 {
 }
 
 /// `QSpinBox::sizeHint` width: the wider advance of the range's minimum and
-/// maximum text, each followed by a space, plus 24 px (2 cursor, 16 buttons,
-/// 2 x 3 `PM_SpinBoxFrameWidth`).
+/// maximum text, each followed by a space, plus 2 cursor px
+/// (qabstractspinbox.cpp:871-885), 2 x 3 `PM_SpinBoxFrameWidth` and the
+/// buttons, which `QCommonStyle` widens past 16 px with the box
+/// (qcommonstyle.cpp:5013-5018).
 pub fn spin_box_width(ctx: &egui::Context, font: &egui::FontId, min: &str, max: &str) -> f32 {
     let advance = |text: &str| {
         crate::widget::qt_font_metrics::horizontal_advance(ctx, font, &format!("{text} "))
     };
-    advance(min).max(advance(max)) + 24.0
+    let framed = advance(min).max(advance(max)) + 2.0 + 6.0;
+    // The framed height, before Fusion's CT_SpinBox takes 3 px off it.
+    let framed_height = spin_box_height(font_height(ctx, font)) + 3.0;
+    let button_height = ((framed_height / 2.0).floor() - 3.0).max(8.0);
+    let buttons = (button_height * 8.0 / 5.0)
+        .floor()
+        .min((framed / 3.0).floor())
+        .max(16.0);
+    framed + buttons
 }
 
 /// `QSpinBox::sizeHint` height: one px more than a line edit's.
@@ -593,20 +603,25 @@ mod tests {
             .insert(egui::FontFamily::Name("noto".into()), vec!["noto".into()]);
         ctx.set_fonts(defs);
         let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
-            // Qt's `fm.height()` is 14, 17, 20 and 26 at these sizes.
-            for (pt, width, font_height, height) in [
-                (7.0, 42.0, 14.0, 23.0),
-                (9.0, 48.0, 17.0, 26.0),
-                (11.0, 54.0, 20.0, 29.0),
-                (14.0, 62.0, 26.0, 35.0),
+            // Qt's `fm.height()` is 14, 17, 20 and 26 at these sizes, and its
+            // Fusion `QSpinBox::sizeHint` width is as listed for the ranges
+            // 0..100, 1..1000, 0..1000000 and 0..99999999.
+            for (pt, widths, font_height, height) in [
+                (7.0, [42.0, 47.0, 62.0, 67.0], 14.0, 23.0),
+                (9.0, [48.0, 55.0, 76.0, 83.0], 17.0, 26.0),
+                (11.0, [54.0, 62.0, 92.0, 101.0], 20.0, 29.0),
+                (14.0, [62.0, 74.0, 114.0, 125.0], 26.0, 35.0),
             ] {
                 let font =
                     egui::FontId::new(pt * 96.0 / 72.0, egui::FontFamily::Name("noto".into()));
-                assert_eq!(
-                    spin_box_width(ui.ctx(), &font, "0", "100"),
-                    width,
-                    "{pt} pt"
-                );
+                let ranges = [
+                    ("0", "100"),
+                    ("1", "1000"),
+                    ("0", "1000000"),
+                    ("0", "99999999"),
+                ];
+                let got = ranges.map(|(min, max)| spin_box_width(ui.ctx(), &font, min, max));
+                assert_eq!(got, widths, "{pt} pt");
                 assert_eq!(spin_box_height(font_height), height, "{pt} pt");
             }
         });
