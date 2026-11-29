@@ -399,11 +399,12 @@ impl ColorBarWidget {
     }
 
     /// The gradient rect inside `bar_rect`: inset by [`TEXT_MARGIN`] at both
-    /// ends of the value axis and one pixel short of the far end, as silx
-    /// `_ColorScale.paintEvent` draws `QRect(0, margin, w - 1, h - 2*margin - 1)`.
+    /// ends of the value axis. silx `_ColorScale.paintEvent` draws
+    /// `QRect(0, margin, w - 1, h - 2*margin - 1)` with a 1 px pen, which
+    /// covers its far edge too, so the outline ends on the inset.
     fn gradient_rect(&self, bar_rect: Rect) -> Rect {
         let lead = TEXT_MARGIN;
-        let trail = TEXT_MARGIN + 1.0;
+        let trail = TEXT_MARGIN;
         match self.orientation {
             ColorBarOrientation::Vertical => Rect::from_min_max(
                 pos2(bar_rect.left(), bar_rect.top() + lead),
@@ -1110,9 +1111,11 @@ mod tests {
     #[test]
     fn the_scale_starts_below_the_end_label_row() {
         // ColorBarWidget y=39 h=464, margins 9; _ColorScale y=65 h=412 (a 17 px
-        // label row above and below); gradient (0, 5, w-1, h-11): y 70..471.
+        // label row above and below); drawRect(0, 5, w-1, h-11) with a 1 px pen
+        // covers rows 70..=471 (the capture's last black row), so the outline
+        // rect ends at 472.
         let r = qt_column_outline();
-        assert_eq!((r.top(), r.bottom()), (70.0 - 39.0, 471.0 - 39.0));
+        assert_eq!((r.top(), r.bottom()), (70.0 - 39.0, 472.0 - 39.0));
     }
 
     #[test]
@@ -1443,12 +1446,13 @@ mod tests {
 
     #[test]
     fn gradient_rect_is_inset_by_the_text_margin() {
-        // `_ColorScale.paintEvent`: QRect(0, margin, w - 1, h - 2*margin - 1).
+        // `_ColorScale.paintEvent`: QRect(0, margin, w - 1, h - 2*margin - 1)
+        // drawn with a 1 px pen, which covers one pixel past that rect.
         let w = ColorBarWidget::new(Colormap::viridis(0.0, 1.0));
         let bar = Rect::from_min_max(pos2(10.0, 20.0), pos2(35.0, 220.0));
         let g = w.gradient_rect(bar);
         assert_eq!(g.top(), 25.0);
-        assert_eq!(g.bottom(), 25.0 + 200.0 - 2.0 * 5.0 - 1.0);
+        assert_eq!(g.bottom(), 25.0 + 200.0 - 2.0 * 5.0);
         assert_eq!((g.left(), g.right()), (10.0, 35.0));
     }
 
