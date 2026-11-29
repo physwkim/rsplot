@@ -30,6 +30,7 @@ mod cosmetic_stroker;
 mod fusion_paint;
 mod gray_raster;
 mod qstroker;
+mod svg_filter;
 mod svg_paint;
 
 use std::sync::Arc;
@@ -3410,6 +3411,39 @@ mod tests {
             row,
             [
                 0, 0, 2, 117, 249, 219, 130, 91, 94, 140, 231, 239, 91, 0, 0, 0
+            ]
+        );
+    }
+
+    /// `QSvgRenderer`'s rows through the shadows' `feGaussianBlur`: three box
+    /// blurs of a whole-pixel width, none at all for a width of one.
+    #[test]
+    fn a_blurred_shadow_matches_qt_to_the_grey_level() {
+        let row = |name, px: usize, y: usize| -> Vec<u8> {
+            let img =
+                rasterize(name, px as u32, false, IconMode::Normal, BG, icon_options()).unwrap();
+            img.pixels[y * px..][..px].iter().map(|p| p.a()).collect()
+        };
+        // Width one: the shadow stays hidden under the arrow.
+        assert_eq!(
+            row("crosshair", 24, 10),
+            [
+                0, 0, 0, 0, 252, 255, 255, 255, 255, 255, 255, 252, 115, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0
+            ]
+        );
+        // Wider boxes, the second under a half-opaque node.
+        assert_eq!(
+            row("edit-copy", 24, 18),
+            [
+                0, 0, 8, 41, 64, 103, 147, 188, 243, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+                255, 255, 255, 255, 24, 0
+            ]
+        );
+        assert_eq!(
+            row("document-open", 24, 23),
+            [
+                0, 0, 2, 4, 8, 13, 17, 21, 23, 23, 21, 19, 17, 15, 13, 11, 9, 7, 5, 3, 2, 1, 0, 0
             ]
         );
     }

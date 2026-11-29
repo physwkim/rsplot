@@ -1,6 +1,7 @@
 //! Paints a `usvg` tree as Qt's raster engine paints the shapes qtsvg hands it.
-//! Groups that need a layer of their own (filter, clip, mask, blend mode) and
-//! embedded images stay with resvg.
+//! Blurred groups go through [`svg_filter`]; other groups that need a layer of
+//! their own (filter, clip, mask, blend mode) and embedded images stay with
+//! resvg.
 
 use resvg::tiny_skia::{self, Pixmap, PremultipliedColorU8, Transform};
 use resvg::usvg;
@@ -8,6 +9,7 @@ use resvg::usvg;
 use super::cosmetic_stroker::{self, Element};
 use super::gray_raster::{self, Segment};
 use super::qstroker::{self, Cap, Join, Pen};
+use super::svg_filter;
 
 /// Paint `tree` onto `canvas`, scaled by `scale`.
 pub(super) fn paint(tree: &usvg::Tree, scale: f32, canvas: &mut Pixmap) {
@@ -20,7 +22,7 @@ pub(super) fn paint(tree: &usvg::Tree, scale: f32, canvas: &mut Pixmap) {
 }
 
 /// qtsvg has no group layers: a group's opacity multiplies into each shape.
-fn group(parent: &usvg::Group, ts: Transform, opacity: f32, canvas: &mut Pixmap) {
+pub(super) fn group(parent: &usvg::Group, ts: Transform, opacity: f32, canvas: &mut Pixmap) {
     for node in parent.children() {
         match node {
             usvg::Node::Group(g) => {
@@ -29,7 +31,9 @@ fn group(parent: &usvg::Group, ts: Transform, opacity: f32, canvas: &mut Pixmap)
                     || g.mask().is_some()
                     || g.blend_mode() != usvg::BlendMode::Normal;
                 if layered {
-                    delegate(node, ts, opacity, canvas);
+                    if !svg_filter::paint(g, ts, opacity, canvas) {
+                        delegate(node, ts, opacity, canvas);
+                    }
                 } else {
                     let opacity = opacity * g.opacity().get();
                     group(g, ts.pre_concat(g.transform()), opacity, canvas);
@@ -359,12 +363,12 @@ impl Source {
     }
 }
 
-fn rgba(p: PremultipliedColorU8) -> [u8; 4] {
+pub(super) fn rgba(p: PremultipliedColorU8) -> [u8; 4] {
     [p.red(), p.green(), p.blue(), p.alpha()]
 }
 
 /// Qt's `BYTE_MUL`.
-fn byte_mul(color: [u8; 4], alpha: u32) -> [u8; 4] {
+pub(super) fn byte_mul(color: [u8; 4], alpha: u32) -> [u8; 4] {
     color.map(|c| {
         let t = u32::from(c) * alpha;
         ((t + (t >> 8) + 0x80) >> 8) as u8
@@ -372,7 +376,7 @@ fn byte_mul(color: [u8; 4], alpha: u32) -> [u8; 4] {
 }
 
 /// Premultiplied source-over.
-fn blend(pixel: &mut PremultipliedColorU8, src: [u8; 4]) {
+pub(super) fn blend(pixel: &mut PremultipliedColorU8, src: [u8; 4]) {
     let under = byte_mul(rgba(*pixel), 255 - u32::from(src[3]));
     let [r, g, b, a] = std::array::from_fn(|i| src[i].saturating_add(under[i]));
     if let Some(p) = PremultipliedColorU8::from_rgba(r.min(a), g.min(a), b.min(a), a) {
