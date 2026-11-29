@@ -112,7 +112,8 @@ fn the_slider_is_fusions_white_handle_on_an_outlined_groove() {
     );
     let x = r.max.x - 20.0;
     assert_eq!(pixel!(img, x, r.min.y + 5.0), darker(171), "groove outline");
-    assert_eq!(pixel!(img, x, r.min.y + 7.0), darker(217), "groove fill");
+    // The fill follows Button (egui dark: 60), not the panel: Fusion's 64 for it.
+    assert_eq!(pixel!(img, x, r.min.y + 7.0), [64; 3], "groove fill");
     assert_eq!(
         pixel!(img, x, r.min.y + 4.0),
         darker(239),
