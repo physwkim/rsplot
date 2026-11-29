@@ -744,3 +744,16 @@ fn the_histogram_starts_7_px_below_the_form_rows() {
         .expect("histogram plot");
     assert_eq!(plot.y0 - nan.y1, 7.0, "{nan:?} {plot:?}");
 }
+
+/// The rows under the Scale row follow from Qt's hints and the 6 px spacing
+/// (qtgeom, from the Autoscale button at y=360): the percentile widget is 44
+/// high (9 px margins around the 26 px spin box), so "Fixed scale on:" (a
+/// 17 px row) is centred 89.5 below it and the button box 104 below it.
+#[test]
+fn the_rows_under_the_scale_row_follow_the_widget_heights() {
+    let h = open_dialog();
+    let top = bounds(&h, "Autoscale").y0;
+    let fixed = bounds(&h, "Fixed scale on:");
+    assert_eq!((fixed.y0 + fixed.y1) / 2.0 - top, 89.5, "{fixed:?}");
+    assert_eq!(bounds(&h, "Reset").y0 - top, 104.0);
+}
