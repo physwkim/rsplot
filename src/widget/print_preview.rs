@@ -169,7 +169,8 @@ fn selection_outline(r: Rect, pixels_per_point: f32) -> egui::Shape {
     let round = |v: i32| (v + 32) >> 6;
     let (xs, ys) = (round(l)..round(right), round(t)..round(bottom));
     // Each side's pixels in drawing order, with the step between them.
-    let sides: [(Vec<(i32, i32)>, (i32, i32)); 4] = [
+    type Side = (Vec<(i32, i32)>, (i32, i32));
+    let sides: [Side; 4] = [
         (xs.clone().map(|x| (x, floor(t))).collect(), (1, 0)),
         (ys.clone().map(|y| (floor(right), y)).collect(), (0, 1)),
         (xs.rev().map(|x| (x, floor(bottom))).collect(), (-1, 0)),
