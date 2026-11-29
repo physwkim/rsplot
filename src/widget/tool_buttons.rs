@@ -48,7 +48,8 @@ impl Default for ProfileToolButton {
 }
 
 impl ProfileToolButton {
-    /// silx `menu.setTitle("Select profile dimension")`.
+    /// silx `menu.setTitle("Select profile dimension")`; the popup does not
+    /// draw it.
     pub const MENU_TITLE: &'static str = "Select profile dimension";
 
     /// A 1D-profile button (the silx default).
@@ -113,10 +114,9 @@ impl ProfileToolButton {
         }
     }
 
-    /// silx's menu: a titled, checkable action per dimension, each with its icon.
+    /// silx's menu: a checkable action per dimension, each with its icon.
     fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<u8> {
         let mut changed = None;
-        ui.label(Self::MENU_TITLE);
         for dim in [1u8, 2u8] {
             let clicked = ui
                 .horizontal(|ui| {
@@ -1062,6 +1062,34 @@ mod tests {
                 if *s > SymbolToolButton::MIN_SIZE && s.fract() == 0.0),
             "one change on release: {changes:?}"
         );
+    }
+
+    /// The button `ui` draws, with its menu open (`face` is the button's
+    /// tooltip).
+    fn open_menu<'a>(face: &str, ui: impl FnMut(&mut egui::Ui) + 'a) -> egui_kittest::Harness<'a> {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(400.0, 500.0))
+            .build_ui(ui);
+        h.get_by_label(face).click();
+        h.run();
+        h
+    }
+
+    /// A `QMenu` popped up from its button draws its actions only; its title
+    /// names it where it is a submenu (silx PlotToolButtons.py:507).
+    #[test]
+    fn the_profile_dimension_menu_shows_no_title() {
+        use egui_kittest::kittest::Queryable;
+        let mut b = ProfileToolButton::new();
+        let h = open_menu(ProfileToolButton::state_tooltip(1), move |ui| {
+            b.ui(ui);
+        });
+        assert!(
+            h.query_by_label(ProfileToolButton::action_label(2))
+                .is_some()
+        );
+        assert!(h.query_by_label(ProfileToolButton::MENU_TITLE).is_none());
     }
 
     #[test]
