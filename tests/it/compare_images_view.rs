@@ -117,3 +117,66 @@ fn only_new_images_reset_the_zoom() {
     harness.step();
     assert_eq!(view_of(&app), zoomed, "auto reset zoom off");
 }
+
+fn opaque(pixels: &[[u8; 4]]) -> usize {
+    pixels.iter().filter(|p| p[3] == 255).count()
+}
+
+/// A missing image is empty, not black (CompareImages.py:536-547): a split
+/// shows image B alone, and the range is the present image's
+/// (tools/compare/core.py:166-183).
+#[test]
+fn image_b_alone_is_shown_and_sets_the_range() {
+    let b: Vec<f32> = (0..64).map(|i| 100.0 + i as f32).collect();
+    let (app, mut harness) = harness_with(|v| {
+        v.set_image2((8, 8), &b).unwrap();
+    });
+    assert!(app.borrow().has_composite());
+    let (pixels, w, h) = app.borrow().displayed_rgba();
+    assert_eq!((w, h, opaque(&pixels)), (8, 8, 64));
+    // The gray autoscale spans 100..163, with no zero pulling it down.
+    assert_eq!(pixels[0], [0, 0, 0, 255]);
+    assert_eq!(pixels[63], [255, 255, 255, 255]);
+
+    app.borrow_mut().set_mode(CompareMode::RedBlueGray);
+    harness.step();
+    let (pixels, ..) = app.borrow().displayed_rgba();
+    assert_eq!(
+        pixels[63],
+        [0, 127, 255, 255],
+        "missing A is zero intensity"
+    );
+
+    app.borrow_mut().set_mode(CompareMode::OnlyA);
+    harness.step();
+    assert_eq!(opaque(&app.borrow().displayed_rgba().0), 0);
+}
+
+/// With A alone the half left of the separator shows it and the rest is
+/// empty (CompareImages.py:422-433); A − B is A itself (:766-769).
+#[test]
+fn image_a_alone_leaves_the_b_half_empty() {
+    let a: Vec<f32> = (0..64).map(|i| 100.0 + i as f32).collect();
+    let (app, mut harness) = harness_with(|v| {
+        v.set_image1((8, 8), &a).unwrap();
+    });
+    let (pixels, ..) = app.borrow().displayed_rgba();
+    assert_eq!(opaque(&pixels), 32);
+    assert_eq!(pixels[3][3], 255);
+    assert_eq!(pixels[4][3], 0);
+
+    app.borrow_mut().set_mode(CompareMode::Subtract);
+    harness.step();
+    assert_eq!(opaque(&app.borrow().displayed_rgba().0), 64);
+}
+
+/// silx aligns only when both images exist (CompareImages.py:536-547), so
+/// AUTO with one image is not a failed registration.
+#[test]
+fn auto_alignment_survives_a_single_image() {
+    let (app, _harness) = harness_with(|v| {
+        v.set_alignment(CompareAlignment::Auto);
+        v.set_image1((8, 8), &[0.5; 64]).unwrap();
+    });
+    assert_eq!(app.borrow().alignment(), CompareAlignment::Auto);
+}

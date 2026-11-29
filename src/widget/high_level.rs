@@ -14768,6 +14768,15 @@ impl CompareAlignment {
 /// with a dedicated colormap; rsplot uses one conspicuous colour).
 const KEYPOINT_COLOR: Color32 = Color32::from_rgb(255, 0, 255);
 
+/// Both images on the common grid. A missing image is `None`, never a
+/// zero-filled one (silx `__updateData` makes it an empty array).
+struct PlacedImages {
+    a: Option<Vec<f32>>,
+    b: Option<Vec<f32>>,
+    width: u32,
+    height: u32,
+}
+
 /// A retained widget that displays two co-registered images with a draggable
 /// split slider, mirroring silx `CompareImages`.
 ///
@@ -15083,12 +15092,17 @@ impl CompareImages {
     /// The finite values of both images, or `A - B` in
     /// [`CompareMode::Subtract`] (silx `_CompareImageItem.getColormappedData`).
     fn colormapped_data(&self) -> Vec<f64> {
-        let (a, b, _, _) = self.placed_data();
+        let PlacedImages { a, b, .. } = self.placed_data();
         if self.mode == CompareMode::Subtract {
-            return a.iter().zip(&b).map(|(&x, &y)| f64::from(x - y)).collect();
+            // silx returns no data here when an image is missing.
+            let (Some(a), Some(b)) = (&a, &b) else {
+                return Vec::new();
+            };
+            return a.iter().zip(b).map(|(&x, &y)| f64::from(x - y)).collect();
         }
         a.iter()
             .chain(&b)
+            .flatten()
             .filter(|v| v.is_finite())
             .map(|&v| f64::from(v))
             .collect()
@@ -15286,10 +15300,7 @@ impl CompareImages {
             return;
         }
         let pixels = self.colormapped_data();
-        let (cw, _) = {
-            let (_, _, cw, ch) = self.placed_data();
-            (cw, ch)
-        };
+        let cw = self.placed_data().width;
         let source = crate::widget::colormap_dialog::ColormapSource {
             pixels: Some(&pixels),
             image_width: cw as usize,
@@ -15311,7 +15322,7 @@ impl CompareImages {
 
     /// Render the comparison image in `ui`.
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
-        if self.dirty && self.data_a.is_empty() {
+        if self.dirty && self.data_a.is_empty() && self.data_b.is_empty() {
             // Cleared (silx `setData(None, None)`): drop the composite.
             if let Some(handle) = self.composite_handle.take() {
                 self.inner.remove(handle);
@@ -15326,7 +15337,11 @@ impl CompareImages {
             // raw_pixel_data. On too few keypoints silx falls back to the default
             // alignment mode (`__setDefaultAlignmentMode`); rsplot falls back to
             // ORIGIN so the images still display.
-            if self.alignment == CompareAlignment::Auto {
+            // silx aligns only when both images exist.
+            if self.alignment == CompareAlignment::Auto
+                && !self.data_a.is_empty()
+                && !self.data_b.is_empty()
+            {
                 self.auto = self.compute_auto_alignment();
                 if self.auto.is_none() {
                     self.alignment = CompareAlignment::Origin;
@@ -15376,7 +15391,7 @@ impl CompareImages {
     /// repositioned to the split fraction every frame the user is *not* dragging
     /// it, so a programmatic [`Self::set_vline_split`] / [`Self::set_hline_split`] or the toolbar slider move it too.
     fn sync_separator(&mut self) {
-        let want = if self.data_a.is_empty() {
+        let want = if self.data_a.is_empty() && self.data_b.is_empty() {
             None
         } else {
             match self.mode {
@@ -15424,15 +15439,22 @@ impl CompareImages {
         }
     }
 
+    /// The grid the separators move over: silx clamps them to image A's shape,
+    /// which is empty while A is missing, so image B then fills the view.
+    fn separator_extent(&self, grid: (u32, u32)) -> (u32, u32) {
+        if self.data_a.is_empty() { (0, 0) } else { grid }
+    }
+
     /// The separator's data position for the current `split`: a vertical line sits
     /// at data x `split * width`, a horizontal line at data y `split * height` —
     /// the composite occupies data `[0, width] × [0, height]` (identity image
     /// geometry), so the line lands on the composite's split column/row.
     fn separator_position(&self, horizontal: bool) -> (f64, f64) {
+        let (w, h) = self.separator_extent((self.composite_w, self.composite_h));
         if horizontal {
-            (0.0, self.hline_split as f64 * self.composite_h as f64)
+            (0.0, self.hline_split as f64 * h as f64)
         } else {
-            (self.vline_split as f64 * self.composite_w as f64, 0.0)
+            (self.vline_split as f64 * w as f64, 0.0)
         }
     }
 
@@ -15448,12 +15470,13 @@ impl CompareImages {
         if (response.marker_moved == Some(sep) || response.marker_drag_finished == Some(sep))
             && let Some((x, y)) = self.inner.marker_position(sep)
         {
+            let (w, h) = self.separator_extent((self.composite_w, self.composite_h));
             if self.separator_horizontal {
-                if self.composite_h > 0 {
-                    self.set_hline_split((y / self.composite_h as f64) as f32);
+                if h > 0 {
+                    self.set_hline_split((y / h as f64) as f32);
                 }
-            } else if self.composite_w > 0 {
-                self.set_vline_split((x / self.composite_w as f64) as f32);
+            } else if w > 0 {
+                self.set_vline_split((x / w as f64) as f32);
             }
         }
         if response.marker_drag_finished == Some(sep) {
@@ -15693,15 +15716,28 @@ impl CompareImages {
         self.keypoint_overlay = Some(handle);
     }
 
-    /// Both images placed on the common grid: `(A, B, width, height)`.
-    fn placed_data(&self) -> (Vec<f32>, Vec<f32>, u32, u32) {
+    /// Both images placed on the common grid. One image alone is not aligned:
+    /// its own shape is the grid.
+    fn placed_data(&self) -> PlacedImages {
+        if self.data_a.is_empty() || self.data_b.is_empty() {
+            let own = |data: &Vec<f32>| (!data.is_empty()).then(|| data.clone());
+            let (width, height) = if self.data_a.is_empty() {
+                (self.width_b, self.height_b)
+            } else {
+                (self.width_a, self.height_a)
+            };
+            return PlacedImages {
+                a: own(&self.data_a),
+                b: own(&self.data_b),
+                width,
+                height,
+            };
+        }
         // AUTO uses the cached SIFT result (B already warped onto the common
         // grid); A is padded top-left onto the same grid (silx pads to max before
         // SIFT). Every other mode places both images via `align_compare_images`.
-        match (self.alignment, self.auto.as_ref()) {
+        let (a, b, width, height) = match (self.alignment, self.auto.as_ref()) {
             (CompareAlignment::Auto, Some(al)) => {
-                let cw = al.width as u32;
-                let ch = al.height as u32;
                 let data1 = margin_image(
                     &self.data_a,
                     self.width_a as usize,
@@ -15710,7 +15746,8 @@ impl CompareImages {
                     al.height,
                     false,
                 );
-                (data1, al.aligned.clone(), cw, ch)
+                let (w, h) = (al.width as u32, al.height as u32);
+                (data1, al.aligned.clone(), w, h)
             }
             _ => align_compare_images(
                 self.alignment,
@@ -15721,17 +15758,30 @@ impl CompareImages {
                 self.width_b,
                 self.height_b,
             ),
+        };
+        PlacedImages {
+            a: Some(a),
+            b: Some(b),
+            width,
+            height,
         }
     }
 
     /// The RGBA pixels the plot shows for the current mode and split, with the
     /// common-grid `(width, height)` (silx `getPlot().getImage(..)` data).
     pub fn displayed_rgba(&self) -> (Vec<[u8; 4]>, u32, u32) {
-        let (data1, data2, cw, ch) = self.placed_data();
+        let PlacedImages {
+            a: placed_a,
+            b: placed_b,
+            width: cw,
+            height: ch,
+        } = self.placed_data();
+        let data1 = placed_a.as_deref().unwrap_or_default();
+        let data2 = placed_b.as_deref().unwrap_or_default();
         let w = cw as usize;
         let h = ch as usize;
 
-        // Seal the colormap over both placed images' combined range (silx
+        // Seal the colormap over the present images' combined range (silx
         // `__getSealedColormap`); the zero margin padding is included, matching
         // silx's `__createMarginImage` (fills zeros, CompareImages.py:842-844).
         // Both images seal to the same range in every mode — silx keeps both in
@@ -15739,42 +15789,46 @@ impl CompareImages {
         // reduction).
         // RGB(A) images go through the same placement, channel by channel; the
         // zero margin is then transparent (silx `__createMarginImage`).
-        let (rgba1, rgba2) = match (&self.rgba_a, &self.rgba_b) {
-            (None, None) => (None, None),
-            (ra, rb) => {
-                let opaque = |n: usize| vec![[0u8; 4]; n];
-                let ra = ra
-                    .clone()
-                    .unwrap_or_else(|| opaque((self.width_a * self.height_a) as usize));
-                let rb = rb
-                    .clone()
-                    .unwrap_or_else(|| opaque((self.width_b * self.height_b) as usize));
-                let (pa, pb) = align_compare_rgba(
-                    self.alignment,
-                    &ra,
-                    (self.width_a, self.height_a),
-                    &rb,
-                    (self.width_b, self.height_b),
-                );
-                (
-                    self.rgba_a.is_some().then_some(pa),
-                    self.rgba_b.is_some().then_some(pb),
-                )
-            }
+        let (rgba1, rgba2) = if placed_a.is_none() || placed_b.is_none() {
+            (self.rgba_a.clone(), self.rgba_b.clone())
+        } else if self.rgba_a.is_none() && self.rgba_b.is_none() {
+            (None, None)
+        } else {
+            let blank = |n: usize| vec![[0u8; 4]; n];
+            let ra = self
+                .rgba_a
+                .clone()
+                .unwrap_or_else(|| blank((self.width_a * self.height_a) as usize));
+            let rb = self
+                .rgba_b
+                .clone()
+                .unwrap_or_else(|| blank((self.width_b * self.height_b) as usize));
+            let (pa, pb) = align_compare_rgba(
+                self.alignment,
+                &ra,
+                (self.width_a, self.height_a),
+                &rb,
+                (self.width_b, self.height_b),
+            );
+            (
+                self.rgba_a.is_some().then_some(pa),
+                self.rgba_b.is_some().then_some(pb),
+            )
         };
-        let colormap = seal_compare_colormap(&self.colormap, &data1, &data2);
+        let colormap = seal_compare_colormap(&self.colormap, data1, data2);
+        // A missing image draws nothing.
+        let drawn = |data: &Option<Vec<f32>>| match data {
+            Some(data) => colormap_to_rgba(cw, data, &colormap),
+            None => vec![[0u8; 4]; w * h],
+        };
         // What each image shows on its own: RGB(A) as is, a scalar through the
         // colormap.
-        let shown1 = || {
-            rgba1
-                .clone()
-                .unwrap_or_else(|| colormap_to_rgba(cw, &data1, &colormap))
-        };
-        let shown2 = || {
-            rgba2
-                .clone()
-                .unwrap_or_else(|| colormap_to_rgba(cw, &data2, &colormap))
-        };
+        let shown1 = || rgba1.clone().unwrap_or_else(|| drawn(&placed_a));
+        let shown2 = || rgba2.clone().unwrap_or_else(|| drawn(&placed_b));
+        // A composite reads a missing image as zero intensity.
+        let zeros = vec![0.0f32; w * h];
+        let intensity1 = placed_a.as_deref().unwrap_or(&zeros);
+        let intensity2 = placed_b.as_deref().unwrap_or(&zeros);
 
         let pixels = match self.mode {
             CompareMode::OnlyA => shown1(),
@@ -15782,24 +15836,36 @@ impl CompareImages {
             CompareMode::HalfHalf => {
                 let rgba_a = shown1();
                 let rgba_b = shown2();
-                let split_col = split_pixel(self.vline_split, cw);
+                let split_col = split_pixel(self.vline_split, self.separator_extent((cw, ch)).0);
                 split_composite(&rgba_a, &rgba_b, w, h, split_col, false)
             }
             CompareMode::SplitHorizontal => {
                 let rgba_a = shown1();
                 let rgba_b = shown2();
-                let split_row = split_pixel(self.hline_split, ch);
+                let split_row = split_pixel(self.hline_split, self.separator_extent((cw, ch)).1);
                 split_composite(&rgba_a, &rgba_b, w, h, split_row, true)
             }
             CompareMode::Subtract => {
-                // silx `__composeAMinusBImage`: the float32 difference, shown
-                // through the colormap sealed over the difference itself.
-                let diff: Vec<f32> = data1.iter().zip(&data2).map(|(&a, &b)| a - b).collect();
-                let sealed = seal_compare_colormap(&self.colormap, &diff, &[]);
-                colormap_to_rgba(cw, &diff, &sealed)
+                // silx `__composeAMinusBImage`: the float32 difference, or the
+                // present image alone, through the colormap sealed over what
+                // `colormapped_data` holds.
+                let diff: Vec<f32>;
+                let (shown, ranged): (&[f32], &[f32]) = match (&placed_a, &placed_b) {
+                    (Some(a), Some(b)) => {
+                        diff = a.iter().zip(b).map(|(&a, &b)| a - b).collect();
+                        (&diff, &diff)
+                    }
+                    _ => (if placed_a.is_some() { data1 } else { data2 }, &[]),
+                };
+                let sealed = seal_compare_colormap(&self.colormap, ranged, &[]);
+                colormap_to_rgba(cw, shown, &sealed)
             }
-            CompareMode::RedBlueGray => red_blue_gray_composite(&data1, &data2, &colormap, false),
-            CompareMode::RedBlueGrayNeg => red_blue_gray_composite(&data1, &data2, &colormap, true),
+            CompareMode::RedBlueGray => {
+                red_blue_gray_composite(intensity1, intensity2, &colormap, false)
+            }
+            CompareMode::RedBlueGrayNeg => {
+                red_blue_gray_composite(intensity1, intensity2, &colormap, true)
+            }
         };
         (pixels, cw, ch)
     }
