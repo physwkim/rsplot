@@ -149,3 +149,25 @@ fn a_negative_scale_titles_the_row_by_its_lower_edge() {
         other => panic!("a curve, got {other:?}"),
     }
 }
+
+/// silx `_alignedPartialProfile` (plot/tools/profile/core.py:316-325) takes
+/// `numpy.mean` of no rows: a line beside the image reads NaN, not zero.
+#[test]
+fn an_aligned_line_beside_the_image_profiles_to_nan() {
+    let (app, mut h) = harness();
+    let id = app.borrow_mut().profile_manager_mut().add_roi(
+        ManagedKind::Roi(ProfileRoiKind::ImageLine),
+        ManagedGeometry::Segment {
+            start: (1.0, 10.5),
+            end: (5.0, 10.5),
+        },
+    );
+    h.step();
+    match app.borrow().profile_manager().profile(id) {
+        Some(ProfileData::Curve(c)) => {
+            assert!(!c.profile.is_empty());
+            assert!(c.profile.iter().all(|v| v.is_nan()), "{:?}", c.profile);
+        }
+        other => panic!("a curve, got {other:?}"),
+    }
+}

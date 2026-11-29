@@ -2158,38 +2158,35 @@ fn aligned_partial_profile(
     // zero-padded full profile (silx `profile[:, offset:offset+n] = imgProfile`).
     let offset = (-profile_range.0.min(0)) as usize;
 
+    // An empty band averages to NaN, as `numpy.mean` does.
     if axis == 0 {
         // Integrate over rows -> one value per column in [col_start, col_end).
         let band = row_end.saturating_sub(row_start);
-        if band > 0 {
-            for (k, col) in (col_start..col_end).enumerate() {
-                let sum: f64 = (row_start..row_end)
-                    .map(|row| data[row * width + col] as f64)
-                    .sum();
-                let v = match method {
-                    ProfileMethod::Mean => sum / band as f64,
-                    ProfileMethod::Sum => sum,
-                };
-                if let Some(slot) = profile.get_mut(offset + k) {
-                    *slot = v;
-                }
+        for (k, col) in (col_start..col_end).enumerate() {
+            let sum: f64 = (row_start..row_end)
+                .map(|row| data[row * width + col] as f64)
+                .sum();
+            let v = match method {
+                ProfileMethod::Mean => sum / band as f64,
+                ProfileMethod::Sum => sum,
+            };
+            if let Some(slot) = profile.get_mut(offset + k) {
+                *slot = v;
             }
         }
     } else {
         // Integrate over columns -> one value per row in [row_start, row_end).
         let band = col_end.saturating_sub(col_start);
-        if band > 0 {
-            for (k, row) in (row_start..row_end).enumerate() {
-                let sum: f64 = (col_start..col_end)
-                    .map(|col| data[row * width + col] as f64)
-                    .sum();
-                let v = match method {
-                    ProfileMethod::Mean => sum / band as f64,
-                    ProfileMethod::Sum => sum,
-                };
-                if let Some(slot) = profile.get_mut(offset + k) {
-                    *slot = v;
-                }
+        for (k, row) in (row_start..row_end).enumerate() {
+            let sum: f64 = (col_start..col_end)
+                .map(|col| data[row * width + col] as f64)
+                .sum();
+            let v = match method {
+                ProfileMethod::Mean => sum / band as f64,
+                ProfileMethod::Sum => sum,
+            };
+            if let Some(slot) = profile.get_mut(offset + k) {
+                *slot = v;
             }
         }
     }
