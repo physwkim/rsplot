@@ -2114,6 +2114,36 @@ mod tests {
         assert!(frame.contains_rect(arrow));
     }
 
+    /// Fusion's `SP_DialogCloseButton` (a bold black X) and `SP_DialogResetButton`
+    /// (a yellow-bristled brush) at 16 px, measured on Qt's pixmaps: total
+    /// coverage 57.4 and 80.8 pixels, the brush 8 pixels wide.
+    #[test]
+    fn the_dialog_close_and_reset_icons_cover_what_qts_standard_icons_cover() {
+        let bg = [239, 239, 239];
+        for (name, coverage, width) in [
+            ("dialog-close", 57.4, None),
+            ("dialog-reset", 80.8, Some(8)),
+        ] {
+            let image = rasterize(name, 16, false, IconMode::Normal, bg).expect("icon");
+            let alpha = |p: &Color32| f32::from(p.a()) / 255.0;
+            let sum: f32 = image.pixels.iter().map(alpha).sum();
+            assert!(
+                (sum - coverage).abs() <= coverage * 0.12,
+                "{name}: coverage {sum} vs {coverage}"
+            );
+            if let Some(width) = width {
+                let cols = (0..16)
+                    .filter(|x| (0..16).any(|y| image.pixels[y * 16 + x].a() > 127))
+                    .count();
+                assert_eq!(cols, width, "{name} width");
+            }
+        }
+        // The brush's bristles are yellow, the X black.
+        let reset = rasterize("dialog-reset", 16, false, IconMode::Normal, bg).unwrap();
+        let bristle = reset.pixels[12 * 16 + 8];
+        assert!(bristle.r() > 180 && bristle.b() < 120, "{bristle:?}");
+    }
+
     /// An image icon takes the same 16 px box and 4 px gap as a named one, so
     /// the combo's natural width is the same.
     #[test]
