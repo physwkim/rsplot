@@ -1250,7 +1250,7 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
 
 /// A read-only `QLineEdit` in Qt Fusion, measured over window 239: a 25 px
 /// high box outlined at `darker(140)`, white with a 237 row under the top
-/// outline, the text 4 px in from the left edge.
+/// outline, the text as far in as a `QLineEdit`'s.
 pub(crate) fn read_only_line_edit(ui: &mut Ui, text: &str, width: f32) -> egui::Response {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
@@ -1285,7 +1285,10 @@ pub(crate) fn read_only_line_edit(ui: &mut Ui, text: &str, width: f32) -> egui::
         let top = crate::widget::form::line_edit_text_top(height, font_height)
             + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
         painter.with_clip_rect(rect.shrink(1.0)).galley(
-            pos2(rect.min.x + 4.0, rect.min.y + top),
+            pos2(
+                rect.min.x + f32::from(crate::widget::form::LINE_EDIT_TEXT_INSET),
+                rect.min.y + top,
+            ),
             galley,
             color,
         );
@@ -2159,7 +2162,8 @@ mod tests {
     }
 
     /// A read-only line edit is `QLineEdit::sizeHint` high and starts its text
-    /// line where `QLineEdit::paintEvent` does.
+    /// where `QLineEdit::paintEvent` does: a probed 3 px in from the left, the
+    /// 1 px frame plus the 2 px horizontal margin.
     #[test]
     fn a_read_only_line_edit_follows_the_qt_line_edit_rules() {
         let ctx = Context::default();
@@ -2178,17 +2182,17 @@ mod tests {
                 + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
             want = (height, top);
         });
-        let text_y = out
+        let text = out
             .shapes
             .iter()
             .find_map(|c| match &c.shape {
-                egui::Shape::Text(t) => Some(t.pos.y),
+                egui::Shape::Text(t) => Some(t.pos),
                 _ => None,
             })
             .expect("text");
         out.textures_delta.clear();
         assert_eq!(rect.height(), want.0);
-        assert_eq!(text_y - rect.min.y, want.1);
+        assert_eq!(text - rect.min, vec2(3.0, want.1));
     }
 
     #[test]
