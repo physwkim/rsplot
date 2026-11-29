@@ -78,6 +78,8 @@ const MIN_ITEM_SIZE: f32 = 16.0;
 const RESIZE_HANDLE: f32 = 40.0;
 /// A4 portrait at 96 dpi — the default page (silx uses the live `QPrinter` page).
 const DEFAULT_PAGE: Vec2 = vec2(794.0, 1123.0);
+/// Height of silx's `QStatusBar`.
+const STATUS_BAR: f32 = 22.0;
 /// The area silx `_updatePrinter` fits the page in: the viewport of a
 /// `QGraphicsView` not laid out yet (640x480 less its frame and scroll bar
 /// reserve, 624x464), less `fitInView`'s 2 px margin on each side.
@@ -267,6 +269,8 @@ pub struct PrintPreview {
     hovered_handle: Option<usize>,
     /// On-screen zoom of the page view (silx `_viewScale`).
     view_scale: f32,
+    /// The file the page was last saved to (silx `printer.outputFileName()`).
+    output_file: Option<std::path::PathBuf>,
     /// Scroll the view to the page's centre on the next draw (`fitInView`).
     recentre: bool,
     /// Whether the window is open.
@@ -326,6 +330,7 @@ impl PrintPreview {
             selected: None,
             hovered_handle: None,
             view_scale: fit_scale(DEFAULT_PAGE),
+            output_file: None,
             recentre: true,
             open: false,
             last_shown_pass: None,
@@ -507,6 +512,7 @@ impl PrintPreview {
             .take_page_png()
             .map_err(|e| std::io::Error::other(e.to_string()))?;
         std::fs::write(path, png)?;
+        self.output_file = Some(path.to_owned());
         self.open = false;
         self.to_be_cleared = true;
         Ok(())
@@ -559,12 +565,25 @@ impl PrintPreview {
     fn ui(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.horizontal(|ui| self.toolbar_ui(ui));
-        let size = ui.available_size();
+        let size = ui.available_size() - vec2(0.0, STATUS_BAR);
         // silx's `QGraphicsView`; the page is centred in the width inside the
         // frame even when a vertical scroll bar narrows the viewport.
         fusion_scroll_area(ui, "print_preview_view", size, None, |ui| {
             self.page_ui(ui, size.x - 2.0)
         });
+        self.status_ui(ui);
+    }
+
+    /// silx `_buildStatusBar`: the label naming the print output, here the
+    /// last saved file.
+    fn status_ui(&self, ui: &mut egui::Ui) {
+        let (bar, _) =
+            ui.allocate_exact_size(vec2(ui.available_width(), STATUS_BAR), egui::Sense::hover());
+        if let Some(path) = &self.output_file {
+            let label = Rect::from_min_max(bar.min + vec2(2.0, 3.0), bar.max);
+            ui.new_child(egui::UiBuilder::new().max_rect(label))
+                .label(format!("File:{}", path.display()));
+        }
     }
 
     /// silx `_buildToolbar`: `QPushButton`s without spacing, the zoom pair at
@@ -1234,6 +1253,29 @@ mod tests {
             assert!(got.abs_diff(want) <= 2, "x {x}: {got} {want}");
         }
         assert_eq!(at(300, 25), 184, "the view's frame under the toolbar");
+    }
+
+    /// silx `_buildStatusBar`: a 22 px `QStatusBar` under the view, its label
+    /// at (2, 3) naming the output file.
+    #[test]
+    fn the_status_bar_names_the_saved_file() {
+        use egui_kittest::kittest::Queryable;
+        let at = render(PrintPreview::new().with_page_size(793, 1122));
+        assert_eq!((at(300, 477), at(300, 478), at(300, 499)), (184, 239, 239));
+
+        let path = std::env::temp_dir().join(format!("rsplot-preview-{}.png", std::process::id()));
+        let mut pv = PrintPreview::new();
+        pv.save_page_to(&path).expect("save");
+        std::fs::remove_file(&path).expect("remove");
+        let area = std::cell::Cell::new(Rect::NOTHING);
+        let h = egui_kittest::Harness::builder()
+            .with_size(vec2(576.0, 516.0))
+            .build_ui(|ui| {
+                area.set(ui.max_rect());
+                pv.ui(ui);
+            });
+        let label = h.get_by_label(&format!("File:{}", path.display())).rect();
+        assert_eq!(label.min, area.get().left_bottom() + vec2(2.0, -19.0));
     }
 
     /// silx `_updatePrinter` fits the page in the `QGraphicsView` it has just
