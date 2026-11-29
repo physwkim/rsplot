@@ -727,7 +727,7 @@ fn paint_menu_indicator(ui: &Ui, response: &egui::Response, enabled: bool) {
     if ui.is_rect_visible(response.rect) {
         let cell = response.rect.max - vec2(8.0, 8.0);
         let color = fusion_text_color(ui, enabled && ui.is_enabled());
-        paint_down_arrow(ui, egui::pos2(cell.x + 3.0, cell.y + 1.0), 6.0, color);
+        paint_down_arrow(ui, Rect::from_min_size(cell, vec2(6.0, 6.0)), color);
     }
 }
 
@@ -759,20 +759,38 @@ pub(crate) fn paint_combo_arrow(ui: &Ui, base: egui::Pos2) {
     ui.painter().add(egui::Shape::mesh(mesh));
 }
 
-/// Fusion's down arrow: a triangle `width` wide with its base at `base_y`
-/// centred on `x`, in `color` at alpha 160.
-fn paint_down_arrow(ui: &Ui, base: egui::Pos2, width: f32, color: Color32) {
+/// Fusion's `PE_IndicatorArrowDown` in the option's `rect`, `color` at alpha
+/// 160 (`qt_fusion_draw_arrow`, `qfusionstyle.cpp:148`): at most 8 wide, its
+/// height `8 * size / 14` in integers, centred even onto a half pixel. Painted
+/// as whole-pixel quads of Qt's coverage, which egui's feathering would smear.
+fn paint_down_arrow(ui: &Ui, rect: Rect, color: Color32) {
+    let size = rect.width().min(rect.height()).min(8.0);
+    let height = (8.0 * size / 14.0).floor();
+    let min = rect.min + (rect.size() - vec2(size, height)) / 2.0;
     let color = color.gamma_multiply(160.0 / 255.0);
-    let half = width / 2.0;
-    ui.painter().add(egui::Shape::convex_polygon(
-        vec![
-            egui::pos2(base.x - half, base.y),
-            egui::pos2(base.x + half, base.y),
-            egui::pos2(base.x, base.y + half + 0.5),
-        ],
-        color,
-        egui::Stroke::NONE,
-    ));
+    let mut mesh = egui::Mesh::default();
+    const LINES: u16 = 16;
+    for y in min.y.floor() as i32..(min.y + height).ceil() as i32 {
+        for x in min.x.floor() as i32..(min.x + size).ceil() as i32 {
+            // Exact across each of `LINES` slices of the pixel's height.
+            let covered: f32 = (0..LINES)
+                .map(|i| {
+                    let depth = y as f32 + (f32::from(i) + 0.5) / f32::from(LINES) - min.y;
+                    if !(0.0..height).contains(&depth) {
+                        return 0.0;
+                    }
+                    let half = size / 2.0 * (1.0 - depth / height);
+                    let mid = min.x + size / 2.0;
+                    ((x as f32 + 1.0).min(mid + half) - (x as f32).max(mid - half)).max(0.0)
+                })
+                .sum();
+            mesh.add_colored_rect(
+                Rect::from_min_size(egui::pos2(x as f32, y as f32), vec2(1.0, 1.0)),
+                color.gamma_multiply(covered / f32::from(LINES)),
+            );
+        }
+    }
+    ui.painter().add(egui::Shape::mesh(mesh));
 }
 
 /// The arrow part of a Qt `MenuButtonPopup` tool button (silx `ZoomModeAction`
@@ -806,12 +824,7 @@ pub(crate) fn dropdown_arrow_button(
             response.hovered(),
             response.is_pointer_button_down_on(),
         );
-        paint_down_arrow(
-            ui,
-            egui::pos2(rect.center().x, rect.min.y + 13.0),
-            8.0,
-            ui.visuals().text_color(),
-        );
+        paint_down_arrow(ui, rect, ui.visuals().text_color());
     }
     response
 }
@@ -1733,8 +1746,8 @@ mod tests {
         );
     }
 
-    /// The down-arrow triangles (3-point paths) `add` paints, with the rect
-    /// of the response it returns.
+    /// The bounds of the menu-indicator arrows (6 x 4 pixel meshes) `add`
+    /// paints, with the rect of the response it returns.
     fn arrows(add: impl FnOnce(&mut Ui) -> egui::Response) -> (Rect, Vec<Rect>) {
         let ctx = Context::default();
         let input = egui::RawInput {
@@ -1753,7 +1766,9 @@ mod tests {
             .shapes
             .iter()
             .filter_map(|c| match &c.shape {
-                egui::Shape::Path(p) if p.points.len() == 3 => Some(Rect::from_points(&p.points)),
+                egui::Shape::Mesh(m) if m.texture_id == egui::TextureId::default() => {
+                    Some(m.calc_bounds()).filter(|r| r.size() == vec2(6.0, 4.0))
+                }
                 _ => None,
             })
             .collect();
@@ -1798,12 +1813,37 @@ mod tests {
         let (button, found) = arrows(|ui| popup_icon_button(ui, "plot-symbols", false, true, "t"));
         assert_eq!(found.len(), 1, "{found:?}");
         let arrow = found[0];
-        // Measured on silx (32x31 button): the arrow spans 6 px, 4 rows,
-        // 8 px in from the right edge and 7 above the bottom.
-        assert_eq!(arrow.width(), 6.0);
-        assert!((3.5..=4.5).contains(&arrow.height()), "{arrow:?}");
+        // Qt's 6 x 3 arrow from half a row into the 6 x 6 indicator, 8 px in
+        // from the right edge and the bottom of the button.
         assert_eq!(arrow.min.x, button.max.x - 8.0);
         assert_eq!(arrow.min.y, button.max.y - 7.0);
+    }
+
+    /// `qt_fusion_draw_arrow` in the 12 x 31 menu area: 8 x 4, from row 13.5,
+    /// each pixel as covered as Qt's antialiasing leaves it.
+    #[test]
+    fn a_dropdown_buttons_arrow_has_qts_coverage() {
+        let ctx = Context::default();
+        let mut vis = egui::Visuals::light();
+        vis.override_text_color = Some(Color32::BLACK);
+        ctx.set_visuals(vis);
+        let mut rect = Rect::NOTHING;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            rect = dropdown_arrow_button(ui, false, "a", "a").rect;
+        });
+        out.textures_delta.clear();
+        let alpha = |x: f32, y: f32| painted_at(&out.shapes, rect.min + vec2(x + 0.5, y + 0.5)).a();
+        // Full coverage is the text colour's alpha 160.
+        for (row, from, expect) in [
+            (13, 2, [60, 80, 80, 80, 80, 80, 80, 60]),
+            (14, 2, [20, 140, 160, 160, 160, 160, 140, 20]),
+            (17, 2, [0, 0, 0, 20, 20, 0, 0, 0]),
+        ] {
+            for (i, want) in expect.into_iter().enumerate() {
+                let got = alpha((from + i) as f32, row as f32);
+                assert!(got.abs_diff(want) <= 2, "row {row}, {i}: {got} != {want}");
+            }
+        }
     }
 
     /// A `MenuButtonPopup` arrow is the right 12 px of the button's own
