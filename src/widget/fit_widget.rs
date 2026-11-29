@@ -8,8 +8,10 @@ use crate::core::fitting::{
 };
 use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
+use crate::widget::form;
 use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
+use crate::widget::qt_font_metrics;
 use std::collections::HashMap;
 
 /// Format a fitted parameter value together with its estimated error as
@@ -85,7 +87,7 @@ fn config_rows(
             .num_columns(3)
             .spacing(spacing)
             .show(ui, |ui| {
-                ui.label("Function");
+                icons::qt_label(ui, "Function");
                 icons::fusion_combo(
                     ui,
                     "fit_function_combo",
@@ -104,7 +106,7 @@ fn config_rows(
                     .clicked();
                 ui.end_row();
 
-                ui.label("Background");
+                icons::qt_label(ui, "Background");
                 icons::fusion_combo(
                     ui,
                     "fit_background_combo",
@@ -145,25 +147,25 @@ fn status_field_widths(free: f32) -> (f32, f32) {
 /// silx `FitStatusLines`: the read-only "Status:" and "Reduced chisq:" fields.
 fn status_row(ui: &mut egui::Ui, status: &str, chisq: &str) {
     // The 25 px fields set the row height, so the labels centre on them.
-    let size = egui::vec2(ui.available_width(), 25.0);
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let height = form::line_edit_height(qt_font_metrics::height(ui.ctx(), &font));
+    let size = egui::vec2(ui.available_width(), height);
     ui.allocate_ui_with_layout(
         size,
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label("Status:");
-            let second_label = ui.fonts_mut(|f| {
-                f.layout_no_wrap(
-                    "Reduced chisq:".to_owned(),
-                    egui::TextStyle::Body.resolve(ui.style()),
-                    egui::Color32::PLACEHOLDER,
-                )
-            });
+            icons::qt_label(ui, "Status:");
+            let second_label = qt_font_metrics::text_width(
+                ui.ctx(),
+                &egui::TextStyle::Body.resolve(ui.style()),
+                "Reduced chisq:",
+            );
             // Both fields stretch equally over what the labels leave (QHBoxLayout).
-            let free = ui.available_width() - second_label.size().x - 2.0 * 6.0;
+            let free = ui.available_width() - second_label - 2.0 * 6.0;
             let (first, second) = status_field_widths(free);
             icons::read_only_line_edit(ui, status, first);
-            ui.label("Reduced chisq:");
+            icons::qt_label(ui, "Reduced chisq:");
             icons::read_only_line_edit(ui, chisq, second);
         },
     );
@@ -185,17 +187,17 @@ struct ActionClicks {
 fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let bg = ui.visuals().panel_fill;
     let outline = egui::Stroke::new(1.0, icons::scaled(bg, 100, 140));
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let label = qt_font_metrics::text_width(ui.ctx(), &font, title);
     let galley = ui.painter().layout_no_wrap(
         title.to_owned(),
-        egui::TextStyle::Button.resolve(ui.style()),
+        qt_font_metrics::text_font(ui.ctx(), &font),
         ui.visuals().text_color(),
     );
     let spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 0.0;
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(galley.size().x + 24.0, 28.0),
-        egui::Sense::click(),
-    );
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(label + 24.0, 28.0), egui::Sense::click());
     // The pane's outline starts on the tab's base row.
     ui.add_space(-1.0);
     ui.spacing_mut().item_spacing.y = spacing;
@@ -287,16 +289,7 @@ fn action_buttons(ui: &mut egui::Ui, has_data: bool) -> ActionClicks {
     let labels = ["Estimate", "Start Fit", "Dismiss"];
     let total: f32 = labels
         .iter()
-        .map(|label| {
-            let text = ui.fonts_mut(|f| {
-                f.layout_no_wrap(
-                    (*label).to_owned(),
-                    font.clone(),
-                    egui::Color32::PLACEHOLDER,
-                )
-            });
-            icons::push_button_width(text.size().x)
-        })
+        .map(|label| icons::push_button_width(qt_font_metrics::text_width(ui.ctx(), &font, label)))
         .sum();
     // The buttons' own grid margins, inside the dialog's.
     egui::Frame::NONE
@@ -349,6 +342,45 @@ fn weight_checkbox(ui: &mut egui::Ui, flag: &mut bool) {
     );
 }
 
+/// One arrow press of a `QSpinBox` with a single step of 1.
+fn step_by_one<T: egui::emath::Numeric>(value: T, up: bool) -> T {
+    T::from_f64(value.to_f64() + if up { 1.0 } else { -1.0 })
+}
+
+/// One arrow press of a `QSpinBox` with `setSingleStep(2)`.
+fn step_by_two<T: egui::emath::Numeric>(value: T, up: bool) -> T {
+    T::from_f64(value.to_f64() + if up { 2.0 } else { -2.0 })
+}
+
+/// A `QSpinBox` over `range` as Fusion sizes it (`form::spin_box_width` over
+/// the range's end texts), captioned by the label `caption` was drawn for.
+fn qt_spin_box<T: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    range: std::ops::RangeInclusive<T>,
+    step: fn(T, bool) -> T,
+    caption: egui::Id,
+    tooltip: &str,
+) -> egui::Response {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let text = |v: T| format!("{}", v.to_f64());
+    let width = form::spin_box_width(ui.ctx(), &font, &text(*range.start()), &text(*range.end()));
+    form::spin_box_by_width(
+        ui,
+        value,
+        &form::SpinSpec {
+            range,
+            decimals: None,
+            step,
+            caption,
+            tooltip,
+            up_label: "Increase value",
+            down_label: "Decrease value",
+        },
+        width,
+    )
+}
+
 /// silx `SearchPage`: the "Define FWHM manually" and "Define scaling manually"
 /// group boxes (checked = manual), "Sensitivity" and "Force peak presence".
 fn peak_search_group(ui: &mut egui::Ui, c: &mut PeakSearchConfig, flags: &mut FitConstraintFlags) {
@@ -366,9 +398,15 @@ fn peak_search_group(ui: &mut egui::Ui, c: &mut PeakSearchConfig, flags: &mut Fi
         }
         ui.fusion_enabled_ui(manual, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Fwhm Points");
-                ui.add(egui::DragValue::new(&mut c.fwhm_points).range(0..=999_999))
-                    .on_hover_text("Typical peak fwhm (number of data points)");
+                let caption = icons::qt_label(ui, "Fwhm Points").id;
+                qt_spin_box(
+                    ui,
+                    &mut c.fwhm_points,
+                    0..=999_999,
+                    step_by_one,
+                    caption,
+                    "Typical peak fwhm (number of data points)",
+                );
             });
         });
     });
@@ -389,7 +427,7 @@ fn peak_search_group(ui: &mut egui::Ui, c: &mut PeakSearchConfig, flags: &mut Fi
         }
         ui.fusion_enabled_ui(manual, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Y Scaling");
+                icons::qt_label(ui, "Y Scaling");
                 if let YScaling::Fixed(f) = &mut flags.yscaling {
                     ui.add(egui::DragValue::new(f).speed(0.1)).on_hover_text(
                         "Data values will be multiplied by this value prior to peak search",
@@ -399,7 +437,7 @@ fn peak_search_group(ui: &mut egui::Ui, c: &mut PeakSearchConfig, flags: &mut Fi
         });
     });
     ui.horizontal(|ui| {
-        ui.label("Sensitivity");
+        icons::qt_label(ui, "Sensitivity");
         ui.add(
             egui::DragValue::new(&mut c.sensitivity)
                 .range(1.0..=f64::MAX)
@@ -523,6 +561,10 @@ fn cell_margin(header: bool) -> f32 {
     if header { 5.0 } else { 3.0 }
 }
 
+/// Left padding of a row number in the vertical header: its sections are the
+/// number plus 2 px of margin either side, and the number starts at the first.
+const ROW_HEADER_MARGIN: f32 = 2.0;
+
 /// One cell of silx's `QTableWidget`: `col` wide, with its right and bottom
 /// edges drawn as the grid line. Header cells draw nothing of their own (the
 /// header strip is painted by `parameters_header`); column 0 of a body row is
@@ -534,7 +576,12 @@ fn table_cell<R>(
     header: bool,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    table_cell_inset(ui, col, height, header, cell_margin(header), add)
+    let inset = if col == 0 && !header {
+        ROW_HEADER_MARGIN
+    } else {
+        cell_margin(header)
+    };
+    table_cell_inset(ui, col, height, header, inset, add)
 }
 
 /// `table_cell` with `inset` px between the cell edge and its content; a cell
@@ -549,6 +596,30 @@ fn table_cell_inset<R>(
 ) -> R {
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(COLUMN_WIDTHS[col], height), egui::Sense::hover());
+    // A `QTableView` keeps its vertical header in place while the columns
+    // scroll under it: a row number follows the viewport's left edge and the
+    // columns are clipped where that header ends.
+    let view = ui.clip_rect();
+    let row_header = col == 0 && !header;
+    // The horizontal header likewise keeps the viewport's top while the rows
+    // scroll under it, and the rows are clipped where it ends.
+    let rect = if row_header {
+        rect.translate(egui::vec2((view.min.x - rect.min.x).max(0.0), 0.0))
+    } else if header {
+        rect.translate(egui::vec2(0.0, (view.min.y - rect.min.y).max(0.0)))
+    } else {
+        rect
+    };
+    let visible = if col == 0 {
+        view
+    } else {
+        view.with_min_x(view.min.x + COLUMN_WIDTHS[0])
+    };
+    let visible = if header {
+        visible
+    } else {
+        visible.with_min_y(view.min.y + HEADER_HEIGHT)
+    };
     let visuals = ui.visuals();
     let line = visuals.widgets.noninteractive.bg_stroke;
     let bg = visuals.panel_fill;
@@ -575,13 +646,38 @@ fn table_cell_inset<R>(
             ),
         ]
     };
-    ui.painter().extend(chrome);
+    ui.painter().with_clip_rect(visible).extend(chrome);
     let mut cell = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(rect.shrink2(egui::vec2(inset, 0.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
+    cell.set_clip_rect(visible);
     add(&mut cell)
+}
+
+/// Item text of a table cell, placed as Qt's item view does: a text box of
+/// `QFontMetrics::height` centred (rounding down) in the row, the glyphs
+/// starting `galley_shift` below its top.
+fn item_label(ui: &mut egui::Ui, text: &str) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        crate::widget::qt_font_metrics::text_font(ui.ctx(), &font),
+        color,
+    );
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(galley.size().x, ui.available_height()),
+        egui::Sense::hover(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+    let height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+    let top = rect.top()
+        + ((rect.height() - height) / 2.0).floor()
+        + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+    ui.painter()
+        .galley(egui::pos2(rect.left(), top), galley, color);
 }
 
 /// One header row of a parameter table, then `end_row`.
@@ -602,7 +698,7 @@ fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
             let cell = ui.max_rect();
             let galley = ui.painter().layout_no_wrap(
                 label.to_owned(),
-                egui::TextStyle::Body.resolve(ui.style()),
+                qt_font_metrics::text_font(ui.ctx(), &egui::TextStyle::Body.resolve(ui.style())),
                 ui.visuals().text_color(),
             );
             let text = egui::Rect::from_center_size(cell.center(), galley.size());
@@ -626,11 +722,29 @@ fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
     let shapes = icons::header_view_shapes(
         ui.visuals().panel_fill,
         header,
-        &separators,
+        &separators[1..],
         origin.y + HEADER_HEIGHT - 0.5,
         origin.x..origin.x + total,
     );
-    ui.painter().set(strip, egui::Shape::Vec(shapes));
+    ui.painter()
+        .with_clip_rect(
+            ui.clip_rect()
+                .with_min_x(origin.x.max(ui.clip_rect().min.x) + COLUMN_WIDTHS[0]),
+        )
+        .set(strip, egui::Shape::Vec(shapes));
+    // The corner stays at the viewport's left edge with the row numbers.
+    let shift = (ui.clip_rect().min.x - origin.x).max(0.0);
+    let corner = egui::Rect::from_min_size(
+        origin + egui::vec2(shift, 0.0),
+        egui::vec2(COLUMN_WIDTHS[0], HEADER_HEIGHT - 1.0),
+    );
+    ui.painter().extend(icons::header_view_shapes(
+        ui.visuals().panel_fill,
+        corner,
+        &[corner.max.x - 1.0],
+        origin.y + HEADER_HEIGHT - 0.5,
+        corner.min.x..corner.max.x,
+    ));
     ui.end_row();
 }
 
@@ -821,15 +935,27 @@ fn show_background_config(ui: &mut egui::Ui, c: &mut BackgroundConfig, strip: &m
             );
         ui.fusion_enabled_ui(*strip, |ui| {
             egui::Grid::new("fit_background_strip").show(ui, |ui| {
-                ui.label("Strip width (in samples)");
-                ui.add(egui::DragValue::new(&mut c.strip_width).range(1..=999_999))
-                    .on_hover_text("Width, in number of samples, of the strip operator");
+                let caption = icons::qt_label(ui, "Strip width (in samples)").id;
+                qt_spin_box(
+                    ui,
+                    &mut c.strip_width,
+                    1..=999_999,
+                    step_by_one,
+                    caption,
+                    "Width, in number of samples, of the strip operator",
+                );
                 ui.end_row();
-                ui.label("Number of iterations");
-                ui.add(egui::DragValue::new(&mut c.strip_iterations).range(1..=999_999))
-                    .on_hover_text("Number of iterations of the strip algorithm");
+                let caption = icons::qt_label(ui, "Number of iterations").id;
+                qt_spin_box(
+                    ui,
+                    &mut c.strip_iterations,
+                    1..=999_999,
+                    step_by_one,
+                    caption,
+                    "Number of iterations of the strip algorithm",
+                );
                 ui.end_row();
-                ui.label("Strip threshold factor");
+                icons::qt_label(ui, "Strip threshold factor");
                 ui.add(egui::DragValue::new(&mut c.strip_threshold_factor).speed(0.01))
                     .on_hover_text(
                         "Factor used by the strip algorithm to decide whether a sample value \
@@ -844,13 +970,13 @@ fn show_background_config(ui: &mut egui::Ui, c: &mut BackgroundConfig, strip: &m
                 );
             ui.fusion_enabled_ui(c.smoothing, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Smoothing width (Savitsky-Golay)");
-                    ui.add(
-                        egui::DragValue::new(&mut c.smoothing_width)
-                            .range(3..=101)
-                            .speed(0.1),
-                    )
-                    .on_hover_text(
+                    let caption = icons::qt_label(ui, "Smoothing width (Savitsky-Golay)").id;
+                    qt_spin_box(
+                        ui,
+                        &mut c.smoothing_width,
+                        3..=101,
+                        step_by_two,
+                        caption,
                         "Width parameter for Savitsky-Golay smoothing (number of samples, must be odd)",
                     );
                 });
@@ -858,7 +984,7 @@ fn show_background_config(ui: &mut egui::Ui, c: &mut BackgroundConfig, strip: &m
         });
     });
     ui.horizontal(|ui| {
-        ui.label("Snip");
+        icons::qt_label(ui, "Snip");
         ui.add(
             egui::DragValue::new(&mut c.snip_width)
                 .range(1..=usize::MAX)
@@ -2398,6 +2524,7 @@ impl FitWidget {
                 ui,
                 "fit_params_scroll",
                 egui::vec2(ui.available_width(), table_height),
+                Some(&COLUMN_WIDTHS),
                 |ui| {
                     egui::Grid::new("fit_params_grid")
                         .num_columns(TABLE_COLUMNS.len() + 1)
@@ -2415,7 +2542,7 @@ impl FitWidget {
                                     ui.label((i + 1).to_string());
                                 });
                                 cell(ui, 1, &mut |ui| {
-                                    ui.label(name);
+                                    item_label(ui, name);
                                 });
                                 match self.initial_params.as_mut() {
                                     Some(p0) if p0.len() == n => {
@@ -2453,10 +2580,10 @@ impl FitWidget {
                                     None => (0.0, 0.0),
                                 };
                                 cell(ui, 3, &mut |ui| {
-                                    ui.label(value_cell_text(value));
+                                    item_label(ui, &value_cell_text(value));
                                 });
                                 cell(ui, 4, &mut |ui| {
-                                    ui.label(format_g(sigma, 6, 3));
+                                    item_label(ui, &format_g(sigma, 6, 3));
                                 });
                                 if self.constraints.len() == n {
                                     add_requested |=
@@ -2698,6 +2825,117 @@ mod tests {
         assert!((column - want).abs() <= 0.5, "{column} vs {want}");
     }
 
+    /// The row numbers start 2 px into the vertical header section, as silx's
+    /// first row's "1" does (its stem lands 1 px left of a 3 px margin's).
+    #[test]
+    fn row_numbers_start_2px_into_the_row_header() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .build_ui(move |ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        let section = h.get_by_label("Parameter").rect().center().x
+            - COLUMN_WIDTHS[1] / 2.0
+            - COLUMN_WIDTHS[0];
+        let number = h.get_by_label("1").rect().min.x;
+        assert!(
+            (number - (section + 2.0)).abs() <= 0.5,
+            "{number} vs {section}"
+        );
+    }
+
+    /// A `QTableView` keeps its vertical header in place while the columns
+    /// scroll: after a horizontal scroll the row number is where it was and
+    /// the Estimation column starts right after it.
+    #[test]
+    fn row_numbers_stay_put_when_the_table_scrolls_sideways() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(300.0, 393.0))
+            .build_ui(move |ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 393.0));
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        let number = h.get_by_label("1").rect().min.x;
+        let parameter = h.get_by_label("Parameter").rect().center().x;
+        h.hover_at(egui::pos2(150.0, 200.0));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(-200.0, 0.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run();
+        h.run();
+        assert!(
+            (h.get_by_label("Parameter").rect().center().x - parameter).abs() > 30.0,
+            "the columns did not scroll"
+        );
+        assert_eq!(h.get_by_label("1").rect().min.x, number);
+    }
+
+    /// A `QTableView`'s horizontal header stays at the top of the viewport
+    /// while the rows scroll vertically under it, and the rows are clipped
+    /// where it ends.
+    #[test]
+    fn the_column_header_stays_put_when_the_table_scrolls_vertically() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 200.0))
+            .build_ui(|ui| {
+                icons::fusion_scroll_area(
+                    ui,
+                    "t",
+                    egui::vec2(480.0, 120.0),
+                    Some(&COLUMN_WIDTHS),
+                    |ui| {
+                        egui::Grid::new("g")
+                            .num_columns(TABLE_COLUMNS.len() + 1)
+                            .spacing(egui::Vec2::ZERO)
+                            .min_col_width(0.0)
+                            .show(ui, |ui| {
+                                parameters_header(ui, &TABLE_COLUMNS);
+                                for i in 0..10 {
+                                    table_cell(ui, 0, ROW_HEIGHT, false, |ui| {
+                                        ui.label((i + 1).to_string());
+                                    });
+                                    ui.end_row();
+                                }
+                            });
+                    },
+                );
+            });
+        h.run();
+        h.run();
+        let top = h.get_by_label("Parameter").rect().min.y;
+        h.hover_at(egui::pos2(100.0, 60.0));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -100.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run();
+        h.run();
+        assert_eq!(h.get_by_label("Parameter").rect().min.y, top);
+        assert!(
+            h.get_by_label("1").rect().min.y < top,
+            "the rows did not scroll"
+        );
+    }
+
     /// QHeaderView's default alignment is `Qt::AlignCenter` and silx does not
     /// change it: every header label is centred in its section.
     #[test]
@@ -2757,8 +2995,8 @@ mod tests {
     }
 
     /// The fit widget's disabled "Estimate" button (no data) takes Fusion's
-    /// disabled palette, not egui's fade: its outline is the unfaded 171, not
-    /// the faded 205.
+    /// disabled palette, not egui's fade: its outline is Fusion's
+    /// `lighter(115)` 196 (qfusionstyle.cpp:768), not the faded 205.
     #[test]
     fn a_disabled_fit_button_is_drawn_at_full_opacity() {
         use egui_kittest::kittest::{NodeT, Queryable};
@@ -2787,7 +3025,7 @@ mod tests {
         let a = i32::from(raw[i + 3]);
         let outline = (i32::from(raw[i]) * a + 239 * (255 - a)) / 255;
         assert!(
-            (169..=173).contains(&outline),
+            (195..=197).contains(&outline),
             "{outline} at {x},{y} in {r:?}"
         );
     }
@@ -2987,6 +3225,26 @@ mod tests {
                 let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
                 host.borrow_mut().ui(&mut client);
             });
+        // silx's capture is Noto Sans at 9 pt (12 px), whose 17 px font height
+        // makes the line edits 25 px; egui's own default font is 14 px high.
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+            eprintln!("Noto Sans is not installed; skipped");
+            return;
+        };
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data
+            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        defs.families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "noto".into());
+        h.ctx.set_fonts(defs);
+        h.ctx.all_styles_mut(|s| {
+            for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
+                s.text_styles
+                    .insert(style, egui::FontId::proportional(12.0));
+            }
+        });
         h.run();
         let status = h.get_by_label("Status:").rect().center().y;
         let dismiss = h.get_by_label("Dismiss").rect();
@@ -3033,6 +3291,36 @@ mod tests {
         let (g1, g2) = (b.x0 - a.x1, c.x0 - b.x1);
         assert!(g1 > 20.0, "gap between buttons: {g1}");
         assert!((g1 - g2).abs() < 1.0, "equal gaps: {g1} vs {g2}");
+    }
+
+    /// Qt centres item text as a `QFontMetrics::height` box rounded down in the
+    /// row, so silx's name, value and sigma cells sit 1 px above egui's
+    /// galley-centred label.
+    #[test]
+    fn item_text_is_placed_as_a_qt_text_box_in_the_row() {
+        let seen = std::rc::Rc::new(std::cell::Cell::new((0.0, 0.0)));
+        let out = seen.clone();
+        let _h = row_harness(move |ui| {
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let top = ui.cursor().min.y;
+            table_cell(ui, 1, ROW_HEIGHT, false, |c| item_label(c, "Height1"));
+            let want = top
+                + ((ROW_HEIGHT - crate::widget::qt_font_metrics::height(ui.ctx(), &font)) / 2.0)
+                    .floor()
+                + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+            let got = ui.ctx().graphics_mut(|g| {
+                g.entry(ui.layer_id())
+                    .all_entries()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(t) => Some(t.pos.y),
+                        _ => None,
+                    })
+                    .last()
+            });
+            out.set((got.unwrap_or(f32::NAN), want));
+        });
+        let (got, want) = seen.get();
+        assert_eq!(got, want);
     }
 
     /// Qt's item-view text margin: body text starts 3 px into its cell and
@@ -3083,7 +3371,7 @@ mod tests {
     }
 
     /// silx `FitConfigWidget` Function and Background are `QComboBox`es, drawn
-    /// by Fusion 25 px tall.
+    /// by Fusion F + 8 px tall (25 px for Noto Sans 12 px, whose F is 17).
     #[test]
     fn function_and_background_are_fusion_combos() {
         use egui_kittest::kittest::{NodeT, Queryable};
@@ -3100,7 +3388,9 @@ mod tests {
                 r.y1 - r.y0
             })
             .collect();
-        assert_eq!(heights, [25.0, 25.0]);
+        let font = egui::TextStyle::Button.resolve(&h.ctx.global_style());
+        let f = f64::from(qt_font_metrics::height(&h.ctx, &font));
+        assert_eq!(heights, [f + 8.0, f + 8.0]);
     }
 
     /// silx's Configure, Estimate, Start Fit and Dismiss are `QPushButton`s:
@@ -3164,7 +3454,12 @@ mod tests {
             )),
             ..Default::default()
         };
-        let mut out = ctx.run_ui(input, |ui| status_row(ui, "Ready", ""));
+        let mut want = 0.0;
+        let mut out = ctx.run_ui(input, |ui| {
+            status_row(ui, "Ready", "");
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            want = form::line_edit_height(qt_font_metrics::height(ui.ctx(), &font));
+        });
         out.textures_delta.clear();
         let boxes: Vec<_> = out
             .shapes
@@ -3176,7 +3471,7 @@ mod tests {
             .collect();
         assert_eq!(boxes.len(), 2, "{boxes:?}");
         for b in &boxes {
-            assert_eq!(b.height(), 25.0);
+            assert_eq!(b.height(), want);
         }
         assert!(
             (boxes[0].width() - boxes[1].width()).abs() <= 1.0,
@@ -3237,6 +3532,62 @@ mod tests {
             .collect();
         assert!(outlined.iter().any(|r| r.height() == 28.0), "{outlined:?}");
         assert!(outlined.iter().any(|r| r.width() > 100.0), "{outlined:?}");
+    }
+
+    /// `QTabBar::tabSizeHint` (`qtabbar.cpp:1632`): `fm.size(TextShowMnemonic,
+    /// text).width()` (the label width) plus `PM_TabBarTabHSpace` 24, so
+    /// silx's "Fit" tab is 39 px wide at Noto Sans 12 px, not advance + 24.
+    #[test]
+    fn the_fit_tab_is_the_label_width_plus_24() {
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+            eprintln!("Noto Sans is not installed; skipped");
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data
+            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        defs.families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "noto".into());
+        ctx.set_fonts(defs);
+        ctx.all_styles_mut(|s| {
+            s.text_styles
+                .insert(egui::TextStyle::Button, egui::FontId::proportional(12.0));
+        });
+        ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(300.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let mut width = 0.0;
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                parameters_tab(ui, "Fit", |ui| {
+                    ui.label("x");
+                });
+            });
+            out.textures_delta.clear();
+            let outline = egui::Color32::from_gray(171);
+            width = out
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Rect(r)
+                        if r.stroke.color == outline && r.rect.height() == 28.0 =>
+                    {
+                        Some(r.rect.width())
+                    }
+                    _ => None,
+                })
+                .next()
+                .unwrap_or(0.0);
+        }
+        assert_eq!(width, 39.0);
     }
 
     /// silx `BgConfigureButton` is never disabled, whatever the background.
@@ -3318,6 +3669,67 @@ mod tests {
             toggled("Define scaling manually"),
             Some(egui::accesskit::Toggled::True)
         );
+    }
+
+    /// The dialogs' `QSpinBox`es are `QSpinBox::sizeHint` wide.
+    #[test]
+    fn dialog_spin_boxes_follow_the_qt_spin_box_rules() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        let mut value = 5usize;
+        let mut got = None;
+        let mut want = 0.0;
+        let mut out = ctx.run_ui(input, |ui| {
+            let rect = qt_spin_box(
+                ui,
+                &mut value,
+                3..=101,
+                step_by_two,
+                egui::Id::new("c"),
+                "t",
+            )
+            .rect;
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            want = form::spin_box_width(ui.ctx(), &font, "3", "101");
+            got = Some(rect.width());
+        });
+        out.textures_delta.clear();
+        assert_eq!(got, Some(want));
+    }
+
+    /// The dialogs' `QLabel`s are as wide as Qt's `horizontalAdvance` (a label
+    /// that captions a spin box is hidden from the accessibility tree).
+    #[test]
+    fn dialog_labels_are_as_wide_as_their_bounding_width() {
+        use egui_kittest::kittest::Queryable;
+        let mut search = PeakSearchConfig::default();
+        let mut flags = FitConstraintFlags::default();
+        let mut c = BackgroundConfig::default();
+        let mut on = true;
+        let pages: [(&str, egui_kittest::Harness<'static>); 2] = [
+            (
+                "peak",
+                labels_of(move |ui| peak_search_group(ui, &mut search, &mut flags)),
+            ),
+            (
+                "background",
+                labels_of(move |ui| show_background_config(ui, &mut c, &mut on)),
+            ),
+        ];
+        let labels = [("peak", "Sensitivity"), ("background", "Snip")];
+        for (page, label) in labels {
+            let h = &pages.iter().find(|(name, _)| *name == page).unwrap().1;
+            let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
+            let want = qt_font_metrics::text_width(&h.ctx, &font, label);
+            let node = h.get_by_label(label);
+            assert_eq!(node.rect().width(), want, "{label}");
+        }
     }
 
     /// silx `BackgroundPage` labels and ranges.
@@ -3448,41 +3860,46 @@ mod tests {
             }
         }
         shapes.iter().for_each(|s| walk(s, &mut meshes, &mut lines));
-        let near = |c: egui::Color32, v: u8| c.r().abs_diff(v) <= 2;
-        let ends = |m: &egui::Mesh| {
-            let b = m.calc_bounds();
-            let at = |y: f32| {
-                m.vertices
-                    .iter()
-                    .find(|v| (v.pos.y - y).abs() < 0.01)
-                    .map(|v| v.color)
-                    .unwrap()
-            };
-            (at(b.min.y), at(b.max.y), b)
-        };
-        let count = |top: u8, bottom: u8, wide: bool| {
-            meshes
-                .iter()
-                .map(|m| ends(m))
-                .filter(|(t, b, r)| {
-                    (r.width() > 100.0) == wide && near(*t, top) && near(*b, bottom)
+        // The sections are Qt's exact pixel grids, merged into rectangles:
+        // read one column of quads at `x`, top to bottom.
+        let column = |mesh: &egui::Mesh, x: f32| -> Vec<(f32, u8)> {
+            let mut c: Vec<(f32, u8)> = mesh
+                .vertices
+                .chunks(4)
+                .filter(|q| q[0].pos.x <= x && x < q[1].pos.x)
+                .flat_map(|q| {
+                    let (top, bottom) = (q[0].pos.y, q[2].pos.y);
+                    (top as i32..bottom as i32).map(move |y| (y as f32, q[0].color.r()))
                 })
-                .count()
+                .collect();
+            c.sort_by(|a, b| a.0.total_cmp(&b.0));
+            c
         };
-        assert_eq!(count(251, 236, true), 1, "the header gradient");
-        assert_eq!(count(210, 199, false), TABLE_COLUMNS.len(), "separators");
-        assert!(
-            lines
-                .iter()
-                .any(|(p, s)| near(s.color, 171) && p[0].y == p[1].y && p[1].x - p[0].x > 100.0),
+        let header = meshes
+            .iter()
+            .filter(|m| m.calc_bounds().width() > 100.0)
+            .max_by(|a, b| a.calc_bounds().width().total_cmp(&b.calc_bounds().width()))
+            .expect("the header grid");
+        let b = header.calc_bounds();
+        let col = column(header, b.min.x + 3.0);
+        assert_eq!(col.first().map(|c| c.1), Some(251), "{col:?}");
+        assert_eq!(
+            col.last().map(|c| c.1),
+            Some(171),
             "the line below the header"
         );
-        let row = meshes
+        assert!(col.windows(2).all(|w| w[0].1 >= w[1].1), "{col:?}");
+        let rows: Vec<_> = meshes
             .iter()
-            .map(|m| ends(m))
-            .filter(|(t, b, r)| near(*t, 250) && near(*b, 233) && r.width() < 30.0)
-            .count();
-        assert_eq!(row, 1, "the row-number section");
+            .filter(|m| {
+                let r = m.calc_bounds();
+                r.width() < 30.0 && r.min.y >= b.max.y
+            })
+            .collect();
+        assert_eq!(rows.len(), 1, "the row-number section");
+        let col = column(rows[0], 3.0);
+        assert_eq!(col.first().map(|c| c.1), Some(251), "{col:?}");
+        assert_eq!(col.last().map(|c| c.1), Some(171), "{col:?}");
     }
 
     /// silx's FitWidget has no explicit size: its layout hint is the 407 px

@@ -50,9 +50,10 @@ fn caption_row<R>(
 ) -> R {
     let id = ui.id().with(("form_caption", caption));
     ui.horizontal(|ui| {
+        let font = body_text_font(ui);
         let galley = ui.painter().layout_no_wrap(
             caption.to_owned(),
-            egui::TextStyle::Body.resolve(ui.style()),
+            font.clone(),
             ui.visuals().text_color(),
         );
         let cell_width = width.max(galley.size().x);
@@ -66,10 +67,7 @@ fn caption_row<R>(
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, enabled, caption));
         let top = match valign {
-            Align::Min => {
-                let font = egui::TextStyle::Body.resolve(ui.style());
-                cell.top() + crate::widget::qt_font_metrics::galley_shift(ui, &font)
-            }
+            Align::Min => cell.top() + crate::widget::qt_font_metrics::galley_shift(ui, &font),
             _ => cell.center().y - galley.size().y / 2.0,
         };
         let at = egui::pos2(cell.left(), top);
@@ -89,6 +87,443 @@ pub fn line_edit_height(font_height: f32) -> f32 {
 /// px high: `(height - fm.height() + 1) / 2` below its top.
 pub fn line_edit_text_top(height: f32, font_height: f32) -> f32 {
     ((height - font_height + 1.0) / 2.0).floor()
+}
+
+/// `QSpinBox::sizeHint` width: the wider advance of the range's minimum and
+/// maximum text, each followed by a space, plus 2 cursor px
+/// (qabstractspinbox.cpp:871-885), 2 x 3 `PM_SpinBoxFrameWidth` and the
+/// buttons, which `QCommonStyle` widens past 16 px with the box
+/// (qcommonstyle.cpp:5013-5018).
+pub fn spin_box_width(ctx: &egui::Context, font: &egui::FontId, min: &str, max: &str) -> f32 {
+    let advance = |text: &str| {
+        crate::widget::qt_font_metrics::horizontal_advance(ctx, font, &format!("{text} "))
+    };
+    let framed = advance(min).max(advance(max)) + 2.0 + 6.0;
+    // The framed height, before Fusion's CT_SpinBox takes 3 px off it.
+    let framed_height = spin_box_height(font_height(ctx, font)) + 3.0;
+    let button_height = ((framed_height / 2.0).floor() - 3.0).max(8.0);
+    let buttons = (button_height * 8.0 / 5.0)
+        .floor()
+        .min((framed / 3.0).floor())
+        .max(16.0);
+    framed + buttons
+}
+
+/// `QSpinBox::sizeHint` height: one px more than a line edit's.
+pub fn spin_box_height(font_height: f32) -> f32 {
+    line_edit_height(font_height) + 1.0
+}
+
+/// `QFontMetrics::height` of `font`, the text line the fields here size from.
+pub fn font_height(ctx: &egui::Context, font: &egui::FontId) -> f32 {
+    crate::widget::qt_font_metrics::height(ctx, font)
+}
+
+/// `ui`'s Body font at the whole ppem `qt_font_metrics` measures it at: the
+/// font Qt draws a widget's text in, and so the one text laid out by those
+/// metrics must be drawn with.
+pub(crate) fn body_text_font(ui: &Ui) -> egui::FontId {
+    crate::widget::qt_font_metrics::text_font(ui.ctx(), &egui::TextStyle::Body.resolve(ui.style()))
+}
+
+/// [`font_height`] of `ui`'s Body font.
+fn body_font_height(ui: &Ui) -> f32 {
+    font_height(ui.ctx(), &egui::TextStyle::Body.resolve(ui.style()))
+}
+
+/// [`spin_box_height`] in `ui`'s Body font: the height [`spin_box_by`] takes.
+pub(crate) fn body_spin_box_height(ui: &Ui) -> f32 {
+    spin_box_height(body_font_height(ui))
+}
+
+/// [`line_edit_height`] in `ui`'s Body font: the height [`line_edit`] takes.
+pub(crate) fn body_line_edit_height(ui: &Ui) -> f32 {
+    line_edit_height(body_font_height(ui))
+}
+
+/// silx `FloatEdit` over `value`, keyed by `salt`: the text is kept while the
+/// field has focus and `value` takes it whenever it parses to a finite number.
+pub(crate) fn float_edit(ui: &mut Ui, salt: &str, value: &mut f32) {
+    let id = ui.make_persistent_id(salt);
+    let editing = ui.memory(|m| m.has_focus(id));
+    let mut text = ui
+        .data_mut(|d| d.get_temp::<String>(id))
+        .filter(|_| editing)
+        .unwrap_or_else(|| crate::widget::profile_window::format_g(f64::from(*value)));
+    let response = line_edit(ui, id, &mut text);
+    if response.changed()
+        && let Ok(v) = text.trim().parse::<f32>()
+        && v.is_finite()
+    {
+        *value = v;
+    }
+    if response.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, text));
+    } else {
+        ui.data_mut(|d| d.remove_temp::<String>(id));
+    }
+}
+
+/// The field of silx's `FloatEdit` and `IntEdit`, a right-aligned Fusion
+/// `QLineEdit` as wide as `ui`: [`body_line_edit_height`] high with a
+/// `darker(140)` outline, the text line [`line_edit_text_top`] below its top
+/// and 4 px in from its right edge.
+pub(crate) fn line_edit(ui: &mut Ui, id: egui::Id, text: &mut String) -> egui::Response {
+    line_edit_with(ui, id, text, LineEditSpec::FLOAT_EDIT)
+}
+
+/// The text's inset from a framed [`line_edit`]'s left edge, inside its
+/// outline: Fusion's 2 px frame and `QLineEditPrivate::horizontalMargin`.
+pub(crate) const LINE_EDIT_TEXT_INSET: i8 = 3;
+
+/// The text's inset from a frameless line edit's left edge:
+/// `QLineEditPrivate::horizontalMargin` alone.
+pub(crate) const FRAMELESS_LINE_EDIT_TEXT_INSET: i8 = 2;
+
+/// How [`line_edit_with`] draws its `QLineEdit`.
+#[derive(Clone, Copy)]
+pub(crate) struct LineEditSpec {
+    /// The field's size; `None` is as wide as `ui` and
+    /// [`body_line_edit_height`] high.
+    pub size: Option<egui::Vec2>,
+    /// The text's horizontal alignment.
+    pub align: egui::Align,
+    /// `QLineEdit::hasFrame`: Fusion's frame with a `darker(140)` outline, or
+    /// none, with only the Base fill.
+    pub frame: bool,
+    /// The text's inset from the left edge (room for a side widget the
+    /// caller paints), inside the outline.
+    pub left_inset: i8,
+    /// Off for a read-only field.
+    pub editable: bool,
+}
+
+impl LineEditSpec {
+    /// silx's `FloatEdit`: framed and right-aligned.
+    pub(crate) const FLOAT_EDIT: Self = Self {
+        size: None,
+        align: egui::Align::RIGHT,
+        frame: true,
+        left_inset: LINE_EDIT_TEXT_INSET,
+        editable: true,
+    };
+}
+
+/// A Fusion `QLineEdit` as `spec` sets it up, its text line
+/// [`line_edit_text_top`] below its top as `QLineEdit::paintEvent` centres it.
+pub(crate) fn line_edit_with(
+    ui: &mut Ui,
+    id: egui::Id,
+    text: &mut String,
+    spec: LineEditSpec,
+) -> egui::Response {
+    let font = body_text_font(ui);
+    let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+    let size = spec
+        .size
+        .unwrap_or_else(|| egui::vec2(ui.available_width(), line_edit_height(font_height)));
+    let text_top = line_edit_text_top(size.y, font_height)
+        + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+    // The outline counts in the frame's margin.
+    let (outline, right_inset, corner_radius) = if spec.frame {
+        let color = crate::widget::icons::scaled(ui.visuals().panel_fill, 100, 140);
+        (egui::Stroke::new(1.0, color), LINE_EDIT_TEXT_INSET, 2.0)
+    } else {
+        (egui::Stroke::NONE, FRAMELESS_LINE_EDIT_TEXT_INSET, 0.0)
+    };
+    let frame = egui::Frame::new()
+        .fill(ui.visuals().extreme_bg_color)
+        .stroke(outline)
+        .corner_radius(corner_radius)
+        .inner_margin(egui::Margin {
+            left: spec.left_inset,
+            right: right_inset,
+            top: (text_top - outline.width) as i8,
+            bottom: 0,
+        });
+    ui.add_sized(
+        size,
+        egui::TextEdit::singleline(text)
+            .id(id)
+            .font(font)
+            .interactive(spec.editable)
+            .frame(frame)
+            .horizontal_align(spec.align)
+            .desired_width(f32::INFINITY)
+            .min_size(egui::vec2(0.0, size.y)),
+    )
+}
+
+/// silx `QSpinBox`: a white rounded field holding the value, with a pair of
+/// step arrows at its right edge. Returns the response of the whole box, marked
+/// changed when the value moved.
+pub(crate) fn spin_box(
+    ui: &mut Ui,
+    value: &mut u8,
+    range: std::ops::RangeInclusive<u8>,
+    caption: egui::Id,
+    tooltip: &str,
+    up_label: &str,
+    down_label: &str,
+) -> egui::Response {
+    let spec = SpinSpec {
+        range,
+        decimals: None,
+        step: |v: u8, up| {
+            if up {
+                v.saturating_add(1)
+            } else {
+                v.saturating_sub(1)
+            }
+        },
+        caption,
+        tooltip,
+        up_label,
+        down_label,
+    };
+    spin_box_by(ui, value, &spec)
+}
+
+/// What [`spin_box_by`] shows: `decimals` fixes the digits, `step(value, up)`
+/// is the value one arrow press moves to (clamped to `range`).
+pub(crate) struct SpinSpec<'a, T> {
+    pub range: std::ops::RangeInclusive<T>,
+    pub decimals: Option<usize>,
+    pub step: fn(T, bool) -> T,
+    pub caption: egui::Id,
+    pub tooltip: &'a str,
+    pub up_label: &'a str,
+    pub down_label: &'a str,
+}
+
+/// [`spin_box`] over any numeric value, as wide as Fusion sizes it to its
+/// widest text.
+pub(crate) fn spin_box_by<T: egui::emath::Numeric>(
+    ui: &mut Ui,
+    value: &mut T,
+    spec: &SpinSpec<'_, T>,
+) -> egui::Response {
+    let text = |v: T| match spec.decimals {
+        Some(d) => format!("{:.*}", d, v.to_f64()),
+        None => format!("{}", v.to_f64()),
+    };
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let (min, max) = (text(*spec.range.start()), text(*spec.range.end()));
+    let width = spin_box_width(ui.ctx(), &font, &min, &max);
+    spin_box_by_width(ui, value, spec, width)
+}
+
+/// [`spin_box_by`] with an explicit outer `width` in px (silx's
+/// `ColormapDialog` gamma `QDoubleSpinBox` is stretched to 242 px);
+/// [`body_spin_box_height`] high.
+pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
+    ui: &mut Ui,
+    value: &mut T,
+    spec: &SpinSpec<'_, T>,
+    width: f32,
+) -> egui::Response {
+    let SpinSpec {
+        range,
+        decimals,
+        step,
+        caption,
+        tooltip,
+        up_label,
+        down_label,
+    } = spec;
+    let mut changed = false;
+    // An exact `QSpinBox::sizeHint` slot, whatever the parent layout's
+    // available height. Every part sits at Fusion's fixed rects in it, so no
+    // content can move or resize another.
+    let height = body_spin_box_height(ui);
+    let slot = egui::vec2(width, height);
+    let mut response = ui
+        .allocate_ui_with_layout(
+            slot,
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_min_size(slot);
+                let bounds = egui::Rect::from_min_size(ui.max_rect().min, slot);
+                // The frame, 1 px inside the box top and bottom
+                // (qfusionstyle.cpp:1770, 1796).
+                ui.painter().add(egui::epaint::RectShape::new(
+                    bounds.shrink2(egui::vec2(0.0, 1.0)),
+                    3.0,
+                    ui.visuals().extreme_bg_color,
+                    ui.visuals().widgets.noninteractive.bg_stroke,
+                    egui::StrokeKind::Inside,
+                ));
+                // Fusion's `SC_SpinBoxEditField`, 3 px inside the box and clear
+                // of the buttons (qfusionstyle.cpp:2931-2936), holds a
+                // frameless `QLineEdit` drawing the value in the box's font:
+                // 2 px in, its line centred. The value is laid out from that
+                // line's top, so it is no taller than its text.
+                let edit = egui::Rect::from_min_size(
+                    bounds.min + egui::vec2(3.0, 3.0),
+                    egui::vec2(width - 20.0, height - 6.0),
+                );
+                let font = body_text_font(ui);
+                let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+                let text_top = line_edit_text_top(edit.height(), font_height)
+                    + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+                // Left-aligned as the `QLineEdit` (`DragValue`'s `TextEdit`
+                // takes the layout's alignment).
+                let layout =
+                    egui::Layout::left_to_right(egui::Align::Min).with_main_align(egui::Align::Min);
+                let line = edit.with_min_y(edit.top() + text_top);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(line).layout(layout), |ui| {
+                    let style = ui.style_mut();
+                    let text_style = egui::TextStyle::Name("qt_spin_box".into());
+                    style.text_styles.insert(text_style.clone(), font);
+                    style.drag_value_text_style = text_style;
+                    // Bottom-aligned as [`galley_shift`] measures, in the
+                    // button as in the `TextEdit` while typing.
+                    style.override_text_valign = Some(egui::Align::Max);
+                    style.spacing.interact_size = egui::Vec2::ZERO;
+                    style.spacing.button_padding =
+                        egui::vec2(f32::from(FRAMELESS_LINE_EDIT_TEXT_INSET), 0.0);
+                    let widgets = &mut style.visuals.widgets;
+                    for w in [
+                        &mut widgets.inactive,
+                        &mut widgets.hovered,
+                        &mut widgets.active,
+                    ] {
+                        w.weak_bg_fill = egui::Color32::TRANSPARENT;
+                        w.bg_fill = egui::Color32::TRANSPARENT;
+                        w.bg_stroke = egui::Stroke::NONE;
+                    }
+                    let mut drag = egui::DragValue::new(value).range(range.clone());
+                    if let Some(d) = *decimals {
+                        drag = drag.fixed_decimals(d);
+                    }
+                    if ui
+                        .add(drag)
+                        .labelled_by(*caption)
+                        .on_hover_text(*tooltip)
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                });
+                // Fusion's button column: a 1 px separator on the buttons'
+                // left edge and a vertical gradient right of it inside the
+                // frame, then the arrows over it.
+                let buttons = spin_box_buttons(bounds);
+                let inner = bounds.shrink2(egui::vec2(1.0, 2.0));
+                let column = egui::Rect::from_min_max(
+                    egui::pos2(buttons[0].left() + 1.0, inner.top()),
+                    inner.right_bottom(),
+                );
+                let bg = ui.visuals().panel_fill;
+                let (top, bottom) = (
+                    crate::widget::icons::scaled(bg, 254, 239),
+                    crate::widget::icons::scaled(bg, 237, 239),
+                );
+                let mut mesh = egui::Mesh::default();
+                for (x, y, c) in [
+                    (column.left(), column.top(), top),
+                    (column.right(), column.top(), top),
+                    (column.right(), column.bottom(), bottom),
+                    (column.left(), column.bottom(), bottom),
+                ] {
+                    mesh.colored_vertex(egui::pos2(x, y), c);
+                }
+                mesh.add_triangle(0, 1, 2);
+                mesh.add_triangle(0, 2, 3);
+                ui.painter().add(egui::Shape::mesh(mesh));
+                ui.painter().vline(
+                    column.left() - 0.5,
+                    column.y_range(),
+                    egui::Stroke::new(1.0, crate::widget::icons::scaled(bg, 100, 140)),
+                );
+                let id = caption.with("spin_arrows");
+                for (i, ((up, label), rect)) in [(true, *up_label), (false, *down_label)]
+                    .into_iter()
+                    .zip(buttons)
+                    .enumerate()
+                {
+                    // Placed on the column rather than laid out, so the
+                    // digits never widen the box.
+                    let r = ui.interact(rect, id.with(i), egui::Sense::click());
+                    r.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+                    });
+                    let enabled = if up {
+                        value.to_f64() < range.end().to_f64()
+                    } else {
+                        value.to_f64() > range.start().to_f64()
+                    };
+                    // Fusion paints the arrow in the window text colour at
+                    // alpha 160, or 80 when the step is unavailable.
+                    let [red, green, blue, _] = ui.visuals().text_color().to_array();
+                    let alpha = if enabled { 160 } else { 80 };
+                    let color = egui::Color32::from_rgba_unmultiplied(red, green, blue, alpha);
+                    // The up arrow is centred 1 px lower
+                    // (qfusionstyle.cpp:1888-1891).
+                    let arrow_rect = if up {
+                        rect.with_max_y(rect.max.y + 1.0)
+                    } else {
+                        rect
+                    };
+                    ui.painter().add(egui::Shape::convex_polygon(
+                        fusion_arrow(arrow_rect, up).to_vec(),
+                        color,
+                        egui::Stroke::NONE,
+                    ));
+                    if r.clicked() && enabled {
+                        let to = step(*value, up).to_f64();
+                        let to = to.clamp(range.start().to_f64(), range.end().to_f64());
+                        *value = T::from_f64(to);
+                        changed = true;
+                    }
+                }
+            },
+        )
+        .response;
+    if changed {
+        response.mark_changed();
+    }
+    response
+}
+
+/// Fusion's `SC_SpinBoxUp` and `SC_SpinBoxDown` in a spin box at `rect`: a
+/// 14 px column 15 px in from the right, inside the 3 px frame and split at
+/// the integer half height (qfusionstyle.cpp:2909-2928).
+fn spin_box_buttons(rect: egui::Rect) -> [egui::Rect; 2] {
+    const FRAME: f32 = 3.0;
+    const WIDTH: f32 = 14.0;
+    let center = (rect.height() / 2.0).floor();
+    let x = rect.width() - FRAME - WIDTH + 2.0;
+    let at = |y: f32, h: f32| {
+        egui::Rect::from_min_size(rect.min + egui::vec2(x, y), egui::vec2(WIDTH, h))
+    };
+    [
+        at(FRAME, center - FRAME),
+        at(center, rect.height() - FRAME - center),
+    ]
+}
+
+/// `qt_fusion_draw_arrow`'s up or down triangle in `rect`: Fusion's 14 x 8
+/// arrow scaled down to the rect's shorter side, at most 8 px, its height
+/// truncated to whole pixels, centred (qfusionstyle.cpp:148-193).
+fn fusion_arrow(rect: egui::Rect, up: bool) -> [egui::Pos2; 3] {
+    const ARROW: egui::Vec2 = egui::vec2(14.0, 8.0);
+    let size = ARROW.min_elem().min(rect.size().min_elem());
+    let arrow = egui::vec2(size, (ARROW.y * size / ARROW.x).floor());
+    let r = egui::Rect::from_min_size(rect.min + (rect.size() - arrow) / 2.0, arrow);
+    if up {
+        [
+            r.left_bottom(),
+            r.right_bottom(),
+            egui::pos2(r.center().x, r.top()),
+        ]
+    } else {
+        [
+            r.left_top(),
+            r.right_top(),
+            egui::pos2(r.center().x, r.bottom()),
+        ]
+    }
 }
 
 /// silx's `QSpacerItem(1, 1, Fixed, Fixed)` between form rows
@@ -151,6 +586,284 @@ mod tests {
     use super::*;
     use crate::test_util::HeadlessRun;
 
+    /// `QSpinBox::sizeHint` for the percentile range 0..100 in Noto Sans under
+    /// Fusion, measured offscreen: 7, 9, 11 and 14 pt are 42, 48, 54 and 62 px
+    /// wide and one px higher than a line edit.
+    #[test]
+    fn spin_box_size_follows_qspinbox_size_hint() {
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+            eprintln!("Noto Sans is not installed; skipped");
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data
+            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        defs.families
+            .insert(egui::FontFamily::Name("noto".into()), vec!["noto".into()]);
+        ctx.set_fonts(defs);
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+            // Qt's `fm.height()` is 14, 17, 20 and 26 at these sizes, and its
+            // Fusion `QSpinBox::sizeHint` width is as listed for the ranges
+            // 0..100, 1..1000, 0..1000000 and 0..99999999.
+            for (pt, widths, font_height, height) in [
+                (7.0, [42.0, 47.0, 62.0, 67.0], 14.0, 23.0),
+                (9.0, [48.0, 55.0, 76.0, 83.0], 17.0, 26.0),
+                (11.0, [54.0, 62.0, 92.0, 101.0], 20.0, 29.0),
+                (14.0, [62.0, 74.0, 114.0, 125.0], 26.0, 35.0),
+            ] {
+                let font =
+                    egui::FontId::new(pt * 96.0 / 72.0, egui::FontFamily::Name("noto".into()));
+                let ranges = [
+                    ("0", "100"),
+                    ("1", "1000"),
+                    ("0", "1000000"),
+                    ("0", "99999999"),
+                ];
+                let got = ranges.map(|(min, max)| spin_box_width(ui.ctx(), &font, min, max));
+                assert_eq!(got, widths, "{pt} pt");
+                assert_eq!(spin_box_height(font_height), height, "{pt} pt");
+            }
+        });
+    }
+
+    /// The spin box sizes itself as `QSpinBox::sizeHint` does in the Body font
+    /// (Noto Sans 0..100 under Fusion: 42, 48, 54 and 62 px wide and 23, 26, 29
+    /// and 35 px high at 7, 9, 11 and 14 pt).
+    #[test]
+    fn spin_box_by_takes_qspinbox_size_hint_in_its_font() {
+        use crate::widget::mask_tools::panel_hint_tests::{set_body_pt, with_noto};
+        let ctx = egui::Context::default();
+        if with_noto(&ctx).is_none() {
+            return;
+        }
+        for (pt, size) in [
+            (7.0, egui::vec2(42.0, 23.0)),
+            (9.0, egui::vec2(48.0, 26.0)),
+            (11.0, egui::vec2(54.0, 29.0)),
+            (14.0, egui::vec2(62.0, 35.0)),
+        ] {
+            set_body_pt(&ctx, pt);
+            let mut rect = egui::Rect::NOTHING;
+            for _ in 0..2 {
+                let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+                    let spec = SpinSpec {
+                        range: 0..=100u8,
+                        decimals: None,
+                        step: |v: u8, up| if up { v + 1 } else { v - 1 },
+                        caption: egui::Id::new("cap"),
+                        tooltip: "t",
+                        up_label: "up",
+                        down_label: "down",
+                    };
+                    rect = spin_box_by(ui, &mut 50, &spec).rect;
+                });
+            }
+            assert_eq!(rect.size(), size, "{pt} pt");
+        }
+    }
+
+    /// What [`spin_box_by`] lays out and draws for silx's profile `W:` spin box.
+    struct ProfileSpinBox {
+        rect: egui::Rect,
+        shapes: Vec<egui::Shape>,
+        /// The up and down buttons' rects.
+        buttons: [egui::Rect; 2],
+        /// The value's `DragValue` rect.
+        value: egui::Rect,
+    }
+
+    /// silx's profile `W:` spin box (1-1000, at 1) at `pt` in Noto Sans under
+    /// Fusion, shown or with its value being typed in.
+    fn profile_width_spin_box(pt: f32, typing: bool) -> Option<ProfileSpinBox> {
+        use crate::widget::mask_tools::panel_hint_tests::{set_body_pt, with_noto};
+        let out = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
+        let o = out.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(200.0, 60.0))
+            .build_ui(move |ui| {
+                ui.ctx()
+                    .set_visuals(crate::widget::palette::fusion_visuals());
+                let spec = SpinSpec {
+                    range: 1..=1000u16,
+                    decimals: None,
+                    step: |v: u16, up| if up { v + 1 } else { v - 1 },
+                    caption: egui::Id::new("cap"),
+                    tooltip: "Line width in pixels",
+                    up_label: "up",
+                    down_label: "down",
+                };
+                o.set(spin_box_by(ui, &mut 1, &spec).rect);
+            });
+        with_noto(&h.ctx)?;
+        set_body_pt(&h.ctx, pt);
+        h.run();
+        if typing {
+            use egui_kittest::kittest::Queryable;
+            h.get_by_role(egui::accesskit::Role::SpinButton).click();
+            h.run();
+        }
+        use egui_kittest::kittest::Queryable;
+        // By role: the value's `labelled_by` names no node here, which a
+        // label query trips on.
+        let mut buttons = h
+            .query_all_by_role(egui::accesskit::Role::Button)
+            .map(|n| n.rect());
+        let buttons = [buttons.next()?, buttons.next()?];
+        let value = h.get_by_role(egui::accesskit::Role::SpinButton).rect();
+        let shapes = h.output().shapes.iter().map(|c| c.shape.clone()).collect();
+        Some(ProfileSpinBox {
+            rect: out.get(),
+            shapes,
+            buttons,
+            value,
+        })
+    }
+
+    /// Fusion's spin box puts its frameless line edit on `SC_SpinBoxEditField`,
+    /// 3 px inside the box (qfusionstyle.cpp:2931-2936), and that line edit
+    /// draws its text `horizontalMargin` 2 px further in, its line centred
+    /// (qlineedit.cpp:1915-1918). Offscreen, the 1-1000 box at Noto 9 and 14
+    /// pt (26 and 35 px high, `fm.height()` 17 and 26, ascent 13 and 20) has
+    /// its text origin at x 5 and its baseline at 18 and 25, in the box's
+    /// font (drawn at the whole ppem, 12 and 19 px), shown or typed in.
+    #[test]
+    fn the_spin_box_text_sits_in_fusions_edit_field() {
+        let mut got = Vec::new();
+        for (pt, typing) in [(9.0, false), (14.0, false), (9.0, true), (14.0, true)] {
+            let Some(ProfileSpinBox { rect, shapes, .. }) = profile_width_spin_box(pt, typing)
+            else {
+                return;
+            };
+            for shape in &shapes {
+                if let egui::Shape::Text(t) = shape
+                    && t.galley.text() == "1"
+                {
+                    let row = &t.galley.rows[0];
+                    let baseline = t.pos.y + row.pos.y + row.glyphs[0].pos.y;
+                    let size = t.galley.job.sections[0].format.font_id.size;
+                    got.push((t.pos.x - rect.min.x, baseline - rect.min.y, size));
+                }
+            }
+        }
+        // The same while the value is typed in.
+        assert_eq!(
+            got,
+            [
+                (5.0, 18.0, 12.0),
+                (5.0, 25.0, 19.0),
+                (5.0, 18.0, 12.0),
+                (5.0, 25.0, 19.0)
+            ]
+        );
+    }
+
+    /// Fusion frames the spin box 1 px inside its rect top and bottom
+    /// (qfusionstyle.cpp:1770, 1796), and its line edit is the
+    /// `SC_SpinBoxEditField` rect (3, 3, w-20, h-6) (qfusionstyle.cpp:2931-2936),
+    /// at 9 and 14 pt as at any height, shown or typed in.
+    #[test]
+    fn the_spin_box_value_stays_in_its_edit_field() {
+        for (pt, typing) in [(9.0, false), (14.0, false), (9.0, true), (14.0, true)] {
+            let Some(ProfileSpinBox {
+                rect,
+                shapes,
+                value,
+                ..
+            }) = profile_width_spin_box(pt, typing)
+            else {
+                return;
+            };
+            let visuals = crate::widget::palette::fusion_visuals();
+            let (base, outline) = (
+                visuals.extreme_bg_color,
+                visuals.widgets.noninteractive.bg_stroke,
+            );
+            let frames: Vec<egui::Rect> = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    egui::Shape::Rect(r) if r.fill == base && r.stroke == outline => Some(r.rect),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                frames,
+                [egui::Rect::from_min_max(
+                    rect.min + egui::vec2(0.0, 1.0),
+                    rect.max - egui::vec2(0.0, 1.0)
+                )],
+                "{pt} pt, typing {typing}"
+            );
+            let edit = egui::Rect::from_min_size(
+                rect.min + egui::vec2(3.0, 3.0),
+                rect.size() - egui::vec2(20.0, 6.0),
+            );
+            assert!(
+                edit.contains_rect(value),
+                "{pt} pt, typing {typing}: {value:?} outside {edit:?}"
+            );
+        }
+    }
+
+    /// Fusion's spin box buttons are `SC_SpinBoxUp` and `SC_SpinBoxDown`: 14 px
+    /// wide, 15 px in from the right, split at half the height
+    /// (qfusionstyle.cpp:2909-2928). `qt_fusion_draw_arrow` draws an 8 x 4
+    /// triangle (14 x 8 scaled to fit) centred in the up rect, 1 px taller,
+    /// and in the down rect (qfusionstyle.cpp:148-193, 1888-1891). Offscreen
+    /// at Noto 9 and 14 pt the up rects are (w-15, 3, 14, 10) and (w-15, 3,
+    /// 14, 14), the down rects (w-15, 13, 14, 10) and (w-15, 17, 14, 15).
+    #[test]
+    fn the_spin_box_arrows_are_fusions_on_its_buttons() {
+        type Tri = [(f32, f32); 3];
+        let mut got: Vec<([egui::Rect; 2], Vec<Tri>)> = Vec::new();
+        for pt in [9.0, 14.0] {
+            let Some(ProfileSpinBox {
+                rect,
+                shapes,
+                buttons,
+                ..
+            }) = profile_width_spin_box(pt, false)
+            else {
+                return;
+            };
+            // From the box's top right.
+            let at = |p: egui::Pos2| (p.x - rect.max.x, p.y - rect.min.y);
+            let corner = rect.right_top().to_vec2();
+            let triangles = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    egui::Shape::Path(p) if p.closed && p.points.len() == 3 => {
+                        Some([at(p.points[0]), at(p.points[1]), at(p.points[2])])
+                    }
+                    _ => None,
+                })
+                .collect();
+            got.push((buttons.map(|b| b.translate(-corner)), triangles));
+        }
+        let r = |x: f32, y: f32, w: f32, h: f32| {
+            egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
+        };
+        assert_eq!(
+            got,
+            [
+                (
+                    [r(-15.0, 3.0, 14.0, 10.0), r(-15.0, 13.0, 14.0, 10.0)],
+                    vec![
+                        [(-12.0, 10.5), (-4.0, 10.5), (-8.0, 6.5)],
+                        [(-12.0, 16.0), (-4.0, 16.0), (-8.0, 20.0)],
+                    ]
+                ),
+                (
+                    [r(-15.0, 3.0, 14.0, 14.0), r(-15.0, 17.0, 14.0, 15.0)],
+                    vec![
+                        [(-12.0, 12.5), (-4.0, 12.5), (-8.0, 8.5)],
+                        [(-12.0, 22.5), (-4.0, 22.5), (-8.0, 26.5)],
+                    ]
+                ),
+            ]
+        );
+    }
+
     /// The caption is centred on its row's field whatever the field's height.
     #[test]
     fn the_caption_is_centred_on_the_height_of_its_field() {
@@ -176,5 +889,171 @@ mod tests {
         for (c, f) in centres.iter().zip(&fields) {
             assert!((c - f.center().y).abs() <= 0.5, "caption {c} field {f:?}");
         }
+    }
+
+    /// Qt draws a caption and a line edit's text at the whole ppem
+    /// `qt_font_metrics` measures them at: an 11 pt (14.67 px) Body draws at
+    /// [`qt_font_metrics::text_font`]'s size.
+    #[test]
+    fn the_caption_and_line_edit_text_draw_at_the_whole_ppem() {
+        let ctx = egui::Context::default();
+        crate::widget::mask_tools::panel_hint_tests::set_body_pt(&ctx, 11.0);
+        let mut text = "10".to_owned();
+        let mut out = egui::FullOutput::default();
+        for _ in 0..2 {
+            out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                row(ui, 40.0, "Min:", |ui, id| {
+                    line_edit(ui, id, &mut text);
+                });
+            });
+        }
+        let body = egui::TextStyle::Body.resolve(&ctx.style_of(ctx.theme()));
+        let drawn = crate::widget::qt_font_metrics::text_font(&ctx, &body);
+        assert_ne!(drawn.size, body.size, "Body must be a fractional ppem here");
+        let sizes: Vec<f32> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.sections.clone()),
+                _ => None,
+            })
+            .flatten()
+            .map(|s| s.format.font_id.size)
+            .collect();
+        assert_eq!(sizes, [drawn.size; 2]);
+    }
+
+    /// silx `FloatEdit` (a right-aligned Fusion `QLineEdit`) in Noto Sans at
+    /// 7, 9, 11 and 14 pt (Qt ascent 10, 13, 16, 20, height 13, 17, 20, 26):
+    /// [`line_edit_height`] high, the digits' bottom row
+    /// [`line_edit_text_top`] plus the ascent less 1 below its top (silx
+    /// capture at 9 pt: 16), and the text against its right edge.
+    #[test]
+    fn line_edit_places_its_text_as_qlineedit_paint_event() {
+        use crate::widget::mask_tools::panel_hint_tests::{set_body_pt, with_noto};
+        let mut got = Vec::new();
+        for pt in [7.0, 9.0, 11.0, 14.0] {
+            let out = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
+            let o = out.clone();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(140.0, 60.0))
+                .wgpu()
+                .build_ui(move |ui| {
+                    ui.ctx()
+                        .set_visuals(crate::widget::palette::fusion_visuals());
+                    ui.set_width(100.0);
+                    let mut text = "10".to_owned();
+                    let id = egui::Id::new("edit");
+                    o.set(line_edit(ui, id, &mut text).rect);
+                });
+            if with_noto(&h.ctx).is_none() {
+                return;
+            }
+            set_body_pt(&h.ctx, pt);
+            h.run();
+            let rect = out.get();
+            let img = h.render().expect("headless wgpu render");
+            let dark = |x: f32, y: f32| {
+                let p = img.get_pixel(x as u32, y as u32).0;
+                u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]) < 360 && p[3] > 200
+            };
+            let (x0, x1) = (rect.min.x + 2.0, rect.max.x - 2.0);
+            let ink: Vec<(f32, f32)> = (rect.min.y as i32 + 2..rect.max.y as i32 - 2)
+                .flat_map(|y| (x0 as i32..x1 as i32).map(move |x| (x as f32, y as f32)))
+                .filter(|&(x, y)| dark(x, y))
+                .collect();
+            let low = ink.iter().map(|p| p.1).fold(f32::MIN, f32::max);
+            let right = ink.iter().map(|p| p.0).fold(f32::MIN, f32::max);
+            // Right-aligned: the digits end within the last 8 px.
+            got.push((rect.height(), low - rect.min.y, right >= rect.max.x - 8.0));
+        }
+        assert_eq!(
+            got,
+            [
+                (22.0, 14.0, true),
+                (25.0, 16.0, true),
+                (28.0, 19.0, true),
+                (34.0, 23.0, true)
+            ]
+        );
+    }
+
+    /// silx `levelSpinBox` tooltip and `_initTransparencyWidget` captions.
+    #[test]
+    fn spin_box_by_width_sets_the_outer_width_and_spin_box_by_keeps_its_own() {
+        let sizes = std::rc::Rc::new(std::cell::Cell::new((0.0f32, 0.0f32, 0.0f32, 0.0f32)));
+        let w = sizes.clone();
+        let pitch = std::rc::Rc::new(std::cell::Cell::new(0.0f32));
+        let pitch_in = pitch.clone();
+        let hint = std::rc::Rc::new(std::cell::Cell::new(egui::Vec2::ZERO));
+        let hint_in = hint.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 200.0))
+            .build_ui(move |ui| {
+                let pitch = &pitch_in;
+                let spec = SpinSpec {
+                    range: 0.01..=100.0f64,
+                    decimals: Some(4),
+                    step: |v: f64, up| if up { v + 1.0 } else { v - 1.0 },
+                    caption: egui::Id::new("cap"),
+                    tooltip: "t",
+                    up_label: "up",
+                    down_label: "down",
+                };
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let (mut a, mut b) = (1.0f64, 1.0f64);
+                let wide = spin_box_by_width(ui, &mut a, &spec, 242.0).rect;
+                let own = spin_box_by(ui, &mut b, &spec).rect;
+                w.set((wide.width(), wide.height(), own.width(), own.height()));
+                pitch.set(own.top() - wide.top());
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                hint_in.set(egui::vec2(
+                    spin_box_width(ui.ctx(), &font, "0.0100", "100.0000"),
+                    body_spin_box_height(ui),
+                ));
+            });
+        h.run();
+        let (wide, high, own, own_high) = sizes.get();
+        let hint = hint.get();
+        // In a plain vertical layout, not only inside `ui.horizontal`.
+        assert_eq!((wide, high, own_high), (242.0, hint.y, hint.y));
+        // Two boxes stacked without spacing sit one slot apart.
+        assert_eq!(pitch.get(), hint.y);
+        // "100.0000 " plus the cursor and the button column, by Qt's rule.
+        assert_eq!(own, hint.x);
+    }
+
+    /// `QSpinBox::sizeHint`: the wider of `textFromValue(min)` and
+    /// `textFromValue(max)`, so a sign widens a range and a digit widens it more.
+    #[test]
+    fn spin_box_by_follows_the_widest_of_min_and_max_text() {
+        let widths = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let w = widths.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 400.0))
+            .build_ui(move |ui| {
+                let spec = |range| SpinSpec {
+                    range,
+                    decimals: None,
+                    step: |v: i32, up| if up { v + 1 } else { v - 1 },
+                    caption: egui::Id::new("cap"),
+                    tooltip: "t",
+                    up_label: "up",
+                    down_label: "down",
+                };
+                *w.borrow_mut() = [1..=9, 1..=99, 1..=255, 0..=1000, -100..=100]
+                    .into_iter()
+                    .map(|r| spin_box_by(ui, &mut 1, &spec(r)).rect.width())
+                    .collect();
+            });
+        h.run();
+        let v = widths.borrow();
+        let digit = v[1] - v[0];
+        assert!(digit > 5.0 && digit < 9.0, "{v:?}");
+        // Each width is a whole number of px.
+        assert!((v[2] - v[1] - digit).abs() <= 1.0, "{v:?}");
+        assert!((v[3] - v[2] - digit).abs() <= 1.0, "{v:?}");
+        // "-100" is as wide as "100" plus the minus sign, wider than "255".
+        assert!(v[4] > v[2] && v[4] < v[3], "{v:?}");
     }
 }

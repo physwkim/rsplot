@@ -436,3 +436,63 @@ fn status_bar_b_is_not_implemented_with_sift_in_auto() {
     );
     assert_eq!(v.status_bar_tooltips(None).1, "");
 }
+
+/// `QLabel` hints in the status bar (qtgeom/compare_images.txt): "ImageA: NA"
+/// is 77 px wide, whole pixels, in Qt's desktop font
+/// (Noto Sans 9 pt, 12 px).
+#[test]
+fn status_bar_labels_take_their_qt_size_hints() {
+    let Ok(noto) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+        eprintln!("Noto Sans is not installed; skipped");
+        return;
+    };
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let v = CompareImages::new(&rs, 0);
+    let ctx = egui::Context::default();
+    let mut defs = egui::FontDefinitions::default();
+    defs.font_data.insert(
+        "noto".into(),
+        std::sync::Arc::new(egui::FontData::from_owned(noto)),
+    );
+    defs.families
+        .get_mut(&egui::FontFamily::Proportional)
+        .unwrap()
+        .insert(0, "noto".into());
+    ctx.set_fonts(defs);
+    ctx.all_styles_mut(|s| {
+        for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
+            s.text_styles.get_mut(&style).unwrap().size = 12.0;
+        }
+    });
+    let run = |ctx: &egui::Context| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| v.show_status_bar(ui));
+        out.textures_delta.clear();
+        out
+    };
+    run(&ctx);
+    let out = run(&ctx);
+    let bg = ctx.global_style().visuals.panel_fill;
+    let outer = egui::Color32::from_rgb(
+        ((u32::from(bg.r()) * 2 + 1) / 3) as u8,
+        ((u32::from(bg.g()) * 2 + 1) / 3) as u8,
+        ((u32::from(bg.b()) * 2 + 1) / 3) as u8,
+    );
+    let tops: Vec<egui::Rect> = out
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::epaint::Shape::Rect(r) if r.fill == outer && r.rect.height() == 1.0 => {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .filter(|r| r.width() > 1.0)
+        .collect();
+    let widths: Vec<f32> = tops.iter().map(|r| r.width()).collect();
+    // `QLabel::sizeHint` uses `boundingRect(..).width()`: "ImageB: NA" is 68 px
+    // of text, so 78 with the frame and indent; the 6 px gap puts x at 2, 85.
+    assert_eq!(widths[0], 77.0, "{tops:?}");
+    assert_eq!(widths[1], 78.0, "{tops:?}");
+    assert_eq!(tops[1].min.x - tops[0].max.x, 6.0);
+}

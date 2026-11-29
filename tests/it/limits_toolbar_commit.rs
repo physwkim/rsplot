@@ -1,5 +1,5 @@
 //! silx `LimitsToolBar` applies a limit only on `editingFinished`
-//! (LimitsToolBar.py:75-90), not at every step of a drag.
+//! (LimitsToolBar.py:75-90), not at every keystroke.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -12,7 +12,7 @@ use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
 
 #[test]
-fn limit_is_applied_when_the_drag_ends() {
+fn limit_is_applied_when_editing_finishes() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
@@ -30,29 +30,28 @@ fn limit_is_applied_when_the_drag_ends() {
     h.step();
     assert_eq!(app.borrow().get_graph_x_limits(), (0.0, 10.0));
 
-    let start = h
-        .get_all_by_role(egui::accesskit::Role::SpinButton)
+    let field = h
+        .get_all_by_role(egui::accesskit::Role::TextInput)
         .next()
-        .expect("x-min field")
-        .rect()
-        .center();
-    let end = egui::pos2(start.x + 60.0, start.y);
-    h.hover_at(start);
+        .expect("x-min field");
+    field.click();
     h.step();
-    h.drag_at(start);
+    h.get_all_by_role(egui::accesskit::Role::TextInput)
+        .next()
+        .unwrap()
+        .type_text("-5");
     h.step();
-    for t in [0.25f32, 0.5, 0.75, 1.0] {
-        h.hover_at(start + (end - start) * t);
-        h.step();
-    }
     assert_eq!(
         app.borrow().get_graph_x_limits(),
         (0.0, 10.0),
-        "mid-drag must not change the limits"
+        "typing must not change the limits"
     );
-    h.drop_at(end);
+    h.key_press(egui::Key::Enter);
     h.step();
     h.step();
-    let (lo, _) = app.borrow().get_graph_x_limits();
-    assert!(lo > 0.0, "the drag result is applied on release, got {lo}");
+    assert_eq!(
+        app.borrow().get_graph_x_limits(),
+        (-50.0, 10.0),
+        "\"-5\" typed before the 0"
+    );
 }

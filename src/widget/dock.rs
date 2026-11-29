@@ -7,6 +7,9 @@ use egui::{Color32, Id, Pos2, Rect, Sense, Shape, Ui, UiBuilder, vec2};
 pub(crate) const HANDLE: f32 = 6.0;
 /// Fusion's `PM_DockWidgetTitleMargin`, above and below the title text.
 const TITLE_MARGIN: f32 = 1.0;
+/// Where Fusion starts the title text in the bar; the glyphs' own left
+/// bearing comes on top of it.
+const TITLE_TEXT_X: f32 = 4.0;
 /// The float and close buttons' rect; their `sizeHint` is 14 px high.
 const BUTTON: egui::Vec2 = vec2(18.0, 14.0);
 /// The frame painted in each button, centred in [`BUTTON`].
@@ -83,7 +86,7 @@ pub fn dock_widget(
         }
     });
     let frame = egui::Frame::NONE.fill(ui.visuals().panel_fill);
-    let font = egui::TextStyle::Body.resolve(ui.style());
+    let font = crate::widget::form::body_text_font(ui);
     let title_h = title_height(crate::widget::qt_font_metrics::height(ui.ctx(), &font));
     let size = match side {
         DockSide::Right => hint.x + HANDLE,
@@ -184,7 +187,10 @@ fn title_bar(ui: &mut Ui, bar: Rect, font: &egui::FontId, title: &str) -> DockRe
     let galley = ui
         .painter()
         .layout_no_wrap(title.to_owned(), font.clone(), color);
-    let text = Rect::from_min_size(Pos2::new(bar.min.x + 5.0, bar.min.y + top), galley.size());
+    let text = Rect::from_min_size(
+        Pos2::new(bar.min.x + TITLE_TEXT_X, bar.min.y + top),
+        galley.size(),
+    );
     ui.painter().galley(text.min, galley, color);
     ui.interact(text, ui.id().with("dock_title"), Sense::hover())
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, title));
@@ -358,6 +364,77 @@ mod tests {
         }
     }
 
+    /// silx's capture: in the dock at x 770 the "Mask" title's first ink
+    /// column is 775, where Noto Sans' "M" (left bearing 1.16 px at 12 px)
+    /// puts it when the text starts 4 px into the bar.
+    #[test]
+    fn the_title_text_starts_4_px_into_the_bar() {
+        let dock = Rc::new(Cell::new(Rect::NOTHING));
+        let d = dock.clone();
+        let mut h = Harness::builder()
+            .with_size(vec2(1000.0, 620.0))
+            .build_ui(move |ui| {
+                let host = ui.available_rect_before_wrap();
+                d.set(Rect::from_min_max(
+                    Pos2::new(host.max.x - 230.0, host.min.y),
+                    host.max,
+                ));
+                dock_widget(
+                    ui,
+                    Id::new("d"),
+                    "Mask",
+                    Some(DockSide::Right),
+                    vec2(230.0, 443.0),
+                    |_| {},
+                );
+            });
+        h.run();
+        assert_eq!(h.get_by_label("Mask").rect().min.x - dock.get().min.x, 4.0);
+    }
+
+    /// Qt draws the title at the whole ppem its bar is measured at: an 11 pt
+    /// (14.67 px) Body draws at [`qt_font_metrics::text_font`]'s size.
+    #[test]
+    fn the_title_draws_at_the_whole_ppem() {
+        use crate::test_util::HeadlessRun;
+        let ctx = egui::Context::default();
+        crate::widget::mask_tools::panel_hint_tests::set_body_pt(&ctx, 11.0);
+        let mut out = egui::FullOutput::default();
+        for _ in 0..2 {
+            out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                dock_widget(
+                    ui,
+                    Id::new("d"),
+                    "Tools",
+                    Some(DockSide::Right),
+                    vec2(325.0, 31.0),
+                    |_| {},
+                );
+            });
+        }
+        let body = egui::TextStyle::Body.resolve(&ctx.style_of(ctx.theme()));
+        let drawn = qt_font_metrics::text_font(&ctx, &body);
+        assert_ne!(drawn.size, body.size, "Body must be a fractional ppem here");
+        fn texts(shape: &egui::Shape, out: &mut Vec<(String, f32)>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts(s, out)),
+                egui::Shape::Text(t) => out.extend(
+                    t.galley
+                        .job
+                        .sections
+                        .iter()
+                        .map(|s| (t.galley.text().to_owned(), s.format.font_id.size)),
+                ),
+                _ => {}
+            }
+        }
+        let mut sizes = Vec::new();
+        for clipped in &out.shapes {
+            texts(&clipped.shape, &mut sizes);
+        }
+        assert_eq!(sizes, [("Tools".to_owned(), drawn.size)]);
+    }
+
     /// `dock_widget` in the pixel fonts of the five sizes, with a 20 px item
     /// spacing: the contents start at the title height of the font's Qt
     /// height, the buttons sit by Qt's rule and the title's baseline is one Qt
@@ -407,9 +484,10 @@ mod tests {
             assert_eq!(h.get_by_label("Close").rect(), close, "{pt} pt");
             let float = close.translate(vec2(-19.0, 0.0));
             assert_eq!(h.get_by_label("Float").rect(), float, "{pt} pt");
+            let drawn = qt_font_metrics::text_font(&h.ctx, &font);
             let galley = h
                 .ctx
-                .fonts_mut(|f| f.layout_no_wrap("Tools".into(), font.clone(), Color32::BLACK));
+                .fonts_mut(|f| f.layout_no_wrap("Tools".into(), drawn, Color32::BLACK));
             let baseline = h.get_by_label("Tools").rect().min.y + galley.rows[0].glyphs[0].pos.y;
             let box_top = ((title_h - ascent - descent) / 2.0).floor();
             assert_eq!(baseline - dock.min.y, box_top + ascent, "{pt} pt");

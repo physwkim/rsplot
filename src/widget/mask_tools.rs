@@ -1,6 +1,8 @@
 use crate::widget::palette::FusionEnabled;
 use std::io::{self, Read, Write};
 
+use crate::widget::form::{SpinSpec, float_edit, spin_box, spin_box_by_width};
+use crate::widget::fusion_slider::FusionSlider;
 use crate::widget::icons;
 use egui::Color32;
 
@@ -500,6 +502,10 @@ const FRAMED_GROUP_GAP: f32 = 7.0;
 /// Layout margins of the mask panel (`QVBoxLayout` m=9), all round.
 const PANEL_MARGIN: f32 = 9.0;
 
+/// Qt's margin, all round, on a child widget's layout that silx leaves unset
+/// (qtgeom: `ColormapPercentilesWidget`'s plain `QHBoxLayout` is m=9).
+const QT_CHILD_MARGIN: f32 = 9.0;
+
 /// Row heights Qt gives the widgets in silx's group boxes (qtgeom hints):
 /// tool-button rows, push buttons and line edits, spin boxes, and the
 /// Display slider with its two caption lines.
@@ -509,11 +515,32 @@ const DISPLAY_SLIDER_ROW: f32 = 17.0;
 const DISPLAY_CAPTION_ROW: f32 = 14.0;
 const DISPLAY_ROWS: f32 = DISPLAY_SLIDER_ROW + QT_LAYOUT_SPACING + DISPLAY_CAPTION_ROW;
 
+/// silx's group-box layout margin, inside Fusion's `SC_GroupBoxContents`.
+const GROUP_BOX_MARGIN: f32 = 9.0;
+/// How far `SC_GroupBoxContents` sits inside `SC_GroupBoxFrame`: 4 px below
+/// its top and 3 px in from its sides and bottom.
+const GROUP_BOX_CONTENTS_TOP: f32 = 4.0;
+const GROUP_BOX_CONTENTS_SIDE: f32 = 3.0;
+
+/// Where Fusion's `SC_GroupBoxFrame` starts below its box's top: the title
+/// font's `QFontMetrics::height` and 2 (15, 19, 22 and 28 px for Noto Sans at
+/// 7, 9, 11 and 14 pt).
+fn group_box_frame_top(ui: &egui::Ui) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    crate::widget::qt_font_metrics::height(ui.ctx(), &font) + 2.0
+}
+
 /// A Fusion `QGroupBox`'s `sizeHint` height: its rows with the layout's 6 px
-/// between them, 32 px above the first (margin and title) and 12 below the last.
-fn group_box_hint_height(rows: &[f32]) -> f32 {
+/// between them, below a frame starting `frame_top` down, inside its contents
+/// and the layout's margin.
+fn group_box_hint_height(frame_top: f32, rows: &[f32]) -> f32 {
     let gaps = rows.len().saturating_sub(1) as f32 * QT_LAYOUT_SPACING;
-    32.0 + rows.iter().sum::<f32>() + gaps + 12.0
+    frame_top
+        + GROUP_BOX_CONTENTS_TOP
+        + rows.iter().sum::<f32>()
+        + gaps
+        + GROUP_BOX_CONTENTS_SIDE
+        + 2.0 * GROUP_BOX_MARGIN
 }
 
 /// The mask panel's `sizeHint` width: its widest row, the seven action buttons
@@ -530,20 +557,24 @@ fn panel_width() -> f32 {
 
 /// The mask panel's `sizeHint` height: the Mask, Draw tools, Threshold and
 /// Other tools group boxes' hints, the layout's 6 px between them, and the
-/// panel's margins.
-fn panel_height() -> f32 {
+/// panel's margins, with the Mask box's spin box row `spin_box` px high.
+fn panel_height(frame_top: f32, spin_box: f32) -> f32 {
     let groups = [
-        group_box_hint_height(&[TOOL_ROW, SPIN_SLOT, DISPLAY_ROWS]),
-        group_box_hint_height(&[TOOL_ROW]),
-        group_box_hint_height(&[TOOL_ROW, PUSH_ROW, PUSH_ROW]),
-        group_box_hint_height(&[PUSH_ROW]),
+        group_box_hint_height(frame_top, &[TOOL_ROW, spin_box, DISPLAY_ROWS]),
+        group_box_hint_height(frame_top, &[TOOL_ROW]),
+        group_box_hint_height(frame_top, &[TOOL_ROW, PUSH_ROW, PUSH_ROW]),
+        group_box_hint_height(frame_top, &[PUSH_ROW]),
     ];
     groups.iter().sum::<f32>() + (groups.len() - 1) as f32 * QT_LAYOUT_SPACING + 2.0 * PANEL_MARGIN
 }
 
-/// The mask panel's `sizeHint`, which sizes its dock.
-pub(crate) fn panel_hint() -> egui::Vec2 {
-    egui::vec2(panel_width(), panel_height())
+/// The mask panel's `sizeHint` in `ui`'s font, which sizes its dock.
+pub(crate) fn panel_hint(ui: &egui::Ui) -> egui::Vec2 {
+    let spin_box = crate::widget::form::body_spin_box_height(ui);
+    egui::vec2(
+        panel_width(),
+        panel_height(group_box_frame_top(ui), spin_box),
+    )
 }
 
 /// The mask panel's own `QVBoxLayout` (silx `_BaseMaskToolsWidget`; the dock
@@ -585,313 +616,142 @@ impl MaskPanel<'_> {
     }
 
     /// A titled group box (silx Fusion `QGroupBox`, measured on its dock): the
-    /// title 2 px below the box's top, a 1 px framed column starting 20 px
-    /// below it with 11 px of padding on every side and the layout's 6 px
-    /// between its rows, so its first row starts 32 px below the top and the
-    /// frame ends 12 px below its last row, as [`group_box_hint_height`]
-    /// counts them.
+    /// title's baseline one Qt ascent below `SC_GroupBoxLabel`, 1 px below the
+    /// box's top; its rows 12 px in from the box on both sides, 13 below
+    /// [`group_box_frame_top`] and the layout's 6 px apart; and Fusion's frame
+    /// ([`group_box_frame`]) from the frame top to 12 px below the last row, as
+    /// [`group_box_hint_height`] counts them.
     pub(crate) fn group_box<R>(&mut self, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+        const LABEL_TOP: f32 = 1.0;
+        const ROW_INSET: i8 = (GROUP_BOX_CONTENTS_SIDE + GROUP_BOX_MARGIN) as i8;
         let ui = &mut *self.0;
         let spacing = ui.spacing().item_spacing;
+        let frame_top = group_box_frame_top(ui);
+        let font = crate::widget::form::body_text_font(ui);
+        let (ascent, _) = crate::widget::qt_font_metrics::font_metrics(ui.ctx(), &font);
+        let title = egui::WidgetText::from(title).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            font,
+        );
+        // Where this galley puts its baseline, not a fresh layout's: egui rounds
+        // it differently under each vertical alignment.
+        let baseline = title
+            .rows
+            .first()
+            .and_then(|row| row.glyphs.first())
+            .map_or(ascent, |g| g.pos.y);
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let top = ui.cursor().min.y;
-            ui.add_space(2.0);
-            ui.label(title);
-            ui.add_space((top + 20.0 - ui.cursor().min.y).max(0.0));
+            ui.add_space(LABEL_TOP + ascent - baseline);
+            ui.add(egui::Label::new(title));
+            ui.add_space((top + frame_top - ui.cursor().min.y).max(0.0));
             let bg = ui.visuals().panel_fill;
-            egui::Frame::new()
-                .fill(icons::scaled(bg, 236, 239))
-                .stroke(egui::Stroke::new(1.0, icons::scaled(bg, 215, 239)))
-                .corner_radius(2.0)
+            let background = ui.painter().add(egui::Shape::Noop);
+            let frame = egui::Frame::new()
                 .inner_margin(egui::Margin {
-                    left: 10,
-                    right: 11,
-                    top: 11,
-                    bottom: 11,
+                    left: ROW_INSET,
+                    right: ROW_INSET,
+                    top: (GROUP_BOX_CONTENTS_TOP + GROUP_BOX_MARGIN) as i8,
+                    bottom: ROW_INSET,
                 })
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing = spacing;
                     ui.spacing_mut().item_spacing.y = QT_LAYOUT_SPACING;
                     ui.set_width(ui.available_width());
                     add(ui)
-                })
-                .inner
+                });
+            ui.painter()
+                .set(background, group_box_frame(frame.response.rect, bg));
+            frame.inner
         })
         .inner
     }
 }
 
-pub(crate) fn float_edit(ui: &mut egui::Ui, salt: &str, value: &mut f32) {
-    let id = ui.make_persistent_id(salt);
-    let editing = ui.memory(|m| m.has_focus(id));
-    let mut text = ui
-        .data_mut(|d| d.get_temp::<String>(id))
-        .filter(|_| editing)
-        .unwrap_or_else(|| crate::widget::profile_window::format_g(f64::from(*value)));
-    let response = framed_line_edit(ui, id, &mut text);
-    if response.changed()
-        && let Ok(v) = text.trim().parse::<f32>()
-        && v.is_finite()
-    {
-        *value = v;
+/// Fusion's `QGroupBox` frame on `SC_GroupBoxFrame` `rect`, in silx's capture
+/// on a 239 window: its 8 px corners pixel for pixel, its edges' outline (215)
+/// and inner line (232 top and left, 233 right and bottom), and a 236 fill.
+/// Pixels the window shows through are left unpainted.
+fn group_box_frame(rect: egui::Rect, bg: egui::Color32) -> egui::Shape {
+    const WINDOW: u8 = 239;
+    const OUTLINE: u8 = 215;
+    const FILL: u8 = 236;
+    const TOP_LEFT: [[u8; 8]; 8] = [
+        [239, 239, 239, 239, 239, 239, 239, 239],
+        [239, 229, 209, 212, 215, 215, 215, 215],
+        [239, 208, 221, 230, 231, 232, 232, 232],
+        [239, 212, 231, 236, 236, 236, 236, 236],
+        [239, 215, 231, 236, 236, 236, 236, 236],
+        [239, 215, 232, 236, 236, 236, 236, 236],
+        [239, 215, 232, 236, 236, 236, 236, 236],
+        [239, 215, 232, 236, 236, 236, 236, 236],
+    ];
+    const TOP_RIGHT: [[u8; 8]; 8] = [
+        [239, 239, 239, 239, 239, 239, 239, 239],
+        [215, 215, 215, 215, 215, 212, 209, 229],
+        [232, 232, 232, 232, 231, 230, 222, 208],
+        [236, 236, 236, 236, 236, 236, 231, 212],
+        [236, 236, 236, 236, 236, 236, 231, 215],
+        [236, 236, 236, 236, 236, 236, 232, 215],
+        [236, 236, 236, 236, 236, 236, 233, 215],
+        [236, 236, 236, 236, 236, 236, 233, 215],
+    ];
+    const BOTTOM_LEFT: [[u8; 8]; 8] = [
+        [239, 215, 232, 236, 236, 236, 236, 236],
+        [239, 215, 232, 236, 236, 236, 236, 236],
+        [239, 215, 232, 236, 236, 236, 236, 236],
+        [239, 215, 232, 236, 236, 236, 236, 236],
+        [239, 215, 231, 236, 236, 236, 236, 236],
+        [239, 212, 231, 236, 236, 236, 236, 236],
+        [239, 208, 222, 230, 231, 232, 233, 233],
+        [239, 229, 209, 212, 215, 215, 215, 215],
+    ];
+    const BOTTOM_RIGHT: [[u8; 8]; 8] = [
+        [236, 236, 236, 236, 236, 236, 233, 215],
+        [236, 236, 236, 236, 236, 236, 233, 215],
+        [236, 236, 236, 236, 236, 236, 232, 215],
+        [236, 236, 236, 236, 236, 236, 232, 215],
+        [236, 236, 236, 236, 236, 236, 231, 215],
+        [236, 236, 236, 236, 236, 236, 231, 212],
+        [233, 233, 232, 232, 231, 230, 221, 208],
+        [215, 215, 215, 215, 215, 212, 209, 229],
+    ];
+    let color = |v: u8| icons::scaled(bg, u32::from(v), u32::from(WINDOW));
+    let span = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1))
+    };
+    let mut mesh = egui::Mesh::default();
+    let (x0, y0, x1, y1) = (rect.min.x, rect.min.y, rect.max.x, rect.max.y);
+    mesh.add_colored_rect(span(x0 + 3.0, y0 + 3.0, x1 - 2.0, y1 - 2.0), color(FILL));
+    for (line, v) in [
+        (span(x0 + 8.0, y0 + 1.0, x1 - 8.0, y0 + 2.0), OUTLINE),
+        (span(x0 + 8.0, y0 + 2.0, x1 - 8.0, y0 + 3.0), 232),
+        (span(x0 + 1.0, y0 + 8.0, x0 + 2.0, y1 - 8.0), OUTLINE),
+        (span(x0 + 2.0, y0 + 8.0, x0 + 3.0, y1 - 8.0), 232),
+        (span(x1 - 1.0, y0 + 8.0, x1, y1 - 8.0), OUTLINE),
+        (span(x1 - 2.0, y0 + 8.0, x1 - 1.0, y1 - 8.0), 233),
+        (span(x0 + 8.0, y1 - 1.0, x1 - 8.0, y1), OUTLINE),
+        (span(x0 + 8.0, y1 - 2.0, x1 - 8.0, y1 - 1.0), 233),
+    ] {
+        mesh.add_colored_rect(line, color(v));
     }
-    if response.has_focus() {
-        ui.data_mut(|d| d.insert_temp(id, text));
-    } else {
-        ui.data_mut(|d| d.remove_temp::<String>(id));
-    }
-}
-
-/// silx `FloatEdit`'s field (Fusion `QLineEdit`): the right-aligned text in a
-/// 25 px high frame with a `darker(140)` outline.
-pub(crate) fn framed_line_edit(
-    ui: &mut egui::Ui,
-    id: egui::Id,
-    text: &mut String,
-) -> egui::Response {
-    let outline = icons::scaled(ui.visuals().panel_fill, 100, 140);
-    egui::Frame::new()
-        .fill(ui.visuals().extreme_bg_color)
-        .stroke(egui::Stroke::new(1.0, outline))
-        .corner_radius(2.0)
-        .inner_margin(egui::Margin::symmetric(4, 0))
-        .show(ui, |ui| {
-            ui.set_min_height(23.0);
-            egui::TextEdit::singleline(text)
-                .id(id)
-                .frame(egui::Frame::NONE)
-                .vertical_align(egui::Align::Center)
-                .horizontal_align(egui::Align::RIGHT)
-                .desired_width(f32::INFINITY)
-                .min_size(egui::vec2(0.0, 23.0))
-                .show(ui)
-                .response
-        })
-        .inner
-        .response
-}
-
-/// silx `QSpinBox`: a white rounded field holding the value, with a pair of
-/// step arrows at its right edge. Returns the response of the whole box, marked
-/// changed when the value moved.
-pub(crate) fn spin_box(
-    ui: &mut egui::Ui,
-    value: &mut u8,
-    range: std::ops::RangeInclusive<u8>,
-    caption: egui::Id,
-    tooltip: &str,
-    up_label: &str,
-    down_label: &str,
-) -> egui::Response {
-    let spec = SpinSpec {
-        range,
-        decimals: None,
-        step: |v: u8, up| {
-            if up {
-                v.saturating_add(1)
-            } else {
-                v.saturating_sub(1)
+    for (corner, cx, cy) in [
+        (&TOP_LEFT, x0, y0),
+        (&TOP_RIGHT, x1 - 8.0, y0),
+        (&BOTTOM_LEFT, x0, y1 - 8.0),
+        (&BOTTOM_RIGHT, x1 - 8.0, y1 - 8.0),
+    ] {
+        for (dy, row) in corner.iter().enumerate() {
+            for (dx, &v) in row.iter().enumerate().filter(|&(_, &v)| v != WINDOW) {
+                let (x, y) = (cx + dx as f32, cy + dy as f32);
+                mesh.add_colored_rect(span(x, y, x + 1.0, y + 1.0), color(v));
             }
-        },
-        caption,
-        tooltip,
-        up_label,
-        down_label,
-    };
-    spin_box_by(ui, value, &spec)
-}
-
-/// The height Qt allocates a `QSpinBox`; its Fusion frame is 24 px inside it.
-pub(crate) const SPIN_SLOT: f32 = 26.0;
-
-/// What [`spin_box_by`] shows: `decimals` fixes the digits, `step(value, up)`
-/// is the value one arrow press moves to (clamped to `range`).
-pub(crate) struct SpinSpec<'a, T> {
-    pub range: std::ops::RangeInclusive<T>,
-    pub decimals: Option<usize>,
-    pub step: fn(T, bool) -> T,
-    pub caption: egui::Id,
-    pub tooltip: &'a str,
-    pub up_label: &'a str,
-    pub down_label: &'a str,
-}
-
-/// [`spin_box`] over any numeric value, as wide as Fusion sizes it to its
-/// widest text.
-pub(crate) fn spin_box_by<T: egui::emath::Numeric>(
-    ui: &mut egui::Ui,
-    value: &mut T,
-    spec: &SpinSpec<'_, T>,
-) -> egui::Response {
-    let width = spin_box_width(ui, spec);
-    spin_box_by_width(ui, value, spec, width)
-}
-
-/// Qt's `QSpinBox::sizeHint` under Fusion: the advance of the wider of
-/// `textFromValue(min)` and `textFromValue(max)`, each followed by a space, plus
-/// 2 px for the cursor and 22 px for the button column and the frame.
-pub(crate) fn spin_box_width<T: egui::emath::Numeric>(
-    ui: &egui::Ui,
-    spec: &SpinSpec<'_, T>,
-) -> f32 {
-    let text = |v: T| match spec.decimals {
-        Some(d) => format!("{:.*}", d, v.to_f64()),
-        None => format!("{}", v.to_f64()),
-    };
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let advance = |v: T| {
-        ui.fonts_mut(|f| {
-            f.layout_no_wrap(format!("{} ", text(v)), font.clone(), egui::Color32::WHITE)
-                .size()
-                .x
-        })
-    };
-    let widest = advance(*spec.range.start()).max(advance(*spec.range.end()));
-    (widest + 2.0 + 22.0).round()
-}
-
-/// [`spin_box_by`] with an explicit outer `width` in px (silx's
-/// `ColormapDialog` gamma `QDoubleSpinBox` is stretched to 242 px); [`SPIN_SLOT`] high.
-pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
-    ui: &mut egui::Ui,
-    value: &mut T,
-    spec: &SpinSpec<'_, T>,
-    width: f32,
-) -> egui::Response {
-    let SpinSpec {
-        range,
-        decimals,
-        step,
-        caption,
-        tooltip,
-        up_label,
-        down_label,
-    } = spec;
-    let mut changed = false;
-    let frame = egui::Frame::new()
-        .fill(ui.visuals().extreme_bg_color)
-        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-        .corner_radius(3.0);
-    // An exact 26 px slot (Qt's `QSpinBox::sizeHint`), whatever the parent
-    // layout's available height; Fusion draws the frame 1 px inside it.
-    let slot = egui::vec2(width, SPIN_SLOT);
-    let mut response = ui
-        .allocate_ui_with_layout(
-            slot,
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.set_min_height(SPIN_SLOT);
-                frame.show(ui, |ui| {
-                    ui.set_width(width - 2.0);
-                    ui.set_height(22.0);
-                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    ui.spacing_mut().interact_size.x = 0.0;
-                    ui.horizontal_centered(|ui| {
-                        ui.add_space(5.0);
-                        let widgets = &mut ui.visuals_mut().widgets;
-                        for w in [
-                            &mut widgets.inactive,
-                            &mut widgets.hovered,
-                            &mut widgets.active,
-                        ] {
-                            w.weak_bg_fill = egui::Color32::TRANSPARENT;
-                            w.bg_fill = egui::Color32::TRANSPARENT;
-                            w.bg_stroke = egui::Stroke::NONE;
-                        }
-                        let mut drag = egui::DragValue::new(value).range(range.clone());
-                        if let Some(d) = *decimals {
-                            drag = drag.fixed_decimals(d);
-                        }
-                        if ui
-                            .add(drag)
-                            .labelled_by(*caption)
-                            .on_hover_text(*tooltip)
-                            .changed()
-                        {
-                            changed = true;
-                        }
-                        // Fusion's button column: a 1 px separator and a vertical
-                        // gradient, 13 px wide, then the arrows over it.
-                        let arrow = egui::vec2(13.0, 11.0);
-                        let inner = ui.max_rect();
-                        let column = egui::Rect::from_min_max(
-                            egui::pos2(inner.right() - arrow.x, inner.top()),
-                            inner.right_bottom(),
-                        );
-                        let bg = ui.visuals().panel_fill;
-                        let (top, bottom) =
-                            (icons::scaled(bg, 254, 239), icons::scaled(bg, 237, 239));
-                        let mut mesh = egui::Mesh::default();
-                        for (x, y, c) in [
-                            (column.left(), column.top(), top),
-                            (column.right(), column.top(), top),
-                            (column.right(), column.bottom(), bottom),
-                            (column.left(), column.bottom(), bottom),
-                        ] {
-                            mesh.colored_vertex(egui::pos2(x, y), c);
-                        }
-                        mesh.add_triangle(0, 1, 2);
-                        mesh.add_triangle(0, 2, 3);
-                        ui.painter().add(egui::Shape::mesh(mesh));
-                        ui.painter().vline(
-                            column.left() - 0.5,
-                            column.y_range(),
-                            egui::Stroke::new(1.0, icons::scaled(bg, 100, 140)),
-                        );
-                        let id = caption.with("spin_arrows");
-                        for (i, (up, label)) in [(true, *up_label), (false, *down_label)]
-                            .into_iter()
-                            .enumerate()
-                        {
-                            // Placed on the column rather than laid out, so
-                            // the digits never widen the box.
-                            let rect = egui::Rect::from_min_size(
-                                column.min + egui::vec2(0.0, arrow.y * i as f32),
-                                arrow,
-                            );
-                            let r = ui.interact(rect, id.with(i), egui::Sense::click());
-                            r.widget_info(|| {
-                                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
-                            });
-                            let enabled = if up {
-                                value.to_f64() < range.end().to_f64()
-                            } else {
-                                value.to_f64() > range.start().to_f64()
-                            };
-                            // Fusion paints the arrow in the window text colour
-                            // at alpha 160, or 80 when the step is unavailable.
-                            let [red, green, blue, _] = ui.visuals().text_color().to_array();
-                            let alpha = if enabled { 160 } else { 80 };
-                            let color =
-                                egui::Color32::from_rgba_unmultiplied(red, green, blue, alpha);
-                            let c = rect.center() - egui::vec2(0.5, 0.0);
-                            let (a, b) = if up { (-2.0, 2.0) } else { (2.0, -2.0) };
-                            ui.painter().add(egui::Shape::convex_polygon(
-                                vec![
-                                    c + egui::vec2(0.0, a),
-                                    c + egui::vec2(3.0, b),
-                                    c + egui::vec2(-3.0, b),
-                                ],
-                                color,
-                                egui::Stroke::NONE,
-                            ));
-                            if r.clicked() && enabled {
-                                let to = step(*value, up).to_f64();
-                                let to = to.clamp(range.start().to_f64(), range.end().to_f64());
-                                *value = T::from_f64(to);
-                                changed = true;
-                            }
-                        }
-                    });
-                })
-            },
-        )
-        .response;
-    if changed {
-        response.mark_changed();
+        }
     }
-    response
+    egui::Shape::mesh(mesh)
 }
 
 /// A form row of exactly `height` px (silx's field height) with its widgets
@@ -931,7 +791,8 @@ pub(crate) fn form_caption(ui: &mut egui::Ui, text: &str) -> egui::Response {
 /// silx `levelSpinBox` row (`_BaseMaskToolsWidget.py:588`): returns whether
 /// `level` changed.
 pub(crate) fn level_row(ui: &mut egui::Ui, level: &mut u8) -> bool {
-    form_row(ui, SPIN_SLOT, |ui| {
+    let height = crate::widget::form::body_spin_box_height(ui);
+    form_row(ui, height, |ui| {
         let caption = form_caption(ui, "Mask level:");
         spin_box(
             ui,
@@ -947,124 +808,47 @@ pub(crate) fn level_row(ui: &mut egui::Ui, level: &mut u8) -> bool {
     })
 }
 
-/// silx `_createPencilSettings` (`_BaseMaskToolsWidget.py:825-846`): the
-/// "Pencil size:" spin box (1-1024) over a 1-50 slider, both editing `size`.
+/// silx `_createPencilSettings` (`_BaseMaskToolsWidget.py:827-846`): a
+/// `QGridLayout` silx leaves at Qt's [`QT_CHILD_MARGIN`] and 6 px spacing, with
+/// "Pencil size:" in column 0 and, in column 1, the spin box (1-1024) over a
+/// 1-50 slider, both stretched to the grid's right edge and editing `size`.
 pub(crate) fn pencil_rows(ui: &mut egui::Ui, size: &mut u32) {
     const TIP: &str =
         "Set pencil drawing tool size in pixels of the image on which to make the mask.";
-    form_row(ui, SPIN_SLOT, |ui| {
-        let caption = form_caption(ui, "Pencil size:");
-        let spec = SpinSpec {
-            range: 1..=1024u32,
-            decimals: None,
-            step: |v, up| {
-                if up {
-                    v.saturating_add(1)
-                } else {
-                    v.saturating_sub(1)
-                }
-            },
-            caption: caption.id,
-            tooltip: TIP,
-            up_label: "Increase pencil size",
-            down_label: "Decrease pencil size",
-        };
-        spin_box_by(ui, size, &spec);
-    });
-    fusion_slider(ui, size, 1..=50, None).on_hover_text(TIP);
-}
-
-/// silx's Fusion `QSlider`: a 6 px groove with a 1 px outline, grey right of
-/// the handle and filled with the highlight colour left of it.
-pub(crate) fn fusion_slider<N: egui::emath::Numeric>(
-    ui: &mut egui::Ui,
-    value: &mut N,
-    range: std::ops::RangeInclusive<N>,
-    step: Option<f64>,
-) -> egui::Response {
-    ui.scope(|ui| {
-        let (lo, hi) = (range.start().to_f64(), range.end().to_f64());
-        let bg = ui.visuals().panel_fill;
-        ui.spacing_mut().slider_rail_height = 6.0;
-        ui.visuals_mut().selection.bg_fill = egui::Color32::from_rgb(67, 163, 224);
-        ui.visuals_mut().widgets.inactive.bg_fill = icons::scaled(bg, 217, 236);
-        // egui sizes the handle from the slider's height; silx's is a 14 px
-        // box, so give egui the same travel (half-width 7) and draw it zero
-        // wide, then paint the Fusion handle below.
-        let thickness = ui
-            .text_style_height(&egui::TextStyle::Body)
-            .max(ui.spacing().interact_size.y);
-        let radius = thickness / 2.5;
-        let widgets = &mut ui.visuals_mut().widgets;
-        for w in [
-            &mut widgets.inactive,
-            &mut widgets.hovered,
-            &mut widgets.active,
-        ] {
-            w.expansion = -7.0;
-            w.fg_stroke = egui::Stroke::NONE;
-        }
-        let mut slider = egui::Slider::new(value, range)
-            .trailing_fill(true)
-            .show_value(false)
-            .handle_shape(egui::style::HandleShape::Rect {
-                aspect_ratio: 7.0 / radius,
+    egui::Frame::NONE
+        .inner_margin(QT_CHILD_MARGIN)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = QT_LAYOUT_SPACING;
+            let height = crate::widget::form::body_spin_box_height(ui);
+            let column = form_row(ui, height, |ui| {
+                let caption = form_caption(ui, "Pencil size:");
+                let spec = SpinSpec {
+                    range: 1..=1024u32,
+                    decimals: None,
+                    step: |v, up| {
+                        if up {
+                            v.saturating_add(1)
+                        } else {
+                            v.saturating_sub(1)
+                        }
+                    },
+                    caption: caption.id,
+                    tooltip: TIP,
+                    up_label: "Increase pencil size",
+                    down_label: "Decrease pencil size",
+                };
+                let width = ui.available_width();
+                spin_box_by_width(ui, size, &spec, width);
+                caption.rect.width().round() + ui.spacing().item_spacing.x
             });
-        if let Some(step) = step {
-            slider = slider.step_by(step);
-        }
-        let response = ui.add(slider);
-        let rect = response.rect;
-        let t = if hi > lo {
-            ((value.to_f64() - lo) / (hi - lo)) as f32
-        } else {
-            0.0
-        };
-        let handle_x = egui::lerp((rect.left() + 7.0)..=(rect.right() - 7.0), t);
-        let cy = rect.center().y.round();
-        let rail = egui::Rect::from_min_max(
-            egui::pos2(rect.left(), cy - 3.0),
-            egui::pos2(rect.right(), cy + 3.0),
-        );
-        let outline = |color, clip: egui::Rect| {
-            ui.painter().with_clip_rect(clip).rect_stroke(
-                rail,
-                3.0,
-                egui::Stroke::new(1.0, color),
-                egui::StrokeKind::Inside,
-            );
-        };
-        let rail_y = rail.y_range();
-        outline(
-            icons::scaled(bg, 171, 236),
-            egui::Rect::from_x_y_ranges(handle_x..=rect.right(), rail_y),
-        );
-        outline(
-            egui::Color32::from_rgb(59, 143, 195),
-            egui::Rect::from_x_y_ranges(rect.left()..=handle_x, rail_y),
-        );
-        // silx's Fusion handle: a 14 px white box with a grey double outline.
-        let handle = egui::Rect::from_min_size(
-            egui::pos2((handle_x - 7.0).round(), cy - 7.0),
-            egui::vec2(14.0, 14.0),
-        );
-        let painter = ui.painter();
-        painter.rect_filled(handle, 3.0, egui::Color32::from_gray(251));
-        painter.rect_stroke(
-            handle,
-            3.0,
-            egui::Stroke::new(1.0, icons::scaled(bg, 190, 236)),
-            egui::StrokeKind::Inside,
-        );
-        painter.rect_stroke(
-            handle.shrink(1.0),
-            2.0,
-            egui::Stroke::new(1.0, icons::scaled(bg, 214, 236)),
-            egui::StrokeKind::Inside,
-        );
-        response
-    })
-    .inner
+            let thickness = crate::widget::fusion_slider::cross(false).thickness;
+            form_row(ui, thickness, |ui| {
+                ui.add_space(column);
+                let length = ui.available_width();
+                ui.add(FusionSlider::new(size, 1..=50).length(length))
+                    .on_hover_text(TIP);
+            });
+        });
 }
 
 /// silx `_initTransparencyWidget` (`_BaseMaskToolsWidget.py:554-579`): the
@@ -1076,8 +860,9 @@ pub(crate) fn display_rows(ui: &mut egui::Ui, alpha: &mut f32) -> bool {
     form_row(ui, DISPLAY_SLIDER_ROW, |ui| {
         label_width =
             form_caption(ui, "Display:").rect.width().round() + ui.spacing().item_spacing.x;
-        ui.spacing_mut().slider_width = ui.available_width();
-        changed = fusion_slider(ui, alpha, 0.3..=1.0, Some(0.1))
+        let length = ui.available_width();
+        changed = ui
+            .add(FusionSlider::new(alpha, 0.3..=1.0).step(0.1).length(length))
             .on_hover_text("Set the transparency of the mask display")
             .changed();
     });
@@ -1797,14 +1582,15 @@ impl MaskToolsWidget {
                 self.threshold_max = colormap_range.1;
             }
             let mode = self.threshold_mode;
+            let line_edit_height = crate::widget::form::body_line_edit_height(ui);
             if mode.shows_min() {
-                form_row(ui, 25.0, |ui| {
+                form_row(ui, line_edit_height, |ui| {
                     form_caption(ui, "Min:");
                     float_edit(ui, "threshold_min", &mut self.threshold_min);
                 });
             }
             if mode.shows_max() {
-                form_row(ui, 25.0, |ui| {
+                form_row(ui, line_edit_height, |ui| {
                     form_caption(ui, "Max:");
                     float_edit(ui, "threshold_max", &mut self.threshold_max);
                 });
@@ -3592,6 +3378,62 @@ mod tests {
         h.query_all_by_label(label).next().is_some()
     }
 
+    /// silx's undo / redo icons are `getIcon("edit-undo", SP_ArrowBack)` and
+    /// `SP_ArrowForward`: with no theme icon, Fusion's plain filled triangle,
+    /// no bar, in its 13 gray. At 16 px each pixel's alpha is within 48 levels
+    /// of Qt's pixmap (`SP_ArrowBack` alpha below, columns 3..13 of rows
+    /// 1..15; `SP_ArrowForward` is its mirror within 5 levels): tiny-skia's
+    /// coverage comes in quarter pixels, and Qt's corner pixels, 105 beside
+    /// its edge's 85, fall between them.
+    #[test]
+    fn undo_and_redo_are_qts_standard_arrows() {
+        const BACK: [[u8; 10]; 14] = [
+            [0, 0, 0, 0, 0, 0, 20, 201, 55, 0],
+            [0, 0, 0, 0, 0, 20, 238, 255, 105, 0],
+            [0, 0, 0, 0, 20, 237, 255, 255, 85, 0],
+            [0, 0, 0, 20, 237, 255, 255, 255, 85, 0],
+            [0, 0, 20, 237, 255, 255, 255, 255, 85, 0],
+            [0, 20, 237, 255, 255, 255, 255, 255, 85, 0],
+            [0, 234, 255, 255, 255, 255, 255, 255, 85, 0],
+            [0, 234, 255, 255, 255, 255, 255, 255, 85, 0],
+            [0, 18, 237, 255, 255, 255, 255, 255, 85, 0],
+            [0, 0, 18, 237, 255, 255, 255, 255, 85, 0],
+            [0, 0, 0, 18, 237, 255, 255, 255, 85, 0],
+            [0, 0, 0, 0, 18, 237, 255, 255, 85, 0],
+            [0, 0, 0, 0, 0, 19, 237, 255, 106, 0],
+            [0, 0, 0, 0, 0, 0, 20, 201, 55, 0],
+        ];
+        let qt_back = |x: usize, y: usize| match (x.checked_sub(3), y.checked_sub(1)) {
+            (Some(col), Some(row)) if col < 10 && row < 14 => BACK[row][col],
+            _ => 0,
+        };
+        for (name, mirrored) in [("mask-undo", false), ("mask-redo", true)] {
+            let svg = crate::widget::icons::svg_source(name).expect(name);
+            let tree = resvg::usvg::Tree::from_str(svg, &resvg::usvg::Options::default())
+                .expect("valid svg");
+            let mut pixmap = resvg::tiny_skia::Pixmap::new(16, 16).expect("pixmap");
+            let scale = 16.0 / tree.size().width();
+            resvg::render(
+                &tree,
+                resvg::tiny_skia::Transform::from_scale(scale, scale),
+                &mut pixmap.as_mut(),
+            );
+            for (i, p) in pixmap.pixels().iter().enumerate() {
+                let (x, y) = (i % 16, i / 16);
+                let want = qt_back(if mirrored { 15 - x } else { x }, y);
+                assert!(
+                    p.alpha().abs_diff(want) <= 48,
+                    "{name} ({x}, {y}): alpha {} against Qt's {want}",
+                    p.alpha()
+                );
+                if p.alpha() == 255 {
+                    let c = p.demultiply();
+                    assert_eq!((c.red(), c.green(), c.blue()), (13, 13, 13), "{name}");
+                }
+            }
+        }
+    }
+
     /// silx `_updateInteractiveMode`: the Mask/Unmask radios show only while a
     /// drawing tool is active.
     #[test]
@@ -3678,86 +3520,6 @@ mod tests {
                 "edf", "tif", "tiff", "npy", "h5", "nx5", "nxs", "hdf", "hdf5", "cxi", "msk"
             ]
         );
-    }
-
-    /// silx `levelSpinBox` tooltip and `_initTransparencyWidget` captions.
-    #[test]
-    fn spin_box_by_width_sets_the_outer_width_and_spin_box_by_keeps_its_own() {
-        let widths = std::rc::Rc::new(std::cell::Cell::new((0.0f32, 0.0f32, 0.0f32, 0.0f32)));
-        let w = widths.clone();
-        let pitch = std::rc::Rc::new(std::cell::Cell::new(0.0f32));
-        let pitch_in = pitch.clone();
-        let mut h = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(600.0, 200.0))
-            .build_ui(move |ui| {
-                let pitch = &pitch_in;
-                let spec = SpinSpec {
-                    range: 0.01..=100.0f64,
-                    decimals: Some(4),
-                    step: |v: f64, up| if up { v + 1.0 } else { v - 1.0 },
-                    caption: egui::Id::new("cap"),
-                    tooltip: "t",
-                    up_label: "up",
-                    down_label: "down",
-                };
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let (mut a, mut b) = (1.0f64, 1.0f64);
-                let wide = spin_box_by_width(ui, &mut a, &spec, 242.0).rect;
-                let own = spin_box_by(ui, &mut b, &spec).rect;
-                w.set((wide.width(), wide.height(), own.width(), own.height()));
-                pitch.set(own.top() - wide.top());
-            });
-        h.run();
-        let (wide, high, own, own_high) = widths.get();
-        // In a plain vertical layout, not only inside `ui.horizontal`.
-        assert_eq!((wide, high, own_high), (242.0, 26.0, 26.0));
-        // Two boxes stacked without spacing sit one 26 px slot apart.
-        assert_eq!(pitch.get(), 26.0);
-        // "100.0000 " plus the cursor and the button column, by Qt's rule.
-        let text = h.ctx.fonts_mut(|f| {
-            f.layout_no_wrap(
-                "100.0000 ".into(),
-                egui::TextStyle::Body.resolve(&egui::Style::default()),
-                egui::Color32::WHITE,
-            )
-            .size()
-            .x
-        });
-        assert_eq!(own, (text + 24.0).round());
-    }
-
-    /// `QSpinBox::sizeHint`: the wider of `textFromValue(min)` and
-    /// `textFromValue(max)`, so a sign widens a range and a digit widens it more.
-    #[test]
-    fn spin_box_width_follows_the_widest_of_min_and_max_text() {
-        let widths = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let w = widths.clone();
-        let mut h = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(600.0, 200.0))
-            .build_ui(move |ui| {
-                let spec = |range| SpinSpec {
-                    range,
-                    decimals: None,
-                    step: |v: i32, up| if up { v + 1 } else { v - 1 },
-                    caption: egui::Id::new("cap"),
-                    tooltip: "t",
-                    up_label: "up",
-                    down_label: "down",
-                };
-                *w.borrow_mut() = [1..=9, 1..=99, 1..=255, 0..=1000, -100..=100]
-                    .into_iter()
-                    .map(|r| spin_box_width(ui, &spec(r)))
-                    .collect();
-            });
-        h.run();
-        let v = widths.borrow();
-        let digit = v[1] - v[0];
-        assert!(digit > 5.0 && digit < 9.0, "{v:?}");
-        // Each width is rounded to whole px.
-        assert!((v[2] - v[1] - digit).abs() <= 1.0, "{v:?}");
-        assert!((v[3] - v[2] - digit).abs() <= 1.0, "{v:?}");
-        // "-100" is as wide as "100" plus the minus sign, wider than "255".
-        assert!(v[4] > v[2] && v[4] < v[3], "{v:?}");
     }
 
     /// `<small>` is 0.8 of the base font's point size, rounded to whole points,
@@ -5779,25 +5541,106 @@ mod tests {
 }
 
 #[cfg(test)]
-mod panel_hint_tests {
+pub(crate) mod panel_hint_tests {
     use super::*;
+    use crate::test_util::HeadlessRun;
     use egui_kittest::Harness;
 
-    /// qtgeom mask_tools.txt: the four group boxes' hints (Mask, Draw tools,
-    /// Threshold, Other tools) and the panel's `hint=230x443` follow from rows.
+    /// Puts Noto Sans, silx's font in the Qt probes, first in `ctx`'s
+    /// proportional family; `None` when it is not installed.
+    pub(crate) fn with_noto(ctx: &egui::Context) -> Option<()> {
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+            eprintln!("Noto Sans is not installed; skipped");
+            return None;
+        };
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data
+            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        defs.families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "noto".into());
+        ctx.set_fonts(defs);
+        Some(())
+    }
+
+    pub(crate) fn set_body_pt(ctx: &egui::Context, pt: f32) {
+        ctx.all_styles_mut(|s| {
+            s.text_styles.insert(
+                egui::TextStyle::Body,
+                egui::FontId::proportional(pt * 96.0 / 72.0),
+            );
+        });
+    }
+
+    /// qtgeom mask_tools.txt (Noto Sans 9 pt, frame top 19): the four group
+    /// boxes' hints (Mask, Draw tools, Threshold, Other tools) and the panel's
+    /// `hint=230x443` follow from rows.
     #[test]
     fn the_panel_hint_is_the_group_boxes_with_spacing_and_margins() {
         assert_eq!(
-            group_box_hint_height(&[TOOL_ROW, SPIN_SLOT, DISPLAY_ROWS]),
+            group_box_hint_height(
+                19.0,
+                &[
+                    TOOL_ROW,
+                    crate::widget::form::spin_box_height(17.0),
+                    DISPLAY_ROWS
+                ]
+            ),
             142.0
         );
-        assert_eq!(group_box_hint_height(&[TOOL_ROW]), 67.0);
+        assert_eq!(group_box_hint_height(19.0, &[TOOL_ROW]), 67.0);
         assert_eq!(
-            group_box_hint_height(&[TOOL_ROW, PUSH_ROW, PUSH_ROW]),
+            group_box_hint_height(19.0, &[TOOL_ROW, PUSH_ROW, PUSH_ROW]),
             129.0
         );
-        assert_eq!(group_box_hint_height(&[PUSH_ROW]), 69.0);
-        assert_eq!(panel_hint(), egui::vec2(230.0, 443.0));
+        assert_eq!(group_box_hint_height(19.0, &[PUSH_ROW]), 69.0);
+        let ctx = egui::Context::default();
+        if with_noto(&ctx).is_none() {
+            return;
+        }
+        set_body_pt(&ctx, 9.0);
+        let mut hint = egui::Vec2::ZERO;
+        for _ in 0..2 {
+            let _ = ctx.run_headless(egui::RawInput::default(), |ui| hint = panel_hint(ui));
+        }
+        assert_eq!(hint, egui::vec2(230.0, 443.0));
+    }
+
+    /// Qt draws a group box title at the whole ppem its frame top is measured
+    /// at: an 11 pt (14.67 px) Body draws at
+    /// [`crate::widget::qt_font_metrics::text_font`]'s size.
+    #[test]
+    fn the_group_box_title_draws_at_the_whole_ppem() {
+        use crate::test_util::HeadlessRun;
+        let ctx = egui::Context::default();
+        set_body_pt(&ctx, 11.0);
+        let mut out = egui::FullOutput::default();
+        for _ in 0..2 {
+            out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                MaskPanel::show(ui, |p| p.group_box("Mask", |_| {}));
+            });
+        }
+        let body = egui::TextStyle::Body.resolve(&ctx.style_of(ctx.theme()));
+        let drawn = crate::widget::qt_font_metrics::text_font(&ctx, &body);
+        assert_ne!(drawn.size, body.size, "Body must be a fractional ppem here");
+        let sizes: Vec<(String, f32)> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(
+                    t.galley
+                        .job
+                        .sections
+                        .iter()
+                        .map(|s| (t.galley.text().to_owned(), s.format.font_id.size))
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(sizes, [("Mask".to_owned(), drawn.size)]);
     }
 
     /// Each rendered group box is its hint, and the panel puts its 6 px after
@@ -5833,14 +5676,289 @@ mod panel_hint_tests {
                     o.set([y1 - y0, y2 - y1, y3 - y2, y4 - y3]);
                 });
             });
+        if with_noto(&h.ctx).is_none() {
+            return;
+        }
+        set_body_pt(&h.ctx, 9.0);
         h.run();
         assert_eq!(out.get(), [142.0, 67.0, 129.0, 69.0].map(|hint| hint + 6.0));
     }
 
+    /// silx's `transparencySlider` and `pencilSlider` are Fusion `QSlider`s,
+    /// 15 px high (Qt probe at window 239, and silx's mask dock): the groove
+    /// is 5 rows of 171, 210, 217, 224, 171 right of the handle and 6 rows
+    /// filled with the highlight left of it.
+    #[test]
+    fn the_display_and_pencil_sliders_are_fusion_qsliders() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(260.0, 200.0))
+            .wgpu()
+            .build_ui(move |ui| {
+                ui.ctx()
+                    .set_visuals(crate::widget::palette::fusion_visuals());
+                ui.set_width(200.0);
+                let mut alpha = 0.8;
+                display_rows(ui, &mut alpha);
+                let mut size = 25;
+                pencil_rows(ui, &mut size);
+            });
+        if with_noto(&h.ctx).is_none() {
+            return;
+        }
+        set_body_pt(&h.ctx, 9.0);
+        h.run();
+        let img = h.render().expect("headless wgpu render");
+        let sliders: Vec<egui::Rect> = h
+            .get_all_by_role(egui::accesskit::Role::Slider)
+            .map(|n| n.rect())
+            .collect();
+        assert_eq!(sliders.len(), 2);
+        let column = |r: &egui::Rect, x: f32| -> Vec<[u8; 3]> {
+            (r.min.y as u32..r.max.y as u32)
+                .map(|y| {
+                    let p = img.get_pixel(x as u32, y).0;
+                    [p[0], p[1], p[2]]
+                })
+                .filter(|p| p != &[239; 3])
+                .collect()
+        };
+        for r in &sliders {
+            assert_eq!(r.height(), 15.0, "{r:?}");
+            let unfilled: Vec<u8> = column(r, r.max.x - 5.0).iter().map(|p| p[0]).collect();
+            assert_eq!(unfilled, [171, 210, 217, 224, 171], "{r:?}");
+            let filled = column(r, r.min.x + 5.0);
+            assert_eq!(filled.len(), 6, "{filled:?}");
+            assert_eq!(filled[3], [69, 169, 232], "{filled:?}");
+        }
+    }
+
+    /// silx `_createPencilSettings`' `QGridLayout` at Noto 9 pt: Qt's 9 px
+    /// child margins, "Pencil size:" in column 0, and the slider in column 1
+    /// under the 26 px spin box, 6 px below it and out to the grid's right edge.
+    #[test]
+    fn the_pencil_slider_sits_under_the_spin_box_out_to_the_grids_right_edge() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let origin = std::rc::Rc::new(std::cell::Cell::new(egui::Pos2::ZERO));
+        let o = origin.clone();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(260.0, 200.0))
+            .build_ui(move |ui| {
+                ui.set_width(200.0);
+                o.set(ui.cursor().min);
+                let mut size = 25;
+                pencil_rows(ui, &mut size);
+            });
+        if with_noto(&h.ctx).is_none() {
+            return;
+        }
+        set_body_pt(&h.ctx, 9.0);
+        h.run();
+        let origin = origin.get();
+        let caption = h.get_by_role(Role::Label).rect();
+        let slider = h.get_by_role(Role::Slider).rect();
+        assert_eq!(caption.min.x - origin.x, 9.0, "{caption:?}");
+        let column = 9.0 + caption.width().round() + 6.0;
+        assert_eq!(
+            (
+                slider.min.x - origin.x,
+                slider.max.x - origin.x,
+                slider.min.y - origin.y
+            ),
+            (column, 200.0 - 9.0, 9.0 + 26.0 + 6.0),
+            "{slider:?}"
+        );
+    }
+
+    /// silx's pencil `QSpinBox` (Minimum policy, hint 55) fills grid column 1
+    /// as the slider under it does: offscreen at Noto 9 pt both are 59 px wide
+    /// at x=76 in a 144 px grid, and 71 px in a 156 px one. Its step arrows
+    /// sit 1 px inside its right edge, so they end 1 px short of the slider's.
+    #[test]
+    fn the_pencil_spin_box_fills_grid_column_1() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(260.0, 200.0))
+            .build_ui(|ui| {
+                ui.set_width(200.0);
+                pencil_rows(ui, &mut 25);
+            });
+        if with_noto(&h.ctx).is_none() {
+            return;
+        }
+        set_body_pt(&h.ctx, 9.0);
+        h.run();
+        let slider = h.get_by_role(Role::Slider).rect();
+        let up = h.get_by_label("Increase pencil size").rect();
+        assert_eq!(
+            up.max.x,
+            slider.max.x - 1.0,
+            "arrows {up:?} slider {slider:?}"
+        );
+    }
+
+    /// Fusion's `QGroupBox` (qtgeom: box x=779 w=212, its rows x=791 w=188)
+    /// keeps its rows 12 px in from the box on both sides, and draws its frame
+    /// from 1 px in on the left to the box's last column.
+    #[test]
+    fn a_group_box_insets_its_rows_by_12_and_its_frame_by_1_on_the_left() {
+        let out = std::rc::Rc::new(std::cell::Cell::new([egui::Rect::NOTHING; 2]));
+        let o = out.clone();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(260.0, 200.0))
+            .wgpu()
+            .build_ui(move |ui| {
+                ui.ctx()
+                    .set_visuals(crate::widget::palette::fusion_visuals());
+                MaskPanel::show(ui, |p| {
+                    let outer = p.0.available_rect_before_wrap();
+                    p.group_box("Mask", |ui| {
+                        ui.add_space(TOOL_ROW);
+                        o.set([outer, ui.max_rect()]);
+                    });
+                });
+            });
+        h.run();
+        let [outer, rows] = out.get();
+        assert_eq!(
+            (rows.min.x - outer.min.x, outer.max.x - rows.max.x),
+            (12.0, 12.0)
+        );
+        let img = h.render().expect("headless wgpu render");
+        let w = img.width();
+        let raw = img.into_raw();
+        let px = |x: f32| -> i32 {
+            let i = (((rows.min.y + 5.0) as u32 * w + x as u32) * 4) as usize;
+            let a = i32::from(raw[i + 3]);
+            (i32::from(raw[i]) * a + 239 * (255 - a)) / 255
+        };
+        let (left, right) = (outer.min.x, outer.max.x - 1.0);
+        assert_eq!(
+            [px(left), px(left + 1.0), px(right), px(right + 1.0)],
+            [239, 215, 215, 239]
+        );
+    }
+
+    /// Fusion's group-box frame as silx's capture shows it on `SC_GroupBoxFrame`
+    /// (window 239): a rounded 215 outline 1 px in from the left and top and on
+    /// the right and bottom edges, a lighter line inside it, and a 236 fill.
+    #[test]
+    fn a_group_box_paints_fusions_frame_pixels() {
+        const TL: [[i32; 8]; 8] = [
+            [239, 239, 239, 239, 239, 239, 239, 239],
+            [239, 229, 209, 212, 215, 215, 215, 215],
+            [239, 208, 221, 230, 231, 232, 232, 232],
+            [239, 212, 231, 236, 236, 236, 236, 236],
+            [239, 215, 231, 236, 236, 236, 236, 236],
+            [239, 215, 232, 236, 236, 236, 236, 236],
+            [239, 215, 232, 236, 236, 236, 236, 236],
+            [239, 215, 232, 236, 236, 236, 236, 236],
+        ];
+        const TR: [[i32; 8]; 8] = [
+            [239, 239, 239, 239, 239, 239, 239, 239],
+            [215, 215, 215, 215, 215, 212, 209, 229],
+            [232, 232, 232, 232, 231, 230, 222, 208],
+            [236, 236, 236, 236, 236, 236, 231, 212],
+            [236, 236, 236, 236, 236, 236, 231, 215],
+            [236, 236, 236, 236, 236, 236, 232, 215],
+            [236, 236, 236, 236, 236, 236, 233, 215],
+            [236, 236, 236, 236, 236, 236, 233, 215],
+        ];
+        const BL: [[i32; 8]; 8] = [
+            [239, 215, 232, 236, 236, 236, 236, 236],
+            [239, 215, 232, 236, 236, 236, 236, 236],
+            [239, 215, 232, 236, 236, 236, 236, 236],
+            [239, 215, 232, 236, 236, 236, 236, 236],
+            [239, 215, 231, 236, 236, 236, 236, 236],
+            [239, 212, 231, 236, 236, 236, 236, 236],
+            [239, 208, 222, 230, 231, 232, 233, 233],
+            [239, 229, 209, 212, 215, 215, 215, 215],
+        ];
+        const BR: [[i32; 8]; 8] = [
+            [236, 236, 236, 236, 236, 236, 233, 215],
+            [236, 236, 236, 236, 236, 236, 233, 215],
+            [236, 236, 236, 236, 236, 236, 232, 215],
+            [236, 236, 236, 236, 236, 236, 232, 215],
+            [236, 236, 236, 236, 236, 236, 231, 215],
+            [236, 236, 236, 236, 236, 236, 231, 212],
+            [233, 233, 232, 232, 231, 230, 221, 208],
+            [215, 215, 215, 215, 215, 212, 209, 229],
+        ];
+        let out = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
+        let o = out.clone();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(260.0, 200.0))
+            .wgpu()
+            .build_ui(move |ui| {
+                ui.ctx()
+                    .set_visuals(crate::widget::palette::fusion_visuals());
+                MaskPanel::show(ui, |p| {
+                    let top = p.0.cursor().min.y + group_box_frame_top(p.0);
+                    let (left, right) = (p.0.max_rect().min.x, p.0.max_rect().max.x);
+                    p.group_box("Mask", |ui| ui.add_space(TOOL_ROW));
+                    let bottom = p.0.min_rect().max.y;
+                    o.set(egui::Rect::from_x_y_ranges(left..=right, top..=bottom));
+                });
+            });
+        h.run();
+        let frame = out.get();
+        let img = h.render().expect("headless wgpu render");
+        let px = |x: f32, y: f32| -> i32 {
+            let p = img.get_pixel(x as u32, y as u32).0;
+            let a = i32::from(p[3]);
+            (i32::from(p[0]) * a + 239 * (255 - a)) / 255
+        };
+        let block = |x0: f32, y0: f32| -> [[i32; 8]; 8] {
+            std::array::from_fn(|r| std::array::from_fn(|c| px(x0 + c as f32, y0 + r as f32)))
+        };
+        let (x1, y1) = (frame.max.x - 8.0, frame.max.y - 8.0);
+        assert_eq!(block(frame.min.x, frame.min.y), TL, "top left");
+        assert_eq!(block(x1, frame.min.y), TR, "top right");
+        assert_eq!(block(frame.min.x, y1), BL, "bottom left");
+        assert_eq!(block(x1, y1), BR, "bottom right");
+        let (cx, cy) = (frame.center().x.round(), frame.center().y.round());
+        let col = |x: f32| -> [i32; 4] { std::array::from_fn(|k| px(x + k as f32, cy)) };
+        let row = |y: f32| -> [i32; 4] { std::array::from_fn(|k| px(cx, y + k as f32)) };
+        assert_eq!(row(frame.min.y), [239, 215, 232, 236], "top edge");
+        assert_eq!(col(frame.min.x), [239, 215, 232, 236], "left edge");
+        assert_eq!(col(frame.max.x - 4.0), [236, 236, 233, 215], "right edge");
+        assert_eq!(row(frame.max.y - 4.0), [236, 236, 233, 215], "bottom edge");
+    }
+
+    /// Fusion's `SC_GroupBoxFrame` starts at the font's `QFontMetrics::height`
+    /// plus 2 (Qt probe, Noto Sans at 7, 9, 11 and 14 pt: heights 13, 17, 20,
+    /// 26, frames at 15, 19, 22, 28), its contents 4 px lower, and silx's rows
+    /// a layout margin of 9 below that.
+    #[test]
+    fn a_group_box_starts_its_rows_below_the_fonts_frame_top() {
+        let ctx = egui::Context::default();
+        if with_noto(&ctx).is_none() {
+            return;
+        }
+        for (pt, frame) in [(7.0, 15.0), (9.0, 19.0), (11.0, 22.0), (14.0, 28.0)] {
+            set_body_pt(&ctx, pt);
+            let mut rows = [0.0f32; 2];
+            for _ in 0..2 {
+                let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+                    MaskPanel::show(ui, |p| {
+                        let top = p.0.cursor().min.y;
+                        p.group_box("Mask", |ui| {
+                            rows = [top, ui.max_rect().min.y];
+                            ui.add_space(TOOL_ROW);
+                        });
+                    });
+                });
+            }
+            assert_eq!(rows[1] - rows[0], frame + 4.0 + 9.0, "{pt} pt");
+        }
+    }
+
     /// The public `show_toolbar` lays its group boxes out in the panel's own
     /// layout: with the host's item spacing at 20 the Mask title still sits
-    /// 9 + 2 px below the host's top, and Draw tools the Mask box's 142 px
-    /// plus the layout's 6 px below it.
+    /// 9 + 1 px below the host's top (Fusion's `SC_GroupBoxLabel` y), and Draw tools the Mask box's 142 px
+    /// (Noto Sans 9 pt) plus the layout's 6 px below it.
     #[test]
     fn show_toolbar_keeps_qts_group_spacing_under_any_host_spacing() {
         use egui_kittest::kittest::Queryable;
@@ -5854,10 +5972,14 @@ mod panel_hint_tests {
                 t.set(ui.cursor().min.y);
                 w.show_toolbar(ui);
             });
+        if with_noto(&h.ctx).is_none() {
+            return;
+        }
+        set_body_pt(&h.ctx, 9.0);
         h.run();
         let mask = h.get_by_label("Mask").rect();
         let draw = h.get_by_label("Draw tools").rect();
-        assert_eq!(mask.min.y - top.get(), 9.0 + 2.0);
+        assert_eq!(mask.min.y - top.get(), 9.0 + 1.0);
         assert_eq!(draw.min.y - mask.min.y, 142.0 + 6.0);
     }
 }

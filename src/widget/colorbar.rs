@@ -26,7 +26,6 @@ use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Vec2, pos2};
 
 use crate::core::colormap::{Colormap, Normalization};
 use crate::core::ticklayout::{nice_numbers, number_of_digits};
-use crate::widget::plot_font;
 
 /// Orientation of the gradient bar (silx `ColorBar` is orientation-agnostic;
 /// `ColorScaleBar`/`_TickBar` lay out vertically, the horizontal form mirrors
@@ -101,6 +100,11 @@ fn app_font(ctx: &egui::Context, px: f32) -> FontId {
             .family
             .clone(),
     )
+}
+/// The application font at its own size: what silx's `QLabel`s (the end
+/// labels and `_VerticalLegend`) draw with.
+fn label_font(ctx: &egui::Context) -> FontId {
+    ctx.global_style().text_styles[&egui::TextStyle::Body].clone()
 }
 /// Gap between a tick mark and its label, in points.
 const TICK_LABEL_GAP: f32 = 3.0;
@@ -624,26 +628,34 @@ impl ColorBarWidget {
     /// Draw the formatted `vmin`/`vmax` labels at the bar ends (silx
     /// `ColorScaleBar._updateMinMax`).
     fn paint_end_labels(&self, painter: &egui::Painter, bar_rect: Rect, fg: Color32) {
-        let font = app_font(painter.ctx(), plot_font::text_px());
+        let font = label_font(painter.ctx());
         let Some((min_text, max_text)) = self.end_label_texts() else {
             return;
         };
+        // A `QLabel` is `text_width` wide and draws its text from its left edge,
+        // so a right-aligned one starts `text_width` before the right edge.
+        let at_right = |x: f32, y: f32, align: Align2, text: String| {
+            let width = crate::widget::qt_font_metrics::text_width(painter.ctx(), &font, &text);
+            painter.text(pos2(x - width, y), align, text, font.clone(), fg);
+        };
         match self.orientation {
             ColorBarOrientation::Vertical => {
-                // Right-aligned in their own rows (silx `AlignRight`).
-                painter.text(
-                    pos2(bar_rect.right(), bar_rect.top()),
-                    Align2::RIGHT_BOTTOM,
+                // Right-aligned in their own rows (silx `AlignRight`), each a
+                // `QLabel` box flush with the bar (grid spacing 0): the max
+                // label's ends at the top, the min label's starts at the bottom.
+                let shift = crate::widget::qt_font_metrics::galley_shift(painter.ctx(), &font);
+                let line = crate::widget::qt_font_metrics::height(painter.ctx(), &font);
+                at_right(
+                    bar_rect.right(),
+                    bar_rect.top() - line + shift,
+                    Align2::LEFT_TOP,
                     max_text,
-                    font.clone(),
-                    fg,
                 );
-                painter.text(
-                    pos2(bar_rect.right(), bar_rect.bottom()),
-                    Align2::RIGHT_TOP,
+                at_right(
+                    bar_rect.right(),
+                    bar_rect.bottom() + shift,
+                    Align2::LEFT_TOP,
                     min_text,
-                    font,
-                    fg,
                 );
             }
             ColorBarOrientation::Horizontal => {
@@ -654,12 +666,11 @@ impl ColorBarWidget {
                     font.clone(),
                     fg,
                 );
-                painter.text(
-                    pos2(bar_rect.right(), bar_rect.bottom() + TICK_LABEL_GAP),
-                    Align2::RIGHT_TOP,
+                at_right(
+                    bar_rect.right(),
+                    bar_rect.bottom() + TICK_LABEL_GAP,
+                    Align2::LEFT_TOP,
                     max_text,
-                    font,
-                    fg,
                 );
             }
         }
@@ -668,7 +679,7 @@ impl ColorBarWidget {
     /// Draw the legend text rotated to run along the bar (silx
     /// `_VerticalLegend`: rotated 270° for the vertical layout).
     fn paint_legend(&self, painter: &egui::Painter, area: Rect, fg: Color32) {
-        let font = app_font(painter.ctx(), plot_font::text_px());
+        let font = label_font(painter.ctx());
         let galley = painter.layout_no_wrap(self.legend.clone(), font, fg);
         match self.orientation {
             ColorBarOrientation::Vertical => {
@@ -1015,9 +1026,80 @@ mod tests {
     }
 
     #[test]
+    fn end_labels_are_placed_by_their_qlabel_text_width() {
+        // A `QLabel` right-aligned in its cell is `QFontMetrics::boundingRect`
+        // wide and draws its text from its left edge.
+        let w = ColorBarWidget::new(Colormap::viridis(0.0, 1.0));
+        let column = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(COLORBAR_WIDTH, 300.0));
+        let ctx = egui::Context::default();
+        let mut out = None;
+        let mut widths = std::collections::HashMap::new();
+        for _ in 0..3 {
+            out = Some(ctx.run_headless(egui::RawInput::default(), |ui| {
+                w.show_column(ui, column);
+                let font = label_font(ui.ctx());
+                for text in ["0", "1"] {
+                    let width = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text);
+                    widths.insert(text, width);
+                }
+            }));
+        }
+        let inner = column.shrink(COLORBAR_MARGIN);
+        let bar = w.bar_rect(inner);
+        let mut checked = 0;
+        for s in out.unwrap().shapes {
+            let egui::Shape::Text(t) = &s.shape else {
+                continue;
+            };
+            let text = t.galley.text();
+            if text != "0" && text != "1" {
+                continue;
+            }
+            assert_eq!(t.pos.x, bar.right() - widths[text], "{text:?}");
+            checked += 1;
+        }
+        assert_eq!(checked, 2);
+    }
+
+    /// silx `ColorScaleBar` rows 0 and 2 hold the `QLabel`s flush against the
+    /// scale widget (grid spacing 0): the max label's box ends at the bar's top
+    /// and the min label's starts at its bottom, and Qt puts a label's
+    /// baseline `ascent` below its box top (qlabel.cpp, `QStyle::drawItemText`).
+    #[test]
+    fn end_label_baselines_follow_qts_ascent_and_descent() {
+        let w = ColorBarWidget::new(Colormap::viridis(0.0, 1.0));
+        let column = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(COLORBAR_WIDTH, 300.0));
+        let ctx = egui::Context::default();
+        let mut out = None;
+        let mut qt = (0.0, 0.0);
+        for _ in 0..3 {
+            out = Some(ctx.run_headless(egui::RawInput::default(), |ui| {
+                w.show_column(ui, column);
+                qt = crate::widget::qt_font_metrics::font_metrics(ui.ctx(), &label_font(ui.ctx()));
+            }));
+        }
+        let bar = w.bar_rect(column.shrink(COLORBAR_MARGIN));
+        let baseline = |text: &str| {
+            out.as_ref()
+                .unwrap()
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == text => {
+                        Some(t.pos.y + t.galley.rows[0].glyphs[0].pos.y)
+                    }
+                    _ => None,
+                })
+        };
+        assert_eq!(baseline("1"), Some(bar.top() - qt.1), "max label");
+        assert_eq!(baseline("0"), Some(bar.bottom() + qt.0), "min label");
+    }
+
+    #[test]
     fn labels_and_marks_are_black_with_silx_font_sizes() {
         // silx: `WindowText` pen (black); tick labels `_FONT_SIZE` = 10 px,
-        // end labels and legend the default 10 pt QLabel font.
+        // end labels and legend the application font of the `QLabel`s (the
+        // Body text style, 9 pt = 12 px in the Fusion capture).
         let w = ColorBarWidget::new(Colormap::viridis(0.0, 1.0)).with_legend("Legend");
         let column = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(COLORBAR_WIDTH, 300.0));
         let ctx = egui::Context::default();
@@ -1036,7 +1118,11 @@ mod tests {
                         assert_eq!(f.font_id.size, TICK_FONT_SIZE, "{text:?}");
                     } else {
                         ends += 1;
-                        assert_eq!(f.font_id.size, plot_font::text_px(), "{text:?}");
+                        assert_eq!(
+                            f.font_id.size,
+                            ctx.global_style().text_styles[&egui::TextStyle::Body].size,
+                            "{text:?}"
+                        );
                     }
                 }
                 egui::Shape::LineSegment { stroke, .. } => {
