@@ -407,7 +407,7 @@ impl Transform {
 /// a pixel centre (a keep-aspect image offset by half a pixel) resolves to the
 /// other row than under wgpu's y-down top-left rule. The shift is above the
 /// rasterizer's 1/256 px snapping and far below a visible offset.
-const GL_TIE_SHIFT: f64 = 1.0 / 128.0;
+pub(crate) const GL_TIE_SHIFT: f64 = 1.0 / 128.0;
 
 /// Column-major data→NDC matrix in f64 (see [`Transform::ortho_matrix_f64`]).
 pub type OrthoMatrix = [[f64; 4]; 4];
