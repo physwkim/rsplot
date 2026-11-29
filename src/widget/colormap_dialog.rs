@@ -218,20 +218,6 @@ fn normalization_icon(norm: Normalization) -> &'static str {
     }
 }
 
-/// Fusion's `QComboBox` arrow, painted as `icons::fusion_combo` does: centred
-/// 11.5 px in from the box's right edge, 2 px above its middle. `box_right_pad`
-/// is the gap between the icon rect egui hands over and the box's right edge.
-fn fusion_combo_arrow(
-    box_right_pad: f32,
-) -> impl FnOnce(&egui::Ui, egui::Rect, &egui::style::WidgetVisuals, bool) + 'static {
-    move |ui, rect, _visuals, _open| {
-        crate::widget::icons::paint_combo_arrow(
-            ui,
-            egui::pos2(rect.right() + box_right_pad - 11.5, rect.center().y - 2.0),
-        );
-    }
-}
-
 /// silx draws the histogram with the matplotlib backend, whose outward y
 /// ticks are clipped to the figure: what remains is one pixel in the area's
 /// left column at each of the six ticks 0, 0.2 ... 1 of the normalised axis
@@ -1212,28 +1198,31 @@ impl ColormapDialog {
                         changed = true;
                     }
                     let prev_mode = self.colormap.autoscale_mode;
-                    // A Fusion `QComboBox` is 25 px high.
-                    let mode_response = ui
-                        .scope(|ui| {
-                            ui.spacing_mut().interact_size.y = 25.0;
-                            egui::ComboBox::from_id_salt("cmap_autoscale_mode")
-                                .icon(fusion_combo_arrow(ui.spacing().button_padding.x))
-                                .selected_text(self.colormap.autoscale_mode.label())
-                                .width(ui.available_width())
-                                .show_ui(ui, |ui| {
-                                    for mode in AutoscaleMode::ALL {
-                                        ui.selectable_value(
-                                            &mut self.colormap.autoscale_mode,
-                                            mode,
-                                            mode.label(),
-                                        );
-                                    }
-                                })
-                                .response
-                        })
-                        .inner
-                        .on_hover_text(autoscale_mode_tooltip(self.colormap.autoscale_mode));
-                    mode_left = mode_response.rect.left();
+                    let size = egui::vec2(ui.available_width(), 25.0);
+                    let cell = egui::Rect::from_min_size(ui.cursor().min, size);
+                    icons::fusion_combo_sized(
+                        ui,
+                        "cmap_autoscale_mode",
+                        size,
+                        None,
+                        self.colormap.autoscale_mode.label(),
+                        |ui| {
+                            for mode in AutoscaleMode::ALL {
+                                ui.selectable_value(
+                                    &mut self.colormap.autoscale_mode,
+                                    mode,
+                                    mode.label(),
+                                );
+                            }
+                        },
+                    );
+                    ui.interact(
+                        cell,
+                        ui.id().with("autoscale_mode_tip"),
+                        egui::Sense::hover(),
+                    )
+                    .on_hover_text(autoscale_mode_tooltip(self.colormap.autoscale_mode));
+                    mode_left = cell.left();
                     if self.colormap.autoscale_mode != prev_mode {
                         changed = true;
                     }
@@ -3206,7 +3195,9 @@ mod tests {
             .expect("autoscale mode combo")
             .click();
         h.run();
-        assert!(h.query_by_label("Min/max").is_some());
+        // The combo shows the current mode, so "Min/max" is there twice: the
+        // combo itself and its list entry.
+        assert_eq!(h.query_all_by_label("Min/max").count(), 2);
         assert!(h.query_by_label("Mean±3std").is_some());
         assert!(h.query_by_label("Percentile").is_some());
     }
