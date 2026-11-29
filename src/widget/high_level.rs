@@ -2927,8 +2927,7 @@ fn point_colors(values: &[f64], colormap: &Colormap, alpha: Option<&[f64]>) -> V
     let mut colors: Vec<Color32> = values
         .iter()
         .map(|&v| {
-            // silx int(ratio·256) LUT binning via the shared owner (R2-42).
-            let [r, g, b, a] = colormap.lut[colormap.lut_index(v)];
+            let [r, g, b, a] = colormap.color_at(v);
             Color32::from_rgba_unmultiplied(r, g, b, a)
         })
         .collect();
@@ -16107,7 +16106,7 @@ impl CompareImages {
         let colormap = seal_compare_colormap(&self.colormap, data1, data2);
         // A missing image draws nothing.
         let drawn = |data: &Option<Vec<f32>>| match data {
-            Some(data) => colormap_to_rgba(cw, data, &colormap),
+            Some(data) => colormap_to_rgba(data, &colormap),
             None => vec![[0u8; 4]; w * h],
         };
         // What each image shows on its own: RGB(A) as is, a scalar through the
@@ -16147,7 +16146,7 @@ impl CompareImages {
                     _ => (if placed_a.is_some() { data1 } else { data2 }, &[]),
                 };
                 let sealed = seal_compare_colormap(&self.colormap, ranged, &[]);
-                colormap_to_rgba(cw, shown, &sealed)
+                colormap_to_rgba(shown, &sealed)
             }
             CompareMode::RedBlueGray => {
                 red_blue_gray_composite(intensity1, intensity2, &colormap, false)
@@ -16545,10 +16544,8 @@ impl DerefMut for CompareImages {
 }
 
 /// Apply a colormap to scalar pixel data and return RGBA bytes.
-fn colormap_to_rgba(_width: u32, data: &[f32], colormap: &Colormap) -> Vec<[u8; 4]> {
-    data.iter()
-        .map(|&v| colormap.lut[colormap.lut_index(v as f64)])
-        .collect()
+fn colormap_to_rgba(data: &[f32], colormap: &Colormap) -> Vec<[u8; 4]> {
+    data.iter().map(|&v| colormap.color_at(v as f64)).collect()
 }
 
 /// Seal `base` over both compare images by autoscaling its *auto* bounds across
@@ -24654,6 +24651,21 @@ mod tests {
         compose_per_point_alpha(&mut points_inline, &alpha);
 
         assert_eq!(shared, points_inline);
+    }
+
+    #[test]
+    fn cpu_coloured_values_take_the_nan_color_where_silx_does() {
+        // silx `applyToData`: NaN, and a negative value under Log.
+        let cmap = Colormap::new(ColormapName::Gray, 1.0, 100.0)
+            .with_normalization(Normalization::Log)
+            .with_nan_color([10, 20, 30, 255]);
+        let nan = Color32::from_rgb(10, 20, 30);
+        let colors = point_colors(&[f64::NAN, -5.0, 1.0], &cmap, None);
+        assert_eq!(colors, [nan, nan, Color32::BLACK]);
+        assert_eq!(
+            colormap_to_rgba(&[f32::NAN, -5.0, 1.0], &cmap),
+            [cmap.nan_color, cmap.nan_color, [0, 0, 0, 255]]
+        );
     }
 
     #[test]
