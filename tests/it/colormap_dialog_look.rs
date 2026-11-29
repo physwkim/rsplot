@@ -40,6 +40,10 @@ fn open_window() -> egui_kittest::Harness<'static> {
 /// The dialog's content in a 352 x 499 `ui`: silx's `ColormapDialog` client
 /// area.
 fn open_dialog() -> egui_kittest::Harness<'static> {
+    open_dialog_with(false)
+}
+
+fn open_dialog_with(fusion: bool) -> egui_kittest::Harness<'static> {
     let mut cmap = Colormap::viridis(0.0, 1.0);
     let dialog = Rc::new(RefCell::new(ColormapDialog::new().with_colormap(&cmap)));
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
@@ -60,6 +64,11 @@ fn open_dialog() -> egui_kittest::Harness<'static> {
                 rsplot::egui::Pos2::ZERO,
                 rsplot::egui::vec2(352.0, 499.0),
             );
+            // silx's palette: the host sets it, as the demos do.
+            if fusion {
+                ui.ctx()
+                    .set_visuals(rsplot::widget::palette::fusion_visuals());
+            }
             // A viewport's backdrop is the host's: the window colour.
             ui.painter()
                 .rect_filled(ui.ctx().content_rect(), 0.0, ui.visuals().panel_fill);
@@ -783,4 +792,39 @@ fn the_colormap_combo_matches_the_normalization_combo_geometry() {
     assert!(!coloured(at(name.x0 + 5.0)), "nothing before the icon");
     assert!(coloured(at(name.x0 + 21.0)), "icon is 16 px wide");
     assert!(!coloured(at(name.x0 + 22.0)), "nothing after the icon");
+}
+
+/// The autoscale-mode combo is drawn by the same shared Fusion combo as the
+/// other two: named by its text, in the Scale row's second column (qtgeom:
+/// _AutoscaleModeComboBox x=186 y=360 w=156 h=25, 6 px after the 80 px
+/// Autoscale button).
+#[test]
+fn the_autoscale_mode_combo_is_the_shared_fusion_combo() {
+    let h = open_dialog();
+    let node = h.get_by_label("Min/max");
+    assert_eq!(
+        node.accesskit_node().role(),
+        rsplot::egui::accesskit::Role::ComboBox
+    );
+    let b = node.accesskit_node().raw_bounds().unwrap();
+    let button = bounds(&h, "Autoscale");
+    assert_eq!(
+        (b.x0 - button.x1, b.x1, b.y1 - b.y0, b.y0),
+        (6.0, 342.0, 25.0, button.y0),
+        "{b:?}"
+    );
+}
+
+/// Fusion draws the disabled Gamma spin box (Linear normalization) with the
+/// disabled palette group: text 190 on a base of the window grey 239, not
+/// egui's fade (silx capture, w5/colormap_dialog.silx.png).
+#[test]
+fn the_disabled_gamma_spin_box_is_text_190_on_base_239() {
+    let mut h = open_dialog_with(true);
+    let spin = bounds(&h, "Gamma:");
+    let img = image(&mut h);
+    let px = |x: f64, y: f64| img.pixels[y as usize * img.width() + x as usize].r();
+    assert_eq!(px(spin.x0 + 120.0, (spin.y0 + spin.y1) / 2.0), 239);
+    let text = darkest(&img, spin.x0, spin.x0 + 30.0, spin.y0 + 1.0, spin.y1 - 1.0);
+    assert_eq!(text, 3 * 190);
 }

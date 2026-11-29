@@ -7,6 +7,7 @@ use crate::core::transform::Scale;
 use crate::core::triangles::Triangles;
 use crate::widget::high_level::{ImageGeometry, Plot2D};
 use crate::widget::icons;
+use crate::widget::palette::FusionEnabled;
 use crate::widget::plot_widget::{PlotInteractionMode, PlotView};
 
 /// What the histogram area shows (silx `ColormapDialog.DisplayMode`).
@@ -218,20 +219,6 @@ fn normalization_icon(norm: Normalization) -> &'static str {
     }
 }
 
-/// Fusion's `QComboBox` arrow, painted as `icons::fusion_combo` does: centred
-/// 11.5 px in from the box's right edge, 2 px above its middle. `box_right_pad`
-/// is the gap between the icon rect egui hands over and the box's right edge.
-fn fusion_combo_arrow(
-    box_right_pad: f32,
-) -> impl FnOnce(&egui::Ui, egui::Rect, &egui::style::WidgetVisuals, bool) + 'static {
-    move |ui, rect, _visuals, _open| {
-        crate::widget::icons::paint_combo_arrow(
-            ui,
-            egui::pos2(rect.right() + box_right_pad - 11.5, rect.center().y - 2.0),
-        );
-    }
-}
-
 /// silx draws the histogram with the matplotlib backend, whose outward y
 /// ticks are clipped to the figure: what remains is one pixel in the area's
 /// left column at each of the six ticks 0, 0.2 ... 1 of the normalised axis
@@ -292,14 +279,14 @@ fn percentile_slider(ui: &mut egui::Ui, value: &mut u8, width: f32) -> egui::Res
     if ui.is_rect_visible(rect) {
         // Fusion shades the groove and handle from the window colour; a
         // disabled slider is the measured one, an enabled one 15% darker.
-        let k = if enabled { 0.85 } else { 1.0 };
+        // The disabled group is the one whose Base is the window grey.
+        let disabled = ui.visuals().extreme_bg_color == ui.visuals().window_fill;
+        let k = if disabled { 1.0 } else { 0.85 };
         let shade = |g: f32| {
             let g = (g * k).round() as u8;
             egui::Color32::from_gray(g)
         };
-        // The colours are already Fusion's disabled ones: no egui fade on top.
-        let mut painter = ui.painter().clone();
-        painter.set_opacity(1.0);
+        let painter = ui.painter().clone();
         let top = (rect.center().y - 3.0).round();
         for (i, g) in [138.0, 137.0, 168.0, 175.0, 148.0, 171.0]
             .into_iter()
@@ -976,7 +963,7 @@ impl ColormapDialog {
             // Left edge of the autoscale-mode combo: the percentile
             // widget below starts there.
             let mut mode_left = 0.0;
-            ui.add_enabled_ui(editable, |ui| {
+            ui.fusion_enabled_ui(editable, |ui| {
                 crate::widget::form::row(ui, LABEL_W, "Colormap:", |ui, _| {
                     let current = self.name();
                     let mut picked = None;
@@ -1045,7 +1032,7 @@ impl ColormapDialog {
                 // silx `_gammaSpinBox`: always listed, enabled for Gamma only.
                 crate::widget::form::row(ui, LABEL_W, "Gamma:", |ui, caption| {
                     let prev = self.gamma;
-                    ui.add_enabled_ui(self.normalization == Normalization::Gamma, |ui| {
+                    ui.fusion_enabled_ui(self.normalization == Normalization::Gamma, |ui| {
                         // silx _gammaSpinBox: setDecimals(4),
                         // setRange(0.01, 100.0) (ColormapDialog.py:945-951).
                         // silx stretches it to 242 px.
@@ -1124,7 +1111,7 @@ impl ColormapDialog {
                 });
             }
 
-            ui.add_enabled_ui(editable, |ui| {
+            ui.fusion_enabled_ui(editable, |ui| {
                 // silx range row: "Min" and "Max" captions over their
                 // `_BoundaryWidget`s, side by side. Each bound has its own
                 // toggle and a value field that is disabled while that bound
@@ -1212,28 +1199,31 @@ impl ColormapDialog {
                         changed = true;
                     }
                     let prev_mode = self.colormap.autoscale_mode;
-                    // A Fusion `QComboBox` is 25 px high.
-                    let mode_response = ui
-                        .scope(|ui| {
-                            ui.spacing_mut().interact_size.y = 25.0;
-                            egui::ComboBox::from_id_salt("cmap_autoscale_mode")
-                                .icon(fusion_combo_arrow(ui.spacing().button_padding.x))
-                                .selected_text(self.colormap.autoscale_mode.label())
-                                .width(ui.available_width())
-                                .show_ui(ui, |ui| {
-                                    for mode in AutoscaleMode::ALL {
-                                        ui.selectable_value(
-                                            &mut self.colormap.autoscale_mode,
-                                            mode,
-                                            mode.label(),
-                                        );
-                                    }
-                                })
-                                .response
-                        })
-                        .inner
-                        .on_hover_text(autoscale_mode_tooltip(self.colormap.autoscale_mode));
-                    mode_left = mode_response.rect.left();
+                    let size = egui::vec2(ui.available_width(), 25.0);
+                    let cell = egui::Rect::from_min_size(ui.cursor().min, size);
+                    icons::fusion_combo_sized(
+                        ui,
+                        "cmap_autoscale_mode",
+                        size,
+                        None,
+                        self.colormap.autoscale_mode.label(),
+                        |ui| {
+                            for mode in AutoscaleMode::ALL {
+                                ui.selectable_value(
+                                    &mut self.colormap.autoscale_mode,
+                                    mode,
+                                    mode.label(),
+                                );
+                            }
+                        },
+                    );
+                    ui.interact(
+                        cell,
+                        ui.id().with("autoscale_mode_tip"),
+                        egui::Sense::hover(),
+                    )
+                    .on_hover_text(autoscale_mode_tooltip(self.colormap.autoscale_mode));
+                    mode_left = cell.left();
                     if self.colormap.autoscale_mode != prev_mode {
                         changed = true;
                     }
@@ -1242,7 +1232,7 @@ impl ColormapDialog {
             // silx `ColormapPercentilesWidget`: a slider with tracking
             // off and tick marks below, beside a `QSpinBox` holding the
             // same saturation; the colormap follows on release.
-            ui.add_enabled_ui(
+            ui.fusion_enabled_ui(
                 self.colormap.autoscale_mode == AutoscaleMode::Percentile,
                 |ui| {
                     // silx's percentile widget: 9 px layout margins around
@@ -1369,7 +1359,7 @@ impl ColormapDialog {
                         |ui: &mut egui::Ui, icon: &'static str, text: &str, default: bool| {
                             icons::push_button(ui, text, Some(icon), false, default)
                         };
-                    ui.add_enabled_ui(modified && self.colormap.editable, |ui| {
+                    ui.fusion_enabled_ui(modified && self.colormap.editable, |ui| {
                         if button(ui, "dialog-reset", "Reset", false).clicked() {
                             changed |= self.reset();
                         }
@@ -3206,7 +3196,9 @@ mod tests {
             .expect("autoscale mode combo")
             .click();
         h.run();
-        assert!(h.query_by_label("Min/max").is_some());
+        // The combo shows the current mode, so "Min/max" is there twice: the
+        // combo itself and its list entry.
+        assert_eq!(h.query_all_by_label("Min/max").count(), 2);
         assert!(h.query_by_label("Mean±3std").is_some());
         assert!(h.query_by_label("Percentile").is_some());
     }
