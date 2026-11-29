@@ -332,6 +332,14 @@ fn stretch_galley(galley: &mut Arc<egui::Galley>, factor: f32) {
     stretch(&mut galley.mesh_bounds);
 }
 
+/// `QTextLine::ascent` of the 12 px font, in Qt's 26.6 fixed point. Qt scales
+/// this layout with the view, while egui rounds the ascent at the scaled size.
+fn text_ascent(painter: &egui::Painter) -> f32 {
+    let font = text_font(painter.ctx(), &egui::FontId::proportional(TEXT_PX));
+    let galley = painter.layout_no_wrap("X".to_owned(), font, Color32::BLACK);
+    (galley.rows[0].glyphs[0].font_ascent * 64.0).floor() / 64.0
+}
+
 /// Paint `text` in page units: its block's top-left corner at `at`, `scale`
 /// times 12 px along each axis, on a view zoomed by `view_scale`, lines
 /// aligned by `align` (0 left, 1 right). Returns the block's size in page
@@ -349,6 +357,7 @@ fn paint_page_text(
         &egui::FontId::proportional(TEXT_PX * scale.y * view_scale),
     );
     let stretch = scale.x / scale.y;
+    let ascent = text_ascent(painter) * scale.y * view_scale;
     let lines: Vec<_> = text
         .lines()
         .map(|line| {
@@ -364,7 +373,9 @@ fn paint_page_text(
     for galley in lines {
         let x = (width - galley.size().x) * align;
         let height = galley.size().y;
-        painter.galley(to_screen(at) + vec2(x, y), galley, Color32::BLACK);
+        let glyph = galley.rows.first().and_then(|r| r.glyphs.first());
+        let shift = glyph.map_or(0.0, |g| ascent - g.pos.y);
+        painter.galley(to_screen(at) + vec2(x, y + shift), galley, Color32::BLACK);
         y += height;
     }
     vec2(width, y) / view_scale
@@ -1452,6 +1463,61 @@ mod tests {
             let moved = resized(vec2(30.0, 12.0)).expect("font").1;
             assert_near(moved.left(), title.left() + 30.0, "dragged x");
             assert_near(moved.top(), title.top() + 12.0, "dragged y");
+        }
+    }
+
+    /// Qt lays the text out at 12 px and scales it with the view, so the
+    /// baseline is that ascent times the view scale under the document margin.
+    /// In silx's grab of a 560x500 dialog "Title" inks rows 32..=35 and
+    /// "Comment" rows 130..=133.
+    #[test]
+    fn page_texts_sit_on_qts_scaled_baselines() {
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+            eprintln!("Noto Sans is not installed; skipped");
+            return;
+        };
+        let mut pv = PrintPreview::new();
+        let image = vec![0; 300 * 200 * 4];
+        pv.add_image(image, 300, 200, "Title", "Comment", Default::default());
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(560.0, 500.0))
+            .with_pixels_per_point(1.0)
+            .build_ui(|ui| {
+                let r = ui.ctx().content_rect();
+                ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| pv.ui(ui));
+            });
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data
+            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        defs.families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "noto".into());
+        h.ctx.set_fonts(defs);
+        h.ctx.all_styles_mut(|s| {
+            for (style, font) in s.text_styles.iter_mut() {
+                if matches!(style, egui::TextStyle::Body | egui::TextStyle::Button) {
+                    font.size = 12.0;
+                }
+            }
+        });
+        h.run_steps(4);
+        let baseline = |text: &str| {
+            let shapes = h.output().shapes.iter();
+            shapes
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == text => {
+                        let row = &t.galley.rows[0];
+                        Some(t.pos.y + row.pos.y + row.glyphs[0].pos.y)
+                    }
+                    _ => None,
+                })
+                .next()
+                .expect("painted")
+        };
+        for (text, want) in [("Title", 36.0), ("Comment", 134.0)] {
+            let got = baseline(text);
+            assert!((got - want).abs() <= 0.5, "{text}: {got}");
         }
     }
 
