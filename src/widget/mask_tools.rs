@@ -1,6 +1,7 @@
 use crate::widget::palette::FusionEnabled;
 use std::io::{self, Read, Write};
 
+use crate::widget::form::{SpinSpec, spin_box, spin_box_by};
 use crate::widget::icons;
 use egui::Color32;
 
@@ -551,10 +552,10 @@ fn panel_width() -> f32 {
 
 /// The mask panel's `sizeHint` height: the Mask, Draw tools, Threshold and
 /// Other tools group boxes' hints, the layout's 6 px between them, and the
-/// panel's margins.
-fn panel_height(frame_top: f32) -> f32 {
+/// panel's margins, with the Mask box's spin box row `spin_box` px high.
+fn panel_height(frame_top: f32, spin_box: f32) -> f32 {
     let groups = [
-        group_box_hint_height(frame_top, &[TOOL_ROW, SPIN_SLOT, DISPLAY_ROWS]),
+        group_box_hint_height(frame_top, &[TOOL_ROW, spin_box, DISPLAY_ROWS]),
         group_box_hint_height(frame_top, &[TOOL_ROW]),
         group_box_hint_height(frame_top, &[TOOL_ROW, PUSH_ROW, PUSH_ROW]),
         group_box_hint_height(frame_top, &[PUSH_ROW]),
@@ -564,7 +565,11 @@ fn panel_height(frame_top: f32) -> f32 {
 
 /// The mask panel's `sizeHint` in `ui`'s font, which sizes its dock.
 pub(crate) fn panel_hint(ui: &egui::Ui) -> egui::Vec2 {
-    egui::vec2(panel_width(), panel_height(group_box_frame_top(ui)))
+    let spin_box = crate::widget::form::body_spin_box_height(ui);
+    egui::vec2(
+        panel_width(),
+        panel_height(group_box_frame_top(ui), spin_box),
+    )
 }
 
 /// The mask panel's own `QVBoxLayout` (silx `_BaseMaskToolsWidget`; the dock
@@ -794,228 +799,6 @@ pub(crate) fn framed_line_edit(
         .response
 }
 
-/// silx `QSpinBox`: a white rounded field holding the value, with a pair of
-/// step arrows at its right edge. Returns the response of the whole box, marked
-/// changed when the value moved.
-pub(crate) fn spin_box(
-    ui: &mut egui::Ui,
-    value: &mut u8,
-    range: std::ops::RangeInclusive<u8>,
-    caption: egui::Id,
-    tooltip: &str,
-    up_label: &str,
-    down_label: &str,
-) -> egui::Response {
-    let spec = SpinSpec {
-        range,
-        decimals: None,
-        step: |v: u8, up| {
-            if up {
-                v.saturating_add(1)
-            } else {
-                v.saturating_sub(1)
-            }
-        },
-        caption,
-        tooltip,
-        up_label,
-        down_label,
-    };
-    spin_box_by(ui, value, &spec)
-}
-
-/// The height Qt allocates a `QSpinBox`; its Fusion frame is 24 px inside it.
-pub(crate) const SPIN_SLOT: f32 = 26.0;
-
-/// What [`spin_box_by`] shows: `decimals` fixes the digits, `step(value, up)`
-/// is the value one arrow press moves to (clamped to `range`).
-pub(crate) struct SpinSpec<'a, T> {
-    pub range: std::ops::RangeInclusive<T>,
-    pub decimals: Option<usize>,
-    pub step: fn(T, bool) -> T,
-    pub caption: egui::Id,
-    pub tooltip: &'a str,
-    pub up_label: &'a str,
-    pub down_label: &'a str,
-}
-
-/// [`spin_box`] over any numeric value, as wide as Fusion sizes it to its
-/// widest text.
-pub(crate) fn spin_box_by<T: egui::emath::Numeric>(
-    ui: &mut egui::Ui,
-    value: &mut T,
-    spec: &SpinSpec<'_, T>,
-) -> egui::Response {
-    let width = spin_box_width(ui, spec);
-    spin_box_by_width(ui, value, spec, width)
-}
-
-/// Qt's `QSpinBox::sizeHint` under Fusion: the advance of the wider of
-/// `textFromValue(min)` and `textFromValue(max)`, each followed by a space, plus
-/// 2 px for the cursor and 22 px for the button column and the frame.
-pub(crate) fn spin_box_width<T: egui::emath::Numeric>(
-    ui: &egui::Ui,
-    spec: &SpinSpec<'_, T>,
-) -> f32 {
-    let text = |v: T| match spec.decimals {
-        Some(d) => format!("{:.*}", d, v.to_f64()),
-        None => format!("{}", v.to_f64()),
-    };
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let advance = |v: T| {
-        ui.fonts_mut(|f| {
-            f.layout_no_wrap(format!("{} ", text(v)), font.clone(), egui::Color32::WHITE)
-                .size()
-                .x
-        })
-    };
-    let widest = advance(*spec.range.start()).max(advance(*spec.range.end()));
-    (widest + 2.0 + 22.0).round()
-}
-
-/// [`spin_box_by`] with an explicit outer `width` in px (silx's
-/// `ColormapDialog` gamma `QDoubleSpinBox` is stretched to 242 px); [`SPIN_SLOT`] high.
-pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
-    ui: &mut egui::Ui,
-    value: &mut T,
-    spec: &SpinSpec<'_, T>,
-    width: f32,
-) -> egui::Response {
-    let SpinSpec {
-        range,
-        decimals,
-        step,
-        caption,
-        tooltip,
-        up_label,
-        down_label,
-    } = spec;
-    let mut changed = false;
-    let frame = egui::Frame::new()
-        .fill(ui.visuals().extreme_bg_color)
-        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-        .corner_radius(3.0);
-    // An exact 26 px slot (Qt's `QSpinBox::sizeHint`), whatever the parent
-    // layout's available height; Fusion draws the frame 1 px inside it.
-    let slot = egui::vec2(width, SPIN_SLOT);
-    let mut response = ui
-        .allocate_ui_with_layout(
-            slot,
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.set_min_height(SPIN_SLOT);
-                frame.show(ui, |ui| {
-                    ui.set_width(width - 2.0);
-                    ui.set_height(22.0);
-                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    ui.spacing_mut().interact_size.x = 0.0;
-                    ui.horizontal_centered(|ui| {
-                        ui.add_space(5.0);
-                        let widgets = &mut ui.visuals_mut().widgets;
-                        for w in [
-                            &mut widgets.inactive,
-                            &mut widgets.hovered,
-                            &mut widgets.active,
-                        ] {
-                            w.weak_bg_fill = egui::Color32::TRANSPARENT;
-                            w.bg_fill = egui::Color32::TRANSPARENT;
-                            w.bg_stroke = egui::Stroke::NONE;
-                        }
-                        let mut drag = egui::DragValue::new(value).range(range.clone());
-                        if let Some(d) = *decimals {
-                            drag = drag.fixed_decimals(d);
-                        }
-                        if ui
-                            .add(drag)
-                            .labelled_by(*caption)
-                            .on_hover_text(*tooltip)
-                            .changed()
-                        {
-                            changed = true;
-                        }
-                        // Fusion's button column: a 1 px separator and a vertical
-                        // gradient, 13 px wide, then the arrows over it.
-                        let arrow = egui::vec2(13.0, 11.0);
-                        let inner = ui.max_rect();
-                        let column = egui::Rect::from_min_max(
-                            egui::pos2(inner.right() - arrow.x, inner.top()),
-                            inner.right_bottom(),
-                        );
-                        let bg = ui.visuals().panel_fill;
-                        let (top, bottom) =
-                            (icons::scaled(bg, 254, 239), icons::scaled(bg, 237, 239));
-                        let mut mesh = egui::Mesh::default();
-                        for (x, y, c) in [
-                            (column.left(), column.top(), top),
-                            (column.right(), column.top(), top),
-                            (column.right(), column.bottom(), bottom),
-                            (column.left(), column.bottom(), bottom),
-                        ] {
-                            mesh.colored_vertex(egui::pos2(x, y), c);
-                        }
-                        mesh.add_triangle(0, 1, 2);
-                        mesh.add_triangle(0, 2, 3);
-                        ui.painter().add(egui::Shape::mesh(mesh));
-                        ui.painter().vline(
-                            column.left() - 0.5,
-                            column.y_range(),
-                            egui::Stroke::new(1.0, icons::scaled(bg, 100, 140)),
-                        );
-                        let id = caption.with("spin_arrows");
-                        for (i, (up, label)) in [(true, *up_label), (false, *down_label)]
-                            .into_iter()
-                            .enumerate()
-                        {
-                            // Placed on the column rather than laid out, so
-                            // the digits never widen the box.
-                            let rect = egui::Rect::from_min_size(
-                                column.min + egui::vec2(0.0, arrow.y * i as f32),
-                                arrow,
-                            );
-                            let r = ui.interact(rect, id.with(i), egui::Sense::click());
-                            r.widget_info(|| {
-                                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
-                            });
-                            let enabled = if up {
-                                value.to_f64() < range.end().to_f64()
-                            } else {
-                                value.to_f64() > range.start().to_f64()
-                            };
-                            // Fusion paints the arrow in the window text colour
-                            // at alpha 160, or 80 when the step is unavailable.
-                            let [red, green, blue, _] = ui.visuals().text_color().to_array();
-                            let alpha = if enabled { 160 } else { 80 };
-                            let color =
-                                egui::Color32::from_rgba_unmultiplied(red, green, blue, alpha);
-                            let c = rect.center() - egui::vec2(0.5, 0.0);
-                            let (a, b) = if up { (-2.0, 2.0) } else { (2.0, -2.0) };
-                            ui.painter().add(egui::Shape::convex_polygon(
-                                vec![
-                                    c + egui::vec2(0.0, a),
-                                    c + egui::vec2(3.0, b),
-                                    c + egui::vec2(-3.0, b),
-                                ],
-                                color,
-                                egui::Stroke::NONE,
-                            ));
-                            if r.clicked() && enabled {
-                                let to = step(*value, up).to_f64();
-                                let to = to.clamp(range.start().to_f64(), range.end().to_f64());
-                                *value = T::from_f64(to);
-                                changed = true;
-                            }
-                        }
-                    });
-                })
-            },
-        )
-        .response;
-    if changed {
-        response.mark_changed();
-    }
-    response
-}
-
 /// A form row of exactly `height` px (silx's field height) with its widgets
 /// centred in it, so a caption sits on the middle of the field in any layout.
 pub(crate) fn form_row<R>(
@@ -1053,7 +836,8 @@ pub(crate) fn form_caption(ui: &mut egui::Ui, text: &str) -> egui::Response {
 /// silx `levelSpinBox` row (`_BaseMaskToolsWidget.py:588`): returns whether
 /// `level` changed.
 pub(crate) fn level_row(ui: &mut egui::Ui, level: &mut u8) -> bool {
-    form_row(ui, SPIN_SLOT, |ui| {
+    let height = crate::widget::form::body_spin_box_height(ui);
+    form_row(ui, height, |ui| {
         let caption = form_caption(ui, "Mask level:");
         spin_box(
             ui,
@@ -1074,7 +858,8 @@ pub(crate) fn level_row(ui: &mut egui::Ui, level: &mut u8) -> bool {
 pub(crate) fn pencil_rows(ui: &mut egui::Ui, size: &mut u32) {
     const TIP: &str =
         "Set pencil drawing tool size in pixels of the image on which to make the mask.";
-    form_row(ui, SPIN_SLOT, |ui| {
+    let height = crate::widget::form::body_spin_box_height(ui);
+    form_row(ui, height, |ui| {
         let caption = form_caption(ui, "Pencil size:");
         let spec = SpinSpec {
             range: 1..=1024u32,
@@ -3858,86 +3643,6 @@ mod tests {
         );
     }
 
-    /// silx `levelSpinBox` tooltip and `_initTransparencyWidget` captions.
-    #[test]
-    fn spin_box_by_width_sets_the_outer_width_and_spin_box_by_keeps_its_own() {
-        let widths = std::rc::Rc::new(std::cell::Cell::new((0.0f32, 0.0f32, 0.0f32, 0.0f32)));
-        let w = widths.clone();
-        let pitch = std::rc::Rc::new(std::cell::Cell::new(0.0f32));
-        let pitch_in = pitch.clone();
-        let mut h = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(600.0, 200.0))
-            .build_ui(move |ui| {
-                let pitch = &pitch_in;
-                let spec = SpinSpec {
-                    range: 0.01..=100.0f64,
-                    decimals: Some(4),
-                    step: |v: f64, up| if up { v + 1.0 } else { v - 1.0 },
-                    caption: egui::Id::new("cap"),
-                    tooltip: "t",
-                    up_label: "up",
-                    down_label: "down",
-                };
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let (mut a, mut b) = (1.0f64, 1.0f64);
-                let wide = spin_box_by_width(ui, &mut a, &spec, 242.0).rect;
-                let own = spin_box_by(ui, &mut b, &spec).rect;
-                w.set((wide.width(), wide.height(), own.width(), own.height()));
-                pitch.set(own.top() - wide.top());
-            });
-        h.run();
-        let (wide, high, own, own_high) = widths.get();
-        // In a plain vertical layout, not only inside `ui.horizontal`.
-        assert_eq!((wide, high, own_high), (242.0, 26.0, 26.0));
-        // Two boxes stacked without spacing sit one 26 px slot apart.
-        assert_eq!(pitch.get(), 26.0);
-        // "100.0000 " plus the cursor and the button column, by Qt's rule.
-        let text = h.ctx.fonts_mut(|f| {
-            f.layout_no_wrap(
-                "100.0000 ".into(),
-                egui::TextStyle::Body.resolve(&egui::Style::default()),
-                egui::Color32::WHITE,
-            )
-            .size()
-            .x
-        });
-        assert_eq!(own, (text + 24.0).round());
-    }
-
-    /// `QSpinBox::sizeHint`: the wider of `textFromValue(min)` and
-    /// `textFromValue(max)`, so a sign widens a range and a digit widens it more.
-    #[test]
-    fn spin_box_width_follows_the_widest_of_min_and_max_text() {
-        let widths = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let w = widths.clone();
-        let mut h = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(600.0, 200.0))
-            .build_ui(move |ui| {
-                let spec = |range| SpinSpec {
-                    range,
-                    decimals: None,
-                    step: |v: i32, up| if up { v + 1 } else { v - 1 },
-                    caption: egui::Id::new("cap"),
-                    tooltip: "t",
-                    up_label: "up",
-                    down_label: "down",
-                };
-                *w.borrow_mut() = [1..=9, 1..=99, 1..=255, 0..=1000, -100..=100]
-                    .into_iter()
-                    .map(|r| spin_box_width(ui, &spec(r)))
-                    .collect();
-            });
-        h.run();
-        let v = widths.borrow();
-        let digit = v[1] - v[0];
-        assert!(digit > 5.0 && digit < 9.0, "{v:?}");
-        // Each width is rounded to whole px.
-        assert!((v[2] - v[1] - digit).abs() <= 1.0, "{v:?}");
-        assert!((v[3] - v[2] - digit).abs() <= 1.0, "{v:?}");
-        // "-100" is as wide as "100" plus the minus sign, wider than "255".
-        assert!(v[4] > v[2] && v[4] < v[3], "{v:?}");
-    }
-
     /// `<small>` is 0.8 of the base font's point size, rounded to whole points,
     /// whatever the host's Body size is.
     #[test]
@@ -5995,7 +5700,14 @@ pub(crate) mod panel_hint_tests {
     #[test]
     fn the_panel_hint_is_the_group_boxes_with_spacing_and_margins() {
         assert_eq!(
-            group_box_hint_height(19.0, &[TOOL_ROW, SPIN_SLOT, DISPLAY_ROWS]),
+            group_box_hint_height(
+                19.0,
+                &[
+                    TOOL_ROW,
+                    crate::widget::form::spin_box_height(17.0),
+                    DISPLAY_ROWS
+                ]
+            ),
             142.0
         );
         assert_eq!(group_box_hint_height(19.0, &[TOOL_ROW]), 67.0);

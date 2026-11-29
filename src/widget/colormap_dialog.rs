@@ -1045,10 +1045,10 @@ impl ColormapDialog {
                         // silx _gammaSpinBox: setDecimals(4),
                         // setRange(0.01, 100.0) (ColormapDialog.py:945-951).
                         // silx stretches it to 242 px.
-                        crate::widget::mask_tools::spin_box_by_width(
+                        crate::widget::form::spin_box_by_width(
                             ui,
                             &mut self.gamma,
-                            &crate::widget::mask_tools::SpinSpec {
+                            &crate::widget::form::SpinSpec {
                                 range: GAMMA_RANGE.0..=GAMMA_RANGE.1,
                                 decimals: Some(4),
                                 step: gamma_step,
@@ -1250,7 +1250,7 @@ impl ColormapDialog {
                     ui.horizontal_top(|ui| {
                         ui.add_space(mode_left - ui.cursor().left());
                         let mut saturation = self.saturation_drag.unwrap_or(self.saturation());
-                        let spec = |caption| crate::widget::mask_tools::SpinSpec {
+                        let spec = |caption| crate::widget::form::SpinSpec {
                             range: 0..=100,
                             decimals: None,
                             step: |v: u8, up| {
@@ -1290,7 +1290,7 @@ impl ColormapDialog {
                             .vertical(|ui| {
                                 ui.add_space(PERCENTILE_MARGIN);
                                 ui.horizontal(|ui| {
-                                    crate::widget::mask_tools::spin_box_by_width(
+                                    crate::widget::form::spin_box_by_width(
                                         ui,
                                         &mut saturation,
                                         &spec(slider.id),

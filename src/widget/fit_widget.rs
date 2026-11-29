@@ -10,7 +10,6 @@ use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
 use crate::widget::form;
 use crate::widget::icons;
-use crate::widget::mask_tools;
 use crate::widget::palette::FusionEnabled;
 use crate::widget::qt_font_metrics;
 use std::collections::HashMap;
@@ -366,10 +365,10 @@ fn qt_spin_box<T: egui::emath::Numeric>(
     let font = egui::TextStyle::Body.resolve(ui.style());
     let text = |v: T| format!("{}", v.to_f64());
     let width = form::spin_box_width(ui.ctx(), &font, &text(*range.start()), &text(*range.end()));
-    mask_tools::spin_box_by_width(
+    form::spin_box_by_width(
         ui,
         value,
-        &mask_tools::SpinSpec {
+        &form::SpinSpec {
             range,
             decimals: None,
             step,
