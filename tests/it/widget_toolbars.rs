@@ -560,28 +560,45 @@ fn image_view_aggregation_button_opens_the_silx_filter_menu() {
     assert_eq!(w.borrow().aggregation(), rsplot::AggregationMode::Mean);
 }
 
-/// Fusion draws the `InstantPopup` arrow on the aggregation button, as on
-/// the other popup buttons (`popup_icon_button`).
+/// The `InstantPopup` arrow of the aggregation button, where Qt puts it:
+/// `QCommonStyle` `CC_ToolButton` gives it a 6x6 rect 8 px in from the right and
+/// bottom edges (`qcommonstyle.cpp:3482-3488`), in which
+/// `qt_fusion_draw_arrow` centres a 6x3 down triangle
+/// (`qfusionstyle.cpp:148-176`), so it half covers its first row.
 #[test]
 fn image_view_aggregation_button_draws_the_popup_arrow() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
-    rsplot::install(&rs);
-    let arrows = |show: &mut dyn FnMut(&mut egui::Ui)| {
-        let ctx = egui::Context::default();
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| show(ui));
-        out.textures_delta.clear();
-        out.shapes
-            .iter()
-            .filter(|s| matches!(&s.shape, egui::epaint::Shape::Path(p) if p.points.len() == 3))
-            .count()
-    };
-    let mut iv = ImageView::new(&rs, 0);
-    let mut plain = Plot2D::new(&rs, 0);
-    let with = arrows(&mut |ui| {
-        iv.show_toolbar(ui);
-    });
-    let without = arrows(&mut |ui| {
-        plain.show_toolbar(ui);
-    });
-    assert_eq!(with, without + 1);
+    let (mut h, _w) = harness(
+        |rs| ImageView::new(rs, 0),
+        |ui, v| {
+            v.show_toolbar(ui);
+        },
+    );
+    h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
+    h.run();
+    let img = h.render().expect("headless wgpu render");
+    let r = h.get_by_label("Enable/disable filter on the image").rect();
+    let (right, bottom) = (r.max.x as u32, r.max.y as u32);
+    // Inked columns of each row of the button's bottom-right corner, as offsets
+    // from its right and bottom edges; the last column is bare background.
+    let ink: Vec<(u32, Vec<u32>)> = (2..=9)
+        .rev()
+        .filter_map(|up| {
+            let y = bottom - up;
+            let ground = img.get_pixel(right - 1, y)[0];
+            let columns: Vec<u32> = (2..=9)
+                .rev()
+                .filter(|&left| img.get_pixel(right - left, y)[0].abs_diff(ground) > 8)
+                .collect();
+            (!columns.is_empty()).then_some((up, columns))
+        })
+        .collect();
+    assert_eq!(
+        ink,
+        [
+            (7, vec![8, 7, 6, 5, 4, 3]),
+            (6, vec![8, 7, 6, 5, 4, 3]),
+            (5, vec![7, 6, 5, 4]),
+            (4, vec![6, 5]),
+        ]
+    );
 }

@@ -13,7 +13,7 @@ const FAMILY_NAME: &str = "rsplot-dejavu-sans";
 /// `FontDefinitions` (its desktop bold font) is used as is; otherwise rsplot
 /// registers its bundled DejaVu Sans Bold under it.
 pub const BOLD_FAMILY_NAME: &str = "rsplot-bold";
-const DEJAVU_SANS_BOLD: &[u8] = include_bytes!("../../assets/fonts/DejaVuSans-Bold.ttf");
+pub(crate) const DEJAVU_SANS_BOLD: &[u8] = include_bytes!("../../assets/fonts/DejaVuSans-Bold.ttf");
 pub(crate) const DEJAVU_SANS: &[u8] = include_bytes!("../../assets/fonts/DejaVuSans.ttf");
 
 /// The named family holding DejaVu Sans.

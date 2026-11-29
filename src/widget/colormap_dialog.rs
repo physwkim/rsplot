@@ -3,7 +3,7 @@ use crate::core::colormap::{AutoscaleMode, Colormap, ColormapName, Normalization
 use crate::core::histogram::compute_histogram;
 use crate::core::marker::{Marker, MarkerConstraint, MarkerFilter};
 use crate::core::plot::{BackendLook, DataMargins, DataRange, Plot};
-use crate::core::transform::Scale;
+use crate::core::transform::{Scale, Transform};
 use crate::core::triangles::Triangles;
 use crate::widget::fusion_slider::FusionSlider;
 use crate::widget::high_level::{ImageGeometry, Plot2D};
@@ -165,11 +165,9 @@ pub struct ColormapDialog {
     dragging: Option<Bound>,
     /// The plot the histogram is drawn in (silx `_ColormapHistogram`).
     histogram_plot: Plot,
-    /// Data area of the histogram plot on the last frame, to aim a test's drag.
-    #[cfg(test)]
-    histogram_area: egui::Rect,
-    /// Pixel height of the histogram plot as last drawn: silx symbols are sized in pixels.
-    histogram_height_px: f64,
+    /// Data area of the histogram plot as last drawn: the strip and the
+    /// outline are sized in pixels.
+    histogram_area: Option<egui::Rect>,
     /// The marker whose drag ended this frame, for [`Self::release_bound`].
     released: Option<Bound>,
 }
@@ -452,9 +450,7 @@ impl Default for ColormapDialog {
                 plot.look = BackendLook::Matplotlib;
                 plot
             },
-            #[cfg(test)]
-            histogram_area: egui::Rect::NOTHING,
-            histogram_height_px: 200.0,
+            histogram_area: None,
             released: None,
         }
     }
@@ -1525,6 +1521,13 @@ impl ColormapDialog {
         };
         let refit = self.dragging.is_none();
         self.fill_histogram_plot(bars, edges, refit);
+        if let Some(area) = self.histogram_area {
+            let t = self.histogram_plot.transform(area);
+            let ppp = ui.ctx().pixels_per_point();
+            self.histogram_plot
+                .triangles
+                .extend(histogram_outline_triangles(counts, edges, &t, ppp));
+        }
 
         let response = ui
             .allocate_ui(egui::vec2(ui.available_width(), 200.0), |ui| {
@@ -1535,10 +1538,10 @@ impl ColormapDialog {
                 )
             })
             .inner;
-        self.histogram_height_px = f64::from(response.transform.area.height()).max(1.0);
-        #[cfg(test)]
-        {
-            self.histogram_area = response.transform.area;
+        // The strip and the outline are sized from the area of the last frame.
+        if self.histogram_area != Some(response.transform.area) {
+            self.histogram_area = Some(response.transform.area);
+            ui.ctx().request_repaint();
         }
 
         // A mesh quad, not `rect_filled`: that one feathers a 1 px rect to a blend.
@@ -1599,7 +1602,8 @@ impl ColormapDialog {
             self.gamma,
             vmin,
             vmax,
-            self.histogram_height_px,
+            self.histogram_area
+                .map_or(200.0, |a| f64::from(a.height()).max(1.0)),
         ));
 
         // Min / Max / Gamma markers, blue and labelled as silx `addXMarker`;
@@ -1735,6 +1739,69 @@ fn histogram_marker_label(bound: Bound) -> &'static str {
     }
 }
 
+/// silx `addHistogram(color="gray")`.
+const HISTOGRAM_COLOR: egui::Color32 = egui::Color32::from_rgb(160, 160, 164);
+
+/// The 1 pt line silx strokes around the filled histogram (a `Histogram` is a
+/// curve, items/histogram.py:129, 191) as matplotlib draws it at its 100 dpi:
+/// projecting caps, antialiased, and, up to 1024 vertices, snapped to pixel
+/// centres. One quad per device pixel, its alpha the pixel's coverage.
+fn histogram_outline_triangles(
+    counts: &[u64],
+    edges: &[f64],
+    t: &Transform,
+    ppp: f32,
+) -> Option<Triangles> {
+    const HALF_WIDTH: f32 = 100.0 / 72.0 / 2.0;
+    let maxc = counts.iter().copied().max().filter(|&m| m > 0)?;
+    let snap = counts.len() * 2 <= 1024;
+    let vertex = |x: f64, y: f64| {
+        let p = (t.data_to_pixel(x, y).to_vec2() * ppp).to_pos2();
+        if snap {
+            egui::pos2((p.x + 0.5).floor() + 0.5, (p.y + 0.5).floor() + 0.5)
+        } else {
+            p
+        }
+    };
+    let path: Vec<egui::Pos2> = counts
+        .iter()
+        .zip(edges.windows(2))
+        .flat_map(|(&c, e)| {
+            let h = c as f64 / maxc as f64;
+            [vertex(e[0], h), vertex(e[1], h)]
+        })
+        .collect();
+    let overlap =
+        |pixel: i32, lo: f32, hi: f32| (hi.min(pixel as f32 + 1.0) - lo.max(pixel as f32)).max(0.0);
+    let mut coverage = std::collections::BTreeMap::<(i32, i32), f32>::new();
+    for s in path.windows(2) {
+        let reach = egui::Vec2::splat(HALF_WIDTH);
+        let (lo, hi) = (s[0].min(s[1]) - reach, s[0].max(s[1]) + reach);
+        for y in lo.y.floor() as i32..hi.y.ceil() as i32 {
+            for x in lo.x.floor() as i32..hi.x.ceil() as i32 {
+                let c = overlap(x, lo.x, hi.x) * overlap(y, lo.y, hi.y);
+                let pixel = coverage.entry((x, y)).or_default();
+                *pixel = pixel.max(c);
+            }
+        }
+    }
+    let (mut x, mut y, mut colors, mut indices) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for ((px, py), c) in coverage {
+        let n = x.len() as u32;
+        for (dx, dy) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
+            let corner = egui::pos2((px + dx) as f32 / ppp, (py + dy) as f32 / ppp);
+            let (cx, cy) = t.pixel_to_data(corner);
+            x.push(cx);
+            y.push(cy);
+        }
+        let [r, g, b, _] = HISTOGRAM_COLOR.to_array();
+        let alpha = (255.0 * c).round() as u8;
+        colors.extend([egui::Color32::from_rgba_unmultiplied(r, g, b, alpha); 4]);
+        indices.extend([[n, n + 1, n + 2], [n, n + 2, n + 3]]);
+    }
+    Some(Triangles::new(x, y, indices, colors))
+}
+
 /// The gray bars, one rectangle per non-empty bin, as heights normalized to the
 /// largest count (silx `histogram / nanmax(histogram)`). `None` for a
 /// degenerate histogram: zero-width edges or no counts.
@@ -1743,7 +1810,6 @@ fn histogram_bar_triangles(counts: &[u64], edges: &[f64]) -> Option<Triangles> {
     if edges.last()? - edges.first()? <= 0.0 {
         return None;
     }
-    let color = egui::Color32::from_rgb(160, 160, 164);
     let (mut x, mut y, mut indices) = (Vec::new(), Vec::new(), Vec::new());
     for (i, &c) in counts.iter().enumerate().filter(|(_, c)| **c > 0) {
         let n = x.len() as u32;
@@ -1752,7 +1818,7 @@ fn histogram_bar_triangles(counts: &[u64], edges: &[f64]) -> Option<Triangles> {
         y.extend([0.0, 0.0, h, h]);
         indices.extend([[n, n + 1, n + 2], [n, n + 2, n + 3]]);
     }
-    let colors = vec![color; x.len()];
+    let colors = vec![HISTOGRAM_COLOR; x.len()];
     Some(Triangles::new(x, y, indices, colors))
 }
 
@@ -2488,7 +2554,7 @@ mod tests {
         let at = |x: f64| {
             let d = dialog.borrow();
             d.histogram_plot
-                .transform(d.histogram_area)
+                .transform(d.histogram_area.expect("drawn"))
                 .data_to_pixel(x, 0.5)
         };
         let button = |pos, pressed| egui::Event::PointerButton {
@@ -2574,6 +2640,22 @@ mod tests {
                 .collect();
             assert_eq!(draggable, [editable, true, editable]);
         }
+    }
+
+    #[test]
+    fn the_outline_runs_along_the_baseline_of_an_empty_bin() {
+        // silx strokes the whole step curve, so an empty bin shows as a line at 0.
+        let dialog = range_dialog(Normalization::Linear, true);
+        let d = dialog.borrow();
+        let t = d.histogram_plot.transform(d.histogram_area.expect("drawn"));
+        let outline =
+            histogram_outline_triangles(&[1, 0, 1], &[2.0, 4.0, 6.0, 8.0], &t, 1.0).unwrap();
+        let middle = t.data_to_pixel(5.0, 0.0);
+        let covered = outline.x.chunks(4).zip(outline.y.chunks(4)).any(|(x, y)| {
+            let (a, b) = (t.data_to_pixel(x[0], y[0]), t.data_to_pixel(x[2], y[2]));
+            egui::Rect::from_two_pos(a, b).expand(0.01).contains(middle)
+        });
+        assert!(covered);
     }
 
     #[test]
