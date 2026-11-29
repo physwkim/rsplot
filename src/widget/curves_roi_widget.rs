@@ -388,7 +388,11 @@ impl CurvesRoiWidget {
             let response = crate::widget::form::line_edit_with(ui, id, buf, spec);
             if response.lost_focus() {
                 let (index, column, text) = self.editing.take().expect("checked above");
-                if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                // Qt drops text equal to the item's (`QTableWidgetItem::setData`,
+                // qtablewidget.cpp:1409): no `itemChanged` reaches silx.
+                if !ui.input(|i| i.key_pressed(egui::Key::Escape))
+                    && text != self.cell_text(row, column)
+                {
                     self.commit_edit(index, column, &text);
                 }
             } else {
@@ -679,6 +683,27 @@ mod tests {
         }
         assert_eq!(text, Some(editor.min.x + 2.0));
         assert_eq!(panels, [(egui::Color32::WHITE, 0.0)]);
+    }
+
+    /// An untouched editor leaves the item's text as it was, so silx's
+    /// `_itemChanged` (CurvesROIWidget.py:663-697) never runs, even for a
+    /// `nan` bound, which `value != roi.getFrom()` would count as changed.
+    #[test]
+    fn leaving_an_untouched_cell_editor_emits_no_edit() {
+        let mut w = CurvesRoiWidget::new();
+        w.set_rows(vec![row(1, "a", f64::NAN, 2.0, 0.0)]);
+        w.editing = Some((1, C::From, "nan".into()));
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, w: &mut CurvesRoiWidget| {
+                let _ = w.ui(ui);
+            },
+            w,
+        );
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert!(h.state().editing.is_none(), "the editor closed");
+        assert!(h.state_mut().drain_edits().is_empty());
     }
 
     #[test]
