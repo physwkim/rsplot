@@ -601,8 +601,12 @@ fn table_cell_inset<R>(
     // columns are clipped where that header ends.
     let view = ui.clip_rect();
     let row_header = col == 0 && !header;
+    // The horizontal header likewise keeps the viewport's top while the rows
+    // scroll under it, and the rows are clipped where it ends.
     let rect = if row_header {
         rect.translate(egui::vec2((view.min.x - rect.min.x).max(0.0), 0.0))
+    } else if header {
+        rect.translate(egui::vec2(0.0, (view.min.y - rect.min.y).max(0.0)))
     } else {
         rect
     };
@@ -610,6 +614,11 @@ fn table_cell_inset<R>(
         view
     } else {
         view.with_min_x(view.min.x + COLUMN_WIDTHS[0])
+    };
+    let visible = if header {
+        visible
+    } else {
+        visible.with_min_y(view.min.y + HEADER_HEIGHT)
     };
     let visuals = ui.visuals();
     let line = visuals.widgets.noninteractive.bg_stroke;
@@ -2875,6 +2884,56 @@ mod tests {
             "the columns did not scroll"
         );
         assert_eq!(h.get_by_label("1").rect().min.x, number);
+    }
+
+    /// A `QTableView`'s horizontal header stays at the top of the viewport
+    /// while the rows scroll vertically under it, and the rows are clipped
+    /// where it ends.
+    #[test]
+    fn the_column_header_stays_put_when_the_table_scrolls_vertically() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 200.0))
+            .build_ui(|ui| {
+                icons::fusion_scroll_area(
+                    ui,
+                    "t",
+                    egui::vec2(480.0, 120.0),
+                    Some(&COLUMN_WIDTHS),
+                    |ui| {
+                        egui::Grid::new("g")
+                            .num_columns(TABLE_COLUMNS.len() + 1)
+                            .spacing(egui::Vec2::ZERO)
+                            .min_col_width(0.0)
+                            .show(ui, |ui| {
+                                parameters_header(ui, &TABLE_COLUMNS);
+                                for i in 0..10 {
+                                    table_cell(ui, 0, ROW_HEIGHT, false, |ui| {
+                                        ui.label((i + 1).to_string());
+                                    });
+                                    ui.end_row();
+                                }
+                            });
+                    },
+                );
+            });
+        h.run();
+        h.run();
+        let top = h.get_by_label("Parameter").rect().min.y;
+        h.hover_at(egui::pos2(100.0, 60.0));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -100.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run();
+        h.run();
+        assert_eq!(h.get_by_label("Parameter").rect().min.y, top);
+        assert!(
+            h.get_by_label("1").rect().min.y < top,
+            "the rows did not scroll"
+        );
     }
 
     /// QHeaderView's default alignment is `Qt::AlignCenter` and silx does not
