@@ -1236,16 +1236,32 @@ impl PrintPreview {
         }
         // Qt's ControlModifier, Command on macOS.
         let ctrl = ui.input(|i| i.modifiers.command);
-        if resp.drag_started() {
+        let left = egui::PointerButton::Primary;
+        // A movable item takes the left button only; another one pressed on
+        // the empty page reaches the scene, which clears the selection.
+        let other = ui.input(|i| {
+            let pressed = i.pointer.button_pressed(egui::PointerButton::Secondary)
+                || i.pointer.button_pressed(egui::PointerButton::Middle);
+            i.pointer
+                .interact_pos()
+                .filter(|_| pressed && !i.pointer.primary_down())
+        });
+        if let Some(sp) = other.filter(|_| resp.contains_pointer())
+            && !ctrl
+            && self.hit(((sp - origin) / scale).to_pos2()).is_none()
+        {
+            self.clear_selection();
+        }
+        if resp.drag_started_by(left) {
             // egui calls it a drag only some pixels on from the press.
             let press = ui.input(|i| i.pointer.press_origin());
             if let Some((press, sp)) = press.zip(resp.interact_pointer_pos()) {
                 self.begin_drag(((press - origin) / scale).to_pos2(), ctrl);
                 self.apply_drag((sp - press) / scale);
             }
-        } else if resp.dragged() && self.drag.is_some() {
+        } else if resp.dragged_by(left) && self.drag.is_some() {
             self.apply_drag(resp.drag_delta() / scale);
-        } else if resp.drag_stopped() {
+        } else if resp.drag_stopped_by(left) {
             self.end_drag();
         } else if resp.clicked()
             && let Some(sp) = resp.interact_pointer_pos()
@@ -2299,6 +2315,54 @@ mod tests {
         h.get_by_label("Remove").click();
         h.run();
         assert_eq!(h.state().item_count(), 0);
+    }
+
+    /// Qt's movable items take the left button only; another button on the
+    /// empty page clears the selection unless Ctrl is held (probed offscreen
+    /// on silx's scene).
+    #[test]
+    fn the_right_button_neither_moves_nor_selects_print_items() {
+        let mut pv = PrintPreview::new();
+        pv.view_scale = 0.5;
+        add_plot(&mut pv, vec![0; 16], 2, 2, "", "");
+        pv.items[0].rect = Rect::from_min_size(pos2(40.0, 100.0), vec2(200.0, 100.0));
+        pv.items[0].selected = true;
+        let rect = pv.items[0].rect;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(900.0, 800.0))
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        h.run();
+        let corner = page_corner(&h);
+        let at = |x: f32, y: f32| corner + vec2(x, y) * 0.5;
+        let (item, empty) = (at(80.0, 130.0), at(300.0, 400.0));
+        for button in [egui::PointerButton::Secondary, egui::PointerButton::Middle] {
+            let drag = |h: &mut egui_kittest::Harness<PrintPreview>, from: Pos2, modifiers| {
+                h.hover_at(from);
+                h.run();
+                h.event(egui::Event::ModifiersChanged(modifiers));
+                for (pos, pressed) in [(from, true), (from + vec2(30.0, 20.0), false)] {
+                    h.hover_at(pos);
+                    h.event(egui::Event::PointerButton {
+                        pos,
+                        button,
+                        pressed,
+                        modifiers,
+                    });
+                    h.run();
+                }
+            };
+            h.state_mut().items[0].selected = true;
+            drag(&mut h, item, egui::Modifiers::NONE);
+            assert_eq!(h.state().items[0].rect, rect, "{button:?}");
+            assert_eq!(selection(h.state()), [true], "{button:?}");
+            drag(&mut h, empty, egui::Modifiers::COMMAND);
+            assert_eq!(selection(h.state()), [true], "Ctrl {button:?}");
+            drag(&mut h, empty, egui::Modifiers::NONE);
+            assert_eq!(selection(h.state()), [false], "{button:?}");
+            drag(&mut h, item, egui::Modifiers::NONE);
+            assert_eq!(selection(h.state()), [false], "{button:?}");
+        }
     }
 
     #[test]
