@@ -446,6 +446,35 @@ fn the_row_captions_sit_on_qlabels_baseline() {
     }
 }
 
+/// `QLineEdit` draws its text 3 px from the left edge (Fusion's 1 px
+/// `PM_DefaultFrameWidth`, `qfusionstyle.cpp:2646-2647`, and the 2 px
+/// `horizontalMargin`, `qlineedit.cpp:1918`) on the captions' baseline: the "0"
+/// starts 4 px in, 14 px below the top of the grey
+/// (`w5/stack_view.silx.png`: box x=492, ink x=496, y=503).
+#[test]
+fn the_index_sits_where_qlineedit_draws_its_text() {
+    let Some(mut h) = qt_font_harness() else {
+        return;
+    };
+    h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
+    h.run();
+    let img = h.render().expect("headless wgpu render");
+    let r = h.get_by_role(egui::accesskit::Role::SpinButton).rect();
+    assert_eq!(r.height(), 25.0, "{r:?}");
+    let (left, top) = (r.min.x as u32, r.min.y as u32);
+    let mut ink = Vec::new();
+    for y in top + 2..top + 23 {
+        for x in left + 2..r.max.x as u32 - 2 {
+            if luma(pixel!(img, x, y)) < 360 {
+                ink.push((x, y));
+            }
+        }
+    }
+    let first_x = ink.iter().map(|p| p.0).min().expect("index ink");
+    let first_y = ink.iter().map(|p| p.1).min().expect("index ink");
+    assert_eq!((first_x - left, first_y), (4, 22), "{r:?}");
+}
+
 /// silx's row layout puts 6 px between the plane widget and the browser label
 /// and between the label and the slider/browser (qtgeom: 202 -> 208, 322 -> 328),
 /// and a label is as wide as its text advance in whole pixels.

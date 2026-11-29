@@ -768,10 +768,24 @@ fn index_edit(ui: &mut egui::Ui, value: &mut usize, last: usize) -> bool {
     let bg = ui.visuals().panel_fill;
     let base = ui.visuals().extreme_bg_color;
     let outline = egui::Stroke::new(1.0, scaled(bg, 100, 140));
-    let width = index_width(ui, last);
-    ui.scope(|ui| {
-        ui.spacing_mut().interact_size.x = width;
-        ui.spacing_mut().interact_size.y = row_height(ui);
+    let size = egui::vec2(index_width(ui, last), row_height(ui));
+    let font = qt_body(ui);
+    let text_top = crate::widget::form::line_edit_text_top(size.y, font_height(ui))
+        + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+    // Fusion's 1 px frame (`qfusionstyle.cpp:2646-2647`) and
+    // `QLineEditPrivate::horizontalMargin` (`qlineedit.cpp:1918`).
+    let text_left = 3.0;
+    // `button_padding` is symmetric: bottom-left alignment lets the bottom
+    // one place the text while the box stays `size`, in the button as in the
+    // `TextEdit` while typing.
+    let text_height = ui.fonts_mut(|f| f.row_height(&font));
+    let layout = egui::Layout::left_to_right(egui::Align::Max).with_main_align(egui::Align::Min);
+    ui.allocate_ui_with_layout(size, layout, |ui| {
+        let style = ui.style_mut();
+        // Bottom-aligned as `galley_shift` measures.
+        style.override_text_valign = Some(egui::Align::Max);
+        style.spacing.interact_size = size;
+        style.spacing.button_padding = egui::vec2(text_left, size.y - text_top - text_height);
         let w = &mut ui.visuals_mut().widgets;
         for s in [&mut w.inactive, &mut w.hovered, &mut w.active] {
             s.weak_bg_fill = base;
