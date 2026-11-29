@@ -561,6 +561,13 @@ fn roi_label_cell(ui: &mut egui::Ui, index: usize, name: &mut String, width: f32
     }
 }
 
+/// The outline colour of Fusion's check indicator over the window colour
+/// `window`, measured on silx's ROI table across window colours: Fusion's
+/// outline (`darker(140)`) `lighter(110)`.
+fn check_outline_color(window: egui::Color32) -> egui::Color32 {
+    icons::scaled(window, 110, 140)
+}
+
 /// A Fusion `QCheckBox` indicator as the ROI table shows it: a 13 px white box
 /// with a grey border and a black check mark, whatever its state.
 fn table_checkbox(ui: &mut egui::Ui, value: &mut bool) -> egui::Response {
@@ -579,7 +586,7 @@ fn table_checkbox(ui: &mut egui::Ui, value: &mut bool) -> egui::Response {
         indicator,
         2.0,
         egui::Color32::WHITE,
-        egui::Stroke::new(1.0, FRAME_COLOR),
+        egui::Stroke::new(1.0, check_outline_color(ui.visuals().panel_fill)),
         egui::StrokeKind::Inside,
     );
     if *value {
@@ -1932,6 +1939,16 @@ mod tests {
 
     /// The shapes the table paints for `rois` ROIs in `ctx`'s fonts.
     fn table_shapes_of(width: f32, rois: usize, ctx: &egui::Context) -> Vec<egui::Shape> {
+        table_shapes_in(width, rois, ctx, crate::widget::palette::fusion_visuals())
+    }
+
+    /// [`table_shapes_of`] under `visuals`.
+    fn table_shapes_in(
+        width: f32,
+        rois: usize,
+        ctx: &egui::Context,
+        visuals: egui::Visuals,
+    ) -> Vec<egui::Shape> {
         let mut plot = test_plot();
         for _ in 0..rois {
             plot.add_roi(Roi::Rect {
@@ -1939,7 +1956,7 @@ mod tests {
                 y: (2.0, 3.0),
             });
         }
-        ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        ctx.set_visuals(visuals);
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -2002,6 +2019,28 @@ mod tests {
             .filter(|r| r.fill == egui::Color32::WHITE)
             .count();
         assert_eq!(boxes, 2, "the visible and the Edit checkbox");
+    }
+
+    /// The check indicators' outline over these window colours, measured on
+    /// silx's ROI table, which the table takes from the panel fill.
+    #[test]
+    fn check_box_outline_follows_the_window_colour() {
+        for (window, outline) in [(239, 188), (200, 157), (120, 94), (30, 24)] {
+            let mut visuals = crate::widget::palette::fusion_visuals();
+            visuals.panel_fill = egui::Color32::from_gray(window);
+            let outlines: Vec<u8> = table_shapes_in(500.0, 1, &egui::Context::default(), visuals)
+                .into_iter()
+                .filter_map(|s| match s {
+                    egui::Shape::Rect(r)
+                        if r.fill == egui::Color32::WHITE && r.rect.width() < 20.0 =>
+                    {
+                        Some(r.stroke.color.r())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(outlines, [outline; 2], "{window}");
+        }
     }
 
     /// silx `_DeleteRegionOfInterestToolButton` is a `QToolButton` outside a
