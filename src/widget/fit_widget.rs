@@ -157,7 +157,7 @@ fn status_row(ui: &mut egui::Ui, status: &str, chisq: &str) {
         |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             icons::qt_label(ui, "Status:");
-            let second_label = qt_font_metrics::horizontal_advance(
+            let second_label = qt_font_metrics::bounding_width(
                 ui.ctx(),
                 &egui::TextStyle::Body.resolve(ui.style()),
                 "Reduced chisq:",
@@ -3411,7 +3411,7 @@ mod tests {
     /// The dialogs' `QLabel`s are as wide as Qt's `horizontalAdvance` (a label
     /// that captions a spin box is hidden from the accessibility tree).
     #[test]
-    fn dialog_labels_are_as_wide_as_their_horizontal_advance() {
+    fn dialog_labels_are_as_wide_as_their_bounding_width() {
         use egui_kittest::kittest::Queryable;
         let mut search = PeakSearchConfig::default();
         let mut flags = FitConstraintFlags::default();
@@ -3431,7 +3431,7 @@ mod tests {
         for (page, label) in labels {
             let h = &pages.iter().find(|(name, _)| *name == page).unwrap().1;
             let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
-            let want = qt_font_metrics::horizontal_advance(&h.ctx, &font, label);
+            let want = qt_font_metrics::bounding_width(&h.ctx, &font, label);
             let node = h.get_by_label(label);
             assert_eq!(node.rect().width(), want, "{label}");
         }

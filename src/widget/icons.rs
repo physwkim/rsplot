@@ -441,11 +441,11 @@ fn paint_gradient_frame(ui: &Ui, rect: Rect, top: Color32, bottom: Color32, outl
     );
 }
 
-/// A `QLabel` of `text`: its size hint is Qt's `horizontalAdvance` of the
+/// A `QLabel` of `text`: its size hint is Qt's `boundingRect` width of the
 /// text, which egui's galley width does not reproduce.
 pub(crate) fn qt_label(ui: &mut Ui, text: &str) -> egui::Response {
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let width = crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, text);
+    let width = crate::widget::qt_font_metrics::bounding_width(ui.ctx(), &font, text);
     let color = fusion_text_color(ui, ui.is_enabled());
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     let (rect, response) =
@@ -1759,11 +1759,25 @@ mod tests {
     ];
 
     #[test]
-    fn a_qt_label_is_as_wide_as_its_horizontal_advance() {
+    fn a_qt_label_is_as_wide_as_its_bounding_rect_rounded_up() {
+        let mut differs = false;
         for text in CAPTIONS {
             let (width, body, _) = text_widths(text, qt_label);
-            assert_eq!(width, body, "{text}");
+            let ctx = Context::default();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 200.0))),
+                ..Default::default()
+            };
+            let mut bound = 0.0;
+            let mut out = ctx.run_ui(input, |ui| {
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                bound = crate::widget::qt_font_metrics::bounding_width(ui.ctx(), &font, text);
+            });
+            out.textures_delta.clear();
+            assert_eq!(width, bound, "{text}");
+            differs |= bound != body;
         }
+        assert!(differs, "no caption tells ceil from round");
     }
 
     #[test]
