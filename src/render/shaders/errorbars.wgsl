@@ -37,9 +37,6 @@ struct VsOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) dist: f32,  // signed perpendicular distance from the segment axis, px
     @location(1) @interpolate(flat) is_cap: f32,  // 1.0 for an end cap, 0.0 for a bar
-    // This vertex and the segment's endpoints, in pixels from the viewport centre.
-    @location(2) px: vec2<f32>,
-    @location(3) @interpolate(flat) ends: vec4<f32>,
 };
 
 @vertex
@@ -69,10 +66,8 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
     let delta = px1 - px0;
     let len = length(delta);
     var normal = vec2<f32>(0.0, 0.0);
-    var dir = vec2<f32>(0.0, 0.0);
     if (len > 1e-6) {
-        dir = delta / len;
-        normal = vec2<f32>(-dir.y, dir.x);
+        normal = vec2<f32>(-delta.y, delta.x) / len;
     }
 
     let ep = endpoint[corner];
@@ -81,16 +76,12 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
     let expanded_half_w = params.half_width_px + 1.0;
     // Bars have no cap offset at either end; caps have one at both.
     let is_cap = any(segs[i0].zw != vec2<f32>(0.0));
-    let bar_reach = gl_line_end_reach(params.half_width_px) * select(-1.0, 1.0, ep == 1u);
-    let reach = select(bar_reach, 0.0, is_cap);
-    let pos_px = base + dir * reach + normal * (expanded_half_w * side[corner]);
+    let pos_px = base + normal * (expanded_half_w * side[corner]);
 
     var out: VsOut;
     out.pos = vec4<f32>(pos_px / half_vp, 0.0, 1.0);
     out.dist = expanded_half_w * side[corner];
     out.is_cap = select(0.0, 1.0, is_cap);
-    out.px = pos_px;
-    out.ends = vec4<f32>(px0, px1);
     return out;
 }
 
@@ -101,6 +92,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (in.is_cap > 0.5) {
         return params.color * cap;
     }
-    let bar = gl_line_coverage(params.half_width_px, in.ends.xy, in.ends.zw, in.px, in.dist);
-    return params.color * bar;
+    // No GL line end rule: the caps cover both ends of a bar.
+    return params.color * gl_cross_coverage(params.half_width_px, in.dist);
 }
