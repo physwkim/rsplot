@@ -335,7 +335,7 @@ fn entered(ui: &egui::Ui, field: &egui::Response) -> bool {
 }
 
 /// silx `_AmplitudeRangeDialog` (`ComplexImageView.py:50-155`), as a model plus
-/// an egui window: the amplitude range to display for
+/// a modal egui window: the amplitude range to display for
 /// [`ComplexMode::Log10AmplitudePhase`]. The line edits hold text like silx's
 /// `FloatEdit`, and a value is applied only when its editing finishes.
 #[derive(Clone, Debug)]
@@ -427,12 +427,23 @@ impl AmplitudeRangeDialog {
         let mut done = false;
         let mut open = true;
         let mut cancelled = false;
-        egui::Window::new(Self::TITLE)
+        // silx runs it with `QDialog.exec` (ComplexImageView.py:250): an
+        // unpainted backdrop takes the pointer from all below.
+        let backdrop = egui::Area::new(egui::Id::new("amplitude_range_dialog_backdrop"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(ctx.content_rect().min)
+            .show(ctx, |ui| {
+                let size = ctx.content_rect().size();
+                ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+            })
+            .response
+            .layer_id;
+        let window = egui::Window::new(Self::TITLE)
+            .order(egui::Order::Foreground)
             .collapsible(false)
             .resizable(false)
             .open(&mut open)
             .show(ctx, |ui| {
-                // silx runs it with `QDialog.exec` (ComplexImageView.py:250).
                 cancelled = escape_rejects(ui);
                 done = enter_presses_default(ui);
                 if let Some(line) = self.data_range_line() {
@@ -483,6 +494,11 @@ impl AmplitudeRangeDialog {
                     }
                 });
             });
+        if let Some(window) = window {
+            // Kept above the backdrop even when that is clicked.
+            ctx.set_sublayer(backdrop, window.response.layer_id);
+            ctx.memory_mut(|m| m.set_modal_layer(backdrop));
+        }
         if !open {
             cancelled = true;
         }
@@ -1499,6 +1515,50 @@ mod tests {
                 "focus={focus}"
             );
         }
+    }
+
+    /// `QDialog.exec` is modal: until the dialog finishes, a click on the
+    /// widgets around it does nothing.
+    #[test]
+    fn the_open_range_dialog_blocks_the_widgets_below() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = Some(AmplitudeRangeDialog::new(Some((0.5, 5.0)), (None, 2.0)));
+        let mut h = egui_kittest::Harness::builder()
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(
+                |ui, (dialog, clicks): &mut (Option<AmplitudeRangeDialog>, u32)| {
+                    ui.add_space(500.0);
+                    *clicks += u32::from(ui.button("Below").clicked());
+                    if dialog.as_mut().is_some_and(|d| d.show(ui.ctx()).1) {
+                        *dialog = None;
+                    }
+                },
+                (dialog, 0),
+            );
+        h.run();
+        let click = |h: &mut egui_kittest::Harness<(Option<AmplitudeRangeDialog>, u32)>,
+                     label: &str| {
+            let at = h.get_by_label(label).rect().center();
+            h.hover_at(at);
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            h.run();
+        };
+        // A second click, on the backdrop the first one raised, too.
+        for _ in 0..2 {
+            click(&mut h, "Below");
+        }
+        assert_eq!(h.state().1, 0);
+        click(&mut h, "OK");
+        assert!(h.state().0.is_none(), "OK closes the dialog");
+        click(&mut h, "Below");
+        assert_eq!(h.state().1, 1);
     }
 
     /// Each mode is one `QAction` with its icon, none checkable
