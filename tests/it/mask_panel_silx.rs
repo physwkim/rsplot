@@ -24,8 +24,27 @@ fn plot2d() -> (Harness<'static>, Rc<RefCell<Plot2D>>) {
         .build_ui(move |ui| {
             pc.borrow_mut().show_with_toolbar(ui);
         });
+    silx_font(&h.ctx);
     h.run();
     (h, p)
+}
+
+/// silx's captures use Noto Sans 9 pt (12 px), which Qt sizes its group
+/// boxes and dock title from; egui's default font is kept where it is absent.
+fn silx_font(ctx: &egui::Context) {
+    if let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") {
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data
+            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        defs.families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "noto".into());
+        ctx.set_fonts(defs);
+    }
+    ctx.all_styles_mut(|s| {
+        s.text_styles.get_mut(&egui::TextStyle::Body).unwrap().size = 12.0;
+    });
 }
 
 #[test]
@@ -230,8 +249,9 @@ fn apply_and_not_finite_buttons_are_framed_push_buttons() {
     }
 }
 
-/// silx `FloatEdit` is a Fusion `QLineEdit`: a field in the base colour, 25 px
-/// high, in a `darker(140)` outline (measured on silx's dock).
+/// silx `FloatEdit` is a Fusion `QLineEdit`: a field in the base colour,
+/// `QLineEdit::sizeHint` high (25 px in silx's 9 pt font), in a `darker(140)`
+/// outline (measured on silx's dock).
 #[test]
 fn threshold_min_is_a_framed_line_edit() {
     let (mut h, _) = plot2d();
@@ -241,15 +261,26 @@ fn threshold_min_is_a_framed_line_edit() {
         .map(|n| n.rect())
         .max_by(|a, b| a.width().total_cmp(&b.width()))
         .unwrap();
-    // The node is the text area inside the 1 px outline.
-    assert!((edit.height() + 2.0 - 25.0).abs() < 0.6, "{edit:?}");
+    let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
+    let font_height = h.ctx.fonts_mut(|f| {
+        let g = f.layout_no_wrap("0".into(), font, egui::Color32::BLACK);
+        let glyph = &g.rows[0].glyphs[0];
+        // QFontMetrics: ascent and descent each rounded up.
+        glyph.font_ascent.ceil() + (glyph.font_height - glyph.font_ascent).ceil()
+    });
+    // The node is the whole field, its 1 px outline included.
+    assert_eq!(
+        edit.height(),
+        rsplot::widget::form::line_edit_height(font_height),
+        "{edit:?}"
+    );
     let px = |x: f32, y: f32| img.get_pixel(x.round() as u32, y.round() as u32).0[0];
     let mid = (edit.min.y + edit.max.y) / 2.0;
     let fill = h.ctx.global_style().visuals.extreme_bg_color.r();
-    assert_eq!(px(edit.min.x - 2.0, mid), fill);
-    let panel = px(edit.min.x - 10.0, mid);
+    assert_eq!(px(edit.min.x + 2.0, mid), fill);
+    let panel = px(edit.min.x - 6.0, mid);
     let want = (f32::from(panel) / 1.4).round() as i32;
-    let ring: Vec<i32> = (-7..=-3)
+    let ring: Vec<i32> = (-2..=2)
         .map(|d| i32::from(px(edit.min.x + d as f32, mid)))
         .collect();
     assert!(
@@ -290,33 +321,40 @@ fn transparency_captions_are_silx_sized_bold_text() {
     assert!((o - 40.0).abs() < 2.0, "Opaque {o}");
 }
 
-/// silx `QGroupBox` (Fusion, measured on its 230 px dock): the title box sits
-/// 29.5 px above the first widget and 20.5 px below the previous group's last widget
-/// (the ink position is pinned by `group_title_ink_sits_20_px_below_the_previous_frame_and_7_above_their_own`);
-/// the dock itself carries a "Mask" title above the groups.
+/// Fusion's `QGroupBox` in silx's 9 pt font: the title box (`SC_GroupBoxLabel`)
+/// 1 px below the box's top, the first row 13 px below the frame top at 19 (31
+/// below the title box), and the box's bottom 12 px below the previous group's
+/// last row, 6 px above the next box; the dock's "Mask" title inks 28 px above
+/// the group's (silx's capture: ink bottom rows 52 and 80).
 #[test]
 fn group_boxes_are_spaced_as_silx_and_the_dock_has_a_title() {
-    let (h, _) = plot2d();
+    let (mut h, _) = plot2d();
     let title = h.get_by_label("Other tools").rect();
     let button = h.get_by_label("Mask not finite values").rect();
     let above = h.get_by_label("Mask below").rect();
-    assert!(
-        (button.min.y - title.min.y - 29.5).abs() < 1.5,
-        "{title:?} {button:?}"
-    );
-    assert!(
-        (title.min.y - above.max.y - 20.5).abs() < 1.5,
+    assert_eq!(button.min.y - title.min.y, 31.0, "{title:?} {button:?}");
+    assert_eq!(
+        title.min.y - above.max.y,
+        12.0 + 6.0 + 1.0,
         "{above:?} {title:?}"
     );
     let masks: Vec<_> = h.get_all_by_label("Mask").map(|n| n.rect()).collect();
     assert_eq!(masks.len(), 2, "dock title and group title: {masks:?}");
-    assert!(
-        // Qt: the dock title's font box starts 2 px into the bar (y 41), the
-        // group title's at the group top (y 67), 26 px for Qt's 14 px lines;
-        // egui's 15 px lines add one.
-        (masks[1].min.y - masks[0].min.y - 27.0).abs() < 1.0,
-        "{masks:?}"
-    );
+    let img = h.render().expect("render");
+    let ink_bottom = |r: egui::Rect| {
+        let x0 = r.min.x as u32;
+        (r.min.y as u32 - 2..r.max.y as u32 + 2)
+            .filter(|&y| {
+                let bg = img.get_pixel(x0 - 2, y).0;
+                (x0..r.max.x as u32).any(|x| {
+                    let p = img.get_pixel(x, y).0;
+                    (0..3).any(|c| p[c].abs_diff(bg[c]) > 40)
+                })
+            })
+            .max()
+            .unwrap()
+    };
+    assert_eq!(ink_bottom(masks[1]) - ink_bottom(masks[0]), 28, "{masks:?}");
 }
 
 /// silx lays the Draw tools and Threshold buttons out with the layout's 6 px
@@ -388,10 +426,11 @@ fn mask_level_spin_box_is_qt_size_hint_wide_and_24_high_with_left_text() {
     );
 }
 
-/// silx's Fusion slider groove is 6 px thick with a 1 px outline, grey right of
-/// the handle and blue left of it (measured on silx's mask dock).
+/// silx's Fusion slider groove has a 1 px outline, 5 grey rows right of the
+/// handle and 6 blue rows left of it (silx's mask dock: rows 166-170 and
+/// 166-171).
 #[test]
-fn display_slider_groove_is_six_px_with_an_outline() {
+fn display_slider_groove_is_five_rows_right_of_the_handle_and_six_left() {
     let (mut h, _) = plot2d();
     let img = h.render().expect("render");
     let r = h
@@ -407,7 +446,7 @@ fn display_slider_groove_is_six_px_with_an_outline() {
             .collect()
     };
     let right = rows_at((r.max.x - 12.0) as u32);
-    assert_eq!(right.len(), 6, "{right:?}");
+    assert_eq!(right.len(), 5, "{right:?}");
     // The outline row is darker than the groove interior.
     assert!(right[0][0] < right[2][0], "{right:?}");
     let left = rows_at((r.min.x + r.width() * 0.2) as u32);
@@ -548,8 +587,10 @@ fn group_frames_keep_silx_insets_in_the_dock() {
     let outline = [f(bg.r()), f(bg.g()), f(bg.b())];
     // The close button ends 1 px from the dock's right edge.
     let right_edge = h.get_by_label("Close").rect().max.x + 1.0;
+    // The title box is 1 px below the box's top and the frame 19 below that:
+    // 3 rows below the frame top is on the outline's straight sides.
     let title = h.get_by_label("Draw tools").rect();
-    let y = (title.min.y + 20.0) as u32;
+    let y = (title.min.y - 1.0 + 19.0 + 3.0) as u32;
     let cols: Vec<f32> = (0..img.width())
         .filter(|&x| img.get_pixel(x, y).0[..3] == outline)
         .map(|x| x as f32)
@@ -621,11 +662,10 @@ fn level_and_display_rows_follow_silx_offsets() {
         .unwrap()
         .rect();
     let sx = (slider.min.x + 20.0) as u32;
-    let groove = (spin_bottom..spin_bottom + 40)
-        .find(|&y| {
-            let p = img.get_pixel(sx, y).0;
-            i32::from(p[2]) - i32::from(p[0]) > 60
-        })
+    // The groove's top row: the slider's first one off the panel beside it.
+    let panel = img.get_pixel(slider.min.x as u32 - 3, slider.center().y as u32);
+    let groove = (slider.min.y as u32..slider.max.y as u32)
+        .find(|&y| img.get_pixel(sx, y) != panel)
         .unwrap_or_else(|| panic!("{rows:?} {slider:?} {sx} {spin:?}"));
     assert_eq!(spin_bottom - spin_top, 23, "{rows:?}");
     assert_eq!(
