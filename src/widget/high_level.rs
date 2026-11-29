@@ -2103,7 +2103,7 @@ fn aligned_partial_profile(
 /// branch (tools/profile/core.py:406-450). `start`/`end` are `(column, row)`
 /// pixel-data coordinates (the drag endpoints). When the endpoints share an
 /// integer row or column the line is treated as axis-aligned and reduced as an
-/// integer rectangle ([`aligned_partial_profile`], zero-padded out of image,
+/// integer rectangle (`aligned_partial_profile`, zero-padded out of image,
 /// plain mean/sum); otherwise it is a bilinear band ([`line_profile_band`])
 /// sampled with silx's `-0.5` plot-corner shift applied to both endpoints.
 ///
@@ -9746,8 +9746,8 @@ impl PlotWidget {
     /// ColormapDialog.py:450-480).
     ///
     /// Computes the `(vmin, vmax)` range over the active image's raw scalar
-    /// pixels (NaN-ignoring; [`AutoscaleMode::Stddev3`] = mean ± 3·std,
-    /// [`AutoscaleMode::Percentile`] = the colormap's percentile pair), then
+    /// pixels (NaN-ignoring; [`Stddev3`](crate::core::colormap::AutoscaleMode::Stddev3) = mean ± 3·std,
+    /// [`Percentile`](crate::core::colormap::AutoscaleMode::Percentile) = the colormap's percentile pair), then
     /// re-uploads the image with a colormap carrying those limits (preserving
     /// the LUT / normalization / gamma). Returns the applied `(vmin, vmax)`, or
     /// `None` when the active item is not a scalar image with retained data.
@@ -11466,7 +11466,7 @@ impl PlotWidget {
     /// `QPainter`/`QPrinter` — not vector graphics. Here the figure is rasterized
     /// to a temp PNG via [`Self::save_graph`] (the only public figure-encoding
     /// entry point), then spooled to the default printer via the `lp`
-    /// command-line tool (see [`crate::print_cli`]). Returns `Ok(true)` when a
+    /// command-line tool (see `crate::print_cli`). Returns `Ok(true)` when a
     /// print job was queued, `Ok(false)` when there is no default printer (the
     /// silx `getDefaultPrinter` analogue — `lpstat -d` reports none).
     ///
@@ -18683,7 +18683,7 @@ impl ScatterView {
     /// Arm or disarm the interactive line-profile tool (silx
     /// `ScatterProfileToolBar`'s profile ROI). While armed, a primary drag across
     /// the scatter samples a line profile between its data-space endpoints and
-    /// shows it in the side window (see [`Self::show_line_profile`]).
+    /// shows it in the side window (see `show_line_profile`).
     ///
     /// Arming switches the plot to [`PlotInteractionMode::Select`] so the drag
     /// neither pans nor box-zooms (and, with no ROI under the cursor, nothing else
@@ -20819,6 +20819,10 @@ impl StackView {
         // The row sits on the window grey (silx `QWidget` background), under
         // the widgets, across the full width.
         let background = ui.painter().add(egui::Shape::Noop);
+        // silx's layout spacing: 6 px of window grey above the widgets.
+        let top = ui.cursor().top();
+        // The row centres its 23 px buttons 1 px down.
+        ui.add_space(5.0);
         let row = ui.horizontal(|ui| {
             self.plane_selection_ui(ui);
             ui.label(label);
@@ -20829,7 +20833,7 @@ impl StackView {
         });
         let action = row.inner;
         let full_width =
-            egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), row.response.rect.y_range());
+            egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=row.response.rect.bottom());
         ui.painter().set(
             background,
             egui::Shape::rect_filled(full_width, 0.0, ui.visuals().panel_fill),

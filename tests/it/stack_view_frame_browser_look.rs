@@ -283,3 +283,24 @@ fn the_browser_buttons_are_a_top_to_bottom_gradient() {
     let at = |dy: f32| pixel!(img, x, r.min.y + dy)[0];
     assert_eq!((at(1.0), at(10.0), at(20.0)), (253, 245, 237), "{r:?}");
 }
+
+/// silx puts its 6 px layout spacing above the browser row, on the window grey:
+/// the grey starts 6 px above the buttons (`w20/stack_view.pair.png`, 489 vs 495).
+#[test]
+fn the_frame_row_has_six_px_of_grey_above_the_buttons() {
+    let mut h = harness();
+    h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
+    h.run();
+    let img = h.render().expect("headless wgpu render");
+    let first = h.get_by_label("first").rect();
+    let x = first.min.x - 1.0;
+    let mut y = first.center().y.floor();
+    while pixel!(img, x, y - 1.0) == [239; 3] {
+        y -= 1.0;
+    }
+    assert_eq!(
+        first.min.y - y,
+        6.0,
+        "grey starts at {y}, button at {first:?}"
+    );
+}

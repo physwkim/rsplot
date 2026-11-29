@@ -595,14 +595,31 @@ pub(crate) fn spin_box_by<T: egui::emath::Numeric>(
     value: &mut T,
     spec: &SpinSpec<'_, T>,
 ) -> egui::Response {
-    // Fusion sizes a `QSpinBox` to its widest text: 45 px for three digits,
-    // 7 px per further character.
-    let widest = |v: T| match spec.decimals {
-        Some(d) => format!("{:.*}", d, v.to_f64()).len(),
-        None => format!("{}", v.to_f64()).len(),
+    let width = spin_box_width(ui, spec);
+    spin_box_by_width(ui, value, spec, width)
+}
+
+/// Qt's `QSpinBox::sizeHint` under Fusion: the advance of the wider of
+/// `textFromValue(min)` and `textFromValue(max)`, each followed by a space, plus
+/// 2 px for the cursor and 22 px for the button column and the frame.
+pub(crate) fn spin_box_width<T: egui::emath::Numeric>(
+    ui: &egui::Ui,
+    spec: &SpinSpec<'_, T>,
+) -> f32 {
+    let text = |v: T| match spec.decimals {
+        Some(d) => format!("{:.*}", d, v.to_f64()),
+        None => format!("{}", v.to_f64()),
     };
-    let chars = widest(*spec.range.start()).max(widest(*spec.range.end()));
-    spin_box_by_width(ui, value, spec, 24.0 + 7.0 * chars as f32)
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let advance = |v: T| {
+        ui.fonts_mut(|f| {
+            f.layout_no_wrap(format!("{} ", text(v)), font.clone(), egui::Color32::WHITE)
+                .size()
+                .x
+        })
+    };
+    let widest = advance(*spec.range.start()).max(advance(*spec.range.end()));
+    (widest + 2.0 + 22.0).round()
 }
 
 /// [`spin_box_by`] with an explicit outer `width` in px (silx's
@@ -3572,8 +3589,51 @@ mod tests {
         let (wide, high, own, own_high) = widths.get();
         // In a plain vertical layout, not only inside `ui.horizontal`.
         assert_eq!((wide, high, own_high), (242.0, 24.0, 24.0));
-        // "100.0000" is 8 characters: 24 + 7 * 8.
-        assert_eq!(own, 80.0);
+        // "100.0000 " plus the cursor and the button column, by Qt's rule.
+        let text = h.ctx.fonts_mut(|f| {
+            f.layout_no_wrap(
+                "100.0000 ".into(),
+                egui::TextStyle::Body.resolve(&egui::Style::default()),
+                egui::Color32::WHITE,
+            )
+            .size()
+            .x
+        });
+        assert_eq!(own, (text + 24.0).round());
+    }
+
+    /// `QSpinBox::sizeHint`: the wider of `textFromValue(min)` and
+    /// `textFromValue(max)`, so a sign widens a range and a digit widens it more.
+    #[test]
+    fn spin_box_width_follows_the_widest_of_min_and_max_text() {
+        let widths = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let w = widths.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 200.0))
+            .build_ui(move |ui| {
+                let spec = |range| SpinSpec {
+                    range,
+                    decimals: None,
+                    step: |v: i32, up| if up { v + 1 } else { v - 1 },
+                    caption: egui::Id::new("cap"),
+                    tooltip: "t",
+                    up_label: "up",
+                    down_label: "down",
+                };
+                *w.borrow_mut() = [1..=9, 1..=99, 1..=255, 0..=1000, -100..=100]
+                    .into_iter()
+                    .map(|r| spin_box_width(ui, &spec(r)))
+                    .collect();
+            });
+        h.run();
+        let v = widths.borrow();
+        let digit = v[1] - v[0];
+        assert!(digit > 5.0 && digit < 9.0, "{v:?}");
+        // Each width is rounded to whole px.
+        assert!((v[2] - v[1] - digit).abs() <= 1.0, "{v:?}");
+        assert!((v[3] - v[2] - digit).abs() <= 1.0, "{v:?}");
+        // "-100" is as wide as "100" plus the minus sign, wider than "255".
+        assert!(v[4] > v[2] && v[4] < v[3], "{v:?}");
     }
 
     #[test]
