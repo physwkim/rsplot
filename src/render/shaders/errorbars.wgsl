@@ -96,14 +96,11 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let bar = gl_line_coverage(params.half_width_px, in.dist);
     // Caps are silx H_LINE / V_LINE markers: smoothstep(1.5, 0.5, |d|), 2 px thick.
     let cap = smoothstep(1.5, 0.5, abs(in.dist));
     if (in.is_cap > 0.5) {
         return params.color * cap;
     }
-    if (!gl_line_end_covers(params.half_width_px, in.ends.xy, in.ends.zw, in.px)) {
-        discard;
-    }
+    let bar = gl_line_coverage(params.half_width_px, in.ends.xy, in.ends.zw, in.px, in.dist);
     return params.color * bar;
 }

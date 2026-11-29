@@ -143,8 +143,9 @@ fn line_edge_coverage_takes_sixteen_steps_and_blanks_under_a_sixteenth() {
 }
 
 /// The columns a red line of `width_pt` covers, drawn between the screen
-/// positions `a` and `b` (pixels at 1x, in the data area).
-fn covered_columns(width_pt: f32, a: (f32, f32), b: (f32, f32)) -> Vec<usize> {
+/// positions `a` and `b` (pixels at 1x, in the data area), each with its
+/// largest coverage out of 255.
+fn column_ends(width_pt: f32, a: (f32, f32), b: (f32, f32)) -> Vec<(usize, u8)> {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
@@ -183,11 +184,13 @@ fn covered_columns(width_pt: f32, a: (f32, f32), b: (f32, f32)) -> Vec<usize> {
     let raw = image.as_raw();
     let rows = a.1.min(b.1) as usize - 4..a.1.max(b.1) as usize + 5;
     (a.0.min(b.0) as usize - 4..a.0.max(b.0) as usize + 5)
-        .filter(|col| {
-            rows.clone().any(|row| {
+        .filter_map(|col| {
+            let red = |row: usize| {
                 let i = (row * W + col) * 4;
-                raw[i].saturating_sub(raw[i + 1]) > 8
-            })
+                raw[i].saturating_sub(raw[i + 1])
+            };
+            let most = rows.clone().map(red).max()?;
+            (most > 8).then_some((col, most))
         })
         .collect()
 }
@@ -207,8 +210,9 @@ fn thin_line_ends_cover_the_columns_a_gl_line_leaves_the_diamond_of() {
     ];
     for (a, b, first) in cases {
         for width in [1.0, 1.5] {
+            let columns: Vec<_> = column_ends(width, a, b).iter().map(|c| c.0).collect();
             assert_eq!(
-                covered_columns(width, a, b),
+                columns,
                 (first..first + 20).collect::<Vec<_>>(),
                 "width {width} pt from {a:?} to {b:?}"
             );
@@ -217,8 +221,22 @@ fn thin_line_ends_cover_the_columns_a_gl_line_leaves_the_diamond_of() {
 }
 
 #[test]
-fn wide_line_ends_stay_at_the_segment_ends() {
-    // 3 pt is 4 px: the columns whose centre lies on the segment.
-    let columns = covered_columns(3.0, (150.9, 100.5), (170.9, 100.5));
-    assert_eq!(columns, (151..171).collect::<Vec<_>>());
+fn wide_line_ends_cover_an_eighth_pixel_past_the_segment() {
+    // 3 pt is 4 px. Coverage of the two partly covered columns, as read back
+    // from the reference driver.
+    for (a, b, first, last) in [
+        (150.5, 170.5, (150, 164), (170, 164)),
+        (150.9375, 170.9375, (150, 49), (171, 16)),
+        (170.9375, 150.9375, (150, 49), (171, 16)),
+    ] {
+        let columns = column_ends(3.0, (a, 100.5), (b, 100.5));
+        let ends = [columns[0], columns[columns.len() - 1]];
+        for (got, want) in ends.iter().zip([first, last]) {
+            assert!(
+                got.0 == want.0 && got.1.abs_diff(want.1) <= 1,
+                "from {a} to {b}: ends {ends:?}, want {first:?} {last:?}"
+            );
+        }
+        assert!(columns[1..columns.len() - 1].iter().all(|c| c.1 == 255));
+    }
 }

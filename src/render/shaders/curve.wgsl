@@ -130,12 +130,9 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    if (!gl_line_end_covers(params.half_width_px, in.ends.xy, in.ends.zw, in.px)) {
-        discard;
-    }
     let color = mix(in.color0, in.color1, clamp(in.t, 0.0, 1.0));
     // The quad's 1 px expansion covers the pixels the edge only partly covers.
-    let aa = gl_line_coverage(params.half_width_px, in.dist);
+    let aa = gl_line_coverage(params.half_width_px, in.ends.xy, in.ends.zw, in.px, in.dist);
 
     let period = params.dash_cum.w;
     if (period <= 0.0) {
