@@ -545,11 +545,20 @@ fn roi_label_cell(
     let display = cell.with_min_x(cell.min.x + CHECK_COLUMN);
     let id = egui::Id::new(("roi_name_edit", index));
     if ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
-        let height = ui.spacing().interact_size.y;
-        let edit = ui.put(
-            egui::Rect::from_center_size(display.center(), egui::vec2(display.width(), height)),
-            egui::TextEdit::singleline(name).hint_text("(unnamed)"),
-        );
+        // `QStyledItemDelegate`'s default editor, a frameless left-aligned
+        // line edit on the item's text rect.
+        let spec = form::LineEditSpec {
+            size: Some(display.size()),
+            align: egui::Align::LEFT,
+            frame: false,
+            left_inset: form::FRAMELESS_LINE_EDIT_TEXT_INSET,
+            editable: true,
+        };
+        let edit = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(display), |ui| {
+                form::line_edit_with(ui, id.with("editor"), name, spec)
+            })
+            .inner;
         if !edit.has_focus() && !edit.gained_focus() {
             edit.request_focus();
         }
@@ -1722,6 +1731,68 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    /// silx edits the Label with `QStyledItemDelegate`'s default editor, read
+    /// offscreen at Noto 9 pt: a frameless, left-aligned `QExpandingLineEdit`
+    /// at the cell's `SE_ItemViewItemText` (20, 0, 79, 29) in its 99x29 cell,
+    /// filled with Base, its text 2 px in and its line (29 - 17 + 1) / 2 = 6
+    /// px down, so "abc"'s baseline is 19 px below the cell's top.
+    #[test]
+    fn the_label_editor_is_qt_s_frameless_delegate_line_edit() {
+        use crate::widget::mask_tools::panel_hint_tests::{set_body_pt, with_noto};
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut plot = test_plot();
+        let i = plot.add_roi(Roi::Rect {
+            x: (1.0, 4.0),
+            y: (2.0, 3.0),
+        });
+        plot.set_roi_name(i, "abc");
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 300.0))
+            .build_ui(move |ui| {
+                ui.ctx()
+                    .set_visuals(crate::widget::palette::fusion_visuals());
+                RegionOfInterestTableWidget::ui(ui, &mut plot);
+            });
+        if with_noto(&h.ctx).is_none() {
+            return;
+        }
+        set_body_pt(&h.ctx, 9.0);
+        h.run();
+        h.ctx
+            .data_mut(|d| d.insert_temp(egui::Id::new(("roi_name_edit", 0usize)), true));
+        h.run();
+        // The Label cell's check indicator, the row's leftmost, is at (3, 7)
+        // in the cell.
+        let check = h
+            .query_all_by_role(Role::CheckBox)
+            .map(|n| n.rect().min)
+            .min_by(|a, b| a.x.total_cmp(&b.x))
+            .unwrap();
+        let cell = check - egui::vec2(3.0, 7.0);
+        let editor = h.get_by_role(Role::TextInput).rect();
+        assert_eq!(
+            editor,
+            egui::Rect::from_min_size(cell + egui::vec2(20.0, 0.0), egui::vec2(79.0, 29.0))
+        );
+        let mut text = None;
+        let mut panels = Vec::new();
+        for clipped in &h.output().shapes {
+            match &clipped.shape {
+                egui::Shape::Text(t) if t.galley.text() == "abc" => {
+                    let row = &t.galley.rows[0];
+                    text = Some((t.pos.x, t.pos.y + row.pos.y + row.glyphs[0].pos.y));
+                }
+                egui::Shape::Rect(r) if r.rect == editor => {
+                    panels.push((r.fill, r.stroke.width));
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(text, Some((editor.min.x + 2.0, cell.y + 19.0)));
+        assert_eq!(panels, [(egui::Color32::WHITE, 0.0)]);
     }
 
     /// Fusion metrics of silx's table: the header over rows 30 px apart (a

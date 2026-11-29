@@ -159,47 +159,88 @@ pub(crate) fn float_edit(ui: &mut Ui, salt: &str, value: &mut f32) {
 /// `darker(140)` outline, the text line [`line_edit_text_top`] below its top
 /// and 4 px in from its right edge.
 pub(crate) fn line_edit(ui: &mut Ui, id: egui::Id, text: &mut String) -> egui::Response {
-    line_edit_with(ui, id, text, LINE_EDIT_TEXT_INSET, true)
+    line_edit_with(ui, id, text, LineEditSpec::FLOAT_EDIT)
 }
 
-/// The text's inset from a [`line_edit`]'s left edge.
+/// The text's inset from a framed [`line_edit`]'s left edge, inside its
+/// outline: Fusion's 2 px frame and `QLineEditPrivate::horizontalMargin`.
 pub(crate) const LINE_EDIT_TEXT_INSET: i8 = 3;
 
-/// [`line_edit`] with the text `left_inset` px in from the left edge (room for
-/// a side widget the caller paints) and `editable` off for a read-only field.
+/// The text's inset from a frameless line edit's left edge:
+/// `QLineEditPrivate::horizontalMargin` alone.
+pub(crate) const FRAMELESS_LINE_EDIT_TEXT_INSET: i8 = 2;
+
+/// How [`line_edit_with`] draws its `QLineEdit`.
+#[derive(Clone, Copy)]
+pub(crate) struct LineEditSpec {
+    /// The field's size; `None` is as wide as `ui` and
+    /// [`body_line_edit_height`] high.
+    pub size: Option<egui::Vec2>,
+    /// The text's horizontal alignment.
+    pub align: egui::Align,
+    /// `QLineEdit::hasFrame`: Fusion's frame with a `darker(140)` outline, or
+    /// none, with only the Base fill.
+    pub frame: bool,
+    /// The text's inset from the left edge (room for a side widget the
+    /// caller paints), inside the outline.
+    pub left_inset: i8,
+    /// Off for a read-only field.
+    pub editable: bool,
+}
+
+impl LineEditSpec {
+    /// silx's `FloatEdit`: framed and right-aligned.
+    pub(crate) const FLOAT_EDIT: Self = Self {
+        size: None,
+        align: egui::Align::RIGHT,
+        frame: true,
+        left_inset: LINE_EDIT_TEXT_INSET,
+        editable: true,
+    };
+}
+
+/// A Fusion `QLineEdit` as `spec` sets it up, its text line
+/// [`line_edit_text_top`] below its top as `QLineEdit::paintEvent` centres it.
 pub(crate) fn line_edit_with(
     ui: &mut Ui,
     id: egui::Id,
     text: &mut String,
-    left_inset: i8,
-    editable: bool,
+    spec: LineEditSpec,
 ) -> egui::Response {
     let font = body_text_font(ui);
     let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
-    let height = line_edit_height(font_height);
-    let text_top = line_edit_text_top(height, font_height)
+    let size = spec
+        .size
+        .unwrap_or_else(|| egui::vec2(ui.available_width(), line_edit_height(font_height)));
+    let text_top = line_edit_text_top(size.y, font_height)
         + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
-    let outline = crate::widget::icons::scaled(ui.visuals().panel_fill, 100, 140);
-    // The frame's 1 px outline counts in its margin.
+    // The outline counts in the frame's margin.
+    let (outline, right_inset, corner_radius) = if spec.frame {
+        let color = crate::widget::icons::scaled(ui.visuals().panel_fill, 100, 140);
+        (egui::Stroke::new(1.0, color), LINE_EDIT_TEXT_INSET, 2.0)
+    } else {
+        (egui::Stroke::NONE, FRAMELESS_LINE_EDIT_TEXT_INSET, 0.0)
+    };
     let frame = egui::Frame::new()
         .fill(ui.visuals().extreme_bg_color)
-        .stroke(egui::Stroke::new(1.0, outline))
-        .corner_radius(2.0)
+        .stroke(outline)
+        .corner_radius(corner_radius)
         .inner_margin(egui::Margin {
-            left: left_inset,
-            right: 3,
-            top: text_top as i8 - 1,
+            left: spec.left_inset,
+            right: right_inset,
+            top: (text_top - outline.width) as i8,
             bottom: 0,
         });
-    ui.add(
+    ui.add_sized(
+        size,
         egui::TextEdit::singleline(text)
             .id(id)
             .font(font)
-            .interactive(editable)
+            .interactive(spec.editable)
             .frame(frame)
-            .horizontal_align(egui::Align::RIGHT)
+            .horizontal_align(spec.align)
             .desired_width(f32::INFINITY)
-            .min_size(egui::vec2(0.0, height)),
+            .min_size(egui::vec2(0.0, size.y)),
     )
 }
 
