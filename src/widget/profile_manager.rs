@@ -844,6 +844,42 @@ struct StoredParams {
     profile_type: Option<StackProfileDimension>,
 }
 
+impl StoredParams {
+    /// silx `storeProperties`: every parameter of `kind`'s class.
+    fn store(&mut self, kind: ManagedKind, params: ProfileParams) {
+        let Some(class) = kind.store_class() else {
+            return;
+        };
+        if class.has_method_and_width() {
+            self.method = Some(params.method);
+            self.line_width = Some(params.line_width);
+        }
+        match class {
+            StoreClass::Image => {}
+            StoreClass::Stack => self.profile_type = Some(params.profile_type),
+            StoreClass::Scatter => self.n_points = Some(params.n_points),
+        }
+    }
+
+    /// silx `restoreProperties`: what was stored for `kind`'s class.
+    fn restore(&self, kind: ManagedKind, params: &mut ProfileParams) {
+        let Some(class) = kind.store_class() else {
+            return;
+        };
+        if class.has_method_and_width() {
+            params.method = self.method.unwrap_or(params.method);
+            params.line_width = self.line_width.unwrap_or(params.line_width);
+        }
+        match class {
+            StoreClass::Image => {}
+            StoreClass::Stack => {
+                params.profile_type = self.profile_type.unwrap_or(params.profile_type);
+            }
+            StoreClass::Scatter => params.n_points = self.n_points.unwrap_or(params.n_points),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Entry {
     kind: ManagedKind,
@@ -1042,20 +1078,8 @@ impl ProfileManager {
             self.clear_profile();
         }
         let mut params = ProfileParams::default();
-        let class = kind.store_class().filter(|_| restore);
-        if class.is_some_and(StoreClass::has_method_and_width) {
-            if let Some(m) = self.stored.method {
-                params.method = m;
-            }
-            if let Some(w) = self.stored.line_width {
-                params.line_width = w;
-            }
-        }
-        if let (Some(StoreClass::Stack), Some(t)) = (class, self.stored.profile_type) {
-            params.profile_type = t;
-        }
-        if let (Some(StoreClass::Scatter), Some(n)) = (class, self.stored.n_points) {
-            params.n_points = n;
+        if restore {
+            self.stored.restore(kind, &mut params);
         }
         let color = self.default_color();
         let root = self.push(kind, geometry, params, color, None);
@@ -1207,42 +1231,33 @@ impl ProfileManager {
         Some(e.focus_proxy.unwrap_or(id))
     }
 
-    /// The remembered-parameter class of the ROI whose parameters `id` edits,
-    /// `None` unless that ROI is the spied one.
-    fn store_class(&self, id: ProfileRoiId) -> Option<StoreClass> {
-        let owner = self.param_owner(id).filter(|o| Some(*o) == self.spied)?;
-        self.entry(owner)?.kind.store_class()
-    }
-
+    /// Edit the parameters `id` shares. An edit that changes the spied ROI
+    /// remembers all of them (silx `storeProperties` on
+    /// `sigProfilePropertyChanged`, tools/profile/manager.py:420-432).
     fn edit_params(&mut self, id: ProfileRoiId, f: impl FnOnce(&mut ProfileParams)) {
-        if let Some(owner) = self.param_owner(id) {
-            if let Some(e) = self.entry_mut(owner) {
-                f(&mut e.params);
-            }
-            self.update_all();
+        let Some(owner) = self.param_owner(id) else {
+            return;
+        };
+        let Some(e) = self.entry_mut(owner) else {
+            return;
+        };
+        let before = e.params;
+        f(&mut e.params);
+        let (kind, params) = (e.kind, e.params);
+        if self.spied == Some(owner) && params != before {
+            self.stored.store(kind, params);
         }
+        self.update_all();
     }
 
     /// silx `setProfileMethod`.
     pub fn set_method(&mut self, id: ProfileRoiId, method: ProfileMethod) {
-        if self
-            .store_class(id)
-            .is_some_and(StoreClass::has_method_and_width)
-        {
-            self.stored.method = Some(method);
-        }
         self.edit_params(id, |p| p.method = method);
     }
 
     /// silx `setProfileLineWidth`: the width is kept as given; profiles use
     /// `max(1, width)` (silx `createProfile`).
     pub fn set_line_width(&mut self, id: ProfileRoiId, width: u32) {
-        if self
-            .store_class(id)
-            .is_some_and(StoreClass::has_method_and_width)
-        {
-            self.stored.line_width = Some(width);
-        }
         self.edit_params(id, |p| p.line_width = width);
     }
 
@@ -1251,18 +1266,12 @@ impl ProfileManager {
         if n < 1 {
             return Err(UnsupportedNPoints(n));
         }
-        if self.store_class(id) == Some(StoreClass::Scatter) {
-            self.stored.n_points = Some(n as usize);
-        }
         self.edit_params(id, |p| p.n_points = n as usize);
         Ok(())
     }
 
     /// silx `setProfileType` (stack ROIs).
     pub fn set_profile_type(&mut self, id: ProfileRoiId, kind: StackProfileDimension) {
-        if self.store_class(id) == Some(StoreClass::Stack) {
-            self.stored.profile_type = Some(kind);
-        }
         self.edit_params(id, |p| p.profile_type = kind);
     }
 
@@ -2757,6 +2766,23 @@ mod tests {
         m.set_line_width(b, 7);
         let d = m.add_interactive_roi(ManagedKind::Roi(ImageHLine), ManagedGeometry::Position(4.0));
         assert_eq!(m.params(d).map(|p| p.line_width), Some(3));
+    }
+
+    /// An edit remembers the ROI's other parameters too, as they are, not as
+    /// last edited on another ROI.
+    #[test]
+    fn an_edit_remembers_every_parameter_of_the_roi() {
+        let mut m = image_manager();
+        let a = m.add_interactive_roi(ManagedKind::Roi(ImageHLine), ManagedGeometry::Position(1.0));
+        m.set_line_width(a, 5);
+        // Added in code, so it keeps the defaults: width 1.
+        let b = m.add_roi(ManagedKind::Roi(ImageHLine), ManagedGeometry::Position(2.0));
+        m.set_method(b, ProfileMethod::Sum);
+        let c = m.add_interactive_roi(ManagedKind::Roi(ImageHLine), ManagedGeometry::Position(3.0));
+        assert_eq!(
+            m.params(c).map(|p| (p.method, p.line_width)),
+            Some((ProfileMethod::Sum, 1))
+        );
     }
 
     #[test]
