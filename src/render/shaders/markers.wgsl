@@ -16,6 +16,7 @@ struct Params {
     // 14..17 caret left/right/up/down, 18 heart (matches Symbol::code).
     symbol: u32,
     use_vertex_color: f32,    // >0.5 to take each marker's color from `vcolors`
+    tie_shift_px: f32,        // how far `ortho` sits below the exact mapping
 };
 
 @group(0) @binding(0) var<storage, read> params: Params;
@@ -66,7 +67,9 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
     // silx's symbol shaders read `gl_PointCoord`, whose y grows downward; the
     // clip-space corner's y grows upward, so flip it. Every asymmetric glyph
     // below (ticks, carets, heart, triangle) is written in that y-down frame.
-    out.uv = vec2<f32>(corner.x, -corner.y);
+    // The tie shift decides which pixels a quad covers; the glyph is still
+    // sampled where GL samples it, or its hard thresholds see the shift.
+    out.uv = vec2<f32>(corner.x, params.tie_shift_px / params.half_size_px - corner.y);
     out.color = vcolors[ci];
     return out;
 }

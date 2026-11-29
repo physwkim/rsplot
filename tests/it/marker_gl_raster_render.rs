@@ -1,7 +1,8 @@
-//! silx's OpenGL backend scissors the overlay to the plot area and rasterises
-//! a 1 px marker line on one pixel column (row) at the truncated device pixel
-//! (`BackendOpenGL._renderItems`, `GLPlotFrame.dataToPixel`). Needs a GPU
-//! (real or software).
+//! silx's OpenGL backend scissors the overlay to the plot area and draws a
+//! marker or shape line with `GL_LINE_SMOOTH` at `width / 72 * dpi` device px,
+//! centred on the boundary of the truncated device pixel, so its edge pixels
+//! carry partial coverage (`GLPlotCurve.py:457, 490`, `GLPlotFrame.dataToPixel`).
+//! Needs a GPU (real or software).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -26,13 +27,18 @@ impl Shot {
         let i = (y * W + x) * 4;
         [self.raw[i], self.raw[i + 1], self.raw[i + 2]]
     }
-    fn red(&self, x: usize, y: usize) -> bool {
-        let p = self.px(x, y);
-        p[0] > 200 && p[1] < 60 && p[2] < 60
-    }
     /// Any pixel that is not the white background.
     fn inked(&self, x: usize, y: usize) -> bool {
         self.px(x, y).iter().any(|&c| c < 245)
+    }
+    /// Any red coverage: the frame lines beside the plot are grey.
+    fn tinted(&self, x: usize, y: usize) -> bool {
+        let p = self.px(x, y);
+        i32::from(p[0]) - i32::from(p[1]) > 40
+    }
+    /// The share of the pixel the red line covers, from its green channel.
+    fn cover(&self, x: usize, y: usize) -> f32 {
+        1.0 - f32::from(self.px(x, y)[1]) / 255.0
     }
     fn blue(&self, x: usize, y: usize) -> bool {
         let p = self.px(x, y);
@@ -80,34 +86,48 @@ fn shoot_with(add: impl FnOnce(&mut PlotWidget)) -> Shot {
 
 const RED: Color32 = Color32::RED;
 
+/// 1 pt is 1.33 px at 96 dpi: it covers 0.67 of the pixel either side of the
+/// truncated pixel's left (top) edge `e`.
 #[test]
-fn a_vline_is_one_opaque_column_at_the_truncated_pixel() {
+fn a_vline_straddles_the_truncated_pixel_edge() {
     let s = shoot(&[Marker::vline(0.375).with_color(RED)]);
-    let at = s
+    let e = s
         .plot
         .borrow()
         .data_to_pixel(0.375, 0.5, YAxis::Left)
         .unwrap()
-        .x;
-    let col = at.floor() as usize;
+        .x
+        .floor() as usize;
     let row = s.area.center().y as usize;
-    assert!(s.red(col, row), "column {col}: {:?}", s.px(col, row));
-    assert!(!s.inked(col - 1, row) && !s.inked(col + 1, row), "{col}");
+    for x in [e - 1, e] {
+        assert!(
+            (s.cover(x, row) - 0.667).abs() < 0.05,
+            "{x}: {:?}",
+            s.px(x, row)
+        );
+    }
+    assert!(!s.inked(e - 2, row) && !s.inked(e + 1, row), "{e}");
 }
 
 #[test]
-fn an_hline_is_one_opaque_row_at_the_truncated_pixel() {
+fn an_hline_straddles_the_truncated_pixel_edge() {
     let s = shoot(&[Marker::hline(0.375).with_color(RED)]);
-    let at = s
+    let e = s
         .plot
         .borrow()
         .data_to_pixel(0.5, 0.375, YAxis::Left)
         .unwrap()
-        .y;
-    let row = at.floor() as usize;
+        .y
+        .floor() as usize;
     let col = s.area.center().x as usize;
-    assert!(s.red(col, row), "row {row}: {:?}", s.px(col, row));
-    assert!(!s.inked(col, row - 1) && !s.inked(col, row + 1), "{row}");
+    for y in [e - 1, e] {
+        assert!(
+            (s.cover(col, y) - 0.667).abs() < 0.05,
+            "{y}: {:?}",
+            s.px(col, y)
+        );
+    }
+    assert!(!s.inked(col, e - 2) && !s.inked(col, e + 1), "{e}");
 }
 
 #[test]
@@ -121,9 +141,13 @@ fn a_vline_spans_exactly_the_plot_height() {
         .x
         .floor() as usize;
     let (top, bottom) = (s.area.top() as usize, s.area.bottom() as usize);
-    assert!(s.red(col, top) && s.red(col, bottom - 1), "{:?}", s.area);
-    assert!(!s.red(col, top - 1), "line above the plot");
-    assert!(!s.red(col, bottom), "line below the plot");
+    assert!(
+        s.tinted(col, top) && s.tinted(col, bottom - 1),
+        "{:?}",
+        s.area
+    );
+    assert!(!s.tinted(col, top - 1), "line above the plot");
+    assert!(!s.tinted(col, bottom), "line below the plot");
 }
 
 #[test]
@@ -137,9 +161,13 @@ fn an_hline_spans_exactly_the_plot_width() {
         .y
         .floor() as usize;
     let (left, right) = (s.area.left() as usize, s.area.right() as usize);
-    assert!(s.red(left, row) && s.red(right - 1, row), "{:?}", s.area);
-    assert!(!s.red(left - 1, row), "line left of the plot");
-    assert!(!s.red(right, row), "line right of the plot");
+    assert!(
+        s.tinted(left, row) && s.tinted(right - 1, row),
+        "{:?}",
+        s.area
+    );
+    assert!(!s.tinted(left - 1, row), "line left of the plot");
+    assert!(!s.tinted(right, row), "line right of the plot");
 }
 
 /// Count text-coloured pixels outside the plot area on its right.
@@ -174,9 +202,10 @@ fn a_point_label_is_clipped_to_the_plot_area() {
     assert_eq!(blue_outside_right(&s), 0);
 }
 
-/// Columns of the plot's mid row that carry the line's red, for a vline shape
-/// of `width_pt` at data x = 0.375, with the pixel edge `e` it was placed at.
-fn shape_columns(width_pt: f32) -> (Vec<usize>, usize) {
+/// Coverage of the pixels `e - 4 .. e + 4` along the plot's mid row for a
+/// vline shape of `width_pt` at data x = 0.375, `e` being the pixel edge it
+/// sits on.
+fn shape_columns(width_pt: f32) -> Vec<f32> {
     let s = shoot_with(|p| {
         p.add_shape(ShapeSpec {
             x: &[0.375],
@@ -198,40 +227,11 @@ fn shape_columns(width_pt: f32) -> (Vec<usize>, usize) {
         .x
         .floor() as usize;
     let row = s.area.center().y as usize;
-    let cols = (0..W).filter(|&x| s.red(x, row)).collect();
-    // No partly covered neighbour: every inked column beside the line is red.
-    for x in e - 6..e + 6 {
-        if s.inked(x, row) {
-            assert!(s.red(x, row), "column {x} is a blend: {:?}", s.px(x, row));
-        }
-    }
-    (cols, e)
+    (e - 4..e + 4).map(|x| s.cover(x, row)).collect()
 }
 
-/// 2.25 pt = 3 device px at 96 dpi: an odd width covers [e - 1, e + 2).
-#[test]
-fn an_odd_width_shape_line_covers_the_pixel_either_side() {
-    let (cols, e) = shape_columns(2.25);
-    assert_eq!(cols, vec![e - 1, e, e + 1]);
-}
-
-/// 3 pt = 4 device px: an even width is centred on the pixel edge.
-#[test]
-fn an_even_width_shape_line_is_centred_on_the_pixel_edge() {
-    let (cols, e) = shape_columns(3.0);
-    assert_eq!(cols, vec![e - 2, e - 1, e, e + 1]);
-}
-
-/// 0.2 pt is under one device pixel; GL still draws one whole pixel.
-#[test]
-fn a_sub_pixel_width_shape_line_is_one_opaque_column() {
-    let (cols, e) = shape_columns(0.2);
-    assert_eq!(cols, vec![e]);
-}
-
-/// Rows of the plot's mid column that carry an hline shape's red, with the
-/// pixel edge `e` it was placed at.
-fn shape_rows(width_pt: f32) -> (Vec<usize>, usize) {
+/// As [`shape_columns`] for an hline shape, down the plot's mid column.
+fn shape_rows(width_pt: f32) -> Vec<f32> {
     let s = shoot_with(|p| {
         p.add_shape(ShapeSpec {
             x: &[0.0],
@@ -253,19 +253,52 @@ fn shape_rows(width_pt: f32) -> (Vec<usize>, usize) {
         .y
         .floor() as usize;
     let col = s.area.center().x as usize;
-    ((0..H).filter(|&y| s.red(col, y)).collect(), e)
+    (e - 4..e + 4).map(|y| s.cover(col, y)).collect()
 }
 
-/// GL's window y is flipped, so an even width lights one row lower than the
-/// vertical case: rows [e - 1, e + 2] against columns [e - 2, e + 1].
-#[test]
-fn an_even_width_horizontal_shape_line_lights_one_row_lower() {
-    let (rows, e) = shape_rows(3.0);
-    assert_eq!(rows, vec![e - 1, e, e + 1, e + 2]);
+/// The line is centred on the edge `e` (index 4): coverage is mirrored about it
+/// and sums to the device width.
+fn assert_centred(cover: &[f32], device_px: f32) {
+    let sum: f32 = cover.iter().sum();
+    assert!((sum - device_px).abs() < 0.15, "{cover:?} sums to {sum}");
+    for k in 1..4 {
+        assert!(
+            (cover[4 - k] - cover[3 + k]).abs() < 0.1,
+            "{cover:?} not mirrored about the edge"
+        );
+    }
 }
 
+/// 2.25 pt = 3 device px: full on [e - 1, e + 1), half on e - 2 and e + 1.
 #[test]
-fn an_odd_width_horizontal_shape_line_covers_the_row_either_side() {
-    let (rows, e) = shape_rows(2.25);
-    assert_eq!(rows, vec![e - 1, e, e + 1]);
+fn an_odd_width_shape_line_is_centred_on_the_pixel_edge() {
+    let c = shape_columns(2.25);
+    assert_centred(&c, 3.0);
+    assert!(
+        c[3] > 0.95 && c[4] > 0.95 && (c[2] - 0.5).abs() < 0.1,
+        "{c:?}"
+    );
+}
+
+/// 3 pt = 4 device px: four full columns.
+#[test]
+fn an_even_width_shape_line_is_centred_on_the_pixel_edge() {
+    let c = shape_columns(3.0);
+    assert_centred(&c, 4.0);
+    assert!(c[2..6].iter().all(|&v| v > 0.95), "{c:?}");
+}
+
+/// 0.2 pt is 0.27 device px: GL_LINE_SMOOTH keeps it at its partial coverage.
+#[test]
+fn a_sub_pixel_width_shape_line_keeps_its_partial_coverage() {
+    let c = shape_columns(0.2);
+    assert_centred(&c, 0.267);
+    assert!(c.iter().all(|&v| v < 0.2), "{c:?}");
+}
+
+/// The rows are the columns' mirror: GL_LINE_SMOOTH has no flipped-y rule.
+#[test]
+fn horizontal_shape_lines_are_centred_like_vertical_ones() {
+    assert_centred(&shape_rows(3.0), 4.0);
+    assert_centred(&shape_rows(2.25), 3.0);
 }
