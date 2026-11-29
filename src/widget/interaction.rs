@@ -14,7 +14,7 @@ use egui::{Pos2, Rect, Vec2};
 use crate::core::marker::{Marker, MarkerKind, picks_point};
 use crate::core::plot::EnabledAxes;
 use crate::core::roi::{HandleKind, ManagedRoi, Roi, RoiEdge, RoiHandle, RoiInteractionMode};
-use crate::core::transform::{Scale, Transform};
+use crate::core::transform::{Axis, Scale, Transform};
 // The float32-safe window and the silx `checkAxisLimits` repair live in the
 // core transform module (they are shared by the core reset-zoom refit and the
 // widget gesture commits); re-exported here for the existing gesture-side API.
@@ -49,21 +49,32 @@ fn pan_axis(min: f64, max: f64, delta_px: f64, extent_px: f64, scale: Scale) -> 
 
 /// Translate `limits` by a screen-space drag delta (pixels) so the data point
 /// under the pointer stays under the pointer (the content follows the cursor),
-/// mirroring silx `Pan.drag` (`PlotInteraction.py`).
+/// mirroring silx `Pan.drag` (`PlotInteraction.py:262-300`), which reads both
+/// pointer positions through the axes.
 ///
-/// Screen `+x` is right and `+y` is down; the Y axis is flipped (data `y_max` at
-/// the top), so a downward drag increases the data Y limits. `x_scale` /
-/// `y_scale` select linear vs. log10 translation per axis.
-pub fn pan(limits: Limits, area: Rect, delta_px: Vec2, x_scale: Scale, y_scale: Scale) -> Limits {
+/// `transform` supplies the area and each axis' scale and direction; the ranges
+/// moved are those in `limits`.
+pub fn pan(limits: Limits, transform: &Transform, delta_px: Vec2) -> Limits {
     let (x_min, x_max, y_min, y_max) = limits;
-    let w = area.width().max(1.0) as f64;
-    let h = area.height().max(1.0) as f64;
-    // X: a rightward drag (+delta_px.x) shifts the view left.
-    let (new_x_min, new_x_max) = pan_axis(x_min, x_max, delta_px.x as f64, w, x_scale);
-    // Y is flipped: a downward drag (+delta_px.y) shifts the view up, so the
-    // subtracted pixel delta is negated relative to the X convention.
-    let (new_y_min, new_y_max) = pan_axis(y_min, y_max, -(delta_px.y as f64), h, y_scale);
+    let x = transform.x;
+    let w = transform.area.width().max(1.0) as f64;
+    let (new_x_min, new_x_max) = pan_axis(x_min, x_max, data_ward(delta_px.x, x), w, x.scale);
+    let (new_y_min, new_y_max) = pan_y_axis(y_min, y_max, transform, delta_px.y);
     (new_x_min, new_x_max, new_y_min, new_y_max)
+}
+
+/// A screen delta along `axis` (right or up positive) counted toward the axis'
+/// increasing data values.
+fn data_ward(delta_px: f32, axis: Axis) -> f64 {
+    let delta = f64::from(delta_px);
+    if axis.inverted { -delta } else { delta }
+}
+
+/// [`pan_axis`] for a Y range; screen `+y` is down.
+fn pan_y_axis(min: f64, max: f64, transform: &Transform, delta_px: f32) -> (f64, f64) {
+    let h = transform.area.height().max(1.0) as f64;
+    let delta = data_ward(-delta_px, transform.y);
+    pan_axis(min, max, delta, h, transform.y.scale)
 }
 
 /// Scale a 1D range about an invariant `center` by `zoom`, in the axis scale
@@ -135,24 +146,12 @@ pub type ViewLimits = (Limits, (f64, f64));
 /// right-axis pixel mapping (`pixelToData(x, y, axis="right")`) and shifts
 /// `y2Min/y2Max` in the same gesture.
 ///
-/// The y2 shift applies the same pixel delta across the same axis extent; for
-/// the linear right axis this is exactly silx's `dy2 = y2Data - lastY2`. The
-/// left-Y `y_scale` drives the log math for y2 as well, matching silx (the
-/// right axis shares the left axis' scale there) and the existing arrow-pan /
-/// toolbar-zoom precedent (`plot_widget::arrow_pan`,
-/// `actions::control::apply_zoom`).
-pub fn pan_view(
-    view: ViewLimits,
-    area: Rect,
-    delta_px: Vec2,
-    x_scale: Scale,
-    y_scale: Scale,
-) -> ViewLimits {
+/// The y2 shift applies the same pixel delta across the same axis extent, with
+/// the left axis' scale and direction, which the right axis shares.
+pub fn pan_view(view: ViewLimits, transform: &Transform, delta_px: Vec2) -> ViewLimits {
     let (limits, y2) = view;
-    let next = pan(limits, area, delta_px, x_scale, y_scale);
-    let h = area.height().max(1.0) as f64;
-    // Same flipped-Y convention as `pan`: a downward drag shifts the view up.
-    let next_y2 = pan_axis(y2.0, y2.1, -(delta_px.y as f64), h, y_scale);
+    let next = pan(limits, transform, delta_px);
+    let next_y2 = pan_y_axis(y2.0, y2.1, transform, delta_px.y);
     (next, next_y2)
 }
 
@@ -2257,6 +2256,12 @@ mod tests {
         Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 100.0))
     }
 
+    /// A non-inverted transform over [`area_100`]; panning ignores its ranges.
+    fn pan_transform(x_scale: Scale, y_scale: Scale) -> Transform {
+        let axis = |scale| Axis::displayed(1.0, 10.0, scale, false);
+        Transform::with_axes(axis(x_scale), axis(y_scale), area_100())
+    }
+
     fn close(a: Limits, b: Limits) -> bool {
         let t = 1e-9;
         (a.0 - b.0).abs() <= t
@@ -2287,26 +2292,16 @@ mod tests {
     #[test]
     fn pan_right_shifts_view_left() {
         // Drag 10px right (10% of width, span 10) -> x limits shift -1.
-        let out = pan(
-            (0.0, 10.0, 0.0, 10.0),
-            area_100(),
-            vec2(10.0, 0.0),
-            Scale::Linear,
-            Scale::Linear,
-        );
+        let t = pan_transform(Scale::Linear, Scale::Linear);
+        let out = pan((0.0, 10.0, 0.0, 10.0), &t, vec2(10.0, 0.0));
         assert!(close(out, (-1.0, 9.0, 0.0, 10.0)), "{out:?}");
     }
 
     #[test]
     fn pan_down_increases_y_limits() {
         // Y is flipped: dragging down raises the data Y window.
-        let out = pan(
-            (0.0, 10.0, 0.0, 10.0),
-            area_100(),
-            vec2(0.0, 10.0),
-            Scale::Linear,
-            Scale::Linear,
-        );
+        let t = pan_transform(Scale::Linear, Scale::Linear);
+        let out = pan((0.0, 10.0, 0.0, 10.0), &t, vec2(0.0, 10.0));
         assert!(close(out, (0.0, 10.0, 1.0, 11.0)), "{out:?}");
     }
 
@@ -2314,15 +2309,9 @@ mod tests {
     fn pan_log_round_trips_in_log_space() {
         // Boundary: a +d drag then a -d drag on a log axis returns to the start.
         let limits = (1.0, 100.0, 1.0, 100.0);
-        let area = area_100();
-        let forward = pan(limits, area, vec2(20.0, 13.0), Scale::Log10, Scale::Log10);
-        let back = pan(
-            forward,
-            area,
-            vec2(-20.0, -13.0),
-            Scale::Log10,
-            Scale::Log10,
-        );
+        let t = pan_transform(Scale::Log10, Scale::Log10);
+        let forward = pan(limits, &t, vec2(20.0, 13.0));
+        let back = pan(forward, &t, vec2(-20.0, -13.0));
         assert!(close(back, limits), "{back:?}");
         // The intermediate state must have moved (otherwise the round-trip is trivial).
         assert!(!close(forward, limits), "{forward:?}");
@@ -2333,13 +2322,8 @@ mod tests {
         // A drag of half the width on a log decade [1, 100] shifts both bounds by
         // half a log decade in log10 space (the span is 2 decades over 100px, so
         // 50px == 1 decade).
-        let out = pan(
-            (1.0, 100.0, 1.0, 100.0),
-            area_100(),
-            vec2(50.0, 0.0),
-            Scale::Log10,
-            Scale::Linear,
-        );
+        let t = pan_transform(Scale::Log10, Scale::Linear);
+        let out = pan((1.0, 100.0, 1.0, 100.0), &t, vec2(50.0, 0.0));
         // X limits shift left by one decade: 1 -> 0.1, 100 -> 10.
         assert!((out.0 - 0.1).abs() <= 1e-9, "{out:?}");
         assert!((out.1 - 10.0).abs() <= 1e-9, "{out:?}");
@@ -2406,10 +2390,8 @@ mod tests {
         // y2 [0,100] shifts +10 (both by 10% of their span).
         let (out, y2) = pan_view(
             ((0.0, 10.0, 0.0, 10.0), (0.0, 100.0)),
-            area_100(),
+            &pan_transform(Scale::Linear, Scale::Linear),
             vec2(0.0, 10.0),
-            Scale::Linear,
-            Scale::Linear,
         );
         assert!(close(out, (0.0, 10.0, 1.0, 11.0)), "{out:?}");
         let (lo, hi) = y2;
@@ -2659,14 +2641,8 @@ mod tests {
         // silx `Pan._axisDrag`: dragging 10 px right of a 100 px axis spanning
         // [-100, 100] (asinh) subtracts the scaled delta; reference computed with
         // silx `axis_scale.apply/revert`.
-        let area = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
-        let (x0, x1, _, _) = pan(
-            (-100.0, 100.0, 0.0, 1.0),
-            area,
-            Vec2::new(10.0, 0.0),
-            Scale::Asinh,
-            Scale::Linear,
-        );
+        let t = pan_transform(Scale::Asinh, Scale::Linear);
+        let (x0, x1, _, _) = pan((-100.0, 100.0, 0.0, 1.0), &t, Vec2::new(10.0, 0.0));
         assert!((x0 - -288.54777078).abs() < 1e-6, "{x0}");
         assert!((x1 - 34.65072193).abs() < 1e-6, "{x1}");
     }

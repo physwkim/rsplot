@@ -1934,8 +1934,7 @@ fn apply_interaction(
         if delta != egui::Vec2::ZERO {
             // Pan the whole view: silx `Pan.drag` shifts x, left-y, AND y2 in
             // the same gesture (`PlotInteraction.py:260-335`).
-            let (next, next_y2) =
-                interaction::pan_view((base, plot.y2), area, delta, plot.x_scale, plot.y_scale);
+            let (next, next_y2) = interaction::pan_view((base, plot.y2), view, delta);
             commit(plot, next, next_y2);
         }
     }
@@ -3429,6 +3428,40 @@ mod tests {
             "left {frac_left} vs y2 {frac_y2}"
         );
         assert!(frac_left > 0.0, "downward drag raises the data Y window");
+    }
+
+    /// silx `Pan.drag` (PlotInteraction.py:262-300) subtracts data positions
+    /// read through the axes, so the grabbed point stays under the pointer
+    /// whichever way an axis runs.
+    #[test]
+    fn pan_drag_keeps_the_grabbed_point_on_inverted_axes() {
+        let screen = egui::vec2(200.0, 200.0);
+        for (x_inverted, y_inverted) in [(true, false), (false, true), (true, true)] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            plot.y2 = (0.0, 100.0);
+            plot.x_inverted = x_inverted;
+            plot.y_inverted = y_inverted;
+            let mode = PlotInteractionMode::Pan;
+
+            let (_r0, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+            let start = area.center();
+            let end = start + egui::vec2(20.0, 30.0);
+            let (x, y) = plot.transform(area).pixel_to_data(start);
+            let (_, y2) = plot.transform_y2(area).pixel_to_data(start);
+
+            let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, start));
+            let _ = run_mode_frame(&ctx, &mut plot, mode, move_to(screen, end));
+            let _ = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, end));
+
+            let (x_end, y_end) = plot.transform(area).pixel_to_data(end);
+            let (_, y2_end) = plot.transform_y2(area).pixel_to_data(end);
+            let case = format!("x inverted {x_inverted}, y inverted {y_inverted}");
+            assert!((x_end - x).abs() < 1e-6, "{case}: x {x} -> {x_end}");
+            assert!((y_end - y).abs() < 1e-6, "{case}: y {y} -> {y_end}");
+            assert!((y2_end - y2).abs() < 1e-5, "{case}: y2 {y2} -> {y2_end}");
+        }
     }
 
     /// silx routes MIDDLE_BTN to `Pan.beginDrag` from `ItemsInteraction`
