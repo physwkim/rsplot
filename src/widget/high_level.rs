@@ -13683,12 +13683,15 @@ impl Plot2D {
             egui::vec2(crate::widget::mask_tools::panel_width_hint(), 0.0),
             |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    let state = self.inner.mask_panel_state();
-                    mask.set_enabled(state.panel_enabled());
-                    mask.pan_checked = self.inner.interaction_mode() == PlotInteractionMode::Pan;
-                    ui.add_enabled_ui(state.panel_enabled(), |ui| {
-                        mask.show_toolbar(ui);
-                        self.inner.show_mask_data_controls(ui, &mut mask, state);
+                    crate::widget::mask_tools::panel_margins(ui, |ui| {
+                        let state = self.inner.mask_panel_state();
+                        mask.set_enabled(state.panel_enabled());
+                        mask.pan_checked =
+                            self.inner.interaction_mode() == PlotInteractionMode::Pan;
+                        ui.add_enabled_ui(state.panel_enabled(), |ui| {
+                            mask.show_toolbar(ui);
+                            self.inner.show_mask_data_controls(ui, &mut mask, state);
+                        });
                     });
                 });
             },
@@ -19305,10 +19308,14 @@ impl ScatterView {
             id,
             "Mask",
             Some(crate::widget::dock::DockSide::Bottom),
-            // The bottom dock opens 260 px high including its margins.
-            egui::vec2(0.0, 242.0),
+            // The bottom dock opens with a 260 px high panel.
+            egui::vec2(0.0, 260.0),
             |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| self.mask.show_panel(ui, &points));
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    crate::widget::mask_tools::panel_margins(ui, |ui| {
+                        self.mask.show_panel(ui, &points)
+                    })
+                });
             },
         );
         if response.close_clicked {

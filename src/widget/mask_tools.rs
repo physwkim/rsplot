@@ -499,9 +499,28 @@ const FRAMED_GROUP_GAP: f32 = 7.0;
 /// The mask panel's `sizeHint` width: its widest row, the seven action buttons
 /// (24 px each, [`FRAMED_BUTTON_GAP`] apart and a further [`FRAMED_GROUP_GAP`]
 /// between the Load/Save, Undo/Redo and Invert/Clear groups), plus the group
-/// box's 24 px of margin and frame. The height is left to the dock.
+/// box's 24 px of margin and frame and the panel's own 9 px layout margins.
+/// The height is left to the dock.
 pub(crate) fn panel_width_hint() -> f32 {
-    7.0 * 24.0 + 4.0 * FRAMED_BUTTON_GAP + 2.0 * (FRAMED_BUTTON_GAP + FRAMED_GROUP_GAP) + 24.0
+    7.0 * 24.0
+        + 4.0 * FRAMED_BUTTON_GAP
+        + 2.0 * (FRAMED_BUTTON_GAP + FRAMED_GROUP_GAP)
+        + 24.0
+        + 18.0
+}
+
+/// The mask panel's own layout margins around its group boxes (the dock adds
+/// none): 10 px left and 9 px right, as measured on silx's dock.
+pub(crate) fn panel_margins<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::NONE
+        .inner_margin(egui::Margin {
+            left: 10,
+            right: 9,
+            top: 0,
+            bottom: 0,
+        })
+        .show(ui, add)
+        .inner
 }
 
 pub(crate) fn float_edit(ui: &mut egui::Ui, salt: &str, value: &mut f32) {

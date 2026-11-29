@@ -102,31 +102,35 @@ fn a_host_panel_sits_in_the_public_dock_frame_and_closes() {
     assert!(h.query_by_label("Tools").is_none());
 }
 
-/// `QMainWindow` opens a dock at its content's `sizeHint` plus the 9 px layout
-/// margins: a 307 px hint is a 325 px dock, then the 6 px splitter handle
-/// (qtgeom roi_manager: dock x=675 w=325, central widget ends at 669).
+/// `QMainWindow` opens a dock at its content's `sizeHint` (which holds the
+/// content's own margins) plus the 6 px splitter handle: a 325 px hint is a 325
+/// px dock, with the content at its left edge (qtgeom roi_manager: dock x=675
+/// w=325, central widget ends at 669).
 #[test]
-fn a_dock_opens_at_its_content_hint_plus_margins_and_handle() {
+fn a_dock_opens_at_its_content_hint_plus_handle_with_the_content_at_its_edge() {
     use rsplot::widget::dock::dock_widget;
-    let rest = Rc::new(RefCell::new((0.0f32, 0.0f32)));
-    let r = rest.clone();
+    let seen = Rc::new(RefCell::new((0.0f32, 0.0f32, 0.0f32, 0.0f32)));
+    let r = seen.clone();
     let mut h = Harness::builder()
         .with_size(egui::vec2(1000.0, 620.0))
         .build_ui(move |ui| {
             let before = ui.available_width();
+            let mut content = (0.0, 0.0);
             dock_widget(
                 ui,
                 egui::Id::new("hinted"),
                 "Tools",
                 Some(rsplot::widget::dock::DockSide::Right),
-                egui::vec2(307.0, 31.0),
+                egui::vec2(325.0, 31.0),
                 |ui| {
-                    ui.label("body");
+                    let r = ui.label("body").rect;
+                    content = (r.min.x, ui.max_rect().min.x);
                 },
             );
-            *r.borrow_mut() = (before, ui.available_width());
+            *r.borrow_mut() = (before, ui.available_width(), content.0, content.1);
         });
     h.run();
-    let (before, after) = *rest.borrow();
+    let (before, after, label_x, left) = *seen.borrow();
     assert_eq!(before - after, 325.0 + 6.0);
+    assert_eq!(label_x, left, "the content starts at the dock's left edge");
 }
