@@ -308,9 +308,11 @@ fn bound_field(
     width: f32,
 ) -> (Option<f64>, egui::Rect) {
     let id = ui.id().with(("cmap_bound_field", bound as u8));
-    let mut text = ui
-        .data(|d| d.get_temp::<String>(id))
-        .unwrap_or_else(|| crate::widget::profile_window::format_g(value));
+    // Only a text the user edited is kept, and only it is read back: the shown
+    // one is rounded (silx `__textWasEdited`).
+    let edit = ui.data(|d| d.get_temp::<String>(id));
+    let mut edited = edit.is_some();
+    let mut text = edit.unwrap_or_else(|| crate::widget::profile_window::format_g(value));
     // Room for the leading toggle the caller paints over the frame.
     let response = ui
         .scope(|ui| {
@@ -328,20 +330,23 @@ fn bound_field(
         })
         .inner;
     let rect = response.rect;
+    edited |= response.changed();
     if response.has_focus() {
-        ui.data_mut(|d| d.insert_temp(id, text.clone()));
+        if edited {
+            ui.data_mut(|d| d.insert_temp(id, text));
+        }
         return (None, rect);
     }
     ui.data_mut(|d| d.remove_temp::<String>(id));
-    if !response.lost_focus() {
+    if !response.lost_focus() || !edited {
         return (None, rect);
     }
-    let edited = text
+    let committed = text
         .trim()
         .parse::<f64>()
         .ok()
         .filter(|v| v.is_finite() && *v != value);
-    (edited, rect)
+    (committed, rect)
 }
 
 /// silx `_BoundaryWidget._autoToggleAction` as `QLineEdit` shows it: a
@@ -3264,6 +3269,24 @@ mod tests {
         type_into_min(&mut h, "-3");
         assert_eq!(dialog.borrow().vmin, -3.0);
         assert!(!dialog.borrow().vmin_auto);
+    }
+
+    /// silx `_BoundaryWidget.__editingFinished`
+    /// (dialog/ColormapDialog.py:167-175) reads the field only after an edit.
+    #[test]
+    fn leaving_an_untouched_bound_field_keeps_the_unrounded_value() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        dialog.borrow_mut().set_range_pinned(1.23456789, 3.0);
+        let mut h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        h.get_all_by_role(egui::accesskit::Role::TextInput)
+            .next()
+            .unwrap()
+            .click();
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(dialog.borrow().vmin, 1.23456789);
     }
 
     /// silx's display-mode toolbar: two exclusive icon actions with the silx
