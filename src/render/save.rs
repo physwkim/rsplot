@@ -1,10 +1,8 @@
 //! Save the current plot view to a PNG (silx `saveGraph`).
 //!
-//! [`save_graph`] renders the data layer (background clear, image, curves) for
-//! the plot's current limits into an offscreen texture at a chosen pixel size,
-//! copies it back to the CPU, and writes a PNG. This captures the wgpu-rendered
-//! data layer; the egui-drawn chrome (axes, ticks, colorbar) is not included
-//! (`doc/design.md` §13 E1).
+//! [`save_graph`] shows the plot in an offscreen egui pass at a chosen pixel
+//! size, so the file holds what the widget draws (data layer and chrome), copies
+//! the texture back to the CPU, and writes a PNG.
 //!
 //! The readback's row stride is padded to `COPY_BYTES_PER_ROW_ALIGNMENT`, and
 //! the bytes are converted to tightly packed RGBA8 (swapping channels when the
@@ -29,11 +27,13 @@
 use std::fmt;
 use std::path::Path;
 
+use egui::mutex::RwLockWriteGuard;
 use egui::{Pos2, Rect};
-use egui_wgpu::{RenderState, wgpu};
+use egui_wgpu::{RenderState, Renderer, RendererOptions, ScreenDescriptor, wgpu};
 
 use crate::core::plot::Plot;
 use crate::render::backend_wgpu::WgpuResources;
+use crate::widget::plot_widget::PlotView;
 
 /// Why a [`save_graph`] call failed.
 #[derive(Debug)]
@@ -1327,10 +1327,11 @@ pub(crate) fn path_extension(path: &Path) -> Option<&str> {
     path.file_name()?.to_str()?.rsplit_once('.').map(|(_, e)| e)
 }
 
-/// Render the plot's current view to a `size = (width, height)` pixel image and
-/// return the readback as tightly packed RGBA8. Captures the data layer (clear,
-/// image, curves); chrome is not included. Requires [`crate::install`] to have
-/// run on `render_state`.
+/// Render the plot widget (background, data layer, axes, ticks, labels, title
+/// and overlays) as a `size = (width, height)` pixel image and return the
+/// readback as tightly packed RGBA8. The colorbar is not part of it, as in silx
+/// `saveGraph`, where it is a widget of its own. Requires [`crate::install`] to
+/// have run on `render_state`.
 ///
 /// This is the single owner of the plot→pixels readback: [`save_graph`] and
 /// [`save_graph_with_format`] encode its output to a file, and the print-preview
@@ -1345,60 +1346,200 @@ pub fn render_plot_rgba(
     if w == 0 || h == 0 {
         return Err(SaveError::Readback("zero-size target".into()));
     }
+    // Showing a plot refits it to the widget, so the live one stays untouched.
+    let mut shown = plot.clone();
+    shown.show_colorbar = false;
 
-    // Build the transform for a target-sized area. The ortho mapping is area
-    // independent, but the viewport pixel size drives the line-width expansion.
-    let area = Rect::from_min_size(Pos2::ZERO, egui::vec2(w as f32, h as f32));
-    let transform = plot.transform_fitted(area);
-    let transform_right = plot.transform_y2_fitted(area);
-    let ortho_left = transform.ortho_matrix_f64();
-    let axis_scale_left = transform.axis_scales();
-    let (ortho_right, axis_scale_right) = (
-        transform_right.ortho_matrix_f64(),
-        transform_right.axis_scales(),
-    );
-    // Per-extra-axis matrices (parallel to plot.extra); curves on extra axes
-    // render in saves even though their tick chrome is not drawn here. An axis
-    // with no range falls back to the left matrix.
-    let mut ortho_extra = Vec::with_capacity(plot.extra.len());
-    let mut axis_scale_extra = Vec::with_capacity(plot.extra.len());
-    for i in 0..plot.extra.len() {
-        match plot.transform_extra_fitted(i, area) {
-            Some(t) => {
-                ortho_extra.push(t.ortho_matrix_f64());
-                axis_scale_extra.push(t.axis_scales());
-            }
-            None => {
-                ortho_extra.push(ortho_left);
-                axis_scale_extra.push(axis_scale_left);
+    // A context and a renderer of its own: the application's share its font
+    // atlas texture ids, which a second context would overwrite.
+    let ctx = egui::Context::default();
+    let ppp = plot.pixels_per_point;
+    let max_side = render_state.device.limits().max_texture_dimension_2d as usize;
+    let input = || {
+        let mut input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                egui::vec2(w as f32, h as f32) / ppp,
+            )),
+            max_texture_side: Some(max_side),
+            ..Default::default()
+        };
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(ppp);
+        input
+    };
+    let mut offscreen = OffscreenRenderer::new(render_state)?;
+    let mut pass = || {
+        let mut output = ctx.run_ui(input(), |ui| {
+            PlotView::new().show(ui, &mut shown);
+        });
+        let mut textures = std::mem::take(&mut output.textures_delta);
+        for (id, deltas) in &textures.set {
+            for delta in deltas {
+                offscreen.renderer.update_texture(
+                    &render_state.device,
+                    &render_state.queue,
+                    *id,
+                    delta,
+                );
             }
         }
+        // The renderer goes away with its textures, so none is freed one by one.
+        textures.clear();
+        output
+    };
+    // The first pass only registers the plot font, which the second one uses.
+    pass();
+    let output = pass();
+    let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+    let screen = ScreenDescriptor {
+        size_in_pixels: [w, h],
+        pixels_per_point: output.pixels_per_point,
+    };
+    read_back(render_state, &mut offscreen.renderer, &primitives, &screen)
+}
+
+/// An egui renderer holding the plot's GPU resources, lent by the application's
+/// renderer (which stays locked) and returned on drop.
+struct OffscreenRenderer<'a> {
+    lender: RwLockWriteGuard<'a, Renderer>,
+    renderer: Renderer,
+}
+
+impl<'a> OffscreenRenderer<'a> {
+    fn new(render_state: &'a RenderState) -> Result<Self, SaveError> {
+        let mut renderer = Renderer::new(
+            &render_state.device,
+            render_state.target_format,
+            RendererOptions {
+                dithering: false,
+                ..Default::default()
+            },
+        );
+        let mut lender = render_state.renderer.write();
+        let resources = lender
+            .callback_resources
+            .remove::<WgpuResources>()
+            .ok_or_else(|| {
+                SaveError::Readback(
+                    "WgpuResources not installed — call rsplot::install() first".into(),
+                )
+            })?;
+        renderer.callback_resources.insert(resources);
+        Ok(Self { lender, renderer })
     }
-    let mut renderer = render_state.renderer.write();
-    let res: &mut WgpuResources = renderer
-        .callback_resources
-        .get_mut()
-        .expect("WgpuResources not installed — call rsplot::install() first");
-    let bg = res.encode_color(plot.data_background);
-    res.render_to_rgba(
-        &render_state.device,
-        &render_state.queue,
-        render_state.target_format,
-        plot.id,
-        size,
-        bg,
-        ortho_left,
-        axis_scale_left,
-        ortho_right,
-        axis_scale_right,
-        &ortho_extra,
-        &axis_scale_extra,
-    )
+}
+
+impl Drop for OffscreenRenderer<'_> {
+    fn drop(&mut self) {
+        if let Some(resources) = self.renderer.callback_resources.remove::<WgpuResources>() {
+            self.lender.callback_resources.insert(resources);
+        }
+    }
+}
+
+/// Paint `primitives` into an offscreen texture of `screen`'s size and read it
+/// back as tightly packed RGBA8, top row first.
+fn read_back(
+    render_state: &RenderState,
+    renderer: &mut Renderer,
+    primitives: &[egui::ClippedPrimitive],
+    screen: &ScreenDescriptor,
+) -> Result<Vec<u8>, SaveError> {
+    let (device, queue) = (&render_state.device, &render_state.queue);
+    let [w, h] = screen.size_in_pixels;
+    let extent = wgpu::Extent3d {
+        width: w,
+        height: h,
+        depth_or_array_layers: 1,
+    };
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("rsplot offscreen target"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: render_state.target_format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("rsplot offscreen encoder"),
+    });
+    let prepared = renderer.update_buffers(device, queue, &mut encoder, primitives, screen);
+    {
+        let mut pass = encoder
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("rsplot offscreen pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            })
+            .forget_lifetime();
+        renderer.render(&mut pass, primitives, screen);
+    }
+
+    let bpr = padded_bytes_per_row(w);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("rsplot readback buffer"),
+        size: u64::from(bpr) * u64::from(h),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        target.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bpr),
+                rows_per_image: Some(h),
+            },
+        },
+        extent,
+    );
+    queue.submit(prepared.into_iter().chain([encoder.finish()]));
+
+    // Map the buffer and block until the GPU is done.
+    let (tx, rx) = std::sync::mpsc::channel();
+    buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        let _ = tx.send(r);
+    });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(|e| SaveError::Readback(format!("poll: {e}")))?;
+    rx.recv()
+        .map_err(|e| SaveError::Readback(format!("map channel: {e}")))?
+        .map_err(|e| SaveError::Readback(format!("buffer map: {e}")))?;
+
+    let rgba = {
+        let mapped = buffer
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|e| SaveError::Readback(format!("buffer map: {e}")))?;
+        rows_to_rgba8(&mapped, w, h, bpr, render_state.target_format)
+    };
+    buffer.unmap();
+    Ok(rgba)
 }
 
 /// Render the plot's current view to a `size = (width, height)` pixel PNG at
-/// `path`. Captures the data layer (clear + image + curves); chrome is not
-/// included. Requires [`crate::install`] to have run on `render_state`.
+/// `path` (see [`render_plot_rgba`] for what it shows). Requires [`crate::install`] to have run on `render_state`.
 pub fn save_graph(
     render_state: &RenderState,
     plot: &Plot,
@@ -1413,7 +1554,7 @@ pub fn save_graph(
 }
 
 /// Render the plot's current view and save it to `path` in the given
-/// [`SaveFormat`]. Captures the data layer only; chrome is not included.
+/// [`SaveFormat`] (see [`render_plot_rgba`] for what it shows).
 ///
 /// Faithful to silx `BackendBase.saveGraph(fileName, fileFormat, dpi)`: the
 /// caller chooses the format explicitly. `dpi` is accepted for that signature

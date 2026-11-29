@@ -1,9 +1,8 @@
 //! save_graph example: render the current plot view to a PNG file.
 //!
-//! Click "Save PNG" to render the data layer (background + curve) for the
-//! current limits into an offscreen target, read it back, and write it to
-//! `rsplot-graph.png` in the working directory. Pan/zoom first to change
-//! what gets saved (`doc/design.md` §13 E1).
+//! Click "Save PNG" to draw the plot (data and axes) for the current limits
+//! into an offscreen target, read it back, and write it to `rsplot-graph.png`
+//! in the working directory. Pan/zoom first to change what gets saved.
 //!
 //! Run with: `cargo run --example save_graph`
 
