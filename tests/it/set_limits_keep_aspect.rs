@@ -126,34 +126,37 @@ fn reset_zoom_and_zoom_back_store_the_displayed_range() {
     assert_stored_is_displayed(&p);
 }
 
-/// silx `_ensureAspectRatio(None)`: the dimension kept is chosen from the
-/// plot's data range, not from the limits being written.
+/// silx `setLimits` grows the request before the backend picks a dimension
+/// from the data range (PlotWidget.py:2785-2805).
 #[test]
-fn set_limits_keeps_the_dimension_the_data_range_picks() {
-    // Data is 100x wider than tall: keep X, whatever the written limits' ratio.
+fn set_limits_contains_the_request_whatever_the_data_range() {
+    // Data 100x wider than tall would keep X and crop Y.
     let (_h, app) = shown_plot();
     let mut p = app.borrow_mut();
     p.add_curve(&[0.0, 100.0], &[0.0, 1.0], egui::Color32::RED);
     p.set_keep_data_aspect_ratio(true);
     p.set_limits(0.0, 10.0, 0.0, 10.0, None);
-    assert_eq!(p.x_limits(), (0.0, 10.0));
+    assert_eq!(p.y_limits(YAxis::Left), Some((0.0, 10.0)));
+    assert!(p.x_limits().0 < 0.0 && p.x_limits().1 > 10.0);
     assert_stored_is_displayed(&p);
 }
 
 #[test]
 fn a_resize_keeps_the_dimension_the_data_range_picks() {
+    // Data 100x wider than tall: a resize keeps X (silx `resizeGL`).
     let (mut h, app) = shown_plot();
-    {
+    let x = {
         let mut p = app.borrow_mut();
         p.add_curve(&[0.0, 100.0], &[0.0, 1.0], egui::Color32::RED);
         p.set_keep_data_aspect_ratio(true);
         p.set_limits(0.0, 10.0, 0.0, 10.0, None);
-    }
+        p.x_limits()
+    };
     h.set_size(egui::vec2(300.0, 300.0));
     h.run();
     h.run();
     let p = app.borrow();
-    assert_eq!(p.x_limits(), (0.0, 10.0));
+    assert_eq!(p.x_limits(), x);
     assert_stored_is_displayed(&p);
 }
 

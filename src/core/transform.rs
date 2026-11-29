@@ -206,6 +206,32 @@ pub fn find_dim_to_keep(
     }
 }
 
+/// The keep-aspect step of silx `PlotWidget.setLimits` (PlotWidget.py:2785-2805):
+/// grow one range about its centre to the plot ratio, so the requested box
+/// stays inside the view. A plot without a size is left alone.
+pub fn expand_to_aspect(
+    (x_min, x_max, y_min, y_max): (f64, f64, f64, f64),
+    area: Rect,
+) -> (f64, f64, f64, f64) {
+    let (w, h) = (area.width() as f64, area.height() as f64);
+    if w <= 0.0 || h <= 0.0 {
+        return (x_min, x_max, y_min, y_max);
+    }
+    let plot_ratio = h / w;
+    let data_ratio = (y_max - y_min) / (x_max - x_min);
+    if data_ratio < plot_ratio {
+        let c = 0.5 * (y_min + y_max);
+        let half = 0.5 * (x_max - x_min) * plot_ratio;
+        (x_min, x_max, c - half, c + half)
+    } else if data_ratio > plot_ratio {
+        let c = 0.5 * (x_min + x_max);
+        let half = 0.5 * (y_max - y_min) / plot_ratio;
+        (c - half, c + half, y_min, y_max)
+    } else {
+        (x_min, x_max, y_min, y_max)
+    }
+}
+
 /// silx `ensureAspectRatio` (`backends/utils.py`): recompute the other
 /// dimension from `keep` so the data spans match the plot's pixel aspect,
 /// about the centre of the range being rewritten. Keeping X also resets the

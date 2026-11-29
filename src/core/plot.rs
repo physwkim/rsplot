@@ -16,7 +16,7 @@ use crate::core::roi::{DEFAULT_ROI_COLOR, ManagedRoi};
 use crate::core::shape::{DrawSeq, Line, Shape};
 use crate::core::transform::{
     AspectFit, Axis, AxisSide, KeepDim, Margins, Scale, Transform, clamp_axis_limits,
-    ensure_aspect_ratio, find_dim_to_keep,
+    ensure_aspect_ratio, expand_to_aspect, find_dim_to_keep,
 };
 use crate::core::triangles::Triangles;
 
@@ -1519,15 +1519,24 @@ impl Plot {
     }
 
     /// Display checked limits: the tail of silx `PlotWidget.setLimits`, which
-    /// every limits change goes through. The constraints bind X and the left Y
-    /// only (`_viewConstrains.normalize(*limits[:4])`, PlotWidget.py:2815), and
-    /// the aspect lock is applied last, as the OpenGL backend does.
+    /// every limits change goes through. With no `keep` dimension the aspect
+    /// lock first grows the request to the plot ratio; the constraints bind X
+    /// and the left Y only (`_viewConstrains.normalize(*limits[:4])`,
+    /// PlotWidget.py:2808), and the backend's aspect lock is applied last.
     pub(crate) fn set_view(
         &mut self,
-        (x_min, x_max, y_min, y_max): (f64, f64, f64, f64),
+        mut limits: (f64, f64, f64, f64),
         y2: (f64, f64),
         keep: Option<KeepDim>,
     ) {
+        // A single-axis write (`keep`) skips silx `setLimits` and its growth.
+        if let Some(area) = self.aspect_area
+            && keep.is_none()
+            && self.keeps_data_aspect()
+        {
+            limits = expand_to_aspect(limits, area);
+        }
+        let (x_min, x_max, y_min, y_max) = limits;
         let (x_min, x_max) = self.x_constraints.apply(x_min, x_max);
         let (y_min, y_max) = self.y_constraints.apply(y_min, y_max);
         self.limits = (x_min, x_max, y_min, y_max);

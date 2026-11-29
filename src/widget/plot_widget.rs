@@ -5021,6 +5021,46 @@ mod tests {
     }
 
     #[test]
+    fn zoom_back_keep_aspect_contains_the_view_after_a_resize() {
+        // silx `ZoomBackAction` goes through `setLimits`, which only ever
+        // grows a range to the plot ratio (PlotWidget.py:2785-2805).
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        plot.keep_aspect = true;
+        let mode = PlotInteractionMode::Zoom;
+        let narrow = egui::vec2(200.0, 400.0);
+        let (_r0, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(narrow));
+        let before = plot.limits;
+        let a = area.center() - egui::vec2(20.0, 40.0);
+        let b = area.center() + egui::vec2(20.0, 40.0);
+        let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(narrow, a));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, move_to(narrow, b));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, release_at(narrow, b));
+        assert_ne!(plot.limits, before);
+
+        let wide = egui::vec2(800.0, 400.0);
+        let (_r1, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(wide));
+        assert!(PlotView::new().zoom_back(&mut plot));
+        let (x0, x1, y0, y1) = plot.limits;
+        let eps = 1e-9;
+        assert!(
+            x0 <= before.0 + eps
+                && x1 >= before.1 - eps
+                && y0 <= before.2 + eps
+                && y1 >= before.3 - eps,
+            "{:?} does not contain {before:?}",
+            plot.limits
+        );
+        let ratio = area.width() as f64 / area.height() as f64;
+        assert!(
+            ((x1 - x0) / (y1 - y0) - ratio).abs() < 1e-6,
+            "{:?}",
+            plot.limits
+        );
+    }
+
+    #[test]
     fn box_zoom_log_axis_with_aspect_flag_keeps_disabled_axis() {
         // The aspect lock is off on a log axis (silx isKeepDataAspectRatio),
         // so the disabled-axes substitution applies despite the raw flag.
