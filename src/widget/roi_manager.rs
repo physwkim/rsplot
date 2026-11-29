@@ -353,13 +353,87 @@ const FRAME_COLOR: egui::Color32 = egui::Color32::from_gray(184);
 const FRAME_WIDTH: f32 = 1.0;
 /// The cosmetic pen `QTableView` draws its grid with.
 const GRID_LINE_WIDTH: f32 = 1.0;
+/// Fusion `PM_HeaderMargin`, above and below a header section's text.
+const HEADER_MARGIN: f32 = 2.0;
+/// `PM_HeaderDefaultSectionSizeVertical`: a row's section, its cell and the
+/// grid line on its last pixel.
+const ROW_SECTION: f32 = 30.0;
+/// `OS/2` `fsSelection` bit: the face's line metrics are its typo metrics.
+const USE_TYPO_METRICS: u16 = 1 << 7;
+
+/// `QFontMetrics::ascent` and `descent` of `font_id` in the host's fonts: the
+/// line metrics of the face egui lays the text out with, each rounded up to a
+/// whole point. egui keeps no descent, so they are read from the face.
+fn font_metrics(ctx: &egui::Context, font_id: &egui::FontId) -> (f32, f32) {
+    ctx.fonts(|fonts| {
+        let definitions = fonts.definitions();
+        definitions
+            .families
+            .get(&font_id.family)
+            .and_then(|faces| definitions.font_data.get(faces.first()?))
+            .and_then(|face| {
+                let (ascent, descent) = line_metrics(&face.font, face.index)?;
+                let size = font_id.size * face.tweak.scale;
+                Some(((ascent * size).ceil(), (descent * size).ceil()))
+            })
+            .unwrap_or_default()
+    })
+}
+
+/// A face's ascent and descent per em, picked as skrifa (egui's font reader)
+/// and FreeType pick them: the `OS/2` typo metrics under `USE_TYPO_METRICS`,
+/// else `hhea`, else, when that is zero, the typo and then the win metrics.
+fn line_metrics(font: &[u8], index: u32) -> Option<(f32, f32)> {
+    let bytes = |at: usize| font.get(at..at + 2).map(|b| [b[0], b[1]]);
+    let u16_at = |at| bytes(at).map(u16::from_be_bytes);
+    let i16_at = |at| bytes(at).map(i16::from_be_bytes);
+    let offset_at = |at| {
+        let offset = (u32::from(u16_at(at)?) << 16) | u32::from(u16_at(at + 2)?);
+        usize::try_from(offset).ok()
+    };
+    let face = if font.starts_with(b"ttcf") {
+        offset_at(12 + 4 * usize::try_from(index).ok()?)?
+    } else {
+        0
+    };
+    let table = |tag: &[u8]| {
+        let record = (0..usize::from(u16_at(face + 4)?))
+            .map(|i| face + 12 + 16 * i)
+            .find(|&record| font.get(record..record + 4) == Some(tag))?;
+        offset_at(record + 8)
+    };
+    let signed = |table: Option<usize>, ascent: usize, descent: usize| {
+        let table = table?;
+        Some((
+            i32::from(i16_at(table + ascent)?),
+            -i32::from(i16_at(table + descent)?),
+        ))
+    };
+    let os2 = table(b"OS/2");
+    let typo = signed(os2, 68, 70);
+    let use_typo = os2
+        .and_then(|os2| u16_at(os2 + 62))
+        .is_some_and(|selection| selection & USE_TYPO_METRICS != 0);
+    let (ascent, descent) = if use_typo {
+        typo?
+    } else {
+        signed(table(b"hhea"), 4, 6)
+            .filter(|&metrics| metrics != (0, 0))
+            .or_else(|| typo.filter(|&metrics| metrics != (0, 0)))
+            .or_else(|| {
+                let os2 = os2?;
+                Some((i32::from(u16_at(os2 + 74)?), i32::from(u16_at(os2 + 76)?)))
+            })?
+    };
+    let units_per_em = f32::from(u16_at(table(b"head")? + 18)?);
+    Some((ascent as f32 / units_per_em, descent as f32 / units_per_em))
+}
 
 /// silx's Label column item: plain text, turned into a line edit by a
 /// double-click and back when it loses focus. Returns whether `name` changed.
-/// One table cell, vertically centred in silx's 30 px row (29 px content
-/// plus the grid line).
+/// One table cell, vertically centred in its row section.
 fn row_cell<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let row = 30.0 - ui.spacing().item_spacing.y;
+    let row = ROW_SECTION - GRID_LINE_WIDTH;
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), row),
         egui::Layout::left_to_right(egui::Align::Center),
@@ -372,22 +446,28 @@ fn row_cell<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
 }
 
 /// A header section's text in a cell `width` wide, clipped at the section
-/// edge without an ellipsis, as Qt's `QHeaderView` draws it.
+/// edge without an ellipsis, as Qt's `QHeaderView` draws it. The section is
+/// the font height between two `HEADER_MARGIN`s, its last pixel the header's
+/// bottom line; the text's baseline is the font ascent below the top margin.
 fn header_cell(ui: &mut egui::Ui, text: &str, width: f32) -> egui::Response {
     let color = ui.visuals().text_color();
-    let galley = ui.painter().layout_no_wrap(
-        text.to_owned(),
-        egui::TextStyle::Body.resolve(ui.style()),
-        color,
-    );
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(width, galley.size().y), egui::Sense::hover());
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let (ascent, descent) = font_metrics(ui.ctx(), &font);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let height = HEADER_MARGIN + ascent + descent + HEADER_MARGIN - GRID_LINE_WIDTH;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), text));
     let section = rect.with_max_x(rect.max.x + ui.spacing().item_spacing.x / 2.0);
+    let baseline = galley
+        .rows
+        .first()
+        .and_then(|row| Some(row.pos.y + row.row.glyphs.first()?.pos.y))
+        .unwrap_or(ascent);
+    let top = rect.min.y + HEADER_MARGIN + ascent - baseline;
     ui.painter()
         .with_clip_rect(section)
-        .galley(rect.min, galley, color);
+        .galley(egui::pos2(rect.min.x, top), galley, color);
     response
 }
 
@@ -553,9 +633,9 @@ impl RegionOfInterestTableWidget {
         let rows = Self::rows(plot);
         let current = plot.current_roi();
         let mut edits = Vec::new();
-        // Cell origins per column / row, to draw the grid once the Grid has
-        // laid its cells out.
-        let (mut column_x, mut row_y) = (Vec::new(), Vec::new());
+        // Cell origins per column and section ends per row, to draw the grid
+        // once the Grid has laid its cells out.
+        let (mut column_x, mut row_end) = (Vec::new(), Vec::new());
         let mut header_bottom = 0.0;
         let background = ui.painter().add(egui::Shape::Noop);
         let available = ui.available_height();
@@ -573,7 +653,7 @@ impl RegionOfInterestTableWidget {
         );
         let viewport = frame.shrink(FRAME_WIDTH);
         let mut viewport_ui = ui.new_child(egui::UiBuilder::new().max_rect(viewport));
-        let table = egui::ScrollArea::vertical()
+        egui::ScrollArea::vertical()
             .max_height(viewport.height())
             .auto_shrink([false, false])
             .show(&mut viewport_ui, |ui| {
@@ -587,12 +667,14 @@ impl RegionOfInterestTableWidget {
                         ui.available_width(),
                         extra_header.is_some(),
                     );
+                    // Each Grid row is its cell and the grid line under it.
                     egui::Grid::new("roi_manager_table")
                         .num_columns(Self::HEADERS.len() + usize::from(extra_header.is_some()))
                         .striped(true)
                         .min_col_width(0.0)
+                        .min_row_height(0.0)
+                        .spacing(egui::vec2(gap.x, GRID_LINE_WIDTH))
                         .show(ui, |ui| {
-                            row_y.push(ui.cursor().min.y);
                             for (h, width) in Self::HEADERS.into_iter().zip(widths) {
                                 column_x.push(header_cell(ui, h, width).rect.min.x);
                             }
@@ -602,7 +684,6 @@ impl RegionOfInterestTableWidget {
                             ui.end_row();
                             header_bottom = ui.cursor().min.y;
                             for (index, row) in rows.iter().enumerate() {
-                                row_y.push(ui.cursor().min.y);
                                 let (mut visible, mut name) = (row.visible, row.name.clone());
                                 let changed = row_cell(ui, |ui| {
                                     ui.spacing_mut().item_spacing.x = 2.0;
@@ -671,6 +752,7 @@ impl RegionOfInterestTableWidget {
                                     });
                                 }
                                 ui.end_row();
+                                row_end.push(ui.cursor().min.y);
                             }
                         })
                 })
@@ -680,9 +762,11 @@ impl RegionOfInterestTableWidget {
         let mut shapes = vec![egui::Shape::rect_filled(frame, 0.0, egui::Color32::WHITE)];
         let grid = egui::Stroke::new(1.0, GRID_COLOR);
         let bg = ui.visuals().panel_fill;
-        let rule = (header_bottom - gap.y / 2.0).floor() + 0.5;
-        let header = egui::Rect::from_min_max(viewport.min, egui::pos2(viewport.max.x, rule));
-        // A section's grid line is its last pixel.
+        // A section's grid line, and the header's bottom line, is its last pixel.
+        let last_pixel = |end: f32| (end - GRID_LINE_WIDTH).floor() + GRID_LINE_WIDTH / 2.0;
+        let rule = last_pixel(header_bottom);
+        let header =
+            egui::Rect::from_min_max(viewport.min, egui::pos2(viewport.max.x, header_bottom));
         let separators: Vec<f32> = column_x
             .iter()
             .skip(1)
@@ -696,15 +780,19 @@ impl RegionOfInterestTableWidget {
             frame.min.x..frame.max.x,
         ));
         // Column lines run through the rows only, not the empty viewport.
-        let rows_bottom = table.inner.response.rect.max.y.min(frame.max.y);
+        let rows_bottom = row_end
+            .last()
+            .copied()
+            .unwrap_or(header_bottom)
+            .min(frame.max.y);
         for &x in &separators {
             shapes.push(egui::Shape::line_segment(
                 [egui::pos2(x + 0.5, rule), egui::pos2(x + 0.5, rows_bottom)],
                 grid,
             ));
         }
-        for &y in row_y.iter().skip(1) {
-            let y = (y - gap.y / 2.0).floor() + 0.5;
+        for &end in &row_end {
+            let y = last_pixel(end);
             shapes.push(egui::Shape::line_segment(
                 [egui::pos2(frame.min.x, y), egui::pos2(frame.max.x, y)],
                 grid,
@@ -1555,8 +1643,8 @@ mod tests {
         );
     }
 
-    /// Fusion metrics of silx's table: the 21 px header over rows 30 px apart
-    /// (a 25 px delete button plus its cell margins), so a row's text sits 25 px
+    /// Fusion metrics of silx's table: the header over rows 30 px apart (a
+    /// 25 px delete button plus its cell margins), so a row's text sits 25 px
     /// below the header's.
     #[test]
     fn rows_are_25px_below_the_header_text() {
@@ -1769,12 +1857,18 @@ mod tests {
     }
 
     fn table_shapes_at(width: f32) -> Vec<egui::Shape> {
+        table_shapes_of(width, 1, &egui::Context::default())
+    }
+
+    /// The shapes the table paints for `rois` ROIs in `ctx`'s fonts.
+    fn table_shapes_of(width: f32, rois: usize, ctx: &egui::Context) -> Vec<egui::Shape> {
         let mut plot = test_plot();
-        plot.add_roi(Roi::Rect {
-            x: (1.0, 4.0),
-            y: (2.0, 3.0),
-        });
-        let ctx = egui::Context::default();
+        for _ in 0..rois {
+            plot.add_roi(Roi::Rect {
+                x: (1.0, 4.0),
+                y: (2.0, 3.0),
+            });
+        }
         ctx.set_visuals(crate::widget::palette::fusion_visuals());
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -1945,6 +2039,138 @@ mod tests {
             coordinates < 120.0,
             "Coordinates takes what is left: {coordinates}"
         );
+    }
+
+    /// `QFontMetrics` ascent and descent of the face egui lays text out with,
+    /// each rounded up: egui's Ubuntu-Light (`hhea` 932 and -189 per 1000
+    /// units) and Hack (`hhea` 1901 and -483 per 2048 units), neither flagged
+    /// `USE_TYPO_METRICS`.
+    #[test]
+    fn font_metrics_round_up_the_faces_line_metrics() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for (font, ascent, descent, units_per_em) in [
+                (
+                    egui::TextStyle::Body.resolve(ui.style()),
+                    932.0,
+                    189.0,
+                    1000.0,
+                ),
+                (egui::FontId::monospace(12.0), 1901.0, 483.0, 2048.0),
+            ] {
+                let em = font.size / units_per_em;
+                let metrics = font_metrics(ui.ctx(), &font);
+                assert_eq!(
+                    metrics,
+                    ((ascent * em).ceil(), (descent * em).ceil()),
+                    "{font:?}"
+                );
+                // The face egui puts the baseline with.
+                let laid_out = ui.ctx().fonts_mut(|fonts| {
+                    let face = fonts.fonts.font(&font.family);
+                    face.styled_metrics(1.0, font.size, &Default::default())
+                        .ascent
+                });
+                assert_eq!(metrics.0, laid_out.ceil(), "{font:?}");
+            }
+        });
+    }
+
+    /// The `QHeaderView` section is the host font's `QFontMetrics` height
+    /// between two `PM_HeaderMargin`s, its bottom line on its last pixel; each
+    /// row below is a `PM_HeaderDefaultSectionSizeVertical` section with the
+    /// grid line on its last pixel and the delete button centred in its cell.
+    #[test]
+    fn table_header_and_rows_are_qt_sections_in_the_host_font() {
+        let mut header_heights = Vec::new();
+        for body in [None, Some(egui::FontId::monospace(12.0))] {
+            let ctx = egui::Context::default();
+            if let Some(font) = &body {
+                ctx.all_styles_mut(|s| {
+                    s.text_styles.insert(egui::TextStyle::Body, font.clone());
+                });
+            }
+            let shapes = table_shapes_of(500.0, 2, &ctx);
+            let font = egui::TextStyle::Body.resolve(&ctx.style_of(ctx.theme()));
+            let (ascent, descent) = font_metrics(&ctx, &font);
+            let lines = |color: egui::Color32| {
+                shapes.iter().filter_map(move |s| match s {
+                    egui::Shape::LineSegment { points, stroke }
+                        if stroke.color.r().abs_diff(color.r()) <= 2 =>
+                    {
+                        Some(*points)
+                    }
+                    _ => None,
+                })
+            };
+            let frame = shapes
+                .iter()
+                .find_map(|s| match s {
+                    egui::Shape::Rect(r)
+                        if r.stroke.color == FRAME_COLOR && r.rect.width() > 100.0 =>
+                    {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .expect("table frame");
+            let viewport = frame.shrink(FRAME_WIDTH);
+            let meshes: Vec<egui::Rect> = shapes
+                .iter()
+                .filter_map(|s| match s {
+                    egui::Shape::Mesh(m) if m.texture_id == egui::TextureId::default() => {
+                        Some(m.calc_bounds())
+                    }
+                    _ => None,
+                })
+                .collect();
+            let header = *meshes.iter().find(|b| b.width() > 100.0).expect("header");
+            let header_height = HEADER_MARGIN + ascent + descent + HEADER_MARGIN;
+            assert_eq!(header.min, viewport.min, "{font:?}");
+            assert_eq!(header.height(), header_height, "{font:?}");
+            header_heights.push(header_height);
+            let baseline = shapes
+                .iter()
+                .find_map(|s| match s {
+                    egui::Shape::Text(t) if t.galley.text() == "Kind" => {
+                        let row = t.galley.rows.first()?;
+                        Some(t.pos.y + row.pos.y + row.row.glyphs.first()?.pos.y)
+                    }
+                    _ => None,
+                })
+                .expect("Kind header text");
+            assert_eq!(baseline, header.min.y + HEADER_MARGIN + ascent, "{font:?}");
+            let rows_start = header.max.y;
+            let rule: Vec<f32> = lines(egui::Color32::from_gray(171))
+                .filter(|p| p[0].y == p[1].y)
+                .map(|p| p[0].y)
+                .collect();
+            assert_eq!(rule, [rows_start - GRID_LINE_WIDTH / 2.0], "{font:?}");
+            let ends = [rows_start + ROW_SECTION, rows_start + 2.0 * ROW_SECTION];
+            let row_lines: Vec<f32> = lines(GRID_COLOR)
+                .filter(|p| p[0].y == p[1].y)
+                .map(|p| p[0].y)
+                .collect();
+            assert_eq!(
+                row_lines,
+                ends.map(|end| end - GRID_LINE_WIDTH / 2.0),
+                "{font:?}"
+            );
+            for p in lines(GRID_COLOR).filter(|p| p[0].x == p[1].x) {
+                assert_eq!((p[0].y, p[1].y), (rule[0], ends[1]), "{font:?}");
+            }
+            let mut buttons: Vec<egui::Rect> = meshes
+                .into_iter()
+                .filter(|b| (10.0..30.0).contains(&b.width()))
+                .collect();
+            buttons.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
+            assert_eq!(buttons.len(), 2, "{font:?}");
+            for (button, start) in buttons.iter().zip([rows_start, ends[0]]) {
+                let cell = ROW_SECTION - GRID_LINE_WIDTH;
+                assert_eq!(button.min.y - start, (cell - button.height()) / 2.0);
+            }
+        }
+        assert_ne!(header_heights[0], header_heights[1], "{header_heights:?}");
     }
 
     /// silx's ROI dock is 325 px wide (`plotInteractiveImageROI.py` in a
