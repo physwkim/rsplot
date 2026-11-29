@@ -14,6 +14,14 @@ use crate::widget::qt_color::{Hsv, gradient, groove_color, over};
 
 /// silx `RangeSlider._SLIDER_WIDTH`: width of one handle, in pixels.
 const SLIDER_WIDTH: i32 = 10;
+/// The buttons whose being down makes `QMouseEvent::buttons` more than the
+/// left one.
+const OTHER_BUTTONS: [egui::PointerButton; 4] = [
+    egui::PointerButton::Secondary,
+    egui::PointerButton::Middle,
+    egui::PointerButton::Extra1,
+    egui::PointerButton::Extra2,
+];
 /// silx `setMinimumSize` / `setMaximumHeight`.
 const MIN_WIDTH: i32 = 50;
 const HEIGHT: i32 = 20;
@@ -484,14 +492,26 @@ impl RangeSlider {
         if enabled {
             // In event order: silx moves a handle in `mouseMoveEvent` only,
             // never on the press, and the release ends the drag.
-            for event in ui.input(|i| i.events.clone()) {
+            let events = ui.input(|i| i.events.clone());
+            // Whether each other button is down: what its first event of this
+            // pass changes, else what it is now.
+            let mut others = OTHER_BUTTONS.map(|other| {
+                let first = events.iter().find_map(|event| match event {
+                    egui::Event::PointerButton {
+                        button, pressed, ..
+                    } if *button == other => Some(!pressed),
+                    _ => None,
+                });
+                first.unwrap_or_else(|| ui.input(|i| i.pointer.button_down(other)))
+            });
+            for event in events {
                 match event {
                     egui::Event::PointerButton {
                         pos,
                         button: egui::PointerButton::Primary,
                         pressed: true,
                         ..
-                    } if response.hover_pos().is_some() => {
+                    } if response.hover_pos().is_some() && others == [false; 4] => {
                         let picked = self.handle_at(local_x(pos));
                         self.moving = picked;
                         self.focus = picked;
@@ -505,6 +525,13 @@ impl RangeSlider {
                         pressed: false,
                         ..
                     } => self.moving = None,
+                    egui::Event::PointerButton {
+                        button, pressed, ..
+                    } => {
+                        if let Some(at) = OTHER_BUTTONS.iter().position(|&b| b == button) {
+                            others[at] = pressed;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1132,6 +1159,46 @@ mod tests {
         h.event(egui::Event::PointerMoved(pos2(120.0, 40.0)));
         h.event(button(120.0, false));
         h.event(egui::Event::PointerMoved(pos2(60.0, 40.0)));
+        h.run();
+        let want = s.borrow().x_to_position(115);
+        assert_eq!(s.borrow().second_position(), want);
+    }
+
+    /// silx `mousePressEvent` picks a handle only when `event.buttons()` is the
+    /// left button alone (`RangeSlider.py:469`).
+    #[test]
+    fn a_press_while_another_button_is_held_is_ignored() {
+        use egui::PointerButton::{Middle, Primary, Secondary};
+        let other = |button, pressed| egui::Event::PointerButton {
+            pos: pos2(190.0, 40.0),
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for held in [Secondary, Middle] {
+            // The other button goes down a frame earlier, and in the same one.
+            for apart in [true, false] {
+                let (s, mut h) = harness(slider(0.0, 189.0));
+                h.event(egui::Event::PointerMoved(pos2(190.0, 40.0)));
+                h.event(other(held, true));
+                if apart {
+                    h.run();
+                }
+                h.event(other(Primary, true));
+                h.run();
+                h.event(egui::Event::PointerMoved(pos2(120.0, 40.0)));
+                h.run();
+                assert_eq!(s.borrow().positions(), (0, 189), "{held:?} {apart}");
+            }
+        }
+        // Released again before the left press, it counts no more.
+        let (s, mut h) = harness(slider(0.0, 189.0));
+        h.event(egui::Event::PointerMoved(pos2(190.0, 40.0)));
+        h.event(other(Secondary, true));
+        h.event(other(Secondary, false));
+        h.event(other(Primary, true));
+        h.run();
+        h.event(egui::Event::PointerMoved(pos2(120.0, 40.0)));
         h.run();
         let want = s.borrow().x_to_position(115);
         assert_eq!(s.borrow().second_position(), want);

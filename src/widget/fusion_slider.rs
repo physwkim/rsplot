@@ -258,6 +258,32 @@ impl<'a, N: Numeric> FusionSlider<'a, N> {
     }
 }
 
+/// Whether Fusion outlines `response`: `State_HasFocus` with
+/// `State_KeyboardFocusChange` (qfusionstyle.cpp:2349-2350), which Tab and
+/// Backtab set and every other focus change clears
+/// (qapplication.cpp:1527-1533). Call it on every pass the widget is drawn.
+fn keyboard_focus(ui: &Ui, response: &Response) -> bool {
+    let pass = ui.ctx().cumulative_pass_nr();
+    // egui hands Shift+Tab's focus over one pass after the key.
+    let tab_id = egui::Id::new("fusion tab pass");
+    if ui.input(|i| i.key_pressed(egui::Key::Tab)) {
+        ui.data_mut(|d| d.insert_temp(tab_id, pass));
+    }
+    if !response.has_focus() {
+        return false;
+    }
+    let tabbed = ui
+        .data(|d| d.get_temp::<u64>(tab_id))
+        .is_some_and(|at| pass <= at + 1);
+    let flag = response.id.with("keyboard focus");
+    if tabbed {
+        ui.data_mut(|d| d.insert_temp(flag, true));
+    } else if response.gained_focus() {
+        ui.data_mut(|d| d.insert_temp(flag, false));
+    }
+    ui.data(|d| d.get_temp(flag)).unwrap_or(false)
+}
+
 /// The mouse press a slider is following (`pressedControl`).
 #[derive(Clone, Copy)]
 enum Press {
@@ -343,16 +369,11 @@ impl<N: Numeric> Widget for FusionSlider<'_, N> {
             vertical: self.vertical,
         };
         let press_id = response.id.with("press");
-        // Set while the focus came from a click.
-        let clicked_id = response.id.with("click focus");
         if let Some(p) = response.interact_pointer_pos() {
             let mut press = match ui.data(|d| d.get_temp::<Press>(press_id)) {
                 Some(press) => press,
                 None => {
-                    if !response.has_focus() {
-                        response.request_focus();
-                        ui.data_mut(|d| d.insert_temp(clicked_id, true));
-                    }
+                    response.request_focus();
                     // A drag is only reported past the click threshold.
                     let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(p);
                     let (press, value) = self.press(ui, origin, &frame, len, cross);
@@ -427,9 +448,7 @@ impl<N: Numeric> Widget for FusionSlider<'_, N> {
             }
             ui.data_mut(|d| d.insert_temp(wheel_id, wheel));
         }
-        if !response.has_focus() {
-            ui.data_mut(|d| d.remove::<bool>(clicked_id));
-        }
+        let keyboard_focus = keyboard_focus(ui, &response);
         if response.has_focus() {
             let arrows = egui::EventFilter {
                 horizontal_arrows: true,
@@ -484,16 +503,7 @@ impl<N: Numeric> Widget for FusionSlider<'_, N> {
                 .tick_interval
                 .map(|i| tick_offsets(len, hi - lo, i))
                 .unwrap_or_default();
-            paint(
-                ui,
-                &frame,
-                len,
-                cross,
-                frac,
-                &ticks,
-                // Fusion outlines only a focus that came from the keyboard.
-                response.has_focus() && !ui.data(|d| d.get_temp(clicked_id).unwrap_or(false)),
-            );
+            paint(ui, &frame, len, cross, frac, &ticks, keyboard_focus);
         }
         response
     }
@@ -1332,6 +1342,42 @@ mod tests {
         h.key_press(egui::Key::Tab);
         h.run_steps(2);
         assert_ne!(h.render().expect("render"), plain, "keyboard focus");
+    }
+
+    /// `State_KeyboardFocusChange` follows how the focus last moved
+    /// (qapplication.cpp:1527-1533): only Tab, Backtab and shortcuts set it, so
+    /// a focus the program gives draws no outline.
+    #[test]
+    fn only_a_focus_from_the_keyboard_is_outlined() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, state: &mut (i32, i32, bool)| {
+                let first = ui.add(FusionSlider::new(&mut state.0, 0..=99).name("first"));
+                ui.add(FusionSlider::new(&mut state.1, 0..=99).name("second"));
+                if std::mem::take(&mut state.2) {
+                    first.request_focus();
+                }
+            },
+            (10, 10, false),
+        );
+        h.ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        h.run();
+        let plain = h.render().expect("headless wgpu render");
+
+        h.state_mut().2 = true;
+        h.run_steps(3);
+        assert!(h.get_by_label("first").is_focused());
+        assert!(h.render().expect("render") == plain, "program focus");
+
+        for (modifiers, name) in [
+            (egui::Modifiers::NONE, "second"),
+            (egui::Modifiers::SHIFT, "first"),
+        ] {
+            h.key_press_modifiers(modifiers, egui::Key::Tab);
+            h.run_steps(3);
+            assert!(h.get_by_label(name).is_focused(), "{name}");
+            assert!(h.render().expect("render") != plain, "Tab to {name}");
+        }
     }
 
     /// Measured: the widget is 15 high without ticks (groove y=4, handle y=0)
