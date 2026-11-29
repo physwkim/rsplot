@@ -41,7 +41,7 @@ use egui_wgpu::RenderState;
 use crate::core::backend::ItemHandle;
 use crate::core::colormap::{Colormap, ColormapName};
 use crate::core::plot::PlotId;
-use crate::widget::form::{IntValidator, LineEditSpec, committed_line_edit};
+use crate::widget::form::{IntValidator, LineEditSpec, SpinSpec, committed_line_edit, spin_box_by};
 use crate::widget::fusion_slider::{self, FusionSlider};
 use crate::widget::high_level::Plot2D;
 use crate::widget::icons;
@@ -871,22 +871,51 @@ fn browser_row(
     let menu =
         egui::Popup::menu(&arrow).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
     menu.show(|ui| {
-        ui.horizontal(|ui| {
-            ui.label("FPS:")
-                .on_hover_text("Display speed in frames per second");
-            ui.add(egui::DragValue::new(&mut play.fps).range(1..=1_000_000))
-                .on_hover_text("Display speed in frames per second");
-        });
-        ui.horizontal(|ui| {
-            ui.label("Step:")
-                .on_hover_text("Step between displayed frames");
-            ui.add(egui::DragValue::new(&mut play.step).range(1..=1_000_000))
-                .on_hover_text("Step between displayed frames");
-        });
+        play_option(
+            ui,
+            &mut play.fps,
+            ("FPS:", "Display speed in frames per second"),
+            ("Increase FPS", "Decrease FPS"),
+        );
+        play_option(
+            ui,
+            &mut play.step,
+            ("Step:", "Step between displayed frames"),
+            ("Increase step", "Decrease step"),
+        );
     });
     ui.spacing_mut().item_spacing.x = caller_spacing;
     ui.style_mut().text_styles = caller_styles;
     action
+}
+
+/// silx `_SliderPlayWidgetAction`: a caption and a `QSpinBox` over
+/// 1..1000000 (`FrameBrowser.py:240-249`).
+fn play_option(
+    ui: &mut egui::Ui,
+    value: &mut u32,
+    (caption, tooltip): (&str, &str),
+    (up_label, down_label): (&str, &str),
+) {
+    ui.horizontal(|ui| {
+        let caption = ui.label(caption).on_hover_text(tooltip).id;
+        let spec = SpinSpec {
+            range: 1..=1_000_000,
+            decimals: None,
+            step: |v: u32, up| {
+                if up {
+                    v.saturating_add(1)
+                } else {
+                    v.saturating_sub(1)
+                }
+            },
+            caption,
+            tooltip,
+            up_label,
+            down_label,
+        };
+        spin_box_by(ui, value, &spec);
+    });
 }
 
 /// The height of the browser row: the index `QLineEdit`, F + 8 high, is its
@@ -2289,6 +2318,34 @@ mod tests {
         h.get_by_label("outside").click();
         h.run();
         assert!(h.query_by_label("FPS:").is_none(), "after a click outside");
+    }
+
+    /// silx `_SliderPlayWidgetAction`: a `QSpinBox` of range 1..1000000
+    /// (`FrameBrowser.py:240-242`), stepped by its arrows.
+    #[test]
+    fn the_play_options_are_spin_boxes_stepped_by_their_arrows() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, play: &mut PlayState| {
+                let _ = navigation_toolbar_ui(ui, 0, 3, play);
+                ui.add_space(200.0);
+            },
+            PlayState::default(),
+        );
+        h.run();
+        h.get_by_label("Play options").click();
+        h.run();
+        for (arrow, want) in [
+            ("Increase FPS", (11, 1)),
+            ("Decrease FPS", (10, 1)),
+            // The range stops at 1.
+            ("Decrease step", (10, 1)),
+            ("Increase step", (10, 2)),
+        ] {
+            h.get_by_label(arrow).click();
+            h.run();
+            assert_eq!((h.state().fps, h.state().step), want, "{arrow}");
+        }
     }
 
     #[test]
