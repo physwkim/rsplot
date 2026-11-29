@@ -18,7 +18,7 @@ use crate::core::backend::{ImageSpec, ItemHandle};
 use crate::core::colormap::{Colormap, ColormapName};
 use crate::core::plot::PlotId;
 use crate::widget::colormap_dialog::ColormapSource;
-use crate::widget::form::{body_line_edit_height, body_text_font};
+use crate::widget::form::{LineEditSpec, body_line_edit_height, body_text_font, line_edit_with};
 use crate::widget::high_level::{Plot2D, PlotDataError, ToolbarResponse};
 use crate::widget::icons;
 use crate::widget::plot_widget::PlotResponse;
@@ -321,9 +321,19 @@ fn data_amplitude_range(data: &[(f32, f32)]) -> Option<(f32, f32)> {
     Some(range.unwrap_or((f32::NAN, f32::NAN)))
 }
 
+/// A dialog's `FloatEdit` over `text`, at its size hint.
+pub(crate) fn float_field(ui: &mut egui::Ui, salt: &str, text: &mut String) -> egui::Response {
+    let id = ui.make_persistent_id(salt);
+    let spec = LineEditSpec {
+        size: Some(float_edit_size(ui)),
+        ..LineEditSpec::FLOAT_EDIT
+    };
+    line_edit_with(ui, id, text, spec)
+}
+
 /// `QLineEdit::sizeHint` of a silx `FloatEdit` (qlineedit.cpp:664-669): 17
 /// 'x' advances and the 2 px horizontal margins, inside a 1 px frame.
-pub(crate) fn float_edit_size(ui: &egui::Ui) -> egui::Vec2 {
+fn float_edit_size(ui: &egui::Ui) -> egui::Vec2 {
     let font = body_text_font(ui);
     let x = qt_font_metrics::horizontal_advance(ui.ctx(), &font, "x");
     egui::vec2(17.0 * x + 6.0, body_line_edit_height(ui))
@@ -451,11 +461,11 @@ impl AmplitudeRangeDialog {
                 egui::Grid::new("amplitude_range_dialog").show(ui, |ui| {
                     ui.label("Displayed Max.:");
                     let before = self.max_text.clone();
-                    let edit = ui.fusion_enabled(
-                        !self.autoscale,
-                        egui::TextEdit::singleline(&mut self.max_text)
-                            .horizontal_align(egui::Align::Max),
-                    );
+                    let edit = ui
+                        .fusion_enabled_ui(!self.autoscale, |ui| {
+                            float_field(ui, "max", &mut self.max_text)
+                        })
+                        .inner;
                     if edit.lost_focus() {
                         if Self::acceptable(&self.max_text, MAX_BOTTOM) {
                             changed = true;
@@ -475,10 +485,7 @@ impl AmplitudeRangeDialog {
 
                     ui.label("Displayed delta (log10 unit):");
                     let before = self.delta_text.clone();
-                    let edit = ui.add(
-                        egui::TextEdit::singleline(&mut self.delta_text)
-                            .horizontal_align(egui::Align::Max),
-                    );
+                    let edit = float_field(ui, "delta", &mut self.delta_text);
                     if edit.lost_focus() {
                         if Self::acceptable(&self.delta_text, DELTA_BOTTOM) {
                             changed = true;
@@ -1350,6 +1357,41 @@ mod tests {
         d.max_text = "9".into();
         assert_eq!(d.reject(), (None, 2.0));
         assert_eq!((d.autoscale, d.max_text.as_str()), (true, "5"));
+    }
+
+    /// Both fields are silx's `FloatEdit` (ComplexImageView.py:75-90).
+    #[test]
+    fn range_dialog_fields_are_float_edit_boxes() {
+        use egui_kittest::kittest::Queryable;
+        let Ok(noto) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+            eprintln!("Noto Sans is not installed; skipped");
+            return;
+        };
+        let mut d = AmplitudeRangeDialog::new(Some((0.5, 5.0)), (None, 2.0));
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            d.show(ui.ctx());
+        });
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data.insert(
+            "noto".into(),
+            std::sync::Arc::new(egui::FontData::from_owned(noto)),
+        );
+        defs.families
+            .get_mut(&egui::FontFamily::Proportional)
+            .unwrap()
+            .insert(0, "noto".into());
+        h.ctx.set_fonts(defs);
+        h.ctx.global_style_mut(|s| {
+            for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
+                s.text_styles.get_mut(&style).unwrap().size = 12.0;
+            }
+        });
+        h.run();
+        let sizes: Vec<egui::Vec2> = h
+            .get_all_by_role(egui::accesskit::Role::TextInput)
+            .map(|n| n.rect().size())
+            .collect();
+        assert_eq!(sizes, [egui::vec2(108.0, 25.0); 2]);
     }
 
     #[test]

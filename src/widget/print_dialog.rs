@@ -11,8 +11,7 @@
 //! [`PlotWidget`](crate::PlotWidget) performs the print / save (the same
 //! single-owner pattern as the plot context menu and the colorbar drag).
 
-use crate::widget::complex_image_view::float_edit_size;
-use crate::widget::form::{LineEditSpec, line_edit_with};
+use crate::widget::complex_image_view::float_field;
 use crate::widget::palette::FusionEnabled;
 use egui::{Rect, pos2, vec2};
 
@@ -396,12 +395,7 @@ impl PrintGeometryDialog {
             ] {
                 for (label, text) in row {
                     ui.label(label);
-                    let id = ui.make_persistent_id(label);
-                    let spec = LineEditSpec {
-                        size: Some(float_edit_size(ui)),
-                        ..LineEditSpec::FLOAT_EDIT
-                    };
-                    line_edit_with(ui, id, text, spec);
+                    float_field(ui, label, text);
                 }
                 ui.end_row();
             }
