@@ -689,9 +689,10 @@ impl RegionOfInterestTableWidget {
         let rows = Self::rows(plot);
         let current = plot.current_roi();
         let mut edits = Vec::new();
-        // Cell origins per column and section ends per row, to draw the grid
-        // once the Grid has laid its cells out.
+        // Cell origins per column, the last column's section end and section
+        // ends per row, to draw the grid once the Grid has laid its cells out.
         let (mut column_x, mut row_end) = (Vec::new(), Vec::new());
+        let mut sections_end = 0.0;
         let mut header_bottom = 0.0;
         let background = ui.painter().add(egui::Shape::Noop);
         let available = ui.available_height();
@@ -724,7 +725,7 @@ impl RegionOfInterestTableWidget {
                         extra_header.is_some(),
                     );
                     // Each Grid row is its cell and the grid line under it.
-                    egui::Grid::new("roi_manager_table")
+                    let table = egui::Grid::new("roi_manager_table")
                         .num_columns(Self::HEADERS.len() + usize::from(extra_header.is_some()))
                         .min_col_width(0.0)
                         .min_row_height(0.0)
@@ -813,11 +814,11 @@ impl RegionOfInterestTableWidget {
                                 ui.end_row();
                                 row_end.push(ui.cursor().min.y);
                             }
-                        })
-                })
-                .inner
+                        });
+                    sections_end = table.response.rect.max.x + gap.x / 2.0;
+                });
             });
-        // Qt `QTableView`: white viewport, a line between cells, a frame.
+        // Qt `QTableView`: white viewport, a line after each section, a frame.
         let mut shapes = vec![egui::Shape::rect_filled(frame, 0.0, egui::Color32::WHITE)];
         let grid = egui::Stroke::new(1.0, GRID_COLOR);
         let bg = ui.visuals().panel_fill;
@@ -838,14 +839,15 @@ impl RegionOfInterestTableWidget {
             rule,
             frame.min.x..frame.max.x,
         ));
-        // Column lines run through the rows only, below the header's bottom
-        // line and not into the empty viewport.
+        // Column lines, the last section's included, run through the rows
+        // only, below the header's bottom line and not into the empty viewport.
         let rows_bottom = row_end
             .last()
             .copied()
             .unwrap_or(header_bottom)
             .min(frame.max.y);
-        for &x in &separators {
+        let last_line = sections_end.floor() - GRID_LINE_WIDTH;
+        for &x in separators.iter().chain([&last_line]) {
             shapes.push(egui::Shape::line_segment(
                 [
                     egui::pos2(x + 0.5, header_bottom),
@@ -1660,21 +1662,26 @@ mod tests {
             .expect("header section");
         assert_eq!(header.min, viewport.min, "{header:?}");
         assert_eq!(header.max.x, viewport.max.x, "{header:?}");
-        // The last section, the delete column, ends at the viewport's edge.
-        let last_separator = shapes
+        // The last section, the delete column, ends at the viewport's edge,
+        // its grid line on the viewport's last pixel.
+        let mut columns: Vec<f32> = shapes
             .iter()
             .filter_map(|s| match s {
                 egui::Shape::LineSegment { points, stroke }
                     if stroke.color == GRID_COLOR && points[0].x == points[1].x =>
                 {
-                    Some(points[0].x)
+                    Some(points[0].x + 0.5)
                 }
                 _ => None,
             })
-            .fold(f32::MIN, f32::max);
+            .collect();
+        columns.sort_by(f32::total_cmp);
         assert_eq!(
-            last_separator + 0.5,
-            viewport.max.x - RegionOfInterestTableWidget::BUTTON_SECTION
+            columns[columns.len() - 2..],
+            [
+                viewport.max.x - RegionOfInterestTableWidget::BUTTON_SECTION,
+                viewport.max.x
+            ]
         );
     }
 
@@ -1977,7 +1984,7 @@ mod tests {
                 _ => {}
             }
         }
-        assert_eq!(vertical, 4, "one line between each of the five columns");
+        assert_eq!(vertical, 5, "one line after each of the five columns");
         assert!(horizontal >= 1, "a line under the header row");
         assert_eq!(frame, 1);
     }
@@ -2076,7 +2083,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(xs.len(), 4);
+        assert_eq!(xs.len(), 5);
         let frame = shapes
             .iter()
             .find_map(|s| match s {
@@ -2092,7 +2099,7 @@ mod tests {
         let edit = xs[1] - xs[0];
         let kind = xs[2] - xs[1];
         let coordinates = xs[3] - xs[2];
-        let delete = viewport.max.x - (xs[3] + 0.5);
+        let delete = xs[4] - xs[3];
         assert_eq!(
             (label.round(), edit.round(), delete.round()),
             (100.0, 38.0, 38.0)
@@ -2231,10 +2238,12 @@ mod tests {
                 .collect();
             buttons.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
             assert_eq!(buttons.len(), 2, "{font:?}");
-            let delete_section = lines(GRID_COLOR)
+            let mut columns: Vec<f32> = lines(GRID_COLOR)
                 .filter(|p| p[0].x == p[1].x)
                 .map(|p| p[0].x + GRID_LINE_WIDTH / 2.0)
-                .fold(f32::MIN, f32::max);
+                .collect();
+            columns.sort_by(f32::total_cmp);
+            let delete_section = columns[columns.len() - 2];
             for (gradient, start) in buttons.iter().zip([rows_start, ends[0]]) {
                 // The gradient fills the button inside its 1 px outline.
                 let button = gradient.expand(1.0);
@@ -2306,7 +2315,7 @@ mod tests {
             .collect();
         assert_eq!(broken, [], "header bottom line {rule}");
         let columns = viewport.filter(|&x| gray(x, rule + 1) < 250).count();
-        assert_eq!(columns, RegionOfInterestTableWidget::HEADERS.len() - 1);
+        assert_eq!(columns, RegionOfInterestTableWidget::HEADERS.len());
     }
 
     /// silx's table leaves `alternatingRowColors` off, so every row lies on
@@ -2411,14 +2420,10 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(xs.len(), 4);
+        assert_eq!(xs.len(), 5);
         // A section ends after its grid line, the pixel centred on `xs[i]`.
         let viewport = frame.shrink(FRAME_WIDTH);
-        let (label, edit, delete) = (
-            xs[0] + 0.5 - viewport.min.x,
-            xs[1] - xs[0],
-            viewport.max.x - (xs[3] + 0.5),
-        );
+        let (label, edit, delete) = (xs[0] + 0.5 - viewport.min.x, xs[1] - xs[0], xs[4] - xs[3]);
         assert_eq!(
             (label.round(), edit.round(), delete.round()),
             (100.0, 38.0, 38.0)
