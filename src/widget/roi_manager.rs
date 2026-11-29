@@ -704,7 +704,6 @@ impl RegionOfInterestTableWidget {
                     // Each Grid row is its cell and the grid line under it.
                     egui::Grid::new("roi_manager_table")
                         .num_columns(Self::HEADERS.len() + usize::from(extra_header.is_some()))
-                        .striped(true)
                         .min_col_width(0.0)
                         .min_row_height(0.0)
                         .spacing(egui::vec2(gap.x, GRID_LINE_WIDTH))
@@ -2205,6 +2204,40 @@ mod tests {
             }
         }
         assert_ne!(header_heights[0], header_heights[1], "{header_heights:?}");
+    }
+
+    /// silx's table leaves `alternatingRowColors` off, so every row lies on
+    /// the white (`QPalette::Base`) viewport.
+    #[test]
+    fn table_rows_lie_on_the_white_viewport() {
+        let shapes = table_shapes_of(500.0, 3, &egui::Context::default());
+        let header = shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Mesh(m)
+                    if m.texture_id == egui::TextureId::default()
+                        && m.calc_bounds().width() > 100.0 =>
+                {
+                    Some(m.calc_bounds())
+                }
+                _ => None,
+            })
+            .expect("header section");
+        let rows = header.with_min_y(header.max.y).with_max_y(f32::INFINITY);
+        let fills: Vec<_> = shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r)
+                    if r.fill.a() > 0
+                        && r.fill != egui::Color32::WHITE
+                        && r.rect.intersects(rows) =>
+                {
+                    Some((r.rect, r.fill))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fills, [], "fills over the rows");
     }
 
     /// silx's ROI dock is 325 px wide (`plotInteractiveImageROI.py` in a
