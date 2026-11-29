@@ -20,6 +20,8 @@
 //! path. System-printer submission stays with the separate
 //! [`crate::widget::print_dialog::PrintDialog`] (silx `PrintAction`).
 
+use std::sync::Arc;
+
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 
 use crate::widget::detached::{DetachedWindow, show_detached};
@@ -28,7 +30,9 @@ use crate::widget::palette::FusionEnabled;
 use crate::widget::print_dialog::{PrintGeometry, print_view_box};
 use crate::widget::qt_font_metrics::{text_font, text_width};
 
-/// Comment-text alignment under a page item (silx `commentPosition`).
+/// Comment-text alignment under a page item (silx `commentPosition`). An
+/// image added at its own size ([`PrintPreview::add_image`]) knows only left
+/// and centred, as silx `addPixmap`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum CommentPosition {
     /// Left-aligned under the item.
@@ -36,7 +40,7 @@ pub enum CommentPosition {
     /// Centered under the item (silx default).
     #[default]
     Center,
-    /// Right-aligned under the item.
+    /// Right-aligned under a plot snapshot; centred under an image.
     Right,
 }
 
@@ -61,14 +65,16 @@ impl PagePreset {
         }
     }
 
-    /// Page size in pixels at 96 dpi, portrait or landscape.
+    /// Page size in pixels at 96 dpi, portrait or landscape: Qt's size in
+    /// points scaled and floored (`QPageSize::sizePixels`, qpagesize.cpp:542).
     pub fn size_px(self, landscape: bool) -> (u32, u32) {
         let (w, h) = match self {
-            Self::A3 => (1123, 1587),
-            Self::A4 => (794, 1123),
-            Self::Letter => (816, 1056),
-            Self::Legal => (816, 1344),
+            Self::A3 => (842, 1191),
+            Self::A4 => (595, 842),
+            Self::Letter => (612, 792),
+            Self::Legal => (612, 1008),
         };
+        let (w, h) = (w * 96 / 72, h * 96 / 72);
         if landscape { (h, w) } else { (w, h) }
     }
 }
@@ -78,9 +84,11 @@ const MIN_ITEM_SIZE: f32 = 16.0;
 /// Side length of the bottom-right resize handle, in page units (silx 40px).
 const RESIZE_HANDLE: f32 = 40.0;
 /// A4 portrait at 96 dpi — the default page (silx uses the live `QPrinter` page).
-const DEFAULT_PAGE: Vec2 = vec2(794.0, 1123.0);
+const DEFAULT_PAGE: Vec2 = vec2(793.0, 1122.0);
 /// Height of silx's `QStatusBar`.
 const STATUS_BAR: f32 = 22.0;
+/// Fusion's `QSizeGrip`: 13 px and `CT_SizeGrip`'s 4.
+const SIZE_GRIP: f32 = 17.0;
 /// The area silx `_updatePrinter` fits the page in: the viewport of a
 /// `QGraphicsView` not laid out yet (640x480 less its frame and scroll bar
 /// reserve, 624x464), less `fitInView`'s 2 px margin on each side.
@@ -140,6 +148,58 @@ fn page_outline(page: Rect, scale: f32) -> egui::Shape {
         mesh.add_colored_rect(side, color);
     }
     mesh.into()
+}
+
+/// `qt_graphicsItem_highlightSelected` (qgraphicsitem.cpp:7499) along the
+/// screen rectangle `r`: a cosmetic white pen, then the black window-text pen
+/// dashed 4 on 2 off, the dashes running clockwise from the top left corner.
+fn selection_outline(r: Rect, pixels_per_point: f32) -> egui::Shape {
+    let px = |v: f32| (v * pixels_per_point).floor() as i32;
+    let (x0, y0, x1, y1) = (px(r.min.x), px(r.min.y), px(r.max.x), px(r.max.y));
+    let sides = (x0..x1)
+        .map(|x| (x, y0))
+        .chain((y0..y1).map(|y| (x1, y)))
+        .chain((x0 + 1..=x1).rev().map(|x| (x, y1)))
+        .chain((y0 + 1..=y1).rev().map(|y| (x0, y)));
+    let mut mesh = egui::Mesh::default();
+    for (at, (x, y)) in sides.enumerate() {
+        let color = if at % 6 < 4 {
+            Color32::BLACK
+        } else {
+            Color32::WHITE
+        };
+        let min = pos2(x as f32, y as f32) / pixels_per_point;
+        let pixel = Rect::from_min_size(min, Vec2::splat(1.0 / pixels_per_point));
+        mesh.add_colored_rect(pixel, color);
+    }
+    mesh.into()
+}
+
+/// A `QSizeGrip` filling `rect`, the bottom right corner of a window: Fusion's
+/// `CE_SizeGrip` dots (qfusionstyle.cpp:909), and a drag resizes the window.
+fn size_grip(ui: &egui::Ui, rect: Rect) {
+    let resp = ui
+        .interact(rect, ui.id().with("size_grip"), egui::Sense::drag())
+        .on_hover_and_drag_cursor(egui::CursorIcon::ResizeNwSe);
+    // An embedded viewport has no window of its own to resize.
+    if resp.drag_started() && !ui.ctx().embed_viewports() {
+        let direction = egui::ResizeDirection::SouthEast;
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+    }
+    let mut mesh = egui::Mesh::default();
+    let centre = rect.min + Vec2::splat((SIZE_GRIP / 2.0).floor());
+    let steps = || (-6i8..12).step_by(3);
+    for (i, j) in steps().flat_map(|i| steps().map(move |j| (i, j))) {
+        if i > -j {
+            let at = centre + vec2(i.into(), j.into());
+            let light = Rect::from_min_size(at, Vec2::splat(2.0));
+            mesh.add_colored_rect(light, Color32::from_white_alpha(90));
+            let dark = Rect::from_min_size(at, Vec2::splat(1.0));
+            mesh.add_colored_rect(dark, Color32::from_black_alpha(60));
+        }
+    }
+    ui.painter().with_clip_rect(rect).add(mesh);
 }
 
 /// `geometry`'s view box on `page` for an image of pixel size `img`.
@@ -252,31 +312,70 @@ fn text_block_width(ctx: &egui::Context, text: &str) -> f32 {
         .fold(0.0, f32::max)
 }
 
+/// Stretch a laid-out line horizontally by `factor`.
+fn stretch_galley(galley: &mut Arc<egui::Galley>, factor: f32) {
+    let galley = Arc::make_mut(galley);
+    let stretch = |r: &mut Rect| {
+        r.min.x *= factor;
+        r.max.x *= factor;
+    };
+    for placed in &mut galley.rows {
+        placed.pos.x *= factor;
+        let row = Arc::make_mut(&mut placed.row);
+        row.size.x *= factor;
+        stretch(&mut row.visuals.mesh_bounds);
+        for v in &mut row.visuals.mesh.vertices {
+            v.pos.x *= factor;
+        }
+    }
+    stretch(&mut galley.rect);
+    stretch(&mut galley.mesh_bounds);
+}
+
+/// `QTextLine::ascent` of the 12 px font, in Qt's 26.6 fixed point. Qt scales
+/// this layout with the view, while egui rounds the ascent at the scaled size.
+fn text_ascent(painter: &egui::Painter) -> f32 {
+    let font = text_font(painter.ctx(), &egui::FontId::proportional(TEXT_PX));
+    let galley = painter.layout_no_wrap("X".to_owned(), font, Color32::BLACK);
+    (galley.rows[0].glyphs[0].font_ascent * 64.0).floor() / 64.0
+}
+
 /// Paint `text` in page units: its block's top-left corner at `at`, `scale`
-/// times 12 px, on a view zoomed by `view_scale`, lines aligned by `align`
-/// (0 left, 1 right). Returns the block's size in page units.
+/// times 12 px along each axis, on a view zoomed by `view_scale`, lines
+/// aligned by `align` (0 left, 1 right). Returns the block's size in page
+/// units.
 fn paint_page_text(
     painter: &egui::Painter,
     to_screen: impl Fn(Pos2) -> Pos2,
-    (at, scale, view_scale): (Pos2, f32, f32),
+    (at, scale, view_scale): (Pos2, Vec2, f32),
     text: &str,
     align: f32,
 ) -> Vec2 {
     let ctx = painter.ctx();
     let font = text_font(
         ctx,
-        &egui::FontId::proportional(TEXT_PX * scale * view_scale),
+        &egui::FontId::proportional(TEXT_PX * scale.y * view_scale),
     );
+    let stretch = scale.x / scale.y;
+    let ascent = text_ascent(painter) * scale.y * view_scale;
     let lines: Vec<_> = text
         .lines()
-        .map(|line| painter.layout_no_wrap(line.to_owned(), font.clone(), Color32::BLACK))
+        .map(|line| {
+            let mut galley = painter.layout_no_wrap(line.to_owned(), font.clone(), Color32::BLACK);
+            if (stretch - 1.0).abs() > 1e-3 {
+                stretch_galley(&mut galley, stretch);
+            }
+            galley
+        })
         .collect();
     let width = lines.iter().map(|g| g.size().x).fold(0.0, f32::max);
     let mut y = 0.0;
     for galley in lines {
         let x = (width - galley.size().x) * align;
         let height = galley.size().y;
-        painter.galley(to_screen(at) + vec2(x, y), galley, Color32::BLACK);
+        let glyph = galley.rows.first().and_then(|r| r.glyphs.first());
+        let shift = glyph.map_or(0.0, |g| ascent - g.pos.y);
+        painter.galley(to_screen(at) + vec2(x, y + shift), galley, Color32::BLACK);
         y += height;
     }
     vec2(width, y) / view_scale
@@ -288,6 +387,10 @@ struct PageItem {
     orig: Vec2,
     /// Current rectangle in page coordinates (after moves/resizes).
     rect: Rect,
+    /// The size the item was placed at. The texts are laid out around that
+    /// and scale from there with the item, as the children of a transformed
+    /// `QGraphicsItem`.
+    base: Vec2,
     /// Where the texts go.
     layout: TextLayout,
     /// Preserve aspect ratio on resize (silx `keepRatio`).
@@ -299,7 +402,7 @@ struct PageItem {
     /// Alignment of the comment under the item.
     comment_pos: CommentPosition,
     /// Where the user dragged the title / comment from their default spot
-    /// (page units; silx moves each text item separately).
+    /// (in the unscaled item's units; silx moves each text item separately).
     title_offset: Vec2,
     comment_offset: Vec2,
     /// Page-space rectangles the texts were last drawn in (hit-testing).
@@ -326,8 +429,16 @@ pub struct PrintPreview {
     view_scale: f32,
     /// The file the page was last saved to (silx `printer.outputFileName()`).
     output_file: Option<std::path::PathBuf>,
-    /// Scroll the view to the page's centre on the next draw (`fitInView`).
+    /// Centre the view on the page on the next draw (`fitInView`).
     recentre: bool,
+    /// The page point at the viewport's centre
+    /// (`QGraphicsView`'s `lastCenterPoint`).
+    view_centre: Pos2,
+    /// While non-zero, scrolling to `view_centre`; counts down the draws the
+    /// view has stood still.
+    anchoring: u8,
+    /// Scroll offset, viewport size and zoom of the last draw.
+    last_view: Option<(Vec2, Vec2, f32)>,
     /// Whether the window is open.
     open: bool,
     /// The egui pass [`Self::show`] last drew in.
@@ -356,6 +467,7 @@ impl PageItem {
         Some(Self {
             orig: vec2(width as f32, height as f32),
             rect,
+            base: rect.size(),
             layout: TextLayout::Pixmap,
             keep_ratio: true,
             title,
@@ -388,6 +500,9 @@ impl PrintPreview {
             view_scale: fit_scale(DEFAULT_PAGE),
             output_file: None,
             recentre: true,
+            view_centre: Pos2::ZERO,
+            anchoring: 0,
+            last_view: None,
             open: false,
             last_shown_pass: None,
             win: DetachedWindow::new(egui::Id::new("rsplot_print_preview"), vec2(560.0, 500.0)),
@@ -632,12 +747,15 @@ impl PrintPreview {
     }
 
     /// silx `_buildStatusBar`: the label naming the print output, here the
-    /// last saved file.
+    /// last saved file, and the status bar's size grip.
     fn status_ui(&self, ui: &mut egui::Ui) {
         let (bar, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), STATUS_BAR), egui::Sense::hover());
+        let grip = Rect::from_min_max(bar.max - Vec2::splat(SIZE_GRIP), bar.max);
+        size_grip(ui, grip);
         if let Some(path) = &self.output_file {
-            let label = Rect::from_min_max(bar.min + vec2(2.0, 3.0), bar.max);
+            let end = pos2(grip.left() - 1.0, bar.bottom());
+            let label = Rect::from_min_max(bar.min + vec2(2.0, 3.0), end);
             ui.new_child(egui::UiBuilder::new().max_rect(label))
                 .label(format!("File:{}", path.display()));
         }
@@ -722,6 +840,42 @@ impl PrintPreview {
         }
     }
 
+    /// `QGraphicsView`'s default `AnchorViewCenter` (qgraphicsview.cpp:320):
+    /// a zoom keeps the page point at the viewport's centre there, while
+    /// scrolling or resizing the viewport picks a new one.
+    fn anchor_view(&mut self, ui: &egui::Ui, (content, origin): (Pos2, Pos2), view: Vec2) {
+        let port = ui.clip_rect();
+        let now = (port.min - content, port.size(), self.view_scale);
+        let recentre = std::mem::take(&mut self.recentre);
+        if recentre {
+            // The scene rect includes the outline pen.
+            self.view_centre = ((view + Vec2::splat(1.0)) / (2.0 * now.2)).to_pos2();
+        }
+        let moved = self.last_view != Some(now);
+        let zoomed = self.last_view.is_some_and(|last| last.2 != now.2);
+        self.last_view = Some(now);
+        // A scroll takes effect on the next draw, and the scroll bars resize
+        // the viewport a draw late.
+        if recentre || zoomed || (self.anchoring > 0 && moved) {
+            self.anchoring = 2;
+        } else if self.anchoring > 0 {
+            self.anchoring -= 1;
+        } else if moved {
+            self.view_centre = ((port.center() - origin) / now.2).to_pos2();
+        }
+        if self.anchoring > 0 {
+            // `centerOn` rounds the scroll position (qgraphicsview.cpp:1887).
+            let centre = origin - content + self.view_centre.to_vec2() * now.2;
+            let offset = (centre - port.size() / 2.0).round();
+            ui.scroll_to_rect_animation(
+                Rect::from_center_size(port.center() + (offset - now.0), Vec2::ZERO),
+                Some(egui::Align::Center),
+                egui::style::ScrollAnimation::none(),
+            );
+            ui.ctx().request_repaint();
+        }
+    }
+
     /// The page area: backdrop, page, items, and pointer interaction.
     fn page_ui(&mut self, ui: &mut egui::Ui, frame_width: f32) {
         let scale = self.view_scale;
@@ -736,16 +890,8 @@ impl PrintPreview {
             (port.y - view.y) / 2.0,
         );
         let origin = resp.rect.min + margin.max(Vec2::ZERO).floor();
+        self.anchor_view(ui, (resp.rect.min, origin), view);
         let to_screen = |p: Pos2| origin + (p.to_vec2() * scale);
-        if std::mem::take(&mut self.recentre) {
-            // The scene rect includes the outline pen.
-            ui.scroll_to_rect_animation(
-                Rect::from_min_size(origin, view + Vec2::splat(1.0)),
-                Some(egui::Align::Center),
-                egui::style::ScrollAnimation::none(),
-            );
-        }
-
         // silx `setBackgroundBrush(Qt.lightGray)`.
         painter.rect_filled(resp.rect, egui::CornerRadius::ZERO, Color32::from_gray(192));
         let page = Rect::from_min_size(origin, view);
@@ -771,12 +917,21 @@ impl PrintPreview {
         let selected = self.selected;
         for (i, it) in self.items.iter_mut().enumerate() {
             let scr = Rect::from_min_max(to_screen(it.rect.min), to_screen(it.rect.max));
+            // The item as placed, and how far it has been scaled since.
+            let r = Rect::from_min_size(it.rect.min, it.base);
+            let item_scale = it.rect.size() / it.base;
+            // silx `addPixmap` selects a rect item at (1, 1) whose pixmap
+            // child paints over it.
+            if selected == Some(i) && matches!(it.layout, TextLayout::Pixmap) {
+                let outline = scr.translate(item_scale * scale);
+                painter.add(selection_outline(outline, ui.ctx().pixels_per_point()));
+            }
             if let Some(tex) = &it.texture {
                 painter.image(tex.id(), scr, uv, Color32::WHITE);
             }
             it.title_rect = Rect::NOTHING;
             it.comment_rect = Rect::NOTHING;
-            let r = it.rect;
+            let scaled = |at: Pos2| r.min + (at - r.min) * item_scale;
             // The text scale, and the document's left and top for each text.
             let (text_scale, title_y, comment_y) = match it.layout {
                 TextLayout::Pixmap => (1.0, r.top() - 20.0, r.bottom() + 20.0),
@@ -790,38 +945,41 @@ impl PrintPreview {
             if !it.title.is_empty() {
                 let width = text_block_width(ui.ctx(), &it.title) * text_scale;
                 let at = pos2(r.center().x - width / 2.0, title_y + margin) + it.title_offset;
-                let size =
-                    paint_page_text(&painter, to_screen, (at, text_scale, scale), &it.title, 0.0);
+                let at = scaled(at);
+                let by = item_scale * text_scale;
+                let size = paint_page_text(&painter, to_screen, (at, by, scale), &it.title, 0.0);
                 it.title_rect = Rect::from_min_size(at, size);
             }
             if !it.comment.is_empty() {
                 let width = text_block_width(ui.ctx(), &it.comment);
-                let align = match it.comment_pos {
-                    CommentPosition::Left => 0.0,
-                    CommentPosition::Center => 0.5,
-                    CommentPosition::Right => 1.0,
+                // silx `addPixmap` sets no block alignment; `addSvgItem` does.
+                let align = match (it.layout, it.comment_pos) {
+                    (TextLayout::Pixmap, _) | (_, CommentPosition::Left) => 0.0,
+                    (TextLayout::Svg, CommentPosition::Center) => 0.5,
+                    (TextLayout::Svg, CommentPosition::Right) => 1.0,
                 };
                 let x = match (it.layout, it.comment_pos) {
                     (TextLayout::Pixmap, CommentPosition::Left) => r.left() + 1.0 + margin,
-                    (TextLayout::Pixmap, CommentPosition::Center) => r.center().x - width / 2.0,
-                    (TextLayout::Pixmap, CommentPosition::Right) => r.right() - margin - width,
+                    (TextLayout::Pixmap, _) => r.center().x - width / 2.0,
                     (TextLayout::Svg, CommentPosition::Left) => r.left() + margin,
                     // silx centres the document by its width before scaling.
                     (TextLayout::Svg, _) => {
                         r.left() + (r.width() - width - 2.0 * TEXT_MARGIN) / 2.0 + margin
                     }
                 };
-                let at = pos2(x, comment_y + margin) + it.comment_offset;
+                let at = scaled(pos2(x, comment_y + margin) + it.comment_offset);
                 let size = paint_page_text(
                     &painter,
                     to_screen,
-                    (at, text_scale, scale),
+                    (at, item_scale * text_scale, scale),
                     &it.comment,
                     align,
                 );
                 it.comment_rect = Rect::from_min_size(at, size);
             }
-            if selected == Some(i) {
+            // `_GraphicsSvgRectItem.paint` (PrintPreview.py:565) draws no
+            // selection; the outline keeps it visible.
+            if selected == Some(i) && matches!(it.layout, TextLayout::Svg) {
                 painter.rect_stroke(
                     scr,
                     egui::CornerRadius::ZERO,
@@ -916,8 +1074,14 @@ impl PrintPreview {
             DragKind::Move => {
                 self.items[i].rect = self.items[i].rect.translate(delta);
             }
-            DragKind::Title => self.items[i].title_offset += delta,
-            DragKind::Comment => self.items[i].comment_offset += delta,
+            DragKind::Title | DragKind::Comment => {
+                let it = &mut self.items[i];
+                let local = delta / (it.rect.size() / it.base);
+                match drag.kind {
+                    DragKind::Title => it.title_offset += local,
+                    _ => it.comment_offset += local,
+                }
+            }
             DragKind::Resize { start, total } => {
                 *total += delta;
                 let keep = self.items[i].keep_ratio;
@@ -1209,7 +1373,12 @@ mod tests {
     /// its title box at y 20..45 and its comment box at y 260..285.
     #[test]
     fn add_image_texts_sit_where_silx_add_pixmap_puts_them() {
-        for pos in [CommentPosition::Center, CommentPosition::Left] {
+        // PrintPreview.py:262-265: anything but "LEFT" is centred.
+        for pos in [
+            CommentPosition::Center,
+            CommentPosition::Left,
+            CommentPosition::Right,
+        ] {
             let mut pv = PrintPreview::new();
             pv.add_image(vec![0; 300 * 200 * 4], 300, 200, "Title", "Comment", pos);
             let Some((item, title, comment)) = drawn(pv) else {
@@ -1224,6 +1393,131 @@ mod tests {
             } else {
                 assert_near(comment.center().x, item.center().x, "comment centre");
             }
+        }
+    }
+
+    /// The screen x of each painted text line reading one of `lines`.
+    fn line_lefts(mut pv: PrintPreview, lines: [&str; 2]) -> [f32; 2] {
+        pv.view_scale = 1.0;
+        let mut h = egui_kittest::Harness::new_ui(|ui| pv.ui(ui));
+        h.run();
+        lines.map(|line| {
+            h.output()
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == line => Some(t.pos.x),
+                    _ => None,
+                })
+                .expect(line)
+        })
+    }
+
+    /// silx `addPixmap` only moves the comment item: its lines stay flush left
+    /// in the document, however the item is placed (PrintPreview.py:258-265).
+    #[test]
+    fn add_image_comment_lines_are_flush_left_in_their_box() {
+        for pos in [CommentPosition::Center, CommentPosition::Right] {
+            let mut pv = PrintPreview::new();
+            let comment = "a long first line\nx";
+            pv.add_image(vec![0; 16], 2, 2, "", comment, pos);
+            let [long, short] = line_lefts(pv, ["a long first line", "x"]);
+            assert_eq!(long, short, "{pos:?}");
+        }
+    }
+
+    /// A silx resize is a transform of the item, so its text children scale
+    /// and move with it (PrintPreview.py `_GraphicsResizeRectItem
+    /// .mouseReleaseEvent`). Offscreen at 1.5, the 300x200 item at (20, 40)
+    /// has its title text from y 16 and its comment text from y 376.
+    #[test]
+    fn item_texts_scale_with_the_resized_item() {
+        for (sx, sy) in [(1.5, 1.5), (2.0, 1.0)] {
+            let resized = |dragged: Vec2| {
+                let mut pv = PrintPreview::new();
+                let pos = CommentPosition::Left;
+                pv.add_image(vec![0; 300 * 200 * 4], 300, 200, "Title", "Comment", pos);
+                let rect = pv.items[0].rect;
+                pv.items[0].rect = Rect::from_min_size(rect.min, rect.size() * vec2(sx, sy));
+                pv.items[0].title_rect = Rect::from_min_size(Pos2::ZERO, vec2(5.0, 5.0));
+                pv.begin_drag(pos2(1.0, 1.0));
+                pv.apply_drag(dragged);
+                pv.drag = None;
+                drawn(pv)
+            };
+            let Some((item, title, comment)) = resized(Vec2::ZERO) else {
+                return;
+            };
+            assert_near(title.top(), item.top() - 16.0 * sy, "title top");
+            assert_near(title.center().x, item.center().x, "title centre");
+            assert_near(title.height(), 17.0 * sy, "title line");
+            assert_near(comment.top(), item.top() + 224.0 * sy, "comment top");
+            assert_near(comment.left(), item.left() + 5.0 * sx, "comment left");
+            let unscaled = {
+                let mut pv = PrintPreview::new();
+                pv.add_image(vec![0; 16], 2, 2, "Title", "", CommentPosition::Left);
+                drawn(pv).expect("font").1.width()
+            };
+            assert_near(title.width(), unscaled * sx, "title width");
+            // A drag moves a text by the pointer's displacement at any scale.
+            let moved = resized(vec2(30.0, 12.0)).expect("font").1;
+            assert_near(moved.left(), title.left() + 30.0, "dragged x");
+            assert_near(moved.top(), title.top() + 12.0, "dragged y");
+        }
+    }
+
+    /// Qt lays the text out at 12 px and scales it with the view, so the
+    /// baseline is that ascent times the view scale under the document margin.
+    /// In silx's grab of a 560x500 dialog "Title" inks rows 32..=35 and
+    /// "Comment" rows 130..=133.
+    #[test]
+    fn page_texts_sit_on_qts_scaled_baselines() {
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+            eprintln!("Noto Sans is not installed; skipped");
+            return;
+        };
+        let mut pv = PrintPreview::new();
+        let image = vec![0; 300 * 200 * 4];
+        pv.add_image(image, 300, 200, "Title", "Comment", Default::default());
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(560.0, 500.0))
+            .with_pixels_per_point(1.0)
+            .build_ui(|ui| {
+                let r = ui.ctx().content_rect();
+                ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| pv.ui(ui));
+            });
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data
+            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        defs.families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "noto".into());
+        h.ctx.set_fonts(defs);
+        h.ctx.all_styles_mut(|s| {
+            for (style, font) in s.text_styles.iter_mut() {
+                if matches!(style, egui::TextStyle::Body | egui::TextStyle::Button) {
+                    font.size = 12.0;
+                }
+            }
+        });
+        h.run_steps(4);
+        let baseline = |text: &str| {
+            let shapes = h.output().shapes.iter();
+            shapes
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == text => {
+                        let row = &t.galley.rows[0];
+                        Some(t.pos.y + row.pos.y + row.glyphs[0].pos.y)
+                    }
+                    _ => None,
+                })
+                .next()
+                .expect("painted")
+        };
+        for (text, want) in [("Title", 36.0), ("Comment", 134.0)] {
+            let got = baseline(text);
+            assert!((got - want).abs() <= 0.5, "{text}: {got}");
         }
     }
 
@@ -1279,6 +1573,70 @@ mod tests {
         assert_eq!(pv.items[0].title_offset, vec2(10.0, 5.0));
         assert_eq!(pv.items[0].comment_offset, vec2(-3.0, 2.0));
         assert_eq!(pv.items[0].rect, rect);
+    }
+
+    /// silx zooms with `view.scale` (PrintPreview.py `_zoomPlus`), so
+    /// `QGraphicsView`'s `AnchorViewCenter` keeps the scene point at the
+    /// viewport's centre there, also across a zoom where the page fits.
+    #[test]
+    fn zooming_keeps_the_page_point_at_the_view_centre() {
+        let mut pv = PrintPreview::new();
+        pv.view_scale = 2.0;
+        let mut h = egui_kittest::Harness::new_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        h.run();
+        // The page's top left corner on screen.
+        let page_at = |h: &egui_kittest::Harness<PrintPreview>| {
+            let size = (h.state().page_size * h.state().view_scale).round();
+            h.output()
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.rect.size() == size => Some(r.rect.min),
+                    _ => None,
+                })
+                .expect("page")
+        };
+        // `fitInView` centred the page: this is the viewport's centre.
+        let centre = page_at(&h) + h.state().page_size + Vec2::splat(0.5);
+        h.hover_at(centre);
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(-150.0, -250.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::default(),
+        });
+        h.run();
+        let under_centre = |h: &egui_kittest::Harness<PrintPreview>| {
+            ((centre - page_at(h)) / h.state().view_scale).to_pos2()
+        };
+        let before = under_centre(&h);
+        assert!((before.x - h.state().page_size.x / 2.0).abs() > 20.0);
+        let check = |h: &egui_kittest::Harness<PrintPreview>, what: &str| {
+            let got = under_centre(h);
+            assert!(
+                (got - before).length() * h.state().view_scale <= 1.5,
+                "{what}: {got:?} {before:?}"
+            );
+        };
+        h.state_mut().zoom_in();
+        h.run_steps(8);
+        check(&h, "zoom in");
+        h.state_mut().zoom_out();
+        h.run_steps(8);
+        check(&h, "zoom out");
+        let scale = h.state().view_scale;
+        // The scroll bars come and go: more frames to settle.
+        for _ in 0..12 {
+            h.state_mut().zoom_out();
+            h.run_steps(8);
+            assert_eq!(h.state().anchoring, 0, "settled");
+        }
+        while h.state().view_scale < scale {
+            h.state_mut().zoom_in();
+            h.run_steps(8);
+            assert_eq!(h.state().anchoring, 0, "settled");
+        }
+        check(&h, "through a fitting zoom");
     }
 
     #[test]
@@ -1394,7 +1752,7 @@ mod tests {
     /// silx's grab of an empty A4 dialog.
     #[test]
     fn the_page_sits_centred_and_outlined_on_light_gray() {
-        let at = render(PrintPreview::new().with_page_size(793, 1122));
+        let at = render(PrintPreview::new());
         for (x, want) in [
             (0, 184),
             (1, 192),
@@ -1416,11 +1774,33 @@ mod tests {
     /// starts on row 37.
     #[test]
     fn the_page_is_scrolled_to_centre_it_with_its_outline() {
-        let mut pv = PrintPreview::new().with_page_size(793, 1122);
+        let mut pv = PrintPreview::new();
         let blue = [40, 90, 200, 255].repeat(300 * 200);
         pv.add_image(blue, 300, 200, "", "", Default::default());
         let at = render(pv);
         assert_eq!((at(150, 36), at(150, 37)), (255, 40));
+    }
+
+    /// `qt_graphicsItem_highlightSelected` (qgraphicsitem.cpp:7499): a white
+    /// line under a black `DashLine` one pixel wide along the rect item, which
+    /// silx sets at (1, 1) under its pixmap child (PrintPreview.py:234), so
+    /// only the right and bottom sides show. Dashes from silx's grab.
+    #[test]
+    fn a_selected_image_shows_qts_selection_rectangle() {
+        let mut pv = PrintPreview::new();
+        let blue = [40, 90, 200, 255].repeat(300 * 200);
+        pv.add_image(blue, 300, 200, "", "", Default::default());
+        pv.selected = Some(0);
+        let at = render(pv);
+        let dashed = |on: bool| if on { 0 } else { 255 };
+        for y in 37..=118 {
+            let on = y == 37 || (y >= 40 && (y - 40) % 6 < 4);
+            assert_eq!(at(248, y), dashed(on), "right y {y}");
+        }
+        for x in 126..=248 {
+            assert_eq!(at(x, 119), dashed((x - 126) % 6 < 4), "bottom x {x}");
+        }
+        assert_eq!((at(150, 37), at(150, 118)), (40, 40), "under the image");
     }
 
     /// The first push button of a `QDialog` opens focused as its default
@@ -1432,12 +1812,43 @@ mod tests {
         assert!(hide < 80 && clear > 150, "{hide} {clear}");
     }
 
+    /// The status bar's `QSizeGrip`: Fusion's `CE_SizeGrip` dots in the
+    /// 17 px corner (qfusionstyle.cpp:909, 2734), values from silx's grab.
+    /// Dragging it resizes the window.
+    #[test]
+    fn the_status_bar_ends_in_a_fusion_size_grip() {
+        let at = render(PrintPreview::new());
+        for (x, y) in [(557, 488), (554, 491), (548, 497), (557, 497)] {
+            let dot = [at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y + 1)];
+            for (got, want) in dot.into_iter().zip([187, 245, 245, 245]) {
+                assert!(got.abs_diff(want) <= 1, "({x}, {y}): {dot:?}");
+            }
+        }
+        for (x, y) in [(545, 497), (554, 488), (557, 485), (550, 497)] {
+            assert_eq!(at(x, y), 239, "({x}, {y})");
+        }
+
+        let mut pv = PrintPreview::new();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(576.0, 516.0))
+            .build_ui(|ui| pv.ui(ui));
+        h.ctx.set_embed_viewports(false);
+        h.run();
+        let grip = h.ctx.content_rect().max - vec2(16.0, 16.0);
+        h.drag_at(grip);
+        // The press frame starts the drag.
+        h.step();
+        let resize = egui::ViewportCommand::BeginResize(egui::ResizeDirection::SouthEast);
+        let sent = h.output().viewport_output.values();
+        assert!(sent.flat_map(|v| &v.commands).any(|c| *c == resize));
+    }
+
     /// silx `_buildStatusBar`: a 22 px `QStatusBar` under the view, its label
     /// at (2, 3) naming the output file.
     #[test]
     fn the_status_bar_names_the_saved_file() {
         use egui_kittest::kittest::Queryable;
-        let at = render(PrintPreview::new().with_page_size(793, 1122));
+        let at = render(PrintPreview::new());
         assert_eq!((at(300, 477), at(300, 478), at(300, 499)), (184, 239, 239));
 
         let path = std::env::temp_dir().join(format!("rsplot-preview-{}.png", std::process::id()));
@@ -1460,7 +1871,7 @@ mod tests {
     /// margin. Offscreen silx at A4: scale 0.40998 for a 793x1122 page.
     #[test]
     fn a_new_page_is_fitted_as_silx_fit_in_view() {
-        let mut pv = PrintPreview::new().with_page_size(793, 1122);
+        let mut pv = PrintPreview::new();
         assert!(
             (pv.view_scale - 0.409_982).abs() < 1e-5,
             "{}",
@@ -1469,7 +1880,7 @@ mod tests {
         pv.zoom_in();
         pv.set_page_size(1122, 793);
         assert!((pv.view_scale - 620.0 / 1122.0).abs() < 1e-5);
-        assert_eq!(PrintPreview::new().view_scale, 460.0 / 1123.0);
+        assert_eq!(PrintPreview::new().view_scale, 460.0 / 1122.0);
     }
 
     #[test]
@@ -1512,10 +1923,11 @@ mod tests {
 
     #[test]
     fn page_setup_presets_at_96_dpi_and_orientation() {
-        assert_eq!(PagePreset::A4.size_px(false), (794, 1123));
-        assert_eq!(PagePreset::A4.size_px(true), (1123, 794));
+        // QPageSize::sizePixels floors the point size scaled to 96 dpi.
+        assert_eq!(PagePreset::A4.size_px(false), (793, 1122));
+        assert_eq!(PagePreset::A4.size_px(true), (1122, 793));
         assert_eq!(PagePreset::Letter.size_px(false), (816, 1056));
-        assert_eq!(PagePreset::A3.size_px(false), (1123, 1587));
+        assert_eq!(PagePreset::A3.size_px(false), (1122, 1588));
         assert_eq!(PagePreset::Legal.size_px(false), (816, 1344));
     }
 
@@ -1523,8 +1935,8 @@ mod tests {
     fn set_page_size_keeps_items_and_replaces_the_page() {
         let mut pv = PrintPreview::new();
         add_plot(&mut pv, vec![255; 16], 2, 2, "t", "c");
-        pv.set_page_size(1123, 794);
-        assert_eq!(pv.page_size(), (1123, 794));
+        pv.set_page_size(1122, 793);
+        assert_eq!(pv.page_size(), (1122, 793));
         assert_eq!(pv.item_count(), 1);
         pv.set_page_size(0, 0);
         assert_eq!(pv.page_size(), (1, 1));
@@ -1588,7 +2000,7 @@ mod tests {
         h.get_by_label("Landscape").click();
         h.run();
         drop(h);
-        assert_eq!(pv.page_size(), (1123, 794));
+        assert_eq!(pv.page_size(), (1122, 793));
     }
 
     /// silx `_buildToolbar`: a "Hide" button (tooltip "Hide print preview
