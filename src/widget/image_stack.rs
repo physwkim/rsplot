@@ -583,7 +583,7 @@ impl PlayState {
 
 /// Render the first/prev slider next/last navigation row with a `cur/len`
 /// counter and return the action the user selected this frame, or `None` if no
-/// control was activated. An empty stack (`len == 0`) renders nothing.
+/// control was activated.
 ///
 /// Pure over an [`egui::Ui`] plus the `current` index and `len` (no GPU /
 /// [`Plot2D`]), so the toolbar's button/slider behaviour is unit-testable with
@@ -774,15 +774,28 @@ fn index_edit(ui: &mut egui::Ui, current: usize, last: usize) -> Option<usize> {
         .filter(|&index| index != current)
 }
 
+/// The [`index_edit`] box of an empty stack: "-1" under
+/// `QIntValidator(-1, -1)`, with nowhere to go.
+fn empty_index_edit(ui: &mut egui::Ui) {
+    let spec = LineEditSpec {
+        size: Some(egui::vec2(index_width(ui, 0), row_height(ui))),
+        align: egui::Align::LEFT,
+        ..LineEditSpec::FLOAT_EDIT
+    };
+    let validator = IntValidator {
+        bottom: -1,
+        top: -1,
+    };
+    let id = ui.make_persistent_id("frame_index");
+    committed_line_edit(ui, id, "-1", &validator, spec);
+}
+
 fn navigation_toolbar_ui(
     ui: &mut egui::Ui,
     current: usize,
     len: usize,
     play: &mut PlayState,
 ) -> Option<NavAction> {
-    if len == 0 {
-        return None;
-    }
     ui.horizontal(|ui| navigation_controls(ui, current, len, play))
         .inner
 }
@@ -830,10 +843,12 @@ fn browser_row(
         let font = crate::widget::qt_font_metrics::text_font(ui.ctx(), &style.resolve(ui.style()));
         ui.style_mut().text_styles.insert(style, font);
     }
-    let width = (ui.available_width() - browser_width(ui, len - 1)).max(fusion_slider::HANDLE);
+    // `None` for an empty stack, whose browser silx `reset` leaves at -1..-1.
+    let last = len.checked_sub(1);
+    let width = (ui.available_width() - browser_width(ui, last)).max(fusion_slider::HANDLE);
     let mut idx = current;
     if qt_centred(ui, row, fusion_slider::cross(false).thickness, |ui| {
-        frame_slider(ui, &mut idx, len - 1, width)
+        frame_slider(ui, &mut idx, last.unwrap_or(0), width)
     }) {
         action = Some(NavAction::Goto(idx));
     }
@@ -849,10 +864,16 @@ fn browser_row(
                 action = Some(nav_action);
             }
         }
-        if let Some(index) = qt_centred(ui, row, row, |ui| index_edit(ui, current, len - 1)) {
+        if let Some(index) = qt_centred(ui, row, row, |ui| match last {
+            Some(last) => index_edit(ui, current, last),
+            None => {
+                empty_index_edit(ui);
+                None
+            }
+        }) {
             action = Some(NavAction::Goto(index));
         }
-        row_caption(ui, row, &limits_text(len - 1));
+        row_caption(ui, row, &limits_text(last));
         for (name, nav_action) in [("next", NavAction::Next), ("last", NavAction::Last)] {
             if qt_centred(ui, row, nav, |ui| nav_icon_button(ui, name, "")).clicked() {
                 action = Some(nav_action);
@@ -977,17 +998,20 @@ fn play_button_size(ui: &egui::Ui) -> egui::Vec2 {
     egui::vec2(f + 8.0, f + 7.0)
 }
 
-fn limits_text(last: usize) -> String {
-    format!(" limits: 0, {last} ")
+fn limits_text(last: Option<usize>) -> String {
+    match last {
+        Some(last) => format!(" limits: 0, {last} "),
+        None => " limits: -1, -1 ".to_owned(),
+    }
 }
 
 /// The width the `FrameBrowser` and play button take in a row after the slider
 /// (the sum of the sizes the widgets allocate plus the item spacing in front
 /// of each), so the slider can take the rest in the same frame.
-fn browser_width(ui: &egui::Ui, last: usize) -> f32 {
+fn browser_width(ui: &egui::Ui, last: Option<usize>) -> f32 {
     const GAPS: f32 = 2.0; // slider|browser, browser|play
     4.0 * nav_button_size(ui).x
-        + index_width(ui, last)
+        + index_width(ui, last.unwrap_or(0))
         + limits_width(ui, last)
         + play_button_size(ui).x
         + PLAY_ARROW_WIDTH
@@ -995,7 +1019,7 @@ fn browser_width(ui: &egui::Ui, last: usize) -> f32 {
 }
 
 /// The `limits` label's width, a whole number of pixels (`QLabel.sizeHint`).
-fn limits_width(ui: &egui::Ui, last: usize) -> f32 {
+fn limits_width(ui: &egui::Ui, last: Option<usize>) -> f32 {
     crate::widget::qt_font_metrics::text_width(ui.ctx(), &qt_body(ui), &limits_text(last))
 }
 
@@ -1566,10 +1590,6 @@ impl ImageStack {
     /// `UrlList`); in-memory rows show the frame label.
     fn frame_table_ui(&mut self, ui: &mut egui::Ui) {
         let len = self.nav.len();
-        if len == 0 {
-            ui.label("No frames");
-            return;
-        }
         let current = self.nav.current;
         let lazy = !self.sources.is_empty();
         let mut to_remove = None;
@@ -1627,9 +1647,9 @@ impl ImageStack {
     /// the frame nav.
     fn navigation_ui(&mut self, ui: &mut egui::Ui) {
         let (current, len) = (self.nav.current, self.nav.len());
-        if self.play.playing && len > 0 {
+        if self.play.playing {
             let dt = ui.input(|i| i.unstable_dt);
-            if let Some(next) = self.play.tick(dt, current, len - 1) {
+            if let Some(next) = self.play.tick(dt, current, len.saturating_sub(1)) {
                 self.nav.set_current(next);
             }
             ui.ctx()
@@ -2279,6 +2299,44 @@ mod tests {
         h.run();
         assert_eq!(shown(&h, 0), "1");
         assert!(h.state().is_empty(), "{:?}", h.state());
+    }
+
+    /// silx `reset` leaves the browser at the range -1..-1 and the table an
+    /// empty list (ImageStack.py:240-249, FrameBrowser.py:366-375, :188-201);
+    /// the play button unchecks on its first tick (`_updateState`).
+    #[test]
+    fn an_empty_stack_shows_its_browser_at_minus_one() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        use egui_kittest::kittest::Queryable;
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        let stack = ImageStack::new(&rs, 0);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 400.0))
+            .build_ui_state(
+                |ui, stack: &mut ImageStack| {
+                    stack.ui(ui);
+                },
+                stack,
+            );
+        h.run();
+        assert!(h.query_by_label_contains("limits: -1, -1").is_some());
+        assert!(h.query_by_label("No frames").is_none());
+        assert_eq!(shown(&h, 0), "-1");
+        type_into(&mut h, 0, "3");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state().current_url_index(), None);
+        for name in ["first", "last"] {
+            h.get_by_label(name).click();
+            h.run();
+        }
+        h.get_by_label("Display dataset movie.").click();
+        h.run_steps(4);
+        assert!(!h.state().play.playing);
     }
 
     #[test]
