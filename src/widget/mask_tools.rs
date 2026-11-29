@@ -546,13 +546,15 @@ pub(crate) fn panel_hint() -> egui::Vec2 {
     egui::vec2(panel_width(), panel_height())
 }
 
-/// The mask panel's own layout margins around its group boxes (the dock adds
-/// none): 9 px at the sides. The 9 px above and below are already drawn by the
-/// dock's title bar and [`group_box`]'s own top, so only the hint counts them.
+/// The mask panel's own `QVBoxLayout` around its group boxes (the dock adds
+/// none): 9 px margins all round and 6 px between the boxes.
 pub(crate) fn panel_margins<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::NONE
-        .inner_margin(egui::Margin::symmetric(PANEL_MARGIN as i8, 0))
-        .show(ui, add)
+        .inner_margin(PANEL_MARGIN)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = QT_LAYOUT_SPACING;
+            add(ui)
+        })
         .inner
 }
 
@@ -1234,9 +1236,10 @@ pub(crate) fn mask_action_row(
 }
 
 /// A titled group box (silx Fusion `QGroupBox`, measured on its dock): the
-/// title 5 px below the top, a 1 px framed column starting 23 px below it with
-/// 11 px of padding on every side and the layout's 6 px between its rows. The
-/// next group's title follows directly, 27 px between the frames.
+/// title 2 px below the box's top, a 1 px framed column starting 20 px below it
+/// with 11 px of padding on every side and the layout's 6 px between its rows,
+/// so its first row starts 32 px below the top and the frame ends 12 px below
+/// its last row, as [`group_box_hint_height`] counts them.
 pub(crate) fn group_box<R>(
     ui: &mut egui::Ui,
     title: &str,
@@ -1246,9 +1249,9 @@ pub(crate) fn group_box<R>(
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let top = ui.cursor().min.y;
-        ui.add_space(5.0);
+        ui.add_space(2.0);
         ui.label(title);
-        ui.add_space((top + 23.0 - ui.cursor().min.y).max(0.0));
+        ui.add_space((top + 20.0 - ui.cursor().min.y).max(0.0));
         let bg = ui.visuals().panel_fill;
         egui::Frame::new()
             .fill(icons::scaled(bg, 236, 239))
@@ -5761,8 +5764,7 @@ mod panel_hint_tests {
         assert_eq!(panel_hint(), egui::vec2(230.0, 443.0));
     }
 
-    /// Each rendered group box is its hint plus the 3 px of the layout's gap
-    /// that its frame draws (the host's 3 px item spacing makes the 6 px pitch).
+    /// Each rendered group box is its hint.
     #[test]
     fn rendered_group_boxes_follow_their_rows() {
         let out = std::rc::Rc::new(std::cell::Cell::new([0.0f32; 4]));
@@ -5793,6 +5795,6 @@ mod panel_hint_tests {
                 o.set([y1 - y0, y2 - y1, y3 - y2, y4 - y3]);
             });
         h.run();
-        assert_eq!(out.get(), [145.0, 70.0, 132.0, 72.0]);
+        assert_eq!(out.get(), [142.0, 67.0, 129.0, 69.0]);
     }
 }
