@@ -78,7 +78,7 @@ fn the_editor_sets_the_profile_dimension() {
             .is_none()
     );
     app.borrow_mut().set_profile_mode(ProfileMode::Horizontal);
-    app.borrow_mut().profile_manager_mut().add_roi(
+    app.borrow_mut().profile_manager_mut().add_interactive_roi(
         ManagedKind::Roi(ProfileRoiKind::StackHLine),
         ManagedGeometry::Position(0.5),
     );

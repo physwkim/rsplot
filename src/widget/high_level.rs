@@ -13427,9 +13427,6 @@ struct ProfileHost {
     line_start: Option<(f64, f64)>,
     /// [`Self::roi`] is not finished: abandoning the draw removes it.
     drawing: bool,
-    /// The parameters new ROIs get and the toolbar edits (silx
-    /// `_StoreLastParamBehavior`).
-    params: ProfileParams,
     /// Horizontal, vertical and cross image profiles go to the host's side
     /// plots instead of windows ([`ProfileWindowBehavior::Embedded`]).
     embedded: bool,
@@ -13450,7 +13447,6 @@ impl ProfileHost {
             roi: None,
             line_start: None,
             drawing: false,
-            params: ProfileParams::default(),
             embedded: false,
             item_key: None,
             plot: None,
@@ -13579,10 +13575,11 @@ impl ProfileHost {
             .map(|(start, end)| (start, end, false))
     }
 
-    /// Put the profile ROI at `geometry`: move the current one when it is of
-    /// `kind`, else replace it with a new one carrying [`Self::params`].
+    /// Put the ROI being drawn at `geometry`, adding it on the first call of a
+    /// draw (silx creates a new ROI for every draw).
     fn place(&mut self, kind: ManagedKind, geometry: ManagedGeometry) {
-        if let Some((id, k)) = self.roi
+        if self.drawing
+            && let Some((id, k)) = self.roi
             && k == kind
         {
             // Every change recomputes the profiles.
@@ -13591,39 +13588,44 @@ impl ProfileHost {
             }
             return;
         }
-        let id = self.manager.add_roi(kind, geometry);
-        let p = self.params;
-        self.manager.set_method(id, p.method);
-        self.manager.set_line_width(id, p.line_width);
-        if self.manager.set_n_points(id, p.n_points as i64).is_err() {
-            unreachable!("the parameter is at least one");
-        }
-        self.manager.set_profile_type(id, p.profile_type);
+        let id = self.manager.add_interactive_roi(kind, geometry);
         self.roi = Some((id, kind));
     }
 
-    /// Edit the parameters of the ROI and of the ROIs to come.
+    /// The parameters the editor shows: the current ROI's, else those the next
+    /// drawn ROI takes.
+    fn params(&self) -> ProfileParams {
+        self.manager
+            .current_roi()
+            .and_then(|id| self.manager.params(id))
+            .unwrap_or_else(|| self.manager.next_params())
+    }
+
+    /// Edit [`Self::params`] (silx `ProfileRoiEditorAction`,
+    /// tools/profile/editors.py:292-307).
     fn edit_params(&mut self, f: impl FnOnce(&mut ProfileParams)) {
-        f(&mut self.params);
-        self.params.line_width = self.params.line_width.max(1);
-        let p = self.params;
-        if let Some((id, _)) = self.roi {
-            self.manager.set_method(id, p.method);
-            self.manager.set_line_width(id, p.line_width);
-            if self.manager.set_n_points(id, p.n_points as i64).is_err() {
-                unreachable!("the parameter is at least one");
+        let edit = |p: &mut ProfileParams| {
+            f(p);
+            p.line_width = p.line_width.max(1);
+            p.n_points = p.n_points.max(1);
+        };
+        match self.manager.current_roi() {
+            Some(id) => self.manager.edit_params(id, edit),
+            None => {
+                let mut p = self.manager.next_params();
+                edit(&mut p);
+                self.manager.set_next_params(p);
             }
-            self.manager.set_profile_type(id, p.profile_type);
         }
     }
 
-    /// The sample count the toolbar edits: of a scatter profile ROI the
-    /// pointer positioned, slices excepted (silx `getEditorClass`).
+    /// The sample count the toolbar edits: of a current scatter profile ROI,
+    /// slices excepted (silx `getEditorClass`).
     fn sample_count(&self) -> Option<usize> {
         use ProfileRoiKind as K;
-        let (id, kind) = self.roi?;
+        let id = self.manager.current_roi()?;
         matches!(
-            kind,
+            self.manager.kind(id)?,
             ManagedKind::ScatterCross
                 | ManagedKind::Roi(K::ScatterHLine | K::ScatterVLine | K::ScatterLine)
         )
@@ -14228,9 +14230,10 @@ impl Plot2D {
         &mut self.profile.host.windows
     }
 
-    /// The band width and method the toolbar edits and new profile ROIs get.
+    /// The band width and method the toolbar shows: the current profile ROI's
+    /// ([`ProfileManager::current_roi`]), else those the next drawn one takes.
     pub fn profile_params(&self) -> ProfileParams {
-        self.profile.host.params
+        self.profile.host.params()
     }
 
     /// The active scalar image as the manager profiles it, or `None` without one.
@@ -14392,12 +14395,12 @@ impl Plot2D {
             profile_dimension: None,
             profile_clearable: self.profile.mode != ProfileMode::None
                 || self.profile.host.has_profile(),
-            profile_editable: self.profile.host.has_profile(),
+            profile_editable: self.profile.host.manager.current_roi().is_some(),
             profile_available: self.inner.active_profile_handle().is_some(),
-            profile_width: self.profile.host.params.line_width,
+            profile_width: self.profile.host.params().line_width,
             profile_method: {
                 let mut button = ProfileOptionToolButton::new();
-                button.set_method(self.profile.host.params.method);
+                button.set_method(self.profile.host.params().method);
                 button
             },
         }
@@ -21104,7 +21107,7 @@ impl StackView {
     /// Whether the profile tool yields a 1D current-frame profile or a 2D
     /// stacked profile (silx `_DefaultImageStackProfileRoiMixIn.profileType`).
     pub fn profile_dimension(&self) -> StackProfileDimension {
-        self.profile.params.profile_type
+        self.profile.params().profile_type
     }
 
     /// Switch between the 1D current-frame and 2D stacked profile (silx
@@ -21133,13 +21136,14 @@ impl StackView {
         &self.profile.windows
     }
 
-    /// The band width and method the stack profiles share (silx
-    /// `Profile3DToolBar` options), and the profile type.
+    /// The band width, method and profile type the toolbar shows: the current
+    /// profile ROI's ([`ProfileManager::current_roi`]), else those the next
+    /// drawn one takes.
     pub fn profile_params(&self) -> ProfileParams {
-        self.profile.params
+        self.profile.params()
     }
 
-    /// Edit the shared parameters of the profile ROI and of those to come.
+    /// Edit [`Self::profile_params`] (silx `Profile3DToolBar` editor).
     pub fn edit_profile_params(&mut self, f: impl FnOnce(&mut ProfileParams)) {
         self.profile.edit_params(f);
     }
@@ -21212,8 +21216,12 @@ impl StackView {
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
         let mut aggregation = self.aggregation;
         let (mode, chosen) = (self.profile_mode, self.profile_chosen);
-        let params = self.profile.params;
-        let (available, editable) = (self.frame_count() > 0, self.profile.has_profile());
+        let params = self.profile.params();
+        let (available, editable) = (
+            self.frame_count() > 0,
+            self.profile.manager.current_roi().is_some(),
+        );
+        let clearable = mode != ProfileMode::None || self.profile.has_profile();
         let out = self.inner.show_toolbar_stacked(
             ui,
             &mut |ui| aggregation_action(ui, &mut aggregation),
@@ -21221,7 +21229,7 @@ impl StackView {
                 checks.profile = mode;
                 checks.profile_chosen = chosen;
                 checks.profile_modes = STACK_PROFILE_MODES;
-                checks.profile_clearable = mode != ProfileMode::None || editable;
+                checks.profile_clearable = clearable;
                 checks.profile_editable = editable;
                 checks.profile_available = available;
                 checks.profile_width = params.line_width;

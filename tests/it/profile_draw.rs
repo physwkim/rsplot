@@ -9,7 +9,7 @@ use egui_kittest::Harness;
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::widget::profile_manager::{ManagedGeometry, ManagedKind};
+use rsplot::widget::profile_manager::{ManagedGeometry, ManagedKind, ProfileRoiKind};
 use rsplot::{Colormap, ImageSpec, Plot2D, PlotInteractionMode, ProfileMode, YAxis};
 
 fn harness(mode: ProfileMode) -> (Rc<RefCell<Plot2D>>, Harness<'static>) {
@@ -167,6 +167,52 @@ fn leaving_the_draw_mode_drops_the_unfinished_line() {
             assert_eq!(app.borrow().interaction_mode(), PlotInteractionMode::Pan);
         }
     }
+}
+
+/// silx's editor edits the current ROI (plot/tools/profile/editors.py:292-307):
+/// the drawn one, whose values it follows, and the next draw takes them
+/// (manager.py:758-764).
+#[test]
+fn the_profile_editor_edits_the_current_roi() {
+    let (app, mut h) = harness(ProfileMode::Horizontal);
+    drag(&app, &mut h, (2.0, 2.0), (6.0, 5.0));
+    let first = {
+        let mut p = app.borrow_mut();
+        let m = p.profile_manager_mut();
+        let id = m.current_roi().expect("the drawn ROI is current");
+        m.set_line_width(id, 3);
+        id
+    };
+    assert_eq!(app.borrow().profile_params().line_width, 3);
+
+    app.borrow_mut().set_profile_mode(ProfileMode::Vertical);
+    drag(&app, &mut h, (7.0, 7.0), (8.0, 8.0));
+    let p = app.borrow();
+    let m = p.profile_manager();
+    let id = m.current_roi().expect("the new ROI is current");
+    assert_ne!(id, first);
+    assert_eq!(m.params(id).unwrap().line_width, 3);
+}
+
+/// A ROI added in code is not current (plot/tools/roi.py:700-701 sets it for
+/// drawn ones), so the editor leaves it alone until it is chosen.
+#[test]
+fn a_profile_added_in_code_is_edited_once_current() {
+    let (app, mut h) = harness(ProfileMode::None);
+    let id = app.borrow_mut().profile_manager_mut().add_roi(
+        ManagedKind::Roi(ProfileRoiKind::ImageHLine),
+        ManagedGeometry::Position(2.5),
+    );
+    h.step();
+    h.step();
+    assert_eq!(app.borrow().profile_manager().current_roi(), None);
+    app.borrow_mut()
+        .profile_manager_mut()
+        .set_current_roi(Some(id));
+    app.borrow_mut().profile_manager_mut().set_line_width(id, 4);
+    assert_eq!(app.borrow().profile_params().line_width, 4);
+    app.borrow_mut().profile_manager_mut().remove_roi(id);
+    assert_eq!(app.borrow().profile_manager().current_roi(), None);
 }
 
 /// silx projects a move or release outside the data area onto it

@@ -106,7 +106,7 @@ fn plot2d_profile_editor_sets_the_profile_method() {
         .try_add_default_image(4, 3, &[0.0; 12])
         .unwrap();
     p.borrow_mut().set_profile_mode(ProfileMode::Line);
-    p.borrow_mut().profile_manager_mut().add_roi(
+    p.borrow_mut().profile_manager_mut().add_interactive_roi(
         ManagedKind::Roi(ProfileRoiKind::ImageLine),
         ManagedGeometry::Segment {
             start: (0.0, 0.0),
@@ -444,7 +444,7 @@ fn plot1d_fit_ignores_hidden_curves_when_choosing_the_item() {
 }
 
 #[test]
-fn plot2d_profile_drag_adds_one_roi_and_moves_it_when_drawn_again() {
+fn plot2d_profile_drag_adds_one_roi_and_replaces_it_when_drawn_again() {
     use rsplot::YAxis;
     let (p, mut h) = plot2d_harness();
     let ramp: Vec<f32> = (0..16).map(|i| (i % 4) as f32).collect();
@@ -475,7 +475,11 @@ fn plot2d_profile_drag_adds_one_roi_and_moves_it_when_drawn_again() {
     p.borrow_mut().set_profile_mode(ProfileMode::Horizontal);
     h.step();
     drag(&mut h, 3.0, 2.5);
-    assert_eq!(p.borrow().profile_manager().rois(), rois);
+    // silx single-profile mode (tools/profile/manager.py:764-766).
+    let first = rois;
+    let rois = p.borrow().profile_manager().rois();
+    assert_eq!(rois.len(), 1);
+    assert_ne!(rois, first);
     let Some(rsplot::widget::profile_manager::ManagedGeometry::Position(y)) =
         p.borrow().profile_manager().geometry(rois[0])
     else {
