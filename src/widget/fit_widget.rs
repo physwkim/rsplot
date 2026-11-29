@@ -365,6 +365,23 @@ fn weight_checkbox(ui: &mut egui::Ui, flag: &mut bool) {
     );
 }
 
+/// `QDialog::exec`: while `dialog` is open, nothing under it takes input.
+fn make_modal(ctx: &egui::Context, dialog: &egui::Response) {
+    let screen = ctx.content_rect();
+    // egui's modal layer only holds keyboard focus back; clicks need a widget
+    // over what is underneath.
+    let shield = egui::Area::new(dialog.layer_id.id.with("modal_shield"))
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
+        })
+        .response
+        .layer_id;
+    ctx.set_sublayer(shield, dialog.layer_id);
+    ctx.move_to_top(shield);
+    ctx.memory_mut(|memory| memory.set_modal_layer(shield));
+}
+
 /// One arrow press of a `QSpinBox` with a single step of 1.
 fn step_by_one<T: egui::emath::Numeric>(value: T, up: bool) -> T {
     T::from_f64(value.to_f64() + if up { 1.0 } else { -1.0 })
@@ -2539,12 +2556,15 @@ impl FitWidget {
         };
         let mut outcome = None;
         let mut open = true;
-        egui::Window::new("Fit configuration")
+        let window = egui::Window::new("Fit configuration")
             .open(&mut open)
             .collapsible(false)
             .show(ctx, |ui| {
                 outcome = fit_config_dialog_ui(ui, &mut state.tab, &mut state.draft, &state.opened);
             });
+        if let Some(window) = window {
+            make_modal(ctx, &window.response);
+        }
         // The title-bar close button is QDialog's reject.
         if !open {
             outcome = Some(false);
@@ -2589,7 +2609,7 @@ impl FitWidget {
             return;
         };
         let mut open = true;
-        egui::Window::new(title)
+        let window = egui::Window::new(title)
             .open(&mut open)
             .collapsible(false)
             .show(ctx, |ui| {
@@ -2598,6 +2618,9 @@ impl FitWidget {
                     self.message = None;
                 }
             });
+        if let Some(window) = window {
+            make_modal(ctx, &window.response);
+        }
         if !open {
             self.message = None;
         }
@@ -5251,6 +5274,45 @@ mod tests {
             fit.drain_events(),
             [EstimateStarted, EstimateFailed, FitStarted, FitFailed]
         );
+    }
+
+    /// silx runs the `FitConfig` dialog and the message boxes with `exec()`
+    /// (FitWidget.py:507-510, :578), so the widget under them takes no click.
+    #[test]
+    fn an_open_dialog_or_message_box_takes_every_click() {
+        use egui_kittest::kittest::Queryable;
+        for message in [false, true] {
+            let mut fit = gaussian_fit_widget();
+            if message {
+                fit.message = Some(("Fit Error", "Error on Fit: x".to_owned()));
+            } else {
+                fit.open_config_dialog(ConfigTab::Constraints);
+            }
+            let fit = std::rc::Rc::new(std::cell::RefCell::new(fit));
+            let host = fit.clone();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(900.0, 700.0))
+                .build_ui(move |ui| {
+                    // The widget in the corner, clear of the centred dialogs.
+                    let rect = egui::Rect::from_min_size(
+                        egui::pos2(460.0, 290.0),
+                        egui::vec2(430.0, 393.0),
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                        host.borrow_mut().ui(ui)
+                    });
+                });
+            h.run();
+            h.get_by_label("Estimate").click();
+            h.run();
+            assert_eq!(fit.borrow_mut().drain_events(), [], "message {message}");
+            let close = if message { "OK" } else { "Cancel" };
+            h.get_by_label(close).click();
+            h.run();
+            h.get_by_label("Estimate").click();
+            h.run();
+            assert!(!fit.borrow_mut().drain_events().is_empty(), "closed");
+        }
     }
 
     /// silx `__initialParameters` and `estimate` list the background theory's
