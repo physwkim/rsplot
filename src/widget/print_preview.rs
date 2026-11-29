@@ -396,7 +396,7 @@ impl PrintPreview {
         comment: impl Into<String>,
         comment_pos: CommentPosition,
     ) {
-        let rect = Rect::from_min_size(pos2(21.0, 41.0), vec2(width as f32, height as f32));
+        let rect = Rect::from_min_size(pos2(20.0, 40.0), vec2(width as f32, height as f32));
         self.push_item(PageItem::new(
             rgba,
             (width, height),
@@ -1056,7 +1056,9 @@ mod tests {
     /// press-time rectangle and the total handle displacement, so the result
     /// does not depend on the path the pointer took.
     /// silx `addPixmap` puts the pixmap at its own size, 20 px right and 40 px
-    /// down from the page corner (rect at (1, 1), moved by (20, 40)).
+    /// down from the page corner: its `QGraphicsPixmapItem` spans
+    /// (20, 40, 300, 100) offscreen; only the selection rectangle is at (1, 1)
+    /// inside it.
     #[test]
     fn add_image_places_the_pixmap_at_its_natural_size() {
         let mut pv = PrintPreview::new();
@@ -1070,7 +1072,7 @@ mod tests {
         );
         assert_eq!(
             pv.items[0].rect,
-            Rect::from_min_size(pos2(21.0, 41.0), vec2(300.0, 100.0))
+            Rect::from_min_size(pos2(20.0, 40.0), vec2(300.0, 100.0))
         );
     }
 
