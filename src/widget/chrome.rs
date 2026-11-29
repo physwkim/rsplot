@@ -1689,12 +1689,30 @@ fn draw_styled_line(
     line_style: &LineStyle,
     gap_color: Option<Color32>,
 ) {
+    // `width` is in points (silx `glLineWidth(width / 72 * dpi)`,
+    // GLPlotCurve.py:490); dashes scale with the pixel width.
+    draw_styled_line_px(
+        painter,
+        path,
+        color,
+        points_to_px(width),
+        line_style,
+        gap_color,
+    );
+}
+
+/// [`draw_styled_line`] with the width already in logical pixels.
+fn draw_styled_line_px(
+    painter: &Painter,
+    path: Vec<Pos2>,
+    color: Color32,
+    width: f32,
+    line_style: &LineStyle,
+    gap_color: Option<Color32>,
+) {
     if path.len() < 2 || !line_style.draws_line() {
         return;
     }
-    // `width` is in points (silx `glLineWidth(width / 72 * dpi)`,
-    // GLPlotCurve.py:490); dashes scale with the pixel width.
-    let width = points_to_px(width);
     let stroke = Stroke::new(width, color);
     match line_style.painter_dashes(width) {
         None => {
@@ -1916,6 +1934,21 @@ fn snap_pos(p: Pos2, ppp: f32) -> Pos2 {
     pos2(snap_device_px(p.x, ppp), snap_device_px(p.y, ppp))
 }
 
+/// A marker line as GL rasterises it: the driver rounds `glLineWidth` to whole
+/// device pixels (at least one), and a line at the truncated pixel `v` covers
+/// `[v, v + 1)` when that width is odd, `[v - w/2, v + w/2)` when even. Returns
+/// the stroke width and the line's centre, both in logical pixels.
+fn gl_marker_line(v: f32, width_pt: f32, ppp: f32) -> (f32, f32) {
+    let device = (points_to_px(width_pt) * ppp).round().max(1.0);
+    let edge = (v * ppp).floor();
+    let centre = if device % 2.0 == 1.0 {
+        edge + 0.5
+    } else {
+        edge
+    };
+    (device / ppp, centre / ppp)
+}
+
 fn snap_all(pts: Vec<Pos2>, painter: &Painter) -> Vec<Pos2> {
     let ppp = painter.ctx().pixels_per_point();
     pts.into_iter().map(|p| snap_pos(p, ppp)).collect()
@@ -1974,6 +2007,8 @@ fn draw_marker<'a>(
             _ => t_left,
         };
         let area = t.area;
+        // silx scissors the overlay to the plot area.
+        let clipped = painter.with_clip_rect(area.intersect(painter.clip_rect()));
         match m.kind {
             MarkerKind::Point { symbol, size, .. } => {
                 let pos = m.screen_point(t).expect("point marker has a screen point");
@@ -2001,12 +2036,13 @@ fn draw_marker<'a>(
                 if !(area.left()..=area.right()).contains(&px) {
                     return;
                 }
+                let (width, px_line) = gl_marker_line(px, m.line_width, ppp);
                 let px = snap_device_px(px, ppp);
-                draw_styled_line(
-                    painter,
-                    vec![pos2(px, area.top()), pos2(px, area.bottom())],
+                draw_styled_line_px(
+                    &clipped,
+                    vec![pos2(px_line, area.top()), pos2(px_line, area.bottom())],
                     m.color,
-                    m.line_width,
+                    width,
                     &m.line_style,
                     None,
                 );
@@ -2032,12 +2068,13 @@ fn draw_marker<'a>(
                 if !(area.top()..=area.bottom()).contains(&py) {
                     return;
                 }
+                let (width, py_line) = gl_marker_line(py, m.line_width, ppp);
                 let py = snap_device_px(py, ppp);
-                draw_styled_line(
-                    painter,
-                    vec![pos2(area.left(), py), pos2(area.right(), py)],
+                draw_styled_line_px(
+                    &clipped,
+                    vec![pos2(area.left(), py_line), pos2(area.right(), py_line)],
                     m.color,
-                    m.line_width,
+                    width,
                     &m.line_style,
                     None,
                 );

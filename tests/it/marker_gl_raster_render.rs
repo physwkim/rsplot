@@ -1,0 +1,133 @@
+//! silx's OpenGL backend scissors the overlay to the plot area and rasterises
+//! a 1 px marker line on one pixel column (row) at the truncated device pixel
+//! (`BackendOpenGL._renderItems`, `GLPlotFrame.dataToPixel`). Needs a GPU
+//! (real or software).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use egui_kittest::Harness;
+use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use rsplot::egui::{self, Color32, Rect};
+use rsplot::egui_wgpu::RendererOptions;
+use rsplot::{Marker, PlotWidget, YAxis};
+
+const W: usize = 400;
+const H: usize = 300;
+
+struct Shot {
+    raw: Vec<u8>,
+    area: Rect,
+    plot: Rc<RefCell<PlotWidget>>,
+}
+
+impl Shot {
+    fn px(&self, x: usize, y: usize) -> [u8; 3] {
+        let i = (y * W + x) * 4;
+        [self.raw[i], self.raw[i + 1], self.raw[i + 2]]
+    }
+    fn red(&self, x: usize, y: usize) -> bool {
+        let p = self.px(x, y);
+        p[0] > 200 && p[1] < 60 && p[2] < 60
+    }
+    /// Any pixel that is not the white background.
+    fn inked(&self, x: usize, y: usize) -> bool {
+        self.px(x, y).iter().any(|&c| c < 245)
+    }
+}
+
+fn shoot(markers: &[Marker]) -> Shot {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = PlotWidget::new(&rs, 0);
+    for m in markers {
+        plot.add_marker_data(m);
+    }
+    plot.set_show_colorbar(false);
+    plot.set_graph_grid(false);
+    plot.set_auto_reset_zoom(false);
+    plot.set_graph_x_limits(0.0, 1.0);
+    plot.set_graph_y_limits(0.0, 1.0, YAxis::Left);
+    let plot = Rc::new(RefCell::new(plot));
+    let app = plot.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(W as f32, H as f32))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            app.borrow_mut().show(ui);
+        });
+    harness.step();
+    harness.step();
+    let image = harness.render().expect("headless wgpu render");
+    let area = plot.borrow().plot_bounds_in_pixels().unwrap();
+    Shot {
+        raw: image.as_raw().to_vec(),
+        area,
+        plot,
+    }
+}
+
+const RED: Color32 = Color32::RED;
+
+#[test]
+fn a_vline_is_one_opaque_column_at_the_truncated_pixel() {
+    let s = shoot(&[Marker::vline(0.375).with_color(RED)]);
+    let at = s
+        .plot
+        .borrow()
+        .data_to_pixel(0.375, 0.5, YAxis::Left)
+        .unwrap()
+        .x;
+    let col = at.floor() as usize;
+    let row = s.area.center().y as usize;
+    assert!(s.red(col, row), "column {col}: {:?}", s.px(col, row));
+    assert!(!s.inked(col - 1, row) && !s.inked(col + 1, row), "{col}");
+}
+
+#[test]
+fn an_hline_is_one_opaque_row_at_the_truncated_pixel() {
+    let s = shoot(&[Marker::hline(0.375).with_color(RED)]);
+    let at = s
+        .plot
+        .borrow()
+        .data_to_pixel(0.5, 0.375, YAxis::Left)
+        .unwrap()
+        .y;
+    let row = at.floor() as usize;
+    let col = s.area.center().x as usize;
+    assert!(s.red(col, row), "row {row}: {:?}", s.px(col, row));
+    assert!(!s.inked(col, row - 1) && !s.inked(col, row + 1), "{row}");
+}
+
+#[test]
+fn a_vline_spans_exactly_the_plot_height() {
+    let s = shoot(&[Marker::vline(0.375).with_color(RED)]);
+    let col = s
+        .plot
+        .borrow()
+        .data_to_pixel(0.375, 0.5, YAxis::Left)
+        .unwrap()
+        .x
+        .floor() as usize;
+    let (top, bottom) = (s.area.top() as usize, s.area.bottom() as usize);
+    assert!(s.red(col, top) && s.red(col, bottom - 1), "{:?}", s.area);
+    assert!(!s.red(col, top - 1), "line above the plot");
+    assert!(!s.red(col, bottom), "line below the plot");
+}
+
+#[test]
+fn an_hline_spans_exactly_the_plot_width() {
+    let s = shoot(&[Marker::hline(0.375).with_color(RED)]);
+    let row = s
+        .plot
+        .borrow()
+        .data_to_pixel(0.5, 0.375, YAxis::Left)
+        .unwrap()
+        .y
+        .floor() as usize;
+    let (left, right) = (s.area.left() as usize, s.area.right() as usize);
+    assert!(s.red(left, row) && s.red(right - 1, row), "{:?}", s.area);
+    assert!(!s.red(left - 1, row), "line left of the plot");
+    assert!(!s.red(right, row), "line right of the plot");
+}

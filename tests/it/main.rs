@@ -97,6 +97,7 @@ mod log_reset_zoom;
 mod marker_coverage_caret_heart_render;
 mod marker_coverage_fill_render;
 mod marker_coverage_stroke_render;
+mod marker_gl_raster_render;
 mod marker_line_width_render;
 mod marker_pixel_snap_render;
 mod marker_selectable;
