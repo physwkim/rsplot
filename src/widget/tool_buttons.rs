@@ -118,16 +118,14 @@ impl ProfileToolButton {
     fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<u8> {
         let mut changed = None;
         for dim in [1u8, 2u8] {
-            let clicked = ui
-                .horizontal(|ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-                    icons::paint_icon(ui, rect, Self::icon_name(dim), icons::IconMode::Normal);
-                    ui.selectable_label(self.dimension == dim, Self::action_label(dim))
-                        .on_hover_text(Self::state_tooltip(dim))
-                        .clicked()
-                })
-                .inner;
+            let clicked = icon_action(
+                ui,
+                Self::icon_name(dim),
+                Self::action_label(dim),
+                Some(self.dimension == dim),
+            )
+            .on_hover_text(Self::state_tooltip(dim))
+            .clicked();
             if clicked {
                 if self.set_dimension(dim) {
                     changed = Some(dim);
@@ -137,6 +135,25 @@ impl ProfileToolButton {
         }
         changed
     }
+}
+
+/// A menu action with its icon (silx `setIconVisibleInMenu`), highlighted
+/// when it is checkable and `checked`.
+fn icon_action(
+    ui: &mut egui::Ui,
+    icon: &'static str,
+    label: &str,
+    checked: Option<bool>,
+) -> egui::Response {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+        icons::paint_icon(ui, rect, icon, icons::IconMode::Normal);
+        match checked {
+            Some(checked) => ui.selectable_label(checked, label),
+            None => ui.button(label),
+        }
+    })
+    .inner
 }
 
 /// silx `ProfileOptionToolButton` (`PlotToolButtons.py:383-458`): a dropdown
@@ -215,16 +232,14 @@ impl ProfileOptionToolButton {
     fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<ProfileMethod> {
         let mut changed = None;
         for method in [ProfileMethod::Sum, ProfileMethod::Mean] {
-            let clicked = ui
-                .horizontal(|ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-                    icons::paint_icon(ui, rect, Self::icon_name(method), icons::IconMode::Normal);
-                    ui.selectable_label(self.method == method, Self::action_label(method))
-                        .on_hover_text(Self::state_tooltip(method))
-                        .clicked()
-                })
-                .inner;
+            let clicked = icon_action(
+                ui,
+                Self::icon_name(method),
+                Self::action_label(method),
+                Some(self.method == method),
+            )
+            .on_hover_text(Self::state_tooltip(method))
+            .clicked();
             if clicked {
                 if self.set_method(method) {
                     changed = Some(method);
@@ -335,10 +350,7 @@ impl SymbolToolButton {
         ui.separator();
         // Symbol list (silx `_addSymbolsToMenu`).
         for symbol in Symbol::MENU {
-            if ui
-                .selectable_label(self.symbol == symbol, Symbol::menu_name(symbol))
-                .clicked()
-            {
+            if ui.button(Symbol::menu_name(symbol)).clicked() {
                 self.set_symbol(symbol);
                 change = Some(SymbolToolChange::Symbol(symbol));
                 ui.close();
@@ -448,16 +460,9 @@ impl AspectToolButton {
     fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<bool> {
         let mut changed = None;
         for keep in [true, false] {
-            let clicked = ui
-                .horizontal(|ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-                    icons::paint_icon(ui, rect, Self::icon_name(keep), icons::IconMode::Normal);
-                    ui.selectable_label(self.keep == keep, Self::action_label(keep))
-                        .on_hover_text(Self::state_tooltip(keep))
-                        .clicked()
-                })
-                .inner;
+            let clicked = icon_action(ui, Self::icon_name(keep), Self::action_label(keep), None)
+                .on_hover_text(Self::state_tooltip(keep))
+                .clicked();
             if clicked {
                 if self.set_keep(keep) {
                     changed = Some(keep);
@@ -558,16 +563,14 @@ impl AxisOriginToolButton {
     fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<bool> {
         let mut changed = None;
         for inverted in [false, true] {
-            let clicked = ui
-                .horizontal(|ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-                    icons::paint_icon(ui, rect, self.icon_name(inverted), icons::IconMode::Normal);
-                    ui.selectable_label(self.inverted == inverted, self.action_label(inverted))
-                        .on_hover_text(self.state_tooltip(inverted))
-                        .clicked()
-                })
-                .inner;
+            let clicked = icon_action(
+                ui,
+                self.icon_name(inverted),
+                self.action_label(inverted),
+                None,
+            )
+            .on_hover_text(self.state_tooltip(inverted))
+            .clicked();
             if clicked {
                 if self.set_inverted(inverted) {
                     changed = Some(inverted);
@@ -840,16 +843,9 @@ impl AxisScaleToolButton {
     fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<Scale> {
         let mut changed = None;
         for scale in [Scale::Linear, Scale::Log10, Scale::Asinh] {
-            let clicked = ui
-                .horizontal(|ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-                    icons::paint_icon(ui, rect, self.icon_name(scale), icons::IconMode::Normal);
-                    ui.selectable_label(self.scale == scale, self.action_label(scale))
-                        .on_hover_text(self.state_tooltip(scale))
-                        .clicked()
-                })
-                .inner;
+            let clicked = icon_action(ui, self.icon_name(scale), &self.action_label(scale), None)
+                .on_hover_text(self.state_tooltip(scale))
+                .clicked();
             if clicked {
                 if self.set_scale(scale) {
                     changed = Some(scale);
@@ -1090,6 +1086,56 @@ mod tests {
                 .is_some()
         );
         assert!(h.query_by_label(ProfileToolButton::MENU_TITLE).is_none());
+    }
+
+    /// silx leaves these menus' actions uncheckable (PlotToolButtons.py:91-98,
+    /// :155-157, :270-273, :585): none shows the current state.
+    #[test]
+    fn uncheckable_menu_actions_show_no_selection() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        fn check(face: &str, labels: &[&str], ui: impl FnMut(&mut egui::Ui)) {
+            let h = open_menu(face, ui);
+            for label in labels {
+                let node = h.get_by_label(label);
+                assert_eq!(node.accesskit_node().toggled(), None, "{label}");
+            }
+        }
+        let mut aspect = AspectToolButton::new();
+        check(
+            AspectToolButton::state_tooltip(false),
+            &[
+                AspectToolButton::action_label(true),
+                AspectToolButton::action_label(false),
+            ],
+            move |ui| {
+                aspect.ui(ui);
+            },
+        );
+        let mut origin = AxisOriginToolButton::y_axis();
+        check(
+            origin.state_tooltip(false),
+            &[origin.action_label(false), origin.action_label(true)],
+            move |ui| {
+                origin.ui(ui);
+            },
+        );
+        let mut scale = AxisScaleToolButton::y_axis();
+        let labels = [Scale::Linear, Scale::Log10, Scale::Asinh].map(|s| scale.action_label(s));
+        check(
+            &scale.state_tooltip(Scale::Linear),
+            &labels.each_ref().map(String::as_str),
+            move |ui| {
+                scale.ui(ui);
+            },
+        );
+        let mut symbol = SymbolToolButton::new();
+        check(
+            SymbolToolButton::TOOLTIP,
+            &Symbol::MENU.map(Symbol::menu_name),
+            move |ui| {
+                symbol.ui(ui);
+            },
+        );
     }
 
     #[test]
