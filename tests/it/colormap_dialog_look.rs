@@ -771,12 +771,7 @@ fn the_combo_arrow_is_fusions_small_triangle() {
 fn the_min_and_max_frames_sit_below_the_gamma_row_as_in_silx() {
     let h = open_dialog();
     let font = rsplot::egui::TextStyle::Body.resolve(&h.ctx.global_style());
-    let font_height = h.ctx.fonts_mut(|f| {
-        let g = f.layout_no_wrap("0".into(), font, rsplot::egui::Color32::BLACK);
-        let glyph = &g.rows[0].glyphs[0];
-        // QFontMetrics: ascent and descent each rounded up.
-        glyph.font_ascent.ceil() + (glyph.font_height - glyph.font_ascent).ceil()
-    });
+    let font_height = rsplot::widget::form::font_height(&h.ctx, &font);
     let spin_box = rsplot::widget::form::spin_box_height(font_height);
     let [min, _] = min_max_fields(&h);
     assert_eq!(
