@@ -100,3 +100,28 @@ fn the_grid_is_image_histograms_radar_with_spacing_zero() {
     assert_eq!(radar.width(), 200.0, "histogram column, colorbar hidden");
     assert!(radar.top() > histo_h.y - 100.0);
 }
+
+/// silx clips each plot to its widget: the vertical histogram's Y label hangs
+/// 3/4 of the left margin left of the axis, so its fork falls left of the
+/// widget and only the stem survives (image_view.silx.png x=500..504).
+#[test]
+fn the_vertical_histograms_y_label_is_clipped_at_its_widget_edge() {
+    let (_app, mut h) = harness();
+    let img = h.render().expect("render");
+    // Root ui margin 8 px; the strip is 200 wide and ends at the window's right
+    // edge less that margin, so its left edge is at 700 - 8 - 200.
+    let edge = 700 - 8 - 200;
+    let dark = |x: u32, y: u32| {
+        let p = img.get_pixel(x, y).0;
+        p[0] < 110 && p[1] < 110 && p[2] < 110
+    };
+    let mut hits = Vec::new();
+    for x in edge - 8..edge {
+        for y in 8..692 {
+            if dark(x, y) {
+                hits.push((x, y));
+            }
+        }
+    }
+    assert!(hits.is_empty(), "painted left of the strip: {hits:?}");
+}

@@ -16750,6 +16750,12 @@ fn finite_minmax(data: &[f64]) -> Option<(f64, f64)> {
     (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
 }
 
+/// silx plots are child widgets: nothing, axis labels included, draws outside the
+/// widget rect.
+fn clip_to_slot(ui: &mut egui::Ui) {
+    ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
+}
+
 /// Extent (points) to reserve for a side-histogram strip given the show flag
 /// (silx `ImageView.setSideHistogramDisplayed`): the `requested` size when
 /// shown, else `0.0` — the strip is not drawn and the image reclaims the space.
@@ -17492,11 +17498,15 @@ impl ImageView {
         let mut dragged_gamma: Option<f64> = None;
         let response = ui.horizontal(|ui| {
             let response = ui
-                .allocate_ui(egui::vec2(img_w, img_h), |ui| self.image_plot.show(ui))
+                .allocate_ui(egui::vec2(img_w, img_h), |ui| {
+                    clip_to_slot(ui);
+                    self.image_plot.show(ui)
+                })
                 .inner;
             // Vertical histogram (skipped when side histograms hidden).
             if show_histos {
                 ui.allocate_ui(egui::vec2(histo_v_w, img_h), |ui| {
+                    clip_to_slot(ui);
                     self.histo_v.show(ui);
                 });
             }
@@ -17535,6 +17545,7 @@ impl ImageView {
         if show_histos {
             ui.horizontal(|ui| {
                 ui.allocate_ui(egui::vec2(img_w, histo_h_h), |ui| {
+                    clip_to_slot(ui);
                     self.histo_h.show(ui);
                 });
                 // The radar follows the image plot itself (silx
