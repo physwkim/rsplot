@@ -141,29 +141,6 @@ pub(crate) fn body_line_edit_height(ui: &Ui) -> f32 {
     line_edit_height(body_font_height(ui))
 }
 
-/// silx `FloatEdit` over `value`, keyed by `salt`: the text is kept while the
-/// field has focus and `value` takes it whenever it parses to a finite number.
-pub(crate) fn float_edit(ui: &mut Ui, salt: &str, value: &mut f32) {
-    let id = ui.make_persistent_id(salt);
-    let editing = ui.memory(|m| m.has_focus(id));
-    let mut text = ui
-        .data_mut(|d| d.get_temp::<String>(id))
-        .filter(|_| editing)
-        .unwrap_or_else(|| crate::widget::profile_window::format_g(f64::from(*value)));
-    let response = line_edit(ui, id, &mut text);
-    if response.changed()
-        && let Ok(v) = text.trim().parse::<f32>()
-        && v.is_finite()
-    {
-        *value = v;
-    }
-    if response.has_focus() {
-        ui.data_mut(|d| d.insert_temp(id, text));
-    } else {
-        ui.data_mut(|d| d.remove_temp::<String>(id));
-    }
-}
-
 /// The field of silx's `FloatEdit` and `IntEdit`, a right-aligned Fusion
 /// `QLineEdit` as wide as `ui`: [`body_line_edit_height`] high with a
 /// `darker(140)` outline, the text line [`line_edit_text_top`] below its top
@@ -211,11 +188,24 @@ impl LineEditSpec {
 
 /// A Fusion `QLineEdit` as `spec` sets it up, its text line
 /// [`line_edit_text_top`] below its top as `QLineEdit::paintEvent` centres it.
+/// Enter ends the edit, the field giving up focus.
 pub(crate) fn line_edit_with(
     ui: &mut Ui,
     id: egui::Id,
     text: &mut String,
     spec: LineEditSpec,
+) -> egui::Response {
+    let enter = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::Enter);
+    text_edit(ui, id, text, spec, Some(enter))
+}
+
+/// [`line_edit_with`], Enter ending the edit only when it is `return_key`.
+fn text_edit(
+    ui: &mut Ui,
+    id: egui::Id,
+    text: &mut String,
+    spec: LineEditSpec,
+    return_key: Option<egui::KeyboardShortcut>,
 ) -> egui::Response {
     let font = body_text_font(ui);
     let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
@@ -249,9 +239,280 @@ pub(crate) fn line_edit_with(
             .interactive(spec.editable)
             .frame(frame)
             .horizontal_align(spec.align)
+            .return_key(return_key)
             .desired_width(f32::INFINITY)
             .min_size(egui::vec2(0.0, size.y)),
     )
+}
+
+/// `QValidator::State`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ValidatorState {
+    Invalid,
+    Intermediate,
+    Acceptable,
+}
+
+/// The `QValidator` of a [`committed_line_edit`]. Numbers read as in Qt's
+/// en_US locale: `,` groups digits, `.` is the decimal point, `E` the
+/// exponent.
+pub(crate) trait LineEditValidator {
+    /// What a commit yields.
+    type Value;
+    /// `QValidator::validate`.
+    fn validate(&self, text: &str) -> ValidatorState;
+    /// `QValidator::fixup`: `text` rewritten as the locale writes the number
+    /// it reads as, or unchanged when it reads as none.
+    fn fixup(&self, text: &str) -> String;
+    /// The value of Acceptable `text`.
+    fn value(&self, text: &str) -> Option<Self::Value>;
+}
+
+/// `QDoubleValidator` in its default `ScientificNotation`, any number of
+/// decimals, `top` +inf: silx `FloatEdit` (FloatEdit.py:55), with a `bottom`
+/// where silx sets one (ComplexImageView.py:75-89).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DoubleValidator {
+    pub bottom: f64,
+}
+
+impl DoubleValidator {
+    /// Without `setBottom`.
+    pub(crate) const UNBOUNDED: Self = Self {
+        bottom: f64::NEG_INFINITY,
+    };
+}
+
+impl LineEditValidator for DoubleValidator {
+    type Value = f64;
+
+    /// `QDoubleValidatorPrivate::validateWithLocale` (qvalidator.cpp:657-690).
+    fn validate(&self, text: &str) -> ValidatorState {
+        let parsed = match initial_result_check(text, self.bottom >= 0.0) {
+            Ok(parsed) => parsed,
+            Err(state) => return state,
+        };
+        match locale_number(text, &parsed.buff, c_to_double) {
+            Some(v) if v >= self.bottom => ValidatorState::Acceptable,
+            _ => ValidatorState::Intermediate,
+        }
+    }
+
+    /// `QDoubleValidatorPrivate::fixupWithLocale` (qvalidator.cpp:724-765):
+    /// `QLocale::toString(v, 'E', FloatingPointShortest)`, in `e` when `text`
+    /// has one.
+    fn fixup(&self, text: &str) -> String {
+        let Some(v) = validate_chars(text).and_then(|p| c_to_double(&p.buff)) else {
+            return text.to_owned();
+        };
+        // `{:E}` prints the shortest digits that read back as `v`.
+        let printed = format!("{:E}", if v == 0.0 { 0.0 } else { v });
+        let (mantissa, exponent) = printed.split_once('E').expect("`{:E}` prints an exponent");
+        let exponent: i32 = exponent.parse().expect("`{:E}` prints an integer exponent");
+        let e = if text.contains('e') { 'e' } else { 'E' };
+        format!("{mantissa}{e}{exponent:+03}")
+    }
+
+    fn value(&self, text: &str) -> Option<f64> {
+        validate_chars(text).and_then(|p| c_to_double(&p.buff))
+    }
+}
+
+/// `QLocaleData::ParsingResult`: the number in C-locale characters, group
+/// separators dropped, and whether it is complete or still needs a digit.
+struct ParsedChars {
+    buff: String,
+    complete: bool,
+}
+
+/// `QLocaleData::validateChars` (qlocale.cpp:5022-5114) in
+/// `DoubleScientificMode` over en_US's `NumericTokenizer`
+/// (qlocale.cpp:4478-4620); `None` is Invalid.
+fn validate_chars(text: &str) -> Option<ParsedChars> {
+    #[derive(PartialEq)]
+    enum Part {
+        Whole,
+        Fractional,
+        Exponent,
+    }
+    let mut part = Part::Whole;
+    let mut last = '\0';
+    let mut buff = String::with_capacity(text.len());
+    for ch in text.chars() {
+        let c = match ch {
+            '0'..='9' | '+' | '-' | ',' | '.' => ch,
+            '\u{2212}' => '-',
+            'e' | 'E' => 'e',
+            // Invisible marks the tokenizer skips.
+            '\u{061C}' | '\u{200E}' | '\u{200F}' => continue,
+            _ => return None,
+        };
+        let valid = match c {
+            '.' => part == Part::Whole,
+            '+' | '-' => last == '\0' || last == 'e',
+            ',' => part == Part::Whole && last.is_ascii_digit(),
+            'e' => part != Part::Exponent,
+            _ => true,
+        };
+        if !valid {
+            return None;
+        }
+        match c {
+            '.' => part = Part::Fractional,
+            'e' => part = Part::Exponent,
+            _ => {}
+        }
+        last = c;
+        if c != ',' {
+            buff.push(c);
+        }
+    }
+    Some(ParsedChars {
+        buff,
+        complete: !matches!(last, ',' | '-' | '+' | 'e'),
+    })
+}
+
+/// `initialResultCheck` (qvalidator.cpp:363-384): the parsed text when the
+/// validator must look at its value, or the state it already has. A minus
+/// where the range has no negatives is Invalid.
+fn initial_result_check(text: &str, no_negatives: bool) -> Result<ParsedChars, ValidatorState> {
+    let parsed = validate_chars(text).ok_or(ValidatorState::Invalid)?;
+    if parsed.buff.is_empty() {
+        return Err(ValidatorState::Intermediate);
+    }
+    if no_negatives && parsed.buff.starts_with('-') {
+        return Err(ValidatorState::Invalid);
+    }
+    if !parsed.complete {
+        return Err(ValidatorState::Intermediate);
+    }
+    Ok(parsed)
+}
+
+/// en_US's `QLocale::toDouble` over `text`, whose C-locale `buff`
+/// `parse` reads: `None` also when its digit groups are not en_US's
+/// (`numberToCLocale`, qlocale.cpp:4860-5014), a first group of 1 to 3 digits
+/// and then groups of 3, up to the decimal point or exponent.
+fn locale_number<T>(text: &str, buff: &str, parse: impl FnOnce(&str) -> Option<T>) -> Option<T> {
+    let whole = text.split(['.', 'e', 'E']).next().unwrap_or_default();
+    let mut groups = whole
+        .split(',')
+        .map(|group| group.chars().filter(char::is_ascii_digit).count());
+    let first = groups.next().unwrap_or_default();
+    let mut rest = groups.peekable();
+    let grouped = rest.peek().is_some();
+    if grouped && !((1..=3).contains(&first) && rest.all(|digits| digits == 3)) {
+        return None;
+    }
+    parse(buff)
+}
+
+/// `qt_asciiToDouble` (qlocale_tools.cpp:256-368) over a C-locale number:
+/// `None` on garbage, on overflow, and on underflow to zero of a number with
+/// a non-zero digit before its exponent.
+fn c_to_double(buff: &str) -> Option<f64> {
+    let v: f64 = buff.parse().ok()?;
+    let mantissa = buff.split(['e', 'E']).next().unwrap_or_default();
+    let underflow = v == 0.0 && mantissa.bytes().any(|b| matches!(b, b'1'..=b'9'));
+    (v.is_finite() && !underflow).then_some(v)
+}
+
+/// The text and value `editingFinished` commits: `text` when Acceptable,
+/// otherwise its fixup when that is (`QWidgetLineControl::fixup`,
+/// qwidgetlinecontrol.cpp:421-436).
+fn finished<V: LineEditValidator>(validator: &V, text: &str) -> Option<(String, V::Value)> {
+    let text = if validator.validate(text) == ValidatorState::Acceptable {
+        text.to_owned()
+    } else {
+        Some(validator.fixup(text))
+            .filter(|f| validator.validate(f) == ValidatorState::Acceptable)?
+    };
+    let value = validator.value(&text)?;
+    Some((text, value))
+}
+
+/// silx's `FloatEdit`: a [`line_edit_with`]
+/// whose `QValidator` vets every edit and which commits on
+/// `editingFinished`. `value` is the model's text, shown while the field is
+/// not being edited; once it has focus the field keeps its own text, starting
+/// from `value`.
+///
+/// An edit that turns the text Invalid is undone (`QWidgetLineControl::
+/// finishChange`, qwidgetlinecontrol.cpp:675-700). Enter commits when the
+/// text, or its fixup, is Acceptable, and keeps focus and that text
+/// (qwidgetlinecontrol.cpp:1634-1644). Losing focus commits the same when
+/// the text was edited since the last commit (qlineedit.cpp:1870); the field
+/// then shows `value`, also over unacceptable text, which Qt would keep. The
+/// committed value comes back once, with the response marked changed.
+pub(crate) fn committed_line_edit<V: LineEditValidator>(
+    ui: &mut Ui,
+    id: egui::Id,
+    value: &str,
+    validator: &V,
+    spec: LineEditSpec,
+) -> (egui::Response, Option<V::Value>) {
+    /// The text being edited, and whether an edit changed it since focus came
+    /// or the last commit (`QLineEditPrivate::edited`).
+    #[derive(Clone)]
+    struct Editing {
+        text: String,
+        edited: bool,
+    }
+    let ctx = ui.ctx().clone();
+    let held = ui.data(|d| d.get_temp::<Editing>(id));
+    let mut editing = held.clone().unwrap_or_else(|| Editing {
+        text: value.to_owned(),
+        edited: false,
+    });
+    let (before, cursor) = (editing.text.clone(), egui::TextEdit::load_state(&ctx, id));
+    let mut response = text_edit(ui, id, &mut editing.text, spec, None);
+    response.flags.remove(egui::response::Flags::CHANGED);
+    if editing.text != before {
+        let invalid = |text: &str| validator.validate(text) == ValidatorState::Invalid;
+        if invalid(&editing.text) && !invalid(&before) {
+            editing.text = before;
+            if let Some(cursor) = cursor {
+                egui::TextEdit::store_state(&ctx, id, cursor);
+            }
+            ctx.request_discard("an Invalid edit is undone");
+        } else {
+            editing.edited = true;
+        }
+    }
+    let mut committed = None;
+    if response.has_focus() {
+        if ui.input(|i| i.key_pressed(egui::Key::Enter))
+            && let Some((text, v)) = finished(validator, &editing.text)
+        {
+            editing = Editing {
+                text,
+                edited: false,
+            };
+            committed = Some(v);
+        }
+        ui.data_mut(|d| d.insert_temp(id, editing));
+    } else if held.is_some() {
+        ui.data_mut(|d| d.remove::<Editing>(id));
+        if editing.edited {
+            committed = finished(validator, &editing.text).map(|(_, v)| v);
+        }
+    }
+    if committed.is_some() {
+        response.mark_changed();
+    }
+    (response, committed)
+}
+
+/// silx `FloatEdit` over `value`, keyed by `salt`: a [`committed_line_edit`]
+/// showing `value` as `FloatEdit.setValue` prints it.
+pub(crate) fn float_edit(ui: &mut Ui, salt: &str, value: &mut f32) {
+    let id = ui.make_persistent_id(salt);
+    let shown = crate::widget::profile_window::format_g(f64::from(*value));
+    let spec = LineEditSpec::FLOAT_EDIT;
+    if let (_, Some(v)) = committed_line_edit(ui, id, &shown, &DoubleValidator::UNBOUNDED, spec) {
+        *value = v as f32;
+    }
 }
 
 /// silx `QSpinBox`: a white rounded field holding the value, with a pair of
@@ -1055,5 +1316,226 @@ mod tests {
         assert!((v[3] - v[2] - digit).abs() <= 1.0, "{v:?}");
         // "-100" is as wide as "100" plus the minus sign, wider than "255".
         assert!(v[4] > v[2] && v[4] < v[3], "{v:?}");
+    }
+
+    fn assert_states<V: LineEditValidator>(validator: &V, state: ValidatorState, texts: &[&str]) {
+        for text in texts {
+            assert_eq!(validator.validate(text), state, "{text:?}");
+        }
+    }
+
+    const AT_LEAST_ONE: DoubleValidator = DoubleValidator { bottom: 1.0 };
+    const NON_NEGATIVE: DoubleValidator = DoubleValidator { bottom: 0.0 };
+
+    /// Acceptable as `QDoubleValidator` reads it in en_US, measured with
+    /// offscreen PySide6 6.12.0: group separators where en_US puts them, a
+    /// trailing point, `U+2212` as minus, an invisible direction mark.
+    #[test]
+    fn double_validator_accepts_what_qt_accepts() {
+        let doubles = [
+            "1.",
+            ".5",
+            "1e3",
+            "1E3",
+            "1,000",
+            "12,345,678",
+            "1.5e-3",
+            "\u{2212}1",
+            "0",
+            "-0",
+            "-1",
+            "\u{200e}1",
+        ];
+        assert_states(
+            &DoubleValidator::UNBOUNDED,
+            ValidatorState::Acceptable,
+            &doubles,
+        );
+        let at_least_one = ["1.", "1e3", "1,000"];
+        assert_states(&AT_LEAST_ONE, ValidatorState::Acceptable, &at_least_one);
+    }
+
+    /// Intermediate, measured as above: a lone sign or point, an exponent
+    /// without digits, misplaced groups, a number below `bottom`, overflow
+    /// and underflow.
+    #[test]
+    fn double_validator_holds_what_qt_holds_as_intermediate() {
+        let doubles = [
+            "", "+", "-", ".", "-.", "1e", "1e+", "e5", "1,00", "1,", "1234,567", "1,2345",
+            "1e999", "1e-999",
+        ];
+        assert_states(
+            &DoubleValidator::UNBOUNDED,
+            ValidatorState::Intermediate,
+            &doubles,
+        );
+        let below = [".5", "1.5e-3", "0"];
+        assert_states(&AT_LEAST_ONE, ValidatorState::Intermediate, &below);
+    }
+
+    /// Invalid, measured as above: characters no number has, a sign neither
+    /// first nor after the exponent, a second point or exponent, and a minus
+    /// where `bottom` allows no negatives.
+    #[test]
+    fn double_validator_rejects_what_qt_rejects() {
+        let doubles = [
+            ",1", "--1", "+-1", "1-", "nan", "inf", "a", " 1", "1 ", "1.2.3", "1e5e", "1e1.5",
+            "0x10", "1_000",
+        ];
+        assert_states(
+            &DoubleValidator::UNBOUNDED,
+            ValidatorState::Invalid,
+            &doubles,
+        );
+        let negatives = ["-", "-.", "\u{2212}1", "-0", "-1"];
+        assert_states(&NON_NEGATIVE, ValidatorState::Invalid, &negatives);
+    }
+
+    /// `QDoubleValidator::fixup` as measured above: the shortest `E` form, in
+    /// `e` when the text has one; text that reads as no number unchanged.
+    #[test]
+    fn double_fixup_writes_the_number_as_qt_does() {
+        for (text, fixed) in [
+            ("1,00", "1E+02"),
+            ("1234,567", "1.234567E+06"),
+            ("1,", "1E+00"),
+            ("-0", "0E+00"),
+            ("\u{2212}1", "-1E+00"),
+            ("1e3", "1e+03"),
+            (".5", "5E-01"),
+            ("1e999", "1e999"),
+            ("-.", "-."),
+        ] {
+            assert_eq!(DoubleValidator::UNBOUNDED.fixup(text), fixed, "{text:?}");
+        }
+    }
+
+    /// The model behind a [`committed_line_edit`] in tests: its value's text
+    /// and the values committed so far.
+    struct Field {
+        value: String,
+        commits: Vec<f64>,
+    }
+
+    /// A [`committed_line_edit`] over an unbounded double and an `Elsewhere`
+    /// button to take its focus.
+    fn field_harness(value: &str) -> egui_kittest::Harness<'static, Field> {
+        egui_kittest::Harness::builder()
+            .with_size(egui::vec2(200.0, 80.0))
+            .build_ui_state(
+                |ui, field: &mut Field| {
+                    ui.set_width(120.0);
+                    let id = egui::Id::new("field");
+                    let spec = LineEditSpec::FLOAT_EDIT;
+                    let validator = DoubleValidator::UNBOUNDED;
+                    let (response, v) = committed_line_edit(ui, id, &field.value, &validator, spec);
+                    assert_eq!(response.changed(), v.is_some());
+                    if let Some(v) = v {
+                        field.commits.push(v);
+                        field.value = crate::widget::profile_window::format_g(v);
+                    }
+                    let _ = ui.button("Elsewhere");
+                },
+                Field {
+                    value: value.to_owned(),
+                    commits: Vec::new(),
+                },
+            )
+    }
+
+    fn type_into(h: &mut egui_kittest::Harness<'static, Field>, text: &str) {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_role(egui::accesskit::Role::TextInput).click();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run();
+        for ch in text.chars() {
+            h.get_by_role(egui::accesskit::Role::TextInput)
+                .type_text(&ch.to_string());
+            h.run();
+        }
+    }
+
+    fn shown(h: &egui_kittest::Harness<'static, Field>) -> String {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let node = h.get_by_role(egui::accesskit::Role::TextInput);
+        node.accesskit_node()
+            .value()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    fn click_elsewhere(h: &mut egui_kittest::Harness<'static, Field>) {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_label("Elsewhere").click();
+        h.run();
+    }
+
+    /// Enter commits Acceptable text, or its fixup when that is Acceptable,
+    /// and keeps focus and that text (qwidgetlinecontrol.cpp:1634-1644): `1,00`
+    /// commits 100 and shows `1E+02`. Enter commits again unedited, since it
+    /// checks no `edited`.
+    #[test]
+    fn enter_commits_the_text_or_its_fixup() {
+        let mut h = field_harness("0");
+        type_into(&mut h, "2.5");
+        assert!(h.state().commits.is_empty(), "typing commits nothing");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state().commits, [2.5]);
+        type_into(&mut h, "1,00");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state().commits, [2.5, 100.0]);
+        assert_eq!(shown(&h), "1E+02");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state().commits, [2.5, 100.0, 100.0]);
+    }
+
+    /// Losing focus commits text edited since focus came or since the last
+    /// commit (qlineedit.cpp:1870), and the field shows the model's value.
+    #[test]
+    fn focus_out_commits_an_edit() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = field_harness("0");
+        type_into(&mut h, "7");
+        click_elsewhere(&mut h);
+        assert_eq!(h.state().commits, [7.0]);
+        assert_eq!(shown(&h), "7");
+        h.get_by_role(egui::accesskit::Role::TextInput).click();
+        h.run();
+        click_elsewhere(&mut h);
+        assert_eq!(h.state().commits, [7.0], "focus in and out, no edit");
+        type_into(&mut h, "8");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        click_elsewhere(&mut h);
+        assert_eq!(h.state().commits, [7.0, 8.0], "Enter took the edit");
+    }
+
+    /// Unacceptable text commits nothing, on Enter or focus-out, and losing
+    /// focus shows the model's value again.
+    #[test]
+    fn focus_out_reverts_unacceptable_text() {
+        let mut h = field_harness("3");
+        type_into(&mut h, "1e");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(shown(&h), "1e");
+        click_elsewhere(&mut h);
+        assert!(h.state().commits.is_empty());
+        assert_eq!(shown(&h), "3");
+    }
+
+    /// An edit that turns the text Invalid is undone as it is typed
+    /// (qwidgetlinecontrol.cpp:675-700): `1` then `-` leaves `1`.
+    #[test]
+    fn an_invalid_edit_is_undone() {
+        let mut h = field_harness("3");
+        type_into(&mut h, "1-");
+        assert_eq!(shown(&h), "1");
+        type_into(&mut h, "x");
+        assert_eq!(shown(&h), "1", "select-all and an Invalid character");
     }
 }

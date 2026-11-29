@@ -4569,6 +4569,80 @@ mod tests {
         assert_eq!(m.borrow().threshold_mode, ThresholdMode::Above);
     }
 
+    /// A harness over the threshold group of `m` and the pixels `data`.
+    fn threshold_harness(
+        m: &std::rc::Rc<std::cell::RefCell<MaskToolsWidget>>,
+        data: &'static [f32],
+    ) -> egui_kittest::Harness<'static> {
+        let m2 = m.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(400.0, 300.0))
+            .build_ui(move |ui| {
+                MaskPanel::show(ui, |p| {
+                    m2.borrow_mut()
+                        .show_threshold_group(p, data, true, (0.0, 1.0));
+                });
+            });
+        h.run();
+        h
+    }
+
+    /// Selects the text of the `field`th line edit and types `text` into it.
+    fn type_threshold(h: &mut egui_kittest::Harness<'static>, field: usize, text: &str) {
+        use egui_kittest::kittest::Queryable;
+        h.get_all_by_role(egui::accesskit::Role::TextInput)
+            .nth(field)
+            .expect("threshold field")
+            .click();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run();
+        for ch in text.chars() {
+            h.get_all_by_role(egui::accesskit::Role::TextInput)
+                .nth(field)
+                .expect("threshold field")
+                .type_text(&ch.to_string());
+            h.run();
+        }
+    }
+
+    /// silx `_maskBtnClicked` reads the Min and Max `FloatEdit`s: values typed
+    /// in them reach the threshold once the edit is finished.
+    #[test]
+    fn threshold_fields_commit_typed_values() {
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(5, 1)));
+        m.borrow_mut().threshold_mode = ThresholdMode::Between;
+        let mut h = threshold_harness(&m, &[0.0, 1.0, 2.0, 3.0, 4.0]);
+        type_threshold(&mut h, 0, "1");
+        type_threshold(&mut h, 1, "3");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        h.get_by_label("Mask between").click();
+        h.run();
+        let w = m.borrow();
+        assert_eq!((w.threshold_min, w.threshold_max), (1.0, 3.0));
+        assert_eq!(w.mask, vec![0, 1, 1, 1, 0]);
+    }
+
+    /// The `FloatEdit` validator turns an Invalid keystroke down and commits
+    /// no unfinished number: the threshold keeps its value.
+    #[test]
+    fn threshold_field_rejects_an_invalid_entry() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let m = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 1)));
+        let mut h = threshold_harness(&m, &[-1.0, 1.0]);
+        type_threshold(&mut h, 0, "x");
+        let shown = h.get_by_role(egui::accesskit::Role::TextInput);
+        assert_eq!(shown.accesskit_node().value().as_deref(), Some("0"));
+        type_threshold(&mut h, 0, "1e");
+        h.get_by_label("Mask below").click();
+        h.run();
+        let w = m.borrow();
+        assert_eq!(w.threshold_min, 0.0);
+        assert_eq!(w.mask, vec![1, 0]);
+    }
+
     #[test]
     fn mask_panel_state_follows_the_active_image() {
         // silx __imageUpdated: enabled iff the image is visible and non-empty;
