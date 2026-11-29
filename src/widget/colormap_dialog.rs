@@ -1016,8 +1016,7 @@ impl ColormapDialog {
             // widget below starts there.
             let mut mode_left = 0.0;
             ui.add_enabled_ui(editable, |ui| {
-                crate::widget::form::row(ui, 25.0, |ui| {
-                    crate::widget::form::label(ui, LABEL_W, "Colormap:");
+                crate::widget::form::row(ui, LABEL_W, "Colormap:", |ui, _| {
                     let current = self.name();
                     let mut picked = None;
                     let lut_icon = |ui: &egui::Ui, name: Option<&str>| {
@@ -1052,8 +1051,7 @@ impl ColormapDialog {
                     }
                 });
 
-                crate::widget::form::row(ui, 25.0, |ui| {
-                    crate::widget::form::label(ui, LABEL_W, "Normalization:");
+                crate::widget::form::row(ui, LABEL_W, "Normalization:", |ui, _| {
                     let prev_norm = self.normalization;
                     let width = ui.available_width();
                     icons::fusion_combo_sized(
@@ -1080,8 +1078,7 @@ impl ColormapDialog {
                 });
 
                 // silx `_gammaSpinBox`: always listed, enabled for Gamma only.
-                crate::widget::form::row(ui, 26.0, |ui| {
-                    let caption = crate::widget::form::label(ui, LABEL_W, "Gamma:").id;
+                crate::widget::form::row(ui, LABEL_W, "Gamma:", |ui, caption| {
                     let prev = self.gamma;
                     ui.add_enabled_ui(self.normalization == Normalization::Gamma, |ui| {
                         // silx _gammaSpinBox: setDecimals(4),
@@ -1111,8 +1108,7 @@ impl ColormapDialog {
                 // for Not-A-Number samples. The picker round-trips through an
                 // egui Color32 (unmultiplied sRGBA) so the stored bytes match the
                 // colormap's `nan_color` exactly.
-                ui.horizontal(|ui| {
-                    crate::widget::form::label(ui, LABEL_W, "NaN color:");
+                crate::widget::form::row(ui, LABEL_W, "NaN color:", |ui, _| {
                     let [r, g, b, a] = self.nan_color;
                     let mut color = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
                     if ui.color_edit_button_srgba(&mut color).changed() {
@@ -1238,8 +1234,7 @@ impl ColormapDialog {
                 // silx "Scale:" row: the `_AutoScaleButton`, checked when both
                 // bounds autoscale, beside the autoscale mode combo; the
                 // percentile slider below is enabled for Percentile only.
-                ui.horizontal(|ui| {
-                    crate::widget::form::label(ui, LABEL_W, "Scale:");
+                crate::widget::form::row(ui, LABEL_W, "Scale:", |ui, _| {
                     let both = self.vmin_auto && self.vmax_auto;
                     if icons::push_button(ui, "Autoscale", None, both, false)
                         .on_hover_text("Enable/disable the autoscale for both min and max")
