@@ -2,9 +2,6 @@
 //! sections, label rows, colorbar ticks) from the font's ascent and descent,
 //! which egui's row height does not reproduce, so they are read from the face.
 
-/// `OS/2` `fsSelection` bit: the face's line metrics are its typo metrics.
-const USE_TYPO_METRICS: u16 = 1 << 7;
-
 /// `QFontMetrics::ascent` and `descent` of `font_id` in the host's fonts: the
 /// line metrics of the face egui lays the text out with, each rounded up to a
 /// whole point. egui keeps no descent, so they are read from the face.
@@ -31,53 +28,27 @@ pub(crate) fn height(ctx: &egui::Context, font_id: &egui::FontId) -> f32 {
     ascent + descent
 }
 
-/// A face's ascent and descent per em, picked as skrifa (egui's font reader)
-/// and FreeType pick them: the `OS/2` typo metrics under `USE_TYPO_METRICS`,
-/// else `hhea`, else, when that is zero, the typo and then the win metrics.
+/// A face's ascent and descent per em, as skrifa (egui's font reader) picks
+/// them: the `OS/2` typo metrics under `USE_TYPO_METRICS`, else `hhea`.
 fn line_metrics(font: &[u8], index: u32) -> Option<(f32, f32)> {
-    let bytes = |at: usize| font.get(at..at + 2).map(|b| [b[0], b[1]]);
-    let u16_at = |at| bytes(at).map(u16::from_be_bytes);
-    let i16_at = |at| bytes(at).map(i16::from_be_bytes);
-    let offset_at = |at| {
-        let offset = (u32::from(u16_at(at)?) << 16) | u32::from(u16_at(at + 2)?);
-        usize::try_from(offset).ok()
-    };
-    let face = if font.starts_with(b"ttcf") {
-        offset_at(12 + 4 * usize::try_from(index).ok()?)?
-    } else {
-        0
-    };
-    let table = |tag: &[u8]| {
-        let record = (0..usize::from(u16_at(face + 4)?))
-            .map(|i| face + 12 + 16 * i)
-            .find(|&record| font.get(record..record + 4) == Some(tag))?;
-        offset_at(record + 8)
-    };
-    let signed = |table: Option<usize>, ascent: usize, descent: usize| {
-        let table = table?;
-        Some((
-            i32::from(i16_at(table + ascent)?),
-            -i32::from(i16_at(table + descent)?),
-        ))
-    };
-    let os2 = table(b"OS/2");
-    let typo = signed(os2, 68, 70);
-    let use_typo = os2
-        .and_then(|os2| u16_at(os2 + 62))
-        .is_some_and(|selection| selection & USE_TYPO_METRICS != 0);
-    let (ascent, descent) = if use_typo {
-        typo?
-    } else {
-        signed(table(b"hhea"), 4, 6)
-            .filter(|&metrics| metrics != (0, 0))
-            .or_else(|| typo.filter(|&metrics| metrics != (0, 0)))
-            .or_else(|| {
-                let os2 = os2?;
-                Some((i32::from(u16_at(os2 + 74)?), i32::from(u16_at(os2 + 76)?)))
-            })?
-    };
-    let units_per_em = f32::from(u16_at(table(b"head")? + 18)?);
-    Some((ascent as f32 / units_per_em, descent as f32 / units_per_em))
+    use skrifa::MetadataProvider;
+    let face = skrifa::FontRef::from_index(font, index).ok()?;
+    let metrics = face.metrics(
+        skrifa::instance::Size::unscaled(),
+        skrifa::instance::LocationRef::default(),
+    );
+    let em = f32::from(metrics.units_per_em);
+    Some((metrics.ascent / em, -metrics.descent / em))
+}
+
+/// How far below the top of a Qt text box egui must start a galley so the
+/// baselines agree: Qt's rounded-up ascent less where egui puts the baseline
+/// in the galley (its glyph offset, rounded to a pixel).
+pub(crate) fn galley_shift(ui: &egui::Ui, font_id: &egui::FontId) -> f32 {
+    let galley =
+        ui.fonts_mut(|f| f.layout_no_wrap("X".into(), font_id.clone(), egui::Color32::BLACK));
+    let (ascent, _) = font_metrics(ui.ctx(), font_id);
+    ascent - galley.rows[0].glyphs[0].pos.y
 }
 
 #[cfg(test)]
@@ -117,5 +88,22 @@ mod tests {
                 assert_eq!(metrics.0, laid_out.ceil(), "{font:?}");
             }
         });
+    }
+
+    /// A DejaVu Sans 12 px line is 12 + 3 high in Qt and egui starts its
+    /// glyphs 1 px above where Qt's baseline is.
+    #[test]
+    fn dejavu_ascent_descent_and_galley_shift() {
+        use crate::test_util::HeadlessRun;
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+                let font = crate::widget::plot_font::font_id(ui.ctx(), 12.0);
+                if font.family == crate::widget::plot_font::family() {
+                    assert_eq!(font_metrics(ui.ctx(), &font), (12.0, 3.0));
+                    assert_eq!(galley_shift(ui, &font), 1.0);
+                }
+            });
+        }
     }
 }

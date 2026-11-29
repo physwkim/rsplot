@@ -878,7 +878,7 @@ fn browser_row(
     play: &mut PlayState,
 ) -> Option<NavAction> {
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let label_top = crate::widget::plot_font::qt_metrics(ui, &font).galley_shift;
+    let label_top = crate::widget::qt_font_metrics::galley_shift(ui, &font);
     let mut action = None;
     let caller_spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, HSLIDER_SPACING);
     let width = (ui.available_width() - browser_width(ui, len - 1)).max(SLIDER_HANDLE.x);
@@ -967,7 +967,7 @@ fn qt_centred<R>(
 /// (`FrameBrowser.py:65`, `HorizontalSliderWithBrowser`).
 fn font_height(ui: &egui::Ui) -> f32 {
     let font = egui::TextStyle::Body.resolve(ui.style());
-    crate::widget::plot_font::qt_metrics(ui, &font).height()
+    crate::widget::qt_font_metrics::height(ui.ctx(), &font)
 }
 
 /// The size of a [`nav_icon_button`] for font height F: Fusion's `QPushButton`

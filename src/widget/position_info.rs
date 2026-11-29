@@ -271,7 +271,7 @@ impl PositionInfo {
         // `QWidget` background, no rule and no margin (PositionInfo.py:123);
         // one `QLabel` high: `QFontMetrics.height()`.
         let font = egui::TextStyle::Body.resolve(ui.style());
-        let row_height = crate::widget::plot_font::qt_metrics(ui, &font).height();
+        let row_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
         let fill = ui.visuals().panel_fill;
         egui::Panel::bottom(id)
             .frame(egui::Frame::NONE.fill(fill))
@@ -291,7 +291,7 @@ impl PositionInfo {
         extra: &[(&str, String)],
     ) {
         let font = egui::TextStyle::Body.resolve(ui.style());
-        let row_height = crate::widget::plot_font::qt_metrics(ui, &font).height();
+        let row_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
         // The labels are top-aligned, whole-pixel boxes, as in a QHBoxLayout.
         ui.scope(|ui| {
             ui.spacing_mut().interact_size.y = row_height;
@@ -332,7 +332,7 @@ impl PositionInfo {
 /// A `QLabel` cell: `width` wide, with the text's baseline where Qt puts it
 /// (`ascent` below the cell's top) rather than where egui would.
 fn qt_label(ui: &mut egui::Ui, font: &egui::FontId, width: f32, add: impl FnOnce(&mut egui::Ui)) {
-    let shift = crate::widget::plot_font::qt_metrics(ui, font).galley_shift;
+    let shift = crate::widget::qt_font_metrics::galley_shift(ui, font);
     ui.vertical(|ui| {
         ui.set_min_width(width);
         ui.add_space(shift);
@@ -1130,7 +1130,7 @@ mod converter_error_tests {
         for _ in 0..2 {
             ctx.run_headless(egui::RawInput::default(), |ui| {
                 let font = egui::TextStyle::Body.resolve(ui.style());
-                font_height = crate::widget::plot_font::qt_metrics(ui, &font).height();
+                font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
                 let top = ui.cursor().min.y;
                 bar.ui_with_extra(ui, None, true, &[("Data", "1".into())]);
                 height = ui.min_rect().max.y - top;
