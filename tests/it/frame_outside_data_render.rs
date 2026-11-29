@@ -64,3 +64,52 @@ fn frame_is_drawn_outside_the_data_area() {
         assert!(red(outside.0, outside.1), "{name}: frame missing outside");
     }
 }
+
+/// GL snaps a vertex to 1/256 of a device pixel before rasterising, so a tick
+/// 0.0012 px above a row boundary lands on the boundary and lights the row
+/// below it.
+#[test]
+fn a_tick_just_above_a_row_boundary_lights_the_row_gl_snaps_it_to() {
+    let ppp = 2.0_f64;
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = PlotWidget::new(&rs, 0);
+    plot.set_show_colorbar(false);
+    plot.set_graph_grid(false);
+    plot.set_foreground_colors(Color32::from_rgb(255, 0, 0), Color32::BLACK);
+    plot.set_auto_reset_zoom(false);
+    plot.set_graph_y_limits(-1.0, 1.0, YAxis::Left);
+    let app = Rc::new(RefCell::new(plot));
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(W as f32, 2.0 * H as f32))
+        .with_pixels_per_point(ppp as f32)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            app_ui.borrow_mut().show(ui);
+        });
+    harness.step();
+    harness.step();
+    let area = app.borrow().plot_bounds_in_pixels().unwrap();
+    // Ticks span one device px more than the data area (GLPlotFrame.py:907-913).
+    let lo = f64::from(area.top()) * ppp - 0.5;
+    let len = f64::from(area.height()) * ppp + 1.0;
+    let boundary = (lo + 0.25 * len).round();
+    let frac = (boundary - 0.0012 - lo) / len;
+    let ymax = 0.5 / (1.0 - 2.0 * frac);
+    app.borrow_mut()
+        .set_graph_y_limits(-ymax, ymax, YAxis::Left);
+    harness.step();
+    harness.step();
+    assert_eq!(app.borrow().plot_bounds_in_pixels().unwrap(), area);
+    let image = harness.render().expect("headless wgpu render");
+    let raw = image.as_raw();
+    let x = (f64::from(area.left()) * ppp) as usize + 3;
+    let lit: Vec<usize> = (boundary as usize - 3..boundary as usize + 3)
+        .filter(|y| {
+            let i = (y * image.width() as usize + x) * 4;
+            raw[i] > 200 && raw[i + 1] < 60 && raw[i + 2] < 60
+        })
+        .collect();
+    assert_eq!(lit, [boundary as usize]);
+}

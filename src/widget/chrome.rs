@@ -645,10 +645,16 @@ fn axis_tick_lists(
     (xticks, yticks)
 }
 
+/// GL rasterises vertices snapped to 1/256 of a device pixel.
+fn gl_subpixel(c: f32) -> f32 {
+    (c * 256.0).round() / 256.0
+}
+
 /// Device pixels `(first, count)` lit by a GL vertical line of `width` device px
 /// centred on device `c`: pixel centres in `[c - w/2, c + w/2)` qualify, so a
 /// one-pixel line exactly on a boundary `X` lights column `X - 1`.
 fn vline_span(c: f32, width: f32) -> (f32, f32) {
+    let c = gl_subpixel(c);
     let first = (c - 0.5 * width - 0.5).ceil();
     let last = (c + 0.5 * width - 0.5).ceil() - 1.0;
     (first, (last - first + 1.0).max(1.0))
@@ -658,6 +664,7 @@ fn vline_span(c: f32, width: f32) -> (f32, f32) {
 /// flipped, so the interval is `(c - w/2, c + w/2]`: a one-pixel line exactly on
 /// boundary `Y` lights row `Y`.
 fn hline_span(c: f32, width: f32) -> (f32, f32) {
+    let c = gl_subpixel(c);
     let first = (c - 0.5 * width - 0.5).floor() + 1.0;
     let last = (c + 0.5 * width - 0.5).floor();
     (first, (last - first + 1.0).max(1.0))
