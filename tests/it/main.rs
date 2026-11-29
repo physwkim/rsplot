@@ -2,6 +2,7 @@
 
 mod action_shortcuts;
 mod aggregation_mode_signal;
+mod arrow_pan_events;
 mod colormap_dialog_open;
 mod compare_a_minus_b;
 mod compare_images_signals;

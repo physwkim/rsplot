@@ -4275,9 +4275,12 @@ impl PlotWidget {
                 step.to.1 - step.from.1,
             );
         }
+        // Before the pointer: an arrow pan reports the limits it set, then the
+        // pointer over them (silx `keyPressEvent`). The menu's zoom runs after
+        // it, as Qt hides the menu before its action.
+        self.push_limits_changed_if(before);
         self.select_item_from_plot_response(&response);
         self.emit_item_pointer_events(&response);
-        self.push_limits_changed_if(before);
         self.apply_menu_zoom(ui, response.menu_zoom);
         if let Some(index) = response.roi_editing_started {
             self.roi_editing = Some(index);
