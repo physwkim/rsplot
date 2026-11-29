@@ -900,7 +900,11 @@ fn the_autoscale_mode_combo_is_the_shared_fusion_combo() {
 
 /// Fusion draws the disabled Gamma spin box (Linear normalization) with the
 /// disabled palette group: text 190 on a base of the window grey 239, not
-/// egui's fade (silx capture, w5/colormap_dialog.silx.png).
+/// egui's fade (silx capture, w5/colormap_dialog.silx.png). Qt hints its
+/// stems onto whole pixels, so the capture has pixels of exactly 190; the
+/// unhinted glyphs here blend 190 over 239 and their stems cover at least
+/// 0.9 of a pixel, so the darkest is 190 to 195 (egui's fade over the base
+/// reaches well below 190).
 #[test]
 fn the_disabled_gamma_spin_box_is_text_190_on_base_239() {
     let mut h = open_dialog();
@@ -909,7 +913,7 @@ fn the_disabled_gamma_spin_box_is_text_190_on_base_239() {
     let px = |x: f64, y: f64| img.pixels[y as usize * img.width() + x as usize].r();
     assert_eq!(px(spin.x0 + 120.0, (spin.y0 + spin.y1) / 2.0), 239);
     let text = darkest(&img, spin.x0, spin.x0 + 30.0, spin.y0 + 1.0, spin.y1 - 1.0);
-    assert_eq!(text, 3 * 190);
+    assert!((3 * 190..=3 * 195).contains(&text), "{text}");
 }
 
 /// silx capture: the percentile spin box (y=400) sits 9 px, the widget's
