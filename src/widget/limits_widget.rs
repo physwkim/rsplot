@@ -1,5 +1,5 @@
 use crate::core::transform::YAxis;
-use crate::widget::form::{DoubleValidator, LineEditSpec, committed_line_edit, float_edit_text};
+use crate::widget::form::{LineEditSpec, float_edit};
 use crate::widget::high_level::Plot2D;
 
 /// A widget for interactively setting the plot limits, scaling, and grid options.
@@ -171,12 +171,9 @@ impl LimitsWidget {
 
 /// silx `FloatEdit(self, limit)` (LimitsToolBar.py:76-92): shows the staged
 /// `limit` and stores the value committed on `editingFinished`; `true` then.
-fn limit_edit(ui: &mut egui::Ui, id: &str, limit: &mut f64) -> bool {
-    let id = ui.make_persistent_id(id);
+fn limit_edit(ui: &mut egui::Ui, salt: &str, limit: &mut f64) -> bool {
     let spec = LineEditSpec::FLOAT_EDIT.at_size_hint(ui);
-    let text = float_edit_text(*limit);
-    let (_, committed) = committed_line_edit(ui, id, &text, &DoubleValidator::UNBOUNDED, spec);
-    let Some((_, value)) = committed else {
+    let Some(value) = float_edit(ui, salt, *limit, spec) else {
         return false;
     };
     *limit = value;

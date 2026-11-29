@@ -1,7 +1,7 @@
 use crate::widget::palette::FusionEnabled;
 use std::io::{self, Read, Write};
 
-use crate::widget::form::{SpinSpec, float_edit, spin_box, spin_box_by_width};
+use crate::widget::form::{LineEditSpec, SpinSpec, float_edit, spin_box, spin_box_by_width};
 use crate::widget::fusion_slider::FusionSlider;
 use crate::widget::icons;
 use egui::Color32;
@@ -1592,13 +1592,23 @@ impl MaskToolsWidget {
             if mode.shows_min() {
                 form_row(ui, line_edit_height, |ui| {
                     form_caption(ui, "Min:");
-                    float_edit(ui, "threshold_min", &mut self.threshold_min);
+                    let value = f64::from(self.threshold_min);
+                    if let Some(v) =
+                        float_edit(ui, "threshold_min", value, LineEditSpec::FLOAT_EDIT)
+                    {
+                        self.threshold_min = v as f32;
+                    }
                 });
             }
             if mode.shows_max() {
                 form_row(ui, line_edit_height, |ui| {
                     form_caption(ui, "Max:");
-                    float_edit(ui, "threshold_max", &mut self.threshold_max);
+                    let value = f64::from(self.threshold_max);
+                    if let Some(v) =
+                        float_edit(ui, "threshold_max", value, LineEditSpec::FLOAT_EDIT)
+                    {
+                        self.threshold_max = v as f32;
+                    }
                 });
             }
             if column_push_button(ui, mode.apply_label(), applicable, mode.tooltip()) {
