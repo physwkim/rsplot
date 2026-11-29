@@ -122,6 +122,8 @@ struct Interaction {
     /// caller via `set_roi_interaction_mode` so the `RoiInteractionModeChanged`
     /// event fires; the menu only signals intent.
     roi_set_interaction_mode: Option<(usize, RoiInteractionMode)>,
+    /// See [`PlotResponse::menu_zoom`].
+    menu_zoom: Option<MenuZoom>,
     /// This frame's draw-state events in `RoiCreate` mode (silx
     /// `drawingProgress` / `drawingFinished`), oldest first. Surfaced on
     /// `PlotResponse.draw_events` so `high_level.rs` can emit the
@@ -377,6 +379,8 @@ pub struct PlotResponse {
     /// `PlotWidget::show` applies it via [`crate::PlotWidget::set_roi_interaction_mode`]
     /// (emitting [`crate::PlotEvent::RoiInteractionModeChanged`]).
     pub roi_set_interaction_mode: Option<(usize, RoiInteractionMode)>,
+    /// The zoom entry chosen this frame, under [`PlotView::with_host_zoom`].
+    pub(crate) menu_zoom: Option<MenuZoom>,
     /// Handle of the marker an on-screen drag moved this frame (silx
     /// `markerMoving`), or `None`. The mirror `Plot::markers` is already updated
     /// for this frame's render; `PlotWidget::show` persists the change back to
@@ -435,6 +439,13 @@ pub struct DrawResponse {
     pub plot: PlotResponse,
 }
 
+/// A zoom entry of the plot's context menu, for a host that owns the reset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MenuZoom {
+    Back,
+    Reset,
+}
+
 /// The caller-supplied callbacks [`apply_interaction`] consults.
 struct Hooks<'h> {
     draggable_item: Option<&'h dyn Fn(Pos2) -> Option<crate::core::backend::ItemHandle>>,
@@ -443,6 +454,7 @@ struct Hooks<'h> {
     item_hit: Option<&'h dyn Fn(Pos2) -> bool>,
     roi_limits: RoiLimits,
     draw_polygon: bool,
+    host_zoom: bool,
 }
 
 /// Stateless view that renders a [`Plot`] into an egui `Ui`.
@@ -478,6 +490,8 @@ pub struct PlotView<'a> {
     draw_polygon: bool,
     /// Maximum ROI count and validation mode of an ROI-creation session.
     roi_limits: RoiLimits,
+    /// The menu's zoom entries are returned instead of applied to the [`Plot`].
+    host_zoom: bool,
 }
 
 impl<'a> PlotView<'a> {
@@ -540,6 +554,13 @@ impl<'a> PlotView<'a> {
         self
     }
 
+    /// Return the menu's zoom entries in [`PlotResponse::menu_zoom`]: a reset
+    /// needs the item data, which only the host holds.
+    pub(crate) fn with_host_zoom(mut self) -> Self {
+        self.host_zoom = true;
+        self
+    }
+
     /// Limit the ROIs an [`PlotInteractionMode::RoiCreate`] session creates and
     /// choose how it ends (silx `setMaxRois` / `setValidationMode`).
     pub fn with_roi_limits(mut self, limits: RoiLimits) -> Self {
@@ -576,6 +597,7 @@ impl<'a> PlotView<'a> {
             draggable_item: self.draggable_item,
             roi_limits: self.roi_limits,
             draw_polygon: self.draw_polygon,
+            host_zoom: self.host_zoom,
         };
         // The static colorbar is the `ColorBarWidget` itself, allocated in a
         // column beside the plot (the one ImageView lays out the same way).
@@ -656,6 +678,7 @@ impl<'a> PlotView<'a> {
             roi_removed,
             roi_make_current,
             roi_set_interaction_mode,
+            menu_zoom,
             marker_moved,
             marker_cursor,
             marker_drag_started,
@@ -992,6 +1015,7 @@ impl<'a> PlotView<'a> {
             roi_removed,
             roi_make_current,
             roi_set_interaction_mode,
+            menu_zoom,
             marker_moved,
             marker_cursor,
             marker_drag_started,
@@ -1555,6 +1579,7 @@ fn apply_interaction(
         draggable_item,
         roi_limits,
         draw_polygon,
+        host_zoom,
     } = hooks;
     // Interaction operates on the displayed view's limits (which fold in any
     // aspect-ratio expansion), so pan/zoom act on exactly what is on screen.
@@ -2224,6 +2249,7 @@ fn apply_interaction(
     // is relocated here). A secondary *drag* still pans — egui opens the menu on a
     // click, not a drag — and the `mouseClicked "right"` event still fires
     // alongside, matching silx emitting the click signal while showing the menu.
+    let mut menu_zoom = None;
     response.context_menu(|ui| {
         // ROI submenu (silx `_createMenuForRoi`): when the right-click landed on a
         // ROI, offer make-current + remove above the zoom items, plus — for ROI
@@ -2276,9 +2302,7 @@ fn apply_interaction(
         // empty history (silx `ZoomBackAction` -> `LimitsHistory.pop`, which
         // `resetZoom`s when empty; mirrors `actions::control::zoom_back`).
         if ui.button("Zoom Back").clicked() {
-            if !plot.zoom_back() {
-                plot.reset_zoom();
-            }
+            menu_zoom = Some(MenuZoom::Back);
             ui.close();
         }
         // silx `ClosePolygonInteractionAction`, offered in any polygon draw
@@ -2304,7 +2328,7 @@ fn apply_interaction(
         // plot was rebuilt while zoomed — so a refit is both silx-correct and
         // free of that stale-home failure.
         if ui.button("Reset Zoom").clicked() {
-            plot.reset_zoom();
+            menu_zoom = Some(MenuZoom::Reset);
             ui.close();
         }
         // Caller-supplied custom entries (silx `plotContextMenu.py` adding
@@ -2317,6 +2341,17 @@ fn apply_interaction(
             ext(ui);
         }
     });
+    if !host_zoom {
+        match menu_zoom.take() {
+            Some(MenuZoom::Back) => {
+                if !plot.zoom_back() {
+                    plot.reset_zoom();
+                }
+            }
+            Some(MenuZoom::Reset) => plot.reset_zoom(),
+            None => {}
+        }
+    }
     let menu_open = response.context_menu_opened();
     let menu_closed = ui.data_mut(|d| {
         let id = response.id.with("context-menu-open");
@@ -2366,6 +2401,7 @@ fn apply_interaction(
         roi_removed,
         roi_make_current,
         roi_set_interaction_mode,
+        menu_zoom,
         marker_moved,
         marker_cursor,
         marker_drag_started,

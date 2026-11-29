@@ -44,7 +44,9 @@ use crate::widget::complex_image_view::{
 use crate::widget::fusion_slider::FusionSlider;
 use crate::widget::icons;
 use crate::widget::interaction::{DrawEvent, DrawMode, DrawParams, MouseButton, RoiDrawKind};
-use crate::widget::plot_widget::{PlotInteractionMode, PlotResponse, PlotView, mode_hovers_items};
+use crate::widget::plot_widget::{
+    MenuZoom, PlotInteractionMode, PlotResponse, PlotView, mode_hovers_items,
+};
 use crate::widget::position_info::{
     SNAP_THRESHOLD_DIST, Snap, SnapItem, SnapItemKind, SnappingMode, pick_filled_histogram,
     snapping_candidates,
@@ -4245,7 +4247,8 @@ impl PlotWidget {
             .with_marker_selectable(&marker_selectable)
             .with_draggable_item(&draggable_item)
             .with_graph_cursor(self.graph_cursor_shape)
-            .with_roi_limits(self.roi_limits);
+            .with_roi_limits(self.roi_limits)
+            .with_host_zoom();
         if let Some(ext) = menu_ext {
             view = view.with_context_menu(ext);
         }
@@ -4275,6 +4278,7 @@ impl PlotWidget {
         self.select_item_from_plot_response(&response);
         self.emit_item_pointer_events(&response);
         self.push_limits_changed_if(before);
+        self.apply_menu_zoom(ui, response.menu_zoom);
         if let Some(index) = response.roi_editing_started {
             self.roi_editing = Some(index);
             self.events.push(PlotEvent::RoiEditingStarted { index });
@@ -4619,6 +4623,22 @@ impl PlotWidget {
     /// Take queued plot events.
     pub fn drain_events(&mut self) -> Vec<PlotEvent> {
         mem::take(&mut self.events)
+    }
+
+    /// Run the context menu's zoom entry as the toolbar button does (silx adds
+    /// the same `ResetZoomAction` / `ZoomBackAction` to both).
+    fn apply_menu_zoom(&mut self, ui: &egui::Ui, chosen: Option<MenuZoom>) {
+        match chosen {
+            Some(MenuZoom::Back) => {
+                crate::widget::actions::control::zoom_back(self);
+            }
+            Some(MenuZoom::Reset) => self.reset_zoom(),
+            None => return,
+        }
+        // The pointer sits over the data area, where scroll momentum lands.
+        self.backend.plot_mut().reset_scroll_guard = true;
+        // This frame is already drawn.
+        ui.ctx().request_repaint();
     }
 
     fn limits_snapshot(&self) -> LimitsSnapshot {

@@ -55,6 +55,7 @@ mod complex_one_implementation;
 mod complex_position_info;
 mod complex_set_data_zoom;
 mod complex_view_api;
+mod context_menu_reset;
 mod current_item;
 mod curve_color_cycle;
 mod curve_draw_order_render;
