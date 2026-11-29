@@ -371,7 +371,21 @@ impl CurvesRoiWidget {
             Some((i, c, _)) if *i == row.index && *c == column);
         if editing_here {
             let (_, _, buf) = self.editing.as_mut().expect("checked above");
-            let response = ui.add(egui::TextEdit::singleline(buf).desired_width(70.0));
+            // `QStyledItemDelegate`'s default editor under Fusion: a frameless,
+            // left-aligned line edit (qitemeditorfactory.cpp:261-262,
+            // qcommonstyle.cpp:5322-5323).
+            let spec = crate::widget::form::LineEditSpec {
+                size: Some(egui::vec2(
+                    70.0,
+                    crate::widget::form::body_line_edit_height(ui) - 2.0,
+                )),
+                align: egui::Align::LEFT,
+                frame: false,
+                left_inset: crate::widget::form::FRAMELESS_LINE_EDIT_TEXT_INSET,
+                editable: true,
+            };
+            let id = egui::Id::new(("curves_roi_edit", row.index, column as usize));
+            let response = crate::widget::form::line_edit_with(ui, id, buf, spec);
             if response.lost_focus() {
                 let (index, column, text) = self.editing.take().expect("checked above");
                 if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -631,6 +645,40 @@ mod tests {
         assert!(h.query_by_label("show all ROI").is_some());
         assert!(h.query_by_label("ROIs").is_some());
         assert!(h.query_by_label("ID").is_none());
+    }
+
+    /// silx's `ROITable` cells are `QTableWidgetItem`s edited by the default
+    /// delegate: under Fusion a frameless line edit filled with Base, its text
+    /// `horizontalMargin` 2 px in from the left.
+    #[test]
+    fn the_cell_editor_is_qt_s_frameless_delegate_line_edit() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut w = widget();
+        w.editing = Some((1, C::From, "1.0".into()));
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, w: &mut CurvesRoiWidget| {
+                ui.ctx()
+                    .set_visuals(crate::widget::palette::fusion_visuals());
+                let _ = w.ui(ui);
+            },
+            w,
+        );
+        h.run();
+        let editor = h.get_by_role(Role::TextInput).rect();
+        let mut text = None;
+        let mut panels = Vec::new();
+        for clipped in &h.output().shapes {
+            match &clipped.shape {
+                egui::Shape::Text(t) if t.galley.text() == "1.0" => text = Some(t.pos.x),
+                egui::Shape::Rect(r) if r.rect == editor => {
+                    panels.push((r.fill, r.stroke.width));
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(text, Some(editor.min.x + 2.0));
+        assert_eq!(panels, [(egui::Color32::WHITE, 0.0)]);
     }
 
     #[test]
