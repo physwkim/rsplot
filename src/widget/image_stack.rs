@@ -878,7 +878,7 @@ fn browser_row(
     play: &mut PlayState,
 ) -> Option<NavAction> {
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let label_top = crate::widget::qt_font_metrics::galley_shift(ui, &font);
+    let label_top = crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
     let mut action = None;
     let caller_spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, HSLIDER_SPACING);
     let width = (ui.available_width() - browser_width(ui, len - 1)).max(SLIDER_HANDLE.x);

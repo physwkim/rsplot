@@ -60,10 +60,10 @@ fn line_metrics(font: &[u8], index: u32) -> Option<(f32, f32)> {
 /// How far below the top of a Qt text box egui must start a galley so the
 /// baselines agree: Qt's rounded-up ascent less where egui puts the baseline
 /// in the galley (its glyph offset, rounded to a pixel).
-pub(crate) fn galley_shift(ui: &egui::Ui, font_id: &egui::FontId) -> f32 {
+pub(crate) fn galley_shift(ctx: &egui::Context, font_id: &egui::FontId) -> f32 {
     let galley =
-        ui.fonts_mut(|f| f.layout_no_wrap("X".into(), font_id.clone(), egui::Color32::BLACK));
-    let (ascent, _) = font_metrics(ui.ctx(), font_id);
+        ctx.fonts_mut(|f| f.layout_no_wrap("X".into(), font_id.clone(), egui::Color32::BLACK));
+    let (ascent, _) = font_metrics(ctx, font_id);
     ascent - galley.rows[0].glyphs[0].pos.y
 }
 
@@ -117,7 +117,7 @@ mod tests {
                 let font = crate::widget::plot_font::font_id(ui.ctx(), 12.0);
                 if font.family == crate::widget::plot_font::family() {
                     assert_eq!(font_metrics(ui.ctx(), &font), (12.0, 3.0));
-                    assert_eq!(galley_shift(ui, &font), 1.0);
+                    assert_eq!(galley_shift(ui.ctx(), &font), 1.0);
                 }
             });
         }
