@@ -18049,20 +18049,22 @@ impl ImageView {
         let mut h = None;
         let mut v = None;
         if self.profile_behavior == ProfileWindowBehavior::Embedded {
-            let mut values = self.image_plot.profile.host.curve_values();
+            // The ROI decides the side plot (silx
+            // `setSpecializedProfileWindow` per ROI class), whatever the
+            // toolbar creates next.
+            let host = &self.image_plot.profile.host;
+            let mut values = host.curve_values();
             let index = |y: &[f64]| (0..y.len()).map(|i| i as f64).collect::<Vec<f64>>();
-            match (self.image_plot.profile_mode(), values.len()) {
-                (ProfileMode::Horizontal, 1) | (ProfileMode::Cross, 2) => {
-                    let y = values.remove(0);
-                    h = Some((index(&y), y));
+            match (host.roi.map(|(_, kind)| kind), values.len()) {
+                (Some(ManagedKind::Roi(ProfileRoiKind::ImageHLine)), 1) => {
+                    h = values.pop().map(|y| (index(&y), y));
                 }
-                (ProfileMode::Vertical, 1) => v = values.pop(),
+                (Some(ManagedKind::Roi(ProfileRoiKind::ImageVLine)), 1) => v = values.pop(),
+                (Some(ManagedKind::ImageCross), 2) => {
+                    v = values.pop();
+                    h = values.pop().map(|y| (index(&y), y));
+                }
                 _ => {}
-            }
-            if self.image_plot.profile_mode() == ProfileMode::Cross
-                && let Some(y) = values.pop()
-            {
-                v = Some(y);
             }
         }
         let v = v.map(|y| {

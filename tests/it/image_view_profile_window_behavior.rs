@@ -134,6 +134,21 @@ fn switching_behavior_clears_the_profile() {
     assert_eq!(app.borrow().profile_mode(), ProfileMode::None);
 }
 
+#[test]
+fn an_embedded_profile_stays_in_its_side_plot_when_the_tool_changes() {
+    // silx routes by ROI class (ImageView.py:719-724).
+    let (app, mut h) = harness();
+    app.borrow_mut()
+        .set_profile_window_behavior(ProfileWindowBehavior::Embedded);
+    app.borrow_mut().set_profile_mode(ProfileMode::Horizontal);
+    drag_row(&app, &mut h);
+    app.borrow_mut().set_profile_mode(ProfileMode::Vertical);
+    h.step();
+    h.step();
+    assert_eq!(curves(&app, ImageHistogramAxis::X), 2);
+    assert_eq!(curves(&app, ImageHistogramAxis::Y), 1);
+}
+
 fn rgba_harness(channels: usize) -> (Rc<RefCell<ImageView>>, Harness<'static>) {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
