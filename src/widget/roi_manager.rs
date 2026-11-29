@@ -11,6 +11,7 @@
 
 use crate::core::roi::{Roi, RoiInteractionMode};
 use crate::widget::icons;
+use crate::widget::qt_font_metrics::{self, font_metrics};
 // `ManagedRoi`/`RoiLineStyle` live in `core::roi` (the geometry's home) so
 // `Plot::rois` can own them; re-exported here to keep the
 // `widget::roi_manager::{ManagedRoi, RoiLineStyle}` import path valid.
@@ -401,77 +402,6 @@ const HEADER_MARGIN: f32 = 2.0;
 const ROW_SECTION: f32 = 30.0;
 /// The margins of the `QHBoxLayout` in silx's delete cell widget.
 const DELETE_CELL_MARGIN: f32 = 2.0;
-/// `OS/2` `fsSelection` bit: the face's line metrics are its typo metrics.
-const USE_TYPO_METRICS: u16 = 1 << 7;
-
-/// `QFontMetrics::ascent` and `descent` of `font_id` in the host's fonts: the
-/// line metrics of the face egui lays the text out with, each rounded up to a
-/// whole point. egui keeps no descent, so they are read from the face.
-fn font_metrics(ctx: &egui::Context, font_id: &egui::FontId) -> (f32, f32) {
-    ctx.fonts(|fonts| {
-        let definitions = fonts.definitions();
-        definitions
-            .families
-            .get(&font_id.family)
-            .and_then(|faces| definitions.font_data.get(faces.first()?))
-            .and_then(|face| {
-                let (ascent, descent) = line_metrics(&face.font, face.index)?;
-                let size = font_id.size * face.tweak.scale;
-                Some(((ascent * size).ceil(), (descent * size).ceil()))
-            })
-            .unwrap_or_default()
-    })
-}
-
-/// A face's ascent and descent per em, picked as skrifa (egui's font reader)
-/// and FreeType pick them: the `OS/2` typo metrics under `USE_TYPO_METRICS`,
-/// else `hhea`, else, when that is zero, the typo and then the win metrics.
-fn line_metrics(font: &[u8], index: u32) -> Option<(f32, f32)> {
-    let bytes = |at: usize| font.get(at..at + 2).map(|b| [b[0], b[1]]);
-    let u16_at = |at| bytes(at).map(u16::from_be_bytes);
-    let i16_at = |at| bytes(at).map(i16::from_be_bytes);
-    let offset_at = |at| {
-        let offset = (u32::from(u16_at(at)?) << 16) | u32::from(u16_at(at + 2)?);
-        usize::try_from(offset).ok()
-    };
-    let face = if font.starts_with(b"ttcf") {
-        offset_at(12 + 4 * usize::try_from(index).ok()?)?
-    } else {
-        0
-    };
-    let table = |tag: &[u8]| {
-        let record = (0..usize::from(u16_at(face + 4)?))
-            .map(|i| face + 12 + 16 * i)
-            .find(|&record| font.get(record..record + 4) == Some(tag))?;
-        offset_at(record + 8)
-    };
-    let signed = |table: Option<usize>, ascent: usize, descent: usize| {
-        let table = table?;
-        Some((
-            i32::from(i16_at(table + ascent)?),
-            -i32::from(i16_at(table + descent)?),
-        ))
-    };
-    let os2 = table(b"OS/2");
-    let typo = signed(os2, 68, 70);
-    let use_typo = os2
-        .and_then(|os2| u16_at(os2 + 62))
-        .is_some_and(|selection| selection & USE_TYPO_METRICS != 0);
-    let (ascent, descent) = if use_typo {
-        typo?
-    } else {
-        signed(table(b"hhea"), 4, 6)
-            .filter(|&metrics| metrics != (0, 0))
-            .or_else(|| typo.filter(|&metrics| metrics != (0, 0)))
-            .or_else(|| {
-                let os2 = os2?;
-                Some((i32::from(u16_at(os2 + 74)?), i32::from(u16_at(os2 + 76)?)))
-            })?
-    };
-    let units_per_em = f32::from(u16_at(table(b"head")? + 18)?);
-    Some((ascent as f32 / units_per_em, descent as f32 / units_per_em))
-}
-
 /// silx's Label column item: plain text, turned into a line edit by a
 /// double-click and back when it loses focus. Returns whether `name` changed.
 /// One table cell, vertically centred in its row section.
@@ -535,9 +465,10 @@ fn delete_button_rect(cell: egui::Pos2, gap: f32) -> egui::Rect {
 fn header_cell(ui: &mut egui::Ui, text: &str, width: f32) -> egui::Response {
     let color = ui.visuals().text_color();
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let (ascent, descent) = font_metrics(ui.ctx(), &font);
+    let (ascent, _) = font_metrics(ui.ctx(), &font);
+    let height =
+        HEADER_MARGIN + qt_font_metrics::height(ui.ctx(), &font) + HEADER_MARGIN - GRID_LINE_WIDTH;
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
-    let height = HEADER_MARGIN + ascent + descent + HEADER_MARGIN - GRID_LINE_WIDTH;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), text));
@@ -2224,42 +2155,6 @@ mod tests {
             coordinates < 120.0,
             "Coordinates takes what is left: {coordinates}"
         );
-    }
-
-    /// `QFontMetrics` ascent and descent of the face egui lays text out with,
-    /// each rounded up: egui's Ubuntu-Light (`hhea` 932 and -189 per 1000
-    /// units) and Hack (`hhea` 1901 and -483 per 2048 units), neither flagged
-    /// `USE_TYPO_METRICS`.
-    #[test]
-    fn font_metrics_round_up_the_faces_line_metrics() {
-        use crate::test_util::HeadlessRun;
-        let ctx = egui::Context::default();
-        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
-            for (font, ascent, descent, units_per_em) in [
-                (
-                    egui::TextStyle::Body.resolve(ui.style()),
-                    932.0,
-                    189.0,
-                    1000.0,
-                ),
-                (egui::FontId::monospace(12.0), 1901.0, 483.0, 2048.0),
-            ] {
-                let em = font.size / units_per_em;
-                let metrics = font_metrics(ui.ctx(), &font);
-                assert_eq!(
-                    metrics,
-                    ((ascent * em).ceil(), (descent * em).ceil()),
-                    "{font:?}"
-                );
-                // The face egui puts the baseline with.
-                let laid_out = ui.ctx().fonts_mut(|fonts| {
-                    let face = fonts.fonts.font(&font.family);
-                    face.styled_metrics(1.0, font.size, &Default::default())
-                        .ascent
-                });
-                assert_eq!(metrics.0, laid_out.ceil(), "{font:?}");
-            }
-        });
     }
 
     /// The `QHeaderView` section is the host font's `QFontMetrics` height
