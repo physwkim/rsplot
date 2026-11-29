@@ -80,6 +80,9 @@ fn status_bar_texts_follow_silx() {
         na("1.000000", "7.000000")
     );
     assert_eq!(v.status_bar_texts(Some([-1.0, 0.5])), na("NA", "No data"));
+    // silx `_formatData` is `"%f"` (statusbar.py:127), which writes `nan`.
+    v.set_image1((1, 1), &[f32::NAN]).unwrap();
+    assert_eq!(v.status_bar_texts(Some([0.5, 0.5])), na("nan", "7.000000"));
 }
 
 /// silx places the separator at an integer pixel (`int(pos)`, initially

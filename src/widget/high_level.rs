@@ -15631,7 +15631,13 @@ impl CompareImages {
             let [r, g, b, a] = compare_pixel_at_rgba(w, h, pixels, x, y)?;
             return Some(format!("R:{r} G:{g} B:{b} A:{a}"));
         }
-        compare_pixel_at(w, h, data, x, y).map(|v| format!("{v:.6}"))
+        compare_pixel_at(w, h, data, x, y).map(|v| {
+            if v.is_nan() {
+                "nan".to_owned()
+            } else {
+                format!("{v:.6}")
+            }
+        })
     }
 
     /// Build the composite RGBA pixel array for the current mode and split,
