@@ -18021,12 +18021,12 @@ impl ImageView {
     }
 
     /// Choose where profiles are shown (silx `setProfileWindowBehavior`).
-    /// Changing it clears the current profile.
+    /// Changing it clears the current profile and leaves the tool as it is.
     pub fn set_profile_window_behavior(&mut self, behavior: ProfileWindowBehavior) {
         if behavior == self.profile_behavior {
             return;
         }
-        self.image_plot.clear_profile();
+        self.image_plot.profile.host.clear();
         self.profile_behavior = behavior;
         self.image_plot
             .set_profile_embedded(behavior == ProfileWindowBehavior::Embedded);

@@ -131,7 +131,8 @@ fn switching_behavior_clears_the_profile() {
         .set_profile_window_behavior(ProfileWindowBehavior::Popup);
     h.step();
     assert_eq!(curves(&app, ImageHistogramAxis::X), 1);
-    assert_eq!(app.borrow().profile_mode(), ProfileMode::None);
+    // silx `clearProfile` leaves the interaction mode alone.
+    assert_eq!(app.borrow().profile_mode(), ProfileMode::Horizontal);
 }
 
 #[test]
