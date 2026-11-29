@@ -519,6 +519,8 @@ pub struct PrintPreview {
     view_scale: f32,
     /// The file the page was last saved to (silx `printer.outputFileName()`).
     output_file: Option<std::path::PathBuf>,
+    /// The text of the "ERROR" message box, while it is shown.
+    error: Option<String>,
     /// Centre the view on the page on the next draw (`fitInView`).
     recentre: bool,
     /// The page point at the viewport's centre
@@ -668,6 +670,7 @@ impl PrintPreview {
             hovered_handle: None,
             view_scale: fit_scale(DEFAULT_PAGE),
             output_file: None,
+            error: None,
             recentre: true,
             view_centre: Pos2::ZERO,
             anchoring: 0,
@@ -845,16 +848,41 @@ impl PrintPreview {
     }
 
     /// Open a native save dialog and write the composed page PNG (the Save Page
-    /// button). Returns `Ok(false)` if the dialog was cancelled.
-    fn save_page_dialog(&mut self) -> std::io::Result<bool> {
-        let Some(path) = rfd::FileDialog::new()
+    /// button).
+    fn save_page_dialog(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
             .add_filter("PNG page", &["png"])
             .save_file()
-        else {
-            return Ok(false);
+        {
+            self.save_page_reporting(&path);
+        }
+    }
+
+    /// [`Self::save_page_to`], keeping a failure for the message box silx
+    /// `_print` shows.
+    fn save_page_reporting(&mut self, path: &std::path::Path) {
+        if let Err(e) = self.save_page_to(path) {
+            self.error = Some(format!("Printing problem:\n {e}"));
+        }
+    }
+
+    /// The "ERROR" message box, while there is a failure to show.
+    fn error_box_ui(&mut self, ui: &egui::Ui) {
+        let Some(text) = &self.error else {
+            return;
         };
-        self.save_page_to(&path)?;
-        Ok(true)
+        let mut open = !(escape_rejects(ui) || enter_presses_default(ui));
+        let mut accepted = false;
+        egui::Window::new("ERROR")
+            .open(&mut open)
+            .collapsible(false)
+            .show(ui.ctx(), |ui| {
+                ui.label(text);
+                accepted = ui.button("OK").clicked();
+            });
+        if !open || accepted {
+            self.error = None;
+        }
     }
 
     /// Write the composed page PNG to `path`, then hide the preview and mark it
@@ -919,6 +947,8 @@ impl PrintPreview {
     /// Toolbar + page view, rendered into the detached window's `ui`.
     fn ui(&mut self, ui: &mut egui::Ui) {
         self.ctx = Some(ui.ctx().clone());
+        // The message box takes the keys before the preview.
+        self.error_box_ui(ui);
         // "Hide" is the default button.
         if escape_rejects(ui) || enter_presses_default(ui) {
             self.set_open(false);
@@ -965,7 +995,7 @@ impl PrintPreview {
             .on_hover_text("Save the arranged page as PNG")
             .clicked()
         {
-            let _ = self.save_page_dialog();
+            self.save_page_dialog();
         }
         if button(ui, "Clear All")
             .on_hover_text("Remove all items")
@@ -2531,5 +2561,23 @@ mod tests {
         h.key_press(egui::Key::Enter);
         h.run();
         assert!(!h.state().is_open());
+    }
+
+    #[test]
+    fn a_page_that_cannot_be_saved_says_so_and_keeps_the_preview() {
+        use egui_kittest::kittest::Queryable;
+        let mut pv = PrintPreview::new();
+        pv.set_open(true);
+        add_plot(&mut pv, vec![9, 9, 9, 9], 1, 1, "", "");
+        let missing = std::env::temp_dir().join(format!("rsplot-no-dir-{}", std::process::id()));
+        pv.save_page_reporting(&missing.join("page.png"));
+        let mut h = egui_kittest::Harness::new_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        h.get_by_label("ERROR");
+        h.get_by_label_contains("Printing problem:");
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(h.query_by_label("ERROR").is_none());
+        assert!(h.state().is_open());
+        assert_eq!(h.state().item_count(), 1);
     }
 }
