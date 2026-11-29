@@ -432,11 +432,10 @@ fn finished<V: LineEditValidator>(validator: &V, text: &str) -> Option<(String, 
     Some((text, value))
 }
 
-/// silx's `FloatEdit`: a [`line_edit_with`]
-/// whose `QValidator` vets every edit and which commits on
-/// `editingFinished`. `value` is the model's text, shown while the field is
-/// not being edited; once it has focus the field keeps its own text, starting
-/// from `value`.
+/// silx's `FloatEdit`: a [`line_edit_with`] whose `QValidator` vets every
+/// edit and which commits on `editingFinished`. `value` is the model's text,
+/// shown while the field is not being edited; once it has focus the field
+/// keeps its own text, starting from `value`.
 ///
 /// An edit that turns the text Invalid is undone (`QWidgetLineControl::
 /// finishChange`, qwidgetlinecontrol.cpp:675-700). Enter commits when the
@@ -444,14 +443,15 @@ fn finished<V: LineEditValidator>(validator: &V, text: &str) -> Option<(String, 
 /// (qwidgetlinecontrol.cpp:1634-1644). Losing focus commits the same when
 /// the text was edited since the last commit (qlineedit.cpp:1870); the field
 /// then shows `value`, also over unacceptable text, which Qt would keep. The
-/// committed value comes back once, with the response marked changed.
+/// committed text and its value come back once, with the response marked
+/// changed: a model that keeps the text shows what Qt's field keeps.
 pub(crate) fn committed_line_edit<V: LineEditValidator>(
     ui: &mut Ui,
     id: egui::Id,
     value: &str,
     validator: &V,
     spec: LineEditSpec,
-) -> (egui::Response, Option<V::Value>) {
+) -> (egui::Response, Option<(String, V::Value)>) {
     /// The text being edited, and whether an edit changed it since focus came
     /// or the last commit (`QLineEditPrivate::edited`).
     #[derive(Clone)]
@@ -486,16 +486,16 @@ pub(crate) fn committed_line_edit<V: LineEditValidator>(
             && let Some((text, v)) = finished(validator, &editing.text)
         {
             editing = Editing {
-                text,
+                text: text.clone(),
                 edited: false,
             };
-            committed = Some(v);
+            committed = Some((text, v));
         }
         ui.data_mut(|d| d.insert_temp(id, editing));
     } else if held.is_some() {
         ui.data_mut(|d| d.remove::<Editing>(id));
         if editing.edited {
-            committed = finished(validator, &editing.text).map(|(_, v)| v);
+            committed = finished(validator, &editing.text);
         }
     }
     if committed.is_some() {
@@ -510,7 +510,8 @@ pub(crate) fn float_edit(ui: &mut Ui, salt: &str, value: &mut f32) {
     let id = ui.make_persistent_id(salt);
     let shown = crate::widget::profile_window::format_g(f64::from(*value));
     let spec = LineEditSpec::FLOAT_EDIT;
-    if let (_, Some(v)) = committed_line_edit(ui, id, &shown, &DoubleValidator::UNBOUNDED, spec) {
+    let validator = DoubleValidator::UNBOUNDED;
+    if let (_, Some((_, v))) = committed_line_edit(ui, id, &shown, &validator, spec) {
         *value = v as f32;
     }
 }
@@ -1430,9 +1431,9 @@ mod tests {
                     let validator = DoubleValidator::UNBOUNDED;
                     let (response, v) = committed_line_edit(ui, id, &field.value, &validator, spec);
                     assert_eq!(response.changed(), v.is_some());
-                    if let Some(v) = v {
+                    if let Some((text, v)) = v {
                         field.commits.push(v);
-                        field.value = crate::widget::profile_window::format_g(v);
+                        field.value = text;
                     }
                     let _ = ui.button("Elsewhere");
                 },
@@ -1512,6 +1513,19 @@ mod tests {
         h.run();
         click_elsewhere(&mut h);
         assert_eq!(h.state().commits, [7.0, 8.0], "Enter took the edit");
+    }
+
+    /// The commit hands back the text with its value, so a model keeping the
+    /// text shows `1,000` and `1e3` as Qt's field keeps them.
+    #[test]
+    fn a_commit_hands_back_its_text() {
+        let mut h = field_harness("0");
+        type_into(&mut h, "1,000");
+        click_elsewhere(&mut h);
+        type_into(&mut h, "1e3");
+        click_elsewhere(&mut h);
+        assert_eq!(h.state().commits, [1000.0, 1000.0]);
+        assert_eq!(shown(&h), "1e3");
     }
 
     /// Unacceptable text commits nothing, on Enter or focus-out, and losing
