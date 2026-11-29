@@ -445,7 +445,7 @@ fn paint_gradient_frame(ui: &Ui, rect: Rect, top: Color32, bottom: Color32, outl
 /// text, which egui's galley width does not reproduce.
 pub(crate) fn qt_label(ui: &mut Ui, text: &str) -> egui::Response {
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let width = crate::widget::qt_font_metrics::bounding_width(ui.ctx(), &font, text);
+    let width = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text);
     let color = fusion_text_color(ui, ui.is_enabled());
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     let (rect, response) =
@@ -498,7 +498,7 @@ pub(crate) fn push_button_sized(
     } else {
         0.0
     };
-    let advance = crate::widget::qt_font_metrics::horizontal_advance(
+    let advance = crate::widget::qt_font_metrics::text_width(
         ui.ctx(),
         &egui::TextStyle::Button.resolve(ui.style()),
         text,
@@ -1137,7 +1137,7 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
     let font = egui::TextStyle::Body.resolve(ui.style());
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     let height = galley.size().y.max(BOX);
-    let advance = crate::widget::qt_font_metrics::horizontal_advance(
+    let advance = crate::widget::qt_font_metrics::text_width(
         ui.ctx(),
         &egui::TextStyle::Body.resolve(ui.style()),
         text,
@@ -1818,7 +1818,7 @@ mod tests {
             }
             let advance = |style| {
                 let font = egui::TextStyle::resolve(&style, ui.style());
-                crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, text)
+                crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text)
             };
             advances = (
                 advance(egui::TextStyle::Body),
@@ -1829,7 +1829,8 @@ mod tests {
         (width, advances.0, advances.1)
     }
 
-    const CAPTIONS: [&str; 6] = [
+    const CAPTIONS: [&str; 7] = [
+        "AV",
         "Background",
         "Reduced chisq:",
         "Status:",
@@ -1842,22 +1843,27 @@ mod tests {
     fn a_qt_label_is_as_wide_as_its_bounding_rect_rounded_up() {
         let mut differs = false;
         for text in CAPTIONS {
-            let (width, body, _) = text_widths(text, qt_label);
+            let (width, _, _) = text_widths(text, qt_label);
             let ctx = Context::default();
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 200.0))),
                 ..Default::default()
             };
             let mut bound = 0.0;
+            let mut body = 0.0;
             let mut out = ctx.run_ui(input, |ui| {
                 let font = egui::TextStyle::Body.resolve(ui.style());
-                bound = crate::widget::qt_font_metrics::bounding_width(ui.ctx(), &font, text);
+                bound = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text);
+                body = crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, text);
             });
             out.textures_delta.clear();
             assert_eq!(width, bound, "{text}");
             differs |= bound != body;
         }
-        assert!(differs, "no caption tells ceil from round");
+        assert!(
+            differs,
+            "no caption tells boundingRect from horizontalAdvance"
+        );
     }
 
     /// Qt centres a button's text in whole pixels (integer division), so the
@@ -1876,7 +1882,7 @@ mod tests {
             let mut content = 0.0;
             let mut out = ctx.run_ui(input, |ui| {
                 let font = egui::TextStyle::Button.resolve(ui.style());
-                content = crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, text);
+                content = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text);
                 frame_left = push_button(ui, text, None, false, false).rect.min.x;
             });
             out.textures_delta.clear();
@@ -1896,7 +1902,7 @@ mod tests {
     }
 
     #[test]
-    fn a_push_button_is_its_horizontal_advance_plus_14_but_at_least_80() {
+    fn a_push_button_is_its_bounding_width_plus_14_but_at_least_80() {
         for text in CAPTIONS {
             let (width, _, button) =
                 text_widths(text, |ui, t| push_button(ui, t, None, false, false));
@@ -1905,7 +1911,7 @@ mod tests {
     }
 
     #[test]
-    fn a_checkbox_is_box_gap_and_horizontal_advance() {
+    fn a_checkbox_is_box_gap_and_bounding_width() {
         for text in CAPTIONS {
             let (width, body, _) = text_widths(text, |ui, t| fusion_checkbox(ui, &mut false, t));
             assert_eq!(width, 14.0 + 6.0 + body, "{text}");

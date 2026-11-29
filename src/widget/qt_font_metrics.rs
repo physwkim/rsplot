@@ -174,17 +174,6 @@ fn whole_ppem_font(ctx: &egui::Context, font_id: &egui::FontId) -> egui::FontId 
     .unwrap_or_else(|| font_id.clone())
 }
 
-/// `QFontMetrics::boundingRect(rect, flags, text).width()`, which is what
-/// `QLabel::sizeHint` measures: the shaped width of the line rounded up, not
-/// to nearest as `horizontal_advance` is (silx's Background and Status: labels
-/// are 69 and 39 px where `horizontalAdvance` gives 68 and 38).
-pub(crate) fn bounding_width(ctx: &egui::Context, font_id: &egui::FontId, text: &str) -> f32 {
-    let galley =
-        ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font_id.clone(), egui::Color32::BLACK));
-    // Not `ceil` of the bare width: a sum of exact pixels may land 1e-4 above.
-    (galley.size().x - 1e-3).ceil()
-}
-
 /// `qRound`: halves go away from zero.
 fn q_round(x: f32) -> f32 {
     x.round()

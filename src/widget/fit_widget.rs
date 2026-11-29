@@ -157,7 +157,7 @@ fn status_row(ui: &mut egui::Ui, status: &str, chisq: &str) {
         |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             icons::qt_label(ui, "Status:");
-            let second_label = qt_font_metrics::bounding_width(
+            let second_label = qt_font_metrics::text_width(
                 ui.ctx(),
                 &egui::TextStyle::Body.resolve(ui.style()),
                 "Reduced chisq:",
@@ -288,9 +288,7 @@ fn action_buttons(ui: &mut egui::Ui, has_data: bool) -> ActionClicks {
     let labels = ["Estimate", "Start Fit", "Dismiss"];
     let total: f32 = labels
         .iter()
-        .map(|label| {
-            icons::push_button_width(qt_font_metrics::horizontal_advance(ui.ctx(), &font, label))
-        })
+        .map(|label| icons::push_button_width(qt_font_metrics::text_width(ui.ctx(), &font, label)))
         .sum();
     // The buttons' own grid margins, inside the dialog's.
     egui::Frame::NONE
@@ -3519,7 +3517,7 @@ mod tests {
         for (page, label) in labels {
             let h = &pages.iter().find(|(name, _)| *name == page).unwrap().1;
             let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
-            let want = qt_font_metrics::bounding_width(&h.ctx, &font, label);
+            let want = qt_font_metrics::text_width(&h.ctx, &font, label);
             let node = h.get_by_label(label);
             assert_eq!(node.rect().width(), want, "{label}");
         }
