@@ -439,10 +439,10 @@ pub struct MaskToolsWidget {
     pub threshold_mode: ThresholdMode,
     /// Lower bound for the `Below` / `Between` threshold modes (silx
     /// `minLineEdit`, default `0`).
-    pub threshold_min: f32,
+    pub threshold_min: f64,
     /// Upper bound for the `Between` / `Above` threshold modes (silx
     /// `maxLineEdit`, default `0`).
-    pub threshold_max: f32,
+    pub threshold_max: f64,
 
     history: MaskHistory,
     mask_handle: Option<ItemHandle>,
@@ -1581,9 +1581,9 @@ impl MaskToolsWidget {
     pub(crate) fn show_threshold_group(
         &mut self,
         panel: &mut MaskPanel<'_>,
-        pixels: &[f32],
+        pixels: &[f64],
         applicable: bool,
-        colormap_range: (f32, f32),
+        colormap_range: (f64, f64),
     ) {
         panel.group_box("Threshold", |ui| {
             if threshold_mode_row(ui, &mut self.threshold_mode) {
@@ -1597,22 +1597,22 @@ impl MaskToolsWidget {
             if mode.shows_min() {
                 form_row(ui, line_edit_height, |ui| {
                     form_caption(ui, "Min:");
-                    let value = f64::from(self.threshold_min);
+                    let value = self.threshold_min;
                     if let Some(v) =
                         float_edit(ui, min_id, value, LineEditSpec::FLOAT_EDIT, Field::LineEdit).1
                     {
-                        self.threshold_min = v as f32;
+                        self.threshold_min = v;
                     }
                 });
             }
             if mode.shows_max() {
                 form_row(ui, line_edit_height, |ui| {
                     form_caption(ui, "Max:");
-                    let value = f64::from(self.threshold_max);
+                    let value = self.threshold_max;
                     if let Some(v) =
                         float_edit(ui, max_id, value, LineEditSpec::FLOAT_EDIT, Field::LineEdit).1
                     {
-                        self.threshold_max = v as f32;
+                        self.threshold_max = v;
                     }
                 });
             }
@@ -1620,17 +1620,15 @@ impl MaskToolsWidget {
                 // silx `_maskBtnClicked` reads the fields the mode uses by
                 // `value()`, unless one is empty (_BaseMaskToolsWidget.py:1210-1231).
                 let ctx = ui.ctx();
-                let filled = |id, v: f32| !float_field_text(ctx, id, f64::from(v)).is_empty();
+                let filled = |id, v| !float_field_text(ctx, id, v).is_empty();
                 if (!mode.shows_min() || filled(min_id, self.threshold_min))
                     && (!mode.shows_max() || filled(max_id, self.threshold_max))
                 {
                     if mode.shows_min() {
-                        let v = float_field_value(ctx, min_id, f64::from(self.threshold_min));
-                        self.threshold_min = v as f32;
+                        self.threshold_min = float_field_value(ctx, min_id, self.threshold_min);
                     }
                     if mode.shows_max() {
-                        let v = float_field_value(ctx, max_id, f64::from(self.threshold_max));
-                        self.threshold_max = v as f32;
+                        self.threshold_max = float_field_value(ctx, max_id, self.threshold_max);
                     }
                     self.update_threshold(pixels, mode, self.threshold_min, self.threshold_max);
                     self.commit();
@@ -2226,7 +2224,7 @@ impl MaskToolsWidget {
     /// Mask/unmask pixels whose `data` value is below `threshold`.
     ///
     /// Mirrors silx `BaseMask.updateBelowThreshold` (`data < threshold`).
-    pub fn update_below_threshold(&mut self, level: u8, data: &[f32], threshold: f32, mask: bool) {
+    pub fn update_below_threshold(&mut self, level: u8, data: &[f64], threshold: f64, mask: bool) {
         let stencil: Vec<bool> = data.iter().map(|&v| v < threshold).collect();
         self.update_stencil(level, &stencil, mask);
     }
@@ -2238,9 +2236,9 @@ impl MaskToolsWidget {
     pub fn update_between_thresholds(
         &mut self,
         level: u8,
-        data: &[f32],
-        min: f32,
-        max: f32,
+        data: &[f64],
+        min: f64,
+        max: f64,
         mask: bool,
     ) {
         let stencil: Vec<bool> = data.iter().map(|&v| min <= v && v <= max).collect();
@@ -2250,7 +2248,7 @@ impl MaskToolsWidget {
     /// Mask/unmask pixels whose `data` value is above `threshold`.
     ///
     /// Mirrors silx `BaseMask.updateAboveThreshold` (`data > threshold`).
-    pub fn update_above_threshold(&mut self, level: u8, data: &[f32], threshold: f32, mask: bool) {
+    pub fn update_above_threshold(&mut self, level: u8, data: &[f64], threshold: f64, mask: bool) {
         let stencil: Vec<bool> = data.iter().map(|&v| v > threshold).collect();
         self.update_stencil(level, &stencil, mask);
     }
@@ -2260,7 +2258,7 @@ impl MaskToolsWidget {
     ///
     /// Mirrors silx `_maskBtnClicked`: `Below` uses `min`, `Above` uses `max`,
     /// `Between` uses both bounds.
-    pub fn update_threshold(&mut self, data: &[f32], mode: ThresholdMode, min: f32, max: f32) {
+    pub fn update_threshold(&mut self, data: &[f64], mode: ThresholdMode, min: f64, max: f64) {
         match mode {
             ThresholdMode::Below => self.update_below_threshold(self.level, data, min, true),
             ThresholdMode::Between => {
@@ -2277,7 +2275,7 @@ impl MaskToolsWidget {
     /// (gui/plot/_BaseMaskToolsWidget.py:296-304):
     /// `updateStencil(level, ~numpy.isfinite(values))`. Finite values are left
     /// untouched. `data` is row-major and must be the same length as the mask.
-    pub fn mask_not_finite(&mut self, data: &[f32]) {
+    pub fn mask_not_finite(&mut self, data: &[f64]) {
         let stencil: Vec<bool> = data.iter().map(|&v| !v.is_finite()).collect();
         self.update_stencil(self.level, &stencil, true);
     }
@@ -4494,7 +4492,7 @@ mod tests {
     fn threshold_below_is_strict() {
         // silx updateBelowThreshold: data < threshold (boundary value excluded).
         let mut w = MaskToolsWidget::new(4, 1);
-        let data = [0.0_f32, 1.0, 2.0, 3.0];
+        let data = [0.0_f64, 1.0, 2.0, 3.0];
         w.update_below_threshold(1, &data, 2.0, true);
         assert_eq!(w.mask, vec![1, 1, 0, 0]);
     }
@@ -4503,7 +4501,7 @@ mod tests {
     fn threshold_between_is_inclusive() {
         // silx updateBetweenThresholds: min <= data <= max (bounds included).
         let mut w = MaskToolsWidget::new(5, 1);
-        let data = [0.0_f32, 1.0, 2.0, 3.0, 4.0];
+        let data = [0.0_f64, 1.0, 2.0, 3.0, 4.0];
         w.update_between_thresholds(1, &data, 1.0, 3.0, true);
         assert_eq!(w.mask, vec![0, 1, 1, 1, 0]);
     }
@@ -4512,7 +4510,7 @@ mod tests {
     fn threshold_above_is_strict() {
         // silx updateAboveThreshold: data > threshold (boundary value excluded).
         let mut w = MaskToolsWidget::new(4, 1);
-        let data = [0.0_f32, 1.0, 2.0, 3.0];
+        let data = [0.0_f64, 1.0, 2.0, 3.0];
         w.update_above_threshold(1, &data, 2.0, true);
         assert_eq!(w.mask, vec![0, 0, 0, 1]);
     }
@@ -4520,7 +4518,7 @@ mod tests {
     #[test]
     fn threshold_dispatch_maps_bounds_per_mode() {
         // Below -> min, Above -> max, Between -> both (silx _maskBtnClicked).
-        let data = [0.0_f32, 1.0, 2.0, 3.0];
+        let data = [0.0_f64, 1.0, 2.0, 3.0];
 
         let mut below = MaskToolsWidget::new(4, 1);
         below.update_threshold(&data, ThresholdMode::Below, 2.0, 99.0);
@@ -4603,7 +4601,7 @@ mod tests {
     /// A harness over the threshold group of `m` and the pixels `data`.
     fn threshold_harness(
         m: &std::rc::Rc<std::cell::RefCell<MaskToolsWidget>>,
-        data: &'static [f32],
+        data: &'static [f64],
     ) -> egui_kittest::Harness<'static> {
         let m2 = m.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -4681,6 +4679,23 @@ mod tests {
         assert_eq!(w.mask, vec![0, 0]);
     }
 
+    /// silx compares the image's values with `FloatEdit.value()`, a Python
+    /// float (_BaseMaskToolsWidget.py:265-272, FloatEdit.py:62-69): a float64
+    /// image is thresholded in float64, finer than float32 resolves.
+    #[test]
+    fn threshold_compares_float64_values() {
+        use crate::widget::form::line_edit_keys::type_into;
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 1)));
+        let mut h = threshold_harness(&m, &[1.0, 1.000_000_001]);
+        type_into(&mut h, 0, "1.0000000005");
+        h.get_by_label("Mask below").click();
+        h.run();
+        let w = m.borrow();
+        assert_eq!(w.threshold_min, 1.000_000_000_5);
+        assert_eq!(w.mask, vec![1, 0]);
+    }
+
     #[test]
     fn mask_panel_state_follows_the_active_image() {
         // silx __imageUpdated: enabled iff the image is visible and non-empty;
@@ -4722,7 +4737,7 @@ mod tests {
         // silx updateStencil unmask branch: clears pixels at `level` & stencil.
         let mut w = MaskToolsWidget::new(4, 1);
         w.mask = vec![1, 2, 1, 2];
-        let data = [0.0_f32, 1.0, 2.0, 3.0];
+        let data = [0.0_f64, 1.0, 2.0, 3.0];
         // Unmask level 1 below threshold 3: covers idx 0,1,2; only level-1 clear.
         w.update_below_threshold(1, &data, 3.0, false);
         assert_eq!(w.mask, vec![0, 2, 0, 2]);
@@ -4839,11 +4854,11 @@ mod tests {
         let mut w = MaskToolsWidget::new(6, 1);
         w.level = 1;
         let data = [
-            0.0_f32,
-            f32::NAN,
-            f32::INFINITY,
-            f32::NEG_INFINITY,
-            f32::MAX,
+            0.0_f64,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::MAX,
             -1.5,
         ];
         w.mask_not_finite(&data);
@@ -4855,7 +4870,7 @@ mod tests {
         // The mask is written at the widget's current level, not always 1.
         let mut w = MaskToolsWidget::new(2, 1);
         w.level = 7;
-        let data = [f32::NAN, 3.0];
+        let data = [f64::NAN, 3.0];
         w.mask_not_finite(&data);
         assert_eq!(w.mask, vec![7, 0]);
     }

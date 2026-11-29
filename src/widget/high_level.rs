@@ -9871,15 +9871,12 @@ impl PlotWidget {
                 } => Some((data, *width as u32, *height as u32)),
                 _ => None,
             });
-        let pixels: Vec<f32> = image
-            .map(|(d, _, _)| d.iter().map(|&v| v as f32).collect())
-            .unwrap_or_default();
+        let pixels: &[f64] = image.map_or(&[], |(d, _, _)| d);
         let matches = image.is_some_and(|(_, w, h)| mask.width == w && mask.height == h);
         // silx `thresholdGroup.setEnabled(data.ndim == 2)`.
         panel.enabled(state.threshold_enabled(), |panel| {
-            let data: &[f64] = image.map_or(&[], |(d, _, _)| d);
-            let range = self.mask_threshold_range(data);
-            mask.show_threshold_group(panel, &pixels, matches, range);
+            let range = self.mask_threshold_range(pixels);
+            mask.show_threshold_group(panel, pixels, matches, range);
         });
         // silx "Other tools" group box (_BaseMaskToolsWidget.py:946-956).
         panel.group_box("Other tools", |ui| {
@@ -9889,7 +9886,7 @@ impl PlotWidget {
                 matches,
                 "Mask Not a Number and infinite values",
             ) {
-                mask.mask_not_finite(&pixels);
+                mask.mask_not_finite(pixels);
                 mask.commit();
             }
         });
@@ -9897,9 +9894,9 @@ impl PlotWidget {
 
     /// The range the mask threshold controls span: the default colormap
     /// resolved over the image `data` (its autoscale bounds are placeholders).
-    fn mask_threshold_range(&self, data: &[f64]) -> (f32, f32) {
+    fn mask_threshold_range(&self, data: &[f64]) -> (f64, f64) {
         let cm = self.default_colormap.resolve(data);
-        (cm.vmin as f32, cm.vmax as f32)
+        (cm.vmin, cm.vmax)
     }
 
     /// The colormap [`Self::add_image_default`] / [`Self::try_add_image_default`]
