@@ -343,7 +343,13 @@ impl CurvePipeline {
     pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rsplot curve"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/curve.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("shaders/gl_line.wgsl"),
+                    include_str!("shaders/curve.wgsl")
+                )
+                .into(),
+            ),
         });
         let marker_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rsplot markers"),
@@ -355,7 +361,13 @@ impl CurvePipeline {
         });
         let errorbar_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rsplot errorbars"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/errorbars.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("shaders/gl_line.wgsl"),
+                    include_str!("shaders/errorbars.wgsl")
+                )
+                .into(),
+            ),
         });
 
         let bind_group_layout =
@@ -899,6 +911,14 @@ const ERRORBAR_CAP_SIZE_PT: f32 = 7.0;
 /// Framebuffer pixels per silx point: `1 / 72 * dpi`, dpi = 96 * pixels_per_point.
 fn points_to_device_px(points: f32, pixels_per_point: f32) -> f32 {
     points_to_px(points) * pixels_per_point
+}
+
+/// The width a silx GL_LINE_SMOOTH line of `width_px` is drawn at: silx only
+/// requests the smoothing (GLPlotCurve.py:457,490); by raw-GL measurement the
+/// reference driver (NVIDIA 620.70.06) rounds to 0.125 px, at least 0.5. Its
+/// 10 px upper limit is that driver's alone and is not applied.
+fn gl_smooth_line_width(width_px: f32) -> f32 {
+    ((width_px * 8.0).round() / 8.0).max(0.5)
 }
 
 /// Half length of an error-bar cap in framebuffer pixels: silx draws the cap as
@@ -1493,7 +1513,7 @@ impl GpuCurve {
             gap_color: self.gap_color.unwrap_or([0.0; 4]),
             dash_cum,
             viewport_px,
-            half_width_px: 0.5 * width_px,
+            half_width_px: 0.5 * gl_smooth_line_width(width_px),
             use_vertex_color: if self.vertex_color { 1.0 } else { 0.0 },
             dash_offset,
             use_gap_color: if self.gap_color.is_some() { 1.0 } else { 0.0 },
@@ -1538,7 +1558,8 @@ impl GpuCurve {
             ortho,
             color: [0.0, 0.0, 0.0, 1.0],
             viewport_px,
-            half_width_px: 0.5 * points_to_device_px(ERRORBAR_WIDTH_PT, pixels_per_point),
+            half_width_px: 0.5
+                * gl_smooth_line_width(points_to_device_px(ERRORBAR_WIDTH_PT, pixels_per_point)),
             cap_half_px: errorbar_cap_half_px(pixels_per_point),
         };
         queue.write_buffer(&self.errorbar_params, 0, bytemuck::bytes_of(&errorbar));
