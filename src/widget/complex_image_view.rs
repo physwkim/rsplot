@@ -861,6 +861,7 @@ impl ComplexImageView {
             let mut source = ColormapSource {
                 pixels: Some(&pixels),
                 image_width: self.state.width as usize,
+                points: None,
                 stats_range: None,
                 visible_bounds: None,
                 revision: self

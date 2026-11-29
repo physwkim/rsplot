@@ -227,6 +227,7 @@ pub fn scene_group_properties(
     let source = ColormapSource {
         pixels: None,
         image_width: 0,
+        points: None,
         stats_range: None,
         visible_bounds: None,
         revision: 0,

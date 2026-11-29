@@ -9961,6 +9961,14 @@ impl PlotWidget {
         }
     }
 
+    /// The `(x, y)` of a scatter item's points.
+    pub(crate) fn scatter_points(&self, handle: ItemHandle) -> Option<(&[f64], &[f64])> {
+        match self.retained_data(handle)? {
+            RetainedItemData::Scatter { x, y, .. } => Some((x, y)),
+            _ => None,
+        }
+    }
+
     /// silx `Histogram.getValueData` / `getBinEdgesData`: the `(counts, edges)`
     /// of a histogram item.
     pub fn histogram_data(&self, handle: ItemHandle) -> Option<(&[f64], &[f64])> {
@@ -13835,6 +13843,71 @@ impl ProfileTool {
     }
 }
 
+/// The rectangle draw behind the colormap dialog's "Selection" button (silx
+/// `_handleScaleToSelectionToggled`).
+#[derive(Default)]
+struct SelectionDraw {
+    /// The mode to go back to; `Some` while armed.
+    prev_mode: Option<PlotInteractionMode>,
+}
+
+impl SelectionDraw {
+    const MODE: PlotInteractionMode = PlotInteractionMode::RoiCreate(RoiDrawKind::Rect);
+
+    /// Before the plot is shown: arm the draw while the button is on, until it
+    /// is toggled off, which restores the mode, or another mode takes over.
+    fn sync(
+        &mut self,
+        dialog: &mut crate::widget::colormap_dialog::ColormapDialog,
+        plot: &mut PlotWidget,
+    ) {
+        let drawing = plot.interaction_mode() == Self::MODE;
+        match (dialog.selecting, self.prev_mode) {
+            (true, None) => {
+                self.prev_mode = Some(plot.interaction_mode());
+                plot.set_interaction_mode(Self::MODE);
+            }
+            (true, Some(_)) if !drawing => {
+                dialog.selecting = false;
+                self.prev_mode = None;
+            }
+            (false, Some(prev)) => {
+                if drawing {
+                    plot.set_interaction_mode(prev);
+                }
+                self.prev_mode = None;
+            }
+            (true, Some(_)) | (false, None) => {}
+        }
+    }
+
+    /// After the plot is shown: hand a finished rectangle to the dialog.
+    fn finish(
+        dialog: &mut crate::widget::colormap_dialog::ColormapDialog,
+        plot: &mut PlotWidget,
+        response: &PlotResponse,
+    ) {
+        if dialog.selecting
+            && let Some(DrawParams::Rectangle {
+                x,
+                y,
+                width,
+                height,
+            }) = response.draw_events.iter().find_map(|e| match e {
+                DrawEvent::Finished { params, .. } => Some(params.clone()),
+                DrawEvent::InProgress { .. } => None,
+            })
+        {
+            // The finished rectangle is a selection, not an ROI.
+            if response.roi_created.is_some() {
+                let last = plot.rois().len().saturating_sub(1);
+                plot.remove_roi(last);
+            }
+            dialog.finish_selection((x, x + width, y, y + height));
+        }
+    }
+}
+
 /// High-level 2D plot. Methods are inherited from [`PlotWidget`] via `Deref`.
 pub struct Plot2D {
     inner: PlotWidget,
@@ -13848,7 +13921,7 @@ pub struct Plot2D {
     pixel_histogram: PixelHistogramWindow,
     /// Interaction mode to restore once the colormap dialog's "Selection"
     /// rectangle draw ends.
-    selection_prev_mode: Option<PlotInteractionMode>,
+    selection_draw: SelectionDraw,
     /// The X/Y/Data/Dims readout below the plot (silx `Plot2D` `posInfo`).
     position: PositionBar,
 }
@@ -13874,7 +13947,7 @@ impl Plot2D {
             mask_open: false,
             mask_changed: false,
             profile: ProfileTool::new(render_state, id),
-            selection_prev_mode: None,
+            selection_draw: SelectionDraw::default(),
             pixel_histogram: PixelHistogramWindow::new(render_state, id),
             position: PositionBar::new(),
         }
@@ -14046,28 +14119,8 @@ impl Plot2D {
             self.colormap_dialog.image_geometry.origin = origin;
             self.colormap_dialog.image_geometry.scale = scale;
         }
-        // The dialog's "Selection" button arms a rectangle draw (silx
-        // `_handleScaleToSelectionToggled`) until it is toggled off, which
-        // restores the mode, or another mode takes over.
-        let selecting_mode = PlotInteractionMode::RoiCreate(RoiDrawKind::Rect);
-        let drawing = self.inner.interaction_mode() == selecting_mode;
-        match (self.colormap_dialog.selecting, self.selection_prev_mode) {
-            (true, None) => {
-                self.selection_prev_mode = Some(self.inner.interaction_mode());
-                self.inner.set_interaction_mode(selecting_mode);
-            }
-            (true, Some(_)) if !drawing => {
-                self.colormap_dialog.selecting = false;
-                self.selection_prev_mode = None;
-            }
-            (false, Some(prev)) => {
-                if drawing {
-                    self.inner.set_interaction_mode(prev);
-                }
-                self.selection_prev_mode = None;
-            }
-            (true, Some(_)) | (false, None) => {}
-        }
+        self.selection_draw
+            .sync(&mut self.colormap_dialog, &mut self.inner);
         // The primary drag paints while a tool is active (silx mask-draw mode).
         if self.mask_open {
             let want = if self.mask_tools.active_tool != crate::widget::mask_tools::MaskTool::None {
@@ -14083,25 +14136,7 @@ impl Plot2D {
             }
         }
         let response = self.inner.show(ui);
-        if self.colormap_dialog.selecting
-            && let Some(DrawParams::Rectangle {
-                x,
-                y,
-                width,
-                height,
-            }) = response.draw_events.iter().find_map(|e| match e {
-                DrawEvent::Finished { params, .. } => Some(params.clone()),
-                DrawEvent::InProgress { .. } => None,
-            })
-        {
-            // The finished rectangle is a selection, not an ROI.
-            if response.roi_created.is_some() {
-                let last = self.inner.rois().len().saturating_sub(1);
-                self.inner.remove_roi(last);
-            }
-            self.colormap_dialog
-                .finish_selection((x, x + width, y, y + height));
-        }
+        SelectionDraw::finish(&mut self.colormap_dialog, &mut self.inner, &response);
         self.show_profile(ui, &response);
         if self.mask_open && self.mask_tools.width != 0 {
             let before = self.mask_tools.mask.clone();
@@ -15487,6 +15522,7 @@ impl CompareImages {
         let source = crate::widget::colormap_dialog::ColormapSource {
             pixels: Some(&pixels),
             image_width: cw as usize,
+            points: None,
             stats_range: None,
             visible_bounds: None,
             revision: self
@@ -18849,6 +18885,7 @@ pub struct ScatterView {
     /// (drawn before the plot) picks the point under the cursor with.
     last_transform: Option<Transform>,
     /// The profile manager and its windows (silx `ScatterProfileToolBar`).
+    selection_draw: SelectionDraw,
     profile: ProfileHost,
     /// Whether the interactive line-profile tool is armed. While armed, a
     /// primary drag on the scatter positions a [`ProfileRoiKind::ScatterLine`].
@@ -18898,6 +18935,7 @@ impl ScatterView {
             cursor: None,
             last_transform: None,
             profile: ProfileHost::new(render_state, id),
+            selection_draw: SelectionDraw::default(),
             profile_mode: false,
             profile_scatter_mode: ScatterProfileMode::default(),
             pixel_histogram: PixelHistogramWindow::new(render_state, id),
@@ -18940,10 +18978,14 @@ impl ScatterView {
             let colormap = self.scatter_dialog_colormap();
             self.colormap_dialog.set_colormap(&colormap);
         }
-        let values: Option<Vec<f64>> = self.points.as_ref().map(|(_, _, v)| v.to_vec());
+        let (x0, x1) = self.inner.get_graph_x_limits();
         let source = crate::widget::colormap_dialog::ColormapSource {
-            pixels: values.as_deref(),
-            image_width: values.as_ref().map_or(0, Vec::len),
+            pixels: self.points.as_ref().map(|(_, _, v)| &v[..]),
+            points: self.points.as_ref().map(|(x, y, _)| (&x[..], &y[..])),
+            visible_bounds: self
+                .inner
+                .get_graph_y_limits(crate::YAxis::Left)
+                .map(|(y0, y1)| (x0.min(x1), x0.max(x1), y0.min(y1), y0.max(y1))),
             revision: self
                 .inner
                 .item_data_revision(self.scatter_handle)
@@ -20068,7 +20110,15 @@ impl ScatterView {
         // The bar is drawn first, from the previous frame's cursor and
         // transform, so the plot takes the rest.
         self.show_position_info(ui);
+        // Drawing the selection ends the profile tool (silx: one interactive
+        // mode at a time).
+        if self.colormap_dialog.selecting && self.selection_draw.prev_mode.is_none() {
+            self.set_profile_mode(false);
+        }
+        self.selection_draw
+            .sync(&mut self.colormap_dialog, &mut self.inner);
         let response = self.inner.show(ui);
+        SelectionDraw::finish(&mut self.colormap_dialog, &mut self.inner, &response);
         if let Some(cursor) = cursor_from_pointer_event(response.pointer_event.as_ref()) {
             self.cursor = Some(cursor);
         }

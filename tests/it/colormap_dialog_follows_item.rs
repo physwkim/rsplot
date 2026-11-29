@@ -124,8 +124,17 @@ fn a_lone_scatter_gives_the_dialog_its_values() {
     h.get_by_label("Autoscale").click();
     h.run();
     assert_eq!(dialog_range(&plot), (100.0, 200.0));
-    // Its values are no image grid to take a rectangle of.
-    assert!(h.query_by_label("Visible Area").is_none());
+    // "Visible Area" takes the points inside the limits (silx
+    // `setColormapRangeFromDataBounds`, dialog/ColormapDialog.py:1518-1525).
+    {
+        let mut plot = plot.borrow_mut();
+        plot.set_graph_x_limits(0.5, 2.5);
+        plot.set_graph_y_limits(-0.5, 1.5, YAxis::Left);
+    }
+    h.run();
+    h.get_by_label("Visible Area").click();
+    h.run();
+    assert_eq!(dialog_range(&plot), (150.0, 200.0));
 }
 
 /// silx `Scatter.setColormap` leaves the item's data alone.

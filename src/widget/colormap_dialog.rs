@@ -47,6 +47,9 @@ pub struct ColormapSource<'a> {
     pub pixels: Option<&'a [f64]>,
     /// Width of the image `pixels` come from.
     pub image_width: usize,
+    /// `(x, y)` of each value when `pixels` are a scatter's: "Visible Area" and
+    /// "Selection" then take the points inside the rectangle, not an image grid.
+    pub points: Option<(&'a [f64], &'a [f64])>,
     /// `(min, max)` to autoscale to when `pixels` is `None` (the image's
     /// aggregated stats).
     pub stats_range: Option<(f64, f64)>,
@@ -60,13 +63,14 @@ pub struct ColormapSource<'a> {
 impl<'a> ColormapSource<'a> {
     /// The source a plot offers: the item whose colormap the dialog edits
     /// (silx `setItem`; `pixels` are its [`Plot2D::item_value_data`], fetched
-    /// by the caller so they outlive the source). A scatter has no
+    /// by the caller so they outlive the source). A scatter has `points` and no
     /// `image_width`.
-    fn from_plot(plot: &Plot2D, pixels: Option<&'a [f64]>) -> Self {
+    fn from_plot(plot: &'a Plot2D, pixels: Option<&'a [f64]>) -> Self {
         let stats = plot.dialog_item().and_then(|h| plot.image_stats(h));
         Self {
             pixels,
             image_width: stats.as_ref().map_or(0, |s| s.width as usize),
+            points: plot.dialog_item().and_then(|h| plot.scatter_points(h)),
             stats_range: stats
                 .as_ref()
                 .and_then(|s| s.scalar.as_ref())
@@ -432,6 +436,22 @@ pub(crate) fn pixels_in_bounds(
     out
 }
 
+/// Values of the scatter points inside `(xmin, xmax, ymin, ymax)`, edges
+/// included (silx `setColormapRangeFromDataBounds`,
+/// ColormapDialog.py:1518-1525).
+fn values_at_points_in_bounds(
+    values: &[f64],
+    (x, y): (&[f64], &[f64]),
+    (xmin, xmax, ymin, ymax): (f64, f64, f64, f64),
+) -> Vec<f64> {
+    values
+        .iter()
+        .zip(x.iter().zip(y))
+        .filter(|&(_, (x, y))| (xmin..=xmax).contains(x) && (ymin..=ymax).contains(y))
+        .map(|(&value, _)| value)
+        .collect()
+}
+
 impl Default for ColormapDialog {
     fn default() -> Self {
         Self {
@@ -586,7 +606,10 @@ impl ColormapDialog {
         let Some(pixels) = source.pixels else {
             return false;
         };
-        let subset = pixels_in_bounds(pixels, source.image_width, &self.image_geometry, bounds);
+        let subset = match source.points {
+            Some(points) => values_at_points_in_bounds(pixels, points, bounds),
+            None => pixels_in_bounds(pixels, source.image_width, &self.image_geometry, bounds),
+        };
         if subset.is_empty() {
             return false;
         }
@@ -852,10 +875,10 @@ impl ColormapDialog {
         let pixels = plot.dialog_item().and_then(|h| plot.item_value_data(h));
         let mut source = ColormapSource::from_plot(plot, pixels.as_deref());
         let (x0, x1) = plot.get_graph_x_limits();
-        // The rectangle scales walk an image grid.
+        // The rectangle scales need to know where each value is.
         source.visible_bounds = plot
             .get_graph_y_limits(crate::YAxis::Left)
-            .filter(|_| source.image_width > 0)
+            .filter(|_| source.image_width > 0 || source.points.is_some())
             .map(|(y0, y1)| (x0.min(x1), x0.max(x1), y0.min(y1), y0.max(y1)));
         let mut colormap = plot.dialog_colormap();
         self.follow(&colormap);
@@ -2749,6 +2772,7 @@ mod tests {
                 let source = ColormapSource {
                     pixels: Some(&[1.0, 2.0, 8.0]),
                     image_width: 3,
+                    points: None,
                     stats_range: None,
                     visible_bounds: None,
                     revision: 0,
@@ -3133,6 +3157,7 @@ mod tests {
                 let source = ColormapSource {
                     pixels: Some(&pixels),
                     image_width: 4,
+                    points: None,
                     stats_range: None,
                     visible_bounds: Some((0.0, 2.0, 0.0, 1.0)),
                     revision: 0,
@@ -3172,6 +3197,7 @@ mod tests {
             let source = ColormapSource {
                 pixels: Some(pixels),
                 image_width: pixels.len(),
+                points: None,
                 stats_range: None,
                 visible_bounds: None,
                 revision: 0,
@@ -3501,6 +3527,7 @@ mod tests {
                 let source = ColormapSource {
                     pixels: Some(&[1.0, 4.0]),
                     image_width: 2,
+                    points: None,
                     stats_range: None,
                     visible_bounds: None,
                     revision: 0,
@@ -3589,6 +3616,7 @@ mod tests {
                 let source = ColormapSource {
                     pixels: Some(&[1.0, 2.0, 3.0, 4.0]),
                     image_width: 2,
+                    points: None,
                     stats_range: None,
                     visible_bounds: Some((0.0, 2.0, 0.0, 2.0)),
                     revision: 0,
@@ -3743,6 +3771,7 @@ mod tests {
                     let source = ColormapSource {
                         pixels,
                         image_width: 2,
+                        points: None,
                         stats_range: None,
                         visible_bounds: bounds,
                         revision: 0,

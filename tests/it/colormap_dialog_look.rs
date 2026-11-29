@@ -26,6 +26,7 @@ fn open_window() -> egui_kittest::Harness<'static> {
             let source = ColormapSource {
                 pixels: Some(&PIXELS),
                 image_width: 2,
+                points: None,
                 stats_range: None,
                 visible_bounds: None,
                 revision: 0,
@@ -81,6 +82,7 @@ fn open_dialog_with(
             let source = ColormapSource {
                 pixels: Some(&PIXELS),
                 image_width: 2,
+                points: None,
                 stats_range: None,
                 visible_bounds: None,
                 revision: 0,
