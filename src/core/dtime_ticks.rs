@@ -30,6 +30,9 @@
 //!
 //! [`format_tick`] mirrors `bestFormatString` + `strftime` for a single tick.
 
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
+
 use crate::core::ticklayout::nice_num_generic;
 
 // Constants mirror silx dtime_ticklayout.py:49-54.
@@ -119,11 +122,39 @@ impl TimeZone {
         tzdb::tz_by_name(name).map(TimeZone::Named)
     }
 
-    /// The system's local time zone as a [`TimeZone::Named`] (silx
-    /// `setTimeZone(None)`, "interpret as local time"). Returns `None` if the
-    /// local zone cannot be determined.
+    /// The local time zone (silx `setTimeZone(None)`, "interpret as local
+    /// time"), chosen as the C `localtime` behind silx's
+    /// `datetime.fromtimestamp` chooses it (_PlotAxis.py:482): the `TZ`
+    /// environment variable if set, else the system's zone. Returns `None` if
+    /// neither names a zone.
     pub fn local() -> Option<TimeZone> {
-        tzdb::local_tz().map(TimeZone::Named)
+        match std::env::var_os("TZ") {
+            Some(tz) => TimeZone::from_tz_value(tz.to_str()?),
+            None => tzdb::local_tz().map(TimeZone::Named),
+        }
+    }
+
+    /// The zone a `TZ` value stands for: empty is UTC; otherwise a zone name,
+    /// optionally after `:`, a TZif file path or a POSIX rule.
+    fn from_tz_value(value: &str) -> Option<TimeZone> {
+        if value.is_empty() {
+            return Some(TimeZone::Utc);
+        }
+        if let Some(zone) = TimeZone::named(value.strip_prefix(':').unwrap_or(value)) {
+            return Some(zone);
+        }
+        // A zone read from a file or a rule is kept for the process lifetime,
+        // once per value, so that TimeZone stays Copy.
+        static READ: Mutex<BTreeMap<String, tz::TimeZoneRef<'static>>> =
+            Mutex::new(BTreeMap::new());
+        let mut read = READ.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(zone) = read.get(value) {
+            return Some(TimeZone::Named(*zone));
+        }
+        let zone: &'static tz::TimeZone =
+            Box::leak(Box::new(tz::TimeZone::from_posix_tz(value).ok()?));
+        read.insert(value.to_owned(), zone.as_ref());
+        Some(TimeZone::Named(zone.as_ref()))
     }
 
     /// The UTC offset in seconds (east positive) that applies at the given UTC
@@ -1331,5 +1362,46 @@ mod tests {
         let (t, spacing, _) = calc_ticks(base, base + 0.003, 5);
         assert_eq!(spacing, 500.0);
         assert_eq!(t.len(), 7);
+    }
+
+    #[test]
+    fn local_zone_follows_the_tz_variable() {
+        // The environment of a running test process must not be written, so
+        // each value is read back by a child of this test.
+        const WANT: &str = "RSPLOT_TEST_TZ_OFFSET";
+        // 2023-07-01T00:00:00Z.
+        const SUMMER: f64 = 1_688_169_600.0;
+        let offset = || match TimeZone::local() {
+            Some(zone) => zone.offset_at(SUMMER).to_string(),
+            None => "none".into(),
+        };
+        if let Ok(want) = std::env::var(WANT) {
+            assert_eq!(offset(), want, "TZ={:?}", std::env::var("TZ"));
+            return;
+        }
+        for (tz, want) in [
+            ("", "0"),
+            ("Asia/Kolkata", "19800"),
+            (":Asia/Kolkata", "19800"),
+            ("/usr/share/zoneinfo/Asia/Kolkata", "19800"),
+            ("XYZ-9", "32400"),
+            ("CET-1CEST,M3.5.0,M10.5.0/3", "7200"),
+            ("No/Such_Zone", "none"),
+        ] {
+            if tz.starts_with('/') && !std::path::Path::new(tz).exists() {
+                continue;
+            }
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "core::dtime_ticks::tests::local_zone_follows_the_tz_variable",
+                ])
+                .env("TZ", tz)
+                .env(WANT, want)
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&child.stdout);
+            assert!(out.contains("1 passed"), "TZ={tz:?}: {out}");
+        }
     }
 }

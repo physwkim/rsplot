@@ -39,7 +39,7 @@ fn moving_over_the_image_reports_the_value_and_outside_reports_none() {
     h.step();
     h.step();
     let at = |x: f64, y: f64| app.borrow().data_to_pixel(x, y, YAxis::Left).unwrap();
-    // The first hover only parks the pointer; later moves report.
+    // Every move reports, the first included (silx `onMouseMove`).
     h.hover_at(at(0.5, 0.5));
     h.step();
     h.hover_at(at(2.5, 1.5));
@@ -55,6 +55,14 @@ fn moving_over_the_image_reports_the_value_and_outside_reports_none() {
     // Frame 1 starts at 12: row 1, column 2 is 12 + 1 * 4 + 2.
     assert_eq!(
         moved[0],
+        StackViewEvent::ValueChanged {
+            column: 0,
+            row: 0,
+            value: Some(12.0)
+        }
+    );
+    assert_eq!(
+        moved[1],
         StackViewEvent::ValueChanged {
             column: 2,
             row: 1,

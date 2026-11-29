@@ -81,7 +81,8 @@ impl PagePreset {
 
 /// Minimum on-page item size (page units) a resize may shrink an item to.
 const MIN_ITEM_SIZE: f32 = 16.0;
-/// Side length of the bottom-right resize handle, in page units (silx 40px).
+/// Side length of the bottom-right resize handle on an item as placed (silx
+/// 40px).
 const RESIZE_HANDLE: f32 = 40.0;
 /// A4 portrait at 96 dpi — the default page (silx uses the live `QPrinter` page).
 const DEFAULT_PAGE: Vec2 = vec2(793.0, 1122.0);
@@ -125,11 +126,13 @@ fn fit_scale(page: Vec2) -> f32 {
 }
 
 /// The page item's outline: `QPen`'s default 1 unit of black along `page`'s
-/// edges. Qt's aliased raster draws a pen thinner than a pixel one pixel wide
-/// with the width as its opacity.
+/// edges. Qt's aliased raster draws a pen thinner than a pixel one pixel wide,
+/// with `int(256 * width)` as its opacity (qcosmeticstroker.cpp:261) applied to
+/// the full coverage as `coverage * opacity >> 8` (qcosmeticstroker.cpp:138).
 fn page_outline(page: Rect, scale: f32) -> egui::Shape {
     let width = scale.round().max(1.0);
-    let color = Color32::from_black_alpha((scale.min(1.0) * 255.0).round() as u8);
+    let opacity = (scale * 256.0).min(256.0) as u32;
+    let color = Color32::from_black_alpha(((255 * opacity) >> 8).min(255) as u8);
     let outer = Rect::from_min_size(page.min, page.size() + Vec2::splat(width));
     let inner = outer.shrink(width);
     let mut mesh = egui::Mesh::default();
@@ -153,24 +156,52 @@ fn page_outline(page: Rect, scale: f32) -> egui::Shape {
 /// `qt_graphicsItem_highlightSelected` (qgraphicsitem.cpp:7499) along the
 /// screen rectangle `r`: a cosmetic white pen, then the black window-text pen
 /// dashed 4 on 2 off, the dashes running clockwise from the top left corner.
+///
+/// The pixels are those of Qt's aliased `QCosmeticStroker` (`drawLine`,
+/// qcosmeticstroker.cpp:710): corners in 26.6 fixed point, each side on the
+/// floor of its own coordinate and between the rounded ends, a corner pixel
+/// never drawn twice and a diagonal step between two sides filled in.
 fn selection_outline(r: Rect, pixels_per_point: f32) -> egui::Shape {
-    let px = |v: f32| (v * pixels_per_point).floor() as i32;
-    let (x0, y0, x1, y1) = (px(r.min.x), px(r.min.y), px(r.max.x), px(r.max.y));
-    let sides = (x0..x1)
-        .map(|x| (x, y0))
-        .chain((y0..y1).map(|y| (x1, y)))
-        .chain((x0 + 1..=x1).rev().map(|x| (x, y1)))
-        .chain((y0 + 1..=y1).rev().map(|y| (x0, y)));
+    let fixed = |v: f32| (v * pixels_per_point * 64.0) as i32;
+    let (l, t) = (fixed(r.min.x), fixed(r.min.y));
+    let (right, bottom) = (fixed(r.max.x), fixed(r.max.y));
+    let floor = |v: i32| v >> 6;
+    let round = |v: i32| (v + 32) >> 6;
+    let (xs, ys) = (round(l)..round(right), round(t)..round(bottom));
+    // Each side's pixels in drawing order, with the step between them.
+    type Side = (Vec<(i32, i32)>, (i32, i32));
+    let sides: [Side; 4] = [
+        (xs.clone().map(|x| (x, floor(t))).collect(), (1, 0)),
+        (ys.clone().map(|y| (floor(right), y)).collect(), (0, 1)),
+        (xs.rev().map(|x| (x, floor(bottom))).collect(), (-1, 0)),
+        (ys.rev().map(|y| (floor(l), y)).collect(), (0, -1)),
+    ];
+    // The path is closed: the first side follows the left side's end.
+    let mut last = (floor(l), round(t));
     let mut mesh = egui::Mesh::default();
-    for (at, (x, y)) in sides.enumerate() {
-        let color = if at % 6 < 4 {
-            Color32::BLACK
-        } else {
-            Color32::WHITE
+    let mut at = 0;
+    for (mut side, step) in sides {
+        let (Some(&first), Some(&end)) = (side.first(), side.last()) else {
+            continue;
         };
-        let min = pos2(x as f32, y as f32) / pixels_per_point;
-        let pixel = Rect::from_min_size(min, Vec2::splat(1.0 / pixels_per_point));
-        mesh.add_colored_rect(pixel, color);
+        let (dx, dy) = ((first.0 - last.0).abs(), (first.1 - last.1).abs());
+        if first == last {
+            side.remove(0);
+        } else if (dx != 0 && dy != 0) || dx > 1 || dy > 1 {
+            side.insert(0, (first.0 - step.0, first.1 - step.1));
+        }
+        last = end;
+        for (x, y) in side {
+            let color = if at % 6 < 4 {
+                Color32::BLACK
+            } else {
+                Color32::WHITE
+            };
+            let min = pos2(x as f32, y as f32) / pixels_per_point;
+            let pixel = Rect::from_min_size(min, Vec2::splat(1.0 / pixels_per_point));
+            mesh.add_colored_rect(pixel, color);
+            at += 1;
+        }
     }
     mesh.into()
 }
@@ -690,10 +721,11 @@ impl PrintPreview {
         Ok(())
     }
 
-    /// The bottom-right resize handle of `rect`, never larger than the item.
-    fn handle_rect(rect: Rect) -> Rect {
-        let s = RESIZE_HANDLE.min(rect.width()).min(rect.height());
-        Rect::from_min_size(pos2(rect.max.x - s, rect.max.y - s), vec2(s, s))
+    /// The bottom-right resize handle of `item`, scaled with it as the child
+    /// of a transformed `QGraphicsItem` (PrintPreview.py:581, 682).
+    fn handle_rect(item: &PageItem) -> Rect {
+        let size = RESIZE_HANDLE * (item.rect.size() / item.base);
+        Rect::from_min_max(item.rect.max - size, item.rect.max)
     }
 
     /// Track the pointer over the page (page-space `p`, `None` when it left).
@@ -701,7 +733,7 @@ impl PrintPreview {
         self.hovered_handle = p.and_then(|p| {
             (0..self.items.len())
                 .rev()
-                .find(|&i| Self::handle_rect(self.items[i].rect).contains(p))
+                .find(|&i| Self::handle_rect(&self.items[i]).contains(p))
         });
         // silx `hoverEnterEvent`: the item the handle belongs to is deselected.
         if self.hovered_handle.is_some() && self.selected == self.hovered_handle {
@@ -885,9 +917,12 @@ impl PrintPreview {
             (view + Vec2::splat(1.0)).max(port),
             egui::Sense::click_and_drag(),
         );
+        // `recalculateContentIndents` (qgraphicsview.cpp:409): the unrounded
+        // page on half the widest viewport, truncated (:582).
+        let page = self.page_size * scale;
         let margin = vec2(
-            ((frame_width - view.x) / 2.0).min(port.x - view.x),
-            (port.y - view.y) / 2.0,
+            ((frame_width / 2.0).floor() - page.x / 2.0).min(port.x - view.x),
+            (port.y / 2.0).floor() - page.y / 2.0,
         );
         let origin = resp.rect.min + margin.max(Vec2::ZERO).floor();
         self.anchor_view(ui, (resp.rect.min, origin), view);
@@ -921,7 +956,8 @@ impl PrintPreview {
             let r = Rect::from_min_size(it.rect.min, it.base);
             let item_scale = it.rect.size() / it.base;
             // silx `addPixmap` selects a rect item at (1, 1) whose pixmap
-            // child paints over it.
+            // child paints over it; `_GraphicsSvgRectItem.paint`
+            // (PrintPreview.py:565) draws no selection.
             if selected == Some(i) && matches!(it.layout, TextLayout::Pixmap) {
                 let outline = scr.translate(item_scale * scale);
                 painter.add(selection_outline(outline, ui.ctx().pixels_per_point()));
@@ -977,18 +1013,8 @@ impl PrintPreview {
                 );
                 it.comment_rect = Rect::from_min_size(at, size);
             }
-            // `_GraphicsSvgRectItem.paint` (PrintPreview.py:565) draws no
-            // selection; the outline keeps it visible.
-            if selected == Some(i) && matches!(it.layout, TextLayout::Svg) {
-                painter.rect_stroke(
-                    scr,
-                    egui::CornerRadius::ZERO,
-                    egui::Stroke::new(1.0_f32, Color32::RED),
-                    egui::StrokeKind::Inside,
-                );
-            }
             if self.hovered_handle == Some(i) {
-                let h = Self::handle_rect(it.rect);
+                let h = Self::handle_rect(it);
                 let hs = Rect::from_min_max(to_screen(h.min), to_screen(h.max));
                 painter.rect_filled(hs, egui::CornerRadius::ZERO, Color32::YELLOW);
                 ui.ctx().set_cursor_icon(if it.keep_ratio {
@@ -1035,7 +1061,7 @@ impl PrintPreview {
                     return;
                 }
             }
-            if Self::handle_rect(rect).contains(p) {
+            if Self::handle_rect(&self.items[i]).contains(p) {
                 // silx's handle press clears the scene selection.
                 self.selected = None;
                 self.drag = Some(Drag {
@@ -1639,6 +1665,31 @@ mod tests {
         check(&h, "through a fitting zoom");
     }
 
+    /// The handle is a child item (PrintPreview.py:581), so the transform a
+    /// resize sets on its parent (PrintPreview.py:682) scales it too: 40 x 40
+    /// of the item as placed, however small the item.
+    #[test]
+    fn the_resize_handle_scales_with_the_item() {
+        let mut pv = PrintPreview::new();
+        pv.add_image(vec![0; 300 * 20 * 4], 300, 20, "", "", Default::default());
+        let min = pv.items[0].rect.min;
+        for (size, handle) in [
+            (vec2(300.0, 20.0), vec2(40.0, 40.0)),
+            (vec2(600.0, 40.0), vec2(80.0, 80.0)),
+            (vec2(150.0, 40.0), vec2(20.0, 80.0)),
+        ] {
+            pv.items[0].rect = Rect::from_min_size(min, size);
+            let max = pv.items[0].rect.max;
+            let inside = max - handle + vec2(1.0, 1.0);
+            pv.set_hover(Some(inside));
+            assert_eq!(pv.hovered_handle, Some(0), "{size:?}");
+            for outside in [vec2(-2.0, 0.0), vec2(0.0, -2.0)] {
+                pv.set_hover(Some(inside + outside));
+                assert_eq!(pv.hovered_handle, None, "{size:?} {outside:?}");
+            }
+        }
+    }
+
     #[test]
     fn pressing_the_resize_handle_deselects_the_item() {
         // silx _GraphicsResizeRectItem.mousePressEvent calls
@@ -1766,6 +1817,9 @@ mod tests {
             let got = at(x, 200);
             assert!(got.abs_diff(want) <= 2, "x {x}: {got} {want}");
         }
+        // The pen over white and over light gray: alpha 103, from Qt's
+        // `(255 * int(256 * scale)) >> 8`.
+        assert_eq!((at(117, 200), at(442, 200)), (152, 114), "the pen");
         assert_eq!(at(300, 25), 184, "the view's frame under the toolbar");
     }
 
@@ -1779,6 +1833,72 @@ mod tests {
         pv.add_image(blue, 300, 200, "", "", Default::default());
         let at = render(pv);
         assert_eq!((at(150, 36), at(150, 37)), (255, 40));
+    }
+
+    /// `recalculateContentIndents` (qgraphicsview.cpp:409, :582): the page is
+    /// centred unrounded on half the widest viewport and the offset truncated.
+    /// Outline columns and grays from silx's grabs a zoom step out and two in.
+    #[test]
+    fn a_zoomed_page_is_centred_where_qt_puts_it() {
+        let mut pv = PrintPreview::new();
+        pv.zoom_out();
+        let at = render(pv);
+        assert_eq!((at(148, 200), at(149, 200), at(150, 200)), (192, 173, 255));
+        let mut pv = PrintPreview::new();
+        pv.zoom_in();
+        pv.zoom_in();
+        let at = render(pv);
+        assert_eq!((at(44, 200), at(45, 200), at(46, 200)), (192, 105, 255));
+    }
+
+    /// The pixels of silx's selection rectangle at two zoomed view scales,
+    /// grabbed offscreen: the item rectangle in device pixels, then each side
+    /// the pixmap leaves uncovered, `#` black and `.` white.
+    #[test]
+    fn the_selection_dashes_fall_on_qts_pixels_when_zoomed() {
+        let pixels = |r: [f32; 4]| {
+            let r = Rect::from_min_max(pos2(r[0], r[1]), pos2(r[2], r[3]));
+            let egui::Shape::Mesh(mesh) = selection_outline(r, 1.0) else {
+                panic!("a mesh");
+            };
+            mesh.vertices
+                .chunks(4)
+                .map(|quad| {
+                    let at = (quad[0].pos.x as i32, quad[0].pos.y as i32);
+                    let on = quad[0].color == Color32::BLACK;
+                    (at, if on { '#' } else { '.' })
+                })
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        let side = |map: &std::collections::HashMap<(i32, i32), char>,
+                    at: &dyn Fn(i32) -> (i32, i32),
+                    from: i32,
+                    n: i32| {
+            (from..from + n)
+                .map(|i| *map.get(&at(i)).unwrap_or(&' '))
+                .collect::<String>()
+        };
+
+        // Two zoom-in steps: scale 0.5904.
+        let map = pixels([57.39786, 50.205_35, 234.51016, 168.28021]);
+        let right = |y| (234, y);
+        let bottom = |x| (x, 168);
+        assert_eq!(side(&map, &right, 50, 24), "##..####..####..####..##");
+        assert_eq!(side(&map, &right, 150, 19), "####..####..####..#");
+        assert_eq!(side(&map, &bottom, 57, 24), "####..####..####..####..");
+        assert_eq!(side(&map, &bottom, 214, 21), "###..####..####..####");
+
+        // One zoom-out step: scale 0.3280.
+        let map = pixels([155.88771, 80.447_42, 254.28343, 146.04456]);
+        let left = |y| (155, y);
+        let right = |y| (254, y);
+        let bottom = |x| (x, 146);
+        assert_eq!(side(&map, &left, 82, 22), "####..####..####..####");
+        assert_eq!(side(&map, &left, 126, 20), "##..####..####..####");
+        assert_eq!(side(&map, &right, 80, 24), "##..####..####..####..##");
+        assert_eq!(side(&map, &right, 126, 21), "####..####..####..###");
+        assert_eq!(side(&map, &bottom, 157, 22), "####..####..####..####");
+        assert_eq!(side(&map, &bottom, 234, 21), ".####..####..####..##");
     }
 
     /// `qt_graphicsItem_highlightSelected` (qgraphicsitem.cpp:7499): a white
@@ -1801,6 +1921,27 @@ mod tests {
             assert_eq!(at(x, 119), dashed((x - 126) % 6 < 4), "bottom x {x}");
         }
         assert_eq!((at(150, 37), at(150, 118)), (40, 40), "under the image");
+    }
+
+    /// `_GraphicsSvgRectItem.paint` (PrintPreview.py:565) renders the SVG
+    /// alone, so a selected plot snapshot looks like any other.
+    #[test]
+    fn a_selected_plot_snapshot_draws_no_outline() {
+        let page = |selected| {
+            let mut pv = PrintPreview::new();
+            let blue = [40, 90, 200, 255].repeat(300 * 200);
+            add_plot(&mut pv, blue, 300, 200, "", "");
+            pv.selected = selected;
+            let at = render(pv);
+            // The view, between the toolbar and the status bar.
+            (30..470)
+                .flat_map(|y| (0..560).map(move |x| (x, y)))
+                .map(|(x, y)| at(x, y))
+                .collect::<Vec<_>>()
+        };
+        let (plain, selected) = (page(None), page(Some(0)));
+        let differing = plain.iter().zip(&selected).filter(|(a, b)| a != b).count();
+        assert_eq!(differing, 0);
     }
 
     /// The first push button of a `QDialog` opens focused as its default
