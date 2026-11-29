@@ -947,8 +947,9 @@ pub(crate) fn display_rows(ui: &mut egui::Ui, alpha: &mut f32) -> bool {
         ui.spacing_mut().interact_size.y = 12.0;
         ui.horizontal(|ui| {
             ui.add_space(label_width);
-            // `<small><b>`: bold, measured 61 px for "Transparent" on silx's dock.
-            let font = crate::widget::plot_font::bold_font_id(ui.ctx(), 9.0);
+            // `<small><b>`: Qt's rich-text `<small>` scales the base font by 0.8.
+            let body = egui::TextStyle::Body.resolve(ui.style()).size;
+            let font = crate::widget::plot_font::bold_font_id(ui.ctx(), body * 0.8);
             let caption = |t| egui::RichText::new(t).font(font.clone());
             ui.label(caption("Transparent"));
             let opaque = ui
@@ -3651,6 +3652,32 @@ mod tests {
         assert!((v[3] - v[2] - digit).abs() <= 1.0, "{v:?}");
         // "-100" is as wide as "100" plus the minus sign, wider than "255".
         assert!(v[4] > v[2] && v[4] < v[3], "{v:?}");
+    }
+
+    /// `<small>` is 0.8 of the base font, whatever the host's Body size is.
+    #[test]
+    fn transparency_captions_are_the_body_size_times_point_eight() {
+        use egui_kittest::kittest::Queryable;
+        let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(4, 4)));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 300.0))
+            .build_ui(move |ui| {
+                ui.style_mut()
+                    .text_styles
+                    .get_mut(&egui::TextStyle::Body)
+                    .unwrap()
+                    .size = 20.0;
+                w.borrow_mut().show_toolbar(ui)
+            });
+        h.run();
+        let font = crate::widget::plot_font::bold_font_id(&h.ctx, 16.0);
+        let expected = h.ctx.fonts_mut(|f| {
+            f.layout_no_wrap("Transparent".into(), font, egui::Color32::WHITE)
+                .size()
+                .x
+        });
+        let width = h.get_by_label("Transparent").rect().width();
+        assert!((width - expected).abs() < 0.6, "{width} vs {expected}");
     }
 
     #[test]

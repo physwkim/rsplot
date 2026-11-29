@@ -273,6 +273,11 @@ fn scatter_level_and_pencil_size_are_spin_boxes() {
 #[test]
 fn scatter_sliders_fill_the_groove_and_captions_are_bold() {
     let mut h = open_panel();
+    // silx's 61 px is its 11.25 px base font x 0.8 (`<small>`).
+    h.ctx.global_style_mut(|s| {
+        s.text_styles.get_mut(&egui::TextStyle::Body).unwrap().size = 11.25;
+    });
+    h.run();
     let img = h.render().expect("render");
     let r = h
         .get_all_by_role(egui::accesskit::Role::Slider)
