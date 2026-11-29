@@ -75,10 +75,13 @@ pub(crate) fn bold_font_id(ctx: &Context, size: f32) -> FontId {
 /// rounded up to a whole pixel, and a text box is their sum tall with the
 /// baseline `ascent` below its top. egui's `row_height` is the unrounded sum
 /// (16.34 px where Qt has 17 for Noto Sans at 12 px).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct QtFontMetrics {
     pub ascent: f32,
     pub descent: f32,
+    /// How far below the top of a Qt text box egui must start a galley so
+    /// the baselines agree: `ascent` less where egui puts the baseline in it.
+    pub galley_shift: f32,
 }
 
 impl QtFontMetrics {
@@ -95,6 +98,7 @@ pub(crate) fn qt_metrics(ui: &egui::Ui, font: &FontId) -> QtFontMetrics {
     QtFontMetrics {
         ascent: glyph.font_ascent.ceil(),
         descent: (glyph.font_height - glyph.font_ascent).ceil(),
+        galley_shift: glyph.font_ascent.ceil() - glyph.pos.y,
     }
 }
 
@@ -169,5 +173,7 @@ mod tests {
         }
         let m = m.expect("the bundled font is registered");
         assert_eq!((m.ascent, m.descent, m.height()), (12.0, 3.0, 15.0));
+        // egui's baseline in a galley is the ascent rounded to the pixel: 11.
+        assert_eq!(m.galley_shift, 1.0);
     }
 }
