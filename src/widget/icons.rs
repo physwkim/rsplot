@@ -704,8 +704,10 @@ pub(crate) fn dropdown_arrow_button(
     label: &str,
     tooltip: &str,
 ) -> egui::Response {
+    // The button just drawn ends one item spacing before the cursor, whether
+    // `ui` is the row itself or a scope opened inside it.
     let top = ui.cursor().top();
-    let left = ui.min_rect().right();
+    let left = ui.next_widget_position().x - ui.spacing().item_spacing.x;
     let rect = Rect::from_min_size(
         egui::pos2(left, top),
         vec2(12.0, TOOLBAR_ICON_PX + BUTTON_PAD.y),
@@ -1597,6 +1599,39 @@ mod tests {
         assert!((3.5..=4.5).contains(&arrow.height()), "{arrow:?}");
         assert_eq!(arrow.min.x, button.max.x - 8.0);
         assert_eq!(arrow.min.y, button.max.y - 7.0);
+    }
+
+    /// A `MenuButtonPopup` arrow is the right 12 px of the button's own
+    /// rect, so it starts where the icon part ends, with no layout gap, also
+    /// when drawn inside a child scope (a `fusion_enabled_ui`).
+    #[test]
+    fn a_dropdown_arrow_is_glued_to_its_button_even_in_a_scope() {
+        for scoped in [false, true] {
+            let ctx = Context::default();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+                ..Default::default()
+            };
+            let mut rects = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 1.0;
+                    let icon = icon_button(ui, "plot-symbols", false, true, "t").rect;
+                    let arrow = if scoped {
+                        ui.scope(|ui| dropdown_arrow_button(ui, false, "a", "a"))
+                            .inner
+                    } else {
+                        dropdown_arrow_button(ui, false, "a", "a")
+                    };
+                    let next = icon_button(ui, "plot-symbols", false, true, "t").rect;
+                    rects = Some((icon, arrow.rect, next));
+                });
+            });
+            out.textures_delta.clear();
+            let (icon, arrow, next) = rects.unwrap();
+            assert_eq!(arrow.min.x, icon.max.x, "scoped={scoped}");
+            assert_eq!(next.min.x, arrow.max.x + 1.0, "scoped={scoped}");
+        }
     }
 
     #[test]
