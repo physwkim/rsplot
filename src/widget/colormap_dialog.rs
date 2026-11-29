@@ -142,6 +142,9 @@ pub struct ColormapDialog {
     /// open transition and refresh the auto histogram from current image data
     /// on (re)open (silx recomputes on `setData`).
     was_open: bool,
+    /// The last pointer press was on the dialog: an embedded window's
+    /// stand-in for window focus.
+    active: bool,
 
     win: crate::widget::detached::DetachedWindow,
     pub open: bool,
@@ -440,6 +443,7 @@ impl Default for ColormapDialog {
             display_mode: DisplayMode::default(),
             data_range: None,
             was_open: false,
+            active: false,
             win: crate::widget::detached::DetachedWindow::new(
                 egui::Id::new("colormap_dialog"),
                 egui::vec2(352.0, 499.0),
@@ -852,6 +856,9 @@ impl ColormapDialog {
     /// [`Self::with_colormap`]; an edit is written back to `colormap` and the
     /// call returns `true`. `source` supplies the data for the histogram and
     /// autoscale, and the view rectangle for "Visible Area".
+    ///
+    /// Escape rejects; closing the window rejects a modal dialog and accepts a
+    /// non-modal one (silx `closeEvent`, Qt `QDialog`).
     pub fn show_colormap(
         &mut self,
         ctx: &egui::Context,
@@ -864,13 +871,48 @@ impl ColormapDialog {
         let pos = self.win.position(ctx);
         let id = self.win.id();
         let size = self.win.size();
+        let embedded = ctx.embed_viewports();
         let mut changed = false;
+        let mut escape = false;
         let signals =
             crate::widget::detached::show_detached(ctx, id, "Colormap Dialog", size, pos, |ui| {
+                // Read before `ui`: an open popup takes the Escape.
+                escape |= self.escape_pressed(ui, embedded);
                 changed |= self.ui(ui, colormap, source);
             });
+        if escape || (signals.close_requested && self.modal) {
+            if self.reject() {
+                self.write(colormap, source);
+                changed = true;
+            }
+        } else if signals.close_requested {
+            self.accept();
+        }
         self.win.apply_signals(&signals, &mut self.open);
         changed
+    }
+
+    /// Whether Escape was pressed in the dialog's window.
+    fn escape_pressed(&mut self, ui: &egui::Ui, embedded: bool) -> bool {
+        let popup = egui::Popup::is_any_open(ui.ctx());
+        let press = ui.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()));
+        if self.opening() {
+            self.active = true;
+        } else if !popup && let Some(Some(pos)) = press {
+            self.active = ui.ctx().layer_id_at(pos) == Some(ui.layer_id());
+        }
+        // A native viewport only gets its own keys.
+        !popup
+            && (!embedded || self.modal || self.active)
+            && ui.input(|i| i.key_pressed(egui::Key::Escape))
+    }
+
+    /// Store the current settings in the host's `colormap`.
+    fn write(&mut self, colormap: &mut Colormap, source: &ColormapSource<'_>) {
+        let (vmin, vmax) = self.resolve_range(source);
+        self.sync_auto_bounds((vmin, vmax));
+        *colormap = self.build_colormap(vmin, vmax);
+        self.host = Some(colormap.clone());
     }
 
     /// The dialog's content, laid out in `ui` as silx's `ColormapDialog`
@@ -1391,11 +1433,10 @@ impl ColormapDialog {
         }
 
         if changed {
-            let (vmin, vmax) = self.resolve_range(source);
-            self.sync_auto_bounds((vmin, vmax));
-            *colormap = self.build_colormap(vmin, vmax);
+            self.write(colormap, source);
+        } else {
+            self.host = Some(colormap.clone());
         }
-        self.host = Some(colormap.clone());
         changed
     }
 
@@ -3326,6 +3367,83 @@ mod tests {
         let d = dialog.borrow();
         assert_eq!(d.histogram_plot.markers[0].position().0, 2.0);
         assert_eq!(d.vmin, 0.0);
+    }
+
+    /// A dialog over `[1, 4]` whose host colormap is observable, with
+    /// "Autoscale" clicked off as the edit to keep or revert.
+    fn edited_dialog(
+        modal: bool,
+    ) -> (
+        std::rc::Rc<std::cell::RefCell<ColormapDialog>>,
+        std::rc::Rc<std::cell::RefCell<Colormap>>,
+        egui_kittest::Harness<'static>,
+    ) {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        dialog.borrow_mut().open = true;
+        dialog.borrow_mut().modal = modal;
+        let cmap = std::rc::Rc::new(std::cell::RefCell::new(Colormap::autoscale(
+            ColormapName::Gray,
+        )));
+        let (d, c) = (dialog.clone(), cmap.clone());
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 700.0))
+            .build_ui(move |ui| {
+                ui.allocate_space(ui.available_size());
+                let source = ColormapSource {
+                    pixels: Some(&[1.0, 4.0]),
+                    image_width: 2,
+                    stats_range: None,
+                    visible_bounds: None,
+                };
+                d.borrow_mut()
+                    .show_colormap(ui.ctx(), &mut c.borrow_mut(), &source);
+            });
+        h.run();
+        h.get_by_label("Autoscale").click();
+        h.run();
+        assert!(!cmap.borrow().vmin_auto);
+        (dialog, cmap, h)
+    }
+
+    #[test]
+    fn escape_rejects_the_dialog() {
+        for modal in [false, true] {
+            let (dialog, cmap, mut h) = edited_dialog(modal);
+            h.key_press(egui::Key::Escape);
+            h.run();
+            assert!(!dialog.borrow().open, "modal {modal}");
+            assert!(cmap.borrow().vmin_auto, "modal {modal}");
+        }
+    }
+
+    #[test]
+    fn escape_outside_a_non_modal_embedded_dialog_is_not_its_own() {
+        let (dialog, cmap, mut h) = edited_dialog(false);
+        let at = egui::pos2(2.0, 698.0);
+        h.drag_at(at);
+        h.drop_at(at);
+        h.run();
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(dialog.borrow().open);
+        assert!(!cmap.borrow().vmin_auto);
+    }
+
+    #[test]
+    fn closing_the_window_rejects_only_a_modal_dialog() {
+        for modal in [false, true] {
+            let (dialog, cmap, mut h) = edited_dialog(modal);
+            h.input_mut()
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .events
+                .push(egui::ViewportEvent::Close);
+            h.step();
+            assert!(!dialog.borrow().open, "modal {modal}");
+            assert_eq!(cmap.borrow().vmin_auto, modal, "modal {modal}");
+        }
     }
 
     /// silx's display-mode toolbar: two exclusive icon actions with the silx
