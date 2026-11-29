@@ -417,37 +417,53 @@ pub(crate) fn tool_button_size(icon_px: f32) -> egui::Vec2 {
     vec2(icon_px, icon_px) + BUTTON_PAD
 }
 
+/// What names a button, as Qt keeps `accessibleName` apart from `toolTip`.
+/// A `&str` is both.
+#[derive(Clone, Copy)]
+pub(crate) struct ButtonText<'a> {
+    pub name: &'a str,
+    pub tooltip: Option<&'a str>,
+}
+
+impl<'a> From<&'a str> for ButtonText<'a> {
+    fn from(text: &'a str) -> Self {
+        Self {
+            name: text,
+            tooltip: Some(text),
+        }
+    }
+}
+
+impl<'a> From<&'a String> for ButtonText<'a> {
+    fn from(text: &'a String) -> Self {
+        text.as_str().into()
+    }
+}
+
 /// An icon-only button, as a silx toolbar/`QToolButton`: `checked` is a
 /// background highlight, `!enabled` paints the Qt disabled pixmap.
-pub(crate) fn icon_button(
+pub(crate) fn icon_button<'a>(
     ui: &mut Ui,
     name: &'static str,
     checked: bool,
     enabled: bool,
-    tooltip: &str,
+    text: impl Into<ButtonText<'a>>,
 ) -> egui::Response {
-    icon_button_sized(ui, name, TOOLBAR_ICON_PX, checked, enabled, tooltip)
+    icon_button_sized(ui, name, TOOLBAR_ICON_PX, checked, enabled, text)
 }
 
 /// [`icon_button`] with an explicit icon size (silx `setIconSize`).
-pub(crate) fn icon_button_sized(
+pub(crate) fn icon_button_sized<'a>(
     ui: &mut Ui,
     name: &'static str,
     icon_px: f32,
     checked: bool,
     enabled: bool,
-    tooltip: &str,
+    text: impl Into<ButtonText<'a>>,
 ) -> egui::Response {
-    icon_button_with(
-        ui,
-        icon_px,
-        checked,
-        enabled,
-        tooltip,
-        |ui, rect, mode, _| {
-            paint_icon(ui, rect, name, mode);
-        },
-    )
+    icon_button_with(ui, icon_px, checked, enabled, text, |ui, rect, mode, _| {
+        paint_icon(ui, rect, name, mode);
+    })
 }
 
 /// Scales each channel by `num/den` (Qt `QColor::darker(den/num*100)` /
@@ -702,15 +718,15 @@ pub(crate) fn centred_line(
 
 /// The shared button frame: size, hover/checked highlight, disabled mode and
 /// tooltip. `paint` draws the content into the icon rect (mode, foreground).
-pub(crate) fn icon_button_with(
+pub(crate) fn icon_button_with<'a>(
     ui: &mut Ui,
     icon_px: f32,
     checked: bool,
     enabled: bool,
-    tooltip: &str,
+    text: impl Into<ButtonText<'a>>,
     paint: impl FnOnce(&Ui, Rect, IconMode, Color32),
 ) -> egui::Response {
-    icon_button_core(ui, icon_px, false, checked, enabled, tooltip, paint)
+    icon_button_core(ui, icon_px, false, checked, enabled, text.into(), paint)
 }
 
 /// A `QToolButton` outside a toolbar: Fusion draws it with its frame at rest
@@ -729,7 +745,7 @@ pub(crate) fn framed_icon_button(
         true,
         checked,
         enabled,
-        tooltip,
+        tooltip.into(),
         |ui, rect, mode, _| {
             paint_icon(ui, rect, name, mode);
         },
@@ -746,7 +762,7 @@ fn icon_button_core(
     framed: bool,
     checked: bool,
     enabled: bool,
-    tooltip: &str,
+    text: ButtonText<'_>,
     paint: impl FnOnce(&Ui, Rect, IconMode, Color32),
 ) -> egui::Response {
     let enabled = enabled && ui.is_enabled();
@@ -756,11 +772,12 @@ fn icon_button_core(
         egui::Sense::hover()
     };
     let (rect, response) = ui.allocate_exact_size(tool_button_size(icon_px), sense);
-    let response = response
-        .on_hover_text(tooltip)
-        .on_disabled_hover_text(tooltip);
+    let response = match text.tooltip {
+        Some(tip) => response.on_hover_text(tip).on_disabled_hover_text(tip),
+        None => response,
+    };
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, checked, tooltip)
+        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, checked, text.name)
     });
     if ui.is_rect_visible(rect) {
         let visuals = ui.style().interact_selectable(&response, checked);
@@ -793,14 +810,14 @@ fn icon_button_core(
 /// `InstantPopup`: Fusion draws the down arrow inside the button's bottom-right
 /// corner (`QFusionStyle::drawComplexControl`, `PM_MenuButtonIndicator` 12:
 /// a 6x6 cell at `(right - 7, height - 8)` holding the arrow).
-pub(crate) fn popup_icon_button(
+pub(crate) fn popup_icon_button<'a>(
     ui: &mut Ui,
     name: &'static str,
     checked: bool,
     enabled: bool,
-    tooltip: &str,
+    text: impl Into<ButtonText<'a>>,
 ) -> egui::Response {
-    let response = icon_button(ui, name, checked, enabled, tooltip);
+    let response = icon_button(ui, name, checked, enabled, text);
     paint_menu_indicator(ui, &response, enabled);
     response
 }
@@ -2297,6 +2314,29 @@ mod tests {
         out.textures_delta.clear();
         assert_eq!(rect.height(), want.0);
         assert_eq!(text - rect.min, vec2(3.0, want.1));
+    }
+
+    /// A button's accessible name and its hover tooltip are separate: a
+    /// `&str` is both, and a name without a tooltip shows nothing on hover.
+    #[test]
+    fn a_buttons_accessible_name_needs_no_tooltip() {
+        use egui_kittest::kittest::Queryable;
+        let named = ButtonText {
+            name: "Print preview",
+            tooltip: None,
+        };
+        // The button, and the tooltip when one shows.
+        for (text, labelled) in [("Print preview".into(), 2), (named, 1)] {
+            let mut h = egui_kittest::Harness::new_ui(move |ui| {
+                popup_icon_button(ui, "document-print", false, true, text);
+            });
+            h.get_by_label("Print preview").hover();
+            // Past egui's tooltip delay.
+            for _ in 0..8 {
+                h.step();
+            }
+            assert_eq!(h.query_all_by_label("Print preview").count(), labelled);
+        }
     }
 
     #[test]
