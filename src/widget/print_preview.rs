@@ -315,9 +315,10 @@ fn blit_nearest(page: &mut [u8], pw: u32, ph: u32, it: &PagePlacement) {
 enum DragKind {
     /// Translating the whole item.
     Move,
-    /// Translating the item's title text.
+    /// Dragging the item's title: [`PageItem`]'s text, with the selected
+    /// items when it is a snapshot's.
     Title,
-    /// Translating the item's comment text.
+    /// Dragging the item's comment, as [`Self::Title`].
     Comment,
     /// Resizing from the bottom-right handle: the handle's total displacement
     /// since the press (silx `pos() - _point0`).
@@ -337,6 +338,19 @@ struct Editing {
     which: usize,
     /// The page point of the click that is still to place the caret.
     caret: Option<Pos2>,
+}
+
+impl Editing {
+    /// What a left press at page point `p` on `hit` focuses.
+    fn at(hit: &Option<(usize, DragKind)>, p: Pos2) -> Option<Self> {
+        let (item, which) = match hit {
+            Some((item, DragKind::Title)) => (*item, 0),
+            Some((item, DragKind::Comment)) => (*item, 1),
+            _ => return None,
+        };
+        let caret = Some(p);
+        Some(Self { item, which, caret })
+    }
 }
 
 /// Which silx method placed an item, deciding where its texts go.
@@ -1070,20 +1084,7 @@ impl PrintPreview {
     /// there, and leaves the selection as it is.
     fn click(&mut self, p: Pos2, ctrl: bool) {
         let hit = self.hit(p);
-        let caret = Some(p);
-        self.editing = match hit {
-            Some((item, DragKind::Title)) => Some(Editing {
-                item,
-                which: 0,
-                caret,
-            }),
-            Some((item, DragKind::Comment)) => Some(Editing {
-                item,
-                which: 1,
-                caret,
-            }),
-            _ => None,
-        };
+        self.editing = Editing::at(&hit, p);
         match hit {
             Some((_, DragKind::Title | DragKind::Comment)) => {}
             // silx's handle press clears the scene selection.
@@ -1405,8 +1406,8 @@ impl PrintPreview {
     /// Begin a move/resize on what page-space `p` hits. A drag of an
     /// unselected item selects it, alone unless Ctrl is held.
     fn begin_drag(&mut self, p: Pos2, ctrl: bool) {
-        self.editing = None;
         let hit = self.hit(p);
+        self.editing = Editing::at(&hit, p);
         match hit {
             Some((_, DragKind::Title | DragKind::Comment)) => {}
             Some((_, DragKind::Resize { .. })) => self.clear_selection(),
@@ -1442,11 +1443,28 @@ impl PrintPreview {
                 }
             }
             DragKind::Title | DragKind::Comment => {
-                let it = &mut self.items[i];
-                let local = delta / (it.rect.size() / it.base);
-                match drag.kind {
-                    DragKind::Title => it.title_offset += local,
-                    _ => it.comment_offset += local,
+                // silx makes a snapshot's texts movable (PrintPreview.py:331-377),
+                // so `QGraphicsItem` drags the selected items with one, and a
+                // child of a selected item only rides along. A pixmap's texts
+                // are not movable there; here they move alone.
+                let snapshot = matches!(self.items[i].layout, TextLayout::Svg);
+                let rides = snapshot && self.items[i].selected;
+                if snapshot {
+                    for it in self.items.iter_mut().filter(|it| it.selected) {
+                        it.rect = it.rect.translate(delta);
+                    }
+                }
+                if !rides {
+                    let it = &mut self.items[i];
+                    let local = delta / it.scale();
+                    match drag.kind {
+                        DragKind::Title => it.title_offset += local,
+                        _ => it.comment_offset += local,
+                    }
+                }
+                // A caret still to be placed stays on its letter.
+                if let Some(caret) = self.editing.as_mut().and_then(|e| e.caret.as_mut()) {
+                    *caret += delta;
                 }
             }
             DragKind::Resize { total } => *total += delta,
@@ -2151,6 +2169,105 @@ mod tests {
         assert_eq!(pv.items[0].title_offset, vec2(10.0, 5.0));
         assert_eq!(pv.items[0].comment_offset, vec2(-3.0, 2.0));
         assert_eq!(pv.items[0].rect, rect);
+    }
+
+    /// A snapshot's texts are movable children of an item that selects
+    /// (PrintPreview.py:331-377): Qt drags the selected items with the text
+    /// under the pointer, and a child of one of them only rides along.
+    #[test]
+    fn a_dragged_snapshot_title_moves_the_selected_items() {
+        let delta = vec2(10.0, 5.0);
+        // (selected items, whether each rect moves, whether the text itself does)
+        for (selected, moved, text_moved) in [
+            ([false, false], [false, false], true),
+            ([true, false], [true, false], false),
+            ([false, true], [false, true], true),
+            ([true, true], [true, true], false),
+        ] {
+            let mut pv = PrintPreview::new();
+            add_plot(&mut pv, vec![0; 16], 2, 2, "t", "");
+            add_plot(&mut pv, vec![0; 16], 2, 2, "u", "");
+            for (it, selected) in pv.items.iter_mut().zip(selected) {
+                it.selected = selected;
+                it.title_rect = Rect::NOTHING;
+                it.comment_rect = Rect::NOTHING;
+            }
+            pv.items[0].title_rect = Rect::from_min_size(pos2(1.0, 1.0), vec2(40.0, 15.0));
+            let before: Vec<Rect> = pv.items.iter().map(|it| it.rect).collect();
+            pv.begin_drag(pv.items[0].title_rect.center(), false);
+            pv.apply_drag(delta);
+            pv.end_drag();
+            for i in 0..2 {
+                let by = if moved[i] { delta } else { Vec2::ZERO };
+                assert_eq!(pv.items[i].rect, before[i].translate(by), "{selected:?}");
+                assert_eq!(pv.items[i].selected, selected[i]);
+            }
+            let it = &pv.items[0];
+            let own = if text_moved {
+                delta / it.scale()
+            } else {
+                Vec2::ZERO
+            };
+            assert_eq!(it.title_offset, own, "{selected:?}");
+        }
+    }
+
+    /// The margin around a focused text is the text item's, not its caret's:
+    /// a drag there moves as above and leaves the focus in the text.
+    #[test]
+    fn a_drag_on_a_focused_text_margin_moves_it_and_keeps_the_focus() {
+        let mut pv = PrintPreview::new();
+        pv.view_scale = 1.0;
+        add_plot(&mut pv, vec![0; 300 * 200 * 4], 300, 200, "Title", "");
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(900.0, 1200.0))
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        h.run_steps(4);
+        let corner = page_corner(&h);
+        let button = |h: &mut egui_kittest::Harness<PrintPreview>, pos: Pos2, pressed| {
+            h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        };
+        let drag = |h: &mut egui_kittest::Harness<PrintPreview>, from: Pos2, by: Vec2| {
+            h.hover_at(from);
+            button(h, from, true);
+            for step in 1..=4 {
+                h.hover_at(from + by * step as f32 / 4.0);
+                h.run_steps(2);
+            }
+            button(h, from + by, false);
+            h.run_steps(4);
+        };
+        let title = h.state().items[0].title_rect;
+        let rect = h.state().items[0].rect;
+        let centre = corner + title.center().to_vec2();
+        h.hover_at(centre);
+        button(&mut h, centre, true);
+        button(&mut h, centre, false);
+        h.run_steps(4);
+        h.state_mut().items[0].selected = true;
+
+        // Inside the margin the drag selects text and moves nothing.
+        drag(&mut h, centre, vec2(8.0, 0.0));
+        assert_eq!(h.state().items[0].rect, rect);
+        assert_eq!(h.state().items[0].title_rect.min, title.min);
+
+        let by = vec2(30.0, 20.0);
+        let margin = pos2(title.center().x, title.top() + 0.5);
+        drag(&mut h, corner + margin.to_vec2(), by);
+        let moved = h.state().items[0].rect;
+        assert!((moved.min - rect.min - by).length() < 0.1, "{moved:?}");
+        let title_now = h.state().items[0].title_rect;
+        assert!((title_now.min - title.min - by).length() < 0.1);
+        let len = h.state().items[0].title.len();
+        h.event(egui::Event::Text("x".into()));
+        h.run_steps(2);
+        assert_eq!(h.state().items[0].title.len(), len + 1);
     }
 
     /// silx zooms with `view.scale` (PrintPreview.py `_zoomPlus`), so
