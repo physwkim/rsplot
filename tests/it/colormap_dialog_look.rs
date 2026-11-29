@@ -40,6 +40,34 @@ fn open_window() -> egui_kittest::Harness<'static> {
 /// The dialog's content in a 352 x 499 `ui`: silx's `ColormapDialog` client
 /// area.
 fn open_dialog() -> egui_kittest::Harness<'static> {
+    open_dialog_with(None)
+}
+
+/// [`open_dialog`] set in silx's own font, Noto Sans, which Qt's `fc-match`
+/// picks for its 9 pt dialogs; `None` where the face is not installed.
+fn open_noto_dialog() -> Option<egui_kittest::Harness<'static>> {
+    let bytes = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf").ok()?;
+    let mut fonts = rsplot::egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "noto".into(),
+        rsplot::egui::FontData::from_owned(bytes).into(),
+    );
+    for family in [
+        rsplot::egui::FontFamily::Proportional,
+        rsplot::egui::FontFamily::Monospace,
+    ] {
+        fonts
+            .families
+            .entry(family)
+            .or_default()
+            .insert(0, "noto".into());
+    }
+    Some(open_dialog_with(Some(fonts)))
+}
+
+fn open_dialog_with(
+    fonts: Option<rsplot::egui::FontDefinitions>,
+) -> egui_kittest::Harness<'static> {
     let mut cmap = Colormap::viridis(0.0, 1.0);
     let dialog = Rc::new(RefCell::new(ColormapDialog::new().with_colormap(&cmap)));
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
@@ -69,6 +97,15 @@ fn open_dialog() -> egui_kittest::Harness<'static> {
             let mut client_ui = ui.new_child(rsplot::egui::UiBuilder::new().max_rect(client));
             dialog.borrow_mut().ui(&mut client_ui, &mut cmap, &source);
         });
+    if let Some(fonts) = fonts {
+        harness.ctx.set_fonts(fonts);
+        // silx's 9 pt is 12 px.
+        harness.ctx.all_styles_mut(|style| {
+            for font in style.text_styles.values_mut() {
+                font.size = 12.0;
+            }
+        });
+    }
     harness.run();
     harness
 }
@@ -418,10 +455,45 @@ fn min_max_fields(h: &egui_kittest::Harness<'_>) -> [Rect; 2] {
 /// wide and 25 px high.
 #[test]
 fn the_min_and_max_fields_are_140_by_25() {
-    let h = open_dialog();
+    let Some(h) = open_noto_dialog() else {
+        eprintln!("Noto Sans is not installed; skipped");
+        return;
+    };
     for r in min_max_fields(&h) {
         assert_eq!((r.x1 - r.x0, r.y1 - r.y0), (140.0, 25.0), "{r:?}");
     }
+}
+
+/// `QLineEdit::paintEvent` starts the text line `(h - fm.height() + 1) / 2`
+/// below the frame top: with Noto Sans (17 px) in the 25 px `FloatEdit` of the
+/// dump (y=328), the digits' baseline row is 344, 16 below the top.
+#[test]
+fn the_bound_field_digits_sit_on_the_line_edit_baseline() {
+    let Some(mut h) = open_noto_dialog() else {
+        eprintln!("Noto Sans is not installed; skipped");
+        return;
+    };
+    let img = image(&mut h);
+    let field = h
+        .get_all_by_role(rsplot::egui::accesskit::Role::TextInput)
+        .next()
+        .unwrap()
+        .accesskit_node()
+        .raw_bounds()
+        .unwrap();
+    // Right of the auto toggle, inside the frame.
+    let (x0, x1) = ((field.x0 + 27.0) as usize, (field.x1 - 3.0) as usize);
+    let dark = |y: usize| {
+        (x0..x1).any(|x| {
+            let c = img.pixels[y * img.width() + x];
+            u32::from(c.r()) + u32::from(c.g()) + u32::from(c.b()) < 360
+        })
+    };
+    let bottom = (field.y0 as usize + 3..field.y1 as usize - 3)
+        .rev()
+        .find(|&y| dark(y))
+        .unwrap();
+    assert_eq!(bottom, field.y0 as usize + 16, "{field:?}");
 }
 
 /// The `QGridLayout` (column stretch 1:2:1:2:1, fields at their 140 px

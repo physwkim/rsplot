@@ -79,6 +79,18 @@ fn caption_row<R>(
     .inner
 }
 
+/// `QLineEdit::sizeHint` height for a font of `font_height` (`QFontMetrics::height`):
+/// the text line, at least 14 px, plus the 2 px frame and 2 px margin a side.
+pub fn line_edit_height(font_height: f32) -> f32 {
+    font_height.max(14.0) + 8.0
+}
+
+/// Where `QLineEdit::paintEvent` puts the text line in a line edit `height`
+/// px high: `(height - fm.height() + 1) / 2` below its top.
+pub fn line_edit_text_top(height: f32, font_height: f32) -> f32 {
+    ((height - font_height + 1.0) / 2.0).floor()
+}
+
 /// silx's `QSpacerItem(1, 1, Fixed, Fixed)` between form rows
 /// (`ColormapDialog.py:1082`): a 1 px row on top of the grid spacing, so the
 /// gap around it is the spacing plus 1.
