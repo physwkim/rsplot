@@ -20,6 +20,7 @@
 //! path. System-printer submission stays with the separate
 //! [`crate::widget::print_dialog::PrintDialog`] (silx `PrintAction`).
 
+use crate::widget::palette::FusionEnabled;
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 
 use crate::widget::detached::{DetachedWindow, show_detached};
@@ -532,7 +533,7 @@ impl PrintPreview {
             }
             let has_sel = self.selected.is_some();
             if ui
-                .add_enabled(has_sel, egui::Button::new("Remove"))
+                .fusion_enabled(has_sel, egui::Button::new("Remove"))
                 .on_hover_text("Remove selected item (use left click to select)")
                 .clicked()
             {
@@ -577,7 +578,7 @@ impl PrintPreview {
                 .map(|it| it.keep_ratio)
                 .unwrap_or(true);
             if ui
-                .add_enabled(has_sel, egui::Checkbox::new(&mut keep, "Keep aspect"))
+                .fusion_enabled(has_sel, egui::Checkbox::new(&mut keep, "Keep aspect"))
                 .changed()
                 && let Some(i) = self.selected
                 && let Some(it) = self.items.get_mut(i)

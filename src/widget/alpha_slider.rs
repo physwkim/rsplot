@@ -10,6 +10,7 @@
 //! [`set_item_alpha`](PlotWidget::set_item_alpha). The bindings disable when
 //! the item is absent, mirroring silx's "no item → disabled" rule.
 
+use crate::widget::palette::FusionEnabled;
 use egui::{Response, Slider};
 
 use crate::core::backend::ItemHandle;
@@ -188,7 +189,7 @@ impl ActiveImageAlphaSlider {
             }
         }
         let enabled = item.is_some();
-        let response = ui.add_enabled_ui(enabled, |ui| self.slider.ui(ui)).inner;
+        let response = ui.fusion_enabled_ui(enabled, |ui| self.slider.ui(ui)).inner;
         if enabled && response.changed() {
             plot.set_active_image_alpha(self.slider.alpha());
         }
@@ -310,7 +311,7 @@ impl NamedItemAlphaSlider {
             self.rebind(item, item.and_then(|h| plot.item_alpha(h)));
         }
         let enabled = item.is_some();
-        let response = ui.add_enabled_ui(enabled, |ui| self.slider.ui(ui)).inner;
+        let response = ui.fusion_enabled_ui(enabled, |ui| self.slider.ui(ui)).inner;
         if enabled
             && response.changed()
             && let Some(handle) = item
