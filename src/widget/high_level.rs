@@ -1413,7 +1413,15 @@ const TOOLBAR_BUTTON_TOP: f32 = 4.0;
 
 /// That area as one shape, set into a placeholder added before the buttons.
 fn toolbar_area_shape(ui: &egui::Ui, left: f32, right: f32, top: f32) -> egui::Shape {
-    let bg = ui.visuals().panel_fill;
+    // Fusion's `QToolBar` gradient runs from `window.lighter(104)` (Qt's integer
+    // `v * 104 / 100`) at the top to the window colour at the bottom.
+    let window = ui.visuals().panel_fill;
+    let lighter = |v: u8| (u32::from(v) * 104 / 100) as u8;
+    let bg = egui::Color32::from_rgb(
+        lighter(window.r()),
+        lighter(window.g()),
+        lighter(window.b()),
+    );
     let line = |y: f32, c: egui::Color32| {
         egui::Shape::line_segment(
             [
@@ -21305,11 +21313,11 @@ mod tests {
     }
 
     /// Shapes and the allocated height of one `toolbar_row` at the origin of a
-    /// window whose panel colour is 248 (as measured on silx).
+    /// window whose panel colour is 239 (silx's Fusion window colour).
     fn toolbar_row_paint() -> (Vec<egui::Shape>, f32) {
         let ctx = egui::Context::default();
         let mut visuals = egui::Visuals::light();
-        visuals.panel_fill = egui::Color32::from_gray(248);
+        visuals.panel_fill = egui::Color32::from_gray(239);
         ctx.set_visuals(visuals);
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
