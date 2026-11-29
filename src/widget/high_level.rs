@@ -5170,11 +5170,7 @@ impl PlotWidget {
             .into_iter()
             .rev()
             .filter(|&handle| self.backend.is_item_visible(handle) && condition(handle))
-            .filter_map(|handle| {
-                self.backend
-                    .pick_item(pos, handle)
-                    .map(|pick| (handle, pick))
-            })
+            .filter_map(|handle| self.pick_item(pos, handle).map(|pick| (handle, pick)))
             .collect()
     }
 
@@ -10474,13 +10470,10 @@ impl PlotWidget {
     /// pick the participating items for `mode`, then walks the candidates in
     /// item order applying silx's per-item *pick* engagement:
     ///
-    /// - A histogram engages by area pick — rsplot histograms are always
-    ///   filled ([`Self::add_histogram`] sets `fill`), so silx's filled-bar
-    ///   pick applies: any cursor between the baseline and a bar's value picks
-    ///   that bin ([`pick_filled_histogram`], items/histogram.py:245-291) —
-    ///   and a picked histogram snaps to its bin centre + count with
-    ///   *unconditional priority* (silx `break`, PositionInfo.py:246-258),
-    ///   even over a nearer curve vertex.
+    /// - A histogram picked by [`Self::pick_item`] (the bar when filled, else
+    ///   the step line) snaps to its bin centre + count with *unconditional
+    ///   priority* (silx `break`, PositionInfo.py:246-258), even over a nearer
+    ///   curve vertex.
     /// - A curve or scatter engages through the backend's curve pick
     ///   ([`Self::pick_item`], silx `__pickCurves` + `GLPlotCurve2D.pick`);
     ///   only the picked vertices compete on pixel distance. The nearest
@@ -10539,37 +10532,22 @@ impl PlotWidget {
 
         for &index in &candidates {
             let record = &self.item_records[index];
-            // Every snap-kind item is curve-backed; the visuals carry the
-            // pick inputs (axis, marker/line presence and sizes, baseline).
+            // Every snap-kind item is curve-backed.
             let Some(curve) = record.curve_data.as_ref() else {
                 continue;
             };
             let axis = curve.y_axis;
             match &record.data {
-                Some(RetainedItemData::Histogram {
-                    edges,
-                    counts,
-                    centers,
-                    ..
-                }) => {
-                    // silx histograms with a non-scalar baseline have no pick
-                    // semantics (the numpy comparison would raise); rsplot
-                    // only ever constructs Scalar(0.0) for histograms.
-                    let Baseline::Scalar(baseline) = curve.baseline else {
-                        continue;
-                    };
-                    // The cursor in this item's axis data space — silx
-                    // `plot.pixelToData(x, y, axis=self.getYAxis())`
-                    // (histogram.py:257).
-                    let Some((hx, hy)) = self.pixel_to_data(cursor_px, axis) else {
-                        continue;
-                    };
-                    if let Some(bin) = pick_filled_histogram(edges, counts, baseline, hx, hy) {
-                        // Bin centre + count, unconditional priority (silx
-                        // `break`, PositionInfo.py:246-258).
+                Some(RetainedItemData::Histogram { .. }) => {
+                    if let Some(PickResult::CurvePoints { indices, x, y }) =
+                        self.pick_item(cursor_px, record.handle)
+                    {
+                        // Bin centre + count of the first picked bin,
+                        // unconditional priority (silx `break`,
+                        // PositionInfo.py:246-258).
                         return Some(Snap {
-                            index: bin,
-                            data: [centers[bin], counts[bin]],
+                            index: indices[0],
+                            data: [x[0], y[0]],
                         });
                     }
                 }
@@ -10577,7 +10555,7 @@ impl PlotWidget {
                     // silx `item.pick` (PositionInfo.py:270): the backend's
                     // curve pick, so snapping and clicking pick the same vertices.
                     let Some(PickResult::CurvePoints { indices, x, y }) =
-                        self.backend.pick_item(cursor_px, record.handle)
+                        self.pick_item(cursor_px, record.handle)
                     else {
                         continue;
                     };
@@ -11016,8 +10994,49 @@ impl PlotWidget {
         self.roi_manager = manager;
     }
 
+    ///
+    /// A histogram's [`PickResult::CurvePoints`] holds bin indices with their
+    /// bin centres and counts (silx `Histogram.pick`, items/histogram.py:346-354):
+    /// a filled one picks the bar under `p`, an unfilled one the bins of the
+    /// step line's picked vertices.
     pub fn pick_item(&self, p: egui::Pos2, item: ItemHandle) -> Option<PickResult> {
-        self.backend.pick_item(p, item)
+        let histogram = self.item_records.iter().find_map(|r| match &r.data {
+            Some(RetainedItemData::Histogram {
+                edges,
+                counts,
+                centers,
+                ..
+            }) if r.handle == item => Some((r.curve_data.as_ref()?, edges, counts, centers)),
+            _ => None,
+        });
+        let Some((curve, edges, counts, centers)) = histogram else {
+            return self.backend.pick_item(p, item);
+        };
+        if !self.backend.is_item_visible(item) {
+            return None;
+        }
+        let bins = if curve.fill {
+            // silx has no pick for an array baseline (the comparison raises).
+            let Baseline::Scalar(baseline) = curve.baseline else {
+                return None;
+            };
+            let (x, y) = self.pixel_to_data(p, curve.y_axis)?;
+            vec![pick_filled_histogram(edges, counts, baseline, x, y)?]
+        } else {
+            let Some(PickResult::CurvePoints { mut indices, .. }) = self.backend.pick_item(p, item)
+            else {
+                return None;
+            };
+            // Two step vertices per bin; the indices come in order.
+            indices.iter_mut().for_each(|i| *i /= 2);
+            indices.dedup();
+            indices
+        };
+        Some(PickResult::CurvePoints {
+            x: bins.iter().map(|&i| centers[i]).collect(),
+            y: bins.iter().map(|&i| counts[i]).collect(),
+            indices: bins,
+        })
     }
 
     pub fn items_back_to_front(&self) -> Vec<ItemHandle> {
