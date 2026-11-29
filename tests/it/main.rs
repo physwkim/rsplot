@@ -114,6 +114,7 @@ mod mask_panel_silx;
 mod mask_pointer_offset;
 mod mask_transparency_slider;
 mod median_filter_original;
+mod menu_tooltips;
 mod multi_axis_render;
 mod pick_items_api;
 mod pixel_histogram_window;

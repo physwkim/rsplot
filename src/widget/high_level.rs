@@ -132,37 +132,16 @@ impl ScatterProfileMode {
         }
     }
 
-    /// Action text and tooltip of `ProfileManager.createProfileAction`.
-    fn texts(self) -> (&'static str, &'static str) {
+    /// Action text of `ProfileManager.createProfileAction`.
+    fn text(self) -> &'static str {
         match self {
-            Self::Horizontal => (
-                "Define an horizontal line profile",
-                "Enables horizontal line profile selection mode",
-            ),
-            Self::Vertical => (
-                "Define a vertical line profile",
-                "Enables vertical line profile selection mode",
-            ),
-            Self::Line => (
-                "Define a line profile",
-                "Enables line profile selection mode",
-            ),
-            Self::Cross => (
-                "Define a cross profile",
-                "Enables cross profile selection mode",
-            ),
-            Self::HorizontalSlice => (
-                "Define an horizontal data slice profile",
-                "Enables horizontal data slice profile selection mode",
-            ),
-            Self::VerticalSlice => (
-                "Define a vertical data slice profile",
-                "Enables vertical data slice profile selection mode",
-            ),
-            Self::CrossSlice => (
-                "Define a cross data slice profile",
-                "Enables cross data slice profile selection mode",
-            ),
+            Self::Horizontal => "Define an horizontal line profile",
+            Self::Vertical => "Define a vertical line profile",
+            Self::Line => "Define a line profile",
+            Self::Cross => "Define a cross profile",
+            Self::HorizontalSlice => "Define an horizontal data slice profile",
+            Self::VerticalSlice => "Define a vertical data slice profile",
+            Self::CrossSlice => "Define a cross data slice profile",
         }
     }
 
@@ -1354,33 +1333,17 @@ fn profile_mode_icon(mode: ProfileMode) -> &'static str {
     }
 }
 
-/// The action text and tooltip silx `ProfileManager.createProfileAction` gives
-/// the image profile action of `mode`: `"Define <article> <NAME>"` and
-/// `"Enables <NAME> selection mode"`, NAME being the profile ROI's name and the
-/// article `an` before a vowel or an `h` + vowel (so silx says "an horizontal").
-/// `None` for modes the image profile menu does not offer.
-fn profile_mode_texts(mode: ProfileMode) -> Option<(&'static str, &'static str)> {
+/// The action text silx `ProfileManager.createProfileAction` gives the image
+/// profile action of `mode`: `"Define <article> <NAME>"`, NAME being the profile
+/// ROI's name and the article `an` before a vowel or an `h` + vowel (so silx says
+/// "an horizontal"). `None` for modes the image profile menu does not offer.
+fn profile_mode_text(mode: ProfileMode) -> Option<&'static str> {
     Some(match mode {
-        ProfileMode::Horizontal => (
-            "Define an horizontal line profile",
-            "Enables horizontal line profile selection mode",
-        ),
-        ProfileMode::Vertical => (
-            "Define a vertical line profile",
-            "Enables vertical line profile selection mode",
-        ),
-        ProfileMode::Line => (
-            "Define a line profile",
-            "Enables line profile selection mode",
-        ),
-        ProfileMode::DirectedLine => (
-            "Define a directed line profile",
-            "Enables directed line profile selection mode",
-        ),
-        ProfileMode::Cross => (
-            "Define a cross profile",
-            "Enables cross profile selection mode",
-        ),
+        ProfileMode::Horizontal => "Define an horizontal line profile",
+        ProfileMode::Vertical => "Define a vertical line profile",
+        ProfileMode::Line => "Define a line profile",
+        ProfileMode::DirectedLine => "Define a directed line profile",
+        ProfileMode::Cross => "Define a cross profile",
         ProfileMode::None | ProfileMode::Rectangle => return None,
     })
 }
@@ -1439,6 +1402,20 @@ fn qt_line_edit<T: PartialEq>(
         ui.data_mut(|d| d.remove_temp::<String>(id));
     }
     response
+}
+
+/// A checkable menu action with its icon, true when it is triggered. A `QMenu`
+/// shows no action tool tips.
+fn menu_action(ui: &mut egui::Ui, icon: &'static str, text: &str, checked: bool) -> bool {
+    let entry = match icons::combo_icon(ui, icon) {
+        Some(image) => egui::Button::image_and_text(image, text),
+        None => egui::Button::new(text),
+    };
+    let clicked = ui.add(entry.selected(checked)).clicked();
+    if clicked {
+        ui.close();
+    }
+    clicked
 }
 
 /// silx `_DefaultScatterProfileRoiEditor` (tools/profile/editors.py:118-148):
@@ -8729,11 +8706,7 @@ impl PlotWidget {
         });
         // silx `PanWithArrowKeysAction` (a control-menu entry).
         let mut pan = self.pan_with_arrow_keys();
-        if ui
-            .checkbox(&mut pan, "Pan with arrow keys")
-            .on_hover_text("Enable pan with arrow keys when checked")
-            .changed()
-        {
+        if ui.checkbox(&mut pan, "Pan with arrow keys").changed() {
             crate::widget::actions::control::toggle_pan_with_arrow_keys(self);
         }
         menu(ui);
@@ -8779,7 +8752,6 @@ impl PlotWidget {
         dropdown: bool,
     ) {
         let mut axes = self.plot().zoom_enabled_axes();
-        let tooltip = "Choose which axes a box zoom affects";
         let zoom = self.interaction_mode() == PlotInteractionMode::Zoom;
         let mut menu = |ui: &mut egui::Ui| {
             ui.label(egui::RichText::new("Enabled axes").weak());
@@ -8796,12 +8768,15 @@ impl PlotWidget {
             }
         };
         if dropdown {
-            let arrow = icons::dropdown_arrow_button(ui, zoom, "Zoom axes", tooltip);
+            let arrow = icons::dropdown_arrow_button(
+                ui,
+                zoom,
+                "Zoom axes",
+                "Choose which axes a box zoom affects",
+            );
             egui::Popup::menu(&arrow).show(|ui| menu(ui));
         } else {
-            ui.menu_button("Zoom axes", menu)
-                .response
-                .on_hover_text(tooltip);
+            ui.menu_button("Zoom axes", menu);
         }
     }
 
@@ -9073,20 +9048,14 @@ impl PlotWidget {
                     })
                     .inner;
                 egui::Popup::menu(&arrow).show(|ui| {
-                    ui.horizontal(|ui| {
-                        for &mode in self.tool_checked.profile_modes {
-                            let Some((text, tooltip)) = profile_mode_texts(mode) else {
-                                continue;
-                            };
-                            let icon = Some(profile_mode_icon(mode));
-                            if icons::icon_or_text_button(ui, icon, text, current == mode, tooltip)
-                                .clicked()
-                            {
-                                out.profile_mode = Some(mode);
-                                ui.close();
-                            }
+                    for &mode in self.tool_checked.profile_modes {
+                        let Some(text) = profile_mode_text(mode) else {
+                            continue;
+                        };
+                        if menu_action(ui, profile_mode_icon(mode), text, current == mode) {
+                            out.profile_mode = Some(mode);
                         }
-                    });
+                    }
                 });
             }
             ToolbarItem::ProfileClear => {
@@ -15475,11 +15444,7 @@ impl CompareImages {
             let face = icons::popup_icon_button(ui, mode.icon(), false, true, mode.tooltip());
             egui::Popup::menu(&face).show(|ui| {
                 for &m in &self.visible_modes {
-                    if ui
-                        .selectable_label(mode == m, m.tooltip())
-                        .on_hover_text(format!("{:?}", m.shortcut()))
-                        .clicked()
-                    {
+                    if ui.selectable_label(mode == m, m.tooltip()).clicked() {
                         mode = m;
                         ui.close();
                     }
@@ -20025,23 +19990,12 @@ impl ScatterView {
                 "Choose the profile mode",
             );
             egui::Popup::menu(&arrow).show(|ui| {
-                ui.horizontal(|ui| {
-                    for mode in ScatterProfileMode::ALL {
-                        let (text, tooltip) = mode.texts();
-                        if icons::icon_or_text_button(
-                            ui,
-                            Some(mode.icon()),
-                            text,
-                            profile_armed && profile_scatter_mode == mode,
-                            tooltip,
-                        )
-                        .clicked()
-                        {
-                            arm_profile = Some(mode);
-                            ui.close();
-                        }
+                for mode in ScatterProfileMode::ALL {
+                    let checked = profile_armed && profile_scatter_mode == mode;
+                    if menu_action(ui, mode.icon(), mode.text(), checked) {
+                        arm_profile = Some(mode);
                     }
-                });
+                }
             });
             if icons::icon_button(
                 ui,
@@ -21925,37 +21879,16 @@ mod tests {
     }
 
     #[test]
-    fn profile_menu_uses_silx_action_text_and_tooltips() {
-        use super::{ProfileMode as M, profile_mode_texts};
-        let want = [
-            (
-                M::Horizontal,
-                "Define an horizontal line profile",
-                "Enables horizontal line profile selection mode",
-            ),
-            (
-                M::Vertical,
-                "Define a vertical line profile",
-                "Enables vertical line profile selection mode",
-            ),
-            (
-                M::Line,
-                "Define a line profile",
-                "Enables line profile selection mode",
-            ),
-            (
-                M::DirectedLine,
-                "Define a directed line profile",
-                "Enables directed line profile selection mode",
-            ),
-            (
-                M::Cross,
-                "Define a cross profile",
-                "Enables cross profile selection mode",
-            ),
-        ];
-        for (mode, text, tip) in want {
-            assert_eq!(profile_mode_texts(mode), Some((text, tip)), "{mode:?}");
+    fn profile_menu_uses_silx_action_text() {
+        use super::{ProfileMode as M, profile_mode_text};
+        for (mode, text) in [
+            (M::Horizontal, "Define an horizontal line profile"),
+            (M::Vertical, "Define a vertical line profile"),
+            (M::Line, "Define a line profile"),
+            (M::DirectedLine, "Define a directed line profile"),
+            (M::Cross, "Define a cross profile"),
+        ] {
+            assert_eq!(profile_mode_text(mode), Some(text), "{mode:?}");
         }
     }
 

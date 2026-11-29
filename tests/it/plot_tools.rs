@@ -87,8 +87,7 @@ fn plot2d_profile_button_and_menu_select_the_mode() {
     assert_eq!(p.borrow().profile_mode(), ProfileMode::None);
     h.get_by_label("Profile modes").click();
     h.run();
-    h.get_by_label("Enables line profile selection mode")
-        .click();
+    h.get_by_label("Define a line profile").click();
     h.run();
     assert_eq!(p.borrow().profile_mode(), ProfileMode::Line);
     // The button toggles the tool off, and back on to the chosen mode.
@@ -138,8 +137,7 @@ fn plot2d_profile_menu_offers_the_cross() {
     h.run();
     h.get_by_label("Profile modes").click();
     h.run();
-    h.get_by_label("Enables cross profile selection mode")
-        .click();
+    h.get_by_label("Define a cross profile").click();
     h.run();
     assert_eq!(p.borrow().profile_mode(), ProfileMode::Cross);
 }
@@ -152,8 +150,7 @@ fn plot2d_directed_line_profile_keeps_the_drawn_direction() {
     h.run();
     h.get_by_label("Profile modes").click();
     h.run();
-    h.get_by_label("Enables directed line profile selection mode")
-        .click();
+    h.get_by_label("Define a directed line profile").click();
     h.run();
     assert_eq!(p.borrow().profile_mode(), ProfileMode::DirectedLine);
     let first_profile = |h: &mut Harness<'static>, kind: ProfileRoiKind| -> Vec<f64> {

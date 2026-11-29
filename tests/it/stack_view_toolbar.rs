@@ -61,16 +61,9 @@ fn the_profile_menu_offers_the_stack_modes_without_the_directed_line() {
     let (mut h, app) = harness();
     h.get_by_label("Profile modes").click();
     h.run();
-    assert!(
-        h.query_by_label("Enables cross profile selection mode")
-            .is_some()
-    );
-    assert!(
-        h.query_by_label("Enables directed line profile selection mode")
-            .is_none()
-    );
-    h.get_by_label("Enables cross profile selection mode")
-        .click();
+    assert!(h.query_by_label("Define a cross profile").is_some());
+    assert!(h.query_by_label("Define a directed line profile").is_none());
+    h.get_by_label("Define a cross profile").click();
     h.run();
     assert_eq!(app.borrow().profile_mode(), ProfileMode::Cross);
 }
