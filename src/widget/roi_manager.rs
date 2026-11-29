@@ -61,6 +61,9 @@ const TOOLBAR_ICON_PX: f32 = icons::FRAMED_ICON_PX;
 const TOOLBAR_INSET: i8 = -1;
 /// Height of the mode-selector toolbar while it has no action to show.
 const EMPTY_TOOLBAR_HEIGHT: f32 = 24.0;
+/// Fusion `PM_LayoutLeftMargin` (and top, right, bottom) of a child widget's
+/// layout: the dock content's `QVBoxLayout` margins.
+const LAYOUT_MARGIN: i8 = 9;
 
 impl Default for RoiManagerWidget {
     fn default() -> Self {
@@ -178,71 +181,76 @@ impl RoiManagerWidget {
     /// `PlotWidget::show_roi_manager`: creation toolbar, mode selector, table
     /// (with the "Appearance" column when `appearance`), then "Clear all" when [`Self::with_clear_all`].
     pub fn panel(&mut self, ui: &mut egui::Ui, plot: &mut PlotWidget, appearance: bool) {
-        self.creation_toolbar(ui, plot);
-        // The plot owns the fallback colour; read it before the row loop.
-        let default_color = plot.plot().roi_color;
-        let header = appearance.then_some("Appearance");
-        // "Clear all" is pinned under the table, which takes the rest.
-        let below = if plot.rois().is_empty() || !self.clear_all {
-            0.0
-        } else {
-            ui.spacing().interact_size.y + ui.spacing().item_spacing.y
-        };
-        RegionOfInterestTableWidget::ui_with(ui, plot, header, below, |ui, i, r| {
-            // Per-ROI color (defaults to the plot's ROI color).
-            let mut color = r.color.unwrap_or(default_color);
-            if ui.color_edit_button_srgba(&mut color).changed() {
-                r.color = Some(color);
-            }
-            // Line width (silx setLineWidth).
-            ui.add(
-                egui::DragValue::new(&mut r.line_width)
-                    .speed(0.1)
-                    .range(0.1..=20.0)
-                    .prefix("w "),
-            )
-            .on_hover_text("Line width");
-            // Line style (silx setLineStyle).
-            icons::fusion_combo(
-                ui,
-                ("roi_line_style", i),
-                None,
-                None,
-                r.line_style.label(),
-                |ui| {
-                    for s in [
-                        RoiLineStyle::Solid,
-                        RoiLineStyle::Dashed,
-                        RoiLineStyle::Dotted,
-                    ] {
-                        ui.selectable_value(&mut r.line_style, s, s.label());
+        // The dock's content `QWidget` lays its rows out in a `QVBoxLayout`.
+        egui::Frame::NONE
+            .inner_margin(LAYOUT_MARGIN)
+            .show(ui, |ui| {
+                self.creation_toolbar(ui, plot);
+                // The plot owns the fallback colour; read it before the row loop.
+                let default_color = plot.plot().roi_color;
+                let header = appearance.then_some("Appearance");
+                // "Clear all" is pinned under the table, which takes the rest.
+                let below = if plot.rois().is_empty() || !self.clear_all {
+                    0.0
+                } else {
+                    ui.spacing().interact_size.y + ui.spacing().item_spacing.y
+                };
+                RegionOfInterestTableWidget::ui_with(ui, plot, header, below, |ui, i, r| {
+                    // Per-ROI color (defaults to the plot's ROI color).
+                    let mut color = r.color.unwrap_or(default_color);
+                    if ui.color_edit_button_srgba(&mut color).changed() {
+                        r.color = Some(color);
                     }
-                },
-            );
-            // Gap color for dashed/dotted outlines (silx setLineGapColor): a
-            // checkbox enables it, then a swatch edits it. Only affects
-            // non-solid line styles.
-            let mut has_gap = r.gap_color.is_some();
-            if ui
-                .checkbox(&mut has_gap, "gap")
-                .on_hover_text("Fill dash/dot gaps with a color")
-                .changed()
-            {
-                r.gap_color = has_gap.then_some(default_color);
-            }
-            if let Some(mut gap) = r.gap_color
-                && ui.color_edit_button_srgba(&mut gap).changed()
-            {
-                r.gap_color = Some(gap);
-            }
-            // Fill toggle (silx setFill).
-            ui.checkbox(&mut r.fill, "fill")
-                .on_hover_text("Fill interior");
-        });
+                    // Line width (silx setLineWidth).
+                    ui.add(
+                        egui::DragValue::new(&mut r.line_width)
+                            .speed(0.1)
+                            .range(0.1..=20.0)
+                            .prefix("w "),
+                    )
+                    .on_hover_text("Line width");
+                    // Line style (silx setLineStyle).
+                    icons::fusion_combo(
+                        ui,
+                        ("roi_line_style", i),
+                        None,
+                        None,
+                        r.line_style.label(),
+                        |ui| {
+                            for s in [
+                                RoiLineStyle::Solid,
+                                RoiLineStyle::Dashed,
+                                RoiLineStyle::Dotted,
+                            ] {
+                                ui.selectable_value(&mut r.line_style, s, s.label());
+                            }
+                        },
+                    );
+                    // Gap color for dashed/dotted outlines (silx setLineGapColor): a
+                    // checkbox enables it, then a swatch edits it. Only affects
+                    // non-solid line styles.
+                    let mut has_gap = r.gap_color.is_some();
+                    if ui
+                        .checkbox(&mut has_gap, "gap")
+                        .on_hover_text("Fill dash/dot gaps with a color")
+                        .changed()
+                    {
+                        r.gap_color = has_gap.then_some(default_color);
+                    }
+                    if let Some(mut gap) = r.gap_color
+                        && ui.color_edit_button_srgba(&mut gap).changed()
+                    {
+                        r.gap_color = Some(gap);
+                    }
+                    // Fill toggle (silx setFill).
+                    ui.checkbox(&mut r.fill, "fill")
+                        .on_hover_text("Fill interior");
+                });
 
-        if self.clear_all && !plot.rois().is_empty() && ui.button("Clear all").clicked() {
-            plot.clear_rois();
-        }
+                if self.clear_all && !plot.rois().is_empty() && ui.button("Clear all").clicked() {
+                    plot.clear_rois();
+                }
+            });
     }
 }
 
@@ -1385,7 +1393,12 @@ mod tests {
             });
         h.run();
         let clear = h.get_by_label("Clear all").rect();
-        assert!(clear.max.y > height - 10.0, "Clear all {clear:?}");
+        // The harness frames the ui with an 8 px outer margin.
+        assert_eq!(
+            clear.max.y,
+            height - 8.0 - f32::from(LAYOUT_MARGIN),
+            "Clear all {clear:?}"
+        );
         drop(h);
 
         let (manager, mut plot) = std::rc::Rc::try_unwrap(app).ok().unwrap().into_inner();
@@ -2015,5 +2028,76 @@ mod tests {
                 "{kind:?}"
             );
         }
+    }
+
+    /// [`RoiManagerWidget::panel`] (one rectangle ROI) in a host `size`
+    /// large, as silx's dock content `QWidget` of that size; rects are
+    /// relative to the host's top-left corner.
+    struct DockGeometry {
+        host: egui::Rect,
+        frame: egui::Rect,
+    }
+
+    fn dock_geometry(size: egui::Vec2) -> DockGeometry {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        let mut plot = PlotWidget::new(&rs, 0);
+        plot.add_roi(Roi::Rect {
+            x: (1.0, 4.0),
+            y: (2.0, 3.0),
+        });
+        let host = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
+        let host_ui = host.clone();
+        let mut manager = RoiManagerWidget::new();
+        // The harness frames the ui with an 8 px outer margin.
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(size + egui::vec2(16.0, 16.0))
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+            .build_ui(move |ui| {
+                host_ui.set(ui.max_rect());
+                manager.panel(ui, &mut plot, false);
+            });
+        harness.run();
+        let host = host.get();
+        let at = |r: egui::Rect| r.translate(-host.min.to_vec2());
+        fn flatten(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| flatten(s, out)),
+                other => out.push(other.clone()),
+            }
+        }
+        let mut flat = Vec::new();
+        for clipped in &harness.output().shapes {
+            flatten(&clipped.shape, &mut flat);
+        }
+        let frame = flat
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Rect(r) if r.stroke.color == FRAME_COLOR && r.rect.width() > 100.0 => {
+                    Some(at(r.rect))
+                }
+                _ => None,
+            })
+            .expect("table frame");
+        DockGeometry {
+            host: at(host),
+            frame,
+        }
+    }
+
+    /// The dock content's `QVBoxLayout` keeps Fusion's 9 px child-widget
+    /// margins: silx's table frame ends 9 px inside the dock's sides and
+    /// bottom.
+    #[test]
+    fn panel_content_has_the_layout_margins() {
+        let g = dock_geometry(egui::vec2(325.0, 562.0));
+        let margin = f32::from(LAYOUT_MARGIN);
+        assert_eq!(g.host.size(), egui::vec2(325.0, 562.0));
+        assert_eq!(g.frame.min.x, margin, "{:?}", g.frame);
+        assert_eq!(g.frame.max.x, g.host.max.x - margin, "{:?}", g.frame);
+        assert_eq!(g.frame.max.y, g.host.max.y - margin, "{:?}", g.frame);
     }
 }
