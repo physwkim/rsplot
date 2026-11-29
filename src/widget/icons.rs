@@ -484,6 +484,17 @@ fn paint_fusion_button(ui: &Ui, rect: Rect, state: fusion_paint::ButtonState) {
     ));
 }
 
+/// The panel of a `QPushButton` that is neither down nor the default one.
+pub(crate) fn paint_button_panel(ui: &Ui, rect: Rect, enabled: bool, hover: bool) {
+    let state = fusion_paint::ButtonState {
+        enabled,
+        default: false,
+        down: false,
+        hover,
+    };
+    paint_fusion_button(ui, rect, state);
+}
+
 /// A `QLabel` of `text`: its size hint is Qt's `boundingRect` width of the
 /// text, which egui's galley width does not reproduce.
 pub(crate) fn qt_label(ui: &mut Ui, text: &str) -> egui::Response {

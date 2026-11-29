@@ -619,13 +619,9 @@ impl RangeSlider {
             let hovered = enabled
                 && (self.moving == Some(handle)
                     || (self.moving.is_none() && hover_x.is_some_and(|x| (l..=r).contains(&x))));
-            icons::paint_frame(
-                ui,
-                h_rect,
-                self.focus == Some(handle),
-                hovered,
-                self.moving == Some(handle),
-            );
+            // silx never sets `State_Sunken`, not even on the moving handle,
+            // and `ClickFocus` never shows Fusion's keyboard focus outline.
+            icons::paint_button_panel(ui, h_rect, enabled, hovered);
             let side = (h_rect.width().min(h_rect.height()) * 0.7).floor();
             let mode = if enabled {
                 icons::IconMode::Normal
@@ -646,6 +642,49 @@ impl RangeSlider {
 mod tests {
     use super::*;
     use crate::widget::palette::FusionEnabled;
+
+    /// silx `paintEvent` draws both handles with `CE_PushButton`, idle ones
+    /// too: columns 0 and 1 of a handle in silx's grab (Fusion, window 239).
+    #[test]
+    fn idle_handles_are_fusion_push_buttons() {
+        let img = render(slider(0.0, 1.0), true);
+        let edge: [u8; 20] = [
+            239, 203, 190, 171, 171, 171, 171, 171, 171, 171, 171, 171, 171, 171, 171, 171, 171,
+            188, 203, 239,
+        ];
+        let inner: [u8; 20] = [
+            203, 204, 252, 251, 251, 250, 249, 248, 247, 246, 245, 244, 244, 243, 242, 241, 240,
+            238, 197, 202,
+        ];
+        for left in [5, 185] {
+            assert_eq!(column(&img, left, 0..20), edge.map(|v| [v; 3]));
+            assert_eq!(column(&img, left + 1, 0..20), inner.map(|v| [v; 3]));
+        }
+    }
+
+    /// `slider` shown 200 px wide at the window origin, rendered.
+    fn render(mut slider: RangeSlider, enabled: bool) -> Vec<[u8; 3]> {
+        use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+        let rs = create_render_state(default_wgpu_setup(), Default::default());
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(200.0, 20.0))
+            .with_pixels_per_point(1.0)
+            .renderer(WgpuTestRenderer::from_render_state(rs))
+            .build_ui(move |ui| {
+                let rect = Rect::from_min_size(egui::Pos2::ZERO, vec2(200.0, 20.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    ui.fusion_enabled_ui(enabled, |ui| slider.show(ui));
+                });
+            });
+        h.ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        h.run();
+        let img = h.render().expect("headless wgpu render");
+        img.pixels().map(|p| [p.0[0], p.0[1], p.0[2]]).collect()
+    }
+
+    fn column(pixels: &[[u8; 3]], x: usize, ys: std::ops::Range<usize>) -> Vec<[u8; 3]> {
+        ys.map(|y| pixels[y * 200 + x]).collect()
+    }
 
     #[test]
     fn groove_pixmap_from_profile_colours_one_pixel_per_value() {
