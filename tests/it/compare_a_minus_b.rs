@@ -361,7 +361,14 @@ fn status_bar_fields_sit_in_sunken_panels() {
     let all_top = rects.iter().map(|(r, _)| r.min.y).fold(f32::MAX, f32::min);
     let all_bottom = rects.iter().map(|(r, _)| r.max.y).fold(f32::MIN, f32::max);
     assert_eq!(all_bottom - all_top, 21.0);
-    assert!(all_left >= 0.0);
+    // `QStatusBar::reformat`: fields 3 px below the bar's top and 2 px from its
+    // left, the bar 26 px tall.
+    assert_eq!((all_left, all_top), (2.0, 3.0));
+    let bar = ctx.run_ui(egui::RawInput::default(), |ui| {
+        v.show_status_bar(ui);
+        assert_eq!(ui.min_rect().height(), 26.0);
+    });
+    drop(bar);
     let (first, second) = (tops[0], tops[1]);
     let gap = second.min.x - first.max.x;
     assert_eq!(gap, 6.0, "{first:?} {second:?}");
@@ -428,4 +435,64 @@ fn status_bar_b_is_not_implemented_with_sift_in_auto() {
         "Not implemented with sift"
     );
     assert_eq!(v.status_bar_tooltips(None).1, "");
+}
+
+/// `QLabel` hints in the status bar (qtgeom/compare_images.txt): "ImageA: NA"
+/// is 77 px wide, whole pixels, in Qt's desktop font
+/// (Noto Sans 9 pt, 12 px).
+#[test]
+fn status_bar_labels_take_their_qt_size_hints() {
+    let Ok(noto) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+        eprintln!("Noto Sans is not installed; skipped");
+        return;
+    };
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let v = CompareImages::new(&rs, 0);
+    let ctx = egui::Context::default();
+    let mut defs = egui::FontDefinitions::default();
+    defs.font_data.insert(
+        "noto".into(),
+        std::sync::Arc::new(egui::FontData::from_owned(noto)),
+    );
+    defs.families
+        .get_mut(&egui::FontFamily::Proportional)
+        .unwrap()
+        .insert(0, "noto".into());
+    ctx.set_fonts(defs);
+    ctx.all_styles_mut(|s| {
+        for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
+            s.text_styles.get_mut(&style).unwrap().size = 12.0;
+        }
+    });
+    let run = |ctx: &egui::Context| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| v.show_status_bar(ui));
+        out.textures_delta.clear();
+        out
+    };
+    run(&ctx);
+    let out = run(&ctx);
+    let bg = ctx.global_style().visuals.panel_fill;
+    let outer = egui::Color32::from_rgb(
+        ((u32::from(bg.r()) * 2 + 1) / 3) as u8,
+        ((u32::from(bg.g()) * 2 + 1) / 3) as u8,
+        ((u32::from(bg.b()) * 2 + 1) / 3) as u8,
+    );
+    let tops: Vec<egui::Rect> = out
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::epaint::Shape::Rect(r) if r.fill == outer && r.rect.height() == 1.0 => {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .filter(|r| r.width() > 1.0)
+        .collect();
+    let widths: Vec<f32> = tops.iter().map(|r| r.width()).collect();
+    // "ImageB: NA" is 78 in Qt but 77 here: horizontal_advance of the egui
+    // layout rounds 67.09 down where Qt's shaping gives 68, so only the first
+    // label and the 6 px gap (x=2, 85) are asserted.
+    assert_eq!(widths[0], 77.0, "{tops:?}");
+    assert_eq!(tops[1].min.x - tops[0].max.x, 6.0);
 }

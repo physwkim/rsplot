@@ -441,6 +441,22 @@ fn paint_gradient_frame(ui: &Ui, rect: Rect, top: Color32, bottom: Color32, outl
     );
 }
 
+/// A `QLabel` of `text`: its size hint is Qt's `horizontalAdvance` of the
+/// text, which egui's galley width does not reproduce.
+pub(crate) fn qt_label(ui: &mut Ui, text: &str) -> egui::Response {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let width = crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, text);
+    let color = fusion_text_color(ui, ui.is_enabled());
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(width, galley.size().y), egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+    if ui.is_rect_visible(rect) {
+        ui.painter().galley(rect.min, galley, color);
+    }
+    response
+}
+
 /// Width of a Fusion `QPushButton` whose icon and text are `content` wide.
 pub(crate) fn push_button_width(content: f32) -> f32 {
     (content + 14.0).max(80.0).ceil()
@@ -482,7 +498,12 @@ pub(crate) fn push_button_sized(
     } else {
         0.0
     };
-    let content = icon_w + galley.size().x;
+    let advance = crate::widget::qt_font_metrics::horizontal_advance(
+        ui.ctx(),
+        &egui::TextStyle::Button.resolve(ui.style()),
+        text,
+    );
+    let content = icon_w + advance;
     let size = vec2(push_button_width(content).max(min_width.ceil()), 25.0);
     let sense = if enabled {
         egui::Sense::click()
@@ -704,8 +725,10 @@ pub(crate) fn dropdown_arrow_button(
     label: &str,
     tooltip: &str,
 ) -> egui::Response {
+    // The button just drawn ends one item spacing before the cursor, whether
+    // `ui` is the row itself or a scope opened inside it.
     let top = ui.cursor().top();
-    let left = ui.min_rect().right();
+    let left = ui.next_widget_position().x - ui.spacing().item_spacing.x;
     let rect = Rect::from_min_size(
         egui::pos2(left, top),
         vec2(12.0, TOOLBAR_ICON_PX + BUTTON_PAD.y),
@@ -739,6 +762,15 @@ pub(crate) fn dropdown_arrow_button(
 /// 1px shadow. Colours are measured from silx and scale with the panel.
 pub(crate) fn toolbar_separator(ui: &mut Ui) {
     toolbar_grip(ui, 15.0);
+}
+
+/// A zero-width toolbar item (a hidden widget such as silx's
+/// `_NoProfileRoiEditor`): it still takes the item spacing on either side.
+pub(crate) fn toolbar_empty_slot(ui: &mut Ui) {
+    ui.allocate_exact_size(
+        vec2(0.0, TOOLBAR_ICON_PX + BUTTON_PAD.y),
+        egui::Sense::hover(),
+    );
 }
 
 /// The rects of the toolbar handles laid out since the last [`Self::take`]:
@@ -1060,7 +1092,12 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
     let font = egui::TextStyle::Body.resolve(ui.style());
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     let height = galley.size().y.max(BOX);
-    let size = vec2(BOX + GAP + galley.size().x, height);
+    let advance = crate::widget::qt_font_metrics::horizontal_advance(
+        ui.ctx(),
+        &egui::TextStyle::Body.resolve(ui.style()),
+        text,
+    );
+    let size = vec2(BOX + GAP + advance, height);
     let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click());
     if response.clicked() {
         *value = !*value;
@@ -1115,7 +1152,10 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
 /// high box outlined at `darker(140)`, white with a 237 row under the top
 /// outline, the text 4 px in from the left edge.
 pub(crate) fn read_only_line_edit(ui: &mut Ui, text: &str, width: f32) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 25.0), egui::Sense::hover());
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+    let height = crate::widget::form::line_edit_height(font_height);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(egui::accesskit::Role::TextInput);
         node.set_read_only();
@@ -1137,10 +1177,11 @@ pub(crate) fn read_only_line_edit(ui: &mut Ui, text: &str, width: f32) -> egui::
             egui::StrokeKind::Inside,
         );
         let color = ui.visuals().text_color();
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let galley = painter.layout_no_wrap(text.to_owned(), font, color);
+        let galley = painter.layout_no_wrap(text.to_owned(), font.clone(), color);
+        let top = crate::widget::form::line_edit_text_top(height, font_height)
+            + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
         painter.with_clip_rect(rect.shrink(1.0)).galley(
-            pos2(rect.min.x + 4.0, rect.center().y - galley.size().y / 2.0),
+            pos2(rect.min.x + 4.0, rect.min.y + top),
             galley,
             color,
         );
@@ -1597,6 +1638,137 @@ mod tests {
         assert!((3.5..=4.5).contains(&arrow.height()), "{arrow:?}");
         assert_eq!(arrow.min.x, button.max.x - 8.0);
         assert_eq!(arrow.min.y, button.max.y - 7.0);
+    }
+
+    /// A `MenuButtonPopup` arrow is the right 12 px of the button's own
+    /// rect, so it starts where the icon part ends, with no layout gap, also
+    /// when drawn inside a child scope (a `fusion_enabled_ui`).
+    #[test]
+    fn a_dropdown_arrow_is_glued_to_its_button_even_in_a_scope() {
+        for scoped in [false, true] {
+            let ctx = Context::default();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+                ..Default::default()
+            };
+            let mut rects = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 1.0;
+                    let icon = icon_button(ui, "plot-symbols", false, true, "t").rect;
+                    let arrow = if scoped {
+                        ui.scope(|ui| dropdown_arrow_button(ui, false, "a", "a"))
+                            .inner
+                    } else {
+                        dropdown_arrow_button(ui, false, "a", "a")
+                    };
+                    let next = icon_button(ui, "plot-symbols", false, true, "t").rect;
+                    rects = Some((icon, arrow.rect, next));
+                });
+            });
+            out.textures_delta.clear();
+            let (icon, arrow, next) = rects.unwrap();
+            assert_eq!(arrow.min.x, icon.max.x, "scoped={scoped}");
+            assert_eq!(next.min.x, arrow.max.x + 1.0, "scoped={scoped}");
+        }
+    }
+
+    /// Widths of the widgets `add` draws, in one frame, with Qt's
+    /// `horizontalAdvance` of `text` in the body and button fonts.
+    fn text_widths(
+        text: &str,
+        add: impl FnOnce(&mut Ui, &str) -> egui::Response,
+    ) -> (f32, f32, f32) {
+        let ctx = Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 200.0))),
+            ..Default::default()
+        };
+        let mut add = Some(add);
+        let mut width = 0.0;
+        let mut advances = (0.0, 0.0);
+        let mut out = ctx.run_ui(input, |ui| {
+            if let Some(add) = add.take() {
+                width = add(ui, text).rect.width();
+            }
+            let advance = |style| {
+                let font = egui::TextStyle::resolve(&style, ui.style());
+                crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, text)
+            };
+            advances = (
+                advance(egui::TextStyle::Body),
+                advance(egui::TextStyle::Button),
+            );
+        });
+        out.textures_delta.clear();
+        (width, advances.0, advances.1)
+    }
+
+    const CAPTIONS: [&str; 6] = [
+        "Background",
+        "Reduced chisq:",
+        "Status:",
+        "A rather long caption",
+        "Weighted fit",
+        "Function",
+    ];
+
+    #[test]
+    fn a_qt_label_is_as_wide_as_its_horizontal_advance() {
+        for text in CAPTIONS {
+            let (width, body, _) = text_widths(text, qt_label);
+            assert_eq!(width, body, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_push_button_is_its_horizontal_advance_plus_14_but_at_least_80() {
+        for text in CAPTIONS {
+            let (width, _, button) =
+                text_widths(text, |ui, t| push_button(ui, t, None, false, false));
+            assert_eq!(width, (button + 14.0).max(80.0), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_checkbox_is_box_gap_and_horizontal_advance() {
+        for text in CAPTIONS {
+            let (width, body, _) = text_widths(text, |ui, t| fusion_checkbox(ui, &mut false, t));
+            assert_eq!(width, 14.0 + 6.0 + body, "{text}");
+        }
+    }
+
+    /// A read-only line edit is `QLineEdit::sizeHint` high and starts its text
+    /// line where `QLineEdit::paintEvent` does.
+    #[test]
+    fn a_read_only_line_edit_follows_the_qt_line_edit_rules() {
+        let ctx = Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+            ..Default::default()
+        };
+        let mut rect = Rect::NOTHING;
+        let mut want = (0.0, 0.0);
+        let mut out = ctx.run_ui(input, |ui| {
+            rect = read_only_line_edit(ui, "Status", 100.0).rect;
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+            let height = crate::widget::form::line_edit_height(font_height);
+            let top = crate::widget::form::line_edit_text_top(height, font_height)
+                + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+            want = (height, top);
+        });
+        let text_y = out
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(t.pos.y),
+                _ => None,
+            })
+            .expect("text");
+        out.textures_delta.clear();
+        assert_eq!(rect.height(), want.0);
+        assert_eq!(text_y - rect.min.y, want.1);
     }
 
     #[test]
