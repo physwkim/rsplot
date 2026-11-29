@@ -446,6 +446,42 @@ fn bound_field(
     (edited, rect)
 }
 
+/// silx `_BoundaryWidget._autoToggleAction` as `QLineEdit` shows it: a
+/// `QLineEditIconButton` of `iconSize + 6` by `iconSize + 2` (16 px icon),
+/// `iconSize / 4` in from the left and centred on the frame's height
+/// (`positionSideWidgets`, qlineedit_p.cpp:521-548; `sideWidgetParameters`,
+/// 488-497; `PM_LineEditIconMargin`, qcommonstyle.cpp:4784). It paints only
+/// the icon, centred (`paintEvent`, 347-356).
+fn bound_toggle(
+    ui: &mut egui::Ui,
+    bound: Bound,
+    frame: egui::Rect,
+    icon: &'static str,
+) -> egui::Response {
+    const ICON: f32 = 16.0;
+    let slot = egui::Rect::from_min_size(
+        frame.min + egui::vec2(ICON / 4.0, ((frame.height() - (ICON + 2.0)) / 2.0).floor()),
+        egui::vec2(ICON + 6.0, ICON + 2.0),
+    );
+    let response = ui
+        .interact(
+            slot,
+            ui.id().with(("cmap_bound_toggle", bound as u8)),
+            egui::Sense::click(),
+        )
+        .on_hover_text("Toggle auto scale");
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Toggle auto scale")
+    });
+    icons::paint_icon(
+        ui,
+        egui::Rect::from_min_size(slot.min + egui::vec2(3.0, 1.0), egui::vec2(ICON, ICON)),
+        icon,
+        icons::IconMode::Normal,
+    );
+    response
+}
+
 /// Left of a bound field's frame to the toggle icon (7) plus the icon (16)
 /// and the gap before the text.
 const BOUND_FIELD_ICON_INSET: i8 = 27;
@@ -1166,24 +1202,7 @@ impl ColormapDialog {
                                 // silx `_BoundaryWidget._autoToggleAction`: a leading
                                 // scale-auto / scale-fixed icon inside the frame.
                                 let icon = if *auto { "scale-auto" } else { "scale-fixed" };
-                                // The icon starts 7 px in; the button pads it by 4 px.
-                                let size = icons::tool_button_size(16.0);
-                                let slot = egui::Rect::from_min_size(
-                                    frame.min + egui::vec2(3.0, (frame.height() - size.y) / 2.0),
-                                    size,
-                                );
-                                let toggle = ui
-                                    .scope_builder(egui::UiBuilder::new().max_rect(slot), |ui| {
-                                        icons::icon_button_sized(
-                                            ui,
-                                            icon,
-                                            16.0,
-                                            false,
-                                            true,
-                                            "Toggle auto scale",
-                                        )
-                                    })
-                                    .inner;
+                                let toggle = bound_toggle(ui, bound, frame, icon);
                                 if toggle.clicked() {
                                     *auto = !*auto;
                                     changed = true;
@@ -2993,8 +3012,15 @@ mod tests {
         for (field, toggle) in fields.iter().zip(&toggles) {
             assert_eq!(field.width(), 140.0);
             assert!(field.contains_rect(*toggle), "{field:?} vs {toggle:?}");
-            // The 16 px icon starts 7 px in, inside its 4 px button padding.
-            assert_eq!(toggle.min.x - field.min.x, 3.0);
+            // `QLineEditIconButton`: icon 16 + 6 by 16 + 2, `PM_LineEditIconMargin`
+            // (icon / 4) in from the left, centred by `positionSideWidgets`
+            // (qlineedit_p.cpp:521-548, 492-495).
+            assert_eq!(toggle.size(), egui::vec2(22.0, 18.0));
+            assert_eq!(toggle.min.x - field.min.x, 4.0);
+            assert_eq!(
+                toggle.min.y - field.min.y,
+                ((field.height() - 18.0) / 2.0).floor()
+            );
         }
     }
 
@@ -3086,8 +3112,8 @@ mod tests {
     }
 
     /// silx sets `scaleLabel.setAlignment(Qt.AlignTop)` (ColormapDialog.py:1092):
-    /// in the 9 pt Fusion dump, "Scale:" has its baseline row 12 px below the top
-    /// of its row (glyph rows 364..372 of a row starting at 360).
+    /// in the 9 pt Fusion dump, "Scale:" has its last ink row 12 px below the top
+    /// of its row (glyph rows 364..372 of a row starting at 360, an ascent of 13).
     #[test]
     fn scale_caption_is_top_aligned_with_the_autoscale_row() {
         use egui_kittest::kittest::Queryable;
@@ -3111,7 +3137,11 @@ mod tests {
         let raw = img.into_raw();
         let cell = h.get_by_label("Scale:").rect();
         let bottom = ink_bottom(w, &raw, cell).unwrap();
-        assert_eq!(bottom, cell.top() as u32 + 12);
+        // `QLabel` AlignTop sets the baseline `ascent` below the row's top, so the
+        // last ink row is the one above it (the dump's 13 px ascent gives 12).
+        let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
+        let (ascent, _) = crate::widget::qt_font_metrics::font_metrics(&h.ctx, &font);
+        assert_eq!(bottom, cell.top() as u32 + ascent as u32 - 1);
     }
 
     /// The percentile slider and the combo above it, in the 9 pt Fusion dump.
