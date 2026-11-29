@@ -1080,6 +1080,12 @@ pub struct ImageStack {
     play: PlayState,
 }
 
+/// Margins and spacing of the table dock's grid, and its button's height
+/// (Fusion, around silx `_ToggleableUrlSelectionTable`).
+const TABLE_MARGIN: i8 = 9;
+const TABLE_SPACING: f32 = 6.0;
+const PUSH_BUTTON_HEIGHT: f32 = 24.0;
+
 /// The URL table's selected rows, following Qt's `QItemSelectionModel` under
 /// silx `UrlList`: a `committed` set overlaid by the `pending` rows of the last
 /// gesture, which a `Shift` range replaces. The current row is the displayed
@@ -1561,8 +1567,8 @@ impl ImageStack {
         self.auto_reset_zoom
     }
 
-    /// Toggle whether the frame table is shown (silx toggle button,
-    /// `_ToggleableUrlSelectionTable.toggleUrlSelectionTable`).
+    /// Toggle whether the frame table is shown, as the button above it does
+    /// (silx `_ToggleableUrlSelectionTable.toggleUrlSelectionTable`).
     pub fn set_table_visible(&mut self, visible: bool) {
         self.show_table = visible;
     }
@@ -1694,11 +1700,11 @@ impl ImageStack {
         // is the central widget, the URL table docks on the right and the
         // slider/browser docks at the bottom.
         let _ = self.plot.show_toolbar(ui);
-        if self.show_table {
-            egui::Panel::right("image_stack_table")
-                .resizable(true)
-                .show(ui, |ui| self.frame_table_ui(ui));
-        }
+        let margins = egui::Frame::side_top_panel(ui.style()).inner_margin(TABLE_MARGIN);
+        egui::Panel::right("image_stack_table")
+            .resizable(true)
+            .frame(margins)
+            .show(ui, |ui| self.table_dock_ui(ui));
         // The slider row is a plain `QWidget`: window fill, no rule above it.
         let fill = ui.visuals().panel_fill;
         egui::Panel::bottom("image_stack_slider")
@@ -1726,6 +1732,30 @@ impl ImageStack {
             Self::paint_waiting_overlay(ui, response.rect);
         }
         response
+    }
+
+    /// silx `_ToggleableUrlSelectionTable`: the table below the button that
+    /// hides it, at the right. Alone, the button sits halfway down the dock.
+    fn table_dock_ui(&mut self, ui: &mut egui::Ui) {
+        let shown = self.show_table;
+        let (icon, size) = if shown {
+            let row = egui::vec2(ui.available_width(), PUSH_BUTTON_HEIGHT);
+            ("toolbar-ext-h", row)
+        } else {
+            ("toolbar-ext-h-flipped", ui.available_size())
+        };
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        ui.allocate_ui_with_layout(size, layout, |ui| {
+            ui.set_min_size(size);
+            if icons::push_button(ui, "", Some(icon), false, false).clicked() {
+                self.show_table = !shown;
+                ui.ctx().request_repaint();
+            }
+        });
+        if shown {
+            ui.add_space(TABLE_SPACING - ui.spacing().item_spacing.y);
+            self.frame_table_ui(ui);
+        }
     }
 
     /// The frame/URL table: one selectable row per frame slot with a per-frame

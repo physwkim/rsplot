@@ -563,6 +563,68 @@ fn a_read_only_url_table_selects_one_row() {
     assert_eq!(app.borrow().sources()[5], "u5");
 }
 
+/// The 34x24 icon-only push button, and the textures painted inside it.
+fn table_toggle(harness: &Harness<'static>) -> (egui::Rect, Vec<egui::TextureId>) {
+    let buttons: Vec<_> = harness
+        .query_all_by_role(egui::accesskit::Role::Button)
+        .map(|node| node.rect())
+        .filter(|rect| rect.size() == egui::vec2(34.0, 24.0))
+        .collect();
+    assert_eq!(buttons.len(), 1, "{buttons:?}");
+    let button = buttons[0];
+    let icons = harness
+        .output()
+        .shapes
+        .iter()
+        .filter(|s| button.contains_rect(s.shape.visual_bounding_rect()))
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Mesh(mesh) => Some(mesh.texture_id),
+            egui::Shape::Rect(rect) => rect.brush.as_ref().map(|b| b.fill_texture_id),
+            _ => None,
+        })
+        .filter(|&id| id != egui::TextureId::default())
+        .collect();
+    (button, icons)
+}
+
+/// silx `_ToggleableUrlSelectionTable`: a button above the list, at its right,
+/// hides the list; the dock keeps its width and centres the button in its height.
+#[test]
+fn the_toggle_button_hides_and_shows_the_url_table() {
+    let (app, mut harness) = thirty_urls(false);
+    let (shown, shown_icon) = table_toggle(&harness);
+    let first = harness.get_by_label("u0").rect();
+    assert!(shown.max.y + 6.0 <= first.min.y, "{shown:?} {first:?}");
+    // 9 px inside the dock, which the harness insets by 8.
+    assert_eq!(shown.max.x, 400.0 - 8.0 - 9.0);
+    assert_eq!(shown_icon.len(), 1);
+
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(shown.center()));
+    harness.drag_at(shown.center());
+    harness.drop_at(shown.center());
+    harness.run_steps(3);
+    assert!(harness.query_by_label("u0").is_none());
+    let (hidden, hidden_icon) = table_toggle(&harness);
+    assert_eq!(hidden.x_range(), shown.x_range());
+    assert!(hidden.min.y > 100.0 && hidden.max.y < 300.0, "{hidden:?}");
+    assert_eq!(hidden_icon.len(), 1);
+    assert_ne!(hidden_icon, shown_icon);
+
+    harness.drag_at(hidden.center());
+    harness.drop_at(hidden.center());
+    harness.run_steps(3);
+    assert!(harness.query_by_label("u0").is_some());
+    assert_eq!(table_toggle(&harness), (shown, shown_icon));
+
+    app.borrow_mut().set_table_visible(false);
+    harness.run_steps(3);
+    assert!(harness.query_by_label("u0").is_none());
+    assert_eq!(table_toggle(&harness).0, hidden);
+}
+
 /// silx `ImageStack` docks the URL table on the right and the slider at the
 /// bottom of the plot (central widget).
 #[test]
