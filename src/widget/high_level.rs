@@ -5934,6 +5934,11 @@ impl PlotWidget {
             .unwrap_or(PlotItemKind::Curve);
         let data = curve_spec_retained_data(&spec);
         let curve_data = curve_data_from_spec_hl(&spec);
+        // A restyle moves no point: the item keeps the data it was given, which
+        // for a scatter or a histogram is more than the drawn points.
+        let moved = self.record_curve_data(handle).is_none_or(|old| {
+            !bit_equal(&old.x, &curve_data.x) || !bit_equal(&old.y, &curve_data.y)
+        });
         let alpha = spec.alpha.clamp(0.0, 1.0);
         let changes = self.record_curve_data(handle).map_or_else(
             || vec![ItemChangedType::Data],
@@ -5942,7 +5947,9 @@ impl PlotWidget {
         if self.backend.update_curve(handle, spec) {
             self.emit_item_changes(handle, changes);
             self.update_item_record(handle, kind, bounds, stats);
-            self.set_retained_data(handle, Some(data));
+            if moved {
+                self.set_retained_data(handle, Some(data));
+            }
             self.set_record_curve_data(handle, Some(curve_data));
             if let Some(record) = self.item_record_mut(handle) {
                 record.alpha = alpha;
@@ -21576,6 +21583,11 @@ fn curve_changes(old: &CurveData, new: &CurveData) -> Vec<ItemChangedType> {
     );
     check(old.y_axis != new.y_axis, ItemChangedType::YAxis);
     out
+}
+
+/// Whether `a` and `b` hold the same numbers, NaN included.
+fn bit_equal(a: &[f64], b: &[f64]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
 }
 
 /// The properties that differ between two states of a marker.

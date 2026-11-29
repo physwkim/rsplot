@@ -127,3 +127,38 @@ fn a_lone_scatter_gives_the_dialog_its_values() {
     // Its values are no image grid to take a rectangle of.
     assert!(h.query_by_label("Visible Area").is_none());
 }
+
+/// silx `Scatter.setColormap` leaves the item's data alone.
+#[test]
+fn a_second_dialog_edit_still_goes_to_the_scatter() {
+    let (plot, mut h) = harness();
+    let scatter = {
+        let mut plot = plot.borrow_mut();
+        plot.clear();
+        let scatter = plot.add_scatter(
+            &[0.0, 1.0, f64::NAN],
+            &[0.0, 1.0, 0.0],
+            &[100.0, 150.0, 200.0],
+            Some(&Colormap::viridis(0.0, 1.0)),
+        );
+        assert!(plot.set_active_scatter(Some(scatter)));
+        scatter
+    };
+    h.run();
+    let default = plot.borrow().default_colormap().clone();
+    for _ in 0..2 {
+        h.get_by_label("Autoscale").click();
+        h.run();
+        let plot = plot.borrow();
+        assert_eq!(
+            plot.item_value_data(scatter),
+            Some(vec![100.0, 150.0, 200.0])
+        );
+        assert_eq!(*plot.default_colormap(), default);
+    }
+    assert!(plot.borrow_mut().set_curve_symbol_size(scatter, 12.0));
+    assert_eq!(
+        plot.borrow().item_value_data(scatter),
+        Some(vec![100.0, 150.0, 200.0])
+    );
+}
