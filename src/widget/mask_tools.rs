@@ -608,19 +608,15 @@ impl MaskPanel<'_> {
     /// A titled group box (silx Fusion `QGroupBox`, measured on its dock): the
     /// title's baseline one Qt ascent below `SC_GroupBoxLabel`, 1 px below the
     /// box's top; its rows 12 px in from the box on both sides, 13 below
-    /// [`group_box_frame_top`] and the layout's 6 px apart; and a 1 px outline
-    /// from 1 px in from the box's left edge to its right edge, and from 1 px
-    /// below the frame top to 12 px below the last row, as
+    /// [`group_box_frame_top`] and the layout's 6 px apart; and Fusion's frame
+    /// ([`group_box_frame`]) from the frame top to 12 px below the last row, as
     /// [`group_box_hint_height`] counts them.
     pub(crate) fn group_box<R>(&mut self, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
         const LABEL_TOP: f32 = 1.0;
         const ROW_INSET: i8 = (GROUP_BOX_CONTENTS_SIDE + GROUP_BOX_MARGIN) as i8;
-        // Fusion's outline is 1 px inside the frame's left and top edges.
-        const OUTLINE_INSET: i8 = 1;
-        const STROKE: i8 = 1;
         let ui = &mut *self.0;
         let spacing = ui.spacing().item_spacing;
-        let outline_top = group_box_frame_top(ui) + f32::from(OUTLINE_INSET);
+        let frame_top = group_box_frame_top(ui);
         let font = egui::TextStyle::Body.resolve(ui.style());
         let (ascent, _) = crate::widget::qt_font_metrics::font_metrics(ui.ctx(), &font);
         let title = egui::WidgetText::from(title).into_galley(
@@ -641,35 +637,111 @@ impl MaskPanel<'_> {
             let top = ui.cursor().min.y;
             ui.add_space(LABEL_TOP + ascent - baseline);
             ui.add(egui::Label::new(title));
-            ui.add_space((top + outline_top - ui.cursor().min.y).max(0.0));
+            ui.add_space((top + frame_top - ui.cursor().min.y).max(0.0));
             let bg = ui.visuals().panel_fill;
-            egui::Frame::new()
-                .fill(icons::scaled(bg, 236, 239))
-                .stroke(egui::Stroke::new(
-                    f32::from(STROKE),
-                    icons::scaled(bg, 215, 239),
-                ))
-                .corner_radius(2.0)
-                .outer_margin(egui::Margin {
-                    left: OUTLINE_INSET,
-                    ..egui::Margin::ZERO
-                })
+            let background = ui.painter().add(egui::Shape::Noop);
+            let frame = egui::Frame::new()
                 .inner_margin(egui::Margin {
-                    left: ROW_INSET - OUTLINE_INSET - STROKE,
-                    right: ROW_INSET - STROKE,
-                    top: (GROUP_BOX_CONTENTS_TOP + GROUP_BOX_MARGIN) as i8 - OUTLINE_INSET - STROKE,
-                    bottom: ROW_INSET - STROKE,
+                    left: ROW_INSET,
+                    right: ROW_INSET,
+                    top: (GROUP_BOX_CONTENTS_TOP + GROUP_BOX_MARGIN) as i8,
+                    bottom: ROW_INSET,
                 })
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing = spacing;
                     ui.spacing_mut().item_spacing.y = QT_LAYOUT_SPACING;
                     ui.set_width(ui.available_width());
                     add(ui)
-                })
-                .inner
+                });
+            ui.painter()
+                .set(background, group_box_frame(frame.response.rect, bg));
+            frame.inner
         })
         .inner
     }
+}
+
+/// Fusion's `QGroupBox` frame on `SC_GroupBoxFrame` `rect`, in silx's capture
+/// on a 239 window: its 8 px corners pixel for pixel, its edges' outline (215)
+/// and inner line (232 top and left, 233 right and bottom), and a 236 fill.
+/// Pixels the window shows through are left unpainted.
+fn group_box_frame(rect: egui::Rect, bg: egui::Color32) -> egui::Shape {
+    const WINDOW: u8 = 239;
+    const OUTLINE: u8 = 215;
+    const FILL: u8 = 236;
+    const TOP_LEFT: [[u8; 8]; 8] = [
+        [239, 239, 239, 239, 239, 239, 239, 239],
+        [239, 229, 209, 212, 215, 215, 215, 215],
+        [239, 208, 221, 230, 231, 232, 232, 232],
+        [239, 212, 231, 236, 236, 236, 236, 236],
+        [239, 215, 231, 236, 236, 236, 236, 236],
+        [239, 215, 232, 236, 236, 236, 236, 236],
+        [239, 215, 232, 236, 236, 236, 236, 236],
+        [239, 215, 232, 236, 236, 236, 236, 236],
+    ];
+    const TOP_RIGHT: [[u8; 8]; 8] = [
+        [239, 239, 239, 239, 239, 239, 239, 239],
+        [215, 215, 215, 215, 215, 212, 209, 229],
+        [232, 232, 232, 232, 231, 230, 222, 208],
+        [236, 236, 236, 236, 236, 236, 231, 212],
+        [236, 236, 236, 236, 236, 236, 231, 215],
+        [236, 236, 236, 236, 236, 236, 232, 215],
+        [236, 236, 236, 236, 236, 236, 233, 215],
+        [236, 236, 236, 236, 236, 236, 233, 215],
+    ];
+    const BOTTOM_LEFT: [[u8; 8]; 8] = [
+        [239, 215, 232, 236, 236, 236, 236, 236],
+        [239, 215, 232, 236, 236, 236, 236, 236],
+        [239, 215, 232, 236, 236, 236, 236, 236],
+        [239, 215, 232, 236, 236, 236, 236, 236],
+        [239, 215, 231, 236, 236, 236, 236, 236],
+        [239, 212, 231, 236, 236, 236, 236, 236],
+        [239, 208, 222, 230, 231, 232, 233, 233],
+        [239, 229, 209, 212, 215, 215, 215, 215],
+    ];
+    const BOTTOM_RIGHT: [[u8; 8]; 8] = [
+        [236, 236, 236, 236, 236, 236, 233, 215],
+        [236, 236, 236, 236, 236, 236, 233, 215],
+        [236, 236, 236, 236, 236, 236, 232, 215],
+        [236, 236, 236, 236, 236, 236, 232, 215],
+        [236, 236, 236, 236, 236, 236, 231, 215],
+        [236, 236, 236, 236, 236, 236, 231, 212],
+        [233, 233, 232, 232, 231, 230, 221, 208],
+        [215, 215, 215, 215, 215, 212, 209, 229],
+    ];
+    let color = |v: u8| icons::scaled(bg, u32::from(v), u32::from(WINDOW));
+    let span = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1))
+    };
+    let mut mesh = egui::Mesh::default();
+    let (x0, y0, x1, y1) = (rect.min.x, rect.min.y, rect.max.x, rect.max.y);
+    mesh.add_colored_rect(span(x0 + 3.0, y0 + 3.0, x1 - 2.0, y1 - 2.0), color(FILL));
+    for (line, v) in [
+        (span(x0 + 8.0, y0 + 1.0, x1 - 8.0, y0 + 2.0), OUTLINE),
+        (span(x0 + 8.0, y0 + 2.0, x1 - 8.0, y0 + 3.0), 232),
+        (span(x0 + 1.0, y0 + 8.0, x0 + 2.0, y1 - 8.0), OUTLINE),
+        (span(x0 + 2.0, y0 + 8.0, x0 + 3.0, y1 - 8.0), 232),
+        (span(x1 - 1.0, y0 + 8.0, x1, y1 - 8.0), OUTLINE),
+        (span(x1 - 2.0, y0 + 8.0, x1 - 1.0, y1 - 8.0), 233),
+        (span(x0 + 8.0, y1 - 1.0, x1 - 8.0, y1), OUTLINE),
+        (span(x0 + 8.0, y1 - 2.0, x1 - 8.0, y1 - 1.0), 233),
+    ] {
+        mesh.add_colored_rect(line, color(v));
+    }
+    for (corner, cx, cy) in [
+        (&TOP_LEFT, x0, y0),
+        (&TOP_RIGHT, x1 - 8.0, y0),
+        (&BOTTOM_LEFT, x0, y1 - 8.0),
+        (&BOTTOM_RIGHT, x1 - 8.0, y1 - 8.0),
+    ] {
+        for (dy, row) in corner.iter().enumerate() {
+            for (dx, &v) in row.iter().enumerate().filter(|&(_, &v)| v != WINDOW) {
+                let (x, y) = (cx + dx as f32, cy + dy as f32);
+                mesh.add_colored_rect(span(x, y, x + 1.0, y + 1.0), color(v));
+            }
+        }
+    }
+    egui::Shape::mesh(mesh)
 }
 
 pub(crate) fn float_edit(ui: &mut egui::Ui, salt: &str, value: &mut f32) {
@@ -6025,6 +6097,92 @@ pub(crate) mod panel_hint_tests {
             [px(left), px(left + 1.0), px(right), px(right + 1.0)],
             [239, 215, 215, 239]
         );
+    }
+
+    /// Fusion's group-box frame as silx's capture shows it on `SC_GroupBoxFrame`
+    /// (window 239): a rounded 215 outline 1 px in from the left and top and on
+    /// the right and bottom edges, a lighter line inside it, and a 236 fill.
+    #[test]
+    fn a_group_box_paints_fusions_frame_pixels() {
+        const TL: [[i32; 8]; 8] = [
+            [239, 239, 239, 239, 239, 239, 239, 239],
+            [239, 229, 209, 212, 215, 215, 215, 215],
+            [239, 208, 221, 230, 231, 232, 232, 232],
+            [239, 212, 231, 236, 236, 236, 236, 236],
+            [239, 215, 231, 236, 236, 236, 236, 236],
+            [239, 215, 232, 236, 236, 236, 236, 236],
+            [239, 215, 232, 236, 236, 236, 236, 236],
+            [239, 215, 232, 236, 236, 236, 236, 236],
+        ];
+        const TR: [[i32; 8]; 8] = [
+            [239, 239, 239, 239, 239, 239, 239, 239],
+            [215, 215, 215, 215, 215, 212, 209, 229],
+            [232, 232, 232, 232, 231, 230, 222, 208],
+            [236, 236, 236, 236, 236, 236, 231, 212],
+            [236, 236, 236, 236, 236, 236, 231, 215],
+            [236, 236, 236, 236, 236, 236, 232, 215],
+            [236, 236, 236, 236, 236, 236, 233, 215],
+            [236, 236, 236, 236, 236, 236, 233, 215],
+        ];
+        const BL: [[i32; 8]; 8] = [
+            [239, 215, 232, 236, 236, 236, 236, 236],
+            [239, 215, 232, 236, 236, 236, 236, 236],
+            [239, 215, 232, 236, 236, 236, 236, 236],
+            [239, 215, 232, 236, 236, 236, 236, 236],
+            [239, 215, 231, 236, 236, 236, 236, 236],
+            [239, 212, 231, 236, 236, 236, 236, 236],
+            [239, 208, 222, 230, 231, 232, 233, 233],
+            [239, 229, 209, 212, 215, 215, 215, 215],
+        ];
+        const BR: [[i32; 8]; 8] = [
+            [236, 236, 236, 236, 236, 236, 233, 215],
+            [236, 236, 236, 236, 236, 236, 233, 215],
+            [236, 236, 236, 236, 236, 236, 232, 215],
+            [236, 236, 236, 236, 236, 236, 232, 215],
+            [236, 236, 236, 236, 236, 236, 231, 215],
+            [236, 236, 236, 236, 236, 236, 231, 212],
+            [233, 233, 232, 232, 231, 230, 221, 208],
+            [215, 215, 215, 215, 215, 212, 209, 229],
+        ];
+        let out = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
+        let o = out.clone();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(260.0, 200.0))
+            .wgpu()
+            .build_ui(move |ui| {
+                ui.ctx()
+                    .set_visuals(crate::widget::palette::fusion_visuals());
+                MaskPanel::show(ui, |p| {
+                    let top = p.0.cursor().min.y + group_box_frame_top(p.0);
+                    let (left, right) = (p.0.max_rect().min.x, p.0.max_rect().max.x);
+                    p.group_box("Mask", |ui| ui.add_space(TOOL_ROW));
+                    let bottom = p.0.min_rect().max.y;
+                    o.set(egui::Rect::from_x_y_ranges(left..=right, top..=bottom));
+                });
+            });
+        h.run();
+        let frame = out.get();
+        let img = h.render().expect("headless wgpu render");
+        let px = |x: f32, y: f32| -> i32 {
+            let p = img.get_pixel(x as u32, y as u32).0;
+            let a = i32::from(p[3]);
+            (i32::from(p[0]) * a + 239 * (255 - a)) / 255
+        };
+        let block = |x0: f32, y0: f32| -> [[i32; 8]; 8] {
+            std::array::from_fn(|r| std::array::from_fn(|c| px(x0 + c as f32, y0 + r as f32)))
+        };
+        let (x1, y1) = (frame.max.x - 8.0, frame.max.y - 8.0);
+        assert_eq!(block(frame.min.x, frame.min.y), TL, "top left");
+        assert_eq!(block(x1, frame.min.y), TR, "top right");
+        assert_eq!(block(frame.min.x, y1), BL, "bottom left");
+        assert_eq!(block(x1, y1), BR, "bottom right");
+        let (cx, cy) = (frame.center().x.round(), frame.center().y.round());
+        let col = |x: f32| -> [i32; 4] { std::array::from_fn(|k| px(x + k as f32, cy)) };
+        let row = |y: f32| -> [i32; 4] { std::array::from_fn(|k| px(cx, y + k as f32)) };
+        assert_eq!(row(frame.min.y), [239, 215, 232, 236], "top edge");
+        assert_eq!(col(frame.min.x), [239, 215, 232, 236], "left edge");
+        assert_eq!(col(frame.max.x - 4.0), [236, 236, 233, 215], "right edge");
+        assert_eq!(row(frame.max.y - 4.0), [236, 236, 233, 215], "bottom edge");
     }
 
     /// Fusion's `SC_GroupBoxFrame` starts at the font's `QFontMetrics::height`
