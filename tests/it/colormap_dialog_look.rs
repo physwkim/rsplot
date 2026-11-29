@@ -766,6 +766,43 @@ fn the_range_fill_is_silx_gray() {
     assert_eq!([c.r(), c.g(), c.b()], [160, 160, 164]);
 }
 
+/// silx strokes the filled histogram with the item's 1 pt line
+/// (items/histogram.py:129), which matplotlib snaps to pixel centres with
+/// projecting caps: a fifth of a pixel shows above the fill and past its end
+/// (the Max marker covers its start here).
+#[test]
+fn the_histogram_fill_is_outlined_as_matplotlib_draws_it() {
+    let mut h = open_dialog();
+    let img = image(&mut h);
+    let plot = h
+        .get_all_by_role(rsplot::egui::accesskit::Role::Unknown)
+        .map(|n| n.accesskit_node().raw_bounds().unwrap())
+        .find(|r| r.y1 - r.y0 == 200.0)
+        .expect("histogram plot");
+    let rgb = |x: usize, y: usize| {
+        let c = img.pixels[y * img.width() + x];
+        [c.r(), c.g(), c.b()]
+    };
+    let gray = [160, 160, 164];
+    let x = ((plot.x0 + plot.x1) / 2.0) as usize;
+    let top = (plot.y0 as usize..plot.y1 as usize)
+        .find(|&y| rgb(x, y) == gray)
+        .expect("fill");
+    let right = (x..plot.x1 as usize)
+        .rev()
+        .find(|&x| rgb(x, top) == gray)
+        .expect("outline's end");
+    let near = |c: [u8; 3], v: u8| c.iter().all(|&c| c.abs_diff(v) <= 2);
+    assert!(near(rgb(x, top - 1), 236), "above {:?}", rgb(x, top - 1));
+    assert!(
+        near(rgb(right + 1, top), 236),
+        "cap {:?}",
+        rgb(right + 1, top)
+    );
+    let corner = rgb(right + 1, top - 1);
+    assert!(near(corner, 251), "corner {corner:?}");
+}
+
 /// silx's percentile slider (capture): a 6 px groove across the whole slider,
 /// shaded 138, 137, 168, 175, 148, 171 from its top, and a light handle at
 /// 98 %, 15 px wide, at the slider's right end.
