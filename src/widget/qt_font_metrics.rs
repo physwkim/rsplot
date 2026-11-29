@@ -97,7 +97,7 @@ fn natural_width(ctx: &egui::Context, font_id: &egui::FontId, text: &str) -> (f3
     match shaped {
         Some(shaped) => (shaped.sixty_fourths as f32 / 64.0, shaped.overhang as f32),
         None => {
-            let font_id = whole_ppem_font(ctx, font_id);
+            let font_id = text_font(ctx, font_id);
             let galley =
                 ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font_id, egui::Color32::BLACK));
             (galley.size().x, 0.0)
@@ -166,8 +166,10 @@ fn shaped(face: &SizedFace<'_>, text: &str) -> Option<Shaped> {
     })
 }
 
-/// `font_id` at its whole ppem, for laying text out as Qt does.
-fn whole_ppem_font(ctx: &egui::Context, font_id: &egui::FontId) -> egui::FontId {
+/// `font_id` at its whole ppem: the size Qt draws a text style at, and so
+/// the one every widget must draw with when it lays out by [`font_metrics`],
+/// [`height`] and [`text_width`], which are measured at that size.
+pub(crate) fn text_font(ctx: &egui::Context, font_id: &egui::FontId) -> egui::FontId {
     with_face(ctx, font_id, |face| {
         egui::FontId::new(face.egui_size, font_id.family.clone())
     })
@@ -237,6 +239,31 @@ fn shift_for(ctx: &egui::Context, font_id: &egui::FontId, valign: egui::Align) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// egui's glyph ascent at `text_font` is the ascent `font_metrics`
+    /// measures; at the fractional size of egui's Body style (12.5 px) the
+    /// two differ by a pixel and every layout built on them drifts.
+    #[test]
+    fn text_font_draws_at_the_size_the_metrics_measure() {
+        use crate::test_util::HeadlessRun;
+        let ctx = egui::Context::default();
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+            for style in [egui::TextStyle::Body, egui::TextStyle::Small] {
+                let font = style.resolve(ui.style());
+                let drawn = text_font(ui.ctx(), &font);
+                assert_eq!(text_font(ui.ctx(), &drawn), drawn, "idempotent");
+                let galley = ui.ctx().fonts_mut(|f| {
+                    f.layout_no_wrap("X".into(), drawn.clone(), egui::Color32::BLACK)
+                });
+                let ascent = galley.rows[0].glyphs[0].font_ascent.round();
+                assert_eq!(
+                    ascent,
+                    font_metrics(ui.ctx(), &font).0,
+                    "{style:?} {drawn:?}"
+                );
+            }
+        });
+    }
 
     /// `QFontMetrics` ascent and descent of the face egui lays text out with,
     /// each rounded at the whole ppem: egui's Ubuntu-Light (`hhea` 932 and -189 per 1000

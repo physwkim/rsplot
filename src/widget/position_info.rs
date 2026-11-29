@@ -290,7 +290,10 @@ impl PositionInfo {
         snapped: bool,
         extra: &[(&str, String)],
     ) {
-        let font = egui::TextStyle::Body.resolve(ui.style());
+        let font = crate::widget::qt_font_metrics::text_font(
+            ui.ctx(),
+            &egui::TextStyle::Body.resolve(ui.style()),
+        );
         let row_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
         // The labels are top-aligned, whole-pixel boxes, as in a QHBoxLayout.
         ui.scope(|ui| {
@@ -307,16 +310,24 @@ impl PositionInfo {
                     .chain(extra.iter().map(|(label, value)| (*label, value.clone())));
                 for (label, value) in columns {
                     // silx `QLabel("<b>" + name + ":</b>")` (PositionInfo.py:128).
-                    let bold = crate::widget::plot_font::bold_font_id(ui.ctx(), font.size);
+                    let bold = crate::widget::qt_font_metrics::text_font(
+                        ui.ctx(),
+                        &crate::widget::plot_font::bold_font_id(ui.ctx(), font.size),
+                    );
                     let text_color = ui.visuals().text_color();
                     let name = egui::RichText::new(format!("{label}:"))
                         .font(bold.clone())
                         .color(text_color);
-                    qt_label(ui, &bold, name_width(ui, &bold, label), |ui| {
-                        ui.label(name);
-                    });
+                    qt_label(
+                        ui,
+                        &bold,
+                        egui::vec2(name_width(ui, &bold, label), row_height),
+                        |ui| {
+                            ui.label(name);
+                        },
+                    );
                     let box_width = value_box_width(ui, &font, &value);
-                    qt_label(ui, &font, box_width, |ui| {
+                    qt_label(ui, &font, egui::vec2(box_width, row_height), |ui| {
                         if snapped {
                             ui.label(value);
                         } else {
@@ -329,15 +340,20 @@ impl PositionInfo {
     }
 }
 
-/// A `QLabel` cell: `width` wide, with the text's baseline where Qt puts it
-/// (`ascent` below the cell's top) rather than where egui would.
-fn qt_label(ui: &mut egui::Ui, font: &egui::FontId, width: f32, add: impl FnOnce(&mut egui::Ui)) {
-    let shift = crate::widget::qt_font_metrics::label_shift(ui.ctx(), font);
-    ui.vertical(|ui| {
-        ui.set_min_width(width);
-        ui.add_space(shift);
-        add(ui);
-    });
+/// A `QLabel` cell of `size` (one row tall whatever egui's row height is: it
+/// adds the font's line gap), with the text's baseline `ascent` of `font`
+/// below the cell's top.
+fn qt_label(
+    ui: &mut egui::Ui,
+    font: &egui::FontId,
+    size: egui::Vec2,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    let ctx = ui.ctx().clone();
+    let (cell, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(cell));
+    inner.add_space(crate::widget::qt_font_metrics::label_shift(&ctx, font));
+    add(&mut inner);
 }
 
 /// The width of a bold field name, a whole number of pixels (`QLabel.sizeHint`).
