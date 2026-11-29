@@ -21220,16 +21220,17 @@ impl StackView {
             .unwrap_or_else(|| self.inner.default_colormap())
     }
 
-    /// Pin the colormap range to the range of the whole stack under `mode`
-    /// (silx `scaleColormapRangeToStack`). No effect before a stack is set.
+    /// Pin the colormap range, its autoscale bounds resolved over the whole
+    /// stack (silx `scaleColormapRangeToStack`). No effect before a stack is
+    /// set.
     pub fn scale_colormap_range_to_stack(&mut self) {
         let Some((data, _)) = self.get_data() else {
             return;
         };
         let data: Vec<f64> = data.iter().map(|&v| f64::from(v)).collect();
         let mut colormap = self.colormap().clone();
-        let (vmin, vmax) = colormap.autoscale_range(&data);
-        colormap.set_vrange(vmin, vmax);
+        let range = colormap.resolved(&data);
+        colormap.set_vrange(range.vmin, range.vmax);
         self.apply_colormap(colormap);
     }
 

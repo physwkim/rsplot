@@ -40,15 +40,27 @@ fn get_data_flattens_frames_as_frames_height_width() {
     assert_eq!(data[6..], [1.0; 6]);
 }
 
+/// silx `getColormapRange` (colors.py:702-723): only an autoscale bound is
+/// read from the stack, a fixed one stays.
 #[test]
-fn scale_colormap_range_to_stack_pins_the_stack_range() {
+fn scale_colormap_range_to_stack_pins_the_autoscale_bounds_only() {
     let mut v = view();
     let data: Vec<f32> = (0..24).map(|i| i as f32).collect();
-    v.set_volume(data, [2, 3, 4], Colormap::viridis(0.0, 1.0))
-        .unwrap();
+    let mut colormap = Colormap::viridis(0.0, 1.0);
+    colormap.vmin_auto = true;
+    colormap.vmax_auto = true;
+    v.set_volume(data, [2, 3, 4], colormap.clone()).unwrap();
     v.scale_colormap_range_to_stack();
     let cm = v.colormap();
     assert_eq!((cm.vmin, cm.vmax), (0.0, 23.0));
+    assert!(!cm.vmin_auto && !cm.vmax_auto);
+
+    colormap.vmax_auto = false;
+    colormap.vmax = 100.0;
+    v.set_colormap(colormap);
+    v.scale_colormap_range_to_stack();
+    let cm = v.colormap();
+    assert_eq!((cm.vmin, cm.vmax), (0.0, 100.0));
 }
 
 #[test]
