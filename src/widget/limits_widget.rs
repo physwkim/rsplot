@@ -328,6 +328,24 @@ mod tests {
         assert_eq!((shown(&h, 0), shown(&h, 1)), ("0".into(), "2".into()));
     }
 
+    /// `_plotWidgetSlot`'s `setValue` marks each field edited, so focus
+    /// passing through one, untyped, runs `_xFloatEditChanged` on its `%g`
+    /// text (qlineedit_p.cpp:262-266, qlineedit.cpp:1870).
+    #[test]
+    fn focus_passing_through_a_set_field_applies_its_text() {
+        use crate::widget::form::line_edit_keys::{focus, shown};
+        let mut h = fields_harness();
+        h.state_mut().1.set_graph_x_limits(1234567.0, 3e6);
+        h.run();
+        assert_eq!(shown(&h, 0), "1.23457e+06");
+        focus(&mut h, 0);
+        h.key_press(egui::Key::Tab);
+        h.run();
+        h.run();
+        assert_eq!(h.state().1.get_graph_x_limits(), (1234570.0, 3e6));
+        assert_eq!(shown(&h, 0), "1.23457e+06");
+    }
+
     #[test]
     fn staged_values_are_refreshed_only_when_the_plot_limits_move() {
         let mut w = LimitsWidget::new();

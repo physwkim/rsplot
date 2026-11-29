@@ -569,8 +569,8 @@ fn finished<V: LineEditValidator>(validator: &V, text: &str) -> Option<(String, 
     Some((text, value))
 }
 
-/// The text a [`committed_line_edit`] holds, and whether an edit changed it
-/// since focus came or the last commit (`QLineEditPrivate::edited`).
+/// The text a [`committed_line_edit`] holds, and whether `setText` or an edit
+/// changed it since the last commit (`QLineEditPrivate::edited`).
 #[derive(Clone)]
 struct Editing {
     text: String,
@@ -582,10 +582,14 @@ struct Editing {
 enum Held {
     /// Focused: the text being edited.
     Editing(Editing),
-    /// Unfocused over text its focus-out did not commit, which Qt's field
-    /// keeps until `setText`: until its model shows other text than `model`,
-    /// the model's when focus left.
+    /// Unfocused over text its focus-out did not commit, or committed, which
+    /// Qt's field keeps until `setText`: until its model shows other text
+    /// than `model`.
     Kept { editing: Editing, model: String },
+    /// Unfocused over the text its focus-out committed: the model's text at
+    /// the next draw is the caller's take on that commit, not a `setText`,
+    /// and becomes the `model` it is [`Held::Kept`] over.
+    Committed(Editing),
 }
 
 /// What silx's `setText` on the field `id` does: from its next draw it shows
@@ -597,7 +601,9 @@ pub(crate) fn reset_field(ctx: &egui::Context, id: egui::Id) {
 /// The text the field `id` holds instead of its model's, if it holds one.
 fn held_text(ctx: &egui::Context, id: egui::Id) -> Option<String> {
     ctx.data(|d| d.get_temp::<Held>(id)).map(|held| match held {
-        Held::Editing(editing) | Held::Kept { editing, .. } => editing.text,
+        Held::Editing(editing) | Held::Kept { editing, .. } | Held::Committed(editing) => {
+            editing.text
+        }
     })
 }
 
@@ -655,8 +661,10 @@ pub(crate) enum Field<'a> {
 /// finishChange`, qwidgetlinecontrol.cpp:675-700). Enter commits when the
 /// text, or its fixup, is Acceptable, and keeps focus and that text
 /// (qwidgetlinecontrol.cpp:1634-1644). Losing focus commits the same when
-/// the text was edited since the last commit, and otherwise keeps the text,
-/// Intermediate or not, until the model's text changes (qlineedit.cpp:1870).
+/// `setText` or an edit changed the text since the last commit
+/// (qlineedit.cpp:1870, qlineedit_p.cpp:262-266); the field keeps its text,
+/// committed or not, until the model's text changes other than by taking
+/// the commit.
 /// The text comes back once when the edit ends, with its value when it
 /// committed, and the response is then marked changed: a model that keeps
 /// the text holds what Qt's field holds.
@@ -685,14 +693,25 @@ fn committed_field<V: LineEditValidator>(
     let mut editing = match held {
         Some(Held::Editing(editing)) => editing,
         Some(Held::Kept { editing, model }) if model == value => editing,
+        Some(Held::Committed(editing)) => {
+            let model = value.to_owned();
+            let kept = Held::Kept {
+                editing: editing.clone(),
+                model,
+            };
+            ui.data_mut(|d| d.insert_temp(id, kept));
+            editing
+        }
         kept => {
             if kept.is_some() {
                 // `setText` replaces a kept text.
                 reset_field(&ctx, id);
             }
+            // The model's text came by `setText`, which marks the field
+            // edited (qlineedit_p.cpp:262-266).
             Editing {
                 text: value.to_owned(),
-                edited: false,
+                edited: true,
             }
         }
     };
@@ -746,10 +765,19 @@ fn committed_field<V: LineEditValidator>(
         if commits {
             committed = finished(validator, &editing.text);
         }
-        if committed.is_none() && field == Field::LineEdit {
-            ended = Some((editing.text.clone(), None));
-            let model = value.to_owned();
-            ui.data_mut(|d| d.insert_temp(id, Held::Kept { editing, model }));
+        if field == Field::LineEdit {
+            let held = match &committed {
+                Some((text, _)) => Held::Committed(Editing {
+                    text: text.clone(),
+                    edited: false,
+                }),
+                None => {
+                    ended = Some((editing.text.clone(), None));
+                    let model = value.to_owned();
+                    Held::Kept { editing, model }
+                }
+            };
+            ui.data_mut(|d| d.insert_temp(id, held));
         }
     }
     if committed.is_some() {
@@ -2049,6 +2077,27 @@ mod tests {
         h.run();
         click_elsewhere(&mut h);
         assert_eq!(h.state().commits, [7.0, 8.0], "Enter took the edit");
+    }
+
+    /// `setText` marks the field edited (qlineedit_p.cpp:262-266): focus
+    /// passing through it, untyped, commits the text set, once per `setText`.
+    #[test]
+    fn focus_passing_through_a_set_text_commits_it() {
+        use egui_kittest::kittest::Queryable;
+        let pass = |h: &mut egui_kittest::Harness<'static, Field>| {
+            h.get_by_role(egui::accesskit::Role::TextInput).click();
+            h.run();
+            click_elsewhere(h);
+        };
+        let mut h = field_harness("3");
+        pass(&mut h);
+        pass(&mut h);
+        assert_eq!(h.state().commits, [3.0]);
+        h.state_mut().value = "5".into();
+        h.run();
+        pass(&mut h);
+        pass(&mut h);
+        assert_eq!(h.state().commits, [3.0, 5.0]);
     }
 
     /// The commit hands back the text with its value, so a model keeping the
