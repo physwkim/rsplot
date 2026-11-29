@@ -93,10 +93,8 @@ pub fn line_edit_text_top(height: f32, font_height: f32) -> f32 {
 
 /// `QSpinBox::sizeHint` width: the wider advance of the range's minimum and
 /// maximum text, each followed by a space, plus 24 px (2 cursor, 16 buttons,
-/// 2 x 3 `PM_SpinBoxFrameWidth`). Qt sizes the face at a whole ppem, so the
-/// advance is taken at the rounded size (11 pt, 14.67 px, is 15 ppem).
+/// 2 x 3 `PM_SpinBoxFrameWidth`).
 pub fn spin_box_width(ctx: &egui::Context, font: &egui::FontId, min: &str, max: &str) -> f32 {
-    let font = &egui::FontId::new(font.size.round(), font.family.clone());
     let advance = |text: &str| {
         crate::widget::qt_font_metrics::horizontal_advance(ctx, font, &format!("{text} "))
     };
