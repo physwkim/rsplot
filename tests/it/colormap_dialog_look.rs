@@ -757,3 +757,30 @@ fn the_rows_under_the_scale_row_follow_the_widget_heights() {
     assert_eq!((fixed.y0 + fixed.y1) / 2.0 - top, 89.5, "{fixed:?}");
     assert_eq!(bounds(&h, "Reset").y0 - top, 104.0);
 }
+
+/// The Colormap combo is the same shared Fusion combo as Normalization's, so
+/// for the same grid cell its box is the same and its icon (the colormap
+/// gradient) fills the 16 px at 6 px in, its text starting 4 px after it.
+#[test]
+fn the_colormap_combo_matches_the_normalization_combo_geometry() {
+    let mut h = open_dialog();
+    let name = h.get_by_label("Viridis");
+    assert_eq!(
+        name.accesskit_node().role(),
+        rsplot::egui::accesskit::Role::ComboBox
+    );
+    let (name, norm) = (
+        name.accesskit_node().raw_bounds().unwrap(),
+        bounds(&h, "Linear"),
+    );
+    assert_eq!((name.x1, name.y1 - name.y0), (norm.x1, 25.0), "{name:?}");
+    let img = image(&mut h);
+    let cy = ((name.y0 + name.y1) / 2.0) as usize;
+    let at = |x: f64| img.pixels[cy * img.width() + x as usize];
+    let coloured =
+        |c: rsplot::egui::Color32| c.r().max(c.g()).max(c.b()) - c.r().min(c.g()).min(c.b()) > 20;
+    assert!(coloured(at(name.x0 + 6.0)), "gradient icon starts 6 px in");
+    assert!(!coloured(at(name.x0 + 5.0)), "nothing before the icon");
+    assert!(coloured(at(name.x0 + 21.0)), "icon is 16 px wide");
+    assert!(!coloured(at(name.x0 + 22.0)), "nothing after the icon");
+}
