@@ -312,7 +312,7 @@ fn bound_field(
     auto: bool,
     value: f64,
     width: f32,
-) -> (Option<f64>, egui::Rect) {
+) -> (Option<f64>, egui::Response) {
     let id = ui.id().with(("cmap_bound_field", bound as u8));
     // Only a text the user edited is kept, and only it is read back: the shown
     // one is rounded (silx `__textWasEdited`).
@@ -335,24 +335,23 @@ fn bound_field(
             )
         })
         .inner;
-    let rect = response.rect;
     edited |= response.changed();
     if response.has_focus() {
         if edited {
             ui.data_mut(|d| d.insert_temp(id, text));
         }
-        return (None, rect);
+        return (None, response);
     }
     ui.data_mut(|d| d.remove_temp::<String>(id));
     if !response.lost_focus() || !edited {
-        return (None, rect);
+        return (None, response);
     }
     let committed = text
         .trim()
         .parse::<f64>()
         .ok()
         .filter(|v| v.is_finite() && *v != value);
-    (committed, rect)
+    (committed, response)
 }
 
 /// silx `_BoundaryWidget._autoToggleAction` as `QLineEdit` shows it: a
@@ -971,6 +970,8 @@ impl ColormapDialog {
 
         let mut changed = false;
         let mut scale_visible = false;
+        // Focused once every widget is drawn, so none sees this frame's Enter.
+        let mut next_focus = None;
 
         // `QFormLayout` margin.
         egui::Frame::new().inner_margin(10.0).show(ui, |ui| {
@@ -992,6 +993,7 @@ impl ColormapDialog {
             // Left edge of the autoscale-mode combo: the percentile
             // widget below starts there.
             let mut mode_left = 0.0;
+            let mut entered = None;
             ui.fusion_enabled_ui(editable, |ui| {
                 crate::widget::form::row(ui, LABEL_W, "Colormap:", |ui, _| {
                     let current = self.name();
@@ -1192,14 +1194,24 @@ impl ColormapDialog {
                                 // silx `miniFont`: `setPixelSize(8)`.
                                 ui.label(egui::RichText::new(caption).size(8.0));
                                 ui.spacing_mut().interact_size.y = 25.0;
-                                let (edited, frame) = bound_field(ui, bound, *auto, value, FIELD_W);
+                                let (edited, field) = bound_field(ui, bound, *auto, value, FIELD_W);
+                                // silx `keyPressEvent`: Enter goes from Min to
+                                // Max, and on to Close.
+                                if field.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                {
+                                    entered = Some(bound);
+                                }
+                                if bound == Bound::Max && entered == Some(Bound::Min) && !*auto {
+                                    next_focus = Some(field.id);
+                                }
                                 if let Some(edited) = edited {
                                     edits.push((bound, edited));
                                 }
                                 // silx `_BoundaryWidget._autoToggleAction`: a leading
                                 // scale-auto / scale-fixed icon inside the frame.
                                 let icon = if *auto { "scale-auto" } else { "scale-fixed" };
-                                let toggle = bound_toggle(ui, bound, frame, icon);
+                                let toggle = bound_toggle(ui, bound, field.rect, icon);
                                 if toggle.clicked() {
                                     *auto = !*auto;
                                     changed = true;
@@ -1429,6 +1441,9 @@ impl ColormapDialog {
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let close = button(ui, "dialog-close", "Close", true);
+                        if entered == Some(Bound::Max) {
+                            next_focus = Some(close.id);
+                        }
                         if just_opened {
                             close.request_focus();
                         }
@@ -1439,6 +1454,10 @@ impl ColormapDialog {
                 }
             });
         });
+
+        if let Some(id) = next_focus {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
 
         let visible = source.visible_bounds.filter(|_| scale_visible);
         if let Some(bounds) = self.selection.take().or(visible) {
@@ -2095,6 +2114,30 @@ mod tests {
         // silx Colormap._DEFAULT_NAN_COLOR = (255, 255, 255, 0).
         let dialog = ColormapDialog::new();
         assert_eq!(dialog.nan_color, [255, 255, 255, 0]);
+    }
+
+    #[test]
+    fn enter_moves_from_the_min_field_to_max_and_on_to_close() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        dialog.borrow_mut().set_range_pinned(1.0, 3.0);
+        let mut h = dialog_harness(&dialog, &[1.0, 4.0]);
+        h.get_all_by_role(egui::accesskit::Role::TextInput)
+            .next()
+            .unwrap()
+            .click();
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        let max = h
+            .get_all_by_role(egui::accesskit::Role::TextInput)
+            .nth(1)
+            .unwrap();
+        assert!(max.accesskit_node().is_focused(), "Max after Min");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert!(h.get_by_label("Close").accesskit_node().is_focused());
+        assert!(dialog.borrow().open, "Enter did not press Close yet");
     }
 
     #[test]
