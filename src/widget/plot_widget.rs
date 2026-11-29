@@ -442,6 +442,7 @@ struct Hooks<'h> {
     menu_ext: Option<&'h mut dyn FnMut(&mut Ui)>,
     item_hit: Option<&'h dyn Fn(Pos2) -> bool>,
     roi_limits: RoiLimits,
+    draw_polygon: bool,
 }
 
 /// Stateless view that renders a [`Plot`] into an egui `Ui`.
@@ -473,6 +474,8 @@ pub struct PlotView<'a> {
     /// silx `DrawSelectMode`: items keep their own interaction and a press that
     /// lands on one is not the draw's. Only used by [`Self::show_with_draw`].
     select_draw: bool,
+    /// Set by [`Self::show_with_draw`] while it draws a polygon.
+    draw_polygon: bool,
     /// Maximum ROI count and validation mode of an ROI-creation session.
     roi_limits: RoiLimits,
 }
@@ -572,6 +575,7 @@ impl<'a> PlotView<'a> {
             marker_selectable: self.marker_selectable,
             draggable_item: self.draggable_item,
             roi_limits: self.roi_limits,
+            draw_polygon: self.draw_polygon,
         };
         // The static colorbar is the `ColorBarWidget` itself, allocated in a
         // column beside the plot (the one ImageView lays out the same way).
@@ -1018,7 +1022,7 @@ impl<'a> PlotView<'a> {
     /// Wiring a `Finished` event to ROI / mask creation is left to the caller
     /// (silx high-level widgets / mask tools).
     pub fn show_with_draw(
-        self,
+        mut self,
         ui: &mut Ui,
         plot: &mut Plot,
         draw: &mut interaction::DrawState,
@@ -1032,6 +1036,7 @@ impl<'a> PlotView<'a> {
         } else {
             PlotInteractionMode::Draw
         };
+        self.draw_polygon = draw.mode() == interaction::DrawMode::Polygon;
         let mut plot_response = self.show_with_interaction(ui, plot, mode);
         let response = &plot_response.response;
         let transform = plot_response.transform;
@@ -1053,12 +1058,19 @@ impl<'a> PlotView<'a> {
                 || marker_selectable.is_some_and(|f| f(p))
                 || draggable_item.is_some_and(|f| f(p).is_some())
         };
-        let events = feed_draw_state_yielding(
-            draw,
-            response,
-            &transform,
-            select_draw.then_some(&on_item as &dyn Fn(Pos2) -> bool),
-        );
+        let close_polygon = ui
+            .data_mut(|d| d.remove_temp::<bool>(response.id.with("close-polygon")))
+            .unwrap_or(false);
+        let events = if close_polygon {
+            draw.validate().into_iter().collect()
+        } else {
+            feed_draw_state_yielding(
+                draw,
+                response,
+                &transform,
+                select_draw.then_some(&on_item as &dyn Fn(Pos2) -> bool),
+            )
+        };
         let event = events.last().cloned();
 
         // Paint the in-progress preview overlay (the rubber band).
@@ -1534,6 +1546,7 @@ fn apply_interaction(
         marker_selectable,
         draggable_item,
         roi_limits,
+        draw_polygon,
     } = hooks;
     // Interaction operates on the displayed view's limits (which fold in any
     // aspect-ratio expansion), so pan/zoom act on exactly what is on screen.
@@ -2260,8 +2273,9 @@ fn apply_interaction(
             }
             ui.close();
         }
-        // silx `ClosePolygonInteractionAction`, offered in polygon draw mode.
-        if matches!(mode, PlotInteractionMode::RoiCreate(RoiDrawKind::Polygon))
+        // silx `ClosePolygonInteractionAction`, offered in any polygon draw
+        // mode (`contextMenuEvent`, PlotWidget.py:686-692).
+        if (draw_polygon || mode == PlotInteractionMode::RoiCreate(RoiDrawKind::Polygon))
             && ui
                 .button("Close the polygon")
                 .on_hover_text("Close the current polygon drawn")
@@ -3041,6 +3055,62 @@ mod tests {
                 "{kind:?}: {texts:?}"
             );
         }
+    }
+
+    /// Where the text `label` was painted.
+    fn text_center(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<Pos2> {
+        fn find(shape: &egui::Shape, label: &str) -> Option<Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                egui::Shape::Vec(v) => v.iter().find_map(|s| find(s, label)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|c| find(&c.shape, label))
+    }
+
+    /// silx adds `ClosePolygonInteractionAction` to the default menu in any
+    /// polygon draw mode (`contextMenuEvent`, PlotWidget.py:686-692).
+    #[test]
+    fn context_menu_closes_the_polygon_of_a_draw_mode() {
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let mut draw = interaction::DrawState::new(interaction::DrawMode::Polygon);
+        let screen = egui::vec2(400.0, 300.0);
+        let mut frame = |raw| {
+            let mut events = Vec::new();
+            let output = ctx.run_headless(raw, |ui| {
+                let view = PlotView::new();
+                let r = view.show_with_draw(ui, &mut plot, &mut draw, Default::default());
+                events = r.plot.draw_events;
+            });
+            (events, output.shapes)
+        };
+        let _ = frame(screen_input(screen));
+        for pos in [
+            egui::pos2(100.0, 80.0),
+            egui::pos2(250.0, 80.0),
+            egui::pos2(250.0, 180.0),
+        ] {
+            let _ = frame(press_at(screen, pos));
+            let _ = frame(release_at(screen, pos));
+        }
+        let right = egui::PointerButton::Secondary;
+        let at = egui::pos2(150.0, 150.0);
+        let _ = frame(press_button_at(screen, at, right));
+        let _ = frame(release_button_at(screen, at, right));
+        let (_, shapes) = frame(screen_input(screen));
+        let entry = text_center(&shapes, "Close the polygon").expect("the menu entry");
+
+        let _ = frame(press_at(screen, entry));
+        let (events, _) = frame(release_at(screen, entry));
+        let finished = events
+            .iter()
+            .any(|e| matches!(e, interaction::DrawEvent::Finished { .. }));
+        assert!(finished, "{events:?}");
     }
 
     /// Run a headless frame with `show_with_draw`, returning the [`DrawResponse`]
