@@ -2357,15 +2357,14 @@ fn draw_marker_label(painter: &Painter, label: &MarkerLabel<'_>, pixel_padding: 
 /// Matplotlib's default dpi: the size of a point in `BackendMatplotlib`.
 const MPL_DPI: f32 = 100.0;
 
-/// Ink-top row of line `k` of a multi-line 10 pt text, in device pixels below
-/// the text top, as Agg lays them out at 100 dpi (a blank line is 17.5 px, the
-/// first row of ink starts at the glyph's own ascent).
-fn mpl_line_offset(k: usize) -> f32 {
-    const MEASURED: [f32; 4] = [0.0, 18.0, 35.0, 51.0];
-    MEASURED
-        .get(k)
-        .copied()
-        .unwrap_or_else(|| MEASURED[3] + 16.8 * (k - 3) as f32)
+/// Baseline of line `k` of a 10 pt text, in device pixels below a `va="top"`
+/// anchor: matplotlib 3.11 `Text._get_layout` at 100 dpi. A first line with ink
+/// ("Min") has its own ascent, 11; below empty lines it is 11.94 + 16.67 `k`.
+fn mpl_baseline(k: usize) -> f32 {
+    match k {
+        0 => 11.0,
+        k => 11.943 + 16.669 * k as f32,
+    }
 }
 
 /// A vertical marker as silx's matplotlib backend draws it
@@ -2394,7 +2393,7 @@ fn draw_matplotlib_vline(painter: &Painter, area: Rect, px: f32, m: &Marker) {
     painter.add(egui::Shape::mesh(mesh));
     let Some(text) = &m.text else { return };
     let size = 10.0 * MPL_DPI / 72.0 / ppp;
-    let top = ((area.top() + 0.005 * area.height()) * ppp + 3.0).round();
+    let top = (area.top() + 0.005 * area.height()) * ppp + 3.0;
     let left = (centre + 5.0).floor() + 1.0;
     for (k, line) in text.split('\n').enumerate() {
         if line.is_empty() {
@@ -2410,8 +2409,10 @@ fn draw_matplotlib_vline(painter: &Painter, area: Rect, px: f32, m: &Marker) {
             .map(|g| Rect::from_min_size(g.pos + g.uv_rect.offset, g.uv_rect.size))
             .reduce(|a, b| a.union(b));
         let Some(ink) = ink else { continue };
-        let at = pos2(left, top + mpl_line_offset(k)) / ppp;
-        painter.galley(at - ink.min.to_vec2(), galley, m.color);
+        let row = &galley.rows[0];
+        let baseline = row.pos.y + row.glyphs[0].pos.y;
+        let at = pos2(left, (top + mpl_baseline(k)).round()) / ppp;
+        painter.galley(at - vec2(ink.min.x, baseline), galley, m.color);
     }
 }
 
@@ -3941,16 +3942,26 @@ mod tests {
         assert_eq!(texts, ["Max"]);
     }
 
-    /// A marker of silx's matplotlib backend (the ColormapDialog histogram,
-    /// whose PlotWidget takes the default backend): a 1 pt line at 100 dpi
-    /// (1.39 px, antialiased, centred on its pixel), text at pixel offset
-    /// (5, 3) below `ymax - 1 %` of the half span in 10 pt (13.89 px) with
-    /// every `\n` a line (Agg ink rows 0, 18, 35 for the lines of "\n\nMax").
     #[test]
-    fn matplotlib_marker_draws_line_and_text_as_the_agg_backend() {
+    fn matplotlib_marker_text_sits_on_the_agg_baseline_whatever_its_glyphs() {
+        for text in ["\n\nMax", "\n\nxxx"] {
+            let (texts, _) = matplotlib_vline(text);
+            let row = &texts[0].galley.rows[0];
+            let baseline = texts[0].pos.y + row.pos.y + row.glyphs[0].pos.y;
+            assert_eq!(
+                baseline,
+                (105.0_f32 + 1.0 + 3.0 + 45.28).round(),
+                "{text:?}"
+            );
+        }
+    }
+
+    /// The text shapes and the `(left, alpha)` line columns of a matplotlib
+    /// vline marker at x = 31.7 on the ColormapDialog histogram area.
+    fn matplotlib_vline(text: &str) -> (Vec<TextShape>, Vec<(f32, u8)>) {
         let area = Rect::from_min_max(pos2(32.0, 105.0), pos2(342.0, 305.0));
         let t = Transform::new(0.0, 310.0, 0.0, 10.0, area);
-        let marker = Marker::vline(31.7).with_text("\n\nMax");
+        let marker = Marker::vline(31.7).with_text(text);
         let ctx = egui::Context::default();
         let out = ctx.run_headless(egui::RawInput::default(), |ui| {
             draw_overlay_items(
@@ -3984,16 +3995,26 @@ mod tests {
                 _ => {}
             }
         }
+        columns.sort_by(|a, b| a.0.total_cmp(&b.0));
+        (texts, columns)
+    }
+
+    /// A marker of silx's matplotlib backend (the ColormapDialog histogram,
+    /// whose PlotWidget takes the default backend): a 1 pt line at 100 dpi
+    /// (1.39 px, antialiased, centred on its pixel), text at pixel offset
+    /// (5, 3) below `ymax - 1 %` of the half span in 10 pt (13.89 px) with
+    /// every `\n` a line.
+    #[test]
+    fn matplotlib_marker_draws_line_and_text_as_the_agg_backend() {
+        let (texts, columns) = matplotlib_vline("\n\nMax");
         assert_eq!(texts.len(), 1);
         let (ink, _) = ink_box(&texts[0]);
         assert_eq!(texts[0].galley.text(), "Max");
         assert_eq!(ink.left(), 69.0);
-        assert_eq!(ink.top(), 105.0 + 1.0 + 3.0 + 35.0);
         assert!(
             (texts[0].galley.job.sections[0].format.font_id.size - 100.0 / 72.0 * 10.0).abs()
                 < 1e-3
         );
-        columns.sort_by(|a, b| a.0.total_cmp(&b.0));
         assert_eq!(columns, [(62.0, 50), (63.0, 255), (64.0, 50)]);
     }
 
