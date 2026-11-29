@@ -1025,6 +1025,9 @@ impl Backend for WgpuBackend {
     fn add_marker(&mut self, marker: MarkerSpec<'_>) -> ItemHandle {
         let handle = self.alloc_handle(0.0);
         let mut data = marker_from_spec(marker);
+        // silx `_addMarker` constrains the initial position too.
+        let (x, y) = data.position();
+        data.set_position(x, y);
         data.seq = self.stack_key(handle);
         self.items.push(BackendItem::Marker { handle, data });
         self.sync_plot_items();
@@ -1134,6 +1137,11 @@ impl Backend for WgpuBackend {
     }
 
     fn pick_item(&self, p: Pos2, item: ItemHandle) -> Option<PickResult> {
+        // silx `pickItem` picks nothing from outside the data area
+        // (BackendOpenGL.py:1362-1367).
+        if !self.last_data_area?.contains(p) {
+            return None;
+        }
         match self.find_item(item)? {
             BackendItem::Curve { data, .. } => {
                 let transform = self
@@ -1384,25 +1392,11 @@ fn pick_curve(data: &CurveData, transform: &Transform, cursor: Pos2) -> Option<P
     })
 }
 
+/// silx `GLPlotImage.pick` (`GLPlotImage.py:57-65`): the pixel under the
+/// cursor, transparent ones included.
 fn pick_image_pixel(data: &ImageData, transform: &Transform, cursor: Pos2) -> Option<(u32, u32)> {
     let dims = (data.width, data.height);
-    let (col, row) = image_index(transform, data.origin, data.scale, dims, cursor)?;
-    image_pixel_pickable(data, col, row).then_some((col, row))
-}
-
-fn image_pixel_pickable(data: &ImageData, col: u32, row: u32) -> bool {
-    if data.alpha <= 0.0 {
-        return false;
-    }
-    match &data.pixels {
-        ImagePixels::Scalar { .. } => true,
-        ImagePixels::Rgba { data: pixels } => {
-            let index = (row as usize)
-                .saturating_mul(data.width as usize)
-                .saturating_add(col as usize);
-            pixels.get(index).is_some_and(|pixel| pixel[3] > 0)
-        }
-    }
+    image_index(transform, data.origin, data.scale, dims, cursor)
 }
 
 /// silx `GLPlotTriangles.pick`: the unique vertex indices of the triangles
@@ -1876,7 +1870,7 @@ mod tests {
     use crate::core::colormap::Colormap;
     use crate::core::curve_pick::DataPrecision;
     use crate::core::items::{Baseline, ErrorBars, LineStyle, Symbol};
-    use crate::core::marker::{MarkerConstraint, MarkerKind};
+    use crate::core::marker::{MarkerConstraint, MarkerFilter, MarkerKind};
     use crate::render::gpu_image::{ImagePixels, InterpolationMode};
 
     #[test]
@@ -2090,9 +2084,10 @@ mod tests {
             1.0,
             Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 100.0)),
         );
+        // silx `GLPlotImage.pick` (GLPlotImage.py:57-65) ignores alpha.
         assert_eq!(
             pick_image_pixel(&rgba, &rgba_transform, pos2(50.0, 50.0)),
-            None
+            Some((0, 0))
         );
         assert_eq!(
             pick_image_pixel(&rgba, &rgba_transform, pos2(150.0, 50.0)),
@@ -2190,6 +2185,40 @@ mod tests {
             font: None,
             is_draggable: false,
             constraint: MarkerConstraint::None,
+        }
+    }
+
+    /// silx `_addMarker` runs the new marker's position through its constraint
+    /// (PlotWidget.py:2036-2040).
+    #[test]
+    fn add_marker_applies_the_constraint_to_the_initial_position() {
+        let mut backend = right_axis_backend();
+        let mut spec = right_marker();
+        spec.x = Some(0.4);
+        spec.y = Some(0.6);
+        spec.constraint =
+            MarkerConstraint::Custom(MarkerFilter::new(|x, y| (x.round(), y.round())));
+        let handle = backend.add_marker(spec);
+        let marker = backend.marker(handle).expect("added");
+        assert_eq!(marker.position(), (0.0, 1.0));
+    }
+
+    /// silx `pickItem` picks nothing from outside the data area
+    /// (BackendOpenGL.py:1362-1367).
+    #[test]
+    fn pick_item_misses_outside_the_data_area() {
+        let mut backend = right_axis_backend();
+        let pixels = [0.0; 4];
+        let colormap = Colormap::viridis(0.0, 1.0);
+        let image = backend.add_image(ImageSpec::scalar(2, 2, &pixels, colormap));
+        let curve = backend.add_curve(CurveSpec::new(&XS, &XS, Color32::RED));
+        backend.plot.limits = (0.0, 1.0, 0.0, 1.0);
+        let area = Rect::from_min_max(pos2(100.0, 100.0), pos2(200.0, 200.0));
+        backend.last_data_area = Some(area);
+        // Inside, at the curve's first vertex; then one pixel left of it.
+        for item in [image, curve] {
+            assert!(backend.pick_item(pos2(100.0, 200.0), item).is_some());
+            assert_eq!(backend.pick_item(pos2(99.0, 200.0), item), None);
         }
     }
 

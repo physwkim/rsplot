@@ -302,18 +302,35 @@ impl PositionInfo {
                 // QHBoxLayout's default spacing between the labels.
                 ui.spacing_mut().item_spacing.x = LAYOUT_SPACING;
                 let values = self.values(cursor);
-                let columns = self
+                let columns: Vec<(&str, String)> = self
                     .converters
                     .iter()
                     .map(|(label, _func)| label.as_str())
                     .zip(values)
-                    .chain(extra.iter().map(|(label, value)| (*label, value.clone())));
-                for (label, value) in columns {
-                    // silx `QLabel("<b>" + name + ":</b>")` (PositionInfo.py:128).
-                    let bold = crate::widget::qt_font_metrics::text_font(
-                        ui.ctx(),
-                        &crate::widget::plot_font::bold_font_id(ui.ctx(), font.size),
-                    );
+                    .chain(extra.iter().map(|(label, value)| (*label, value.clone())))
+                    .collect();
+                // silx `QLabel("<b>" + name + ":</b>")` (PositionInfo.py:128).
+                let bold = crate::widget::qt_font_metrics::text_font(
+                    ui.ctx(),
+                    &crate::widget::plot_font::bold_font_id(ui.ctx(), font.size),
+                );
+                // The names keep their width; the values give up what the row
+                // lacks, down to `ElidedLabel`'s "..." (ElidedLabel.py:58-64).
+                let names: f32 = columns
+                    .iter()
+                    .map(|(label, _)| name_width(ui, &bold, label))
+                    .sum();
+                let gaps = LAYOUT_SPACING * (2 * columns.len()).saturating_sub(1) as f32;
+                let hints: Vec<f32> = columns
+                    .iter()
+                    .map(|(_, value)| value_box_width(ui, &font, value))
+                    .collect();
+                let least =
+                    crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, "...")
+                        .ceil();
+                let space = (ui.available_width() - names - gaps).floor();
+                let boxes = shrink_boxes(&hints, least, space);
+                for ((label, value), box_width) in columns.into_iter().zip(boxes) {
                     let text_color = ui.visuals().text_color();
                     let name = egui::RichText::new(format!("{label}:"))
                         .font(bold.clone())
@@ -326,13 +343,13 @@ impl PositionInfo {
                             ui.label(name);
                         },
                     );
-                    let box_width = value_box_width(ui, &font, &value);
                     qt_label(ui, &font, egui::vec2(box_width, row_height), |ui| {
-                        if snapped {
-                            ui.label(value);
-                        } else {
-                            ui.colored_label(egui::Color32::RED, value);
+                        let mut value = egui::RichText::new(value);
+                        if !snapped {
+                            value = value.color(egui::Color32::RED);
                         }
+                        // Elided with the full text as the tooltip.
+                        ui.add(egui::Label::new(value).truncate());
                     });
                 }
             });
@@ -379,6 +396,39 @@ pub(crate) fn value_box_width(ui: &egui::Ui, font: &egui::FontId, value: &str) -
             &"#".repeat(14),
         ))
         .ceil()
+}
+
+/// The value boxes in `space` pixels: `qGeomCalc` below the size hints
+/// (qlayoutengine.cpp:160-185) takes equal shares off the `hints` and holds a
+/// box that would pass `least`.
+fn shrink_boxes(hints: &[f32], least: f32, space: f32) -> Vec<f32> {
+    let mut boxes = hints.to_vec();
+    let mut overdraft = hints.iter().sum::<f32>() - space;
+    if overdraft <= 0.0 {
+        return boxes;
+    }
+    let mut held = vec![false; hints.len()];
+    'restart: loop {
+        let mut left = held.iter().filter(|h| !**h).count();
+        let mut owed = overdraft;
+        for (i, &hint) in hints.iter().enumerate() {
+            if held[i] {
+                continue;
+            }
+            // The rounding remainder goes to the next box.
+            let share = (owed / left as f32).round();
+            owed -= share;
+            left -= 1;
+            boxes[i] = hint - share;
+            if boxes[i] < least {
+                boxes[i] = least;
+                held[i] = true;
+                overdraft -= hint - least;
+                continue 'restart;
+            }
+        }
+        return boxes;
+    }
 }
 
 /// Gap between the layout's widgets (Qt `QHBoxLayout` default spacing).
@@ -680,6 +730,48 @@ pub fn snapping_candidates(mode: SnappingMode, items: &[SnapItem]) -> Vec<usize>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// silx `_PositionInfoLabel` is an `ElidedLabel`: a narrow row shortens
+    /// the values that do not fit and keeps the full text in their tooltip.
+    #[test]
+    fn a_narrow_row_elides_the_values() {
+        let shown = |width: f32| {
+            let info = PositionInfo::with_xy();
+            let used = std::rc::Rc::new(std::cell::Cell::new(0.0));
+            let u = used.clone();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(width, 40.0))
+                .build_ui(move |ui| {
+                    let r = ui.scope(|ui| info.ui(ui, Some([2.0, -1.234567e-8])));
+                    u.set(r.response.rect.width());
+                });
+            h.run();
+            let elided: Vec<String> = h
+                .output()
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(t) if t.galley.elided => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect();
+            (used.get(), elided)
+        };
+        assert_eq!(shown(600.0).1, Vec::<String>::new());
+        let (used, elided) = shown(160.0);
+        assert!(used <= 144.0, "row width {used}");
+        assert_eq!(elided, ["-1.234567e-08"]);
+    }
+
+    /// `qGeomCalc` below the size hints (qlayoutengine.cpp:160-185): equal
+    /// shares of the overdraft, no box under its minimum.
+    #[test]
+    fn boxes_share_the_overdraft_down_to_their_minimum() {
+        assert_eq!(shrink_boxes(&[100.0, 100.0], 10.0, 300.0), [100.0, 100.0]);
+        assert_eq!(shrink_boxes(&[100.0, 80.0], 10.0, 139.0), [79.0, 60.0]);
+        assert_eq!(shrink_boxes(&[100.0, 20.0], 10.0, 60.0), [50.0, 10.0]);
+        assert_eq!(shrink_boxes(&[100.0, 80.0], 10.0, 5.0), [10.0, 10.0]);
+    }
 
     #[test]
     fn default_is_xy() {

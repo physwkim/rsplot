@@ -15,6 +15,8 @@ use crate::widget::qt_color::{
 
 /// `PM_SliderLength` = `PM_SliderThickness`: the handle is 15x15.
 pub(crate) const HANDLE: f32 = 15.0;
+/// The groove's thickness (qfusionstyle.cpp:2880).
+const GROOVE: f32 = 7.0;
 /// `QSlider::sizeHint` length along the track.
 pub(crate) const HINT_LENGTH: f32 = 84.0;
 /// `PM_SliderTickmarkOffset` (qfusionstyle.cpp:2539).
@@ -136,12 +138,106 @@ impl<'a, N: Numeric> FusionSlider<'a, N> {
         (self.range.start().to_f64(), self.range.end().to_f64())
     }
 
-    /// The value `pos` along the track picks, snapped to the step.
-    fn value_at(&self, pos: f32, len: f32) -> f64 {
+    /// `pixelPosToRangeValue` (qslider.cpp:66-86): the value of a handle
+    /// starting at `start` along the track, snapped to the step.
+    fn value_at(&self, start: f32, len: f32) -> f64 {
         let (lo, hi) = self.bounds();
         let travel = (len - HANDLE).max(1.0);
-        let t = f64::from(((pos - HANDLE / 2.0) / travel).clamp(0.0, 1.0));
+        let t = f64::from((start / travel).clamp(0.0, 1.0));
         self.snap(lo + t * (hi - lo))
+    }
+
+    fn fraction(&self, value: f64) -> f64 {
+        let (lo, hi) = self.bounds();
+        if hi > lo {
+            (value - lo) / (hi - lo)
+        } else {
+            0.0
+        }
+    }
+
+    /// Where the handle's centre pixel is from its start along the track
+    /// (`sr.center() - sr.topLeft()`; a vertical track runs upwards).
+    fn centre(&self) -> f32 {
+        let half = (HANDLE / 2.0).floor();
+        if self.vertical { HANDLE - half } else { half }
+    }
+
+    /// `QSlider::mousePressEvent` (qslider.cpp:325-370) with Fusion's buttons:
+    /// the middle one sets the position (`SH_Slider_AbsoluteSetButtons`), the
+    /// left one holds the handle or pages along the groove
+    /// (`SH_Slider_PageSetButtons`, qcommonstyle.cpp:5049-5054). Returns the
+    /// value after the press.
+    fn press(&self, ui: &Ui, origin: Pos2, frame: &Frame, len: f32, cross: Cross) -> (Press, f64) {
+        let before = self.value.to_f64();
+        let pressed = |button| {
+            ui.input(|i| i.pointer.button_down(button) || i.pointer.button_released(button))
+        };
+        if pressed(egui::PointerButton::Middle) {
+            let held = Press::Handle {
+                offset: self.centre(),
+                at: None,
+            };
+            return (held, before);
+        }
+        if !pressed(egui::PointerButton::Primary) {
+            return (Press::Ignored, before);
+        }
+        let (along, across) = frame.local(origin);
+        let grab = along - handle_offset(self.fraction(before), len);
+        if (0.0..HANDLE).contains(&grab)
+            && (cross.handle_y..cross.handle_y + HANDLE).contains(&across)
+        {
+            let held = Press::Handle {
+                offset: grab,
+                at: Some(along),
+            };
+            return (held, before);
+        }
+        let target = self.value_at(along - self.centre(), len);
+        if !(cross.groove_y..cross.groove_y + GROOVE).contains(&across) || target == before {
+            return (Press::Ignored, before);
+        }
+        let page = (target - before).signum() * PAGE_STEPS * self.step_size();
+        let held = Press::Groove {
+            target,
+            page,
+            due: Some(ui.input(|i| i.time) + REPEAT_AFTER),
+        };
+        (held, self.snap(before + page))
+    }
+
+    /// `QAbstractSliderPrivate::scrollByDelta` (qabstractslider.cpp:661-722):
+    /// the value after `notches` of the wheel, a whole page of them with Ctrl
+    /// or Shift.
+    fn scroll(&self, value: f64, notches: f64, by_page: bool, wheel: &mut Wheel) -> f64 {
+        let (lo, hi) = self.bounds();
+        let steps = if by_page {
+            wheel.rest = 0.0;
+            (notches * PAGE_STEPS).trunc()
+        } else {
+            if notches * wheel.rest < 0.0 {
+                wheel.rest = 0.0;
+            }
+            wheel.rest += WHEEL_LINES * notches;
+            let whole = wheel.rest.trunc();
+            wheel.rest -= whole;
+            whole
+        }
+        .clamp(-PAGE_STEPS, PAGE_STEPS);
+        if steps == 0.0 {
+            wheel.taken = (wheel.rest > 0.0 && value < hi) || (wheel.rest < 0.0 && value > lo);
+            if !wheel.taken {
+                wheel.rest = 0.0;
+            }
+            return value;
+        }
+        let next = self.snap(value + steps * self.step_size());
+        wheel.taken = next != value;
+        if !wheel.taken {
+            wheel.rest = 0.0;
+        }
+        next
     }
 
     fn step_size(&self) -> f64 {
@@ -162,6 +258,39 @@ impl<'a, N: Numeric> FusionSlider<'a, N> {
     }
 }
 
+/// The mouse press a slider is following (`pressedControl`).
+#[derive(Clone, Copy)]
+enum Press {
+    /// The handle is held: the pointer's offset from the handle's start, and
+    /// where along the track it was last applied.
+    Handle { offset: f32, at: Option<f32> },
+    /// The groove is held: it pages by `page` toward `target`, next when the
+    /// clock reaches `due`.
+    Groove {
+        target: f64,
+        page: f64,
+        due: Option<f64>,
+    },
+    /// A press `QSlider` ignores.
+    Ignored,
+}
+
+/// The wheel's state over a slider: the fraction of a step not yet moved
+/// (`offset_accumulated`) and whether the slider took the last event.
+#[derive(Clone, Copy, Default)]
+struct Wheel {
+    rest: f64,
+    taken: bool,
+}
+
+/// `QApplication::wheelScrollLines`.
+const WHEEL_LINES: f64 = 3.0;
+
+/// `setRepeatAction`'s threshold and repeat times in seconds
+/// (qabstractslider.h:101).
+const REPEAT_AFTER: f64 = 0.5;
+const REPEAT_EVERY: f64 = 0.05;
+
 /// Local slider coordinates (along the track `x`, across it `y`) on screen.
 struct Frame {
     rect: Rect,
@@ -169,6 +298,15 @@ struct Frame {
 }
 
 impl Frame {
+    /// The screen point `p` along and across the track.
+    fn local(&self, p: Pos2) -> (f32, f32) {
+        if self.vertical {
+            (self.rect.bottom() - p.y, p.x - self.rect.left())
+        } else {
+            (p.x - self.rect.left(), p.y - self.rect.top())
+        }
+    }
+
     fn rect(&self, x0: f32, y0: f32, x1: f32, y1: f32) -> Rect {
         let o = self.rect.min;
         if self.vertical {
@@ -200,13 +338,97 @@ impl<N: Numeric> Widget for FusionSlider<'_, N> {
         let (lo, hi) = self.bounds();
         let before = self.value.to_f64();
         let mut now = before;
+        let frame = Frame {
+            rect,
+            vertical: self.vertical,
+        };
+        let press_id = response.id.with("press");
+        // Set while the focus came from a click.
+        let clicked_id = response.id.with("click focus");
         if let Some(p) = response.interact_pointer_pos() {
-            let pos = if self.vertical {
-                rect.bottom() - p.y
-            } else {
-                p.x - rect.left()
+            let mut press = match ui.data(|d| d.get_temp::<Press>(press_id)) {
+                Some(press) => press,
+                None => {
+                    if !response.has_focus() {
+                        response.request_focus();
+                        ui.data_mut(|d| d.insert_temp(clicked_id, true));
+                    }
+                    // A drag is only reported past the click threshold.
+                    let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(p);
+                    let (press, value) = self.press(ui, origin, &frame, len, cross);
+                    now = value;
+                    press
+                }
             };
-            now = self.value_at(pos, len);
+            match &mut press {
+                Press::Handle { offset, at } => {
+                    let pos = frame.local(p).0;
+                    if *at != Some(pos) {
+                        now = self.value_at(pos - *offset, len);
+                        *at = Some(pos);
+                    }
+                }
+                Press::Groove { target, page, due } => {
+                    let time = ui.input(|i| i.time);
+                    if due.is_some_and(|due| due <= time) {
+                        // `setAdjustedSliderPosition`: Fusion stops the slider
+                        // at the pointer (`SH_Slider_StopMouseOverSlider`).
+                        let next = now + *page;
+                        let near = 2.0 * page.abs();
+                        if next > *target - near && next < *target + near {
+                            now = *target;
+                            *due = None;
+                        } else {
+                            now = self.snap(next);
+                            *due = Some(time + REPEAT_EVERY);
+                        }
+                    }
+                    if let Some(due) = *due {
+                        let wait = (due - time).max(0.0);
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_secs_f64(wait));
+                    }
+                }
+                Press::Ignored => {}
+            }
+            ui.data_mut(|d| d.insert_temp(press_id, press));
+        }
+        if !response.is_pointer_button_down_on() {
+            ui.data_mut(|d| d.remove::<Press>(press_id));
+        }
+        if response.hovered() {
+            let wheel_id = response.id.with("wheel");
+            let mut wheel: Wheel = ui.data(|d| d.get_temp(wheel_id)).unwrap_or_default();
+            let line = ui.options(|o| o.input_options.line_scroll_speed);
+            ui.input(|i| {
+                for event in &i.events {
+                    let egui::Event::MouseWheel {
+                        unit,
+                        delta,
+                        modifiers,
+                        ..
+                    } = event
+                    else {
+                        continue;
+                    };
+                    // A horizontal wheel counts the other way.
+                    let delta = if delta.y != 0.0 { delta.y } else { -delta.x };
+                    let notches = match unit {
+                        egui::MouseWheelUnit::Point => delta / line,
+                        egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => delta,
+                    };
+                    let by_page = modifiers.ctrl || modifiers.shift || modifiers.command;
+                    now = self.scroll(now, f64::from(notches), by_page, &mut wheel);
+                }
+            });
+            if wheel.taken {
+                // Egui spreads the event over later frames, all of them ours.
+                ui.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
+            }
+            ui.data_mut(|d| d.insert_temp(wheel_id, wheel));
+        }
+        if !response.has_focus() {
+            ui.data_mut(|d| d.remove::<bool>(clicked_id));
         }
         if response.has_focus() {
             let arrows = egui::EventFilter {
@@ -257,27 +479,20 @@ impl<N: Numeric> Widget for FusionSlider<'_, N> {
         let enabled = ui.is_enabled();
         response.widget_info(|| egui::WidgetInfo::slider(enabled, shown, self.name.unwrap_or("")));
         if ui.is_rect_visible(rect) {
-            let frac = if hi > lo {
-                (shown - lo) / (hi - lo)
-            } else {
-                0.0
-            };
+            let frac = self.fraction(shown);
             let ticks = self
                 .tick_interval
                 .map(|i| tick_offsets(len, hi - lo, i))
                 .unwrap_or_default();
             paint(
                 ui,
-                &Frame {
-                    rect,
-                    vertical: self.vertical,
-                },
+                &frame,
                 len,
                 cross,
                 frac,
                 &ticks,
-                // egui focuses a slider only from the keyboard.
-                response.has_focus(),
+                // Fusion outlines only a focus that came from the keyboard.
+                response.has_focus() && !ui.data(|d| d.get_temp(clicked_id).unwrap_or(false)),
             );
         }
         response
@@ -907,6 +1122,218 @@ mod tests {
         }
     }
 
+    /// A 114 px slider of 0..=99 at `value`: one value per pixel of the
+    /// handle's travel. Returns it with its left centre.
+    fn pixel_slider(value: i32) -> (egui_kittest::Harness<'static, i32>, Pos2) {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_step_dt(0.02)
+            .build_ui_state(
+                |ui, value: &mut i32| {
+                    ui.add(FusionSlider::new(value, 0..=99).length(114.0).name("px"));
+                },
+                value,
+            );
+        h.run();
+        let left = h.get_by_label("px").rect().left_center();
+        (h, left)
+    }
+
+    /// `QSlider` drags its handle by the point it was grabbed at
+    /// (qslider.cpp:373-374, 390); the press alone moves nothing.
+    #[test]
+    fn a_grabbed_handle_keeps_the_grab_offset() {
+        let (mut h, left) = pixel_slider(10);
+        let at = |x: f32| left + Vec2::new(x, 0.0);
+        h.drag_at(at(22.0));
+        h.run_steps(2);
+        assert_eq!(*h.state(), 10, "press");
+        for (x, want) in [(52.0, 40), (13.0, 1), (0.0, 0), (112.0, 99), (62.0, 50)] {
+            h.hover_at(at(x));
+            h.run_steps(2);
+            assert_eq!(*h.state(), want, "at {x}");
+        }
+        h.drop_at(at(62.0));
+        h.run_steps(2);
+        assert_eq!(*h.state(), 50);
+    }
+
+    fn press(h: &mut egui_kittest::Harness<'static, i32>, pos: Pos2, button: egui::PointerButton) {
+        h.hover_at(pos);
+        h.event(egui::Event::PointerButton {
+            pos,
+            button,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+    }
+
+    /// A left press on the groove pages toward the pointer: one page at once,
+    /// again after 500 ms and every 50 ms (qabstractslider.h:101), until a
+    /// page comes within two of the pressed value, which it then takes
+    /// (qabstractslider_p.h:75-86).
+    #[test]
+    fn a_left_press_on_the_groove_pages_to_the_pointer() {
+        let (mut h, left) = pixel_slider(0);
+        press(
+            &mut h,
+            left + Vec2::new(62.0, 0.0),
+            egui::PointerButton::Primary,
+        );
+        assert_eq!(*h.state(), 10, "one page at the press");
+        let start = h.ctx.input(|i| i.time);
+        let mut seen = vec![(10, 0.0)];
+        for _ in 0..80 {
+            h.run_steps(1);
+            let v = *h.state();
+            if v != seen.last().unwrap().0 {
+                seen.push((v, h.ctx.input(|i| i.time) - start));
+            }
+        }
+        let values: Vec<i32> = seen.iter().map(|s| s.0).collect();
+        assert_eq!(values, [10, 20, 30, 55]);
+        let dt = f64::from(h.ctx.input(|i| i.predicted_dt));
+        assert!((0.5 - 3.0 * dt..0.5 + dt).contains(&seen[1].1), "{seen:?}");
+        assert!(seen[2].1 - seen[1].1 < 0.05 + 2.0 * dt, "{seen:?}");
+    }
+
+    /// A click pages once, down as well as up.
+    #[test]
+    fn a_groove_click_moves_one_page() {
+        let (mut h, left) = pixel_slider(50);
+        for (x, want) in [(100.0, 60), (5.0, 50)] {
+            press(
+                &mut h,
+                left + Vec2::new(x, 0.0),
+                egui::PointerButton::Primary,
+            );
+            h.drop_at(left + Vec2::new(x, 0.0));
+            h.run_steps(40);
+            assert_eq!(*h.state(), want, "at {x}");
+        }
+    }
+
+    /// The middle button puts the handle's centre under the pointer and drags
+    /// it (qslider.cpp:333-344); a left press beside the groove and a right
+    /// press do nothing.
+    #[test]
+    fn only_the_middle_button_jumps_to_the_pointer() {
+        let (mut h, left) = pixel_slider(0);
+        let at = |x: f32, y: f32| left + Vec2::new(x, y);
+        for (pos, button) in [
+            (at(62.0, -6.0), egui::PointerButton::Primary),
+            (at(62.0, 0.0), egui::PointerButton::Secondary),
+        ] {
+            press(&mut h, pos, button);
+            h.run_steps(40);
+            assert_eq!(*h.state(), 0, "{button:?}");
+            h.event(egui::Event::PointerButton {
+                pos,
+                button,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run_steps(2);
+        }
+        press(&mut h, at(62.0, -6.0), egui::PointerButton::Middle);
+        assert_eq!(*h.state(), 55);
+        h.hover_at(at(82.0, -6.0));
+        h.run_steps(2);
+        assert_eq!(*h.state(), 75);
+    }
+
+    fn wheel(
+        h: &mut egui_kittest::Harness<'_, (i32, f32)>,
+        delta: Vec2,
+        modifiers: egui::Modifiers,
+    ) {
+        use egui_kittest::kittest::Queryable;
+        let centre = h.get_by_label("px").rect().center();
+        h.hover_at(centre);
+        h.run_steps(2);
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta,
+            phase: egui::TouchPhase::Move,
+            modifiers,
+        });
+        h.run_steps(30);
+    }
+
+    /// `QAbstractSlider::scrollByDelta` (qabstractslider.cpp:661-722): a notch
+    /// is three single steps, Ctrl or Shift a page, fractions accumulate, one
+    /// event moves a page at most, and a slider at its end lets the wheel pass
+    /// to the scroll area around it.
+    #[test]
+    fn the_wheel_steps_the_slider_under_the_pointer() {
+        use egui::Modifiers;
+        let mut h = egui_kittest::Harness::builder()
+            .with_step_dt(0.02)
+            .build_ui_state(
+                |ui, state: &mut (i32, f32)| {
+                    let out = egui::ScrollArea::vertical()
+                        .max_height(60.0)
+                        .show(ui, |ui| {
+                            ui.add_space(20.0);
+                            ui.add(FusionSlider::new(&mut state.0, 0..=99).name("px"));
+                            ui.add_space(500.0);
+                        });
+                    state.1 = out.state.offset.y;
+                },
+                (50, 0.0),
+            );
+        h.run();
+        let none = Modifiers::NONE;
+        for (delta, modifiers, want) in [
+            (Vec2::new(0.0, 1.0), none, 53),
+            (Vec2::new(0.0, -1.0), none, 50),
+            (Vec2::new(1.0, 0.0), none, 47),
+            (Vec2::new(0.0, 1.0), Modifiers::CTRL, 57),
+            (Vec2::new(0.0, -1.0), Modifiers::SHIFT, 47),
+            (Vec2::new(0.0, 9.0), none, 57),
+            (Vec2::new(0.0, 0.125), none, 57),
+            (Vec2::new(0.0, 0.125), none, 57),
+            (Vec2::new(0.0, 0.125), none, 58),
+        ] {
+            wheel(&mut h, delta, modifiers);
+            assert_eq!(h.state().0, want, "{delta:?} {modifiers:?}");
+            assert_eq!(h.state().1, 0.0, "{delta:?} scrolled the area");
+        }
+        h.state_mut().0 = 0;
+        wheel(&mut h, Vec2::new(0.0, -1.0), none);
+        assert_eq!(h.state().0, 0);
+        assert!(h.state().1 > 0.0, "the area takes the wheel at the end");
+    }
+
+    /// `QSlider`'s `StrongFocus` (qslider.cpp:47): a click focuses it for the
+    /// keys, and Fusion keeps the plain outline until the focus comes from the
+    /// keyboard (qfusionstyle.cpp:2349-2352).
+    #[test]
+    fn a_click_focuses_the_slider_without_the_focus_outline() {
+        let (mut h, left) = pixel_slider(10);
+        h.ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        h.run();
+        let plain = h.render().expect("headless wgpu render");
+        let grab = left + Vec2::new(17.0, 0.0);
+        press(&mut h, grab, egui::PointerButton::Primary);
+        h.drop_at(grab);
+        h.run_steps(3);
+        h.event(egui::Event::PointerGone);
+        h.run_steps(2);
+        assert_eq!(h.render().expect("render"), plain, "after the click");
+        h.key_press(egui::Key::ArrowRight);
+        h.run_steps(2);
+        assert_eq!(*h.state(), 11);
+
+        let (mut h, _) = pixel_slider(10);
+        h.ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        h.run();
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+        assert_ne!(h.render().expect("render"), plain, "keyboard focus");
+    }
+
     /// Measured: the widget is 15 high without ticks (groove y=4, handle y=0)
     /// and 20 with `TicksBelow` (groove y=3, handle y=-1).
     #[test]
@@ -1170,21 +1597,24 @@ mod tests {
         }
     }
 
-    /// The value under the pointer is the handle's centre, snapped to the step
-    /// from the range start and clamped to the range.
+    /// A handle's start picks the value, snapped to the step from the range
+    /// start and clamped to the range; a press off the handle puts its centre
+    /// pixel under the pointer.
     #[test]
-    fn the_pointer_picks_the_value_under_the_handle_centre() {
+    fn the_handle_start_picks_the_value() {
         let mut v = 0.0_f64;
         let plain = FusionSlider::new(&mut v, 0.0..=100.0);
-        assert_eq!(plain.value_at(7.5, 150.0), 0.0);
-        assert_eq!(plain.value_at(142.5, 150.0), 100.0);
+        assert_eq!(plain.value_at(0.0, 150.0), 0.0);
+        assert_eq!(plain.value_at(135.0, 150.0), 100.0);
         assert_eq!(plain.value_at(300.0, 150.0), 100.0);
+        assert_eq!(plain.centre(), 7.0);
+        assert_eq!(plain.vertical().centre(), 8.0);
         let mut v = 0.0_f64;
         let stepped = FusionSlider::new(&mut v, 3.0..=103.0).step(5.0);
-        assert_eq!(stepped.value_at(75.0, 150.0), 53.0);
+        assert_eq!(stepped.value_at(67.5, 150.0), 53.0);
         let mut n = 0_u8;
         let integral = FusionSlider::new(&mut n, 0..=255);
-        assert_eq!(integral.value_at(75.0, 150.0), 128.0);
+        assert_eq!(integral.value_at(67.5, 150.0), 128.0);
     }
 
     /// A grey-on-grey slider (Window = Button = 239, a grey Highlight, 100 px,

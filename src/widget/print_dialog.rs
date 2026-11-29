@@ -11,7 +11,7 @@
 //! [`PlotWidget`](crate::PlotWidget) performs the print / save (the same
 //! single-owner pattern as the plot context menu and the colorbar drag).
 
-use crate::widget::complex_image_view::float_field;
+use crate::widget::form::{DoubleValidator, LineEditSpec, committed_line_edit, locale_to_double};
 use crate::widget::palette::FusionEnabled;
 use egui::{Rect, pos2, vec2};
 
@@ -143,6 +143,25 @@ pub enum PrintDialogAction {
     SaveToFile,
 }
 
+/// `QDialog::keyPressEvent`: Escape rejects a dialog, unless a popup menu,
+/// which takes the key first, is open. Ask before drawing the contents.
+pub(crate) fn escape_rejects(ui: &egui::Ui) -> bool {
+    !egui::Popup::is_any_open(ui.ctx())
+        && ui.input_mut(|i| {
+            i.modifiers.is_none() && i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+        })
+}
+
+/// `QDialog::keyPressEvent`: Enter or Return presses the default button,
+/// unless a focused widget or a popup menu takes the key first.
+pub(crate) fn enter_presses_default(ui: &egui::Ui) -> bool {
+    !egui::Popup::is_any_open(ui.ctx())
+        && ui.memory(|m| m.focused()).is_none()
+        && ui.input_mut(|i| {
+            i.modifiers.is_none() && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+        })
+}
+
 /// The index the printer combo preselects: the system default when present,
 /// else the first printer, clamped to the list (0 for an empty list).
 pub fn preselected_printer_index(count: usize, default_index: Option<usize>) -> usize {
@@ -220,54 +239,58 @@ impl PrintDialog {
         let id = self.win.id();
         let size = self.win.size();
 
-        let signals = crate::widget::detached::show_detached(ctx, id, "Print", size, pos, |ui| {
-            ui.horizontal(|ui| {
-                crate::widget::form::label(ui, 60.0, "Printer:");
-                if self.printer_names.is_empty() {
-                    ui.label("No printers found");
-                } else {
-                    let current = self
-                        .printer_names
-                        .get(self.selected)
-                        .cloned()
-                        .unwrap_or_default();
-                    egui::ComboBox::from_id_salt("print_dialog_printer")
-                        .selected_text(current)
-                        .width(ui.available_width())
-                        .show_ui(ui, |ui| {
-                            for (i, name) in self.printer_names.iter().enumerate() {
-                                ui.selectable_value(&mut self.selected, i, name);
-                            }
-                        });
-                }
-            });
-
-            ui.separator();
-
-            ui.horizontal(|ui| {
-                let can_print = !self.printer_names.is_empty();
-                if ui
-                    .fusion_enabled(can_print, egui::Button::new("Print"))
-                    .clicked()
-                    && let Some(name) = self.printer_names.get(self.selected)
-                {
-                    action = Some(PrintDialogAction::Print {
-                        printer: name.clone(),
-                    });
-                }
-                if ui
-                    .button("Save to file…")
-                    .on_hover_text("Save the figure as PNG / JPEG / TIFF / PDF / … instead")
-                    .clicked()
-                {
-                    action = Some(PrintDialogAction::SaveToFile);
-                }
-                if ui.button("Cancel").clicked() {
-                    action = None;
+        let signals =
+            crate::widget::detached::show_detached(ctx, id, "Print Plot", size, pos, |ui| {
+                if escape_rejects(ui) {
                     self.open = false;
                 }
+                let enter = enter_presses_default(ui);
+                ui.horizontal(|ui| {
+                    crate::widget::form::label(ui, 60.0, "Printer:");
+                    if self.printer_names.is_empty() {
+                        ui.label("No printers found");
+                    } else {
+                        let current = self
+                            .printer_names
+                            .get(self.selected)
+                            .cloned()
+                            .unwrap_or_default();
+                        egui::ComboBox::from_id_salt("print_dialog_printer")
+                            .selected_text(current)
+                            .width(ui.available_width())
+                            .show_ui(ui, |ui| {
+                                for (i, name) in self.printer_names.iter().enumerate() {
+                                    ui.selectable_value(&mut self.selected, i, name);
+                                }
+                            });
+                    }
+                });
+
+                ui.separator();
+
+                ui.horizontal(|ui| {
+                    let can_print = !self.printer_names.is_empty();
+                    let print = ui.fusion_enabled(can_print, egui::Button::new("Print"));
+                    if (print.clicked() || enter)
+                        && let Some(name) = self.printer_names.get(self.selected)
+                    {
+                        action = Some(PrintDialogAction::Print {
+                            printer: name.clone(),
+                        });
+                    }
+                    if ui
+                        .button("Save to file…")
+                        .on_hover_text("Save the figure as PNG / JPEG / TIFF / PDF / … instead")
+                        .clicked()
+                    {
+                        action = Some(PrintDialogAction::SaveToFile);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        action = None;
+                        self.open = false;
+                    }
+                });
             });
-        });
 
         if action.is_some() {
             self.open = false;
@@ -294,6 +317,9 @@ pub enum PrintGeometryAction {
 /// owner validates and stores the geometry (silx `_setPrintConfiguration`).
 pub struct PrintGeometryDialog {
     open: bool,
+    /// Counts [`Self::set_print_geometry`]: a field's editing state is keyed on
+    /// it, so text typed before does not commit over the new geometry.
+    set_count: u64,
     units: PrintUnits,
     x_offset: String,
     y_offset: String,
@@ -316,9 +342,9 @@ fn float_text(v: f32) -> String {
 
 /// silx `FloatEdit.value`: unparsable text is 0.0 (and is rewritten as such).
 fn float_value(text: &mut String) -> f32 {
-    let v = text.trim().parse::<f32>().ok().filter(|v| v.is_finite());
-    let v = v.unwrap_or(0.0);
-    if text.trim().parse::<f32>() != Ok(v) {
+    let read = locale_to_double(text).map(|v| v as f32);
+    let v = read.filter(|v| v.is_finite()).unwrap_or(0.0);
+    if read != Some(v) {
         *text = float_text(v);
     }
     v
@@ -329,6 +355,7 @@ impl PrintGeometryDialog {
     pub fn new() -> Self {
         let mut dlg = Self {
             open: false,
+            set_count: 0,
             units: PrintUnits::Page,
             x_offset: String::new(),
             y_offset: String::new(),
@@ -357,6 +384,7 @@ impl PrintGeometryDialog {
 
     /// silx `setPrintGeometry`; a missing width or height shows 0.0.
     pub fn set_print_geometry(&mut self, g: &PrintGeometry) {
+        self.set_count += 1;
         self.units = g.units;
         self.x_offset = float_text(g.x_offset);
         self.y_offset = float_text(g.y_offset);
@@ -379,6 +407,7 @@ impl PrintGeometryDialog {
 
     /// The dialog's fields and buttons; the choice made this frame.
     fn ui(&mut self, ui: &mut egui::Ui) -> Option<PrintGeometryAction> {
+        let rejected = escape_rejects(ui);
         ui.vertical_centered(|ui| ui.label("Units"));
         ui.horizontal(|ui| {
             ui.radio_value(&mut self.units, PrintUnits::Page, "Page");
@@ -395,13 +424,21 @@ impl PrintGeometryDialog {
             ] {
                 for (label, text) in row {
                     ui.label(label);
-                    float_field(ui, label, text);
+                    // silx `FloatEdit`, unbounded (PrintGeometryDialog.py:73-95).
+                    let id = ui.make_persistent_id((label, self.set_count));
+                    let spec = LineEditSpec::FLOAT_EDIT.at_size_hint(ui);
+                    let validator = DoubleValidator::UNBOUNDED;
+                    if let (_, Some((typed, _))) =
+                        committed_line_edit(ui, id, text, &validator, spec)
+                    {
+                        *text = typed;
+                    }
                 }
                 ui.end_row();
             }
         });
         ui.checkbox(&mut self.keep_aspect_ratio, "Keep screen aspect ratio");
-        let mut action = None;
+        let mut action = rejected.then_some(PrintGeometryAction::Dismiss);
         ui.horizontal(|ui| {
             if ui.button("Accept").clicked() {
                 action = Some(PrintGeometryAction::Accept(self.print_geometry()));
@@ -609,7 +646,7 @@ impl PrintPreviewToolButton {
             self.apply_print_geometry(g);
         }
         if let Some((title, text)) = self.warning.clone() {
-            let mut open = true;
+            let mut open = !(escape_rejects(ui) || enter_presses_default(ui));
             egui::Window::new(title)
                 .open(&mut open)
                 .collapsible(false)
@@ -742,6 +779,58 @@ mod tests {
         // A missing size shows as 0.0, which print_view_box treats as unset.
         d.set_print_geometry(&PrintGeometry { width: None, ..g });
         assert_eq!(d.print_geometry().width, Some(0.0));
+    }
+
+    fn geometry_harness() -> egui_kittest::Harness<'static, PrintGeometryDialog> {
+        let mut d = PrintGeometryDialog::new();
+        d.open_with(&PrintGeometry::default());
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, d: &mut PrintGeometryDialog| {
+                if d.is_open() {
+                    d.ui(ui);
+                }
+            },
+            d,
+        );
+        h.run();
+        h
+    }
+
+    /// silx's `FloatEdit` fields (PrintGeometryDialog.py:73-95) take only what
+    /// their `QDoubleValidator` accepts, and `value` reads it in en_US.
+    #[test]
+    fn geometry_fields_commit_valid_typed_text_only() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        use egui_kittest::kittest::Queryable;
+        let mut h = geometry_harness();
+        type_into(&mut h, 2, "x");
+        assert_eq!(shown(&h, 2), "0.9");
+        type_into(&mut h, 2, "1,000");
+        h.get_by_label("Keep screen aspect ratio").click();
+        h.run();
+        assert_eq!(h.state_mut().print_geometry().width, Some(1000.0));
+        // An unfinished number commits nothing.
+        type_into(&mut h, 3, "-");
+        h.get_by_label("Keep screen aspect ratio").click();
+        h.run();
+        assert_eq!(shown(&h, 3), "0.9");
+    }
+
+    /// silx `setPrintGeometry` replaces the fields' text, whatever was typed
+    /// into them (PrintGeometryDialog.py:148-151).
+    #[test]
+    fn a_new_geometry_replaces_text_left_uncommitted() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        let mut h = geometry_harness();
+        type_into(&mut h, 2, "5");
+        // Closed without the field losing focus, as by the window's close
+        // button, then opened again.
+        h.state_mut().open = false;
+        h.run();
+        h.state_mut().open_with(&PrintGeometry::default());
+        h.run();
+        assert_eq!(shown(&h, 2), "0.9");
+        assert_eq!(h.state_mut().print_geometry(), PrintGeometry::default());
     }
 
     /// The four fields are silx's `FloatEdit`: `QLineEdit::sizeHint` boxes
@@ -982,5 +1071,89 @@ mod tests {
             assert!(dlg.show(ui.ctx()).is_none());
         });
         assert!(dlg.is_open());
+    }
+
+    #[test]
+    fn escape_rejects_the_print_dialog() {
+        let mut dlg = PrintDialog::new();
+        dlg.open_with(vec!["Office".into()], None);
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, d: &mut PrintDialog| assert_eq!(d.show(ui.ctx()), None),
+            dlg,
+        );
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(!h.state().is_open());
+    }
+
+    #[test]
+    fn escape_dismisses_the_geometry_dialog() {
+        let mut got = Vec::new();
+        let mut d = PrintGeometryDialog::new();
+        d.open_with(&PrintGeometry::default());
+        let mut h = egui_kittest::Harness::new_ui(|ui| got.extend(d.show(ui.ctx())));
+        h.key_press(egui::Key::Escape);
+        h.run();
+        drop(h);
+        assert_eq!(got, [PrintGeometryAction::Dismiss]);
+        assert!(!d.is_open());
+    }
+
+    #[test]
+    fn escape_closes_the_message_box() {
+        let plot = plot_widget();
+        let mut b = PrintPreviewToolButton::new();
+        b.apply_print_geometry(PrintGeometry {
+            width: Some(0.95),
+            ..PrintGeometry::default()
+        });
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, b: &mut PrintPreviewToolButton| b.ui(ui, &plot),
+            b,
+        );
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert_eq!(h.state().warning(), None);
+    }
+
+    #[test]
+    fn enter_presses_print_on_the_print_dialog() {
+        let mut dlg = PrintDialog::new();
+        dlg.open_with(vec!["Office".into()], None);
+        let mut got = Vec::new();
+        let mut h = egui_kittest::Harness::new_ui(|ui| got.extend(dlg.show(ui.ctx())));
+        h.key_press(egui::Key::Enter);
+        h.run();
+        drop(h);
+        let printer = "Office".to_owned();
+        assert_eq!(got, [PrintDialogAction::Print { printer }]);
+    }
+
+    #[test]
+    fn enter_presses_ok_on_the_message_box() {
+        let plot = plot_widget();
+        let mut b = PrintPreviewToolButton::new();
+        b.apply_print_geometry(PrintGeometry {
+            width: Some(0.95),
+            ..PrintGeometry::default()
+        });
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, b: &mut PrintPreviewToolButton| b.ui(ui, &plot),
+            b,
+        );
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state().warning(), None);
+    }
+
+    #[test]
+    fn the_print_dialog_is_titled_as_silx_print_action() {
+        use egui_kittest::kittest::Queryable;
+        let mut dlg = PrintDialog::new();
+        dlg.open_with(Vec::new(), None);
+        let h = egui_kittest::Harness::new_ui(|ui| {
+            dlg.show(ui.ctx());
+        });
+        h.get_by_label("Print Plot");
     }
 }
