@@ -916,9 +916,12 @@ impl PrintPreview {
             (view + Vec2::splat(1.0)).max(port),
             egui::Sense::click_and_drag(),
         );
+        // `recalculateContentIndents` (qgraphicsview.cpp:409): the unrounded
+        // page on half the widest viewport, truncated (:582).
+        let page = self.page_size * scale;
         let margin = vec2(
-            ((frame_width - view.x) / 2.0).min(port.x - view.x),
-            (port.y - view.y) / 2.0,
+            ((frame_width / 2.0).floor() - page.x / 2.0).min(port.x - view.x),
+            (port.y / 2.0).floor() - page.y / 2.0,
         );
         let origin = resp.rect.min + margin.max(Vec2::ZERO).floor();
         self.anchor_view(ui, (resp.rect.min, origin), view);
@@ -1829,6 +1832,22 @@ mod tests {
         pv.add_image(blue, 300, 200, "", "", Default::default());
         let at = render(pv);
         assert_eq!((at(150, 36), at(150, 37)), (255, 40));
+    }
+
+    /// `recalculateContentIndents` (qgraphicsview.cpp:409, :582): the page is
+    /// centred unrounded on half the widest viewport and the offset truncated.
+    /// Outline columns and grays from silx's grabs a zoom step out and two in.
+    #[test]
+    fn a_zoomed_page_is_centred_where_qt_puts_it() {
+        let mut pv = PrintPreview::new();
+        pv.zoom_out();
+        let at = render(pv);
+        assert_eq!((at(148, 200), at(149, 200), at(150, 200)), (192, 173, 255));
+        let mut pv = PrintPreview::new();
+        pv.zoom_in();
+        pv.zoom_in();
+        let at = render(pv);
+        assert_eq!((at(44, 200), at(45, 200), at(46, 200)), (192, 105, 255));
     }
 
     /// The pixels of silx's selection rectangle at two zoomed view scales,
