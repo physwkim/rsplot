@@ -1522,6 +1522,7 @@ fn scroll_bar(
     (offset, max, view, content): (f32, f32, f32, f32),
     step: f32,
 ) -> f32 {
+    use fusion_paint::SliderState;
     let along = |v: egui::Vec2| if horizontal { v.x } else { v.y };
     let span = |from: f32, to: f32| {
         if horizontal {
@@ -1553,19 +1554,38 @@ fn scroll_bar(
             egui::accesskit::Orientation::Vertical
         });
     });
+    // `QCommonStyle::subControlRect`: an integer division, and with no range
+    // the whole groove.
     let handle_len = if max > 0.0 {
-        // `QCommonStyle::subControlRect`: an integer division.
         (track_len * view / content)
             .floor()
             .clamp(SCROLL_BAR.min(track_len), track_len)
     } else {
-        0.0
+        track_len
     };
     let travel = track_len - handle_len;
     let handle_at = if max > 0.0 {
         (offset / max * travel).round()
     } else {
         0.0
+    };
+    let on_handle = |p: egui::Pos2| {
+        let rel = along(p - track.rect.min);
+        (handle_at..handle_at + handle_len).contains(&rel)
+    };
+    // Which sub control the button went down on, kept until it is released.
+    let held_id = id.with("held_on_slider");
+    let held = if track.is_pointer_button_down_on() {
+        let now = track.interact_pointer_pos().is_some_and(on_handle);
+        Some(ui.data_mut(|d| *d.get_temp_mut_or(held_id, now)))
+    } else {
+        ui.data_mut(|d| d.remove_temp::<bool>(held_id));
+        None
+    };
+    let state = match held {
+        Some(true) => SliderState::Pressed,
+        None if track.hover_pos().is_some_and(on_handle) => SliderState::Hovered,
+        _ => SliderState::Normal,
     };
     let mut offset = offset;
     if max > 0.0 && travel > 0.0 {
@@ -1644,7 +1664,7 @@ fn scroll_bar(
     };
     // The end buttons, drawn after, cover what the slider's outline reaches
     // into them.
-    let slider = (max > 0.0).then_some((handle_at as i64, handle_len as i64));
+    let slider = Some((handle_at as i64, handle_len as i64, state));
     let (width, pixels) = fusion_paint::scroll_bar_groove_pixels(
         palette,
         horizontal,
@@ -2666,6 +2686,57 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Qt's hovered and held slider pixels under the light palette, and the
+    /// whole groove as the slider when there is no range.
+    #[test]
+    fn a_scroll_bar_slider_follows_the_pointer() {
+        let ctx = Context::default();
+        let mut vis = egui::Visuals::light();
+        vis.panel_fill = Color32::from_gray(239);
+        ctx.set_visuals(vis);
+        let bar = Rect::from_min_size(pos2(50.0, 50.0), vec2(14.0, 100.0));
+        // Column 5 of widget row 35, the slider's body.
+        let frame = |events: Vec<egui::Event>, max: f32| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 300.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                scroll_bar(ui, bar, false, (10.0_f32.min(max), max, 40.0, 100.0), 1.0);
+            });
+            out.textures_delta.clear();
+            painted_at(&out.shapes, bar.min + vec2(5.5, 35.5)).r()
+        };
+        let on = bar.min + vec2(7.0, 35.0);
+        let away = bar.min + vec2(100.0, 35.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        frame(vec![], 60.0);
+        assert_eq!(frame(vec![], 60.0), 250, "normal");
+        frame(vec![egui::Event::PointerMoved(on)], 60.0);
+        assert_eq!(frame(vec![], 60.0), 248, "hovered");
+        frame(vec![button(on, true)], 60.0);
+        assert_eq!(frame(vec![], 60.0), 246, "held");
+        frame(vec![egui::Event::PointerMoved(away)], 60.0);
+        assert_eq!(frame(vec![], 60.0), 246, "held, pointer gone");
+        frame(vec![button(away, false)], 60.0);
+        assert_eq!(frame(vec![], 60.0), 250, "released");
+        // `QScrollBar` row 70 is groove with a range and slider without.
+        let low = |max| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                scroll_bar(ui, bar, false, (0.0, max, 40.0, 100.0), 1.0);
+            });
+            out.textures_delta.clear();
+            painted_at(&out.shapes, bar.min + vec2(5.5, 70.5)).r()
+        };
+        assert_eq!((low(60.0), low(0.0)), (230, 250), "no range");
     }
 
     /// The opaque colour of the topmost rect or colored mesh quad at `p`.

@@ -1192,15 +1192,25 @@ fn across_gradient(table: &[[u16; 3]], horizontal: bool) -> impl Fn(i64, i64, i6
     }
 }
 
+/// `SC_ScrollBarSlider` as the pointer leaves it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum SliderState {
+    Normal,
+    Hovered,
+    /// Held down on the slider, wherever the pointer has moved since.
+    Pressed,
+}
+
 /// The groove of a Fusion `QScrollBar` with its slider (`CC_ScrollBar`,
 /// `qfusionstyle.cpp:2112`): `length` pixels along the bar by
 /// [`SCROLL_BAR_EXTENT`] across, row major, with its width. `slider` is the
-/// `SC_ScrollBarSlider` rect's start and length along the groove.
+/// `SC_ScrollBarSlider` rect's start and length along the groove. A disabled
+/// slider is painted as a normal one.
 pub(super) fn scroll_bar_groove_pixels(
     palette: ScrollBarPalette,
     horizontal: bool,
     length: usize,
-    slider: Option<(i64, i64)>,
+    slider: Option<(i64, i64, SliderState)>,
 ) -> (usize, Vec<[u8; 3]>) {
     let extent = SCROLL_BAR_EXTENT;
     let (width, height) = if horizontal {
@@ -1261,15 +1271,26 @@ pub(super) fn scroll_bar_groove_pixels(
         premultiplied(outline_color(palette.window), 40),
         40,
     );
-    let Some((start, len)) = slider else {
+    let Some((start, len, state)) = slider else {
         return (width, pixmap.over(palette.window));
     };
     let stop = button;
     let start_color = button.lighter(118);
     let mid = merged_colors(start_color, stop, 40).paint8();
     let table = gradient_table2(button.lighter(108).to_rgb16(), stop.to_rgb16());
-    let gradient = across_gradient(&table, horizontal);
-    let brush = |x, y, span| if dark { mid } else { gradient(x, y, span) };
+    let highlighted = gradient_table2(
+        start_color.darker(102).to_rgb16(),
+        stop.lighter(102).to_rgb16(),
+    );
+    let table = match state {
+        SliderState::Hovered => Some(highlighted),
+        SliderState::Normal if !dark => Some(table),
+        SliderState::Normal | SliderState::Pressed => None,
+    };
+    let gradient = table
+        .as_ref()
+        .map(|table| across_gradient(table, horizontal));
+    let brush = |x, y, span| gradient.as_ref().map_or(mid, |g| g(x, y, span));
     let body = rect(start - 1, 0, len + 1, extent - 1);
     fill_offset_rect(&mut pixmap, body, &brush);
     stroke_offset_rect(&mut pixmap, body, outline, 180);
@@ -1653,7 +1674,8 @@ mod tests {
             button: [70, 70, 90],
             base: [35; 3],
         };
-        let (w, px) = scroll_bar_groove_pixels(palette, false, 72, Some((7, 28)));
+        let (w, px) =
+            scroll_bar_groove_pixels(palette, false, 72, Some((7, 28, SliderState::Normal)));
         // First, second, run, last pixel of the widget rows 19, 20, 21, 22.
         let rows = [
             (19, [[43; 3], [52; 3], [54; 3], [52; 3]]),
@@ -1671,6 +1693,67 @@ mod tests {
             let row = &px[(y - 14) * w..(y - 13) * w];
             assert_eq!([row[0], row[1], row[13]], [first, second, last], "row {y}");
             assert!(row[2..13].iter().all(|&c| c == run), "row {y}: {row:?}");
+        }
+    }
+
+    /// The same bar hovered and held, under the light palette and a dark one.
+    #[test]
+    fn scroll_bar_slider_states_have_qts_pixels() {
+        let line = |s: &str| -> Vec<u8> { s.split(' ').map(|v| v.parse().unwrap()).collect() };
+        // Widget rows 21 (the slider's second) and 35.
+        let cases = [
+            (
+                239,
+                255,
+                SliderState::Hovered,
+                "185 250 250 250 250 249 249 249 248 248 248 247 247 209",
+                "185 251 249 249 249 248 248 248 247 247 247 246 246 221",
+            ),
+            (
+                239,
+                255,
+                SliderState::Pressed,
+                "185 247 247 247 247 247 247 247 247 247 247 247 247 209",
+                "185 247 246 246 246 246 246 246 246 246 246 246 246 222",
+            ),
+            (
+                53,
+                42,
+                SliderState::Hovered,
+                "44 94 94 94 93 93 92 91 91 90 89 89 88 74",
+                "44 94 73 72 71 71 70 69 69 68 67 67 66 79",
+            ),
+            (
+                53,
+                42,
+                SliderState::Pressed,
+                "43 89 90 90 90 90 90 90 90 90 90 90 90 75",
+                "43 90 68 68 68 68 68 68 68 68 68 68 68 80",
+            ),
+        ];
+        for (window, base, state, edge, body) in cases {
+            let palette = ScrollBarPalette {
+                window: [window; 3],
+                button: [window; 3],
+                base: [base; 3],
+            };
+            let (w, px) = scroll_bar_groove_pixels(palette, false, 72, Some((7, 28, state)));
+            for (y, expect) in [(21, line(edge)), (35, line(body))] {
+                let got: Vec<u8> = px[(y - 14) * w..(y - 13) * w]
+                    .iter()
+                    .map(|c| c[0])
+                    .collect();
+                // The half covered edge columns may round a level apart.
+                let near = got
+                    .iter()
+                    .zip(&expect)
+                    .enumerate()
+                    .all(|(x, (g, e))| g.abs_diff(*e) <= u8::from(x == 0 || x == 13));
+                assert!(
+                    near,
+                    "window {window} {state:?} row {y}: {got:?} != {expect:?}"
+                );
+            }
         }
     }
 
