@@ -1722,6 +1722,9 @@ pub struct FitWidget {
     background_dialog: crate::widget::background_widget::BackgroundDialog,
     /// The text of silx's "Status:" line (`FitManager.state`).
     status: &'static str,
+    /// silx `FitManager.chisq`, the "Reduced chisq:" field. With `status` it
+    /// is written only where Estimate and Start Fit run (silx `fitStatus`).
+    chisq: Option<f64>,
     /// silx `QMessageBox` raised by Estimate / Start Fit: window title and text.
     message: Option<(&'static str, String)>,
     /// silx `FitConfig` dialog while open (`Some`); edits a draft until OK.
@@ -1783,6 +1786,7 @@ impl FitWidget {
             background_dialog: Default::default(),
             config_dialog: None,
             status: "Ready",
+            chisq: None,
             message: None,
             constraints: Vec::new(),
             estimated_constraints: Vec::new(),
@@ -2010,7 +2014,6 @@ impl FitWidget {
         self.estimation_names.clear();
         self.constraints.clear();
         self.estimated_constraints.clear();
-        self.status = "Ready";
     }
 
     /// The most recent iterative-fit result (covariance / chi-square), if the
@@ -2135,6 +2138,7 @@ impl FitWidget {
         if self.x_data.is_empty() {
             return Ok(());
         }
+        self.begin_run("Estimate in progress");
         let (xs, ys) = self.function_data();
         let model = self
             .selected_choice
@@ -2168,7 +2172,7 @@ impl FitWidget {
                 self.initial_params = None;
                 self.estimation_names.clear();
                 // silx sets "Estimate failed" only for the LinAlgError it
-                // catches; any other exception leaves the state alone.
+                // catches; any other exception leaves it "in progress".
                 if e.is_lin_alg_error() {
                     self.status = ESTIMATE_FAILED;
                 }
@@ -2219,6 +2223,7 @@ impl FitWidget {
         if self.x_data.is_empty() || self.y_data.is_empty() {
             return Ok(());
         }
+        self.begin_run("Fit in progress");
         let Some(p0) = self.initial_params.clone() else {
             self.fail_fit();
             return Err(FitError::SingularMatrix);
@@ -2235,7 +2240,6 @@ impl FitWidget {
         let background_free =
             !self.background.param_names().is_empty() && !self.background.params_are_fixed();
         if !rows_free && !background_free {
-            self.status = "Fit in progress";
             return Err(FitError::NoFreeParameters);
         }
         let (xs, ys) = self.ranged_data();
@@ -2264,20 +2268,29 @@ impl FitWidget {
                 let fit = ir.fit.clone();
                 self.iterative_result = Some(ir);
                 self.fit_rows = p0.len();
+                self.chisq = self
+                    .iterative_result
+                    .as_ref()
+                    .and_then(IterativeFitResult::reduced_chisq);
                 self.show_fit(fit);
                 Ok(())
             }
             Err(e) => {
                 // silx sets "Fit failed" only for the LinAlgError it catches;
-                // any other exception leaves the state, and the fit, alone.
+                // any other exception leaves it "in progress", and the fit.
                 if e.is_lin_alg_error() {
                     self.fail_fit();
-                } else {
-                    self.status = "Fit in progress";
                 }
                 Err(e)
             }
         }
+    }
+
+    /// silx `fitStatus` as an estimate or a fit starts: its state, and no
+    /// chi-square until it has one.
+    fn begin_run(&mut self, status: &'static str) {
+        self.status = status;
+        self.chisq = None;
     }
 
     /// Draw `result` as the fit curve and report "Ready".
@@ -2625,11 +2638,7 @@ impl FitWidget {
             }
         });
 
-        let chisq = format_reduced_chisq(
-            self.iterative_result
-                .as_ref()
-                .and_then(IterativeFitResult::reduced_chisq),
-        );
+        let chisq = format_reduced_chisq(self.chisq);
         status_row(ui, self.status, &chisq);
         let clicks = action_buttons(ui, !self.x_data.is_empty());
         if clicks.estimate {
@@ -4575,6 +4584,41 @@ mod tests {
         fit.set_data(&x, &y);
         fit.set_selected_choice(FitModelChoice::Gaussians);
         fit
+    }
+
+    /// The status line's two fields are written only by Estimate and Start
+    /// Fit (silx `fitStatus`, FitWidget.py:721-732): a new theory refills the
+    /// table (:663) and leaves them, an estimate or a fit clears the chi-square
+    /// before it runs (fitmanager.py:417-421, :874-878).
+    #[test]
+    fn status_line_changes_only_on_estimate_and_fit() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(gaussian_fit_widget()));
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(430.0, 393.0))
+            .build_ui(move |ui| host.borrow_mut().ui(ui));
+        let shows =
+            |h: &egui_kittest::Harness<'_>, text: &str| h.query_all_by_value(text).next().is_some();
+        h.run();
+        h.get_by_label("Estimate").click();
+        h.run();
+        h.get_by_label("Start Fit").click();
+        h.run();
+        let chisq = format_reduced_chisq(fit.borrow().iterative_result().unwrap().reduced_chisq());
+        assert!(shows(&h, "Ready") && shows(&h, &chisq), "{chisq:?}");
+
+        fit.borrow_mut()
+            .set_selected_choice(FitModelChoice::Lorentz);
+        h.run();
+        assert!(shows(&h, "Ready") && shows(&h, &chisq), "new theory");
+        fit.borrow_mut()
+            .set_selected_choice(FitModelChoice::Gaussians);
+        h.run();
+        h.get_by_label("Estimate").click();
+        h.run();
+        assert!(shows(&h, "Ready to Fit"));
+        assert!(!shows(&h, &chisq), "chi-square after Estimate");
     }
 
     /// silx `startFit` on the zeros the table shows before any estimate:
