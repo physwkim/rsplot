@@ -802,7 +802,7 @@ fn frame_slider(ui: &mut egui::Ui, value: &mut usize, last: usize, width: f32) -
 /// The width of the [`index_edit`] box: `"%05d" % last` (`setFixedWidth(boundingRect(..).width())`).
 fn index_width(ui: &egui::Ui, last: usize) -> f32 {
     let font = egui::TextStyle::Body.resolve(ui.style());
-    crate::widget::position_info::ink_width(ui, &font, &format!("{last:05}"))
+    crate::widget::position_info::ink_width(ui, &font, &format!("{last:05}")).ceil()
 }
 
 /// silx `FrameBrowser._textInput`: a `QLineEdit`, filled with the palette's
@@ -815,6 +815,7 @@ fn index_edit(ui: &mut egui::Ui, value: &mut usize, last: usize) -> bool {
     let width = index_width(ui, last);
     ui.scope(|ui| {
         ui.spacing_mut().interact_size.x = width;
+        ui.spacing_mut().interact_size.y = row_height(ui);
         let w = &mut ui.visuals_mut().widgets;
         for s in [&mut w.inactive, &mut w.hovered, &mut w.active] {
             s.weak_bg_fill = base;
@@ -854,36 +855,72 @@ pub(crate) fn navigation_controls(
     // last) and the play button, added in that order (it is the focus order).
     // The browser keeps its natural width, computed up front, and the slider
     // takes the rest of the row in the same frame.
+    let row = row_height(ui);
+    // A parent that centres the row may leave it on a half pixel; Qt's rows
+    // start on whole ones.
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), row), egui::Sense::hover());
+    let rect = rect.translate(egui::vec2(0.0, rect.min.y.round() - rect.min.y));
+    let builder = egui::UiBuilder::new()
+        .max_rect(rect)
+        .layout(egui::Layout::left_to_right(egui::Align::Min));
+    ui.scope_builder(builder, |ui| browser_row(ui, row, current, len, play))
+        .inner
+}
+
+/// The row of [`navigation_controls`], `row` tall, each widget at Qt's
+/// `(row - height) / 2` in whole pixels.
+fn browser_row(
+    ui: &mut egui::Ui,
+    row: f32,
+    current: usize,
+    len: usize,
+    play: &mut PlayState,
+) -> Option<NavAction> {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let label_top = crate::widget::plot_font::qt_metrics(ui, &font).galley_shift;
     let mut action = None;
     let caller_spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, HSLIDER_SPACING);
     let width = (ui.available_width() - browser_width(ui, len - 1)).max(SLIDER_HANDLE.x);
     let mut idx = current;
-    if frame_slider(ui, &mut idx, len - 1, width) {
+    if qt_centred(ui, row, SLIDER_HANDLE.y, |ui| {
+        frame_slider(ui, &mut idx, len - 1, width)
+    }) {
         action = Some(NavAction::Goto(idx));
     }
+    let nav = nav_button_size(ui).y;
+    let label = font_height(ui);
     // silx `FrameBrowser`: a layout of spacing 0.
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        if nav_icon_button(ui, "first", "").clicked() {
-            action = Some(NavAction::First);
-        }
-        if nav_icon_button(ui, "previous", "").clicked() {
-            action = Some(NavAction::Previous);
+        for (name, nav_action) in [
+            ("first", NavAction::First),
+            ("previous", NavAction::Previous),
+        ] {
+            if qt_centred(ui, row, nav, |ui| nav_icon_button(ui, name, "")).clicked() {
+                action = Some(nav_action);
+            }
         }
         let mut edited = current;
-        if index_edit(ui, &mut edited, len - 1) {
+        if qt_centred(ui, row, row, |ui| index_edit(ui, &mut edited, len - 1)) {
             action = Some(NavAction::Goto(edited));
         }
-        ui.label(limits_text(len - 1));
-        if nav_icon_button(ui, "next", "").clicked() {
-            action = Some(NavAction::Next);
-        }
-        if nav_icon_button(ui, "last", "").clicked() {
-            action = Some(NavAction::Last);
+        qt_centred(ui, row, label, |ui| {
+            ui.set_min_width(limits_width(ui, len - 1));
+            ui.add_space(label_top);
+            ui.label(limits_text(len - 1));
+        });
+        for (name, nav_action) in [("next", NavAction::Next), ("last", NavAction::Last)] {
+            if qt_centred(ui, row, nav, |ui| nav_icon_button(ui, name, "")).clicked() {
+                action = Some(nav_action);
+            }
         }
     });
     // silx `_playButton`: a checkable camera button with a popup menu.
-    let (button, arrow) = play_split_button(ui, play.playing);
+    let (button, arrow) = qt_centred(ui, row, play_button_size(ui).y, |ui| {
+        ui.horizontal(|ui| play_split_button(ui, play.playing))
+            .inner
+    });
     if button.clicked() {
         play.set_playing(!play.playing);
     }
@@ -903,6 +940,27 @@ pub(crate) fn navigation_controls(
     });
     ui.spacing_mut().item_spacing.x = caller_spacing;
     action
+}
+
+/// The height of the browser row: the index `QLineEdit`, F + 8 high, is its
+/// tallest widget (qtgeom/stack_view.txt: 25 at F = 17).
+fn row_height(ui: &egui::Ui) -> f32 {
+    font_height(ui) + 8.0
+}
+
+/// A widget `height` tall in a row `row` tall: Qt's `QHBoxLayout` puts it at
+/// `(row - height) / 2` in integer arithmetic, which never leaves a half pixel.
+fn qt_centred<R>(
+    ui: &mut egui::Ui,
+    row: f32,
+    height: f32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    ui.vertical(|ui| {
+        ui.add_space(((row - height) / 2.0).floor());
+        add(ui)
+    })
+    .inner
 }
 
 /// `fontMetrics().height()`: the unit Qt derives the browser's sizes from
@@ -935,7 +993,18 @@ fn limits_text(last: usize) -> String {
 /// (the sum of the sizes the widgets allocate plus the item spacing in front
 /// of each), so the slider can take the rest in the same frame.
 fn browser_width(ui: &egui::Ui, last: usize) -> f32 {
-    let limits = ui.fonts_mut(|f| {
+    const GAPS: f32 = 2.0; // slider|browser, browser|play
+    4.0 * nav_button_size(ui).x
+        + index_width(ui, last)
+        + limits_width(ui, last)
+        + play_button_size(ui).x
+        + PLAY_ARROW_WIDTH
+        + GAPS * HSLIDER_SPACING
+}
+
+/// The `limits` label's width, a whole number of pixels (`QLabel.sizeHint`).
+fn limits_width(ui: &egui::Ui, last: usize) -> f32 {
+    ui.fonts_mut(|f| {
         f.layout_no_wrap(
             limits_text(last),
             egui::TextStyle::Body.resolve(ui.style()),
@@ -943,14 +1012,8 @@ fn browser_width(ui: &egui::Ui, last: usize) -> f32 {
         )
         .size()
         .x
-    });
-    const GAPS: f32 = 2.0; // slider|browser, browser|play
-    4.0 * nav_button_size(ui).x
-        + index_width(ui, last)
-        + limits
-        + play_button_size(ui).x
-        + PLAY_ARROW_WIDTH
-        + GAPS * HSLIDER_SPACING
+    })
+    .ceil()
 }
 
 /// Browse an in-memory ordered list of 2D frames.

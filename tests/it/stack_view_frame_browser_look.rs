@@ -291,6 +291,30 @@ fn browser_widgets_have_the_sizes_qt_derives_from_the_font_height() {
     assert!((index.width() - ink).abs() < 0.01, "{index:?} ink {ink}");
 }
 
+/// `QHBoxLayout` centres a widget at `(row - height) / 2` in integer
+/// arithmetic, in a row as tall as the index `QLineEdit` (F + 8): the buttons
+/// F + 6 high sit 1 px down, the play button F + 7 high 0, the 18 px slider 3
+/// (F = 17: qtgeom/stack_view.txt rows 495/496/495), and the limits label,
+/// whole pixels wide, is followed by the next button at its rounded-up width.
+#[test]
+fn the_browser_widgets_are_centred_in_the_row_by_integer_division() {
+    let h = harness();
+    let edit = h.get_by_role(egui::accesskit::Role::SpinButton).rect();
+    let at = |r: egui::Rect| r.min.y - edit.min.y;
+    assert_eq!(edit.min.y.fract(), 0.0, "{edit:?}");
+    assert_eq!(at(h.get_by_label("first").rect()), 1.0);
+    assert_eq!(at(h.get_by_label("last").rect()), 1.0);
+    assert_eq!(at(h.get_by_label("Display dataset movie.").rect()), 0.0);
+    assert_eq!(at(h.get_by_role(egui::accesskit::Role::Slider).rect()), 3.0);
+    let limits = h.get_by_label_contains("limits:").rect();
+    let next = h.get_by_label("next").rect();
+    assert_eq!(
+        next.min.x - limits.min.x,
+        limits.width().ceil(),
+        "{limits:?}"
+    );
+}
+
 /// `HorizontalSliderWithBrowser` has spacing 2 and `FrameBrowser` spacing 0
 /// (`FrameBrowser.py`, qtgeom/stack_view.txt): the slider ends 2 px before the
 /// first button, the browser widgets abut, and the play button follows the
@@ -309,7 +333,12 @@ fn the_slider_and_browser_follow_the_two_and_zero_px_spacing() {
     near(first.max.x, previous.min.x, "first to previous");
     near(previous.max.x, edit.min.x, "previous to index");
     near(edit.max.x, limits.min.x, "index to limits");
-    near(limits.max.x, next.min.x, "limits to next");
+    // The label is a whole number of pixels wide (`QLabel.sizeHint`).
+    near(
+        limits.min.x + limits.width().ceil(),
+        next.min.x,
+        "limits to next",
+    );
     near(next.max.x, last.min.x, "next to last");
     near(last.max.x + 2.0, play.min.x, "last to play");
 }
