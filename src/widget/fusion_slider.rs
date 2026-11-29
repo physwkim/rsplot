@@ -343,10 +343,16 @@ impl<N: Numeric> Widget for FusionSlider<'_, N> {
             vertical: self.vertical,
         };
         let press_id = response.id.with("press");
+        // Set while the focus came from a click.
+        let clicked_id = response.id.with("click focus");
         if let Some(p) = response.interact_pointer_pos() {
             let mut press = match ui.data(|d| d.get_temp::<Press>(press_id)) {
                 Some(press) => press,
                 None => {
+                    if !response.has_focus() {
+                        response.request_focus();
+                        ui.data_mut(|d| d.insert_temp(clicked_id, true));
+                    }
                     // A drag is only reported past the click threshold.
                     let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(p);
                     let (press, value) = self.press(ui, origin, &frame, len, cross);
@@ -421,6 +427,9 @@ impl<N: Numeric> Widget for FusionSlider<'_, N> {
             }
             ui.data_mut(|d| d.insert_temp(wheel_id, wheel));
         }
+        if !response.has_focus() {
+            ui.data_mut(|d| d.remove::<bool>(clicked_id));
+        }
         if response.has_focus() {
             let arrows = egui::EventFilter {
                 horizontal_arrows: true,
@@ -482,8 +491,8 @@ impl<N: Numeric> Widget for FusionSlider<'_, N> {
                 cross,
                 frac,
                 &ticks,
-                // egui focuses a slider only from the keyboard.
-                response.has_focus(),
+                // Fusion outlines only a focus that came from the keyboard.
+                response.has_focus() && !ui.data(|d| d.get_temp(clicked_id).unwrap_or(false)),
             );
         }
         response
@@ -1295,6 +1304,34 @@ mod tests {
         wheel(&mut h, Vec2::new(0.0, -1.0), none);
         assert_eq!(h.state().0, 0);
         assert!(h.state().1 > 0.0, "the area takes the wheel at the end");
+    }
+
+    /// `QSlider`'s `StrongFocus` (qslider.cpp:47): a click focuses it for the
+    /// keys, and Fusion keeps the plain outline until the focus comes from the
+    /// keyboard (qfusionstyle.cpp:2349-2352).
+    #[test]
+    fn a_click_focuses_the_slider_without_the_focus_outline() {
+        let (mut h, left) = pixel_slider(10);
+        h.ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        h.run();
+        let plain = h.render().expect("headless wgpu render");
+        let grab = left + Vec2::new(17.0, 0.0);
+        press(&mut h, grab, egui::PointerButton::Primary);
+        h.drop_at(grab);
+        h.run_steps(3);
+        h.event(egui::Event::PointerGone);
+        h.run_steps(2);
+        assert_eq!(h.render().expect("render"), plain, "after the click");
+        h.key_press(egui::Key::ArrowRight);
+        h.run_steps(2);
+        assert_eq!(*h.state(), 11);
+
+        let (mut h, _) = pixel_slider(10);
+        h.ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        h.run();
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+        assert_ne!(h.render().expect("render"), plain, "keyboard focus");
     }
 
     /// Measured: the widget is 15 high without ticks (groove y=4, handle y=0)
