@@ -87,6 +87,8 @@ const RESIZE_HANDLE: f32 = 40.0;
 const DEFAULT_PAGE: Vec2 = vec2(793.0, 1122.0);
 /// Height of silx's `QStatusBar`.
 const STATUS_BAR: f32 = 22.0;
+/// Fusion's `QSizeGrip`: 13 px and `CT_SizeGrip`'s 4.
+const SIZE_GRIP: f32 = 17.0;
 /// The area silx `_updatePrinter` fits the page in: the viewport of a
 /// `QGraphicsView` not laid out yet (640x480 less its frame and scroll bar
 /// reserve, 624x464), less `fitInView`'s 2 px margin on each side.
@@ -171,6 +173,33 @@ fn selection_outline(r: Rect, pixels_per_point: f32) -> egui::Shape {
         mesh.add_colored_rect(pixel, color);
     }
     mesh.into()
+}
+
+/// A `QSizeGrip` filling `rect`, the bottom right corner of a window: Fusion's
+/// `CE_SizeGrip` dots (qfusionstyle.cpp:909), and a drag resizes the window.
+fn size_grip(ui: &egui::Ui, rect: Rect) {
+    let resp = ui
+        .interact(rect, ui.id().with("size_grip"), egui::Sense::drag())
+        .on_hover_and_drag_cursor(egui::CursorIcon::ResizeNwSe);
+    // An embedded viewport has no window of its own to resize.
+    if resp.drag_started() && !ui.ctx().embed_viewports() {
+        let direction = egui::ResizeDirection::SouthEast;
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+    }
+    let mut mesh = egui::Mesh::default();
+    let centre = rect.min + Vec2::splat((SIZE_GRIP / 2.0).floor());
+    let steps = || (-6i8..12).step_by(3);
+    for (i, j) in steps().flat_map(|i| steps().map(move |j| (i, j))) {
+        if i > -j {
+            let at = centre + vec2(i.into(), j.into());
+            let light = Rect::from_min_size(at, Vec2::splat(2.0));
+            mesh.add_colored_rect(light, Color32::from_white_alpha(90));
+            let dark = Rect::from_min_size(at, Vec2::splat(1.0));
+            mesh.add_colored_rect(dark, Color32::from_black_alpha(60));
+        }
+    }
+    ui.painter().with_clip_rect(rect).add(mesh);
 }
 
 /// `geometry`'s view box on `page` for an image of pixel size `img`.
@@ -707,12 +736,15 @@ impl PrintPreview {
     }
 
     /// silx `_buildStatusBar`: the label naming the print output, here the
-    /// last saved file.
+    /// last saved file, and the status bar's size grip.
     fn status_ui(&self, ui: &mut egui::Ui) {
         let (bar, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), STATUS_BAR), egui::Sense::hover());
+        let grip = Rect::from_min_max(bar.max - Vec2::splat(SIZE_GRIP), bar.max);
+        size_grip(ui, grip);
         if let Some(path) = &self.output_file {
-            let label = Rect::from_min_max(bar.min + vec2(2.0, 3.0), bar.max);
+            let end = pos2(grip.left() - 1.0, bar.bottom());
+            let label = Rect::from_min_max(bar.min + vec2(2.0, 3.0), end);
             ui.new_child(egui::UiBuilder::new().max_rect(label))
                 .label(format!("File:{}", path.display()));
         }
@@ -1712,6 +1744,37 @@ mod tests {
         let at = render(PrintPreview::new());
         let (hide, clear) = (at(40, 0), at(200, 0));
         assert!(hide < 80 && clear > 150, "{hide} {clear}");
+    }
+
+    /// The status bar's `QSizeGrip`: Fusion's `CE_SizeGrip` dots in the
+    /// 17 px corner (qfusionstyle.cpp:909, 2734), values from silx's grab.
+    /// Dragging it resizes the window.
+    #[test]
+    fn the_status_bar_ends_in_a_fusion_size_grip() {
+        let at = render(PrintPreview::new());
+        for (x, y) in [(557, 488), (554, 491), (548, 497), (557, 497)] {
+            let dot = [at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y + 1)];
+            for (got, want) in dot.into_iter().zip([187, 245, 245, 245]) {
+                assert!(got.abs_diff(want) <= 1, "({x}, {y}): {dot:?}");
+            }
+        }
+        for (x, y) in [(545, 497), (554, 488), (557, 485), (550, 497)] {
+            assert_eq!(at(x, y), 239, "({x}, {y})");
+        }
+
+        let mut pv = PrintPreview::new();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(576.0, 516.0))
+            .build_ui(|ui| pv.ui(ui));
+        h.ctx.set_embed_viewports(false);
+        h.run();
+        let grip = h.ctx.content_rect().max - vec2(16.0, 16.0);
+        h.drag_at(grip);
+        // The press frame starts the drag.
+        h.step();
+        let resize = egui::ViewportCommand::BeginResize(egui::ResizeDirection::SouthEast);
+        let sent = h.output().viewport_output.values();
+        assert!(sent.flat_map(|v| &v.commands).any(|c| *c == resize));
     }
 
     /// silx `_buildStatusBar`: a 22 px `QStatusBar` under the view, its label
