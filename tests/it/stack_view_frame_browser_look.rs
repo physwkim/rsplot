@@ -272,15 +272,24 @@ fn the_frame_row_is_window_grey() {
 fn browser_widgets_have_the_sizes_qt_derives_from_the_font_height() {
     let h = harness();
     let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
-    let (f, ink) = h.ctx.fonts_mut(|f| {
+    let (ascent, ink) = h.ctx.fonts_mut(|f| {
         let g = f.layout_no_wrap("00009".into(), font.clone(), egui::Color32::BLACK);
-        let glyphs = &g.rows[0].glyphs;
-        // QFontMetrics: ascent and descent each rounded up.
-        let height =
-            glyphs[0].font_ascent.ceil() + (glyphs[0].font_height - glyphs[0].font_ascent).ceil();
         // `boundingRect("%05d" % last).width()`: the rounded design advance.
-        (height, g.size().x.round())
+        (g.rows[0].glyphs[0].font_ascent.round(), g.size().x.round())
     });
+    // QFontMetrics rounds ascent and descent to the nearest pixel each (Qt 6.12
+    // probe, Noto Sans 8 px: 9 + 2 from 8.55 and 2.34); the descent is the
+    // face's `hhea` one, which egui does not keep.
+    let defs = egui::FontDefinitions::default();
+    let bytes = &defs.font_data["Ubuntu-Light"].font;
+    let face = skrifa::FontRef::new(bytes).expect("Ubuntu-Light");
+    let m = skrifa::MetadataProvider::metrics(
+        &face,
+        skrifa::instance::Size::unscaled(),
+        skrifa::instance::LocationRef::default(),
+    );
+    let descent = (-m.descent / f32::from(m.units_per_em) * font.size.round()).round();
+    let f = ascent + descent;
     let first = h.get_by_label("first").rect();
     let next = h.get_by_label("next").rect();
     let play = h.get_by_label("Display dataset movie.").rect();
