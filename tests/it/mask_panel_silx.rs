@@ -365,11 +365,15 @@ fn mask_level_spin_box_is_qt_size_hint_wide_and_24_high_with_left_text() {
         .filter(|&x| near(img.get_pixel(x, y).0))
         .collect();
     let (left, right) = (*cols.first().unwrap(), *cols.last().unwrap());
-    // qtgeom: the spin box starts 89 px into the dock (label 62 + 6 spacing
-    // after the group's 21 px); the close button ends 1 px from its right.
+    // qtgeom: the spin box starts 89 px into the dock, after the group's rows'
+    // 21 px (9 + 12), the caption's 62 px in Noto Sans 12 px and the layout's
+    // 6; the close button ends 1 px from the dock's right edge.
+    let caption = h
+        .get_by_role_and_label(egui::accesskit::Role::Label, "Mask level:")
+        .rect();
     assert_eq!(
         left as f32 - (h.get_by_label("Close").rect().max.x + 1.0 - 230.0),
-        89.0
+        21.0 + caption.width().round() + 6.0
     );
     // Qt: advance("255 ") + 2 + 22 = 48 in Noto Sans 12 px; egui's font adds 1.
     assert!((47..=49).contains(&(right - left + 1)), "{cols:?}");
@@ -531,9 +535,10 @@ fn display_slider_handle_is_a_14_px_white_rounded_box() {
     );
 }
 
-/// silx's group frames sit 9 px from the dock contents' left edge and 10 px
-/// from the right one (qtgeom: group x=9 w=212 in the 230 px MaskToolsWidget,
-/// whose layout margins are 9; the right stroke is the group's last pixel).
+/// silx's group frames sit 10 px in from either edge of the dock (its capture:
+/// columns 780 and 990 of the dock at 770..1000; qtgeom: group x=9 w=212 in
+/// the 230 px MaskToolsWidget, whose frame Fusion starts 1 px in from the
+/// group's left edge and ends on its last pixel).
 #[test]
 fn group_frames_keep_silx_insets_in_the_dock() {
     let (mut h, _) = plot2d();
@@ -551,7 +556,7 @@ fn group_frames_keep_silx_insets_in_the_dock() {
         .collect();
     assert_eq!(
         (cols[0], *cols.last().unwrap()),
-        (right_edge - 230.0 + 9.0, right_edge - 10.0),
+        (right_edge - 230.0 + 10.0, right_edge - 10.0),
         "{cols:?}"
     );
 }

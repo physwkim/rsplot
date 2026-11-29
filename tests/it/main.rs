@@ -117,6 +117,7 @@ mod plot_default_view_state;
 mod plot_position_bar;
 mod plot_roi_manager_hint;
 mod plot_single_colours;
+mod plot_text_placement;
 mod plot_tools;
 mod point_marker_size_render;
 mod position_bar_silx;
