@@ -2262,23 +2262,20 @@ impl FitWidget {
     }
 
     /// silx `FitWidget.estimate`: fill the estimation column and the
-    /// constraints from the selected function's estimator, without fitting.
+    /// constraints from the selected function's estimator, without fitting. A
+    /// failure opens silx's "Estimate Error" message box.
     pub fn estimate(&mut self) {
-        let _ = self.signalled_estimate();
-    }
-
-    /// silx `FitWidget.estimate` between its two signals.
-    fn signalled_estimate(&mut self) -> Result<(), FitError> {
         if self.x_data.is_empty() {
-            return Ok(());
+            return;
         }
         self.events.push(FitWidgetEvent::EstimateStarted);
-        let result = self.run_estimate(true);
-        self.events.push(match result {
-            Ok(()) => FitWidgetEvent::EstimateFinished,
-            Err(_) => FitWidgetEvent::EstimateFailed,
-        });
-        result
+        match self.run_estimate(true) {
+            Ok(()) => self.events.push(FitWidgetEvent::EstimateFinished),
+            Err(e) => {
+                self.message = Some(("Estimate Error", format!("Error on estimate: {e}")));
+                self.events.push(FitWidgetEvent::EstimateFailed);
+            }
+        }
     }
 
     /// [`Self::estimate`]; `as_table_text` rounds the values as the table
@@ -2379,23 +2376,20 @@ impl FitWidget {
     /// silx `FitWidget.startFit`: fit the selected function from the table
     /// (`FitManager.runfit`): the Estimation column and the constraints seed
     /// the fit, which writes the Fit Value and Sigma columns only. An empty
-    /// table fails, as silx's `runfit` does.
+    /// table fails, as silx's `runfit` does. A failure opens silx's "Fit
+    /// Error" message box.
     pub fn start_fit(&mut self) {
-        let _ = self.signalled_fit();
-    }
-
-    /// silx `FitWidget.startFit` between its two signals.
-    fn signalled_fit(&mut self) -> Result<(), FitError> {
         if self.x_data.is_empty() || self.y_data.is_empty() {
-            return Ok(());
+            return;
         }
         self.events.push(FitWidgetEvent::FitStarted);
-        let result = self.run_fit();
-        self.events.push(match result {
-            Ok(()) => FitWidgetEvent::FitFinished,
-            Err(_) => FitWidgetEvent::FitFailed,
-        });
-        result
+        match self.run_fit() {
+            Ok(()) => self.events.push(FitWidgetEvent::FitFinished),
+            Err(e) => {
+                self.message = Some(("Fit Error", format!("Error on Fit: {e}")));
+                self.events.push(FitWidgetEvent::FitFailed);
+            }
+        }
     }
 
     /// The fit of [`Self::start_fit`], returning the text of the exception silx would
@@ -2584,22 +2578,6 @@ impl FitWidget {
                 self.clear_estimate();
             }
             None => {}
-        }
-    }
-
-    /// The Estimate button (silx `FitWidget.estimate`): a failed estimate also
-    /// opens silx's "Estimate Error" message box.
-    pub fn estimate_clicked(&mut self) {
-        if let Err(e) = self.signalled_estimate() {
-            self.message = Some(("Estimate Error", format!("Error on estimate: {e}")));
-        }
-    }
-
-    /// The Start Fit button (silx `FitWidget.startFit`): a failed fit also
-    /// opens silx's "Fit Error" message box.
-    pub fn start_fit_clicked(&mut self) {
-        if let Err(e) = self.signalled_fit() {
-            self.message = Some(("Fit Error", format!("Error on Fit: {e}")));
         }
     }
 
@@ -2855,10 +2833,10 @@ impl FitWidget {
         status_row(ui, self.status, &chisq);
         let clicks = action_buttons(ui, !self.x_data.is_empty());
         if clicks.estimate {
-            self.estimate_clicked();
+            self.estimate();
         }
         if clicks.start_fit {
-            self.start_fit_clicked();
+            self.start_fit();
         }
         if clicks.dismiss {
             self.open = false;
@@ -5259,8 +5237,8 @@ mod tests {
         fit.set_data(&x, &y);
         fit.perform_fit_choice();
         assert_eq!(fit.drain_events(), []);
-        fit.estimate_clicked();
-        fit.start_fit_clicked();
+        fit.estimate();
+        fit.start_fit();
         assert_eq!(
             fit.drain_events(),
             [EstimateStarted, EstimateFinished, FitStarted, FitFinished]
@@ -5277,7 +5255,7 @@ mod tests {
     }
 
     /// silx runs the `FitConfig` dialog and the message boxes with `exec()`
-    /// (FitWidget.py:507-510, :578), so the widget under them takes no click.
+    /// (FitWidget.py:497-501, :546, :580), so the widget under them takes no click.
     #[test]
     fn an_open_dialog_or_message_box_takes_every_click() {
         use egui_kittest::kittest::Queryable;
@@ -5408,7 +5386,7 @@ mod tests {
     #[test]
     fn fit_on_the_empty_table_reports_the_singular_matrix() {
         let mut fit = gaussian_fit_widget();
-        fit.start_fit_clicked();
+        fit.start_fit();
         assert_eq!(fit.status, "Fit failed");
         assert_eq!(fit.message_title(), Some("Fit Error"));
         assert_eq!(fit.message(), Some("Error on Fit: Singular matrix"));
@@ -5423,7 +5401,7 @@ mod tests {
             fit.estimate();
             let n = fit.initial_params().expect("estimated").len();
             fit.set_param_constraints(vec![constraint; n]);
-            fit.start_fit_clicked();
+            fit.start_fit();
             assert_eq!(fit.status, "Fit in progress", "{constraint:?}");
             assert_eq!(
                 fit.message(),
@@ -5444,7 +5422,7 @@ mod tests {
         let mut constraints = vec![Constraint::Free; n];
         constraints[0] = Constraint::Quoted { min: 4.0, max: 4.0 };
         fit.set_param_constraints(constraints);
-        fit.start_fit_clicked();
+        fit.start_fit();
         assert_eq!(fit.status, "Fit in progress");
         assert_eq!(fit.message_title(), Some("Fit Error"));
         assert_eq!(
@@ -5467,7 +5445,7 @@ mod tests {
                 force_peak_presence: false,
                 ..Default::default()
             });
-            fit.estimate_clicked();
+            fit.estimate();
             assert_eq!(fit.status, "Ready to Fit", "{choice:?}");
             assert_eq!(fit.message(), None, "{choice:?}");
             assert_eq!(fit.initial_params(), Some(&[][..]), "{choice:?}");
@@ -5483,7 +5461,7 @@ mod tests {
         let x: Vec<f64> = (0..100).map(f64::from).collect();
         fit.set_data(&x, &[3.0; 100]);
         fit.set_selected_choice(FitModelChoice::Gaussians);
-        fit.estimate_clicked();
+        fit.estimate();
         assert_eq!(fit.status, "Estimate failed");
         assert_eq!(fit.message_title(), Some("Estimate Error"));
         assert_eq!(fit.message(), Some("Error on estimate: Singular matrix"));
@@ -5496,7 +5474,7 @@ mod tests {
         fit.estimate();
         let n = fit.initial_params().expect("estimated").len();
         fit.set_initial_params(Some(vec![0.0; n]));
-        fit.start_fit_clicked();
+        fit.start_fit();
         assert_eq!(fit.status, "Fit failed");
         assert_eq!(fit.message(), Some("Error on Fit: Singular matrix"));
     }

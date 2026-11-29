@@ -765,14 +765,14 @@ fn a_failed_estimate_or_fit_opens_a_message_box() {
     fit.set_data(&[1.0], &[1.0]);
     assert_eq!(fit.message(), None);
 
-    fit.estimate_clicked();
+    fit.estimate();
     assert_eq!(fit.message_title(), Some("Estimate Error"));
     assert_eq!(
         fit.message(),
         Some("Error on estimate: Not enough data points for the free parameters")
     );
 
-    fit.start_fit_clicked();
+    fit.start_fit();
     assert_eq!(fit.message_title(), Some("Fit Error"));
     assert_eq!(fit.message(), Some("Error on Fit: Singular matrix"));
 }
