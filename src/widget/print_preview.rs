@@ -494,24 +494,38 @@ fn text_block_width(ctx: &egui::Context, text: &str) -> f32 {
         .fold(0.0, f32::max)
 }
 
-/// Stretch a laid-out line horizontally by `factor`.
-fn stretch_galley(galley: &mut Arc<egui::Galley>, factor: f32) {
+/// Scale a laid-out galley, glyph metrics included, by `factor` per axis.
+fn scale_galley(galley: &mut Arc<egui::Galley>, factor: Vec2) {
     let galley = Arc::make_mut(galley);
-    let stretch = |r: &mut Rect| {
-        r.min.x *= factor;
-        r.max.x *= factor;
+    let point = |p: &mut Pos2| *p = (p.to_vec2() * factor).to_pos2();
+    let rect = |r: &mut Rect| {
+        point(&mut r.min);
+        point(&mut r.max);
     };
     for placed in &mut galley.rows {
-        placed.pos.x *= factor;
+        point(&mut placed.pos);
         let row = Arc::make_mut(&mut placed.row);
-        row.size.x *= factor;
-        stretch(&mut row.visuals.mesh_bounds);
+        row.size = row.size * factor;
+        rect(&mut row.visuals.mesh_bounds);
         for v in &mut row.visuals.mesh.vertices {
-            v.pos.x *= factor;
+            point(&mut v.pos);
+        }
+        for glyph in &mut row.glyphs {
+            point(&mut glyph.pos);
+            glyph.advance_width *= factor.x;
+            for height in [
+                &mut glyph.line_height,
+                &mut glyph.font_ascent,
+                &mut glyph.font_height,
+                &mut glyph.font_face_ascent,
+                &mut glyph.font_face_height,
+            ] {
+                *height *= factor.y;
+            }
         }
     }
-    stretch(&mut galley.rect);
-    stretch(&mut galley.mesh_bounds);
+    rect(&mut galley.rect);
+    rect(&mut galley.mesh_bounds);
 }
 
 /// `QTextLine::ascent` of the 12 px font, in Qt's 26.6 fixed point. Qt scales
@@ -544,11 +558,11 @@ impl TextPlace {
         text: &str,
     ) -> (Vec2, Arc<egui::Galley>) {
         let scale = self.scale;
-        let font = text_font(
-            ctx,
-            // egui lays out no font below a pixel.
-            &egui::FontId::proportional((TEXT_PX * scale.y * view_scale).max(1.0)),
-        );
+        // egui lays out no font below a pixel: a smaller one is shrunk from
+        // that.
+        let px = TEXT_PX * scale.y * view_scale;
+        let font = text_font(ctx, &egui::FontId::proportional(px.max(1.0)));
+        let shrink = (px / px.max(1.0)).max(0.0);
         // Measured in the font laid out here, whose widths do not scale
         // exactly.
         let width = self.wrap_to.as_deref().map(|placed| {
@@ -571,9 +585,9 @@ impl TextPlace {
             row.pos.x = (width - row.size.x) * self.align;
         }
         edit.rect.max.x = edit.rect.min.x + width;
-        let stretch = scale.x / scale.y;
-        if (stretch - 1.0).abs() > 1e-3 {
-            stretch_galley(&mut galley, stretch);
+        let factor = vec2(scale.x / scale.y, 1.0) * shrink;
+        if (factor - Vec2::splat(1.0)).abs().max_elem() > 1e-3 {
+            scale_galley(&mut galley, factor);
         }
         let ascent = text_ascent(ctx) * scale.y * view_scale;
         let glyph = galley.rows.iter().find_map(|row| row.glyphs.first());
@@ -1801,6 +1815,36 @@ mod tests {
             h.output().platform_output.cursor_icon,
             egui::CursorIcon::Default
         );
+    }
+
+    /// A `QGraphicsTextItem` scales with its transform however small it gets.
+    #[test]
+    fn a_text_under_a_pixel_is_laid_out_at_its_size() {
+        let ctx = egui::Context::default();
+        ctx.run_ui(Default::default(), |_| {})
+            .textures_delta
+            .clear();
+        let place = TextPlace {
+            at: Pos2::ZERO,
+            scale: Vec2::splat(1.0),
+            align: 0.0,
+            wrap_to: None,
+        };
+        // Of a 1 px, a half and a quarter pixel font.
+        let [one, half, quarter] =
+            [1.0, 0.5, 0.25].map(|px| place.layout(&ctx, px / TEXT_PX, "Title\nsecond line"));
+        for (factor, (shift, galley)) in [(0.5, &half), (0.25, &quarter)] {
+            let near = |a: f32, b: f32| assert!((a - factor * b).abs() < 1e-3, "{a} of {b}");
+            near(galley.size().x, one.1.size().x);
+            near(galley.size().y, one.1.size().y);
+            near(galley.mesh_bounds.width(), one.1.mesh_bounds.width());
+            near(galley.mesh_bounds.height(), one.1.mesh_bounds.height());
+            let row = &galley.rows[1];
+            let of = &one.1.rows[1];
+            near(row.pos.y, of.pos.y);
+            near(row.glyphs[3].pos.x, of.glyphs[3].pos.x);
+            near(shift.y + row.glyphs[0].pos.y, one.0.y + of.glyphs[0].pos.y);
+        }
     }
 
     #[test]
