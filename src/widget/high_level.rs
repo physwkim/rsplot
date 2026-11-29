@@ -8891,7 +8891,11 @@ impl PlotWidget {
                     ui.scope(|ui| {
                         // `_DefaultImageProfileRoiEditor`: a `QHBoxLayout` of 6 px spacing.
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.label("W:").on_hover_text("Line width in pixels");
+                        let font = egui::TextStyle::Body.resolve(ui.style());
+                        let width =
+                            crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, "W:");
+                        crate::widget::form::label(ui, width, "W:")
+                            .on_hover_text("Line width in pixels");
                         let mut width = self.tool_checked.profile_width;
                         if ui
                             .add(egui::DragValue::new(&mut width).range(1..=1000))
