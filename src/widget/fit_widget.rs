@@ -632,6 +632,28 @@ fn table_cell_inset<R>(
     add(&mut cell)
 }
 
+/// Item text of a table cell, placed as Qt's item view does: a text box of
+/// `QFontMetrics::height` centred (rounding down) in the row, the glyphs
+/// starting `galley_shift` below its top.
+fn item_label(ui: &mut egui::Ui, text: &str) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), color);
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(galley.size().x, ui.available_height()),
+        egui::Sense::hover(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+    let height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+    let top = rect.top()
+        + ((rect.height() - height) / 2.0).floor()
+        + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+    ui.painter()
+        .galley(egui::pos2(rect.left(), top), galley, color);
+}
+
 /// One header row of a parameter table, then `end_row`.
 fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
     let strip = ui.painter().add(egui::Shape::Noop);
@@ -2476,7 +2498,7 @@ impl FitWidget {
                                     ui.label((i + 1).to_string());
                                 });
                                 cell(ui, 1, &mut |ui| {
-                                    ui.label(name);
+                                    item_label(ui, name);
                                 });
                                 match self.initial_params.as_mut() {
                                     Some(p0) if p0.len() == n => {
@@ -2514,10 +2536,10 @@ impl FitWidget {
                                     None => (0.0, 0.0),
                                 };
                                 cell(ui, 3, &mut |ui| {
-                                    ui.label(value_cell_text(value));
+                                    item_label(ui, &value_cell_text(value));
                                 });
                                 cell(ui, 4, &mut |ui| {
-                                    ui.label(format_g(sigma, 6, 3));
+                                    item_label(ui, &format_g(sigma, 6, 3));
                                 });
                                 if self.constraints.len() == n {
                                     add_requested |=
@@ -3120,6 +3142,36 @@ mod tests {
         let (g1, g2) = (b.x0 - a.x1, c.x0 - b.x1);
         assert!(g1 > 20.0, "gap between buttons: {g1}");
         assert!((g1 - g2).abs() < 1.0, "equal gaps: {g1} vs {g2}");
+    }
+
+    /// Qt centres item text as a `QFontMetrics::height` box rounded down in the
+    /// row, so silx's name, value and sigma cells sit 1 px above egui's
+    /// galley-centred label.
+    #[test]
+    fn item_text_is_placed_as_a_qt_text_box_in_the_row() {
+        let seen = std::rc::Rc::new(std::cell::Cell::new((0.0, 0.0)));
+        let out = seen.clone();
+        let _h = row_harness(move |ui| {
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let top = ui.cursor().min.y;
+            table_cell(ui, 1, ROW_HEIGHT, false, |c| item_label(c, "Height1"));
+            let want = top
+                + ((ROW_HEIGHT - crate::widget::qt_font_metrics::height(ui.ctx(), &font)) / 2.0)
+                    .floor()
+                + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+            let got = ui.ctx().graphics_mut(|g| {
+                g.entry(ui.layer_id())
+                    .all_entries()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(t) => Some(t.pos.y),
+                        _ => None,
+                    })
+                    .last()
+            });
+            out.set((got.unwrap_or(f32::NAN), want));
+        });
+        let (got, want) = seen.get();
+        assert_eq!(got, want);
     }
 
     /// Qt's item-view text margin: body text starts 3 px into its cell and
