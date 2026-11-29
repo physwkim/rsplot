@@ -640,16 +640,20 @@ impl ColorBarWidget {
         };
         match self.orientation {
             ColorBarOrientation::Vertical => {
-                // Right-aligned in their own rows (silx `AlignRight`).
+                // Right-aligned in their own rows (silx `AlignRight`), each a
+                // `QLabel` box flush with the bar (grid spacing 0): the max
+                // label's ends at the top, the min label's starts at the bottom.
+                let shift = crate::widget::qt_font_metrics::galley_shift(painter.ctx(), &font);
+                let line = crate::widget::qt_font_metrics::height(painter.ctx(), &font);
                 at_right(
                     bar_rect.right(),
-                    bar_rect.top(),
-                    Align2::LEFT_BOTTOM,
+                    bar_rect.top() - line + shift,
+                    Align2::LEFT_TOP,
                     max_text,
                 );
                 at_right(
                     bar_rect.right(),
-                    bar_rect.bottom(),
+                    bar_rect.bottom() + shift,
                     Align2::LEFT_TOP,
                     min_text,
                 );
@@ -1055,6 +1059,40 @@ mod tests {
             checked += 1;
         }
         assert_eq!(checked, 2);
+    }
+
+    /// silx `ColorScaleBar` rows 0 and 2 hold the `QLabel`s flush against the
+    /// scale widget (grid spacing 0): the max label's box ends at the bar's top
+    /// and the min label's starts at its bottom, and Qt puts a label's
+    /// baseline `ascent` below its box top (qlabel.cpp, `QStyle::drawItemText`).
+    #[test]
+    fn end_label_baselines_follow_qts_ascent_and_descent() {
+        let w = ColorBarWidget::new(Colormap::viridis(0.0, 1.0));
+        let column = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(COLORBAR_WIDTH, 300.0));
+        let ctx = egui::Context::default();
+        let mut out = None;
+        let mut qt = (0.0, 0.0);
+        for _ in 0..3 {
+            out = Some(ctx.run_headless(egui::RawInput::default(), |ui| {
+                w.show_column(ui, column);
+                qt = crate::widget::qt_font_metrics::font_metrics(ui.ctx(), &label_font(ui.ctx()));
+            }));
+        }
+        let bar = w.bar_rect(column.shrink(COLORBAR_MARGIN));
+        let baseline = |text: &str| {
+            out.as_ref()
+                .unwrap()
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == text => {
+                        Some(t.pos.y + t.galley.rows[0].glyphs[0].pos.y)
+                    }
+                    _ => None,
+                })
+        };
+        assert_eq!(baseline("1"), Some(bar.top() - qt.1), "max label");
+        assert_eq!(baseline("0"), Some(bar.bottom() + qt.0), "min label");
     }
 
     #[test]

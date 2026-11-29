@@ -7,7 +7,7 @@
 /// to a pixel on its own (Noto Sans: `round(1069 * ppem / 1000)` and
 /// `round(293 * ppem / 1000)` fit every size from 6 to 20 pt). egui keeps no
 /// descent, so they are read from the face.
-pub(crate) fn font_metrics(ctx: &egui::Context, font_id: &egui::FontId) -> (f32, f32) {
+pub fn font_metrics(ctx: &egui::Context, font_id: &egui::FontId) -> (f32, f32) {
     with_face(ctx, font_id, |face| {
         (
             (face.metrics.ascent * face.ppem).round(),
@@ -19,7 +19,7 @@ pub(crate) fn font_metrics(ctx: &egui::Context, font_id: &egui::FontId) -> (f32,
 
 /// `QFontMetrics::maxWidth` (`QFontEngineFT::maxCharWidth`): the face's `hhea`
 /// `advanceWidthMax` at the whole-pixel size, rounded to a pixel.
-pub(crate) fn max_width(ctx: &egui::Context, font_id: &egui::FontId) -> f32 {
+pub fn max_width(ctx: &egui::Context, font_id: &egui::FontId) -> f32 {
     with_face(ctx, font_id, |face| {
         (face.metrics.max_width * face.ppem).round()
     })
@@ -65,7 +65,7 @@ fn with_face<R>(
 
 /// `QFontMetrics::height`: the ascent plus the descent as `font_metrics`
 /// gives them.
-pub(crate) fn height(ctx: &egui::Context, font_id: &egui::FontId) -> f32 {
+pub fn height(ctx: &egui::Context, font_id: &egui::FontId) -> f32 {
     let (ascent, descent) = font_metrics(ctx, font_id);
     ascent + descent
 }
@@ -77,7 +77,7 @@ pub(crate) fn height(ctx: &egui::Context, font_id: &egui::FontId) -> f32 {
 /// adjustment rounded to it, and only the sum is `qRound`ed. That fits all
 /// five strings of the 6 to 20 pt sweep. egui snaps its glyph positions to
 /// whole pixels, so the shaping is redone here.
-pub(crate) fn horizontal_advance(ctx: &egui::Context, font_id: &egui::FontId, text: &str) -> f32 {
+pub fn horizontal_advance(ctx: &egui::Context, font_id: &egui::FontId, text: &str) -> f32 {
     q_round(natural_width(ctx, font_id, text).0)
 }
 
@@ -85,7 +85,7 @@ pub(crate) fn horizontal_advance(ctx: &egui::Context, font_id: &egui::FontId, te
 /// `QPushButton` and `QCheckBox` size their text with: the float advance, plus
 /// how far the last glyph's pixel bitmap reaches past its rounded advance,
 /// `ceil`ed. Fits all 70 rows of the 7 to 14 pt label probe.
-pub(crate) fn text_width(ctx: &egui::Context, font_id: &egui::FontId, text: &str) -> f32 {
+pub fn text_width(ctx: &egui::Context, font_id: &egui::FontId, text: &str) -> f32 {
     let (width, overhang) = natural_width(ctx, font_id, text);
     (width + overhang).ceil()
 }
@@ -169,7 +169,7 @@ fn shaped(face: &SizedFace<'_>, text: &str) -> Option<Shaped> {
 /// `font_id` at its whole ppem: the size Qt draws a text style at, and so
 /// the one every widget must draw with when it lays out by [`font_metrics`],
 /// [`height`] and [`text_width`], which are measured at that size.
-pub(crate) fn text_font(ctx: &egui::Context, font_id: &egui::FontId) -> egui::FontId {
+pub fn text_font(ctx: &egui::Context, font_id: &egui::FontId) -> egui::FontId {
     with_face(ctx, font_id, |face| {
         egui::FontId::new(face.egui_size, font_id.family.clone())
     })
@@ -211,14 +211,14 @@ fn face_metrics(font: &[u8], index: u32) -> Option<FaceMetrics> {
 /// baselines agree: Qt's rounded ascent less where egui puts the baseline
 /// in a bottom-aligned galley (`Painter::text`, `TextEdit`): its glyph offset,
 /// rounded to a pixel.
-pub(crate) fn galley_shift(ctx: &egui::Context, font_id: &egui::FontId) -> f32 {
+pub fn galley_shift(ctx: &egui::Context, font_id: &egui::FontId) -> f32 {
     shift_for(ctx, font_id, egui::Align::Max)
 }
 
 /// [`galley_shift`] for an `egui::Label` in a `Ui`, which centres its glyphs
 /// in the row (`Ui::text_valign`) and so puts the baseline up to a pixel
 /// lower than a bottom-aligned galley does.
-pub(crate) fn label_shift(ctx: &egui::Context, font_id: &egui::FontId) -> f32 {
+pub fn label_shift(ctx: &egui::Context, font_id: &egui::FontId) -> f32 {
     shift_for(ctx, font_id, egui::Align::Center)
 }
 

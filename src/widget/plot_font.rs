@@ -71,8 +71,11 @@ pub(crate) fn bold_font_id(ctx: &Context, size: f32) -> FontId {
     }
 }
 
+mod glyph_raster;
 mod hinted_extent;
 mod ink_edge;
+
+pub(crate) use glyph_raster::{GlyphImage, glyph_image};
 
 /// How silx rasterised a text: tick labels are mathtext (`$\mathdefault{..}$`,
 /// glyph extents unhinted), titles and axis labels plain text (hinted extents).
@@ -767,6 +770,62 @@ mod tests {
                 }
             }
             assert_eq!(&got, widths, "{letter}");
+        }
+    }
+
+    /// `rasterMathText` images made by matplotlib 3.11.2 at 101.6 dpi, 10 pt:
+    /// size, columns left of the ink, and the coverage summed along each row.
+    #[test]
+    fn glyph_images_match_matplotlibs_hinted_rasterisation() {
+        type Case = (Raster, &'static str, usize, usize, usize, &'static [u32]);
+        let cases: [Case; 3] = [
+            (
+                Raster::Plain,
+                "Image z=0",
+                77,
+                1,
+                16,
+                &[
+                    0, 13, 1236, 1278, 7843, 7297, 4223, 6247, 6359, 4264, 5390, 6770, 334, 662,
+                    827, 0,
+                ],
+            ),
+            (
+                Raster::Math,
+                "100",
+                27,
+                1,
+                14,
+                &[
+                    0, 0, 117, 2641, 2190, 1796, 1772, 1777, 1785, 1771, 1805, 2302, 2725, 0,
+                ],
+            ),
+            (
+                Raster::Math,
+                "0.5",
+                23,
+                0,
+                14,
+                &[
+                    0, 0, 208, 2207, 1123, 1078, 1860, 1294, 1079, 1070, 1158, 2123, 1784, 0,
+                ],
+            ),
+        ];
+        let em = 10.0 * 101.6 / 72.0;
+        for (raster, text, width, ink_x, height, sums) in cases {
+            let img = glyph_image(raster, text, em, 101.6).expect(text);
+            assert_eq!(
+                (img.width, img.height, img.ink_x),
+                (width, height, ink_x),
+                "{text}"
+            );
+            for (r, want) in sums.iter().enumerate() {
+                let got: u32 = img.coverage[r * img.width..(r + 1) * img.width]
+                    .iter()
+                    .map(|&v| u32::from(v))
+                    .sum();
+                assert!(got.abs_diff(*want) <= 60, "{text} row {r}: {got} vs {want}");
+            }
         }
     }
 }

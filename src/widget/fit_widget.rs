@@ -188,14 +188,16 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
     let bg = ui.visuals().panel_fill;
     let outline = egui::Stroke::new(1.0, icons::scaled(bg, 100, 140));
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let advance = qt_font_metrics::horizontal_advance(ui.ctx(), &font, title);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(title.to_owned(), font, ui.visuals().text_color());
+    let label = qt_font_metrics::text_width(ui.ctx(), &font, title);
+    let galley = ui.painter().layout_no_wrap(
+        title.to_owned(),
+        qt_font_metrics::text_font(ui.ctx(), &font),
+        ui.visuals().text_color(),
+    );
     let spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 0.0;
     let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(advance + 24.0, 28.0), egui::Sense::click());
+        ui.allocate_exact_size(egui::vec2(label + 24.0, 28.0), egui::Sense::click());
     // The pane's outline starts on the tab's base row.
     ui.add_space(-1.0);
     ui.spacing_mut().item_spacing.y = spacing;
@@ -651,9 +653,11 @@ fn table_cell_inset<R>(
 fn item_label(ui: &mut egui::Ui, text: &str) {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let color = ui.visuals().text_color();
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), font.clone(), color);
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        crate::widget::qt_font_metrics::text_font(ui.ctx(), &font),
+        color,
+    );
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(galley.size().x, ui.available_height()),
         egui::Sense::hover(),
@@ -685,7 +689,7 @@ fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
             let cell = ui.max_rect();
             let galley = ui.painter().layout_no_wrap(
                 label.to_owned(),
-                egui::TextStyle::Body.resolve(ui.style()),
+                qt_font_metrics::text_font(ui.ctx(), &egui::TextStyle::Body.resolve(ui.style())),
                 ui.visuals().text_color(),
             );
             let text = egui::Rect::from_center_size(cell.center(), galley.size());
@@ -2932,8 +2936,8 @@ mod tests {
     }
 
     /// The fit widget's disabled "Estimate" button (no data) takes Fusion's
-    /// disabled palette, not egui's fade: its outline is the unfaded 171, not
-    /// the faded 205.
+    /// disabled palette, not egui's fade: its outline is Fusion's
+    /// `lighter(115)` 196 (qfusionstyle.cpp:768), not the faded 205.
     #[test]
     fn a_disabled_fit_button_is_drawn_at_full_opacity() {
         use egui_kittest::kittest::{NodeT, Queryable};
@@ -2962,7 +2966,7 @@ mod tests {
         let a = i32::from(raw[i + 3]);
         let outline = (i32::from(raw[i]) * a + 239 * (255 - a)) / 255;
         assert!(
-            (169..=173).contains(&outline),
+            (195..=197).contains(&outline),
             "{outline} at {x},{y} in {r:?}"
         );
     }
@@ -3162,6 +3166,26 @@ mod tests {
                 let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
                 host.borrow_mut().ui(&mut client);
             });
+        // silx's capture is Noto Sans at 9 pt (12 px), whose 17 px font height
+        // makes the line edits 25 px; egui's own default font is 14 px high.
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+            eprintln!("Noto Sans is not installed; skipped");
+            return;
+        };
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data
+            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        defs.families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "noto".into());
+        h.ctx.set_fonts(defs);
+        h.ctx.all_styles_mut(|s| {
+            for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
+                s.text_styles
+                    .insert(style, egui::FontId::proportional(12.0));
+            }
+        });
         h.run();
         let status = h.get_by_label("Status:").rect().center().y;
         let dismiss = h.get_by_label("Dismiss").rect();
@@ -3288,7 +3312,7 @@ mod tests {
     }
 
     /// silx `FitConfigWidget` Function and Background are `QComboBox`es, drawn
-    /// by Fusion 25 px tall.
+    /// by Fusion F + 8 px tall (25 px for Noto Sans 12 px, whose F is 17).
     #[test]
     fn function_and_background_are_fusion_combos() {
         use egui_kittest::kittest::{NodeT, Queryable};
@@ -3305,7 +3329,9 @@ mod tests {
                 r.y1 - r.y0
             })
             .collect();
-        assert_eq!(heights, [25.0, 25.0]);
+        let font = egui::TextStyle::Button.resolve(&h.ctx.global_style());
+        let f = f64::from(qt_font_metrics::height(&h.ctx, &font));
+        assert_eq!(heights, [f + 8.0, f + 8.0]);
     }
 
     /// silx's Configure, Estimate, Start Fit and Dismiss are `QPushButton`s:
@@ -3447,6 +3473,62 @@ mod tests {
             .collect();
         assert!(outlined.iter().any(|r| r.height() == 28.0), "{outlined:?}");
         assert!(outlined.iter().any(|r| r.width() > 100.0), "{outlined:?}");
+    }
+
+    /// `QTabBar::tabSizeHint` (`qtabbar.cpp:1632`): `fm.size(TextShowMnemonic,
+    /// text).width()` (the label width) plus `PM_TabBarTabHSpace` 24, so
+    /// silx's "Fit" tab is 39 px wide at Noto Sans 12 px, not advance + 24.
+    #[test]
+    fn the_fit_tab_is_the_label_width_plus_24() {
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+            eprintln!("Noto Sans is not installed; skipped");
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data
+            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        defs.families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "noto".into());
+        ctx.set_fonts(defs);
+        ctx.all_styles_mut(|s| {
+            s.text_styles
+                .insert(egui::TextStyle::Button, egui::FontId::proportional(12.0));
+        });
+        ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(300.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let mut width = 0.0;
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                parameters_tab(ui, "Fit", |ui| {
+                    ui.label("x");
+                });
+            });
+            out.textures_delta.clear();
+            let outline = egui::Color32::from_gray(171);
+            width = out
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Rect(r)
+                        if r.stroke.color == outline && r.rect.height() == 28.0 =>
+                    {
+                        Some(r.rect.width())
+                    }
+                    _ => None,
+                })
+                .next()
+                .unwrap_or(0.0);
+        }
+        assert_eq!(width, 39.0);
     }
 
     /// silx `BgConfigureButton` is never disabled, whatever the background.
@@ -3719,41 +3801,46 @@ mod tests {
             }
         }
         shapes.iter().for_each(|s| walk(s, &mut meshes, &mut lines));
-        let near = |c: egui::Color32, v: u8| c.r().abs_diff(v) <= 2;
-        let ends = |m: &egui::Mesh| {
-            let b = m.calc_bounds();
-            let at = |y: f32| {
-                m.vertices
-                    .iter()
-                    .find(|v| (v.pos.y - y).abs() < 0.01)
-                    .map(|v| v.color)
-                    .unwrap()
-            };
-            (at(b.min.y), at(b.max.y), b)
-        };
-        let count = |top: u8, bottom: u8, wide: bool| {
-            meshes
-                .iter()
-                .map(|m| ends(m))
-                .filter(|(t, b, r)| {
-                    (r.width() > 100.0) == wide && near(*t, top) && near(*b, bottom)
+        // The sections are Qt's exact pixel grids, merged into rectangles:
+        // read one column of quads at `x`, top to bottom.
+        let column = |mesh: &egui::Mesh, x: f32| -> Vec<(f32, u8)> {
+            let mut c: Vec<(f32, u8)> = mesh
+                .vertices
+                .chunks(4)
+                .filter(|q| q[0].pos.x <= x && x < q[1].pos.x)
+                .flat_map(|q| {
+                    let (top, bottom) = (q[0].pos.y, q[2].pos.y);
+                    (top as i32..bottom as i32).map(move |y| (y as f32, q[0].color.r()))
                 })
-                .count()
+                .collect();
+            c.sort_by(|a, b| a.0.total_cmp(&b.0));
+            c
         };
-        assert_eq!(count(251, 236, true), 1, "the header gradient");
-        assert_eq!(count(210, 199, false), TABLE_COLUMNS.len(), "separators");
-        assert!(
-            lines
-                .iter()
-                .any(|(p, s)| near(s.color, 171) && p[0].y == p[1].y && p[1].x - p[0].x > 100.0),
+        let header = meshes
+            .iter()
+            .filter(|m| m.calc_bounds().width() > 100.0)
+            .max_by(|a, b| a.calc_bounds().width().total_cmp(&b.calc_bounds().width()))
+            .expect("the header grid");
+        let b = header.calc_bounds();
+        let col = column(header, b.min.x + 3.0);
+        assert_eq!(col.first().map(|c| c.1), Some(251), "{col:?}");
+        assert_eq!(
+            col.last().map(|c| c.1),
+            Some(171),
             "the line below the header"
         );
-        let row = meshes
+        assert!(col.windows(2).all(|w| w[0].1 >= w[1].1), "{col:?}");
+        let rows: Vec<_> = meshes
             .iter()
-            .map(|m| ends(m))
-            .filter(|(t, b, r)| near(*t, 250) && near(*b, 233) && r.width() < 30.0)
-            .count();
-        assert_eq!(row, 1, "the row-number section");
+            .filter(|m| {
+                let r = m.calc_bounds();
+                r.width() < 30.0 && r.min.y >= b.max.y
+            })
+            .collect();
+        assert_eq!(rows.len(), 1, "the row-number section");
+        let col = column(rows[0], 3.0);
+        assert_eq!(col.first().map(|c| c.1), Some(251), "{col:?}");
+        assert_eq!(col.last().map(|c| c.1), Some(171), "{col:?}");
     }
 
     /// silx's FitWidget has no explicit size: its layout hint is the 407 px
