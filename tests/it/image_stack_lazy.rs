@@ -445,6 +445,38 @@ fn the_url_table_fills_the_height_of_its_dock() {
     assert!(lowest > 300.0, "the rows stop at y={lowest}");
 }
 
+/// silx `UrlList`: an editable list removes a row from its right-click menu or
+/// with the Delete key; a read-only one has neither.
+#[test]
+fn an_editable_url_row_is_removed_from_its_menu_or_the_delete_key() {
+    let sources = ["alpha", "beta", "gamma"].map(str::to_string).to_vec();
+    let (app, mut harness) = harness_lazy(Arc::new(PerSourceLoader::default()), sources);
+    harness.step();
+    harness.get_by_label("beta").click_secondary();
+    harness.run_steps(2);
+    assert_eq!(app.borrow().current(), 1, "a right click selects the row");
+    assert!(harness.query_by_label_contains("Remove").is_none());
+    harness.key_press(egui::Key::Delete);
+    harness.run_steps(2);
+    assert_eq!(app.borrow().len(), 3);
+
+    app.borrow_mut().set_urls_editable(true);
+    harness.run_steps(2);
+    harness.get_by_label("beta").click_secondary();
+    harness.run_steps(2);
+    harness
+        .get_by(|n| n.label().is_some_and(|l| l.starts_with("Remove")))
+        .click();
+    harness.run_steps(2);
+    assert_eq!(app.borrow().sources(), ["alpha", "gamma"]);
+
+    harness.get_by_label("gamma").click();
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Delete);
+    harness.run_steps(2);
+    assert_eq!(app.borrow().sources(), ["alpha"]);
+}
+
 /// silx `ImageStack` docks the URL table on the right and the slider at the
 /// bottom of the plot (central widget).
 #[test]

@@ -1629,8 +1629,29 @@ impl ImageStack {
                             to_remove = Some(index);
                         }
                         let label = self.row_label(index);
-                        if ui.selectable_label(index == current, label).clicked() {
+                        let row = ui.selectable_label(index == current, label);
+                        // A Qt item view selects on either button and takes
+                        // the focus its `Delete` shortcut needs.
+                        if row.clicked() || row.secondary_clicked() {
+                            row.request_focus();
                             self.nav.set_current(index);
+                        }
+                        if lazy && self.urls_editable {
+                            // silx `UrlList._removeAction`.
+                            row.context_menu(|ui| {
+                                let remove = egui::Button::new("Remove").shortcut_text("Del");
+                                if ui.add(remove).clicked() {
+                                    to_remove = Some(index);
+                                    ui.close();
+                                }
+                            });
+                            if row.has_focus()
+                                && ui.input_mut(|i| {
+                                    i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
+                                })
+                            {
+                                to_remove = Some(index);
+                            }
                         }
                     });
                 }
