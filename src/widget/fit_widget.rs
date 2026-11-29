@@ -68,7 +68,7 @@ fn config_rows(
     ui: &mut egui::Ui,
     choice: &mut FitModelChoice,
     background: &mut Background,
-    weight_flag: &mut bool,
+    weight_box: &mut bool,
 ) -> (bool, bool, bool) {
     let mut activated = false;
     // The checkbox spans both rows (`addWidget(.., 0, 3, 2, 1)`), so it sits
@@ -136,7 +136,7 @@ fn config_rows(
         ui.allocate_ui_with_layout(
             egui::vec2(0.0, grid.response.rect.height()),
             egui::Layout::left_to_right(egui::Align::Center),
-            |ui| weight_checkbox(ui, weight_flag),
+            |ui| weight_checkbox(ui, weight_box),
         );
         let (function, bg) = grid.inner;
         (function, bg, activated)
@@ -1850,6 +1850,9 @@ pub struct FitWidget {
     yscaling: f64,
     /// silx `WeightFlag`: weight the fit.
     weight_flag: bool,
+    /// silx `WeightCheckBox`: unchecked until clicked, and no setter or data
+    /// moves it; a click writes its state to `weight_flag`.
+    weight_box: bool,
     /// Per-sample uncertainties of `y_data` (silx `sigmay0`), the weights in
     /// place of `sqrt(y)`.
     sigma_data: Option<Vec<f64>>,
@@ -1891,6 +1894,7 @@ impl FitWidget {
             fit_flags: FitConstraintFlags::default(),
             yscaling: 1.0,
             weight_flag: false,
+            weight_box: false,
             sigma_data: None,
         }
     }
@@ -1901,7 +1905,7 @@ impl FitWidget {
     }
 
     /// Weight the fit by the data's `sigma`, or `sqrt(y)` without one (silx
-    /// `WeightFlag`).
+    /// `configure(WeightFlag=)`, which leaves the "Weighted fit" box as is).
     pub fn set_weight_flag(&mut self, flag: bool) {
         self.weight_flag = flag;
     }
@@ -2613,10 +2617,14 @@ impl FitWidget {
         ui.spacing_mut().item_spacing.y = FORM_ROW_SPACING;
         let mut choice = self.selected_choice;
         let mut background = self.background;
-        let mut weight = self.weight_flag;
+        let mut weight = self.weight_box;
         let (configure_function, configure_background, activated) =
             config_rows(ui, &mut choice, &mut background, &mut weight);
-        self.weight_flag = weight;
+        // silx `stateChanged` (FitWidget.py:220).
+        if weight != self.weight_box {
+            self.weight_box = weight;
+            self.weight_flag = weight;
+        }
         self.set_selected_choice(choice);
         // silx connects the combos' `textActivated` (FitWidgets.py:226-227),
         // so re-picking the current entry starts over too.
@@ -5102,12 +5110,14 @@ mod tests {
         assert!(fit.borrow().fit_curve().is_some());
     }
 
-    /// silx `setData(sigmay=..)` turns `WeightFlag` on (fitmanager.py:788),
-    /// and unchecking "Weighted fit" drops the weights, the given ones too
-    /// (:826-830).
+    /// silx `setData(sigmay=..)` turns `WeightFlag` on (fitmanager.py:788)
+    /// and leaves "Weighted fit" as it was (FitWidget.py:216-220); only a
+    /// click moves the box and the flag together (:665-674), so unchecking it
+    /// drops the given weights too (fitmanager.py:826-830).
     #[test]
-    fn unchecking_weighted_fit_drops_the_given_sigma() {
-        use egui_kittest::kittest::Queryable;
+    fn weighted_fit_box_follows_clicks_not_the_given_sigma() {
+        use egui::accesskit::Toggled;
+        use egui_kittest::kittest::{NodeT, Queryable};
         let fitted = |fit: &FitWidget| fit.iterative_result().unwrap().fit.parameters.clone();
         // A shoulder no single Gaussian follows, so the weights move the fit.
         let x: Vec<f64> = (0..100).map(f64::from).collect();
@@ -5136,8 +5146,19 @@ mod tests {
             .with_size(egui::vec2(430.0, 393.0))
             .build_ui(move |ui| host.borrow_mut().ui(ui));
         h.run();
+        let state = |h: &egui_kittest::Harness| {
+            let node = h.get_by_label("Weighted fit");
+            node.accesskit_node().toggled()
+        };
+        assert_eq!(state(&h), Some(Toggled::False));
         h.get_by_label("Weighted fit").click();
         h.run();
+        assert_eq!(state(&h), Some(Toggled::True));
+        assert!(fit.borrow().weight_flag());
+        h.get_by_label("Weighted fit").click();
+        h.run();
+        assert_eq!(state(&h), Some(Toggled::False));
+        assert!(!fit.borrow().weight_flag());
         h.get_by_label("Estimate").click();
         h.run();
         h.get_by_label("Start Fit").click();
