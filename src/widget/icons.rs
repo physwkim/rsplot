@@ -441,11 +441,11 @@ fn paint_gradient_frame(ui: &Ui, rect: Rect, top: Color32, bottom: Color32, outl
     );
 }
 
-/// A `QLabel` of `text`: its size hint is Qt's `horizontalAdvance` of the
+/// A `QLabel` of `text`: its size hint is Qt's `boundingRect` width of the
 /// text, which egui's galley width does not reproduce.
 pub(crate) fn qt_label(ui: &mut Ui, text: &str) -> egui::Response {
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let width = crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, text);
+    let width = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text);
     let color = fusion_text_color(ui, ui.is_enabled());
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     let (rect, response) =
@@ -498,7 +498,7 @@ pub(crate) fn push_button_sized(
     } else {
         0.0
     };
-    let advance = crate::widget::qt_font_metrics::horizontal_advance(
+    let advance = crate::widget::qt_font_metrics::text_width(
         ui.ctx(),
         &egui::TextStyle::Button.resolve(ui.style()),
         text,
@@ -540,7 +540,7 @@ pub(crate) fn push_button_sized(
                 paint_gradient_frame(ui, rect, top, bottom, outline);
             }
         }
-        let x = rect.center().x - content / 2.0;
+        let x = rect.min.x + ((rect.width() - content) / 2.0).floor();
         if let Some(name) = icon {
             let mode = if enabled {
                 IconMode::Normal
@@ -1137,7 +1137,7 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
     let font = egui::TextStyle::Body.resolve(ui.style());
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     let height = galley.size().y.max(BOX);
-    let advance = crate::widget::qt_font_metrics::horizontal_advance(
+    let advance = crate::widget::qt_font_metrics::text_width(
         ui.ctx(),
         &egui::TextStyle::Body.resolve(ui.style()),
         text,
@@ -1295,17 +1295,86 @@ const SCROLL_BAR: f32 = 14.0;
 /// Pixels a click on a scroll bar's end button scrolls (Qt `singleStep`).
 const SCROLL_STEP: f32 = 20.0;
 
+/// The horizontal scrolling of a `QTableView` (`ScrollPerItem`): the bar's
+/// unit is a column, its page the number of columns that fit the viewport
+/// counted from the last one, and an offset always starts a column
+/// (`QTableView::updateGeometries`). A thumb is `page / (range + page)` long,
+/// not the pixel share a `QScrollArea` has.
+struct ColumnScroll<'a> {
+    /// The scrolled columns' widths, without the row header.
+    widths: &'a [f32],
+    /// The row header's width: it stands in front of column 0 in the content
+    /// but is not part of Qt's viewport.
+    header: f32,
+    page: usize,
+}
+
+impl<'a> ColumnScroll<'a> {
+    /// `columns` is the row header's width followed by the columns' widths.
+    fn new(columns: &'a [f32], view: f32) -> Self {
+        let (header, widths) = columns
+            .split_first()
+            .map_or((0.0, columns), |(h, w)| (*h, w));
+        let mut taken = 0.0;
+        let page = widths
+            .iter()
+            .rev()
+            .take_while(|w| {
+                taken += **w;
+                taken <= view - header
+            })
+            .count();
+        Self {
+            widths,
+            header,
+            page: page.max(1),
+        }
+    }
+
+    /// The column an offset of `px` starts at.
+    fn first_at(&self, px: f32) -> usize {
+        (0..self.widths.len())
+            .rev()
+            .find(|c| self.offset_of(*c) <= px + 0.5)
+            .unwrap_or(0)
+    }
+
+    /// The offset that puts `column` at the viewport's left edge.
+    fn offset_of(&self, column: usize) -> f32 {
+        if column == 0 {
+            return 0.0;
+        }
+        self.header
+            + self.widths[..column.min(self.widths.len())]
+                .iter()
+                .sum::<f32>()
+    }
+
+    /// `scroll_bar`'s `(offset, max, view, content)` in columns.
+    fn bar(&self, first: usize) -> (f32, f32, f32, f32) {
+        let max = self.widths.len().saturating_sub(self.page);
+        (
+            first as f32,
+            max as f32,
+            self.page as f32,
+            (max + self.page) as f32,
+        )
+    }
+}
+
 /// A scroll area of `size` framed as a `QAbstractScrollArea` under Fusion
 /// (measured over window 239): a 184 frame, each bar shown only when the
 /// content overflows (`ScrollBarAsNeeded`), 14 px thick with an arrow button
 /// at both ends, a 230 groove and a 254 to 242 gradient handle. A bar that
 /// appears narrows the other axis' viewport, so the need is judged against
 /// that. Content is only measured after it is laid out, so a bar follows an
-/// overflow one frame late.
+/// overflow one frame late. `columns` (the row header's width, then the
+/// columns') makes the horizontal bar scroll per column as a `QTableView`.
 pub(crate) fn fusion_scroll_area<R>(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     size: egui::Vec2,
+    columns: Option<&[f32]>,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> R {
     let (outer, _) = ui.allocate_exact_size(size, egui::Sense::hover());
@@ -1349,25 +1418,33 @@ pub(crate) fn fusion_scroll_area<R>(
     );
     let view = out.inner_rect.size();
     if show_h {
-        offset.x = scroll_bar(
-            ui,
-            horizontal,
-            true,
-            offset.x,
-            max.x,
-            view.x,
-            out.content_size.x,
-        );
+        offset.x = match columns {
+            None => scroll_bar(
+                ui,
+                horizontal,
+                true,
+                (offset.x, max.x, view.x, out.content_size.x),
+                SCROLL_STEP,
+            ),
+            Some(widths) => {
+                let per_column = ColumnScroll::new(widths, view.x);
+                let first = per_column.first_at(offset.x);
+                let moved = scroll_bar(ui, horizontal, true, per_column.bar(first), 1.0);
+                if moved == first as f32 {
+                    offset.x
+                } else {
+                    per_column.offset_of(moved.round() as usize)
+                }
+            }
+        };
     }
     if show_v {
         offset.y = scroll_bar(
             ui,
             vertical,
             false,
-            offset.y,
-            max.y,
-            view.y,
-            out.content_size.y,
+            (offset.y, max.y, view.y, out.content_size.y),
+            SCROLL_STEP,
         );
     }
     if offset != out.state.offset {
@@ -1404,15 +1481,15 @@ fn bars_needed(content: egui::Vec2, frame: egui::Vec2) -> (bool, bool) {
 
 /// One Fusion scroll bar in `bar`; returns the offset after this frame's
 /// clicks and drags. `max` is the largest offset, `view` and `content` the
-/// viewport and content lengths along the bar.
+/// viewport and content lengths along the bar, `step` what an end button
+/// scrolls; all in the bar's own unit (pixels, or columns for a
+/// [`ColumnScroll`]).
 fn scroll_bar(
     ui: &mut Ui,
     bar: Rect,
     horizontal: bool,
-    offset: f32,
-    max: f32,
-    view: f32,
-    content: f32,
+    (offset, max, view, content): (f32, f32, f32, f32),
+    step: f32,
 ) -> f32 {
     let along = |v: egui::Vec2| if horizontal { v.x } else { v.y };
     let span = |from: f32, to: f32| {
@@ -1446,13 +1523,16 @@ fn scroll_bar(
         });
     });
     let handle_len = if max > 0.0 {
-        (track_len * view / content).clamp(SCROLL_BAR.min(track_len), track_len)
+        // `QCommonStyle::subControlRect`: an integer division.
+        (track_len * view / content)
+            .floor()
+            .clamp(SCROLL_BAR.min(track_len), track_len)
     } else {
         0.0
     };
     let travel = track_len - handle_len;
     let handle_at = if max > 0.0 {
-        offset / max * travel
+        (offset / max * travel).round()
     } else {
         0.0
     };
@@ -1478,7 +1558,7 @@ fn scroll_bar(
         let rect = span(from, to);
         let r = ui.interact(rect, id.with(from.to_bits()), egui::Sense::click());
         if r.clicked() && max > 0.0 {
-            offset += dir * SCROLL_STEP;
+            offset += dir * step;
         }
         let painter = ui.painter();
         // The side next to the area frame (bottom of a horizontal bar, right
@@ -1738,7 +1818,7 @@ mod tests {
             }
             let advance = |style| {
                 let font = egui::TextStyle::resolve(&style, ui.style());
-                crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, text)
+                crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text)
             };
             advances = (
                 advance(egui::TextStyle::Body),
@@ -1749,7 +1829,8 @@ mod tests {
         (width, advances.0, advances.1)
     }
 
-    const CAPTIONS: [&str; 6] = [
+    const CAPTIONS: [&str; 7] = [
+        "AV",
         "Background",
         "Reduced chisq:",
         "Status:",
@@ -1759,15 +1840,69 @@ mod tests {
     ];
 
     #[test]
-    fn a_qt_label_is_as_wide_as_its_horizontal_advance() {
+    fn a_qt_label_is_as_wide_as_its_bounding_rect_rounded_up() {
+        let mut differs = false;
         for text in CAPTIONS {
-            let (width, body, _) = text_widths(text, qt_label);
-            assert_eq!(width, body, "{text}");
+            let (width, _, _) = text_widths(text, qt_label);
+            let ctx = Context::default();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 200.0))),
+                ..Default::default()
+            };
+            let mut bound = 0.0;
+            let mut body = 0.0;
+            let mut out = ctx.run_ui(input, |ui| {
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                bound = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text);
+                body = crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, text);
+            });
+            out.textures_delta.clear();
+            assert_eq!(width, bound, "{text}");
+            differs |= bound != body;
         }
+        assert!(
+            differs,
+            "no caption tells boundingRect from horizontalAdvance"
+        );
+    }
+
+    /// Qt centres a button's text in whole pixels (integer division), so the
+    /// text starts at a whole offset from the frame even when the leftover
+    /// width is odd.
+    #[test]
+    fn push_button_text_starts_on_a_whole_pixel_of_the_frame() {
+        let mut odd = false;
+        for text in ["Estimate", "Dismiss", "Start Fit", "Configure"] {
+            let ctx = Context::default();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 200.0))),
+                ..Default::default()
+            };
+            let mut frame_left = 0.0;
+            let mut content = 0.0;
+            let mut out = ctx.run_ui(input, |ui| {
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                content = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text);
+                frame_left = push_button(ui, text, None, false, false).rect.min.x;
+            });
+            out.textures_delta.clear();
+            let text_x = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.pos.x),
+                    _ => None,
+                })
+                .expect("button text");
+            let left = text_x - frame_left;
+            assert_eq!(left, left.floor(), "{text}");
+            odd |= (push_button_width(content) - content) % 2.0 != 0.0;
+        }
+        assert!(odd, "no caption leaves an odd margin");
     }
 
     #[test]
-    fn a_push_button_is_its_horizontal_advance_plus_14_but_at_least_80() {
+    fn a_push_button_is_its_bounding_width_plus_14_but_at_least_80() {
         for text in CAPTIONS {
             let (width, _, button) =
                 text_widths(text, |ui, t| push_button(ui, t, None, false, false));
@@ -1776,7 +1911,7 @@ mod tests {
     }
 
     #[test]
-    fn a_checkbox_is_box_gap_and_horizontal_advance() {
+    fn a_checkbox_is_box_gap_and_bounding_width() {
         for text in CAPTIONS {
             let (width, body, _) = text_widths(text, |ui, t| fusion_checkbox(ui, &mut false, t));
             assert_eq!(width, 14.0 + 6.0 + body, "{text}");
@@ -2114,7 +2249,7 @@ mod tests {
         let mut h = egui_kittest::Harness::builder()
             .with_size(vec2(200.0, 100.0))
             .build_ui(move |ui| {
-                fusion_scroll_area(ui, "area", vec2(150.0, 60.0), |ui| {
+                fusion_scroll_area(ui, "area", vec2(150.0, 60.0), None, |ui| {
                     ui.allocate_space(vec2(600.0, 20.0));
                     seen.set(ui.min_rect().min.x);
                 });
@@ -2155,7 +2290,7 @@ mod tests {
             .build_ui(|ui| {
                 ui.ctx()
                     .set_visuals(crate::widget::palette::fusion_visuals());
-                fusion_scroll_area(ui, "area", vec2(150.0, 60.0), |ui| {
+                fusion_scroll_area(ui, "area", vec2(150.0, 60.0), None, |ui| {
                     ui.allocate_space(vec2(600.0, 20.0));
                 });
             });
@@ -2192,6 +2327,59 @@ mod tests {
         assert_eq!((rows, depth), (8, 4));
     }
 
+    /// silx's fit table (11 px row header, then 69 69 100 41 100 78 108 px
+    /// columns) in a 393 px viewport: four columns fit from the right, so the
+    /// bar scrolls 3 columns and its thumb is 4/7 of the track.
+    #[test]
+    fn a_table_scrolls_per_column_with_a_page_of_the_columns_that_fit() {
+        let widths = [11.0, 69.0, 69.0, 100.0, 41.0, 100.0, 78.0, 108.0];
+        let scroll = ColumnScroll::new(&widths, 393.0);
+        assert_eq!(scroll.bar(0), (0.0, 3.0, 4.0, 7.0));
+        assert_eq!(scroll.first_at(scroll.offset_of(2)), 2);
+        assert_eq!(scroll.offset_of(1), 11.0 + 69.0);
+        assert_eq!(scroll.first_at(0.0), 0);
+    }
+
+    /// The thumb of a per-column bar is `page / (range + page)` of the track.
+    #[test]
+    fn a_per_column_scroll_bar_draws_a_thumb_of_page_over_count() {
+        let widths = [11.0, 69.0, 69.0, 100.0, 41.0, 100.0, 78.0, 108.0];
+        let ctx = Context::default();
+        let mut vis = egui::Visuals::light();
+        vis.panel_fill = Color32::from_gray(239);
+        ctx.set_visuals(vis);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(500.0, 200.0))),
+            ..Default::default()
+        };
+        let mut thumb = 0.0;
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                fusion_scroll_area(ui, "t", vec2(405.0, 100.0), Some(&widths), |ui| {
+                    ui.allocate_space(vec2(widths.iter().sum(), 20.0));
+                });
+            });
+            out.textures_delta.clear();
+            thumb = out
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Rect(r)
+                        if r.stroke.color == scaled(Color32::from_gray(239), 184, 239)
+                            && r.rect.height() == SCROLL_BAR =>
+                    {
+                        Some(r.rect.width())
+                    }
+                    _ => None,
+                })
+                .next()
+                .unwrap_or(0.0);
+        }
+        // Track: 403 px frame less two 14 px buttons.
+        let track = 403.0 - 28.0;
+        assert_eq!(thumb, (track * 4.0 / 7.0_f32).floor(), "{thumb}");
+    }
+
     /// Qt's `ScrollBarAsNeeded`: no bar for content that fits, and only the
     /// bar of the axis that overflows.
     #[test]
@@ -2202,7 +2390,7 @@ mod tests {
             let mut h = egui_kittest::Harness::builder()
                 .with_size(vec2(200.0, 100.0))
                 .build_ui(move |ui| {
-                    fusion_scroll_area(ui, "area", vec2(150.0, 60.0), |ui| {
+                    fusion_scroll_area(ui, "area", vec2(150.0, 60.0), None, |ui| {
                         ui.allocate_space(content);
                     });
                 });
