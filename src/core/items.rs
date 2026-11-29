@@ -169,14 +169,41 @@ pub enum Symbol {
     Heart,
 }
 
-/// rsplot's one screen DPI: logical pixels per inch. silx reads the physical
-/// DPI (times the device pixel ratio); rsplot has none, so sizes in points
-/// (`size / 72 * dpi`) and the tick count (`1.3 * length / dpi`) both use 96.
-pub(crate) const LOGICAL_DPI: f32 = 96.0;
+static DOTS_PER_INCH: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(DEFAULT_DOTS_PER_INCH.to_bits());
+
+/// silx's fallback when there is no screen (`OpenGLWidget.getDotsPerInch`,
+/// `96 * devicePixelRatio`), in logical pixels.
+const DEFAULT_DOTS_PER_INCH: f32 = 96.0;
+
+/// Set the plot DPI: the logical pixels (egui points) per inch of the screen
+/// the plots are shown on. silx reads it from the screen's
+/// `physicalDotsPerInch` (`OpenGLWidget.py:354`), and sizes in points
+/// (`size / 72 * dpi`: text, line widths, symbols) and the tick count
+/// (`1.3 * length / dpi`) both follow it. egui cannot see a monitor's
+/// physical size, so the host sets it; the default is 96. As silx, a value
+/// below 55 is taken as 72 and one above 1000 as 96. For a screen of
+/// `width_px` over `width_mm`, pass `width_px / (width_mm / 25.4)` divided by
+/// `pixels_per_point`.
+pub fn set_dots_per_inch(dpi: f32) {
+    let dpi = if dpi < 55.0 {
+        72.0
+    } else if dpi > 1000.0 {
+        96.0
+    } else {
+        dpi
+    };
+    DOTS_PER_INCH.store(dpi.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The plot DPI set by [`set_dots_per_inch`] (96 until it is called).
+pub fn dots_per_inch() -> f32 {
+    f32::from_bits(DOTS_PER_INCH.load(std::sync::atomic::Ordering::Relaxed))
+}
 
 /// Convert a size in points to logical pixels (silx `size / 72 * dpi`).
 pub(crate) fn points_to_px(points: f32) -> f32 {
-    points / 72.0 * LOGICAL_DPI
+    points / 72.0 * dots_per_inch()
 }
 
 impl Symbol {
@@ -961,6 +988,20 @@ mod tests {
     #[test]
     fn points_to_px_is_96_dpi() {
         assert_eq!(points_to_px(72.0), 96.0);
+    }
+
+    /// silx `getDotsPerInch`: the screen's DPI, 72 below 55 and 96 above 1000;
+    /// text, line widths and symbols (`points_to_px`) follow it.
+    #[test]
+    fn points_to_px_follows_the_set_dots_per_inch() {
+        set_dots_per_inch(101.6);
+        assert_eq!(points_to_px(72.0), 101.6);
+        assert_eq!(crate::widget::plot_font::text_px(), 10.0 / 72.0 * 101.6);
+        set_dots_per_inch(54.0);
+        assert_eq!(dots_per_inch(), 72.0);
+        set_dots_per_inch(1001.0);
+        assert_eq!(dots_per_inch(), 96.0);
+        set_dots_per_inch(96.0);
     }
 
     #[test]
