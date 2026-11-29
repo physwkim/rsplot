@@ -16425,7 +16425,7 @@ fn draw_scatter_profile_overlay(
     let t = plot.t;
     if let Some(item) = item {
         let shapes = scatter_slice_area_shapes(item, kind, geometry, color);
-        crate::widget::chrome::draw_shapes(painter, t, &shapes, true);
+        crate::widget::chrome::draw_shapes_from(painter, plot.frame, t, &shapes, true);
     }
     // Only the slice ROIs follow `_DefaultScatterProfileSliceRoiMixIn._updateArea`.
     let slice = matches!(
@@ -16741,8 +16741,9 @@ fn draw_profile_roi_overlay(
     line_width: u32,
     style: OverlayStyle<'_>,
 ) {
-    crate::widget::chrome::draw_shapes(
+    crate::widget::chrome::draw_shapes_from(
         painter,
+        plot.frame,
         plot.t,
         &profile_area_shapes(roi, geom, line_width, style.color),
         true,
@@ -25640,8 +25641,13 @@ mod tests {
             .with_size(egui::Vec2::splat(SIDE as f32))
             .wgpu()
             .build_ui(|ui| {
-                let area = ui.ctx().content_rect();
-                // Image row 4 spans plot y 32..35: pixel rows 50..150.
+                let frame = ui.ctx().content_rect();
+                // The data area stands off the widget's left and bottom edges,
+                // as silx's margins make it.
+                let mut area = frame;
+                area.min.x += 7.0;
+                area.max.y -= 3.0;
+                // Image row 4 spans plot y 32..35: pixel rows 49..148.
                 let t = Transform::new(0.0, 10.0, 30.5, 36.5, area);
                 let painter = ui.ctx().layer_painter(egui::LayerId::new(
                     egui::Order::Foreground,
@@ -25650,7 +25656,7 @@ mod tests {
                 painter.rect_filled(area, 0.0, egui::Color32::WHITE);
                 draw_profile_roi_overlay(
                     &painter,
-                    OverlayPlot { frame: area, t: &t },
+                    OverlayPlot { frame, t: &t },
                     &Roi::HRange { y: (33.5, 33.5) },
                     AREA_IMAGE,
                     1,
