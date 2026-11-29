@@ -25459,35 +25459,61 @@ mod tests {
         }
     }
 
-    /// The overlay draws the area under its marks, for a line of width 1 too.
+    /// silx hatches the area for a line of width 1 too: opaque ROI-colour
+    /// pixels where `gl_FragCoord.x - gl_FragCoord.y` is a multiple of
+    /// `FilledShape2D._HATCH_STEP` = 20 (BackendOpenGL.py:185-186,
+    /// glutils/GLSupport.py:63).
     #[test]
     fn profile_overlay_hatches_the_area_of_a_width_one_line() {
-        let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
-        let t = Transform::new(0.0, 10.0, 20.0, 50.0, area);
-        let ctx = egui::Context::default();
-        let mut out = ctx.run_ui(Default::default(), |ui| {
-            draw_profile_roi_overlay(
-                ui.painter(),
-                &t,
-                &Roi::HRange { y: (33.5, 33.5) },
-                AREA_IMAGE,
-                1,
-                OverlayStyle {
-                    stroke: egui::Stroke::new(1.5_f32, egui::Color32::RED),
-                    mode: ProfileMode::Horizontal,
-                    name: "Profile",
-                    line_style: LineStyle::Solid,
-                },
-            );
-        });
-        out.textures_delta.clear();
-        // The hatch is 1 px wide; the ROI line is 1.5.
-        let hatch = out
-            .shapes
-            .iter()
-            .filter(|s| matches!(&s.shape, egui::Shape::LineSegment { stroke, .. } if stroke.width == 1.0))
-            .count();
-        assert!(hatch > 0, "no hatch drawn");
+        const SIDE: u32 = 200;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::Vec2::splat(SIDE as f32))
+            .wgpu()
+            .build_ui(|ui| {
+                let area = ui.ctx().content_rect();
+                // Image row 4 spans plot y 32..35: pixel rows 50..150.
+                let t = Transform::new(0.0, 10.0, 30.5, 36.5, area);
+                let painter = ui.ctx().layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::new("hatch"),
+                ));
+                painter.rect_filled(area, 0.0, egui::Color32::WHITE);
+                draw_profile_roi_overlay(
+                    &painter,
+                    &t,
+                    &Roi::HRange { y: (33.5, 33.5) },
+                    AREA_IMAGE,
+                    1,
+                    OverlayStyle {
+                        stroke: egui::Stroke::new(1.5_f32, egui::Color32::RED),
+                        mode: ProfileMode::Horizontal,
+                        name: "",
+                        line_style: LineStyle::Solid,
+                    },
+                );
+            });
+        harness.run();
+        let image = harness.render().expect("render");
+        assert_eq!(image.dimensions(), (SIDE, SIDE));
+
+        // Clear of the area's outline and of the ROI line on row 100.
+        let wrong: Vec<_> = (10..45)
+            .chain(55..95)
+            .flat_map(|row| (10..190).map(move |col| (col, row)))
+            .filter(|&(col, row)| {
+                // gl_FragCoord is the pixel centre, y up from the bottom.
+                let hatched = row >= 55 && (col + row + 1 - SIDE as i32).rem_euclid(20) == 0;
+                let [r, g, b, _] = image.get_pixel(col as u32, row as u32).0;
+                let red = r > 192 && g < 64 && b < 64;
+                let white = r > 192 && g > 128 && b > 128;
+                if hatched { !red } else { !white }
+            })
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "(col, row) {:?}",
+            &wrong[..wrong.len().min(8)]
+        );
     }
 
     /// The rectangle profile mode drags out an `ImageRect` ROI whose overlay is
