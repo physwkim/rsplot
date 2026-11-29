@@ -1328,9 +1328,8 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
     response
 }
 
-/// A read-only `QLineEdit` in Qt Fusion, measured over window 239: a 25 px
-/// high box outlined at `darker(140)`, white with a 237 row under the top
-/// outline, the text as far in as a `QLineEdit`'s.
+/// A read-only `QLineEdit` in Qt Fusion: the line edit frame, the text as far
+/// in as a `QLineEdit`'s.
 pub(crate) fn read_only_line_edit(ui: &mut Ui, text: &str, width: f32) -> egui::Response {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
@@ -1344,18 +1343,11 @@ pub(crate) fn read_only_line_edit(ui: &mut Ui, text: &str, width: f32) -> egui::
     if ui.is_rect_visible(rect) {
         let bg = ui.visuals().panel_fill;
         let painter = ui.painter();
-        painter.rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
-        painter.rect_filled(
-            Rect::from_min_size(rect.min + vec2(2.0, 1.0), vec2(width - 4.0, 1.0)),
-            0.0,
-            scaled(bg, 237, 239),
-        );
-        painter.rect_stroke(
+        painter.add(fusion_paint::line_edit_frame(
             rect,
-            2.0,
-            egui::Stroke::new(1.0, scaled(bg, 100, 140)),
-            egui::StrokeKind::Inside,
-        );
+            bg,
+            ui.visuals().extreme_bg_color,
+        ));
         let color = ui.visuals().text_color();
         let galley = painter.layout_no_wrap(
             text.to_owned(),
@@ -3759,8 +3751,33 @@ mod tests {
         assert!(rasterize("nope", 24, false, IconMode::Normal, BG, icon_options()).is_none());
     }
 
-    /// The checkbox box and the read-only line edit fill with the palette's
-    /// Base role, not a literal white.
+    /// A read-only `QLineEdit` is framed as every `QLineEdit` is.
+    #[test]
+    fn a_read_only_line_edit_is_framed_as_a_line_edit() {
+        let ctx = Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+            ..Default::default()
+        };
+        let mut frame = egui::Shape::Noop;
+        let mut out = ctx.run_ui(input, |ui| {
+            let rect = read_only_line_edit(ui, "t", 100.0).rect;
+            let visuals = ui.visuals();
+            frame =
+                fusion_paint::line_edit_frame(rect, visuals.panel_fill, visuals.extreme_bg_color);
+        });
+        out.textures_delta.clear();
+        let shapes: Vec<&egui::Shape> = out
+            .shapes
+            .iter()
+            .map(|c| &c.shape)
+            .filter(|s| !matches!(s, egui::Shape::Text(_) | egui::Shape::Noop))
+            .collect();
+        assert_eq!(shapes, [&frame]);
+    }
+
+    /// The checkbox box fills with the palette's Base role, not a literal
+    /// white.
     #[test]
     fn base_fill_reads_extreme_bg_color() {
         let base = Color32::from_rgb(10, 200, 30);
@@ -3775,7 +3792,6 @@ mod tests {
         let mut checked = false;
         let mut out = ctx.run_ui(input, |ui| {
             fusion_checkbox(ui, &mut checked, "c");
-            read_only_line_edit(ui, "t", 100.0);
         });
         out.textures_delta.clear();
         let fills: Vec<Color32> = out
@@ -3786,7 +3802,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(fills.iter().filter(|&&f| f == base).count(), 2, "{fills:?}");
+        assert_eq!(fills.iter().filter(|&&f| f == base).count(), 1, "{fills:?}");
         assert!(!fills.contains(&Color32::WHITE), "{fills:?}");
     }
 }

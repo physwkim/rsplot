@@ -3697,7 +3697,7 @@ mod tests {
     }
 
     /// silx's Status and Reduced chisq fields are read-only `QLineEdit`s:
-    /// Fusion draws each as a 25 px white box with an outline, sharing the row.
+    /// Fusion draws each framed and a line edit high, sharing the row.
     #[test]
     fn status_fields_are_fusion_line_edits() {
         let ctx = egui::Context::default();
@@ -3720,7 +3720,7 @@ mod tests {
             .shapes
             .iter()
             .filter_map(|c| match &c.shape {
-                egui::Shape::Rect(r) if r.fill == egui::Color32::WHITE => Some(r.rect),
+                egui::Shape::Mesh(_) => Some(c.shape.visual_bounding_rect()),
                 _ => None,
             })
             .collect();
