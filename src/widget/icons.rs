@@ -1404,6 +1404,7 @@ pub(crate) fn fusion_scroll_area<R>(
         .rect_filled(frame, 0.0, ui.visuals().extreme_bg_color);
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(viewport));
     inner.set_clip_rect(viewport);
+    inner.spacing_mut().scroll.fade.strength = 0.0;
     let out = egui::ScrollArea::both()
         .id_salt(id_salt)
         .auto_shrink([false, false])
@@ -2613,6 +2614,37 @@ mod tests {
         assert_eq!(bars(vec2(600.0, 20.0)), (true, false));
         assert_eq!(bars(vec2(100.0, 400.0)), (false, true));
         assert_eq!(bars(vec2(600.0, 400.0)), (true, true));
+    }
+
+    /// `QAbstractScrollArea` fades nothing at the viewport edge: egui's
+    /// `ScrollArea` fade (a gradient over the overflowing edge) is off, so
+    /// the content stays as it is up to the frame.
+    #[test]
+    fn a_scroll_area_paints_no_edge_fade() {
+        let ctx = Context::default();
+        ctx.set_visuals(egui::Visuals::light());
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 200.0))),
+            ..Default::default()
+        };
+        let mut fades = 0;
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                fusion_scroll_area(ui, "fade", vec2(150.0, 60.0), None, |ui| {
+                    ui.allocate_space(vec2(600.0, 400.0));
+                });
+            });
+            out.textures_delta.clear();
+            fades = out
+                .shapes
+                .iter()
+                .filter(|c| match &c.shape {
+                    egui::Shape::Mesh(m) => m.vertices.iter().any(|v| v.color.a() == 0),
+                    _ => false,
+                })
+                .count();
+        }
+        assert_eq!(fades, 0);
     }
 
     #[test]
