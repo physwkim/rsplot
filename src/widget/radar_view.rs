@@ -175,6 +175,18 @@ impl RadarMapping {
     /// [`fit`](Self::fit), with data y growing upward on screen when `flip_y`
     /// (silx flips the view with `scale(1, -1)` before `fitInView`).
     pub fn fit_with(bounds: &DataRect, widget: Rect, flip_y: bool) -> RadarMapping {
+        Self::fit_about(bounds, bounds, widget, flip_y)
+    }
+
+    /// Scale `bounds` into `widget` (`fitInView`) and centre `scene`, the
+    /// scene rect the view scrolls over, in it. The translation is a whole
+    /// number of pixels from the widget corner, as Qt's scroll bars make it.
+    pub fn fit_about(
+        bounds: &DataRect,
+        scene: &DataRect,
+        widget: Rect,
+        flip_y: bool,
+    ) -> RadarMapping {
         let w = widget.width() as f64;
         let h = widget.height() as f64;
 
@@ -196,19 +208,14 @@ impl RadarMapping {
             1.0
         };
 
-        // Center the scaled content inside the widget rect.
-        let content_w = bw.max(0.0) * scale;
-        let content_h = bh.max(0.0) * scale;
-        let pad_x = (w - content_w) * 0.5;
-        let pad_y = (h - content_h) * 0.5;
-
-        let left = widget.left() as f64;
-        let top = widget.top() as f64;
-        let offset_x = left + pad_x - bounds.left * scale;
+        let centre_x = scene.left + scene.width * 0.5;
+        let centre_y = scene.top + scene.height * 0.5;
+        let (left, top) = (widget.left() as f64, widget.top() as f64);
+        let offset_x = left + (w * 0.5 - centre_x * scale).floor();
         let offset_y = if flip_y {
-            top + pad_y + bounds.bottom() * scale
+            top + (h * 0.5 + centre_y * scale).floor()
         } else {
-            top + pad_y - bounds.top * scale
+            top + (h * 0.5 - centre_y * scale).floor()
         };
 
         RadarMapping {
@@ -323,6 +330,8 @@ const FIT_IN_VIEW_MARGIN: f32 = 2.0;
 const DATA_PEN_HALF_WIDTH: f64 = 0.5;
 /// Half of the 2 px visible and active-item pens (`RadarView.py:165-169`).
 const WIDE_PEN_HALF_WIDTH: f64 = 1.0;
+/// The upper limit of a new plot's axes (0 to 100).
+const PLOT_INITIAL_LIMIT: f64 = 100.0;
 /// `QGraphicsView` background: the palette base colour (white).
 const BACKGROUND: Color32 = Color32::WHITE;
 /// Light-gray fill of the data area (silx `_DATA_BRUSH = QColor("light gray")`,
@@ -374,6 +383,10 @@ pub struct RadarView {
     active_item_color: Color32,
     /// Bounds of the active image / scatter / curve; `None` is hidden.
     active_bounds: [Option<DataRect>; 3],
+    /// silx `QGraphicsScene.sceneRect()`, left unset: the union of every
+    /// `itemsBoundingRect` the scene has had, so it only grows. The view
+    /// centres this rect, not the current items.
+    scene_rect: DataRect,
     /// Where the visible rect was grabbed, relative to its top-left, while dragged.
     grab: Option<(f64, f64)>,
     /// The pixel rect [`Self::ui`] last allocated (silx `QWidget.geometry`).
@@ -384,15 +397,26 @@ impl Default for RadarView {
     fn default() -> Self {
         // silx initializes both rects to a 1×1 unit square
         // (`RadarView.py:179-195`).
-        Self {
+        let mut view = Self {
             data_extent: DataRect::new(0.0, 0.0, 1.0, 1.0),
             viewport: DataRect::new(0.0, 0.0, 1.0, 1.0),
             y_inverted: true,
             active_item_color: Color32::BLACK,
             active_bounds: [None; 3],
+            // Inside the first items' bounds, which it then grows to.
+            scene_rect: DataRect::new(0.0, 0.0, 1.0, 1.0),
             grab: None,
             rect: Rect::ZERO,
-        }
+        };
+        // `setPlotWidget` shows the visible rect at the plot's initial limits
+        // before any data arrives.
+        view.set_viewport(DataRect::from_bounds(
+            0.0,
+            PLOT_INITIAL_LIMIT,
+            0.0,
+            PLOT_INITIAL_LIMIT,
+        ));
+        view
     }
 }
 
@@ -400,11 +424,10 @@ impl RadarView {
     /// A radar view with the given data extent and an initial viewport equal
     /// to the full extent.
     pub fn new(data_extent: DataRect) -> Self {
-        Self {
-            data_extent,
-            viewport: data_extent,
-            ..Self::default()
-        }
+        let mut view = Self::default();
+        view.set_data_extent(data_extent);
+        view.set_viewport(data_extent);
+        view
     }
 
     /// The pixel rect the widget occupied in the last [`Self::ui`] call.
@@ -461,6 +484,7 @@ impl RadarView {
     /// or hide it with `None` (silx `__updateItem`).
     pub fn set_active_item_bounds(&mut self, item: RadarActiveItem, bounds: Option<DataRect>) {
         self.active_bounds[item as usize] = bounds;
+        self.grow_scene_rect();
     }
 
     /// Match the connected plot's Y direction (silx `_updateYAxisInverted`,
@@ -478,13 +502,14 @@ impl RadarView {
     /// Set the data extent (silx `setDataRect`, `RadarView.py:226-233`).
     pub fn set_data_extent(&mut self, data_extent: DataRect) {
         self.data_extent = data_extent;
+        self.grow_scene_rect();
     }
 
     /// Set the data extent from inclusive bounds `[x_min, x_max] × [y_min,
     /// y_max]` (the form silx's `_updateDataContent` derives from
     /// `getDataRange`, `RadarView.py:333-336`).
     pub fn set_data_bounds(&mut self, x_min: f64, x_max: f64, y_min: f64, y_max: f64) {
-        self.data_extent = DataRect::from_bounds(x_min, x_max, y_min, y_max);
+        self.set_data_extent(DataRect::from_bounds(x_min, x_max, y_min, y_max));
     }
 
     /// Set the visible viewport (silx `setVisibleRect`,
@@ -492,13 +517,32 @@ impl RadarView {
     /// *not* clamped to the data extent.
     pub fn set_viewport(&mut self, viewport: DataRect) {
         self.viewport = viewport;
+        self.grow_scene_rect();
     }
 
     /// Set the viewport from axis limits `[x_min, x_max] × [y_min, y_max]`, the
     /// form silx derives from the plot axes in `__setVisibleRectFromPlot`
     /// (`RadarView.py:250-252`).
     pub fn set_viewport_limits(&mut self, x_min: f64, x_max: f64, y_min: f64, y_max: f64) {
-        self.viewport = DataRect::from_bounds(x_min, x_max, y_min, y_max);
+        self.set_viewport(DataRect::from_bounds(x_min, x_max, y_min, y_max));
+    }
+
+    /// silx `itemsBoundingRect`: `QGraphicsRectItem.boundingRect` adds half the
+    /// pen width in scene (data) units, whether or not the pen is cosmetic: 1
+    /// for the 2 px visible and active pens, 0.5 for the default 1 px data pen.
+    fn items_bounding_rect(&self) -> DataRect {
+        self.active_bounds.iter().flatten().fold(
+            self.data_extent
+                .inflate(DATA_PEN_HALF_WIDTH)
+                .union(&self.viewport.inflate(WIDE_PEN_HALF_WIDTH)),
+            |u, r| u.union(&r.inflate(WIDE_PEN_HALF_WIDTH)),
+        )
+    }
+
+    /// Grow the scene rect over the items as they are now; called on every
+    /// item update, never shrinking it.
+    fn grow_scene_rect(&mut self) {
+        self.scene_rect = self.scene_rect.union(&self.items_bounding_rect());
     }
 
     /// Compute the current data→pixel mapping for an allotted `widget` rect.
@@ -507,16 +551,12 @@ impl RadarView {
     /// `itemsBoundingRect`, the bounding box of all items including the
     /// visible rect, `RadarView.py:223`).
     pub fn mapping(&self, widget: Rect) -> RadarMapping {
-        // `QGraphicsRectItem.boundingRect` adds half the pen width in scene (data)
-        // units, whether or not the pen is cosmetic: 1 for the 2 px visible and
-        // active pens, 0.5 for the default 1 px data pen.
-        let bounds = self.active_bounds.iter().flatten().fold(
-            self.data_extent
-                .inflate(DATA_PEN_HALF_WIDTH)
-                .union(&self.viewport.inflate(WIDE_PEN_HALF_WIDTH)),
-            |u, r| u.union(&r.inflate(WIDE_PEN_HALF_WIDTH)),
-        );
-        RadarMapping::fit_with(&bounds, widget.shrink(FIT_IN_VIEW_MARGIN), !self.y_inverted)
+        RadarMapping::fit_about(
+            &self.items_bounding_rect(),
+            &self.scene_rect.union(&self.items_bounding_rect()),
+            widget.shrink(FIT_IN_VIEW_MARGIN),
+            !self.y_inverted,
+        )
     }
 
     /// Paint the overview into a `desired_size` region of `ui` and handle a
@@ -567,7 +607,7 @@ impl RadarView {
             };
             let clamped = clamp_viewport(moved, &self.data_extent);
             if clamped != self.viewport {
-                self.viewport = clamped;
+                self.set_viewport(clamped);
                 dragged_limits = Some(clamped.limits());
             }
         }
@@ -592,13 +632,13 @@ impl RadarView {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, BACKGROUND);
 
-        // Qt snaps the item's corners to whole device pixels (the view translation
-        // is an int and the pens are not antialiased) and centres the pen on them.
+        // The view translation is a whole number of pixels and the pens are not
+        // antialiased: Qt rounds the item corners to pixels and centres the pen on them.
         let snapped = |r: &DataRect| {
             let r = mapping.data_rect_to_widget(r);
             Rect::from_min_max(
-                pos2(r.min.x.floor(), r.min.y.floor()),
-                pos2(r.max.x.floor(), r.max.y.floor()),
+                pos2(r.min.x.round(), r.min.y.round()),
+                pos2(r.max.x.round(), r.max.y.round()),
             )
         };
         let data_px = snapped(&self.data_extent);
@@ -651,9 +691,48 @@ mod tests {
         Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 200.0))
     }
 
+    /// The fit of a view's items alone, as of a scene that never held anything
+    /// else: the geometry of `fitInView` with the content centred.
+    fn fresh(view: &RadarView, widget: Rect) -> RadarMapping {
+        let b = view.items_bounding_rect();
+        RadarMapping::fit_about(&b, &b, widget.shrink(FIT_IN_VIEW_MARGIN), !view.y_inverted)
+    }
+
     /// The widget rect whose `fitInView` margin leaves `widget_rect()` for the content.
     fn outer_rect() -> Rect {
         widget_rect().expand(FIT_IN_VIEW_MARGIN)
+    }
+
+    /// silx ImageView after `setImage(128x96)` in a 200x200 radar: the scene
+    /// rect still holds the plot's initial 0..100 limits, so the view centres
+    /// on (-1,-1,130,102) while the scale fits the items (130 wide).
+    #[test]
+    fn image_view_scene_places_the_origin_at_3_175() {
+        let mut view = RadarView::default();
+        view.set_y_inverted(false);
+        view.set_data_bounds(0.0, 128.0, 0.0, 96.0);
+        view.set_viewport_limits(0.0, 128.0, 0.0, 96.0);
+
+        let s = view.scene_rect;
+        assert_eq!(
+            (s.left, s.top, s.width, s.height),
+            (-1.0, -1.0, 130.0, 102.0)
+        );
+        let m = view.mapping(widget_rect());
+        assert!((m.scale - 196.0 / 130.0).abs() < EPS);
+        let o = m.data_to_widget(0.0, 0.0);
+        assert_eq!((o.x, o.y), (3.0, 175.0));
+    }
+
+    /// The scene rect only grows: shrinking the items leaves it as it was.
+    #[test]
+    fn scene_rect_never_shrinks() {
+        let mut view = RadarView::default();
+        view.set_data_bounds(0.0, 128.0, 0.0, 96.0);
+        let grown = view.scene_rect;
+        view.set_data_bounds(0.0, 10.0, 0.0, 10.0);
+        view.set_viewport_limits(0.0, 10.0, 0.0, 10.0);
+        assert_eq!(view.scene_rect, grown);
     }
 
     /// A 1:1 (square) data extent fitted into a square widget maps the extent
@@ -662,16 +741,17 @@ mod tests {
     fn square_extent_fills_square_widget() {
         let extent = DataRect::new(0.0, 0.0, 10.0, 10.0);
         let view = RadarView::new(extent);
-        let mapping = view.mapping(outer_rect());
+        let mapping = fresh(&view, outer_rect());
 
         // 200 px for the 10 data units and the 1 unit pen margin on each side.
-        let s = 200.0 / 12.0;
+        let s: f64 = 200.0 / 12.0;
         assert!((mapping.scale - s).abs() < EPS);
         let r = mapping.data_rect_to_widget(&extent);
-        assert!((r.min.x as f64 - s).abs() < 1e-4);
-        assert!((r.min.y as f64 - s).abs() < 1e-4);
-        assert!((r.max.x as f64 - 11.0 * s).abs() < 1e-4);
-        assert!((r.max.y as f64 - 11.0 * s).abs() < 1e-4);
+        let o = (100.0 - 5.0 * s).floor();
+        assert!((r.min.x as f64 - o).abs() < 1e-4);
+        assert!((r.min.y as f64 - o).abs() < 1e-4);
+        assert!((r.max.x as f64 - (o + 10.0 * s)).abs() < 1e-4);
+        assert!((r.max.y as f64 - (o + 10.0 * s)).abs() < 1e-4);
     }
 
     /// data → widget → data round-trips exactly for the fit mapping.
@@ -679,10 +759,11 @@ mod tests {
     fn fit_leaves_qt_fit_in_view_margin() {
         let extent = DataRect::new(0.0, 0.0, 10.0, 10.0);
         let view = RadarView::new(extent);
-        let r = view.mapping(widget_rect()).data_rect_to_widget(&extent);
-        let s = 196.0 / 12.0;
-        assert!((r.min.x as f64 - (2.0 + s)).abs() < 1e-4, "{r:?}");
-        assert!((r.max.y as f64 - (2.0 + 11.0 * s)).abs() < 1e-4, "{r:?}");
+        let r = fresh(&view, widget_rect()).data_rect_to_widget(&extent);
+        let s: f64 = 196.0 / 12.0;
+        let o = 2.0 + (98.0 - 5.0 * s).floor();
+        assert!((r.min.x as f64 - o).abs() < 1e-4, "{r:?}");
+        assert!((r.max.y as f64 - (o + 10.0 * s)).abs() < 1e-4, "{r:?}");
     }
 
     /// `itemsBoundingRect` includes half of each item's pen width in data units:
@@ -695,7 +776,8 @@ mod tests {
         // 196 px for the 130 data units of -1..129.
         assert!((m.scale - 196.0 / 130.0).abs() < EPS, "{}", m.scale);
         let r = m.data_rect_to_widget(&extent);
-        assert!((r.min.x - (2.0 + 196.0 / 130.0)).abs() < 1e-4, "{r:?}");
+        let o = 2.0 + (98.0 - 64.0 * m.scale).floor();
+        assert!((r.min.x as f64 - o).abs() < 1e-4, "{r:?}");
     }
 
     /// The pens are 2 px wide and centred on corners snapped to whole pixels,
@@ -720,8 +802,8 @@ mod tests {
         let m = view.mapping(view.rect());
         let want = m.data_rect_to_widget(&view.viewport);
         let snapped = Rect::from_min_max(
-            pos2(want.min.x.floor(), want.min.y.floor()),
-            pos2(want.max.x.floor(), want.max.y.floor()),
+            pos2(want.min.x.round(), want.min.y.round()),
+            pos2(want.max.x.round(), want.max.y.round()),
         );
         assert_eq!(outline.rect, snapped);
         assert_eq!(outline.stroke_kind, egui::StrokeKind::Middle);
@@ -787,19 +869,16 @@ mod tests {
         // 20 × 10 data plus the pen margin is 22 × 12 into 200×200.
         let extent = DataRect::new(0.0, 0.0, 20.0, 10.0);
         let view = RadarView::new(extent);
-        let mapping = view.mapping(outer_rect());
+        let mapping = fresh(&view, outer_rect());
 
         let s = 200.0 / 22.0;
         assert!((mapping.scale - s).abs() < EPS);
         let r = mapping.data_rect_to_widget(&extent);
-        // Full width used; the 12 unit height is centered.
-        assert!((r.min.x as f64 - s).abs() < 1e-4);
-        assert!((r.max.x as f64 - 21.0 * s).abs() < 1e-4);
-        let pad = (200.0 - 12.0 * s) / 2.0;
-        assert!((r.min.y as f64 - (pad + s)).abs() < 1e-4);
-        assert!((r.max.y as f64 - (pad + 11.0 * s)).abs() < 1e-4);
-        // Symmetric padding.
-        assert!(((r.min.y - 0.0) - (200.0 - r.max.y)).abs() < 1e-4);
+        let (ox, oy) = ((100.0 - 10.0 * s).floor(), (100.0 - 5.0 * s).floor());
+        assert!((r.min.x as f64 - ox).abs() < 1e-4);
+        assert!((r.max.x as f64 - (ox + 20.0 * s)).abs() < 1e-4);
+        assert!((r.min.y as f64 - oy).abs() < 1e-4);
+        assert!((r.max.y as f64 - (oy + 10.0 * s)).abs() < 1e-4);
     }
 
     /// A tall extent (taller than wide) into a square widget is centered
@@ -809,16 +888,16 @@ mod tests {
         // 10 × 20 data plus the pen margin is 12 × 22 into 200×200.
         let extent = DataRect::new(0.0, 0.0, 10.0, 20.0);
         let view = RadarView::new(extent);
-        let mapping = view.mapping(outer_rect());
+        let mapping = fresh(&view, outer_rect());
 
         let s = 200.0 / 22.0;
         assert!((mapping.scale - s).abs() < EPS);
         let r = mapping.data_rect_to_widget(&extent);
-        assert!((r.min.y as f64 - s).abs() < 1e-4);
-        assert!((r.max.y as f64 - 21.0 * s).abs() < 1e-4);
-        let pad = (200.0 - 12.0 * s) / 2.0;
-        assert!((r.min.x as f64 - (pad + s)).abs() < 1e-4);
-        assert!((r.max.x as f64 - (pad + 11.0 * s)).abs() < 1e-4);
+        let (ox, oy) = ((100.0 - 5.0 * s).floor(), (100.0 - 10.0 * s).floor());
+        assert!((r.min.y as f64 - oy).abs() < 1e-4);
+        assert!((r.max.y as f64 - (oy + 20.0 * s)).abs() < 1e-4);
+        assert!((r.min.x as f64 - ox).abs() < 1e-4);
+        assert!((r.max.x as f64 - (ox + 10.0 * s)).abs() < 1e-4);
     }
 
     /// Dragging the viewport past the left/top edge clamps it to the data
@@ -963,25 +1042,26 @@ mod tests {
     fn y_up_plot_flips_the_radar_vertically() {
         let extent = DataRect::new(0.0, 0.0, 10.0, 10.0);
         let mut view = RadarView::new(extent);
+        let s: f64 = 200.0 / 12.0;
+        let o = (100.0 - 5.0 * s).floor();
 
         // Default (no plot connected): y grows downward.
-        // The 1 unit pen margin puts the extent `s` px in from each edge.
-        let s = 200.0 / 12.0;
-        let m = view.mapping(outer_rect());
-        assert!((m.data_to_widget(0.0, 0.0).y as f64 - s).abs() < 1e-4);
-        assert!((m.data_to_widget(0.0, 10.0).y as f64 - 11.0 * s).abs() < 1e-4);
+        let m = fresh(&view, outer_rect());
+        assert!((m.data_to_widget(0.0, 0.0).y as f64 - o).abs() < 1e-4);
+        assert!((m.data_to_widget(0.0, 10.0).y as f64 - (o + 10.0 * s)).abs() < 1e-4);
 
         view.set_y_inverted(false);
-        let m = view.mapping(outer_rect());
-        assert!((m.data_to_widget(0.0, 0.0).y as f64 - (200.0 - s)).abs() < 1e-4);
-        assert!((m.data_to_widget(0.0, 10.0).y as f64 - (200.0 - 11.0 * s)).abs() < 1e-4);
+        let m = fresh(&view, outer_rect());
+        let f = (100.0 + 5.0 * s).floor();
+        assert!((m.data_to_widget(0.0, 0.0).y as f64 - f).abs() < 1e-4);
+        assert!((m.data_to_widget(0.0, 10.0).y as f64 - (f - 10.0 * s)).abs() < 1e-4);
         // x is untouched and the mapping stays invertible.
-        assert!((m.data_to_widget(10.0, 0.0).x as f64 - 11.0 * s).abs() < 1e-4);
+        assert!((m.data_to_widget(10.0, 0.0).x as f64 - (o + 10.0 * s)).abs() < 1e-4);
         let (x, y) = m.widget_to_data(m.data_to_widget(3.0, 4.0));
         assert!((x - 3.0).abs() < 1e-3 && (y - 4.0).abs() < 1e-3);
         let r = m.data_rect_to_widget(&DataRect::new(2.0, 2.0, 4.0, 4.0));
-        assert!((r.min.y as f64 - (200.0 - 7.0 * s)).abs() < 1e-4);
-        assert!((r.max.y as f64 - (200.0 - 3.0 * s)).abs() < 1e-4);
+        assert!((r.min.y as f64 - (f - 6.0 * s)).abs() < 1e-4);
+        assert!((r.max.y as f64 - (f - 2.0 * s)).abs() < 1e-4);
     }
 
     /// silx `setPlotWidget` (RadarView.py:276-299): the radar takes the data
