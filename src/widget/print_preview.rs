@@ -164,6 +164,17 @@ fn page_outline(page: Rect, scale: f32) -> egui::Shape {
 /// floor of its own coordinate and between the rounded ends, a corner pixel
 /// never drawn twice and a diagonal step between two sides filled in.
 fn selection_outline(r: Rect, pixels_per_point: f32) -> egui::Shape {
+    let mut mesh = egui::Mesh::default();
+    for ((x, y), color) in selection_pixels(r, pixels_per_point) {
+        let min = pos2(x as f32, y as f32) / pixels_per_point;
+        let pixel = Rect::from_min_size(min, Vec2::splat(1.0 / pixels_per_point));
+        mesh.add_colored_rect(pixel, color);
+    }
+    mesh.into()
+}
+
+/// The device pixels of [`selection_outline`] and their colours.
+fn selection_pixels(r: Rect, pixels_per_point: f32) -> Vec<((i32, i32), Color32)> {
     let fixed = |v: f32| (v * pixels_per_point * 64.0) as i32;
     let (l, t) = (fixed(r.min.x), fixed(r.min.y));
     let (right, bottom) = (fixed(r.max.x), fixed(r.max.y));
@@ -180,8 +191,7 @@ fn selection_outline(r: Rect, pixels_per_point: f32) -> egui::Shape {
     ];
     // The path is closed: the first side follows the left side's end.
     let mut last = (floor(l), round(t));
-    let mut mesh = egui::Mesh::default();
-    let mut at = 0;
+    let mut pixels = Vec::new();
     for (mut side, step) in sides {
         let (Some(&first), Some(&end)) = (side.first(), side.last()) else {
             continue;
@@ -193,19 +203,16 @@ fn selection_outline(r: Rect, pixels_per_point: f32) -> egui::Shape {
             side.insert(0, (first.0 - step.0, first.1 - step.1));
         }
         last = end;
-        for (x, y) in side {
-            let color = if at % 6 < 4 {
+        for pixel in side {
+            let color = if pixels.len() % 6 < 4 {
                 Color32::BLACK
             } else {
                 Color32::WHITE
             };
-            let min = pos2(x as f32, y as f32) / pixels_per_point;
-            let pixel = Rect::from_min_size(min, Vec2::splat(1.0 / pixels_per_point));
-            mesh.add_colored_rect(pixel, color);
-            at += 1;
+            pixels.push((pixel, color));
         }
     }
-    mesh.into()
+    pixels
 }
 
 /// A `QSizeGrip` filling `rect`, the bottom right corner of a window: Fusion's
@@ -583,6 +590,13 @@ impl PageItem {
         self.rect.size() / self.base
     }
 
+    /// Where a selected item's outline runs, in page units: silx `addPixmap`
+    /// selects a rect item at (1, 1) whose pixmap child paints over it, and
+    /// `_GraphicsSvgRectItem.paint` (PrintPreview.py:565) draws no selection.
+    fn selection_rect(&self) -> Option<Rect> {
+        matches!(self.layout, TextLayout::Pixmap).then(|| self.rect.translate(self.scale()))
+    }
+
     /// silx's parent item `boundingRect` in page units: the 1 px pen around
     /// the rect item at (1, 1) or around the SVG view box (PrintPreview.py:202).
     fn bounding_rect(&self) -> Rect {
@@ -832,7 +846,16 @@ impl PrintPreview {
             ctx
         });
         let mut page = compose_page(pw, ph, &[]);
-        for it in &self.items {
+        for (i, it) in self.items.iter().enumerate() {
+            // Under the item's pixmap, as on the screen.
+            if let Some(r) = it.selection_rect().filter(|_| self.selected == Some(i)) {
+                for ((x, y), color) in selection_pixels(r, 1.0) {
+                    if (0..pw as i32).contains(&x) && (0..ph as i32).contains(&y) {
+                        let d = (y as usize * pw as usize + x as usize) * 4;
+                        page[d..d + 4].copy_from_slice(&color.to_array());
+                    }
+                }
+            }
             let placement = PagePlacement {
                 dst: it.rect,
                 src_w: it.orig.x as u32,
@@ -1138,12 +1161,8 @@ impl PrintPreview {
         let selected = self.selected;
         for (i, it) in self.items.iter_mut().enumerate() {
             let scr = Rect::from_min_max(to_screen(it.rect.min), to_screen(it.rect.max));
-            let item_scale = it.scale();
-            // silx `addPixmap` selects a rect item at (1, 1) whose pixmap
-            // child paints over it; `_GraphicsSvgRectItem.paint`
-            // (PrintPreview.py:565) draws no selection.
-            if selected == Some(i) && matches!(it.layout, TextLayout::Pixmap) {
-                let outline = scr.translate(item_scale * scale);
+            if let Some(r) = it.selection_rect().filter(|_| selected == Some(i)) {
+                let outline = Rect::from_min_max(to_screen(r.min), to_screen(r.max));
                 painter.add(selection_outline(outline, ui.ctx().pixels_per_point()));
             }
             if let Some(tex) = &it.texture {
@@ -1576,6 +1595,55 @@ mod tests {
         drop(h);
         assert!(darkest(&pv, 24, 40) < 64);
         assert!(darkest(&pv, 264, 281) < 64);
+    }
+
+    /// silx `_print` renders the scene as it stands (PrintPreview.py:479-492),
+    /// so a selected rect item prints its selection outline. Pixels from that
+    /// render of a 300 x 200 white pixmap: the right and bottom sides, the
+    /// rest under the pixmap.
+    #[test]
+    fn the_saved_page_carries_the_selection_outline() {
+        let mut pv = PrintPreview::new();
+        let white = vec![255; 300 * 200 * 4];
+        pv.add_image(white, 300, 200, "", "", CommentPosition::Center);
+        let page = |pv: &PrintPreview| {
+            let png = pv.take_page_png().expect("page PNG");
+            let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+                .read_info()
+                .expect("PNG header");
+            let mut buf = vec![0; reader.output_buffer_size().expect("PNG size")];
+            reader.next_frame(&mut buf).expect("PNG frame");
+            buf
+        };
+        let width = pv.page_size().0 as usize;
+        let line = |buf: &[u8], pixels: &mut dyn Iterator<Item = (usize, usize)>| -> String {
+            pixels
+                .map(|(x, y)| match buf[(y * width + x) * 4] {
+                    0 => '#',
+                    255 => '.',
+                    _ => '+',
+                })
+                .collect()
+        };
+        assert!(page(&pv).iter().all(|&c| c == 255), "unselected");
+
+        pv.selected = Some(0);
+        let buf = page(&pv);
+        let bottom = line(&buf, &mut (19..35).map(|x| (x, 241)));
+        assert_eq!(bottom, "..##..####..####");
+        let right = line(&buf, &mut (39..52).map(|y| (321, y)));
+        assert_eq!(right, "...####..####");
+        assert_eq!(line(&buf, &mut (19..24).map(|x| (x, 240))), "..#..");
+        assert_eq!(
+            line(&buf, &mut (19..35).map(|x| (x, 40))),
+            "................"
+        );
+
+        // `_GraphicsSvgRectItem.paint` (PrintPreview.py:565) draws none.
+        let mut pv = PrintPreview::new();
+        add_plot(&mut pv, vec![255; 16], 2, 2, "", "");
+        pv.selected = Some(0);
+        assert!(page(&pv).iter().all(|&c| c == 255), "plot image");
     }
 
     /// `pv`'s single item after a draw at 100 % in Qt's desktop font, or
