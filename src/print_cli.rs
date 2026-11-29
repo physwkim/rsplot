@@ -44,20 +44,55 @@ pub(crate) fn default_printer() -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
-/// Spool an already-rendered file to `printer` via `lp -d <printer>`. Returns
+/// `lp` scaling the image to the page at its top-left corner, aspect kept (silx
+/// `PrintAction.printPlot` draws the pixmap at (0, 0) scaled by
+/// `min(xScale, yScale)`).
+fn lp_command(path: &Path, printer: &str) -> Command {
+    let mut command = Command::new("lp");
+    command
+        .arg("-d")
+        .arg(printer)
+        .args(["-o", "fit-to-page", "-o", "position=top-left"])
+        .arg(path);
+    command
+}
+
+/// Spool an already-rendered file to `printer` with [`lp_command`]. Returns
 /// `Ok(())` when the job is queued; `Err(message)` when `lp` is missing or the
 /// submission fails (unknown printer, spooler down). The job is queued, not
 /// waited on, mirroring the fire-and-forget submit the `printers` crate did.
 pub(crate) fn spool_file(path: &Path, printer: &str) -> Result<(), String> {
-    let out = Command::new("lp")
-        .arg("-d")
-        .arg(printer)
-        .arg(path)
+    let out = lp_command(path, printer)
         .output()
         .map_err(|e| format!("lp not available: {e}"))?;
     if out.status.success() {
         Ok(())
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lp_fits_the_image_to_the_page_at_the_top_left() {
+        let args: Vec<_> = lp_command(Path::new("plot.png"), "office")
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "-d",
+                "office",
+                "-o",
+                "fit-to-page",
+                "-o",
+                "position=top-left",
+                "plot.png"
+            ]
+        );
     }
 }

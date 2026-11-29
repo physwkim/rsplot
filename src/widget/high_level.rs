@@ -8636,7 +8636,7 @@ impl PlotWidget {
         if let Some(action) = self.print_dialog.show(ui.ctx()) {
             match action {
                 crate::widget::print_dialog::PrintDialogAction::Print { printer } => {
-                    let _ = self.print_graph_to(&printer, DEFAULT_SAVE_SIZE);
+                    let _ = self.print_graph_to(&printer, self.snapshot_size());
                 }
                 crate::widget::print_dialog::PrintDialogAction::SaveToFile => {
                     let _ = self.save_dialog(DEFAULT_SAVE_SIZE);
@@ -11595,6 +11595,18 @@ impl PlotWidget {
         };
         self.load_rois_from_path(&path)?;
         Ok(true)
+    }
+
+    /// The size a snapshot of the plot is taken at: the data area on screen
+    /// (silx `saveGraph` uses the plot's current size), or
+    /// `DEFAULT_SAVE_SIZE` before the plot is first shown.
+    pub fn snapshot_size(&self) -> (u32, u32) {
+        self.plot_bounds_in_pixels().map_or(DEFAULT_SAVE_SIZE, |r| {
+            (
+                r.width().round().max(1.0) as u32,
+                r.height().round().max(1.0) as u32,
+            )
+        })
     }
 
     /// A `size` pixel snapshot of the figure as `(width, height, RGBA8)`: the
