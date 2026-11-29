@@ -1162,7 +1162,7 @@ enum VAlign {
 
 /// The image silx's `rasterMathText` makes of a text, in device pixels: the
 /// ink with one blank column either side and the rows cropped one below the
-/// last ink row, the baseline [`plot_font::baseline_rows`] below the top.
+/// last ink row, the baseline [`plot_font::text_rows`] below the top.
 struct TextImage {
     width: f32,
     height: f32,
@@ -1175,7 +1175,7 @@ struct TextImage {
 impl TextImage {
     fn of(painter: &Painter, galley: &egui::Galley, raster: Raster) -> Option<Self> {
         let ppp = painter.ctx().pixels_per_point();
-        let mut ink: Option<(f32, f32, f32)> = None;
+        let mut ink: Option<(f32, f32)> = None;
         let mut glyph_baseline = 0.0;
         for glyph in galley.rows.iter().flat_map(|r| r.row.glyphs.iter()) {
             if glyph.uv_rect.is_nothing() {
@@ -1184,30 +1184,28 @@ impl TextImage {
             glyph_baseline = glyph.pos.y;
             let x0 = glyph.pos.x + glyph.uv_rect.offset.x;
             let x1 = x0 + glyph.uv_rect.size.x;
-            let y1 = glyph.uv_rect.offset.y + glyph.uv_rect.size.y;
             ink = Some(match ink {
-                None => (x0, x1, y1),
-                Some((a, b, d)) => (a.min(x0), b.max(x1), d.max(y1)),
+                None => (x0, x1),
+                Some((a, b)) => (a.min(x0), b.max(x1)),
             });
         }
-        let (ink_x0, ink_x1, ink_y1) = ink?;
+        let (ink_x0, ink_x1) = ink?;
         let em = galley
             .job
             .sections
             .first()
             .map_or(0.0, |s| s.format.font_id.size)
             * ppp;
-        let base = plot_font::baseline_rows(
+        let rows = plot_font::text_rows(
             raster,
             galley.text(),
             em,
             crate::core::items::dots_per_inch(),
         );
-        let to_baseline = base.round();
-        let edge = base.max(to_baseline + ink_y1 * ppp);
+        let to_baseline = rows.baseline.round();
         Some(Self {
             width: ((ink_x1 - ink_x0) * ppp + 1e-3).round() + 2.0,
-            height: (edge - 1e-3).ceil() + 1.0,
+            height: (rows.bottom - 1e-3).ceil() + 1.0,
             to_baseline,
             ink_x0,
             glyph_baseline,
@@ -3123,6 +3121,54 @@ mod tests {
         }
     }
 
+    /// The row count of silx's `rasterMathText` images, logged from a real
+    /// plot2d_image run at 101.6 dpi (`Text2D.render` `tex` shapes). Widths are
+    /// listed only where egui's ink agrees: "label", "Ag", "xmark" and the
+    /// tick "0" come out one column off silx's hinted ink.
+    #[test]
+    fn text_images_have_silx_row_counts() {
+        crate::core::items::set_dots_per_inch(101.6);
+        let ctx = egui::Context::default();
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            got.clear();
+            let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+                let font = plot_font::font_id(ui.ctx(), plot_font::text_px());
+                for (t, raster) in [
+                    ("label", Raster::Plain),
+                    ("Ag", Raster::Plain),
+                    ("xmark", Raster::Plain),
+                    ("ymark", Raster::Plain),
+                    ("Columns", Raster::Plain),
+                    ("Rows", Raster::Plain),
+                    ("0", Raster::Math),
+                    ("50", Raster::Math),
+                    ("100", Raster::Math),
+                ] {
+                    let g = ui
+                        .painter()
+                        .layout_no_wrap(t.into(), font.clone(), Color32::WHITE);
+                    let i = TextImage::of(ui.painter(), &g, raster).expect("ink");
+                    got.push((t, i.height, i.width));
+                }
+            });
+        }
+        crate::core::items::set_dots_per_inch(96.0);
+        let rows = [15.0, 16.0, 15.0, 17.0, 15.0, 15.0, 14.0, 14.0, 14.0];
+        for (g, r) in got.iter().zip(rows) {
+            assert_eq!(g.1, r, "{} rows", g.0);
+        }
+        for (t, w) in [
+            ("Columns", 63.0),
+            ("Rows", 37.0),
+            ("50", 18.0),
+            ("100", 27.0),
+        ] {
+            let g = got.iter().find(|g| g.0 == t).unwrap();
+            assert_eq!(g.2, w, "{t} columns");
+        }
+    }
+
     /// A point marker without a symbol draws only its text. silx puts a
     /// `Text2D` quad at the point + 3 device px (BackendOpenGL.py:491, 710-727)
     /// and the glyphs sit `int(4 * dpr)` device px inside that quad
@@ -3145,14 +3191,15 @@ mod tests {
             let at = snap_pos(t.data_to_pixel(5.0, 5.0), ppp);
             // silx rasterises the label (plain text) into an image with one
             // blank column before the ink and the baseline
-            // `baseline_rows` below its top, inset by the quad padding.
+            // `text_rows` below its top, inset by the quad padding.
             let em = points_to_px(10.0) * ppp;
-            let to_baseline = plot_font::baseline_rows(
+            let to_baseline = plot_font::text_rows(
                 Raster::Plain,
                 "label",
                 em,
                 crate::core::items::dots_per_inch(),
             )
+            .baseline
             .round();
             let want_baseline = at.y + (3.0 + 4.0 * ppp + to_baseline) / ppp;
             let want_x = at.x + (3.0 + 4.0 * ppp + 1.0) / ppp;
@@ -3222,7 +3269,7 @@ mod tests {
     /// the frame line (`_PlotAxis.getVerticesAndLabels`: `x = xPixel -
     /// xTickLength`): a right-aligned label's ink ends 2 px short of it, a
     /// left-aligned one starts 1 px past it, and a top-aligned label's baseline
-    /// is [`plot_font::baseline_rows`] below it. The frame line is the pixel outside the
+    /// is [`plot_font::text_rows`] below it. The frame line is the pixel outside the
     /// data area on the left and top, the area's own edge pixel on the right
     /// and bottom.
     #[test]
@@ -3249,7 +3296,8 @@ mod tests {
         };
         let em = plot_font::text_px();
         let to_baseline =
-            plot_font::baseline_rows(Raster::Math, "0", em, crate::core::items::dots_per_inch())
+            plot_font::text_rows(Raster::Math, "0", em, crate::core::items::dots_per_inch())
+                .baseline
                 .round();
         let all = texts(&|p, t, s| draw_axes(p, t, s, None, None));
         let (x_labels, y_labels): (Vec<_>, Vec<_>) =

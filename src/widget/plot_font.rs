@@ -81,16 +81,23 @@ pub(crate) enum Raster {
     Plain,
 }
 
-/// Rows, fractional, from the top of silx's rasterised text image
-/// (`rasterMathText`) down to the baseline of `text` at `em` device pixels
-/// (`pt * dpi / 72`) under `dpi`.
+/// Rows, fractional, from the top of silx's rasterised text image down to the
+/// baseline and to the bottom edge of the ink.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TextRows {
+    pub(crate) baseline: f32,
+    pub(crate) bottom: f32,
+}
+
+/// The [`TextRows`] of `text` in silx's `rasterMathText` image at `em` device
+/// pixels (`pt * dpi / 72`) under `dpi`.
 ///
 /// matplotlib lays the text out top-aligned with `linespacing` 1.2: the
 /// baseline is `a + (1.2 (MA + MD) - h) / 2` below the top, `MA + MD` being one
 /// em for DejaVu Sans. Plain text takes `a`, `h = a + d` from the hinted glyphs;
 /// mathtext takes the unhinted glyph extents with `h`, `d` rounded up. FreeType
 /// hints at `pt * int(dpi) / 72` ppem: it takes `dpi` as an integer.
-pub(crate) fn baseline_rows(raster: Raster, text: &str, em: f32, dpi: f32) -> f32 {
+pub(crate) fn text_rows(raster: Raster, text: &str, em: f32, dpi: f32) -> TextRows {
     let fs = em * dpi.floor() / dpi;
     let plain = || {
         use hinted_extent::{DESCENT, FIRST_PPEM, TOP};
@@ -104,7 +111,11 @@ pub(crate) fn baseline_rows(raster: Raster, text: &str, em: f32, dpi: f32) -> f3
         }
         (a != i8::MIN).then(|| {
             let (a, d) = (f32::from(a), f32::from(d));
-            a + (1.2 * em - (a + d)) / 2.0
+            let baseline = a + (1.2 * em - (a + d)) / 2.0;
+            TextRows {
+                baseline,
+                bottom: baseline + d,
+            }
         })
     };
     let math = || {
@@ -130,7 +141,11 @@ pub(crate) fn baseline_rows(raster: Raster, text: &str, em: f32, dpi: f32) -> f3
         let px = |units: i16| (f32::from(units) * ppem / 2048.0).round() / 64.0;
         let h = px(hi);
         let d = px((-lo).max(0));
-        h + (1.2 * em - h.ceil() - d.ceil()) / 2.0
+        let baseline = h + (1.2 * em - h.ceil() - d.ceil()) / 2.0;
+        TextRows {
+            baseline,
+            bottom: baseline,
+        }
     };
     match raster {
         Raster::Plain => plain().unwrap_or_else(math),
@@ -233,8 +248,8 @@ mod tests {
         ];
         for (dpi, pt, base) in rows {
             let em = pt / 72.0 * dpi;
-            let a = baseline_rows(Raster::Plain, "100", em, dpi);
-            assert_eq!((a - 1e-3).ceil(), base as f32, "dpi {dpi} pt {pt}");
+            let a = text_rows(Raster::Plain, "100", em, dpi);
+            assert_eq!((a.baseline - 1e-3).ceil(), base as f32, "dpi {dpi} pt {pt}");
         }
     }
 
@@ -252,18 +267,18 @@ mod tests {
         // 120 dpi / 14 pt: the height is 17.01 px unrounded but 17.0 in
         // FreeType's 26.6 units, so mathtext rounds it up to 17 rows, not 18.
         let em = 14.0 / 72.0 * 120.0;
-        let b = baseline_rows(Raster::Math, "1", em, 120.0);
-        assert!((b - 22.5).abs() < 0.02, "{b}");
+        let b = text_rows(Raster::Math, "1", em, 120.0);
+        assert!((b.baseline - 22.5).abs() < 0.02, "{b:?}");
         for (dpi, pt, edge) in edges {
             let em = pt / 72.0 * dpi;
-            let got = baseline_rows(Raster::Math, "1", em, dpi);
+            let got = text_rows(Raster::Math, "1", em, dpi);
             assert!(
-                (got - edge).abs() < 0.02,
-                "dpi {dpi} pt {pt}: {got} vs {edge}"
+                (got.baseline - edge).abs() < 0.02,
+                "dpi {dpi} pt {pt}: {got:?} vs {edge}"
             );
         }
         // The `0` of the user's probe: ink rows 2..12 in a 14 row image.
-        let zero = baseline_rows(Raster::Math, "0", 10.0 / 72.0 * 101.6, 101.6);
-        assert!((12.85..12.9).contains(&zero), "{zero}");
+        let zero = text_rows(Raster::Math, "0", 10.0 / 72.0 * 101.6, 101.6);
+        assert!((12.85..12.9).contains(&zero.baseline), "{zero:?}");
     }
 }
