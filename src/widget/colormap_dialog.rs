@@ -1053,6 +1053,8 @@ impl ColormapDialog {
                 });
             });
 
+            let (shown_min, shown_max) = self.shown_range(source);
+
             // silx's first spacer row, above the histogram (kept when the
             // histogram is hidden).
             crate::widget::form::spacer_row(ui);
@@ -1098,7 +1100,7 @@ impl ColormapDialog {
                             }
                         },
                     );
-                    changed |= self.draw_histogram_panel(ui);
+                    changed |= self.draw_histogram_panel(ui, (shown_min, shown_max));
                 });
             }
 
@@ -1123,9 +1125,9 @@ impl ColormapDialog {
                     ui.add_space(edge_gap);
                     for bound in [Bound::Min, Bound::Max] {
                         let (caption, auto, value) = if bound == Bound::Min {
-                            ("Min", &mut self.vmin_auto, self.vmin)
+                            ("Min", &mut self.vmin_auto, shown_min)
                         } else {
-                            ("Max", &mut self.vmax_auto, self.vmax)
+                            ("Max", &mut self.vmax_auto, shown_max)
                         };
                         ui.add_space(if bound == Bound::Max { middle_gap } else { 0.0 });
                         ui.allocate_ui_with_layout(
@@ -1501,6 +1503,18 @@ impl ColormapDialog {
         }
     }
 
+    /// The range the fields and markers show: a pinned bound the
+    /// normalization cannot take shows what it resolves to (silx
+    /// `_updateWidgetRange`). The pinned value itself is kept.
+    fn shown_range(&self, source: &ColormapSource<'_>) -> (f64, f64) {
+        let invalid = |auto: bool, v: f64| !auto && !self.normalization.is_valid_autoscale_value(v);
+        if invalid(self.vmin_auto, self.vmin) || invalid(self.vmax_auto, self.vmax) {
+            self.resolve_range(source)
+        } else {
+            (self.vmin, self.vmax)
+        }
+    }
+
     /// Re-calculate the dialog's colormap over `source` and store it in
     /// `colormap`.
     pub fn apply(&self, colormap: &mut Colormap, source: &ColormapSource<'_>) {
@@ -1537,7 +1551,7 @@ impl ColormapDialog {
     /// and the Min / Gamma / Max markers, which the plot's own interaction
     /// drags. Returns whether a marker moved the colormap. A no-op without a
     /// histogram or with a degenerate data range.
-    fn draw_histogram_panel(&mut self, ui: &mut egui::Ui) -> bool {
+    fn draw_histogram_panel(&mut self, ui: &mut egui::Ui, range: (f64, f64)) -> bool {
         let Some((counts, edges)) = self.displayed_bins() else {
             return false;
         };
@@ -1556,7 +1570,7 @@ impl ColormapDialog {
             return false;
         };
         let refit = self.dragging.is_none();
-        self.fill_histogram_plot(bars, edges, refit);
+        self.fill_histogram_plot(bars, edges, range, refit);
         if let Some(area) = self.histogram_area {
             let t = self.histogram_plot.transform(area);
             let ppp = ui.ctx().pixels_per_point();
@@ -1621,9 +1635,14 @@ impl ColormapDialog {
     /// Put the bars, the strip, the markers and the silx view settings into
     /// [`Self::histogram_plot`]; `refit` frames the view on them (silx
     /// `resetZoom`, done when the plot content changes and after a drag).
-    fn fill_histogram_plot(&mut self, bars: Triangles, edges: &[f64], refit: bool) {
+    fn fill_histogram_plot(
+        &mut self,
+        bars: Triangles,
+        edges: &[f64],
+        (vmin, vmax): (f64, f64),
+        refit: bool,
+    ) {
         let norm = self.normalization;
-        let (vmin, vmax) = (self.vmin, self.vmax);
         let plot = &mut self.histogram_plot;
         plot.set_axes_displayed(false);
         plot.set_data_margins(HISTOGRAM_MARGINS);
@@ -3287,6 +3306,26 @@ mod tests {
         h.key_press(egui::Key::Enter);
         h.run();
         assert_eq!(dialog.borrow().vmin, 1.23456789);
+    }
+
+    #[test]
+    fn a_pinned_bound_the_log_scale_cannot_take_shows_what_it_resolves_to() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        dialog.borrow_mut().set_range_pinned(0.0, 50.0);
+        dialog.borrow_mut().normalization = Normalization::Log;
+        let mut h = dialog_harness(&dialog, &[2.0, 3.0, 4.0, 100.0]);
+        h.run();
+        let shown = h
+            .get_all_by_role(egui::accesskit::Role::TextInput)
+            .next()
+            .unwrap()
+            .accesskit_node()
+            .value();
+        assert_eq!(shown.as_deref(), Some("2"));
+        let d = dialog.borrow();
+        assert_eq!(d.histogram_plot.markers[0].position().0, 2.0);
+        assert_eq!(d.vmin, 0.0);
     }
 
     /// silx's display-mode toolbar: two exclusive icon actions with the silx
