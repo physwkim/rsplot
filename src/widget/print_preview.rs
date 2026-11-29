@@ -364,51 +364,109 @@ fn stretch_galley(galley: &mut Arc<egui::Galley>, factor: f32) {
 
 /// `QTextLine::ascent` of the 12 px font, in Qt's 26.6 fixed point. Qt scales
 /// this layout with the view, while egui rounds the ascent at the scaled size.
-fn text_ascent(painter: &egui::Painter) -> f32 {
-    let font = text_font(painter.ctx(), &egui::FontId::proportional(TEXT_PX));
-    let galley = painter.layout_no_wrap("X".to_owned(), font, Color32::BLACK);
+fn text_ascent(ctx: &egui::Context) -> f32 {
+    let font = text_font(ctx, &egui::FontId::proportional(TEXT_PX));
+    let galley = ctx.fonts_mut(|f| f.layout_no_wrap("X".to_owned(), font, Color32::BLACK));
     (galley.rows[0].glyphs[0].font_ascent * 64.0).floor() / 64.0
 }
 
-/// Paint `text` in page units: its block's top-left corner at `at`, `scale`
-/// times 12 px along each axis, on a view zoomed by `view_scale`, lines
-/// aligned by `align` (0 left, 1 right). Returns the block's size in page
-/// units.
-fn paint_page_text(
-    painter: &egui::Painter,
-    to_screen: impl Fn(Pos2) -> Pos2,
-    (at, scale, view_scale): (Pos2, Vec2, f32),
-    text: &str,
+/// One of an item's text blocks: its top-left corner in page units, `scale`
+/// times 12 px along each axis, lines aligned by `align` (0 left, 1 right).
+struct PageText<'a> {
+    at: Pos2,
+    scale: Vec2,
+    text: &'a str,
     align: f32,
-) -> Vec2 {
-    let ctx = painter.ctx();
-    let font = text_font(
-        ctx,
-        &egui::FontId::proportional(TEXT_PX * scale.y * view_scale),
-    );
-    let stretch = scale.x / scale.y;
-    let ascent = text_ascent(painter) * scale.y * view_scale;
-    let lines: Vec<_> = text
-        .lines()
-        .map(|line| {
-            let mut galley = painter.layout_no_wrap(line.to_owned(), font.clone(), Color32::BLACK);
-            if (stretch - 1.0).abs() > 1e-3 {
-                stretch_galley(&mut galley, stretch);
-            }
-            galley
-        })
-        .collect();
-    let width = lines.iter().map(|g| g.size().x).fold(0.0, f32::max);
-    let mut y = 0.0;
-    for galley in lines {
-        let x = (width - galley.size().x) * align;
-        let height = galley.size().y;
-        let glyph = galley.rows.first().and_then(|r| r.glyphs.first());
-        let shift = glyph.map_or(0.0, |g| ascent - g.pos.y);
-        painter.galley(to_screen(at) + vec2(x, y + shift), galley, Color32::BLACK);
-        y += height;
+}
+
+impl PageText<'_> {
+    /// The lines as galleys on a view zoomed by `view_scale`, each at its
+    /// offset in view units, and the block's size in page units.
+    fn lines(
+        &self,
+        ctx: &egui::Context,
+        view_scale: f32,
+    ) -> (Vec<(Vec2, Arc<egui::Galley>)>, Vec2) {
+        let scale = self.scale;
+        let font = text_font(
+            ctx,
+            &egui::FontId::proportional(TEXT_PX * scale.y * view_scale),
+        );
+        let stretch = scale.x / scale.y;
+        let ascent = text_ascent(ctx) * scale.y * view_scale;
+        let galleys: Vec<_> = self
+            .text
+            .lines()
+            .map(|line| {
+                let mut galley = ctx
+                    .fonts_mut(|f| f.layout_no_wrap(line.to_owned(), font.clone(), Color32::BLACK));
+                if (stretch - 1.0).abs() > 1e-3 {
+                    stretch_galley(&mut galley, stretch);
+                }
+                galley
+            })
+            .collect();
+        let width = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max);
+        let mut y = 0.0;
+        let mut lines = Vec::with_capacity(galleys.len());
+        for galley in galleys {
+            let x = (width - galley.size().x) * self.align;
+            let height = galley.size().y;
+            let glyph = galley.rows.first().and_then(|r| r.glyphs.first());
+            let shift = glyph.map_or(0.0, |g| ascent - g.pos.y);
+            lines.push((vec2(x, y + shift), galley));
+            y += height;
+        }
+        (lines, vec2(width, y) / view_scale)
     }
-    vec2(width, y) / view_scale
+}
+
+/// Draw `text` into the page buffer in black, from the glyphs `ctx` lays out.
+fn blit_text(page: &mut [u8], (pw, ph): (u32, u32), ctx: &egui::Context, text: &PageText) {
+    // Layout first: it adds the glyphs to the atlas.
+    let (lines, _) = text.lines(ctx, 1.0);
+    let atlas = ctx.fonts(|f| f.image());
+    let [aw, ah] = atlas.size;
+    let coverage = |x: i64, y: i64| {
+        let x = x.clamp(0, aw as i64 - 1) as usize;
+        let y = y.clamp(0, ah as i64 - 1) as usize;
+        f32::from(atlas.pixels[y * aw + x].a()) / 255.0
+    };
+    for (offset, galley) in lines {
+        for placed in &galley.rows {
+            let origin = text.at + offset + placed.pos.to_vec2();
+            let mesh = &placed.row.visuals.mesh;
+            // One quad per glyph, its `uv` in atlas texels.
+            for quad in mesh.indices.as_chunks::<6>().0 {
+                let mut dst = Rect::NOTHING;
+                let mut src = Rect::NOTHING;
+                for &i in quad {
+                    let v = &mesh.vertices[i as usize];
+                    dst.extend_with(origin + v.pos.to_vec2());
+                    src.extend_with(v.uv);
+                }
+                let columns = dst.min.x.floor().max(0.0) as u32..dst.max.x.ceil() as u32;
+                for py in dst.min.y.floor().max(0.0) as u32..(dst.max.y.ceil() as u32).min(ph) {
+                    for px in columns.start..columns.end.min(pw) {
+                        let centre = pos2(px as f32 + 0.5, py as f32 + 0.5);
+                        if !dst.contains(centre) {
+                            continue;
+                        }
+                        let t = (centre - dst.min) / dst.size();
+                        let uv = src.min + t * src.size() - Vec2::splat(0.5);
+                        let (x, y) = (uv.x.floor() as i64, uv.y.floor() as i64);
+                        let (fx, fy) = (uv.x - uv.x.floor(), uv.y - uv.y.floor());
+                        let row = |y| coverage(x, y) * (1.0 - fx) + coverage(x + 1, y) * fx;
+                        let alpha = row(y) * (1.0 - fy) + row(y + 1) * fy;
+                        let d = (py as usize * pw as usize + px as usize) * 4;
+                        for c in &mut page[d..d + 3] {
+                            *c = (f32::from(*c) * (1.0 - alpha)).round() as u8;
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// One placed snapshot on the page: its source pixels + current page rectangle.
@@ -471,6 +529,8 @@ pub struct PrintPreview {
     last_view: Option<(Vec2, Vec2, f32)>,
     /// Whether the window is open.
     open: bool,
+    /// The context of the last draw, whose fonts the saved page uses.
+    ctx: Option<egui::Context>,
     /// The egui pass [`Self::show`] last drew in.
     last_shown_pass: Option<u64>,
     /// Detached-window placement state.
@@ -530,6 +590,59 @@ impl PageItem {
         Rect::from_min_size(min, (self.base + Vec2::splat(1.0)) * self.scale())
     }
 
+    /// The title and the comment where they are drawn, `None` when empty.
+    fn texts(&self, ctx: &egui::Context) -> [Option<PageText<'_>>; 2] {
+        // The item as placed, and how far it has been scaled since.
+        let r = Rect::from_min_size(self.rect.min, self.base);
+        let item_scale = self.scale();
+        let scaled = |at: Pos2| r.min + (at - r.min) * item_scale;
+        // The text scale, and the document's top for each text.
+        let (text_scale, title_y, comment_y) = match self.layout {
+            TextLayout::Pixmap => (1.0, r.top() - 20.0, r.bottom() + 20.0),
+            TextLayout::Svg => {
+                let dummy = text_block_width(ctx, &"1".repeat(80));
+                let s = r.width() / (dummy + 2.0 * TEXT_MARGIN);
+                (s, r.top(), r.bottom())
+            }
+        };
+        let margin = TEXT_MARGIN * text_scale;
+        let title = (!self.title.is_empty()).then(|| {
+            let width = text_block_width(ctx, &self.title) * text_scale;
+            let at = pos2(r.center().x - width / 2.0, title_y + margin) + self.title_offset;
+            PageText {
+                at: scaled(at),
+                scale: item_scale * text_scale,
+                text: &self.title,
+                align: 0.0,
+            }
+        });
+        let comment = (!self.comment.is_empty()).then(|| {
+            let width = text_block_width(ctx, &self.comment);
+            // silx `addPixmap` sets no block alignment; `addSvgItem` does.
+            let align = match (self.layout, self.comment_pos) {
+                (TextLayout::Pixmap, _) | (_, CommentPosition::Left) => 0.0,
+                (TextLayout::Svg, CommentPosition::Center) => 0.5,
+                (TextLayout::Svg, CommentPosition::Right) => 1.0,
+            };
+            let x = match (self.layout, self.comment_pos) {
+                (TextLayout::Pixmap, CommentPosition::Left) => r.left() + 1.0 + margin,
+                (TextLayout::Pixmap, _) => r.center().x - width / 2.0,
+                (TextLayout::Svg, CommentPosition::Left) => r.left() + margin,
+                // silx centres the document by its width before scaling.
+                (TextLayout::Svg, _) => {
+                    r.left() + (r.width() - width - 2.0 * TEXT_MARGIN) / 2.0 + margin
+                }
+            };
+            PageText {
+                at: scaled(pos2(x, comment_y + margin) + self.comment_offset),
+                scale: item_scale * text_scale,
+                text: &self.comment,
+                align,
+            }
+        });
+        [title, comment]
+    }
+
     /// Where a handle drag of `total` page units takes the bounding rect: the
     /// preview silx draws, and applies on release (PrintPreview.py:620-686).
     fn resize_preview(&self, total: Vec2) -> Rect {
@@ -558,6 +671,7 @@ impl PrintPreview {
             anchoring: 0,
             last_view: None,
             open: false,
+            ctx: None,
             last_shown_pass: None,
             win: DetachedWindow::new(egui::Id::new("rsplot_print_preview"), vec2(560.0, 500.0)),
             drag: None,
@@ -703,17 +817,28 @@ impl PrintPreview {
     /// silx's `QPrinter` render (its print-to-file path).
     pub fn take_page_png(&self) -> Result<Vec<u8>, png::EncodingError> {
         let (pw, ph) = self.page_size();
-        let placements: Vec<PagePlacement> = self
-            .items
-            .iter()
-            .map(|it| PagePlacement {
+        // The fonts of the last draw; a preview never shown lays out in a
+        // context of its own.
+        let ctx = self.ctx.clone().unwrap_or_else(|| {
+            let ctx = egui::Context::default();
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .textures_delta
+                .clear();
+            ctx
+        });
+        let mut page = compose_page(pw, ph, &[]);
+        for it in &self.items {
+            let placement = PagePlacement {
                 dst: it.rect,
                 src_w: it.orig.x as u32,
                 src_h: it.orig.y as u32,
                 rgba: &it.rgba,
-            })
-            .collect();
-        let page = compose_page(pw, ph, &placements);
+            };
+            blit_nearest(&mut page, pw, ph, &placement);
+            for text in it.texts(&ctx).into_iter().flatten() {
+                blit_text(&mut page, (pw, ph), &ctx, &text);
+            }
+        }
         crate::render::save::encode_png(&page, pw, ph)
     }
 
@@ -791,6 +916,7 @@ impl PrintPreview {
 
     /// Toolbar + page view, rendered into the detached window's `ui`.
     fn ui(&mut self, ui: &mut egui::Ui) {
+        self.ctx = Some(ui.ctx().clone());
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.horizontal(|ui| self.toolbar_ui(ui));
         let size = ui.available_size() - vec2(0.0, STATUS_BAR);
@@ -976,9 +1102,7 @@ impl PrintPreview {
         let selected = self.selected;
         for (i, it) in self.items.iter_mut().enumerate() {
             let scr = Rect::from_min_max(to_screen(it.rect.min), to_screen(it.rect.max));
-            // The item as placed, and how far it has been scaled since.
-            let r = Rect::from_min_size(it.rect.min, it.base);
-            let item_scale = it.rect.size() / it.base;
+            let item_scale = it.scale();
             // silx `addPixmap` selects a rect item at (1, 1) whose pixmap
             // child paints over it; `_GraphicsSvgRectItem.paint`
             // (PrintPreview.py:565) draws no selection.
@@ -989,54 +1113,17 @@ impl PrintPreview {
             if let Some(tex) = &it.texture {
                 painter.image(tex.id(), scr, uv, Color32::WHITE);
             }
-            it.title_rect = Rect::NOTHING;
-            it.comment_rect = Rect::NOTHING;
-            let scaled = |at: Pos2| r.min + (at - r.min) * item_scale;
-            // The text scale, and the document's left and top for each text.
-            let (text_scale, title_y, comment_y) = match it.layout {
-                TextLayout::Pixmap => (1.0, r.top() - 20.0, r.bottom() + 20.0),
-                TextLayout::Svg => {
-                    let dummy = text_block_width(ui.ctx(), &"1".repeat(80));
-                    let s = r.width() / (dummy + 2.0 * TEXT_MARGIN);
-                    (s, r.top(), r.bottom())
+            let drawn = it.texts(ui.ctx()).map(|text| {
+                let Some(text) = text else {
+                    return Rect::NOTHING;
+                };
+                let (lines, size) = text.lines(ui.ctx(), scale);
+                for (offset, galley) in lines {
+                    painter.galley(to_screen(text.at) + offset, galley, Color32::BLACK);
                 }
-            };
-            let margin = TEXT_MARGIN * text_scale;
-            if !it.title.is_empty() {
-                let width = text_block_width(ui.ctx(), &it.title) * text_scale;
-                let at = pos2(r.center().x - width / 2.0, title_y + margin) + it.title_offset;
-                let at = scaled(at);
-                let by = item_scale * text_scale;
-                let size = paint_page_text(&painter, to_screen, (at, by, scale), &it.title, 0.0);
-                it.title_rect = Rect::from_min_size(at, size);
-            }
-            if !it.comment.is_empty() {
-                let width = text_block_width(ui.ctx(), &it.comment);
-                // silx `addPixmap` sets no block alignment; `addSvgItem` does.
-                let align = match (it.layout, it.comment_pos) {
-                    (TextLayout::Pixmap, _) | (_, CommentPosition::Left) => 0.0,
-                    (TextLayout::Svg, CommentPosition::Center) => 0.5,
-                    (TextLayout::Svg, CommentPosition::Right) => 1.0,
-                };
-                let x = match (it.layout, it.comment_pos) {
-                    (TextLayout::Pixmap, CommentPosition::Left) => r.left() + 1.0 + margin,
-                    (TextLayout::Pixmap, _) => r.center().x - width / 2.0,
-                    (TextLayout::Svg, CommentPosition::Left) => r.left() + margin,
-                    // silx centres the document by its width before scaling.
-                    (TextLayout::Svg, _) => {
-                        r.left() + (r.width() - width - 2.0 * TEXT_MARGIN) / 2.0 + margin
-                    }
-                };
-                let at = scaled(pos2(x, comment_y + margin) + it.comment_offset);
-                let size = paint_page_text(
-                    &painter,
-                    to_screen,
-                    (at, item_scale * text_scale, scale),
-                    &it.comment,
-                    align,
-                );
-                it.comment_rect = Rect::from_min_size(at, size);
-            }
+                Rect::from_min_size(text.at, size)
+            });
+            [it.title_rect, it.comment_rect] = drawn;
             let resize = match self.drag {
                 Some(Drag {
                     item,
@@ -1416,6 +1503,43 @@ mod tests {
         assert_eq!(pv.selected, None);
         pv.set_hover(Some(rect.center()));
         assert_eq!(pv.hovered_handle, None);
+    }
+
+    /// The darkest red in the page PNG between rows `y0` and `y1`.
+    fn darkest(pv: &PrintPreview, y0: usize, y1: usize) -> u8 {
+        let png = pv.take_page_png().expect("page PNG");
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .expect("PNG header");
+        let mut buf = vec![0; reader.output_buffer_size().expect("PNG size")];
+        reader.next_frame(&mut buf).expect("PNG frame");
+        let stride = pv.page_size().0 as usize * 4;
+        buf[y0 * stride..y1 * stride]
+            .iter()
+            .step_by(4)
+            .copied()
+            .min()
+            .unwrap()
+    }
+
+    /// silx renders the whole scene to the printer (PrintPreview.py:479-492):
+    /// the title and the comment are on the page, shown or not.
+    #[test]
+    fn the_saved_page_carries_the_title_and_the_comment() {
+        let mut pv = PrintPreview::new();
+        let white = vec![255; 300 * 200 * 4];
+        pv.add_image(white, 300, 200, "Title", "Comment", CommentPosition::Center);
+        // Title box y 20..45, image y 40..240, comment box y 260..285.
+        for (y0, y1, what) in [(24, 40, "title"), (264, 281, "comment")] {
+            assert!(darkest(&pv, y0, y1) < 64, "{what}");
+        }
+        assert_eq!(darkest(&pv, 48, 232), 255);
+        // The same after a draw, on that context's fonts.
+        let mut h = egui_kittest::Harness::new_ui(|ui| pv.ui(ui));
+        h.run();
+        drop(h);
+        assert!(darkest(&pv, 24, 40) < 64);
+        assert!(darkest(&pv, 264, 281) < 64);
     }
 
     /// `pv`'s single item after a draw at 100 % in Qt's desktop font, or
