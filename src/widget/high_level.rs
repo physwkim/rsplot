@@ -20635,6 +20635,8 @@ pub struct StackView {
     /// Whether [`Self::perspective_ui`] and [`Self::show_frame_controls`]
     /// draw (silx `setOptionVisible`).
     options_visible: bool,
+    /// Whether the movie was playing at the last [`Self::show`].
+    play_clock_running: bool,
     /// The source 3D volume (`flat data`, `[d0, d1, d2]`) when loaded via
     /// [`set_volume`](Self::set_volume) or [`set_stack`](Self::set_stack);
     /// `None` while empty. Re-sliced when the perspective changes.
@@ -20722,6 +20724,7 @@ impl StackView {
             current_frame: 0,
             dirty: false,
             options_visible: true,
+            play_clock_running: false,
             volume,
             perspective: StackPerspective::default(),
             dim_labels: [
@@ -21585,15 +21588,6 @@ impl StackView {
         }
         let loaded = !self.frames.is_empty();
         let n = self.frames.len().max(1);
-        // The clock runs without a stack too: its next tick stops the movie.
-        if self.play.playing {
-            let dt = ui.input(|i| i.unstable_dt);
-            if let Some(next) = self.play.tick(dt, self.current_frame, n - 1) {
-                self.goto_frame(next);
-            }
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_secs_f32(self.play.interval()));
-        }
         let mut play = self.play.clone();
         let current = self.current_frame;
         let label = self.browser_label();
@@ -21660,8 +21654,32 @@ impl StackView {
             .push(StackViewEvent::ValueChanged { column, row, value });
     }
 
-    /// Render the currently selected frame.
+    /// silx `HorizontalSliderWithBrowser` play timer: it runs whether or not
+    /// the browsing options are shown (`setOptionVisible` only hides them),
+    /// and without a stack, where its next tick stops the movie.
+    fn run_play_clock(&mut self, ctx: &egui::Context) {
+        let was_playing = mem::replace(&mut self.play_clock_running, self.play.playing);
+        if !self.play.playing {
+            return;
+        }
+        // The time before the play click is not the timer's.
+        let dt = if was_playing {
+            ctx.input(|i| i.unstable_dt)
+        } else {
+            0.0
+        };
+        let last = self.frames.len().max(1) - 1;
+        if let Some(next) = self.play.tick(dt, self.current_frame, last) {
+            self.goto_frame(next);
+            // The control row may already be drawn with the previous index.
+            ctx.request_repaint();
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs_f32(self.play.interval()));
+    }
+
+    /// Render the currently selected frame and advance a playing movie.
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
+        self.run_play_clock(ui.ctx());
         if self.dirty && !self.frames.is_empty() {
             let colormap = self.colormap().clone();
             let frame = &self.frames[self.current_frame];

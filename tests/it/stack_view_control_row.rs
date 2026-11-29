@@ -11,6 +11,11 @@ use rsplot::{Colormap, StackView};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+fn show(v: &mut StackView, ui: &mut egui::Ui) {
+    v.show_frame_controls(ui);
+    v.show(ui);
+}
+
 fn harness() -> (Harness<'static>, Rc<RefCell<StackView>>) {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
@@ -20,10 +25,10 @@ fn harness() -> (Harness<'static>, Rc<RefCell<StackView>>) {
     let app = Rc::new(RefCell::new(v));
     let app_ui = app.clone();
     let mut h = Harness::builder()
-        .with_size(egui::vec2(1000.0, 80.0))
+        .with_size(egui::vec2(1000.0, 500.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
-        .build_ui(move |ui| app_ui.borrow_mut().show_frame_controls(ui));
+        .build_ui(move |ui| show(&mut app_ui.borrow_mut(), ui));
     h.run();
     (h, app)
 }
@@ -107,6 +112,21 @@ fn playing_advances_the_stack_view_frame_until_the_last_one() {
     for _ in 0..40 {
         h.step();
     }
+    assert_eq!(app.borrow().frame(), 9);
+}
+
+/// silx `setOptionVisible` hides the control widget; the play timer inside it
+/// keeps running.
+#[test]
+fn playing_goes_on_with_the_options_hidden() {
+    let (mut h, app) = harness();
+    h.get_by_label("Display dataset movie.").click();
+    h.step();
+    app.borrow_mut().set_option_visible(false);
+    for _ in 0..2000 {
+        h.step();
+    }
+    assert!(h.query_by_label("Axes selection:").is_none());
     assert_eq!(app.borrow().frame(), 9);
 }
 
