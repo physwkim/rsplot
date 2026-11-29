@@ -215,6 +215,7 @@ fn icon_options() -> &'static resvg::usvg::Options<'static> {
         let mut options = resvg::usvg::Options::default();
         let db = options.fontdb_mut();
         db.load_font_data(super::plot_font::DEJAVU_SANS.to_vec());
+        db.load_font_data(super::plot_font::DEJAVU_SANS_BOLD.to_vec());
         const FAMILY: &str = "DejaVu Sans";
         db.set_serif_family(FAMILY);
         db.set_sans_serif_family(FAMILY);
@@ -2977,6 +2978,21 @@ mod tests {
             assert_eq!(icon_combo(ui, "combo", 1, &items), 1);
         });
         assert_eq!(n, 1);
+    }
+
+    /// `compare-mode-b.svg` asks for a bold "B": its stem covers whole pixels
+    /// in black, which the regular face's does not.
+    #[test]
+    fn an_icons_bold_text_takes_the_bold_face() {
+        let img = rasterize("compare-mode-b", 24, false, IconMode::Normal, BG).unwrap();
+        let black = (4..18)
+            .flat_map(|y| (4..17).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let p = img.pixels[y * 24 + x];
+                p.a() == 255 && p.r() < 20 && p.g() < 20
+            })
+            .count();
+        assert!(black >= 60, "{black}");
     }
 
     #[test]
