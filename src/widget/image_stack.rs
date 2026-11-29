@@ -724,19 +724,31 @@ fn play_split_button(ui: &mut egui::Ui, playing: bool) -> (egui::Response, egui:
             "camera",
             mode,
         );
-        let color = ui.visuals().text_color().gamma_multiply(160.0 / 255.0);
-        let (cx, y) = (arrow_rect.center().x, arrow_rect.min.y + 13.0);
-        ui.painter().add(egui::Shape::convex_polygon(
-            vec![
-                egui::pos2(cx - 4.0, y),
-                egui::pos2(cx + 4.0, y),
-                egui::pos2(cx, y + 4.5),
-            ],
-            color,
-            egui::Stroke::NONE,
-        ));
+        paint_menu_arrow(ui, arrow_rect);
     }
     (button, arrow)
+}
+
+/// `qt_fusion_draw_arrow`'s down triangle, 8 x 4 and centred in `rect`, in
+/// the text colour at alpha 160 (`qfusionstyle.cpp:148-176, 396-420`). Painted
+/// as its pixel coverage: egui's feathered path would smear it.
+fn paint_menu_arrow(ui: &egui::Ui, rect: egui::Rect) {
+    let color = ui.visuals().text_color().gamma_multiply(160.0 / 255.0);
+    let top_left = (rect.min + (rect.size() - egui::vec2(8.0, 4.0)) / 2.0).floor();
+    let mut mesh = egui::Mesh::default();
+    for row in 0..4u8 {
+        // Row `row` is inset by `row` pixels, its two end pixels half covered.
+        for x in row..8 - row {
+            let color = if x == row || x == 7 - row {
+                color.gamma_multiply(0.5)
+            } else {
+                color
+            };
+            let min = top_left + egui::vec2(f32::from(x), f32::from(row));
+            mesh.add_colored_rect(egui::Rect::from_min_size(min, egui::vec2(1.0, 1.0)), color);
+        }
+    }
+    ui.painter().add(egui::Shape::mesh(mesh));
 }
 
 /// silx `_HorizontalSlider`: a Fusion `QSlider` over the frames, `width` wide.
@@ -768,10 +780,24 @@ fn index_edit(ui: &mut egui::Ui, value: &mut usize, last: usize) -> bool {
     let bg = ui.visuals().panel_fill;
     let base = ui.visuals().extreme_bg_color;
     let outline = egui::Stroke::new(1.0, scaled(bg, 100, 140));
-    let width = index_width(ui, last);
-    ui.scope(|ui| {
-        ui.spacing_mut().interact_size.x = width;
-        ui.spacing_mut().interact_size.y = row_height(ui);
+    let size = egui::vec2(index_width(ui, last), row_height(ui));
+    let font = qt_body(ui);
+    let text_top = crate::widget::form::line_edit_text_top(size.y, font_height(ui))
+        + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+    // Fusion's 1 px frame (`qfusionstyle.cpp:2646-2647`) and
+    // `QLineEditPrivate::horizontalMargin` (`qlineedit.cpp:1918`).
+    let text_left = 3.0;
+    // `button_padding` is symmetric: bottom-left alignment lets the bottom
+    // one place the text while the box stays `size`, in the button as in the
+    // `TextEdit` while typing.
+    let text_height = ui.fonts_mut(|f| f.row_height(&font));
+    let layout = egui::Layout::left_to_right(egui::Align::Max).with_main_align(egui::Align::Min);
+    ui.allocate_ui_with_layout(size, layout, |ui| {
+        let style = ui.style_mut();
+        // Bottom-aligned as `galley_shift` measures.
+        style.override_text_valign = Some(egui::Align::Max);
+        style.spacing.interact_size = size;
+        style.spacing.button_padding = egui::vec2(text_left, size.y - text_top - text_height);
         let w = &mut ui.visuals_mut().widgets;
         for s in [&mut w.inactive, &mut w.hovered, &mut w.active] {
             s.weak_bg_fill = base;
@@ -833,8 +859,6 @@ fn browser_row(
     len: usize,
     play: &mut PlayState,
 ) -> Option<NavAction> {
-    let font = qt_body(ui);
-    let label_top = crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
     let mut action = None;
     let caller_spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, HSLIDER_SPACING);
     // Qt draws Body and Button text at the whole ppem it measures them at.
@@ -851,7 +875,6 @@ fn browser_row(
         action = Some(NavAction::Goto(idx));
     }
     let nav = nav_button_size(ui).y;
-    let label = font_height(ui);
     // silx `FrameBrowser`: a layout of spacing 0.
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -867,11 +890,7 @@ fn browser_row(
         if qt_centred(ui, row, row, |ui| index_edit(ui, &mut edited, len - 1)) {
             action = Some(NavAction::Goto(edited));
         }
-        qt_centred(ui, row, label, |ui| {
-            ui.set_min_width(limits_width(ui, len - 1));
-            ui.add_space(label_top);
-            ui.label(limits_text(len - 1));
-        });
+        row_caption(ui, row, &limits_text(len - 1));
         for (name, nav_action) in [("next", NavAction::Next), ("last", NavAction::Last)] {
             if qt_centred(ui, row, nav, |ui| nav_icon_button(ui, name, "")).clicked() {
                 action = Some(nav_action);
@@ -924,6 +943,22 @@ fn qt_centred<R>(
         add(ui)
     })
     .inner
+}
+
+/// A `QLabel` filling a row `row` tall: as wide as its size hint, the text line
+/// centred on Qt's baseline.
+pub(crate) fn row_caption(ui: &mut egui::Ui, row: f32, text: &str) {
+    let font = qt_body(ui);
+    let width = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text);
+    let top = ((row - font_height(ui)) / 2.0).floor()
+        + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, row), egui::Sense::hover());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, enabled, text));
+    let color = ui.visuals().text_color();
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    ui.painter()
+        .galley(rect.min + egui::vec2(0.0, top), galley, color);
 }
 
 /// `fontMetrics().height()`: the unit Qt derives the browser's sizes from

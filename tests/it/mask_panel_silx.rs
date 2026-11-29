@@ -547,10 +547,13 @@ fn group_title_ink_sits_20_px_below_the_previous_frame_and_7_above_their_own() {
 
 /// silx's Fusion slider handle is a 14 x 14 rounded white box (measured on
 /// silx's capture: white fill rows 164-173 across x 932-941 around a 6 px
-/// groove); rsplot drew an 11 x 14 rectangle outlined in black.
+/// groove); rsplot drew an 11 x 14 rectangle outlined in black. Fusion derives
+/// the handle from the palette's Button, so silx's light palette is set.
 #[test]
 fn display_slider_handle_is_a_14_px_white_rounded_box() {
     let (mut h, _) = plot2d();
+    h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
+    h.run();
     let img = h.render().expect("render");
     let slider = h
         .get_all_by_role(egui::accesskit::Role::Slider)
