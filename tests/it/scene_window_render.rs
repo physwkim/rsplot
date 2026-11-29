@@ -72,8 +72,10 @@ fn scene_window_composes_toolbar_scene_and_properties() {
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
 
     let app_ui = app.clone();
+    // The properties panel's iso-surface row ends at 424 px; the scene needs
+    // room beside it.
     let mut harness = Harness::builder()
-        .with_size(egui::vec2(WIN, WIN))
+        .with_size(egui::vec2(560.0, WIN))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
         .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
