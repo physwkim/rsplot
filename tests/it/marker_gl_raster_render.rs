@@ -228,3 +228,44 @@ fn a_sub_pixel_width_shape_line_is_one_opaque_column() {
     let (cols, e) = shape_columns(0.2);
     assert_eq!(cols, vec![e]);
 }
+
+/// Rows of the plot's mid column that carry an hline shape's red, with the
+/// pixel edge `e` it was placed at.
+fn shape_rows(width_pt: f32) -> (Vec<usize>, usize) {
+    let s = shoot_with(|p| {
+        p.add_shape(ShapeSpec {
+            x: &[0.0],
+            y: &[0.375],
+            kind: ShapeKind::HLine,
+            color: RED,
+            fill: false,
+            overlay: false,
+            line_style: LineStyle::Solid,
+            line_width: width_pt,
+            gap_color: None,
+        });
+    });
+    let e = s
+        .plot
+        .borrow()
+        .data_to_pixel(0.5, 0.375, YAxis::Left)
+        .unwrap()
+        .y
+        .floor() as usize;
+    let col = s.area.center().x as usize;
+    ((0..H).filter(|&y| s.red(col, y)).collect(), e)
+}
+
+/// GL's window y is flipped, so an even width lights one row lower than the
+/// vertical case: rows [e - 1, e + 2] against columns [e - 2, e + 1].
+#[test]
+fn an_even_width_horizontal_shape_line_lights_one_row_lower() {
+    let (rows, e) = shape_rows(3.0);
+    assert_eq!(rows, vec![e - 1, e, e + 1, e + 2]);
+}
+
+#[test]
+fn an_odd_width_horizontal_shape_line_covers_the_row_either_side() {
+    let (rows, e) = shape_rows(2.25);
+    assert_eq!(rows, vec![e - 1, e, e + 1]);
+}

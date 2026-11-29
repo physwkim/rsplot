@@ -403,3 +403,18 @@ fn the_frame_row_has_seven_px_of_grey_above_the_buttons() {
         "grey starts at {y}, button at {first:?}"
     );
 }
+
+/// silx's row layout puts 6 px between the plane widget and the browser label
+/// and between the label and the slider/browser (qtgeom: 202 -> 208, 322 -> 328),
+/// and a label is as wide as its text advance in whole pixels.
+#[test]
+fn the_row_widgets_sit_6_px_apart_after_whole_pixel_labels() {
+    let h = harness();
+    let label = h.get_by_label("Image index (Dim0):").rect();
+    let axes = h.get_by_label("Axes selection:").rect();
+    let combo = h.get_by_label("Dim1-Dim2").rect();
+    assert_eq!(combo.min.x, axes.min.x + axes.width().round() + 6.0);
+    assert_eq!(label.min.x, combo.max.x + 6.0, "{combo:?} {label:?}");
+    let first = h.get_by_label("first").rect();
+    assert!(first.min.x >= label.min.x + label.width().round() + 6.0 - 0.01);
+}

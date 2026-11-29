@@ -9,6 +9,7 @@ use crate::core::fitting::{
 use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
 use crate::widget::icons;
+use crate::widget::palette::FusionEnabled;
 use std::collections::HashMap;
 
 /// Format a fitted parameter value together with its estimated error as
@@ -47,14 +48,14 @@ fn total_curve(bp: BackgroundPeakFit) -> IterativeFitResult {
     peak
 }
 
+/// The row under the pane's outline that [`parameters_tab`] reserves.
+const PANE_SHADOW: f32 = 1.0;
+
 /// Margin around the fit widget's layout, from its client-area edge.
 const LAYOUT_MARGIN: i8 = 11;
 
-/// Vertical spacing of silx's grid layouts under Fusion.
+/// Spacing of silx's grid layouts under Fusion, both ways.
 const FORM_ROW_SPACING: f32 = 6.0;
-
-/// Width of the Function and Background combos, so both rows line up.
-const COMBO_WIDTH: f32 = 142.0;
 
 /// silx `FitConfigWidget`: Function and Background rows share the label,
 /// combo and Configure columns; "Weighted fit" sits right of the first
@@ -67,8 +68,19 @@ fn config_rows(
 ) -> (bool, bool) {
     // The checkbox spans both rows (`addWidget(.., 0, 3, 2, 1)`), so it sits
     // beside the grid, centred on its height.
+    // Both combos fill their grid column, which is as wide as the wider size
+    // hint (the widest item of either).
+    let combo_width = icons::fusion_combo_hint_width(
+        ui,
+        FitModelChoice::ALL
+            .iter()
+            .map(|c| c.label())
+            .chain(BACKGROUND_CHOICES.iter().map(|(_, l)| *l)),
+        false,
+    );
     ui.horizontal(|ui| {
-        let spacing = egui::vec2(ui.spacing().item_spacing.x, FORM_ROW_SPACING);
+        ui.spacing_mut().item_spacing.x = FORM_ROW_SPACING;
+        let spacing = egui::vec2(FORM_ROW_SPACING, FORM_ROW_SPACING);
         let grid = egui::Grid::new("fit_config_grid")
             .num_columns(3)
             .spacing(spacing)
@@ -77,7 +89,7 @@ fn config_rows(
                 icons::fusion_combo(
                     ui,
                     "fit_function_combo",
-                    Some(COMBO_WIDTH),
+                    Some(combo_width),
                     None,
                     choice.label(),
                     |ui| {
@@ -96,7 +108,7 @@ fn config_rows(
                 icons::fusion_combo(
                     ui,
                     "fit_background_combo",
-                    Some(COMBO_WIDTH),
+                    Some(combo_width),
                     None,
                     background_label(*background),
                     |ui| {
@@ -122,6 +134,14 @@ fn config_rows(
     .inner
 }
 
+/// The widths of the two equally stretching fields over `free` px. Qt's
+/// layout rounds each item's right edge half up, so the first field takes
+/// the odd pixel (265 px split 133 + 132) and the row ends on its edge.
+fn status_field_widths(free: f32) -> (f32, f32) {
+    let first = (free / 2.0).round();
+    (first.max(40.0), (free - first).max(40.0))
+}
+
 /// silx `FitStatusLines`: the read-only "Status:" and "Reduced chisq:" fields.
 fn status_row(ui: &mut egui::Ui, status: &str, chisq: &str) {
     // The 25 px fields set the row height, so the labels centre on them.
@@ -141,10 +161,10 @@ fn status_row(ui: &mut egui::Ui, status: &str, chisq: &str) {
             });
             // Both fields stretch equally over what the labels leave (QHBoxLayout).
             let free = ui.available_width() - second_label.size().x - 2.0 * 6.0;
-            let width = (free / 2.0).floor().max(40.0);
-            icons::read_only_line_edit(ui, status, width);
+            let (first, second) = status_field_widths(free);
+            icons::read_only_line_edit(ui, status, first);
             ui.label("Reduced chisq:");
-            icons::read_only_line_edit(ui, chisq, width);
+            icons::read_only_line_edit(ui, chisq, second);
         },
     );
 }
@@ -209,18 +229,34 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
     );
     let pane = egui::Frame::new()
         .stroke(outline)
-        .inner_margin(egui::Margin::same(1))
+        .inner_margin(egui::Margin {
+            left: 1,
+            right: 1,
+            top: 1,
+            bottom: 0,
+        })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui)
         });
     let (pane_rect, out) = (pane.response.rect, pane.inner);
     let painter = ui.painter();
-    painter.rect_stroke(
-        pane_rect.shrink(1.0),
-        0.0,
+    // The 251 line inside the outline runs along the left, top and right
+    // only; at the bottom the table's frame meets the outline directly.
+    let (l, t, r, b) = (
+        pane_rect.left() + 1.5,
+        pane_rect.top() + 1.5,
+        pane_rect.right() - 1.5,
+        pane_rect.bottom() - 1.0,
+    );
+    painter.line(
+        vec![
+            egui::pos2(l, b),
+            egui::pos2(l, t),
+            egui::pos2(r, t),
+            egui::pos2(r, b),
+        ],
         egui::Stroke::new(1.0, icons::scaled(bg, 251, 239)),
-        egui::StrokeKind::Inside,
     );
     let shadow = pane_rect.bottom() + 0.5;
     painter.line_segment(
@@ -239,6 +275,7 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
         ],
         egui::Stroke::new(1.0, bottom),
     );
+    ui.add_space(PANE_SHADOW);
     out
 }
 
@@ -265,25 +302,43 @@ fn action_buttons(ui: &mut egui::Ui, has_data: bool) -> ActionClicks {
     egui::Frame::NONE
         .inner_margin(egui::Margin::same(LAYOUT_MARGIN))
         .show(ui, |ui| {
-            let gap = ((ui.available_width() - total) / 2.0).max(ui.spacing().item_spacing.x);
+            let gaps = action_gaps(ui.available_width(), total);
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                let mut click = |enabled: bool, label: &str| {
-                    ui.add_enabled_ui(enabled, |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let click = |ui: &mut egui::Ui, enabled: bool, label: &str| {
+                    ui.fusion_enabled_ui(enabled, |ui| {
                         icons::push_button(ui, label, None, false, false)
                     })
                     .inner
                     .clicked()
                 };
+                let estimate = click(ui, has_data, labels[0]);
+                ui.add_space(gaps[0]);
+                let start_fit = click(ui, has_data, labels[1]);
+                ui.add_space(gaps[1]);
+                let dismiss = click(ui, true, labels[2]);
                 ActionClicks {
-                    estimate: click(has_data, labels[0]),
-                    start_fit: click(has_data, labels[1]),
-                    dismiss: click(true, labels[2]),
+                    estimate,
+                    start_fit,
+                    dismiss,
                 }
             })
             .inner
         })
         .inner
+}
+
+/// The two gaps of silx's `button, spacer, button, spacer, button` row in a
+/// `content` wide box: layout spacing (6) either side of each expanding
+/// spacer, and Qt's `qGeomCalc` hands the spacers whole pixels, the second
+/// taking what the first's rounding leaves.
+fn action_gaps(content: f32, buttons: f32) -> [f32; 2] {
+    let free = (content.floor() - buttons - 4.0 * FORM_ROW_SPACING).max(0.0);
+    let first = (free / 2.0 + 0.5).floor();
+    [
+        FORM_ROW_SPACING + first + FORM_ROW_SPACING,
+        FORM_ROW_SPACING + (free - first) + FORM_ROW_SPACING,
+    ]
 }
 
 /// silx `FitConfigWidget.WeightCheckBox`.
@@ -309,7 +364,7 @@ fn peak_search_group(ui: &mut egui::Ui, c: &mut PeakSearchConfig, flags: &mut Fi
         {
             c.auto_fwhm = !manual;
         }
-        ui.add_enabled_ui(manual, |ui| {
+        ui.fusion_enabled_ui(manual, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Fwhm Points");
                 ui.add(egui::DragValue::new(&mut c.fwhm_points).range(0..=999_999))
@@ -332,7 +387,7 @@ fn peak_search_group(ui: &mut egui::Ui, c: &mut PeakSearchConfig, flags: &mut Fi
                 YScaling::Auto
             };
         }
-        ui.add_enabled_ui(manual, |ui| {
+        ui.fusion_enabled_ui(manual, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Y Scaling");
                 if let YScaling::Fixed(f) = &mut flags.yscaling {
@@ -376,7 +431,7 @@ fn constraints_group(ui: &mut egui::Ui, c: &mut FitConstraintFlags) {
         {
             c.no_constraints = !set;
         }
-        ui.add_enabled_ui(set, |ui| {
+        ui.fusion_enabled_ui(set, |ui| {
             ui.checkbox(&mut c.positive_height_area, "Force positive height/area")
                 .on_hover_text("Fit must find positive peaks");
             ui.checkbox(&mut c.quoted_position, "Force position in interval")
@@ -764,7 +819,7 @@ fn show_background_config(ui: &mut egui::Ui, c: &mut BackgroundConfig, strip: &m
                 "The strip algorithm strips away peaks to compute the signal background.\n\n\
                  Use these controls to configure the strip algorithm.",
             );
-        ui.add_enabled_ui(*strip, |ui| {
+        ui.fusion_enabled_ui(*strip, |ui| {
             egui::Grid::new("fit_background_strip").show(ui, |ui| {
                 ui.label("Strip width (in samples)");
                 ui.add(egui::DragValue::new(&mut c.strip_width).range(1..=999_999))
@@ -787,7 +842,7 @@ fn show_background_config(ui: &mut egui::Ui, c: &mut BackgroundConfig, strip: &m
                 .on_hover_text(
                     "Apply a smoothing before subtracting strip background in fit and estimate processes",
                 );
-            ui.add_enabled_ui(c.smoothing, |ui| {
+            ui.fusion_enabled_ui(c.smoothing, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Smoothing width (Savitsky-Golay)");
                     ui.add(
@@ -2336,7 +2391,9 @@ impl FitWidget {
             let errors = self.parameter_sigmas();
             let mut new_estimation: Option<Vec<f64>> = None;
             let mut add_requested = false;
-            let table_height = (ui.available_height() - 84.0).max(120.0);
+            // What the dialog keeps under the tab widget (6 + the 25 px status row
+            // + 6 + the 47 px buttons) and the pane's shadow row.
+            let table_height = (ui.available_height() - 84.0 - PANE_SHADOW).max(120.0);
             icons::fusion_scroll_area(
                 ui,
                 "fit_params_scroll",
@@ -2697,6 +2754,180 @@ mod tests {
         assert!((combo.min.x - column).abs() <= 0.5, "{combo:?} {column}");
         assert!((combo.width() - 99.0).abs() <= 0.5, "{combo:?}");
         assert!((combo.height() - 29.0).abs() <= 0.5, "{combo:?}");
+    }
+
+    /// The fit widget's disabled "Estimate" button (no data) takes Fusion's
+    /// disabled palette, not egui's fade: its outline is the unfaded 171, not
+    /// the faded 205.
+    #[test]
+    fn a_disabled_fit_button_is_drawn_at_full_opacity() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .wgpu()
+            .build_ui(move |ui| {
+                ui.ctx()
+                    .set_visuals(crate::widget::palette::fusion_visuals());
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        let button = h.get_by_role_and_label(egui::accesskit::Role::Button, "Estimate");
+        assert!(button.accesskit_node().is_disabled());
+        let r = button.rect();
+        let img = h.render().expect("headless wgpu render");
+        let w = img.width();
+        let raw = img.into_raw();
+        let (x, y) = (r.min.x as u32, r.center().y as u32);
+        let i = ((y * w + x) * 4) as usize;
+        let a = i32::from(raw[i + 3]);
+        let outline = (i32::from(raw[i]) * a + 239 * (255 - a)) / 255;
+        assert!(
+            (169..=173).contains(&outline),
+            "{outline} at {x},{y} in {r:?}"
+        );
+    }
+
+    /// silx's grid layouts space columns by 6 px under Fusion: the
+    /// Background label's column, the combos, the Configure buttons and the
+    /// "Weighted fit" checkbox follow each other 6 px apart.
+    #[test]
+    fn config_row_columns_are_six_pixels_apart() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .build_ui(move |ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        let label = h.get_by_label("Background").rect();
+        let combo = h.get_by_label("No Background").rect();
+        let configure = h
+            .get_all_by_label("Configure")
+            .map(|n| n.rect())
+            .next()
+            .unwrap();
+        let weighted = h.get_by_label("Weighted fit").rect();
+        let close = |a: f32, b: f32| (a - b).abs() <= 0.01;
+        assert!(close(combo.min.x - label.max.x, 6.0), "{label:?} {combo:?}");
+        assert!(
+            close(configure.min.x - combo.max.x, 6.0),
+            "{combo:?} {configure:?}"
+        );
+        assert!(
+            close(weighted.min.x - configure.max.x, 6.0),
+            "{configure:?} {weighted:?}"
+        );
+    }
+
+    /// A combo's size hint is its widest item, and the Function and
+    /// Background combos share one grid column: both are as wide as the
+    /// widest item of either list, not as their current text.
+    #[test]
+    fn config_combos_are_as_wide_as_the_widest_item() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        let host = fit.clone();
+        let widest = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
+        let seen = widest.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .build_ui(move |ui| {
+                seen.set(icons::fusion_combo_hint_width(
+                    ui,
+                    FitModelChoice::ALL
+                        .iter()
+                        .map(|c| c.label())
+                        .chain(BACKGROUND_CHOICES.iter().map(|(_, l)| *l)),
+                    false,
+                ));
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        for label in ["Gaussians", "No Background"] {
+            let w = h.get_by_label(label).rect().width();
+            assert!(
+                (w - widest.get()).abs() <= 0.01,
+                "{label}: {w} {}",
+                widest.get()
+            );
+        }
+        assert!(widest.get() > h.get_by_label("Gaussians").rect().width() - 0.01);
+    }
+
+    /// The two status fields stretch equally over what the labels leave, the
+    /// first taking the odd pixel (silx: 265 px as 133 + 132).
+    #[test]
+    fn status_fields_split_the_free_width_with_the_odd_pixel_first() {
+        assert_eq!(status_field_widths(265.0), (133.0, 132.0));
+        assert_eq!(status_field_widths(264.0), (132.0, 132.0));
+    }
+
+    /// The action buttons' spacers take whole pixels (silx 385 px of content
+    /// and 80 px buttons: Start Fit at +153, Dismiss at +305).
+    #[test]
+    fn action_spacers_take_whole_pixels_with_the_odd_one_first() {
+        assert_eq!(action_gaps(385.0, 240.0), [73.0, 72.0]);
+        assert_eq!(action_gaps(385.7, 240.0), [73.0, 72.0]);
+    }
+
+    /// Every action button sits on a whole pixel in a box of fractional width.
+    #[test]
+    fn action_buttons_sit_on_whole_pixels() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(407.4, 60.0))
+            .build_ui(|ui| {
+                action_buttons(ui, true);
+            });
+        h.run();
+        for label in ["Estimate", "Start Fit", "Dismiss"] {
+            let r = h.get_by_label(label).accesskit_node().raw_bounds().unwrap();
+            assert_eq!(r.x0, r.x0.round(), "{label} {}", r.x0);
+        }
+    }
+
+    /// silx's tab widget is 225 px high from the tab's top: the pane's
+    /// outline is on row 223 directly under the table's frame (no 251 line
+    /// between them) and the 225 shadow on row 224.
+    #[test]
+    fn the_pane_bottom_is_outline_then_shadow_under_the_table_frame() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .wgpu()
+            .build_ui(move |ui| {
+                ui.ctx()
+                    .set_visuals(crate::widget::palette::fusion_visuals());
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        let top = h.get_by_label("Fit").rect().min.y as u32;
+        let img = h.render().expect("headless wgpu render");
+        let w = img.width();
+        let raw = img.into_raw();
+        let x = 150;
+        let gray = |y: u32| raw[((y * w + x) * 4) as usize];
+        assert_eq!(gray(top + 223), 171, "outline");
+        assert_eq!(gray(top + 224), 225, "shadow");
+        assert_eq!(gray(top + 222), 184, "table frame");
     }
 
     /// The table is as wide as its columns (11 + 69 + 69 + 100 + 41 + 100 +

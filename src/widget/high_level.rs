@@ -8426,7 +8426,7 @@ impl PlotWidget {
             ui.next_widget_position(),
             egui::vec2(
                 ui.available_width(),
-                icons::TOOLBAR_ICON_PX + icons::BUTTON_PAD.y,
+                icons::tool_button_size(icons::TOOLBAR_ICON_PX).y,
             ),
         );
         // Registered before the buttons so that they stay on top of it.
@@ -8436,7 +8436,7 @@ impl PlotWidget {
             let result = body(self, ui, &mut out);
             if kind.has_options_button() {
                 icons::toolbar_separator(ui);
-                let rest = ui.available_width() - (icons::TOOLBAR_ICON_PX + icons::BUTTON_PAD.x);
+                let rest = ui.available_width() - icons::tool_button_size(icons::TOOLBAR_ICON_PX).x;
                 if rest > 0.0 {
                     ui.add_space(rest - ui.spacing().item_spacing.x);
                 }
@@ -8905,6 +8905,8 @@ impl PlotWidget {
                             });
                         }
                     });
+                } else {
+                    icons::toolbar_empty_slot(ui);
                 }
             }
             ToolbarItem::Mask => {
@@ -9629,7 +9631,7 @@ impl PlotWidget {
     /// window under the tool toolbar.
     fn show_mask_data_controls(
         &self,
-        ui: &mut egui::Ui,
+        panel: &mut crate::widget::mask_tools::MaskPanel<'_>,
         mask: &mut crate::widget::mask_tools::MaskToolsWidget,
         state: crate::widget::mask_tools::MaskPanelState,
     ) {
@@ -9650,13 +9652,13 @@ impl PlotWidget {
             .unwrap_or_default();
         let matches = image.is_some_and(|(_, w, h)| mask.width == w && mask.height == h);
         // silx `thresholdGroup.setEnabled(data.ndim == 2)`.
-        ui.fusion_enabled_ui(state.threshold_enabled(), |ui| {
+        panel.enabled(state.threshold_enabled(), |panel| {
             let data: &[f64] = image.map_or(&[], |(d, _, _)| d);
             let range = self.mask_threshold_range(data);
-            mask.show_threshold_group(ui, &pixels, matches, range);
+            mask.show_threshold_group(panel, &pixels, matches, range);
         });
         // silx "Other tools" group box (_BaseMaskToolsWidget.py:946-956).
-        crate::widget::mask_tools::group_box(ui, "Other tools", |ui| {
+        panel.group_box("Other tools", |ui| {
             if crate::widget::mask_tools::column_push_button(
                 ui,
                 "Mask not finite values",
@@ -10775,6 +10777,13 @@ impl PlotWidget {
     /// actions: creation stops after the first ROI is finalized.
     pub fn set_roi_single_shot(&mut self, single_shot: bool) {
         self.roi_manager = std::mem::take(&mut self.roi_manager).with_single_shot(single_shot);
+    }
+
+    /// The ROI manager this plot owns (what [`Self::show_roi_manager`] draws):
+    /// a host docking it asks its
+    /// [`size_hint`](crate::widget::roi_manager::RoiManagerWidget::size_hint).
+    pub fn roi_manager(&self) -> &crate::widget::roi_manager::RoiManagerWidget {
+        &self.roi_manager
     }
 
     /// Show a compact ROI manager panel in silx's dock order: the
@@ -13681,17 +13690,17 @@ impl Plot2D {
             id,
             "Mask",
             None,
-            egui::vec2(crate::widget::mask_tools::panel_width_hint(), 0.0),
+            crate::widget::mask_tools::panel_hint(),
             |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    crate::widget::mask_tools::panel_margins(ui, |ui| {
+                    crate::widget::mask_tools::MaskPanel::show(ui, |panel| {
                         let state = self.inner.mask_panel_state();
                         mask.set_enabled(state.panel_enabled());
                         mask.pan_checked =
                             self.inner.interaction_mode() == PlotInteractionMode::Pan;
-                        ui.fusion_enabled_ui(state.panel_enabled(), |ui| {
-                            mask.show_toolbar(ui);
-                            self.inner.show_mask_data_controls(ui, &mut mask, state);
+                        panel.enabled(state.panel_enabled(), |panel| {
+                            mask.show_tool_groups(panel);
+                            self.inner.show_mask_data_controls(panel, &mut mask, state);
                         });
                     });
                 });
@@ -15336,22 +15345,29 @@ impl CompareImages {
     /// [`Self::show`], which updates the tracked cursor. GPU/UI — not covered by
     /// the tests.
     pub fn show_status_bar(&self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            // silx `layout().setSpacing(0)`; QStatusBar's own 2 px margin and 6 px gap
-            // are added around the fields.
-            ui.spacing_mut().item_spacing.x = 0.0;
+        // `QStatusBar::reformat`: 3 px above and 2 px below the 21 px fields, so
+        // the bar is 26 px tall whatever frame the host puts around it.
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                // silx `layout().setSpacing(0)`; QStatusBar's own 2 px margin and 6 px gap
+                // are added around the fields.
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(2.0);
+                let (a_text, b_text) = self.status_bar_texts(self.cursor);
+                let (a_tip, b_tip) = self.status_bar_tooltips(self.cursor);
+                sunken_panel(ui, a_text, Some(a_tip).filter(|t| !t.is_empty()));
+                sunken_panel(ui, b_text, Some(b_tip).filter(|t| !t.is_empty()));
+                if let Some(t) = self.transformation() {
+                    sunken_panel(
+                        ui,
+                        format!("Align: {}", align_summary(&t)),
+                        Some(align_tooltip(&t)),
+                    );
+                }
+            });
             ui.add_space(2.0);
-            let (a_text, b_text) = self.status_bar_texts(self.cursor);
-            let (a_tip, b_tip) = self.status_bar_tooltips(self.cursor);
-            sunken_panel(ui, a_text, Some(a_tip).filter(|t| !t.is_empty()));
-            sunken_panel(ui, b_text, Some(b_tip).filter(|t| !t.is_empty()));
-            if let Some(t) = self.transformation() {
-                sunken_panel(
-                    ui,
-                    format!("Align: {}", align_summary(&t)),
-                    Some(align_tooltip(&t)),
-                );
-            }
         });
     }
 
@@ -16743,6 +16759,12 @@ fn finite_minmax(data: &[f64]) -> Option<(f64, f64)> {
     (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
 }
 
+/// silx plots are child widgets: nothing, axis labels included, draws outside the
+/// widget rect.
+fn clip_to_slot(ui: &mut egui::Ui) {
+    ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
+}
+
 /// Extent (points) to reserve for a side-histogram strip given the show flag
 /// (silx `ImageView.setSideHistogramDisplayed`): the `requested` size when
 /// shown, else `0.0` — the strip is not drawn and the image reclaims the space.
@@ -17485,11 +17507,15 @@ impl ImageView {
         let mut dragged_gamma: Option<f64> = None;
         let response = ui.horizontal(|ui| {
             let response = ui
-                .allocate_ui(egui::vec2(img_w, img_h), |ui| self.image_plot.show(ui))
+                .allocate_ui(egui::vec2(img_w, img_h), |ui| {
+                    clip_to_slot(ui);
+                    self.image_plot.show(ui)
+                })
                 .inner;
             // Vertical histogram (skipped when side histograms hidden).
             if show_histos {
                 ui.allocate_ui(egui::vec2(histo_v_w, img_h), |ui| {
+                    clip_to_slot(ui);
                     self.histo_v.show(ui);
                 });
             }
@@ -17528,6 +17554,7 @@ impl ImageView {
         if show_histos {
             ui.horizontal(|ui| {
                 ui.allocate_ui(egui::vec2(img_w, histo_h_h), |ui| {
+                    clip_to_slot(ui);
                     self.histo_h.show(ui);
                 });
                 // The radar follows the image plot itself (silx
@@ -19312,11 +19339,7 @@ impl ScatterView {
             // The bottom dock opens with a 260 px high panel.
             egui::vec2(0.0, 260.0),
             |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    crate::widget::mask_tools::panel_margins(ui, |ui| {
-                        self.mask.show_panel(ui, &points)
-                    })
-                });
+                egui::ScrollArea::vertical().show(ui, |ui| self.mask.show_panel(ui, &points));
             },
         );
         if response.close_clicked {
@@ -19492,6 +19515,7 @@ impl ScatterView {
             {
                 clear_profile = true;
             }
+            icons::toolbar_empty_slot(ui);
             icons::toolbar_separator(ui);
             OutputToolBar::new().draw(ui, plot, &mut out);
         });
@@ -20769,7 +20793,7 @@ impl StackView {
             let (y, x) = p.display_axes();
             format!("Dim{}-Dim{}", first + y, first + x)
         };
-        ui.label("Axes selection:");
+        crate::widget::mask_tools::form_caption(ui, "Axes selection:");
         let planes = [
             StackPerspective::Axis0,
             StackPerspective::Axis1,
@@ -20841,8 +20865,10 @@ impl StackView {
         // The row centres its 23 px buttons 1 px down.
         ui.add_space(5.0);
         let row = ui.horizontal(|ui| {
+            // silx's row layout spacing.
+            ui.spacing_mut().item_spacing.x = 6.0;
             self.plane_selection_ui(ui);
-            ui.label(label);
+            crate::widget::mask_tools::form_caption(ui, &label);
             ui.fusion_enabled_ui(loaded, |ui| {
                 crate::widget::image_stack::navigation_controls(ui, current, n, &mut play)
             })
@@ -21152,7 +21178,11 @@ mod tests {
         let mut mask = crate::widget::mask_tools::MaskToolsWidget::new(4, 4);
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(600.0, 400.0))
-            .build_ui(move |ui| plot.inner.show_mask_data_controls(ui, &mut mask, state));
+            .build_ui(move |ui| {
+                crate::widget::mask_tools::MaskPanel::show(ui, |panel| {
+                    plot.inner.show_mask_data_controls(panel, &mut mask, state);
+                });
+            });
         h.run();
         assert!(h.query_by_label("Mask not finite values").is_some());
     }
