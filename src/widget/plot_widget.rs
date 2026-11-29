@@ -5061,6 +5061,33 @@ mod tests {
     }
 
     #[test]
+    fn box_zoom_log_y2_reads_a_non_positive_limit_as_one() {
+        // A switch to log leaves the right range alone; silx displays a limit
+        // without a logarithm as 10^0 (GLPlotFrame.py:668-669).
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 1.0, 100.0);
+        plot.y2 = (-5.0, 100.0);
+        plot.y_scale = Scale::Log10;
+        let mode = PlotInteractionMode::Zoom;
+        let screen = egui::vec2(200.0, 200.0);
+
+        let (_r0, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let a = area.center() - area.size() / 4.0;
+        let b = area.center() + area.size() / 4.0;
+        let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, a));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, move_to(screen, b));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, b));
+
+        let (lo, hi) = plot.y2;
+        assert!(
+            (lo.log10() - 0.5).abs() < 0.05 && (hi.log10() - 1.5).abs() < 0.05,
+            "{:?}",
+            plot.y2
+        );
+    }
+
+    #[test]
     fn box_zoom_log_axis_with_aspect_flag_keeps_disabled_axis() {
         // The aspect lock is off on a log axis (silx isKeepDataAspectRatio),
         // so the disabled-axes substitution applies despite the raw flag.

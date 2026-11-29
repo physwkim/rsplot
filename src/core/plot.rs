@@ -1690,18 +1690,8 @@ impl Plot {
 
     fn transform_in(&self, area: Rect, limits: (f64, f64, f64, f64)) -> Transform {
         let (x_min, x_max, y_min, y_max) = limits;
-        let x = Axis {
-            min: x_min,
-            max: x_max,
-            scale: self.x_scale,
-            inverted: self.x_inverted,
-        };
-        let y = Axis {
-            min: y_min,
-            max: y_max,
-            scale: self.y_scale,
-            inverted: self.y_inverted,
-        };
+        let x = Axis::displayed(x_min, x_max, self.x_scale, self.x_inverted);
+        let y = Axis::displayed(y_min, y_max, self.y_scale, self.y_inverted);
         Transform::with_axes(x, y, area)
     }
 
@@ -1716,12 +1706,7 @@ impl Plot {
     }
 
     fn y2_in(&self, left: Transform, area: Rect, (y2_min, y2_max): (f64, f64)) -> Transform {
-        let y2 = Axis {
-            min: y2_min,
-            max: y2_max,
-            scale: self.y_scale,
-            inverted: self.y_inverted,
-        };
+        let y2 = Axis::displayed(y2_min, y2_max, self.y_scale, self.y_inverted);
         Transform::with_axes(left.x, y2, area)
     }
 
@@ -1759,12 +1744,7 @@ impl Plot {
     fn extra_in(&self, left: Transform, index: usize, area: Rect) -> Option<Transform> {
         let ax = self.extra.get(index)?;
         let (min, max) = ax.range?;
-        let y = Axis {
-            min,
-            max,
-            scale: ax.scale,
-            inverted: self.y_inverted,
-        };
+        let y = Axis::displayed(min, max, ax.scale, self.y_inverted);
         Some(Transform::with_axes(left.x, y, area))
     }
 
@@ -2717,7 +2697,7 @@ mod tests {
             (Scale::Log10, Scale::Linear, false),
         ] {
             let mut plot = Plot::new(0);
-            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            plot.limits = (1.0, 10.0, 1.0, 10.0);
             plot.keep_aspect = true;
             plot.x_scale = xs;
             plot.y_scale = ys;
@@ -2725,7 +2705,7 @@ mod tests {
             plot.fit_aspect(area());
             let t = plot.transform(area());
             assert_eq!(
-                (t.x.min, t.x.max) != (0.0, 10.0) || (t.y.min, t.y.max) != (0.0, 10.0),
+                (t.x.min, t.x.max) != (1.0, 10.0) || (t.y.min, t.y.max) != (1.0, 10.0),
                 on,
                 "{xs:?} {ys:?}"
             );

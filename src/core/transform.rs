@@ -144,6 +144,18 @@ pub struct Axis {
 }
 
 impl Axis {
+    /// An axis showing a stored range. A bound without a logarithm on a log
+    /// axis reads as 10^0 (GLPlotFrame.py:668-669).
+    pub fn displayed(min: f64, max: f64, scale: Scale, inverted: bool) -> Axis {
+        let bound = |v: f64| if scale.is_valid(v) { v } else { 1.0 };
+        Axis {
+            min: bound(min),
+            max: bound(max),
+            scale,
+            inverted,
+        }
+    }
+
     /// A linear, non-inverted axis over `[min, max]`.
     pub fn linear(min: f64, max: f64) -> Self {
         Self {
