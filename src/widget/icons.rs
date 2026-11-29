@@ -170,6 +170,8 @@ icon_table!(
     "colormap-norm-sqrt",
     "dialog-close",
     "dialog-reset",
+    "toolbar-ext-h",
+    "toolbar-ext-h-flipped",
 );
 
 pub(crate) fn svg_source(name: &str) -> Option<&'static str> {
@@ -612,6 +614,7 @@ pub(crate) fn push_button_width(content: f32) -> f32 {
 /// before the text); a `darker(140)` outline over a gradient 253 to 237, or the
 /// sunken fill of a checked or pressed button. The default button's outline is
 /// the highlight colour darkened (38, 112, 158) and its gradient leans blue.
+/// With an icon and no text it is 34x24, its `sizeHint` then.
 pub(crate) fn push_button(
     ui: &mut Ui,
     text: &str,
@@ -645,8 +648,16 @@ pub(crate) fn push_button_sized(
         0.0
     };
     let advance = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text);
-    let content = icon_w + advance;
-    let size = vec2(push_button_width(content).max(min_width.ceil()), 25.0);
+    // `QPushButton::sizeHint` keeps the 80 px minimum for a button with text;
+    // a lone icon takes its 4 px gap in the size but is centred without it.
+    let bare = icon.is_some() && text.is_empty();
+    let content = if bare { ICON_PX } else { icon_w + advance };
+    let size = if bare {
+        vec2(icon_w + 14.0, 24.0)
+    } else {
+        vec2(push_button_width(content), 25.0)
+    };
+    let size = vec2(size.x.max(min_width.ceil()), size.y);
     let sense = if enabled {
         egui::Sense::click()
     } else {
@@ -2653,6 +2664,59 @@ mod tests {
         .unwrap();
         let bristle = reset.pixels[12 * 16 + 8];
         assert!(bristle.r() > 180 && bristle.b() < 120, "{bristle:?}");
+    }
+
+    /// `SP_ToolBarHorizontalExtensionButton` (qcommonstyle.cpp:6052-6054) on a
+    /// `QPushButton` with no text: 34x24, the 16x10 pixmap at (9, 7). The rows
+    /// are Qt's pixmap alphas in tenths.
+    #[test]
+    fn an_icon_only_push_button_shows_qts_extension_arrows() {
+        let image = rasterize(
+            "toolbar-ext-h",
+            16,
+            false,
+            IconMode::Normal,
+            [239; 3],
+            icon_options(),
+        )
+        .expect("icon");
+        let qt = [
+            "...470...0660...",
+            "...4#60..06#4...",
+            "...06#4...0792..",
+            "....07#3...1991.",
+            ".....1891...2980",
+            ".....1891...2980",
+            "....07#3...1991.",
+            "...06#4...0792..",
+            "...4#60..06#4...",
+            "...470...0660...",
+        ];
+        let tenths = |c: char| match c {
+            '.' => 0,
+            '#' => 10,
+            d => d.to_digit(10).expect("digit") as i32,
+        };
+        for (y, row) in image.pixels.chunks(16).enumerate() {
+            for (x, p) in row.iter().enumerate() {
+                let want = y
+                    .checked_sub(3)
+                    .and_then(|y| qt.get(y))
+                    .map_or(0, |r| tenths(r.as_bytes()[x] as char));
+                let got = i32::from(p.a()) * 10 / 256;
+                assert!((got - want).abs() <= 2, "({x}, {y}): {got} vs {want}");
+            }
+        }
+
+        let mut rects = Vec::new();
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for name in ["toolbar-ext-h", "toolbar-ext-h-flipped"] {
+                rects.push(push_button(ui, "", Some(name), false, false).rect.size());
+            }
+        });
+        out.textures_delta.clear();
+        assert_eq!(rects, [vec2(34.0, 24.0); 2]);
     }
 
     /// An image icon takes the same 16 px box and 4 px gap as a named one, so
