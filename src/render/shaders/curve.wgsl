@@ -128,6 +128,11 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
     return out;
 }
 
+// "On" spans: [0, cum.x] and [cum.y, cum.z]. Everything else is a gap.
+fn dash_on(p: f32, cum: vec4<f32>) -> bool {
+    return (p <= cum.x) || (p >= cum.y && p <= cum.z);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let color = mix(in.color0, in.color1, clamp(in.t, 0.0, 1.0));
@@ -141,9 +146,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Phase within one dash period (in physical pixels).
     let s = in.arc + params.dash_offset;
     let p = s - floor(s / period) * period;
-    // "On" spans: [0, cum.x) and [cum.y, cum.z). Everything else is a gap.
-    let on = (p < params.dash_cum.x) || (p >= params.dash_cum.y && p < params.dash_cum.z);
-    if (on) {
+    if (dash_on(p, params.dash_cum)) {
         return color * aa;
     }
     if (params.use_gap_color > 0.5) {

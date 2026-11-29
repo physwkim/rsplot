@@ -1136,13 +1136,10 @@ pub struct RegularGridInfo {
 }
 
 /// Per-axis grid bounds `(begin, end)`, ordered so the first sample is nearest
-/// `begin` (silx `__getRegularGridInfo`). `(0, 0)` for an empty or all-non-finite
-/// axis.
+/// `begin` (silx `__getRegularGridInfo`). Infinite coordinates are bounds like
+/// any other; `(NaN, NaN)` when no value is a number.
 pub(crate) fn grid_axis_bounds(coord: &[f64]) -> (f64, f64) {
-    let (min, max) = min_max(coord);
-    if min.is_nan() {
-        return (0.0, 0.0);
-    }
+    let (min, max) = min_max_with_inf(coord);
     let first = coord.first().copied().unwrap_or(min);
     if (first - min) < (max - first) {
         (min, max)
@@ -1374,7 +1371,11 @@ impl BinnedStatisticParams {
 /// `span / n_bins` (`scatter.py:504-507`), which is `0.0` for a degenerate
 /// extent.
 ///
-/// Returns `None` when there are no finite points or `rows`/`cols` is 0.
+/// An axis with no finite value gives an empty grid whose origin and scale are
+/// NaN along it.
+///
+/// Returns `None` when there are no points, `rows`/`cols` is 0, or a `hint`
+/// meets an axis with no finite value (where silx raises).
 ///
 /// `x`, `y`, and `values` must have equal length.
 #[must_use]
@@ -1405,16 +1406,14 @@ pub fn binned_statistic_with_hint(
         x.len(),
         "values must have one entry per point"
     );
-    if rows == 0 || cols == 0 {
+    if x.is_empty() || rows == 0 || cols == 0 {
         return None;
     }
 
     let (x_min, x_max) = min_max(x);
     let (y_min, y_max) = min_max(y);
-    if !x_min.is_finite() || !y_min.is_finite() {
-        return None; // no finite points
-    }
     let (x_min, x_max, y_min, y_max) = match hint {
+        Some(_) if x_min.is_nan() || y_min.is_nan() => return None,
         Some(h) => (
             x_min.min(h.x.0),
             x_max.max(h.x.1),
@@ -1987,6 +1986,58 @@ mod tests {
         assert_eq!(grid.shape, (1, 3), "x range is inf, wider than y");
     }
 
+    /// Expected values from silx `Scatter.__getRegularGridInfo`, whose
+    /// `min_max(x)` keeps infinities (scatter.py:430-448).
+    #[test]
+    fn regular_grid_info_keeps_infinite_coordinates() {
+        let (n, i) = (f64::NAN, f64::INFINITY);
+        let six = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
+        let rows = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        // [bounds begin x, y, end x, y, origin x, y, scale x, y]
+        let check = |x: &[f64], y: &[f64], shape: (usize, usize), want: [f64; 8]| {
+            let g = regular_grid_info(x, y, &GridParameters::default()).expect("grid");
+            assert_eq!(g.shape, shape);
+            let ((a, b), (c, d)) = g.bounds;
+            let got = [a, b, c, d, g.origin.0, g.origin.1, g.scale.0, g.scale.1];
+            assert!(
+                got.iter()
+                    .zip(want)
+                    .all(|(&g, w)| g == w || (g.is_nan() && w.is_nan())),
+                "{x:?} {y:?}: {got:?} want {want:?}"
+            );
+        };
+        check(
+            &six,
+            &[0.0, 0.0, 0.0, i, i, i],
+            (1, 6),
+            [0.0, 0.0, 5.0, i, -0.5, -i, 1.0, i],
+        );
+        check(
+            &[-i, 1.0, 2.0, -i, 1.0, 2.0],
+            &rows,
+            (2, 3),
+            [2.0, 0.0, -i, 1.0, i, -0.5, -i, 1.0],
+        );
+        check(
+            &[-i, 1.0, i, -i, 1.0, i],
+            &rows,
+            (2, 3),
+            [i, 0.0, -i, 1.0, i, -0.5, -i, 1.0],
+        );
+        check(
+            &[n, n, n],
+            &[0.0, 1.0, 2.0],
+            (3, 1),
+            [n, 0.0, n, 2.0, n, -0.5, n, 1.0],
+        );
+        check(
+            &[i, i, i],
+            &[0.0, 1.0, 2.0],
+            (3, 1),
+            [i, 0.0, i, 2.0, n, -0.5, n, 1.0],
+        );
+    }
+
     // --- BINNED_STATISTIC ---------------------------------------------------
 
     /// `Histogramnd` filters weights only when `weight_min`/`weight_max` are
@@ -2139,6 +2190,26 @@ mod tests {
     fn binned_statistic_none_for_empty_or_zero_shape() {
         assert!(binned_statistic(&[], &[], &[], 2, 2).is_none());
         assert!(binned_statistic(&[0.0], &[0.0], &[1.0], 0, 2).is_none());
+    }
+
+    /// silx `__getHistogramInfo` for x `[nan, nan]`, y `[1, 2]`, shape (2, 2):
+    /// origin `(nan, 1.0)`, scale `(nan, 0.5)`, mean all nan, count and sum all
+    /// zero; all-infinite x gives the same. With a bounds hint it raises.
+    #[test]
+    fn binned_statistic_of_an_axis_with_no_finite_value_is_empty() {
+        for x in [[f64::NAN; 2], [f64::INFINITY, f64::NEG_INFINITY]] {
+            let bs = binned_statistic(&x, &[1.0, 2.0], &[1.0, 2.0], 2, 2).expect("empty grid");
+            assert!(bs.origin.0.is_nan() && bs.scale.0.is_nan());
+            assert_eq!((bs.origin.1, bs.scale.1), (1.0, 0.5));
+            assert!(bs.mean.iter().all(|m| m.is_nan()));
+            assert_eq!((bs.count, bs.sum), (vec![0; 4], vec![0.0; 4]));
+        }
+        let hint = DataBoundsHint {
+            y: (0.0, 10.0),
+            x: (-5.0, 5.0),
+        };
+        let x = [f64::NAN; 2];
+        assert!(binned_statistic_with_hint(&x, &[1.0, 2.0], &x, 2, 2, Some(hint)).is_none());
     }
 
     #[test]
