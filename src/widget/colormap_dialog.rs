@@ -241,6 +241,9 @@ const PERCENTILE_WIDGET_HEIGHT: f32 = PERCENTILE_MARGIN + 26.0 + PERCENTILE_MARG
 /// Fusion `QSlider` handle: 15 px wide, 14 px high.
 const PERCENTILE_HANDLE: egui::Vec2 = egui::vec2(15.0, 14.0);
 
+/// The `QSlider`'s height with its ticks, in the dump.
+const PERCENTILE_HEIGHT: f32 = 20.0;
+
 /// silx's percentile `QSlider` (Fusion, `TicksBelow`): a 6 px high groove over
 /// the whole `width`, a 15 x 14 handle travelling from one end to the other,
 /// and a tick every 10 under the handle. Returns whether the user moved it.
@@ -248,11 +251,9 @@ fn percentile_slider(ui: &mut egui::Ui, value: &mut u8, width: f32) -> egui::Res
     const TICK: f32 = 4.0;
     let enabled = ui.is_enabled();
     let (rect, mut response) = ui.allocate_exact_size(
-        egui::vec2(width, PERCENTILE_HANDLE.y + 4.0),
+        egui::vec2(width, PERCENTILE_HEIGHT),
         egui::Sense::click_and_drag(),
     );
-    // The ticks hang below the handle, past the slider's own rect.
-    ui.allocate_space(egui::vec2(width, 4.0));
     let half = PERCENTILE_HANDLE.x / 2.0;
     let (left, right) = (rect.left() + half, rect.right() - half);
     let before = *value;
@@ -289,7 +290,8 @@ fn percentile_slider(ui: &mut egui::Ui, value: &mut u8, width: f32) -> egui::Res
             egui::Color32::from_gray(g)
         };
         let painter = ui.painter().clone();
-        let top = (rect.center().y - 3.0).round();
+        let centre_y = rect.top() + PERCENTILE_HANDLE.y / 2.0 + 2.0;
+        let top = (centre_y - 3.0).round();
         for (i, g) in [138.0, 137.0, 168.0, 175.0, 148.0, 171.0]
             .into_iter()
             .enumerate()
@@ -309,7 +311,7 @@ fn percentile_slider(ui: &mut egui::Ui, value: &mut u8, width: f32) -> egui::Res
         }
         let x = egui::lerp(left..=right, f32::from(*value) / 100.0);
         let handle = egui::Rect::from_center_size(
-            egui::pos2(x.round(), rect.center().y.round()),
+            egui::pos2(x.round(), centre_y.round()),
             PERCENTILE_HANDLE,
         );
         painter.rect(
@@ -404,6 +406,11 @@ fn bound_field(
     width: f32,
 ) -> (Option<f64>, egui::Rect) {
     let id = ui.id().with(("cmap_bound_field", bound as u8));
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+    let height = crate::widget::form::line_edit_height(font_height);
+    let line_top = crate::widget::form::line_edit_text_top(height, font_height);
+    let text_top = line_top + crate::widget::qt_font_metrics::galley_shift(ui, &font);
     let mut text = ui
         .data(|d| d.get_temp::<String>(id))
         .unwrap_or_else(|| crate::widget::profile_window::format_g(value));
@@ -416,11 +423,11 @@ fn bound_field(
             .margin(egui::Margin {
                 left: BOUND_FIELD_ICON_INSET,
                 right: 4,
-                top: 2,
+                top: text_top as i8,
                 bottom: 2,
             })
             .desired_width(width)
-            .min_size(egui::vec2(width, 25.0)),
+            .min_size(egui::vec2(width, height)),
     );
     let rect = response.rect;
     if response.has_focus() {
@@ -1191,7 +1198,7 @@ impl ColormapDialog {
                 // silx "Scale:" row: the `_AutoScaleButton`, checked when both
                 // bounds autoscale, beside the autoscale mode combo; the
                 // percentile slider below is enabled for Percentile only.
-                crate::widget::form::row(ui, LABEL_W, "Scale:", |ui, _| {
+                crate::widget::form::row_top(ui, LABEL_W, "Scale:", |ui, _| {
                     let both = self.vmin_auto && self.vmax_auto;
                     if icons::push_button(ui, "Autoscale", None, both, false)
                         .on_hover_text("Enable/disable the autoscale for both min and max")
@@ -1258,8 +1265,9 @@ impl ColormapDialog {
                             up_label: "Increase percentile",
                             down_label: "Decrease percentile",
                         };
+                        let font = egui::TextStyle::Body.resolve(ui.style());
                         let spin_width =
-                            crate::widget::mask_tools::spin_box_width(ui, &spec(egui::Id::NULL));
+                            crate::widget::form::spin_box_width(ui.ctx(), &font, "0", "100");
                         let slider_width = (ui.available_width()
                             - 2.0 * PERCENTILE_MARGIN
                             - spin_width
@@ -2910,20 +2918,30 @@ mod tests {
         dialog: &std::rc::Rc<std::cell::RefCell<ColormapDialog>>,
         pixels: &'static [f64],
     ) -> egui_kittest::Harness<'static> {
+        dialog_harness_in(
+            egui_kittest::Harness::builder().with_size(egui::vec2(500.0, 700.0)),
+            dialog,
+            pixels,
+        )
+    }
+
+    fn dialog_harness_in(
+        builder: egui_kittest::HarnessBuilder<()>,
+        dialog: &std::rc::Rc<std::cell::RefCell<ColormapDialog>>,
+        pixels: &'static [f64],
+    ) -> egui_kittest::Harness<'static> {
         let d = dialog.clone();
         d.borrow_mut().open = true;
         let mut cmap = Colormap::autoscale(ColormapName::Gray);
-        let mut h = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(500.0, 700.0))
-            .build_ui(move |ui| {
-                let source = ColormapSource {
-                    pixels: Some(pixels),
-                    image_width: pixels.len(),
-                    stats_range: None,
-                    visible_bounds: None,
-                };
-                d.borrow_mut().show_colormap(ui.ctx(), &mut cmap, &source);
-            });
+        let mut h = builder.build_ui(move |ui| {
+            let source = ColormapSource {
+                pixels: Some(pixels),
+                image_width: pixels.len(),
+                stats_range: None,
+                visible_bounds: None,
+            };
+            d.borrow_mut().show_colormap(ui.ctx(), &mut cmap, &source);
+        });
         h.run();
         h
     }
@@ -3043,6 +3061,70 @@ mod tests {
         assert!(histogram < y("Min"), "histogram above the bounds");
         assert_eq!(y("Min"), y("Max"));
         assert!(y("Max") < y("Scale:"));
+    }
+
+    /// The last row of dark ink inside `rect` of a rendered `width`-wide RGBA image.
+    fn ink_bottom(width: u32, rgba: &[u8], rect: egui::Rect) -> Option<u32> {
+        (rect.top() as u32..rect.bottom() as u32).rev().find(|&y| {
+            (rect.left() as u32..rect.right() as u32).any(|x| {
+                let i = ((y * width + x) * 4) as usize;
+                u32::from(rgba[i]) + u32::from(rgba[i + 1]) + u32::from(rgba[i + 2]) < 3 * 120
+            })
+        })
+    }
+
+    /// silx sets `scaleLabel.setAlignment(Qt.AlignTop)` (ColormapDialog.py:1092):
+    /// in the 9 pt Fusion dump, "Scale:" has its baseline row 12 px below the top
+    /// of its row (glyph rows 364..372 of a row starting at 360).
+    #[test]
+    fn scale_caption_is_top_aligned_with_the_autoscale_row() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        let mut h = dialog_harness_in(
+            egui_kittest::Harness::builder()
+                .with_size(egui::vec2(500.0, 700.0))
+                .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs)),
+            &dialog,
+            &[1.0, 2.0, 3.0, 4.0],
+        );
+        h.ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        h.run();
+        let img = h.render().expect("headless wgpu render");
+        let w = img.width();
+        let raw = img.into_raw();
+        let cell = h.get_by_label("Scale:").rect();
+        let bottom = ink_bottom(w, &raw, cell).unwrap();
+        assert_eq!(bottom, cell.top() as u32 + 12);
+    }
+
+    /// The percentile slider and the combo above it, in the 9 pt Fusion dump.
+    fn percentile_slider_and_combo(h: &egui_kittest::Harness<'_>) -> (egui::Rect, egui::Rect) {
+        use egui_kittest::kittest::Queryable;
+        let combo = h
+            .get_all_by_role(egui::accesskit::Role::ComboBox)
+            .last()
+            .unwrap()
+            .rect();
+        (h.get_by_role(egui::accesskit::Role::Slider).rect(), combo)
+    }
+
+    /// silx's percentile `QSlider` is 20 px high, with its ticks, 12 px under the
+    /// top of the widget that sits 6 px below the autoscale mode combo.
+    #[test]
+    fn percentile_slider_is_20_px_high_12_px_under_the_widget_top() {
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        let (slider, combo) = percentile_slider_and_combo(&h);
+        assert_eq!(
+            (slider.top(), slider.height()),
+            (combo.bottom() + 6.0 + 12.0, 20.0)
+        );
+        assert_eq!(slider.left(), combo.left() + 9.0);
     }
 
     /// silx `_AutoScaleButton` and `_AutoscaleModeComboBox` tooltips.
