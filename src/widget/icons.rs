@@ -1003,20 +1003,24 @@ pub(crate) fn icon_combo(
     picked
 }
 
-/// Width of the glyph ink of a one-row `galley`: Qt's
-/// `QFontMetrics::boundingRect(text).width()`, which excludes the side
-/// bearings that the advance includes.
-fn ink_width(galley: &egui::Galley) -> f32 {
-    let mut ink: Option<(f32, f32)> = None;
-    for glyph in galley.rows.iter().flat_map(|row| &row.glyphs) {
-        if glyph.uv_rect.is_nothing() {
-            continue;
-        }
-        let left = glyph.pos.x + glyph.uv_rect.offset.x;
-        let right = left + glyph.uv_rect.size.x;
-        ink = Some(ink.map_or((left, right), |(l, r)| (l.min(left), r.max(right))));
-    }
-    ink.map_or(0.0, |(left, right)| right - left)
+/// `QFontMetrics::boundingRect(text).width()`: the width `QComboBox::sizeHint`
+/// measures its items with (`qcombobox.cpp:597`). `QFontEngineFT::boundingBox`
+/// (`qfontengine_ft.cpp:2600`) spans from the first glyph's bitmap left
+/// (`floor` of its left bearing) to the last glyph's bitmap right, which is
+/// the label width [`text_width`] less that left bearing.
+fn bounding_rect_width(ui: &Ui, font: &egui::FontId, text: &str) -> f32 {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE);
+    let left = galley
+        .rows
+        .iter()
+        .flat_map(|row| &row.glyphs)
+        .filter(|glyph| !glyph.uv_rect.is_nothing())
+        .map(|glyph| glyph.pos.x + glyph.uv_rect.offset.x)
+        .fold(f32::INFINITY, f32::min);
+    let left = if left.is_finite() { left.floor() } else { 0.0 };
+    crate::widget::qt_font_metrics::text_width(ui.ctx(), font, text) - left
 }
 
 /// A `QComboBox` box showing `text` (after `icon`), whose list `popup` fills;
@@ -1053,8 +1057,10 @@ pub(crate) fn fusion_combo_height(font_height: f32, with_icon: bool) -> f32 {
     contents + 2.0 + 4.0
 }
 
-/// `QComboBox::sizeHint` width: the widest of `items`' text plus the icon
-/// slot, plus 30 px for the frame and the arrow.
+/// `QComboBox::sizeHint` width: the widest of `items`' `boundingRect` plus the
+/// icon slot, plus 30 px: the 2 px frame and `max(23, 2 * 6 + 14)` for the
+/// arrow (`qcommonstyle.cpp:4929-4941`) and Fusion's own 2
+/// (`qfusionstyle.cpp:2689`).
 pub(crate) fn fusion_combo_hint_width<'a>(
     ui: &Ui,
     items: impl IntoIterator<Item = &'a str>,
@@ -1065,14 +1071,7 @@ pub(crate) fn fusion_combo_hint_width<'a>(
     let font = egui::TextStyle::Button.resolve(ui.style());
     let widest = items
         .into_iter()
-        .map(|text| {
-            let galley = ui.painter().layout_no_wrap(
-                text.to_owned(),
-                font.clone(),
-                ui.visuals().text_color(),
-            );
-            ink_width(&galley)
-        })
+        .map(|text| bounding_rect_width(ui, &font, text))
         .fold(0.0, f32::max);
     let icon_w = if with_icon {
         COMBO_ICON_PX + ICON_GAP
@@ -2092,10 +2091,47 @@ mod tests {
         }
     }
 
-    /// Qt's Fusion `QComboBox::sizeHint`: the text's ink width (its
-    /// `boundingRect`, not the advance) plus 16 + 4 for an icon, plus 30.
+    /// silx's Function combo, measured on its fit_bar render (Noto Sans
+    /// 12 px): the widest item, "Degree N Polynomial", makes the combo 146 px
+    /// wide, one more than its glyph ink gives.
     #[test]
-    fn a_combos_natural_width_is_ink_plus_30_and_plus_20_with_an_icon() {
+    fn a_combos_width_follows_qts_bounding_rect_of_the_widest_item() {
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+            eprintln!("Noto Sans is not installed; skipped");
+            return;
+        };
+        let ctx = Context::default();
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data
+            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        defs.families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "noto".into());
+        ctx.set_fonts(defs);
+        ctx.all_styles_mut(|s| {
+            s.text_styles
+                .insert(egui::TextStyle::Button, egui::FontId::proportional(12.0));
+        });
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+            ..Default::default()
+        };
+        let mut width = 0.0;
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                width = fusion_combo_hint_width(ui, ["Degree 5 Polynomial", "Gaussians"], false);
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(width, 146.0);
+    }
+
+    /// Qt's Fusion `QComboBox::sizeHint`: the text's `boundingRect` width plus
+    /// 16 + 4 for an icon, plus 30 (frame 2, `max(23, 2 * 6 + 14)` for the
+    /// arrow, Fusion's own 2).
+    #[test]
+    fn a_combos_natural_width_is_bounding_rect_plus_30_and_plus_20_with_an_icon() {
         let ctx = Context::default();
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
@@ -2109,7 +2145,12 @@ mod tests {
                 let galley =
                     ui.painter()
                         .layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE);
-                inks.push(ink_width(&galley));
+                let _ = galley;
+                inks.push(bounding_rect_width(
+                    ui,
+                    &egui::TextStyle::Button.resolve(ui.style()),
+                    text,
+                ));
                 for icon in [None, Some("cube-front")] {
                     let scope = ui.scope(|ui| {
                         fusion_combo(ui, text, None, icon.map(ComboIcon::Named), text, |_| {})
