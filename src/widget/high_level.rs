@@ -1412,10 +1412,8 @@ const TOOLBAR_AREA_HEIGHT: f32 = 39.0;
 /// Where the buttons start inside that area (frame rows 4..34 on silx).
 pub(crate) const TOOLBAR_BUTTON_TOP: f32 = 4.0;
 
-/// A silx `FloatEdit`/`IntEdit` as Qt sizes it: a `QLineEdit` of 17 `x`
-/// advances plus its 2 px margins and 3 px frame on each side, one font height
-/// plus 8 high. The text is kept while focused; `value` takes it whenever
-/// `parse` accepts it.
+/// A silx `FloatEdit`/`IntEdit`: a `QLineEdit` at its size hint. The text is
+/// kept while focused; `value` takes it whenever `parse` accepts it.
 fn qt_line_edit<T: PartialEq>(
     ui: &mut egui::Ui,
     salt: impl std::hash::Hash + std::fmt::Debug,
@@ -1424,20 +1422,14 @@ fn qt_line_edit<T: PartialEq>(
     parse: impl Fn(&str) -> Option<T>,
 ) -> egui::Response {
     let id = ui.make_persistent_id(salt);
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let advance = crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, "x");
-    let size = egui::vec2(
-        17.0 * advance + 10.0,
-        crate::widget::form::body_line_edit_height(ui),
-    );
     let editing = ui.memory(|m| m.has_focus(id));
     let mut text = ui
         .data_mut(|d| d.get_temp::<String>(id))
         .filter(|_| editing)
         .unwrap_or_else(|| show(value));
-    let mut response = ui
-        .allocate_ui(size, |ui| crate::widget::form::line_edit(ui, id, &mut text))
-        .inner;
+    use crate::widget::form::{LineEditSpec, line_edit_with};
+    let spec = LineEditSpec::FLOAT_EDIT.at_size_hint(ui);
+    let mut response = line_edit_with(ui, id, &mut text, spec);
     if response.changed() {
         match parse(text.trim()) {
             Some(v) if v != *value => *value = v,

@@ -101,6 +101,13 @@ fn font_height<S>(h: &Harness<'_, S>) -> f32 {
     form::font_height(&h.ctx, &body_font(h))
 }
 
+/// `QLineEdit::sizeHint` width: 17 `x` advances, the 2 px horizontal margin
+/// and Fusion's 1 px frame a side (qlineedit.cpp:657-673,
+/// qcommonstyle.cpp:4968-4971).
+fn line_edit_width<S>(h: &Harness<'_, S>) -> f32 {
+    17.0 * qt_font_metrics::horizontal_advance(&h.ctx, &body_font(h), "x") + 6.0
+}
+
 /// silx `LimitsToolBar`: four `FloatEdit` (`QLineEdit`).
 #[test]
 fn the_limits_fields_are_qt_line_edits() {
@@ -115,7 +122,7 @@ fn the_limits_fields_are_qt_line_edits() {
     assert_eq!(fields.len(), 4);
     let height = form::line_edit_height(font_height(&h));
     for r in fields {
-        assert_eq!(r.height(), height, "{r:?}");
+        assert_eq!(r.size(), egui::vec2(line_edit_width(&h), height), "{r:?}");
     }
 }
 
@@ -171,7 +178,8 @@ fn the_histogram_bins_field_is_a_qt_line_edit() {
         );
     let Some(()) = qt_fonts(&mut h) else { return };
     let r = line_edits(&h)[0];
-    assert_eq!(r.height(), form::line_edit_height(font_height(&h)), "{r:?}");
+    let height = form::line_edit_height(font_height(&h));
+    assert_eq!(r.size(), egui::vec2(line_edit_width(&h), height), "{r:?}");
 }
 
 /// silx `MedianFilterDialog`: "filter width:" is a `QSpinBox`, minimum 1 and
