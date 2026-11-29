@@ -152,6 +152,13 @@ pub struct ColormapDialog {
     /// What Reset/Cancel revert to: the state when the dialog was opened or
     /// last accepted (silx `_colormapStoredState`).
     stored: Option<Settings>,
+    /// The caller's colormap as [`Self::ui`] last left it; a different one on
+    /// the next frame was changed outside the dialog.
+    host: Option<Colormap>,
+    /// [`Self::follow`] loaded an outside edit that [`Self::ui`] has not drawn.
+    reloaded: bool,
+    /// The plot item whose colormap [`Self::show`] last loaded.
+    item: Option<ItemHandle>,
     /// Geometry of the active image, for the "Fixed scale on" buttons. The
     /// owner of the plot sets it (the plot has no public getter).
     pub image_geometry: ImageGeometry,
@@ -438,6 +445,9 @@ impl Default for ColormapDialog {
             open: false,
             modal: false,
             stored: None,
+            host: None,
+            reloaded: false,
+            item: None,
             image_geometry: ImageGeometry::default(),
             selecting: false,
             selection: None,
@@ -767,6 +777,23 @@ impl ColormapDialog {
     /// remembers them as what Reset/Cancel go back to. A lookup table that is
     /// not one of the built-in names keeps the current name.
     pub fn set_colormap(&mut self, cmap: &Colormap) {
+        self.load(cmap);
+        self.host = None;
+        self.store_state();
+    }
+
+    /// A plot host calls this with its live colormap before each draw: show an
+    /// edit made outside the dialog (silx `_applyColormap` on
+    /// `Colormap.sigChanged`).
+    pub(crate) fn follow(&mut self, cmap: &Colormap) {
+        if self.host.as_ref().is_some_and(|c| c != cmap) {
+            self.load(cmap);
+            self.reloaded = true;
+        }
+    }
+
+    /// Show `cmap`'s settings, leaving what Reset goes back to.
+    fn load(&mut self, cmap: &Colormap) {
         self.lut = cmap.lut.clone();
         self.cursor_color = cmap.cursor_color;
         self.vmin = cmap.vmin;
@@ -777,7 +804,6 @@ impl ColormapDialog {
         self.gamma = cmap.gamma;
         self.nan_color = cmap.nan_color;
         self.colormap = cmap.clone();
-        self.store_state();
     }
 
     /// Whether the dialog was opened since it last drew (silx `ColormapAction`
@@ -791,8 +817,15 @@ impl ColormapDialog {
     pub fn show(&mut self, ctx: &egui::Context, plot: &mut Plot2D) {
         // silx `ColormapAction`: the dialog opens on the colormap the plot
         // shows (the active item's, else the plot default).
-        if self.opening() {
+        // `ColormapAction._updateColormap`: and again when the active item
+        // changes, which also changes the data.
+        let item = plot.dialog_item();
+        if self.opening() || item != self.item {
             self.set_colormap(&plot.dialog_colormap());
+            self.item = item;
+            if !self.histogram_user_set {
+                self.histogram = None;
+            }
         }
         let pixels = plot.get_image_pixels_raw();
         let mut source = ColormapSource::from_plot(plot, pixels.as_deref());
@@ -800,7 +833,8 @@ impl ColormapDialog {
         source.visible_bounds = plot
             .get_graph_y_limits(crate::YAxis::Left)
             .map(|(y0, y1)| (x0.min(x1), x0.max(x1), y0.min(y1), y0.max(y1)));
-        let mut colormap = self.colormap();
+        let mut colormap = plot.dialog_colormap();
+        self.follow(&colormap);
         if self.show_colormap(ctx, &mut colormap, &source) {
             plot.set_dialog_colormap(colormap);
         }
@@ -820,6 +854,7 @@ impl ColormapDialog {
         if !self.open {
             self.was_open = false;
             self.selection = None;
+            self.host = None;
             return false;
         }
         let pos = self.win.position(ctx);
@@ -852,7 +887,7 @@ impl ColormapDialog {
         // rebinning the whole image every frame.
         let just_opened = !self.was_open;
         self.was_open = true;
-        let mut data_changed = just_opened;
+        let mut data_changed = just_opened | std::mem::take(&mut self.reloaded);
         if !self.histogram_user_set {
             if just_opened {
                 self.histogram = None;
@@ -1359,6 +1394,7 @@ impl ColormapDialog {
             self.sync_auto_bounds((vmin, vmax));
             *colormap = self.build_colormap(vmin, vmax);
         }
+        self.host = Some(colormap.clone());
         changed
     }
 

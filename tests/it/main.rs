@@ -40,6 +40,7 @@ mod click_selection_selectable;
 mod colorbar_active_image;
 mod colorbar_gamma_drag;
 mod colormap_autoscale_render;
+mod colormap_dialog_follows_item;
 mod colormap_dialog_look;
 mod compare_auto;
 mod compare_images_lines;

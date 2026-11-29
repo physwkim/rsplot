@@ -9993,6 +9993,19 @@ impl PlotWidget {
             .clone()
     }
 
+    /// The item [`Self::dialog_colormap`] reads; `None` for the plot default.
+    pub(crate) fn dialog_item(&self) -> Option<ItemHandle> {
+        let image = self
+            .active
+            .image
+            .filter(|&handle| self.image_colormap(handle).is_some());
+        image.or_else(|| {
+            let handle = self.active.scatter?;
+            let record = self.item_record(handle)?;
+            record.scatter_user_colormap.as_ref().map(|_| handle)
+        })
+    }
+
     /// Write back what [`Self::dialog_colormap`] loaded.
     pub(crate) fn set_dialog_colormap(&mut self, colormap: Colormap) {
         if self.edit_active_image_colormap(|cm| *cm = colormap.clone()) {
@@ -15373,6 +15386,7 @@ impl CompareImages {
         };
         let mut dialog = std::mem::take(&mut self.colormap_dialog);
         let mut colormap = self.colormap.clone();
+        dialog.follow(&colormap);
         if dialog.show_colormap(ui.ctx(), &mut colormap, &source) {
             *self.colormap_mut() = colormap;
         }
@@ -18805,6 +18819,7 @@ impl ScatterView {
         };
         let mut dialog = std::mem::take(&mut self.colormap_dialog);
         let mut colormap = self.scatter_dialog_colormap();
+        dialog.follow(&colormap);
         if dialog.show_colormap(ui.ctx(), &mut colormap, &source) {
             self.set_colormap(colormap);
         }

@@ -866,6 +866,7 @@ impl ComplexImageView {
                 .get_graph_y_limits(crate::YAxis::Left)
                 .map(|(y0, y1)| (x0.min(x1), x0.max(x1), y0.min(y1), y0.max(y1)));
             let mut colormap = self.colormap().clone();
+            dialog.follow(&colormap);
             if dialog.show_colormap(ui.ctx(), &mut colormap, &source) {
                 *self.colormap_mut() = colormap;
             }

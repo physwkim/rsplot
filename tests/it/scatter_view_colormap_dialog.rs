@@ -74,3 +74,16 @@ fn the_colorbar_column_is_filled_white() {
     let px = img.get_pixel(img.width() - 10, img.height() / 2).0;
     assert_eq!(&px[..3], &[255, 255, 255], "colorbar column fill");
 }
+
+#[test]
+fn an_outside_colormap_change_shows_in_the_open_dialog() {
+    let (v, mut h) = harness();
+    load(&v);
+    v.borrow_mut().set_colormap_dialog_open(true);
+    h.run();
+    let want = Colormap::viridis(5.0, 25.0);
+    v.borrow_mut().set_colormap(want.clone());
+    h.run();
+    let shown = v.borrow().colormap_dialog().colormap();
+    assert_eq!((shown.vmin, shown.vmax), (5.0, 25.0));
+}
