@@ -18,10 +18,16 @@ use crate::core::transform::{Transform, YAxis};
 /// `Marker._DEFAULT_SYMBOL_SIZE` (items/marker.py:254).
 pub const DEFAULT_MARKER_SIZE: f32 = 10.0;
 
-/// Pixel slop added to a marker's geometry when hit-testing the cursor against
-/// it (silx's draggable-marker pick tolerance). A point's pick radius is
-/// `size / 2 + this`; a line's pick half-width is `this + line_width / 2`.
-pub const MARKER_PICK_TOLERANCE_PX: f32 = 5.0;
+/// silx `BackendOpenGL._PICK_OFFSET` (`BackendOpenGL.py:1288`): how far in
+/// logical px from a marker or ROI handle the cursor still picks it, along each
+/// axis, whatever its size or line width (`BackendOpenGL.py:1382-1405`).
+pub const PICK_OFFSET_PX: f32 = 3.0;
+
+/// Whether `cursor` picks the point `at`: silx's square of half side
+/// [`PICK_OFFSET_PX`] (`BackendOpenGL.py:1401-1405`).
+pub(crate) fn picks_point(cursor: Pos2, at: Pos2) -> bool {
+    (cursor.x - at.x).abs() <= PICK_OFFSET_PX && (cursor.y - at.y).abs() <= PICK_OFFSET_PX
+}
 
 /// What a marker is and where it sits. A line with a symbol is unrepresentable:
 /// only [`MarkerKind::Point`] carries a symbol/size, only the lines span an axis.
@@ -463,38 +469,26 @@ impl Marker {
     }
 
     /// Whether the cursor (screen pixels) hits this marker under `transform`,
-    /// mirroring silx's per-kind marker pick test (`backends/BackendBase.py`
-    /// `pickItems`). The geometry is projected to pixels and compared against the
-    /// cursor with a [`MARKER_PICK_TOLERANCE_PX`] slop:
-    ///
-    /// - [`MarkerKind::Point`]: the cursor is within `size / 2 + tolerance` pixels
-    ///   of the projected point.
-    /// - [`MarkerKind::VLine`]: the cursor's X is within `tolerance + line_width / 2`
-    ///   of the projected line X *and* its Y lies within the data-area Y span.
-    /// - [`MarkerKind::HLine`]: the symmetric test on the projected line Y.
+    /// as silx `BackendOpenGL.pickItem` (`BackendOpenGL.py:1364-1405`): never
+    /// outside the data area, else within [`PICK_OFFSET_PX`] of the point, or
+    /// of the line across its axis.
     ///
     /// Pure (no egui input beyond the cursor position and the transform), so it is
     /// unit-testable and shared by the backend's `pick_marker` and the
     /// interaction layer's drag hit-test.
     pub fn pick(&self, transform: &Transform, cursor: Pos2) -> bool {
-        let tolerance = MARKER_PICK_TOLERANCE_PX + self.line_width.max(1.0) * 0.5;
+        if !transform.area.contains(cursor) {
+            return false;
+        }
         match self.kind {
-            MarkerKind::Point { x, y, symbol, size } => {
-                let extent = symbol.map_or(0.0, |s| s.render_size_px(size, 1.0).max(1.0));
-                let radius = extent * 0.5 + MARKER_PICK_TOLERANCE_PX;
-                transform.data_to_pixel(x, y).distance(cursor) <= radius
-            }
+            MarkerKind::Point { x, y, .. } => picks_point(cursor, transform.data_to_pixel(x, y)),
             MarkerKind::VLine { x } => {
                 let px = transform.data_to_pixel(x, transform.y.min).x;
-                (cursor.x - px).abs() <= tolerance
-                    && cursor.y >= transform.area.top() - tolerance
-                    && cursor.y <= transform.area.bottom() + tolerance
+                (cursor.x - px).abs() <= PICK_OFFSET_PX
             }
             MarkerKind::HLine { y } => {
                 let py = transform.data_to_pixel(transform.x.min, y).y;
-                (cursor.y - py).abs() <= tolerance
-                    && cursor.x >= transform.area.left() - tolerance
-                    && cursor.x <= transform.area.right() + tolerance
+                (cursor.y - py).abs() <= PICK_OFFSET_PX
             }
         }
     }
@@ -895,53 +889,49 @@ mod tests {
     }
 
     #[test]
-    fn pick_point_inside_radius_hits_outside_misses() {
-        // Point at data (5, 5) -> pixel (50, 50); size 10 -> radius 5+5 = 10px.
-        let m = Marker::point(5.0, 5.0).with_symbol_size(10.0);
-        // 9px away (just inside the 10px radius): hit.
-        assert!(m.pick(&t(), pos2(50.0 + 9.0, 50.0)));
-        // 12px away (outside the radius): miss.
-        assert!(!m.pick(&t(), pos2(50.0 + 12.0, 50.0)));
+    fn pick_point_is_a_three_px_square_whatever_the_symbol() {
+        // Point at data (5, 5) -> pixel (50, 50).
+        for m in [
+            Marker::point(5.0, 5.0),
+            Marker::point(5.0, 5.0)
+                .with_symbol(Symbol::Circle)
+                .with_symbol_size(30.0),
+        ] {
+            for (dx, dy) in [(3.0, 0.0), (0.0, -3.0), (3.0, 3.0), (-3.0, 3.0)] {
+                assert!(m.pick(&t(), pos2(50.0 + dx, 50.0 + dy)), "{dx} {dy}");
+            }
+            for (dx, dy) in [(3.5, 0.0), (0.0, -3.5), (3.5, 3.5)] {
+                assert!(!m.pick(&t(), pos2(50.0 + dx, 50.0 + dy)), "{dx} {dy}");
+            }
+        }
     }
 
     #[test]
-    fn pick_point_radius_converts_points_to_pixels() {
-        // 12 pt circle -> 16 px extent -> radius 8 + tolerance 5 = 13 px.
-        let m = Marker::point(5.0, 5.0)
-            .with_symbol(Symbol::Circle)
-            .with_symbol_size(12.0);
-        assert!(m.pick(&t(), pos2(50.0 + 12.5, 50.0)));
-        assert!(!m.pick(&t(), pos2(50.0 + 13.5, 50.0)));
-        // A `.` point shrinks to ceil(6)+1 = 7 pt -> 9.33 px -> radius 4.67 + 5.
-        let p = Marker::point(5.0, 5.0)
-            .with_symbol(Symbol::Point)
-            .with_symbol_size(12.0);
-        assert!(p.pick(&t(), pos2(50.0 + 9.5, 50.0)));
-        assert!(!p.pick(&t(), pos2(50.0 + 10.0, 50.0)));
-    }
-
-    #[test]
-    fn pick_vline_near_x_within_span_hits_off_span_misses() {
-        // VLine at x=4 -> pixel x=40; line_width 1 -> tolerance 5+0.5 = 5.5px.
-        let v = Marker::vline(4.0);
-        // Within tolerance in X and inside the [0,100] y-span: hit.
+    fn pick_vline_within_three_px_inside_the_area() {
+        // VLine at x=4 -> pixel x=40, whatever its width.
+        let v = Marker::vline(4.0).with_line_width(8.0);
         assert!(v.pick(&t(), pos2(43.0, 50.0)));
-        // X too far from the line: miss even on-span.
-        assert!(!v.pick(&t(), pos2(60.0, 50.0)));
-        // On the line X but well outside the y-span (above the area): miss.
-        assert!(!v.pick(&t(), pos2(40.0, -50.0)));
+        assert!(v.pick(&t(), pos2(37.0, 0.0)));
+        assert!(!v.pick(&t(), pos2(43.5, 50.0)));
+        assert!(!v.pick(&t(), pos2(40.0, -1.0)));
     }
 
     #[test]
-    fn pick_hline_near_y_within_span_hits_off_span_misses() {
-        // HLine at y=8 -> pixel y=20 (y flipped); tolerance 5.5px.
-        let h = Marker::hline(8.0);
-        // Within tolerance in Y and inside the [0,100] x-span: hit.
+    fn pick_hline_within_three_px_inside_the_area() {
+        // HLine at y=8 -> pixel y=20 (y flipped).
+        let h = Marker::hline(8.0).with_line_width(8.0);
         assert!(h.pick(&t(), pos2(50.0, 23.0)));
-        // Y too far from the line: miss even on-span.
-        assert!(!h.pick(&t(), pos2(50.0, 60.0)));
-        // On the line Y but well outside the x-span (left of the area): miss.
-        assert!(!h.pick(&t(), pos2(-50.0, 20.0)));
+        assert!(h.pick(&t(), pos2(100.0, 17.0)));
+        assert!(!h.pick(&t(), pos2(50.0, 23.5)));
+        assert!(!h.pick(&t(), pos2(-1.0, 20.0)));
+    }
+
+    #[test]
+    fn pick_point_outside_the_area_misses() {
+        // silx `pickItem` answers only for a position in the plot area.
+        let m = Marker::point(0.0, 5.0);
+        assert!(m.pick(&t(), pos2(0.0, 50.0)));
+        assert!(!m.pick(&t(), pos2(-1.0, 50.0)));
     }
 
     #[test]
