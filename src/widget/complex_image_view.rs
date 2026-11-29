@@ -118,11 +118,12 @@ impl Default for ModeColormaps {
     }
 }
 
-/// The image a complex item uploads: a scalar map with its resolved colormap,
-/// or an RGBA composite.
+/// The image a complex item uploads: a scalar map or an RGBA composite, each
+/// with its resolved colormap (silx `getColormap`, which the colorbar shows:
+/// for a composite, the phase colormap).
 pub(crate) enum ComplexRender {
     Scalar(Vec<f32>, Colormap),
-    Rgba(Vec<[u8; 4]>),
+    Rgba(Vec<[u8; 4]>, Colormap),
 }
 
 /// The state of a complex image (silx `ImageComplexData`): the data, the mode,
@@ -191,7 +192,10 @@ impl ComplexImageState {
     /// with its colormap resolved against it.
     pub(crate) fn render(&self) -> ComplexRender {
         match self.displayed() {
-            ComplexDisplayedData::Rgba(rgba) => ComplexRender::Rgba(rgba),
+            ComplexDisplayedData::Rgba(rgba) => {
+                let colormap = self.colormaps.get(self.mode).resolve(&phases(&self.data));
+                ComplexRender::Rgba(rgba, colormap)
+            }
             ComplexDisplayedData::Scalar(pixels) => {
                 let colormap = scalar_mode_colormap(self.colormaps.get(self.mode), &pixels);
                 ComplexRender::Scalar(pixels, colormap)
@@ -219,14 +223,17 @@ pub enum ComplexDisplayedData {
     Rgba(Vec<[u8; 4]>),
 }
 
+fn phases(data: &[(f32, f32)]) -> Vec<f64> {
+    data.iter()
+        .map(|&(re, im)| f64::from(im).atan2(f64::from(re)))
+        .collect()
+}
+
 /// `_phase2rgb`: the phase of each sample through `colormap` (silx
 /// `colormap.applyToData(numpy.angle(data))`, so an autoscale colormap fits the
 /// phases).
 fn phase_to_rgba(colormap: &Colormap, data: &[(f32, f32)]) -> Vec<[u8; 4]> {
-    let phase: Vec<f64> = data
-        .iter()
-        .map(|&(re, im)| f64::from(im).atan2(f64::from(re)))
-        .collect();
+    let phase = phases(data);
     let cm = colormap.resolve(&phase);
     phase.iter().map(|&p| cm.color_at(p)).collect()
 }
@@ -960,8 +967,14 @@ impl ComplexImageView {
     /// in place (reusing the existing item handle so the zoom is preserved).
     fn rebuild_image(&mut self) {
         match self.state.render() {
-            ComplexRender::Rgba(rgba) => self.set_rgba_image(&rgba),
-            ComplexRender::Scalar(scalar, colormap) => self.set_scalar_image(&scalar, colormap),
+            ComplexRender::Rgba(rgba, phase) => {
+                let handle = self.set_rgba_image(&rgba);
+                self.plot.set_composite_colormap(handle, Some(phase));
+            }
+            ComplexRender::Scalar(scalar, colormap) => {
+                let handle = self.set_scalar_image(&scalar, colormap);
+                self.plot.set_composite_colormap(handle, None);
+            }
         }
     }
 
@@ -1011,28 +1024,32 @@ impl ComplexImageView {
     }
 
     /// Upload or replace the scalar image, preserving the zoom on update.
-    fn set_scalar_image(&mut self, scalar: &[f32], colormap: Colormap) {
+    fn set_scalar_image(&mut self, scalar: &[f32], colormap: Colormap) -> ItemHandle {
         let spec = self.scalar_spec(scalar, colormap.clone());
         if let Some(handle) = self.image_handle
             && self.plot.update_image_spec(handle, spec)
         {
-            return;
+            return handle;
         }
         let spec = self.scalar_spec(scalar, colormap);
-        self.image_handle = Some(self.plot.add_image_spec(spec));
+        let handle = self.plot.add_image_spec(spec);
+        self.image_handle = Some(handle);
+        handle
     }
 
     /// Upload or replace the RGBA composite image, preserving the zoom on
     /// update.
-    fn set_rgba_image(&mut self, rgba: &[[u8; 4]]) {
+    fn set_rgba_image(&mut self, rgba: &[[u8; 4]]) -> ItemHandle {
         let spec = self.rgba_spec(rgba);
         if let Some(handle) = self.image_handle
             && self.plot.update_image_spec(handle, spec)
         {
-            return;
+            return handle;
         }
         let spec = self.rgba_spec(rgba);
-        self.image_handle = Some(self.plot.add_image_spec(spec));
+        let handle = self.plot.add_image_spec(spec);
+        self.image_handle = Some(handle);
+        handle
     }
 
     fn scalar_spec<'a>(&self, scalar: &'a [f32], colormap: Colormap) -> ImageSpec<'a> {

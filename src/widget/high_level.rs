@@ -3687,6 +3687,9 @@ struct ItemRecord {
     /// Complex data, mode and colormaps of a complex image item (silx
     /// `ImageComplexData`); the displayed image is derived from it.
     complex: Option<ComplexImageState>,
+    /// The colormap an RGBA image was composed through, which the colorbar
+    /// shows while the image is active (silx `ImageComplexData.getColormap`).
+    composite_colormap: Option<Colormap>,
     /// Global opacity of a curve-like item (silx `AlphaMixIn.getAlpha`). Kept
     /// apart from [`Self::curve_data`], whose colours stay as the caller gave
     /// them, so the alpha can be changed again without compounding. Images
@@ -4750,15 +4753,20 @@ impl PlotWidget {
     ) -> Result<ItemHandle, PlotDataError> {
         validate_image_len(width, height, data.len())?;
         let state = ComplexImageState::new(width, height, data);
-        let handle = match state.render() {
+        let (handle, composite) = match state.render() {
             ComplexRender::Scalar(pixels, cm) => {
-                self.add_image_spec(ImageSpec::scalar(width, height, &pixels, cm))
+                let spec = ImageSpec::scalar(width, height, &pixels, cm);
+                (self.add_image_spec(spec), None)
             }
-            ComplexRender::Rgba(rgba) => self.add_image_spec(ImageSpec::rgba(width, height, &rgba)),
+            ComplexRender::Rgba(rgba, phase) => {
+                let spec = ImageSpec::rgba(width, height, &rgba);
+                (self.add_image_spec(spec), Some(phase))
+            }
         };
         if let Some(record) = self.item_record_mut(handle) {
             record.complex = Some(state);
         }
+        self.set_composite_colormap(handle, composite);
         Ok(handle)
     }
 
@@ -4775,14 +4783,18 @@ impl PlotWidget {
             });
         let render = state.render();
         let (w, h) = (state.width, state.height);
-        let mut spec = match &render {
-            ComplexRender::Scalar(pixels, cm) => ImageSpec::scalar(w, h, pixels, cm.clone()),
-            ComplexRender::Rgba(rgba) => ImageSpec::rgba(w, h, rgba),
+        let (mut spec, composite) = match &render {
+            ComplexRender::Scalar(pixels, cm) => {
+                (ImageSpec::scalar(w, h, pixels, cm.clone()), None)
+            }
+            ComplexRender::Rgba(rgba, phase) => (ImageSpec::rgba(w, h, rgba), Some(phase.clone())),
         };
         if let Some(attrs) = &attrs {
             attrs.apply(&mut spec);
         }
-        self.update_image_spec_diff(handle, spec)
+        let changes = self.update_image_spec_diff(handle, spec)?;
+        self.set_composite_colormap(handle, composite);
+        Some(changes)
     }
 
     /// Visualization mode of a complex image (silx `getComplexMode`); `None`
@@ -5344,6 +5356,7 @@ impl PlotWidget {
             draggable: false,
             info: None,
             complex: None,
+            composite_colormap: None,
             alpha: 1.0,
         });
         self.events.push(PlotEvent::ItemAdded { handle, kind });
@@ -5393,6 +5406,7 @@ impl PlotWidget {
                 draggable: false,
                 info: None,
                 complex: None,
+                composite_colormap: None,
                 alpha: 1.0,
             });
             self.events.push(PlotEvent::ItemAdded { handle, kind });
@@ -5994,6 +6008,14 @@ impl PlotWidget {
     /// active image; with none, the active scatter's colormap; with neither,
     /// no colormap (`_activeImageChanged` / `_activeScatterChanged`).
     fn sync_colorbar_source(&mut self) {
+        let composite = self
+            .active
+            .image
+            .and_then(|image| self.item_record(image)?.composite_colormap.clone());
+        if composite.is_some() {
+            self.backend.set_colorbar_source(None, composite);
+            return;
+        }
         let scatter_colormap = match (self.active.image, self.active.scatter) {
             (None, Some(scatter)) => self
                 .item_record(scatter)
@@ -6002,6 +6024,19 @@ impl PlotWidget {
         };
         self.backend
             .set_colorbar_source(self.active.image, scatter_colormap);
+    }
+
+    /// Name the colormap `handle`'s RGBA pixels were composed through, or
+    /// `None` once the image carries its own.
+    pub(crate) fn set_composite_colormap(
+        &mut self,
+        handle: ItemHandle,
+        colormap: Option<Colormap>,
+    ) {
+        if let Some(record) = self.item_record_mut(handle) {
+            record.composite_colormap = colormap;
+        }
+        self.sync_colorbar_source();
     }
 
     /// Add a histogram from bin edges and bin counts.

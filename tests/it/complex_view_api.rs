@@ -149,3 +149,34 @@ fn the_mode_button_sits_in_the_plot_toolbar_before_the_profile_tools() {
     assert!(mode.max.x < profile.min.x, "{mode:?} {profile:?}");
     assert!((mode.center().y - profile.center().y).abs() < 2.0);
 }
+
+/// The view's colorbar in a phase colour mode (silx `ColorBar.py:219-246`).
+#[test]
+fn a_phase_colour_mode_shows_the_phase_colorbar() {
+    let (rs, mut v) = view();
+    v.set_data(2, 2, &[(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)])
+        .unwrap();
+    let v = Rc::new(RefCell::new(v));
+    let app = v.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(400.0, 300.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
+        .build_ui(move |ui| {
+            app.borrow_mut().show(ui);
+        });
+    h.step();
+    v.borrow_mut().set_mode(ComplexMode::AmplitudePhase);
+    h.step();
+    h.step();
+    {
+        let v = v.borrow();
+        let bar = v.plot().colorbar_colormap().expect("phase colorbar");
+        let pi = std::f64::consts::PI;
+        assert_eq!((bar.vmin, bar.vmax), (-pi, pi));
+    }
+    v.borrow_mut().set_mode(ComplexMode::Absolute);
+    h.step();
+    h.step();
+    assert_eq!(v.borrow().plot().colorbar_colormap().unwrap().vmax, 1.0);
+}
