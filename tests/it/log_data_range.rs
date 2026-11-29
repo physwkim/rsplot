@@ -5,7 +5,7 @@
 use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{CurveData, PlotWidget, Scale, SyncAxes};
+use rsplot::{CurveData, PlotEvent, PlotWidget, Scale, SyncAxes};
 
 fn plot_with(x: &[f64], y: &[f64]) -> PlotWidget {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
@@ -71,4 +71,22 @@ fn a_synced_plot_refits_to_its_own_positive_data() {
     a.plot_mut().set_x_scale(Scale::Log10);
     sync.sync(&mut [a.plot_mut(), b.plot_mut()]).unwrap();
     assert_eq!((limits(&b).0, limits(&b).1), (1.0, 50.0));
+}
+
+/// The right axis shares the log scale and keeps its limits (silx
+/// `YAxis._internalSetScale`, items/axis.py:463-482).
+#[test]
+fn a_widget_y_switch_refits_the_left_axis_only() {
+    let mut p = plot_with(&X, &Y);
+    p.set_limits(1.0, 9.0, -10.0, 100.0, Some((-3.0, 7.0)));
+    p.drain_events();
+    p.set_y_log(true);
+    assert_eq!((limits(&p).2, limits(&p).3), (5.0, 100.0));
+    assert_eq!(p.plot().y2, (-3.0, 7.0));
+    let reports = p
+        .drain_events()
+        .into_iter()
+        .filter(|e| matches!(e, PlotEvent::LimitsChanged { .. }))
+        .count();
+    assert_eq!(reports, 1);
 }

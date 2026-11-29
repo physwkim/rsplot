@@ -1756,7 +1756,7 @@ impl ColormapDialog {
         plot.set_axes_displayed(false);
         plot.set_data_margins(HISTOGRAM_MARGINS);
         plot.x_label = Some("Data Values".to_owned());
-        plot.x_scale = histogram_axis_scale(norm);
+        plot.set_x_scale(histogram_axis_scale(norm));
 
         plot.triangles = bars.into_iter().collect();
         plot.triangles.extend(histogram_strip_triangles(
@@ -2753,7 +2753,7 @@ mod tests {
         let pad = (hi - lo) * 0.125;
         assert!((x0 - 10f64.powf(lo - pad)).abs() < 1e-9, "{x0}");
         assert!((x1 - 10f64.powf(hi + pad)).abs() < 1e-9, "{x1}");
-        assert_eq!(d.histogram_plot.x_scale, Scale::Log10);
+        assert_eq!(d.histogram_plot.x_scale(), Scale::Log10);
     }
 
     /// Press the Min marker of a histogram drawn for `editable` and drag it

@@ -1781,8 +1781,8 @@ fn apply_interaction(
                     factor,
                     centre,
                     cy2,
-                    plot.x_scale,
-                    plot.y_scale,
+                    plot.x_scale(),
+                    plot.y_scale(),
                     enabled,
                 );
                 limits_set |= commit(plot, next, next_y2);
@@ -2511,20 +2511,20 @@ fn wheel_scroll(ui: &egui::Ui) -> f32 {
 fn arrow_pan(plot: &mut Plot, dir: interaction::PanDirection) -> bool {
     use interaction::PanDirection::*;
     const FACTOR: f64 = 0.1;
-    let y_scale = plot.y_scale;
+    let y_scale = plot.y_scale();
     let (x_min, x_max, y_min, y_max) = plot.limits;
 
     match dir {
         Left | Right => {
             let x_factor = if dir == Right { FACTOR } else { -FACTOR };
-            let (nx0, nx1) = interaction::apply_pan(plot.x_scale, x_min, x_max, x_factor);
+            let (nx0, nx1) = interaction::apply_pan(plot.x_scale(), x_min, x_max, x_factor);
             commit(plot, (nx0, nx1, y_min, y_max), plot.y2)
         }
         Up | Down => {
             // silx flips the sign when the Y axis is displayed inverted.
             let sign = if plot.y_inverted { -1.0 } else { 1.0 };
             let y_factor = sign * if dir == Up { FACTOR } else { -FACTOR };
-            let (ny0, ny1) = interaction::apply_pan(plot.y_scale, y_min, y_max, y_factor);
+            let (ny0, ny1) = interaction::apply_pan(plot.y_scale(), y_min, y_max, y_factor);
             // y2 pans with the same factor (silx pans the right axis too), in
             // the same single-owner commit as the left axes.
             let next_y2 = interaction::apply_pan(y_scale, plot.y2.0, plot.y2.1, y_factor);
@@ -2550,8 +2550,8 @@ fn commit(plot: &mut Plot, next: interaction::Limits, next_y2: (f64, f64)) -> bo
     // float32-safe window (silx `PlotInteraction.py:241-250`).
     let next = interaction::clamp_limits(
         next,
-        plot.x_scale == Scale::Log10,
-        plot.y_scale == Scale::Log10,
+        plot.x_scale() == Scale::Log10,
+        plot.y_scale() == Scale::Log10,
     );
     if !interaction::is_valid(next) {
         return false;
@@ -2560,7 +2560,7 @@ fn commit(plot: &mut Plot, next: interaction::Limits, next_y2: (f64, f64)) -> bo
     // `setLimits` runs `_checkLimits` on y2 too, `PlotWidget.py:2705-2712`);
     // the left-Y log flag drives its log lower bound as in silx.
     let next_y2 =
-        interaction::clamp_axis_limits(next_y2.0, next_y2.1, plot.y_scale == Scale::Log10);
+        interaction::clamp_axis_limits(next_y2.0, next_y2.1, plot.y_scale() == Scale::Log10);
     plot.set_view(next, next_y2, None);
     true
 }
@@ -5417,7 +5417,7 @@ mod tests {
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 1.0, 100.0);
         plot.y2 = (-5.0, 100.0);
-        plot.y_scale = Scale::Log10;
+        plot.set_y_scale(Scale::Log10);
         let mode = PlotInteractionMode::Zoom;
         let screen = egui::vec2(200.0, 200.0);
 
@@ -5443,7 +5443,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (1.0, 100.0, 1.0, 100.0);
-        plot.x_scale = Scale::Log10;
+        plot.set_x_scale(Scale::Log10);
         plot.set_zoom_enabled_axes(EnabledAxes::new(true, false, false));
         plot.keep_aspect = true;
         let before = plot.limits;

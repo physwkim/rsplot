@@ -5345,8 +5345,8 @@ impl PlotWidget {
         keep: Option<KeepDim>,
         margins: Option<DataMargins>,
     ) {
-        let x_log = self.backend.plot().x_scale == Scale::Log10;
-        let y_log = self.backend.plot().y_scale == Scale::Log10;
+        let x_log = self.backend.plot().x_scale() == Scale::Log10;
+        let y_log = self.backend.plot().y_scale() == Scale::Log10;
         let (xmin, xmax) = clamp_axis_limits(xmin, xmax, x_log);
         let (ymin, ymax) = clamp_axis_limits(ymin, ymax, y_log);
         let y2 = y2.map(|(lo, hi)| clamp_axis_limits(lo, hi, y_log));
@@ -5357,7 +5357,7 @@ impl PlotWidget {
             Some(m) => {
                 let (x_scale, y_scale) = {
                     let p = self.backend.plot();
-                    (p.x_scale, p.y_scale)
+                    (p.x_scale(), p.y_scale())
                 };
                 let (xmin, xmax) = DataMargins::expand_axis(xmin, xmax, m.x_min, m.x_max, x_scale);
                 let (ymin, ymax) = DataMargins::expand_axis(ymin, ymax, m.y_min, m.y_max, y_scale);
@@ -9417,41 +9417,22 @@ impl PlotWidget {
 
     /// The X axis scale.
     pub fn x_scale(&self) -> Scale {
-        self.backend.plot().x_scale
+        self.backend.plot().x_scale()
     }
 
     /// Set the X axis scale; see [`set_x_log`](Self::set_x_log) for the
-    /// refit a switch to log performs. Asinh keeps the limits (silx
-    /// `items/axis.py` skips the log refit for `ARCSINH`).
+    /// refit a switch to log performs ([`Plot::set_x_scale`]). Asinh keeps
+    /// the limits (silx `items/axis.py` skips the log refit for `ARCSINH`).
     pub fn set_x_scale(&mut self, scale: Scale) {
         // silx Axis.setScale early-returns when unchanged (items/axis.py:225-229).
         if self.x_scale() == scale {
             return;
         }
+        let before = self.limits_snapshot();
         self.backend.set_x_scale(scale);
-        // Invisible extents clamp against the X scale (silx `_getBounds`).
+        // Invisible extents clamp against the scale (silx `_getBounds`).
         self.recompute_data_bounds();
-        let on = scale == Scale::Log10;
-        if !on {
-            return;
-        }
-        let (vmin, vmax) = self.x_limits();
-        if vmin > 0.0 {
-            return;
-        }
-        let (lo, hi) = match self.positive_data_range(true) {
-            None => (1.0, 100.0),
-            Some((dmin, dmax)) => {
-                if vmax > 0.0 && dmin < vmax {
-                    (dmin, vmax)
-                } else {
-                    (dmin, dmax)
-                }
-            }
-        };
-        // `set_graph_x_limits` funnels into `set_limits_internal`, which runs
-        // the `_checkLimits` repair; the axis is already Log10 by this point.
-        self.set_graph_x_limits(lo, hi);
+        self.push_limits_changed_if(before);
     }
 
     /// Enable or disable a log10 X axis (alias for [`set_x_log`](Self::set_x_log)).
@@ -9461,7 +9442,7 @@ impl PlotWidget {
 
     /// Return `true` if the X axis is logarithmic.
     pub fn is_x_logarithmic(&self) -> bool {
-        self.backend.plot().x_scale == Scale::Log10
+        self.backend.plot().x_scale() == Scale::Log10
     }
 
     /// Return `true` if the X axis is logarithmic (alias for [`is_x_logarithmic`](Self::is_x_logarithmic)).
@@ -9483,41 +9464,22 @@ impl PlotWidget {
 
     /// The Y axis scale.
     pub fn y_scale(&self) -> Scale {
-        self.backend.plot().y_scale
+        self.backend.plot().y_scale()
     }
 
     /// Set the Y axis scale; see [`set_y_log`](Self::set_y_log) for the
-    /// refit a switch to log performs. Asinh keeps the limits (silx
-    /// `items/axis.py` skips the log refit for `ARCSINH`).
+    /// refit a switch to log performs ([`Plot::set_y_scale`]). Asinh keeps
+    /// the limits (silx `items/axis.py` skips the log refit for `ARCSINH`).
     pub fn set_y_scale(&mut self, scale: Scale) {
         // silx Axis.setScale early-returns when unchanged (items/axis.py:225-229).
         if self.y_scale() == scale {
             return;
         }
+        let before = self.limits_snapshot();
         self.backend.set_y_scale(scale);
-        let on = scale == Scale::Log10;
         // Histogram bounds depend on the y scale (see `recompute_data_bounds`).
         self.recompute_data_bounds();
-        if !on {
-            return;
-        }
-        let (_, _, vmin, vmax) = self.backend.plot().limits;
-        if vmin > 0.0 {
-            return;
-        }
-        let (lo, hi) = match self.positive_data_range(false) {
-            None => (1.0, 100.0),
-            Some((dmin, dmax)) => {
-                if vmax > 0.0 && dmin < vmax {
-                    (dmin, vmax)
-                } else {
-                    (dmin, dmax)
-                }
-            }
-        };
-        // `set_graph_y_limits` funnels into `set_limits_internal`, which runs
-        // the `_checkLimits` repair; the axis is already Log10 by this point.
-        self.set_graph_y_limits(lo, hi, YAxis::Left);
+        self.push_limits_changed_if(before);
     }
 
     /// Enable or disable a log10 Y axis (alias for [`set_y_log`](Self::set_y_log)).
@@ -9527,7 +9489,7 @@ impl PlotWidget {
 
     /// Return `true` if the Y axis is logarithmic.
     pub fn is_y_logarithmic(&self) -> bool {
-        self.backend.plot().y_scale == Scale::Log10
+        self.backend.plot().y_scale() == Scale::Log10
     }
 
     /// Return `true` if the Y axis is logarithmic (alias for [`is_y_logarithmic`](Self::is_y_logarithmic)).
@@ -11854,8 +11816,8 @@ impl PlotWidget {
     /// scales) merged across items. `want_x` selects `ranges.x`; otherwise
     /// the left-Y `ranges.y`. `None` when no item survives the log filter.
     fn positive_data_range(&self, want_x: bool) -> Option<(f64, f64)> {
-        let x_log = self.backend.plot().x_scale == Scale::Log10;
-        let y_log = self.backend.plot().y_scale == Scale::Log10;
+        let x_log = self.backend.plot().x_scale() == Scale::Log10;
+        let y_log = self.backend.plot().y_scale() == Scale::Log10;
         let mut merged: Option<(f64, f64)> = None;
         for record in &self.item_records {
             if !self.backend.is_item_visible(record.handle) {

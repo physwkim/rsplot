@@ -519,9 +519,11 @@ pub struct Plot {
     /// whole wheel handler — including the momentum settle guard — is then skipped.
     pub scroll_zoom: bool,
     /// X-axis scale (linear, log10 or asinh) (`doc/design.md` §13 A3).
-    pub x_scale: Scale,
-    /// Y-axis scale (linear, log10 or asinh).
-    pub y_scale: Scale,
+    /// Private: [`Plot::set_x_scale`] is the one write, so a switch to log
+    /// cannot skip the refit.
+    x_scale: Scale,
+    /// Y-axis scale (linear, log10 or asinh); see [`Plot::set_y_scale`].
+    y_scale: Scale,
     /// Reverse the X-axis on-screen direction (`doc/design.md` §13 A2).
     pub x_inverted: bool,
     /// Reverse the Y-axis on-screen direction.
@@ -1121,6 +1123,16 @@ impl Plot {
     /// for a log Y one, `both` for the two together.
     pub fn set_log_data_range(&mut self, alone: DataRange, both: DataRange) {
         self.log_data_range = Some((alone, both));
+    }
+
+    /// The X-axis scale.
+    pub fn x_scale(&self) -> Scale {
+        self.x_scale
+    }
+
+    /// The Y-axis scale, shared by the left and right axes.
+    pub fn y_scale(&self) -> Scale {
+        self.y_scale
     }
 
     /// Set the X axis scale. A switch to log with a lower limit `<= 0` refits

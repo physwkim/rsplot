@@ -398,8 +398,8 @@ impl WgpuBackend {
         let Some(area) = self.last_data_area else {
             return (1, 1);
         };
-        if self.plot.x_scale != Scale::Linear
-            || self.plot.y_scale != Scale::Linear
+        if self.plot.x_scale() != Scale::Linear
+            || self.plot.y_scale() != Scale::Linear
             || area.width() <= 0.0
             || area.height() <= 0.0
         {
@@ -889,8 +889,8 @@ impl Backend for WgpuBackend {
         y2: Option<(f64, f64)>,
         keep: Option<KeepDim>,
     ) {
-        let x_log = self.plot.x_scale == Scale::Log10;
-        let y_log = self.plot.y_scale == Scale::Log10;
+        let x_log = self.plot.x_scale() == Scale::Log10;
+        let y_log = self.plot.y_scale() == Scale::Log10;
         let (xmin, xmax) = clamp_axis_limits(xmin, xmax, x_log);
         let (ymin, ymax) = clamp_axis_limits(ymin, ymax, y_log);
         // silx scales the right axis with the left Y log state (`setLimits`
@@ -912,11 +912,11 @@ impl Backend for WgpuBackend {
     }
 
     fn set_x_scale(&mut self, scale: Scale) {
-        self.plot.x_scale = scale;
+        self.plot.set_x_scale(scale);
     }
 
     fn set_y_scale(&mut self, scale: Scale) {
-        self.plot.y_scale = scale;
+        self.plot.set_y_scale(scale);
     }
 
     fn set_x_inverted(&mut self, on: bool) {
