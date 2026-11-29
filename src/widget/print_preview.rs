@@ -63,14 +63,16 @@ impl PagePreset {
         }
     }
 
-    /// Page size in pixels at 96 dpi, portrait or landscape.
+    /// Page size in pixels at 96 dpi, portrait or landscape: Qt's size in
+    /// points scaled and floored (`QPageSize::sizePixels`, qpagesize.cpp:542).
     pub fn size_px(self, landscape: bool) -> (u32, u32) {
         let (w, h) = match self {
-            Self::A3 => (1123, 1587),
-            Self::A4 => (794, 1123),
-            Self::Letter => (816, 1056),
-            Self::Legal => (816, 1344),
+            Self::A3 => (842, 1191),
+            Self::A4 => (595, 842),
+            Self::Letter => (612, 792),
+            Self::Legal => (612, 1008),
         };
+        let (w, h) = (w * 96 / 72, h * 96 / 72);
         if landscape { (h, w) } else { (w, h) }
     }
 }
@@ -80,7 +82,7 @@ const MIN_ITEM_SIZE: f32 = 16.0;
 /// Side length of the bottom-right resize handle, in page units (silx 40px).
 const RESIZE_HANDLE: f32 = 40.0;
 /// A4 portrait at 96 dpi — the default page (silx uses the live `QPrinter` page).
-const DEFAULT_PAGE: Vec2 = vec2(794.0, 1123.0);
+const DEFAULT_PAGE: Vec2 = vec2(793.0, 1122.0);
 /// Height of silx's `QStatusBar`.
 const STATUS_BAR: f32 = 22.0;
 /// The area silx `_updatePrinter` fits the page in: the viewport of a
@@ -1431,7 +1433,7 @@ mod tests {
     /// silx's grab of an empty A4 dialog.
     #[test]
     fn the_page_sits_centred_and_outlined_on_light_gray() {
-        let at = render(PrintPreview::new().with_page_size(793, 1122));
+        let at = render(PrintPreview::new());
         for (x, want) in [
             (0, 184),
             (1, 192),
@@ -1453,7 +1455,7 @@ mod tests {
     /// starts on row 37.
     #[test]
     fn the_page_is_scrolled_to_centre_it_with_its_outline() {
-        let mut pv = PrintPreview::new().with_page_size(793, 1122);
+        let mut pv = PrintPreview::new();
         let blue = [40, 90, 200, 255].repeat(300 * 200);
         pv.add_image(blue, 300, 200, "", "", Default::default());
         let at = render(pv);
@@ -1474,7 +1476,7 @@ mod tests {
     #[test]
     fn the_status_bar_names_the_saved_file() {
         use egui_kittest::kittest::Queryable;
-        let at = render(PrintPreview::new().with_page_size(793, 1122));
+        let at = render(PrintPreview::new());
         assert_eq!((at(300, 477), at(300, 478), at(300, 499)), (184, 239, 239));
 
         let path = std::env::temp_dir().join(format!("rsplot-preview-{}.png", std::process::id()));
@@ -1497,7 +1499,7 @@ mod tests {
     /// margin. Offscreen silx at A4: scale 0.40998 for a 793x1122 page.
     #[test]
     fn a_new_page_is_fitted_as_silx_fit_in_view() {
-        let mut pv = PrintPreview::new().with_page_size(793, 1122);
+        let mut pv = PrintPreview::new();
         assert!(
             (pv.view_scale - 0.409_982).abs() < 1e-5,
             "{}",
@@ -1506,7 +1508,7 @@ mod tests {
         pv.zoom_in();
         pv.set_page_size(1122, 793);
         assert!((pv.view_scale - 620.0 / 1122.0).abs() < 1e-5);
-        assert_eq!(PrintPreview::new().view_scale, 460.0 / 1123.0);
+        assert_eq!(PrintPreview::new().view_scale, 460.0 / 1122.0);
     }
 
     #[test]
@@ -1549,10 +1551,11 @@ mod tests {
 
     #[test]
     fn page_setup_presets_at_96_dpi_and_orientation() {
-        assert_eq!(PagePreset::A4.size_px(false), (794, 1123));
-        assert_eq!(PagePreset::A4.size_px(true), (1123, 794));
+        // QPageSize::sizePixels floors the point size scaled to 96 dpi.
+        assert_eq!(PagePreset::A4.size_px(false), (793, 1122));
+        assert_eq!(PagePreset::A4.size_px(true), (1122, 793));
         assert_eq!(PagePreset::Letter.size_px(false), (816, 1056));
-        assert_eq!(PagePreset::A3.size_px(false), (1123, 1587));
+        assert_eq!(PagePreset::A3.size_px(false), (1122, 1588));
         assert_eq!(PagePreset::Legal.size_px(false), (816, 1344));
     }
 
@@ -1560,8 +1563,8 @@ mod tests {
     fn set_page_size_keeps_items_and_replaces_the_page() {
         let mut pv = PrintPreview::new();
         add_plot(&mut pv, vec![255; 16], 2, 2, "t", "c");
-        pv.set_page_size(1123, 794);
-        assert_eq!(pv.page_size(), (1123, 794));
+        pv.set_page_size(1122, 793);
+        assert_eq!(pv.page_size(), (1122, 793));
         assert_eq!(pv.item_count(), 1);
         pv.set_page_size(0, 0);
         assert_eq!(pv.page_size(), (1, 1));
@@ -1625,7 +1628,7 @@ mod tests {
         h.get_by_label("Landscape").click();
         h.run();
         drop(h);
-        assert_eq!(pv.page_size(), (1123, 794));
+        assert_eq!(pv.page_size(), (1122, 793));
     }
 
     /// silx `_buildToolbar`: a "Hide" button (tooltip "Hide print preview
