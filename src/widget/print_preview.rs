@@ -20,6 +20,8 @@
 //! path. System-printer submission stays with the separate
 //! [`crate::widget::print_dialog::PrintDialog`] (silx `PrintAction`).
 
+use std::sync::Arc;
+
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 
 use crate::widget::detached::{DetachedWindow, show_detached};
@@ -256,24 +258,52 @@ fn text_block_width(ctx: &egui::Context, text: &str) -> f32 {
         .fold(0.0, f32::max)
 }
 
+/// Stretch a laid-out line horizontally by `factor`.
+fn stretch_galley(galley: &mut Arc<egui::Galley>, factor: f32) {
+    let galley = Arc::make_mut(galley);
+    let stretch = |r: &mut Rect| {
+        r.min.x *= factor;
+        r.max.x *= factor;
+    };
+    for placed in &mut galley.rows {
+        placed.pos.x *= factor;
+        let row = Arc::make_mut(&mut placed.row);
+        row.size.x *= factor;
+        stretch(&mut row.visuals.mesh_bounds);
+        for v in &mut row.visuals.mesh.vertices {
+            v.pos.x *= factor;
+        }
+    }
+    stretch(&mut galley.rect);
+    stretch(&mut galley.mesh_bounds);
+}
+
 /// Paint `text` in page units: its block's top-left corner at `at`, `scale`
-/// times 12 px, on a view zoomed by `view_scale`, lines aligned by `align`
-/// (0 left, 1 right). Returns the block's size in page units.
+/// times 12 px along each axis, on a view zoomed by `view_scale`, lines
+/// aligned by `align` (0 left, 1 right). Returns the block's size in page
+/// units.
 fn paint_page_text(
     painter: &egui::Painter,
     to_screen: impl Fn(Pos2) -> Pos2,
-    (at, scale, view_scale): (Pos2, f32, f32),
+    (at, scale, view_scale): (Pos2, Vec2, f32),
     text: &str,
     align: f32,
 ) -> Vec2 {
     let ctx = painter.ctx();
     let font = text_font(
         ctx,
-        &egui::FontId::proportional(TEXT_PX * scale * view_scale),
+        &egui::FontId::proportional(TEXT_PX * scale.y * view_scale),
     );
+    let stretch = scale.x / scale.y;
     let lines: Vec<_> = text
         .lines()
-        .map(|line| painter.layout_no_wrap(line.to_owned(), font.clone(), Color32::BLACK))
+        .map(|line| {
+            let mut galley = painter.layout_no_wrap(line.to_owned(), font.clone(), Color32::BLACK);
+            if (stretch - 1.0).abs() > 1e-3 {
+                stretch_galley(&mut galley, stretch);
+            }
+            galley
+        })
         .collect();
     let width = lines.iter().map(|g| g.size().x).fold(0.0, f32::max);
     let mut y = 0.0;
@@ -292,6 +322,10 @@ struct PageItem {
     orig: Vec2,
     /// Current rectangle in page coordinates (after moves/resizes).
     rect: Rect,
+    /// The size the item was placed at. The texts are laid out around that
+    /// and scale from there with the item, as the children of a transformed
+    /// `QGraphicsItem`.
+    base: Vec2,
     /// Where the texts go.
     layout: TextLayout,
     /// Preserve aspect ratio on resize (silx `keepRatio`).
@@ -303,7 +337,7 @@ struct PageItem {
     /// Alignment of the comment under the item.
     comment_pos: CommentPosition,
     /// Where the user dragged the title / comment from their default spot
-    /// (page units; silx moves each text item separately).
+    /// (in the unscaled item's units; silx moves each text item separately).
     title_offset: Vec2,
     comment_offset: Vec2,
     /// Page-space rectangles the texts were last drawn in (hit-testing).
@@ -368,6 +402,7 @@ impl PageItem {
         Some(Self {
             orig: vec2(width as f32, height as f32),
             rect,
+            base: rect.size(),
             layout: TextLayout::Pixmap,
             keep_ratio: true,
             title,
@@ -819,7 +854,10 @@ impl PrintPreview {
             }
             it.title_rect = Rect::NOTHING;
             it.comment_rect = Rect::NOTHING;
-            let r = it.rect;
+            // The item as placed, and how far it has been scaled since.
+            let r = Rect::from_min_size(it.rect.min, it.base);
+            let item_scale = it.rect.size() / it.base;
+            let scaled = |at: Pos2| r.min + (at - r.min) * item_scale;
             // The text scale, and the document's left and top for each text.
             let (text_scale, title_y, comment_y) = match it.layout {
                 TextLayout::Pixmap => (1.0, r.top() - 20.0, r.bottom() + 20.0),
@@ -833,8 +871,9 @@ impl PrintPreview {
             if !it.title.is_empty() {
                 let width = text_block_width(ui.ctx(), &it.title) * text_scale;
                 let at = pos2(r.center().x - width / 2.0, title_y + margin) + it.title_offset;
-                let size =
-                    paint_page_text(&painter, to_screen, (at, text_scale, scale), &it.title, 0.0);
+                let at = scaled(at);
+                let by = item_scale * text_scale;
+                let size = paint_page_text(&painter, to_screen, (at, by, scale), &it.title, 0.0);
                 it.title_rect = Rect::from_min_size(at, size);
             }
             if !it.comment.is_empty() {
@@ -854,11 +893,11 @@ impl PrintPreview {
                         r.left() + (r.width() - width - 2.0 * TEXT_MARGIN) / 2.0 + margin
                     }
                 };
-                let at = pos2(x, comment_y + margin) + it.comment_offset;
+                let at = scaled(pos2(x, comment_y + margin) + it.comment_offset);
                 let size = paint_page_text(
                     &painter,
                     to_screen,
-                    (at, text_scale, scale),
+                    (at, item_scale * text_scale, scale),
                     &it.comment,
                     align,
                 );
@@ -959,8 +998,14 @@ impl PrintPreview {
             DragKind::Move => {
                 self.items[i].rect = self.items[i].rect.translate(delta);
             }
-            DragKind::Title => self.items[i].title_offset += delta,
-            DragKind::Comment => self.items[i].comment_offset += delta,
+            DragKind::Title | DragKind::Comment => {
+                let it = &mut self.items[i];
+                let local = delta / (it.rect.size() / it.base);
+                match drag.kind {
+                    DragKind::Title => it.title_offset += local,
+                    _ => it.comment_offset += local,
+                }
+            }
             DragKind::Resize { start, total } => {
                 *total += delta;
                 let keep = self.items[i].keep_ratio;
@@ -1302,6 +1347,46 @@ mod tests {
             pv.add_image(vec![0; 16], 2, 2, "", comment, pos);
             let [long, short] = line_lefts(pv, ["a long first line", "x"]);
             assert_eq!(long, short, "{pos:?}");
+        }
+    }
+
+    /// A silx resize is a transform of the item, so its text children scale
+    /// and move with it (PrintPreview.py `_GraphicsResizeRectItem
+    /// .mouseReleaseEvent`). Offscreen at 1.5, the 300x200 item at (20, 40)
+    /// has its title text from y 16 and its comment text from y 376.
+    #[test]
+    fn item_texts_scale_with_the_resized_item() {
+        for (sx, sy) in [(1.5, 1.5), (2.0, 1.0)] {
+            let resized = |dragged: Vec2| {
+                let mut pv = PrintPreview::new();
+                let pos = CommentPosition::Left;
+                pv.add_image(vec![0; 300 * 200 * 4], 300, 200, "Title", "Comment", pos);
+                let rect = pv.items[0].rect;
+                pv.items[0].rect = Rect::from_min_size(rect.min, rect.size() * vec2(sx, sy));
+                pv.items[0].title_rect = Rect::from_min_size(Pos2::ZERO, vec2(5.0, 5.0));
+                pv.begin_drag(pos2(1.0, 1.0));
+                pv.apply_drag(dragged);
+                pv.drag = None;
+                drawn(pv)
+            };
+            let Some((item, title, comment)) = resized(Vec2::ZERO) else {
+                return;
+            };
+            assert_near(title.top(), item.top() - 16.0 * sy, "title top");
+            assert_near(title.center().x, item.center().x, "title centre");
+            assert_near(title.height(), 17.0 * sy, "title line");
+            assert_near(comment.top(), item.top() + 224.0 * sy, "comment top");
+            assert_near(comment.left(), item.left() + 5.0 * sx, "comment left");
+            let unscaled = {
+                let mut pv = PrintPreview::new();
+                pv.add_image(vec![0; 16], 2, 2, "Title", "", CommentPosition::Left);
+                drawn(pv).expect("font").1.width()
+            };
+            assert_near(title.width(), unscaled * sx, "title width");
+            // A drag moves a text by the pointer's displacement at any scale.
+            let moved = resized(vec2(30.0, 12.0)).expect("font").1;
+            assert_near(moved.left(), title.left() + 30.0, "dragged x");
+            assert_near(moved.top(), title.top() + 12.0, "dragged y");
         }
     }
 
