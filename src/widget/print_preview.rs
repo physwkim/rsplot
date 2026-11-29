@@ -921,7 +921,8 @@ impl PrintPreview {
             let r = Rect::from_min_size(it.rect.min, it.base);
             let item_scale = it.rect.size() / it.base;
             // silx `addPixmap` selects a rect item at (1, 1) whose pixmap
-            // child paints over it.
+            // child paints over it; `_GraphicsSvgRectItem.paint`
+            // (PrintPreview.py:565) draws no selection.
             if selected == Some(i) && matches!(it.layout, TextLayout::Pixmap) {
                 let outline = scr.translate(item_scale * scale);
                 painter.add(selection_outline(outline, ui.ctx().pixels_per_point()));
@@ -976,16 +977,6 @@ impl PrintPreview {
                     align,
                 );
                 it.comment_rect = Rect::from_min_size(at, size);
-            }
-            // `_GraphicsSvgRectItem.paint` (PrintPreview.py:565) draws no
-            // selection; the outline keeps it visible.
-            if selected == Some(i) && matches!(it.layout, TextLayout::Svg) {
-                painter.rect_stroke(
-                    scr,
-                    egui::CornerRadius::ZERO,
-                    egui::Stroke::new(1.0_f32, Color32::RED),
-                    egui::StrokeKind::Inside,
-                );
             }
             if self.hovered_handle == Some(i) {
                 let h = Self::handle_rect(it.rect);
@@ -1801,6 +1792,27 @@ mod tests {
             assert_eq!(at(x, 119), dashed((x - 126) % 6 < 4), "bottom x {x}");
         }
         assert_eq!((at(150, 37), at(150, 118)), (40, 40), "under the image");
+    }
+
+    /// `_GraphicsSvgRectItem.paint` (PrintPreview.py:565) renders the SVG
+    /// alone, so a selected plot snapshot looks like any other.
+    #[test]
+    fn a_selected_plot_snapshot_draws_no_outline() {
+        let page = |selected| {
+            let mut pv = PrintPreview::new();
+            let blue = [40, 90, 200, 255].repeat(300 * 200);
+            add_plot(&mut pv, blue, 300, 200, "", "");
+            pv.selected = selected;
+            let at = render(pv);
+            // The view, between the toolbar and the status bar.
+            (30..470)
+                .flat_map(|y| (0..560).map(move |x| (x, y)))
+                .map(|(x, y)| at(x, y))
+                .collect::<Vec<_>>()
+        };
+        let (plain, selected) = (page(None), page(Some(0)));
+        let differing = plain.iter().zip(&selected).filter(|(a, b)| a != b).count();
+        assert_eq!(differing, 0);
     }
 
     /// The first push button of a `QDialog` opens focused as its default
