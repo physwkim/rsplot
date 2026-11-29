@@ -1037,8 +1037,11 @@ impl PrintPreview {
             self.set_hover(hover);
         }
         if resp.drag_started() {
-            if let Some(sp) = resp.interact_pointer_pos() {
-                self.begin_drag(((sp - origin) / scale).to_pos2());
+            // egui calls it a drag only some pixels on from the press.
+            let press = ui.input(|i| i.pointer.press_origin());
+            if let Some((press, sp)) = press.zip(resp.interact_pointer_pos()) {
+                self.begin_drag(((press - origin) / scale).to_pos2());
+                self.apply_drag((sp - press) / scale);
             }
         } else if resp.dragged() && self.drag.is_some() {
             self.apply_drag(resp.drag_delta() / scale);
@@ -1596,6 +1599,45 @@ mod tests {
         );
     }
 
+    /// A `QGraphicsItem` moves by the pointer's whole travel from the press,
+    /// and the press picks the item (PrintPreview.py:204-205, 581-590).
+    #[test]
+    fn a_drag_carries_an_item_by_the_whole_travel_from_the_press() {
+        let mut pv = PrintPreview::new().with_page_size(400, 300);
+        pv.add_image(vec![0; 100 * 50 * 4], 100, 50, "", "", Default::default());
+        let rect = pv.items[0].rect;
+        let mut h = egui_kittest::Harness::new_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        h.run();
+        let page = page_corner(&h);
+        // 3 px inside the left edge, dragged away to the right in one move.
+        let press = page + pos2(rect.min.x + 3.0, rect.center().y).to_vec2() * h.state().view_scale;
+        let travel = vec2(30.0, 20.0);
+        h.drag_at(press);
+        h.step();
+        h.hover_at(press - vec2(20.0, 0.0));
+        h.step();
+        h.hover_at(press + travel);
+        h.step();
+        h.drop_at(press + travel);
+        h.step();
+        let moved = h.state().items[0].rect.min - rect.min;
+        let want = travel / h.state().view_scale;
+        assert!((moved - want).length() < 0.01, "{moved:?} {want:?}");
+    }
+
+    /// The page's top left corner on screen.
+    fn page_corner(h: &egui_kittest::Harness<PrintPreview>) -> Pos2 {
+        let size = (h.state().page_size * h.state().view_scale).round();
+        h.output()
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.rect.size() == size => Some(r.rect.min),
+                _ => None,
+            })
+            .expect("page")
+    }
+
     /// silx makes the title and comment text items movable on their own.
     #[test]
     fn the_title_and_comment_drag_apart_from_the_item() {
@@ -1626,20 +1668,8 @@ mod tests {
         pv.view_scale = 2.0;
         let mut h = egui_kittest::Harness::new_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
         h.run();
-        // The page's top left corner on screen.
-        let page_at = |h: &egui_kittest::Harness<PrintPreview>| {
-            let size = (h.state().page_size * h.state().view_scale).round();
-            h.output()
-                .shapes
-                .iter()
-                .find_map(|s| match &s.shape {
-                    egui::Shape::Rect(r) if r.rect.size() == size => Some(r.rect.min),
-                    _ => None,
-                })
-                .expect("page")
-        };
         // `fitInView` centred the page: this is the viewport's centre.
-        let centre = page_at(&h) + h.state().page_size + Vec2::splat(0.5);
+        let centre = page_corner(&h) + h.state().page_size + Vec2::splat(0.5);
         h.hover_at(centre);
         h.event(egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
@@ -1649,7 +1679,7 @@ mod tests {
         });
         h.run();
         let under_centre = |h: &egui_kittest::Harness<PrintPreview>| {
-            ((centre - page_at(h)) / h.state().view_scale).to_pos2()
+            ((centre - page_corner(h)) / h.state().view_scale).to_pos2()
         };
         let before = under_centre(&h);
         assert!((before.x - h.state().page_size.x / 2.0).abs() > 20.0);
