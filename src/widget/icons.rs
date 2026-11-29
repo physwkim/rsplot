@@ -26,6 +26,8 @@
 //! global egui loader is installed. Dark mode mirrors silx's `_SvgIconEngine`,
 //! which adds `class="dark"` to the root so the icon's `.dark *` CSS applies.
 
+mod fusion_paint;
+
 use egui::{Color32, ColorImage, Context, Rect, TextureHandle, TextureOptions, Ui, pos2, vec2};
 
 macro_rules! icon_table {
@@ -441,6 +443,22 @@ fn paint_gradient_frame(ui: &Ui, rect: Rect, top: Color32, bottom: Color32, outl
     );
 }
 
+/// `PE_PanelButtonCommand` of Fusion over the panel colour, pixel for pixel.
+fn paint_fusion_button(ui: &Ui, rect: Rect, state: fusion_paint::ButtonState) {
+    let window = ui.visuals().panel_fill;
+    let pixels = fusion_paint::button_pixels(
+        [window.r(), window.g(), window.b()],
+        rect.width().round() as usize,
+        rect.height().round() as usize,
+        state,
+    );
+    ui.painter().add(fusion_paint::pixel_grid_shape(
+        rect.min,
+        rect.width().round() as usize,
+        &pixels,
+    ));
+}
+
 /// A `QLabel` of `text`: its size hint is Qt's `boundingRect` width of the
 /// text, which egui's galley width does not reproduce.
 pub(crate) fn qt_label(ui: &mut Ui, text: &str) -> egui::Response {
@@ -523,31 +541,16 @@ pub(crate) fn push_button_sized(
         egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, checked, text)
     });
     if ui.is_rect_visible(rect) {
-        let bg = ui.visuals().panel_fill;
-        if checked || response.is_pointer_button_down_on() {
-            paint_frame(ui, rect, true, false, false);
-        } else {
-            let lean = |c: Color32, dr: i16, dg: i16, db: i16| {
-                let f = |v: u8, d: i16| (i16::from(v) + d).clamp(0, 255) as u8;
-                Color32::from_rgb(f(c.r(), dr), f(c.g(), dg), f(c.b(), db))
-            };
-            let (top, bottom, outline) = (
-                scaled(bg, 1059, 1000),
-                scaled(bg, 992, 1000),
-                scaled(bg, 100, 140),
-            );
-            if default {
-                paint_gradient_frame(
-                    ui,
-                    rect,
-                    lean(top, 0, 0, 1),
-                    lean(bottom, -10, -2, 4),
-                    Color32::from_rgb(38, 112, 158),
-                );
-            } else {
-                paint_gradient_frame(ui, rect, top, bottom, outline);
-            }
-        }
+        paint_fusion_button(
+            ui,
+            rect,
+            fusion_paint::ButtonState {
+                enabled,
+                default,
+                down: checked || response.is_pointer_button_down_on(),
+                hover: response.hovered(),
+            },
+        );
         let x = rect.min.x + ((rect.width() - content) / 2.0).floor();
         if let Some(name) = icon {
             let mode = if enabled {
@@ -995,7 +998,7 @@ fn ink_width(galley: &egui::Galley) -> f32 {
 /// `width` is its width, else the natural one.
 ///
 /// The box is drawn as Fusion draws it, measured on silx's render (panel
-/// colour 239): a 25 px tall rounded box outlined at `darker(140)`, filled
+/// colour 239): a rounded box ([`fusion_combo_height`] tall, 25 px at 12 px) outlined at `darker(140)`, filled
 /// with a vertical gradient from 253 to 237, the icon 6 px in from the left,
 /// and the down arrow (7 px wide, text colour at alpha 160) centred 11.5 px
 /// in from the right edge.
@@ -1007,9 +1010,22 @@ pub(crate) fn fusion_combo(
     text: &str,
     popup: impl FnOnce(&mut Ui),
 ) {
-    const HEIGHT: f32 = 25.0;
     let width = width.unwrap_or_else(|| fusion_combo_hint_width(ui, [text], icon.is_some()));
-    fusion_combo_sized(ui, id_salt, vec2(width, HEIGHT), icon, text, popup);
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+    let height = fusion_combo_height(font_height, icon.is_some());
+    fusion_combo_sized(ui, id_salt, vec2(width, height), icon, text, popup);
+}
+
+/// `QComboBox::sizeHint` height for a font `font_height` tall
+/// (`QFontMetrics::height`): `QComboBoxPrivate::recomputeSizeHint`
+/// (`qcombobox.cpp:633`) takes `max(ceil(height), 14) + 2`, at least 18 with an
+/// icon, then `QCommonStyle::sizeFromContents(CT_ComboBox)`
+/// (`qcommonstyle.cpp:4941`) adds the 2 px frame and `QFusionStyle`
+/// (`qfusionstyle.cpp:2689`) 4 more: the font height plus 8.
+pub(crate) fn fusion_combo_height(font_height: f32, with_icon: bool) -> f32 {
+    let contents = (font_height.ceil().max(14.0) + 2.0).max(if with_icon { 18.0 } else { 0.0 });
+    contents + 2.0 + 4.0
 }
 
 /// `QComboBox::sizeHint` width: the widest of `items`' text plus the icon
@@ -1075,23 +1091,18 @@ pub(crate) fn fusion_combo_sized(
         node.set_label(text);
     });
     if ui.is_rect_visible(rect) {
-        let bg = ui.visuals().panel_fill;
-        let mut gradient = egui::Mesh::default();
-        let (top, bottom) = (scaled(bg, 253, 239), scaled(bg, 237, 239));
-        let inner = rect.shrink(1.0);
-        gradient.colored_vertex(inner.left_top(), top);
-        gradient.colored_vertex(inner.right_top(), top);
-        gradient.colored_vertex(inner.right_bottom(), bottom);
-        gradient.colored_vertex(inner.left_bottom(), bottom);
-        gradient.add_triangle(0, 1, 2);
-        gradient.add_triangle(0, 2, 3);
-        let painter = ui.painter();
-        painter.add(egui::Shape::mesh(gradient));
-        painter.rect_stroke(
+        // A combo whose popup is open is sunken and not hovered
+        // (`qfusionstyle.cpp` CC_ComboBox).
+        let open = egui::Popup::is_id_open(ui.ctx(), egui::Id::new(&id_salt));
+        paint_fusion_button(
+            ui,
             rect,
-            2.0,
-            egui::Stroke::new(1.0, scaled(bg, 100, 140)),
-            egui::StrokeKind::Inside,
+            fusion_paint::ButtonState {
+                enabled: ui.is_enabled(),
+                default: false,
+                down: open,
+                hover: button.hovered() && !open,
+            },
         );
         let color = ui.visuals().text_color();
         let edit_left = rect.min.x + EDIT_LEFT;
@@ -1698,6 +1709,15 @@ pub(crate) fn textured_meshes(add: impl FnOnce(&mut Ui)) -> usize {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn combo_height_is_the_font_height_plus_eight() {
+        assert_eq!(fusion_combo_height(17.0, false), 25.0);
+        assert_eq!(fusion_combo_height(17.0, true), 25.0);
+        assert_eq!(fusion_combo_height(20.0, false), 28.0);
+        assert_eq!(fusion_combo_height(10.0, false), 22.0);
+        assert_eq!(fusion_combo_height(14.0, true), 24.0);
+    }
+
     use super::*;
 
     const BG: [u8; 3] = [239, 239, 239];
@@ -2090,22 +2110,31 @@ mod tests {
             icon_combo(ui, "combo", 0, &items);
         });
         out.textures_delta.clear();
-        let frame = out
+        let bounds = |m: &egui::epaint::Mesh| {
+            Rect::from_points(&m.vertices.iter().map(|v| v.pos).collect::<Vec<_>>())
+        };
+        let meshes: Vec<Rect> = out
             .shapes
             .iter()
-            .find_map(|c| match &c.shape {
-                egui::Shape::Rect(r) if r.stroke.width > 0.0 => Some(r.rect),
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Mesh(m) if !m.vertices.is_empty() => Some(bounds(m)),
                 _ => None,
             })
+            .collect();
+        let frame = meshes
+            .iter()
+            .copied()
+            .max_by(|a, b| a.area().total_cmp(&b.area()))
             .expect("a framed box");
-        assert_eq!(frame.height(), 25.0, "{frame:?}");
+        // Qt's button rectangle is `adjusted(0, 1, -1, 0)`: 24 rows of a 25 px box.
+        assert_eq!(frame.height(), 24.0, "{frame:?}");
         let arrow = out
             .shapes
             .iter()
             .find_map(|c| match &c.shape {
-                egui::Shape::Mesh(m) if m.vertices.len() > 4 => Some(Rect::from_points(
-                    &m.vertices.iter().map(|v| v.pos).collect::<Vec<_>>(),
-                )),
+                egui::Shape::Mesh(m) if m.vertices.len() > 4 && bounds(m).width() < 12.0 => {
+                    Some(bounds(m))
+                }
                 _ => None,
             })
             .expect("a dropdown arrow");
@@ -2267,8 +2296,8 @@ mod tests {
         }
     }
 
-    /// A disabled Fusion push button keeps its outline: only the text takes
-    /// the disabled 190, drawn at full opacity rather than egui's fade.
+    /// A disabled Fusion push button draws its outline lighter and its text at
+    /// the disabled 190, at full opacity rather than egui's fade.
     #[test]
     fn a_disabled_push_button_keeps_its_outline_and_draws_190_text() {
         use crate::widget::palette::FusionEnabled;
@@ -2298,8 +2327,9 @@ mod tests {
             }
         };
         let (on, off) = (render(true), render(false));
-        // The left outline column, mid-height.
-        assert_eq!(on(10, 22), off(10, 22));
+        // The left outline column, mid-height: `darker(140)` of the window,
+        // `lighter(115)` of that when disabled (qfusionstyle.cpp:733).
+        assert_eq!((on(10, 22), off(10, 22)), (171, 196));
         let darkest = |px: &dyn Fn(u32, u32) -> i32| {
             (14..30)
                 .flat_map(|y| (30..70).map(move |x| (x, y)))

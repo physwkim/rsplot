@@ -2936,8 +2936,8 @@ mod tests {
     }
 
     /// The fit widget's disabled "Estimate" button (no data) takes Fusion's
-    /// disabled palette, not egui's fade: its outline is the unfaded 171, not
-    /// the faded 205.
+    /// disabled palette, not egui's fade: its outline is Fusion's
+    /// `lighter(115)` 196 (qfusionstyle.cpp:768), not the faded 205.
     #[test]
     fn a_disabled_fit_button_is_drawn_at_full_opacity() {
         use egui_kittest::kittest::{NodeT, Queryable};
@@ -2966,7 +2966,7 @@ mod tests {
         let a = i32::from(raw[i + 3]);
         let outline = (i32::from(raw[i]) * a + 239 * (255 - a)) / 255;
         assert!(
-            (169..=173).contains(&outline),
+            (195..=197).contains(&outline),
             "{outline} at {x},{y} in {r:?}"
         );
     }
@@ -3312,7 +3312,7 @@ mod tests {
     }
 
     /// silx `FitConfigWidget` Function and Background are `QComboBox`es, drawn
-    /// by Fusion 25 px tall.
+    /// by Fusion F + 8 px tall (25 px for Noto Sans 12 px, whose F is 17).
     #[test]
     fn function_and_background_are_fusion_combos() {
         use egui_kittest::kittest::{NodeT, Queryable};
@@ -3329,7 +3329,9 @@ mod tests {
                 r.y1 - r.y0
             })
             .collect();
-        assert_eq!(heights, [25.0, 25.0]);
+        let font = egui::TextStyle::Button.resolve(&h.ctx.global_style());
+        let f = f64::from(qt_font_metrics::height(&h.ctx, &font));
+        assert_eq!(heights, [f + 8.0, f + 8.0]);
     }
 
     /// silx's Configure, Estimate, Start Fit and Dismiss are `QPushButton`s:

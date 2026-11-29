@@ -1,0 +1,1193 @@
+//! Qt Fusion's push-button panel and header section, rasterised the way Qt 6.12
+//! rasterises them, so every pixel equals a `QWidget::grab` of silx.
+//!
+//! Sources (qtbase v6.12.0): `QFusionStyle::drawPrimitive(PE_PanelButtonCommand)`
+//! and `drawControl(CE_HeaderSection)` in `qfusionstyle.cpp`, `buttonColor` in
+//! `qfusionstyle_p_p.h`, `QColor` in `qcolor.cpp`, the gradient table in
+//! `qpaintengine_raster.cpp`, the cosmetic stroker in `qcosmeticstroker.cpp`
+//! and the fill rasteriser `qgrayraster.c`.
+
+use egui::{Color32, Mesh, Rect, Shape, pos2};
+use std::collections::BTreeMap;
+
+// ---------------------------------------------------------------- integers
+
+/// `qt_div_255` (`qdrawhelper_p.h:886`), the rounding of `BYTE_MUL`.
+fn div255(x: u32) -> u32 {
+    (x + (x >> 8) + 0x80) >> 8
+}
+
+/// `qt_div_257` (`qdrawhelper_p.h:888`), the 16 to 8 bit getters of `QColor`.
+fn div257(x: u32) -> u32 {
+    let y = x + 128;
+    (y - (y >> 8)) >> 8
+}
+
+/// `QRgba64::toArgb32` (`qrgba64.h:86`), the 16 to 8 bit conversion of a
+/// painted colour.
+fn to8(v: u32) -> u8 {
+    ((v + 128 - (v >> 8)) >> 8) as u8
+}
+
+/// `qRound(float)`.
+fn qround_f32(d: f32) -> i32 {
+    if d >= 0.0 {
+        (d + 0.5) as i32
+    } else {
+        (d - 0.5) as i32
+    }
+}
+
+/// `qRound(double)`.
+fn qround(d: f64) -> i64 {
+    (d + 0.5).floor() as i64
+}
+
+// ------------------------------------------------------------------ QColor
+
+/// An opaque `QColor` in the two specs the Fusion code meets: 16 bit RGB, and
+/// HSV with the hue stored as degrees times 100 (`0xFFFF` for none).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum QColor {
+    Rgb([u16; 3]),
+    Hsv([u16; 3]),
+}
+
+impl QColor {
+    pub(super) fn rgb8(c: [u8; 3]) -> Self {
+        Self::Rgb(c.map(|v| u16::from(v) * 257))
+    }
+
+    /// `QColor::toRgb` (`qcolor.cpp:2216`).
+    fn to_rgb16(self) -> [u16; 3] {
+        let Self::Hsv([hue, sat, val]) = self else {
+            let Self::Rgb(c) = self else { unreachable!() };
+            return c;
+        };
+        if sat == 0 || hue == u16::MAX {
+            return [val; 3];
+        }
+        let h = if hue == 36000 {
+            0.0f32
+        } else {
+            f32::from(hue) / 6000.0
+        };
+        let s = f32::from(sat) / 65535.0f32;
+        let v = f32::from(val) / 65535.0f32;
+        let i = h as i32;
+        let f = h - i as f32;
+        let p = v * (1.0 - s);
+        let q = v * (1.0 - (s * f));
+        let t = v * (1.0 - (s * (1.0 - f)));
+        let r = |x: f32| qround_f32(x * 65535.0) as u16;
+        let (red, green, blue) = match i {
+            1 => (q, v, p),
+            3 => (p, q, v),
+            5 => (v, p, q),
+            0 => (v, t, p),
+            2 => (p, v, t),
+            _ => (t, p, v),
+        };
+        [r(red), r(green), r(blue)]
+    }
+
+    /// `QColor::toHsv` (`qcolor.cpp:2364`).
+    fn to_hsv16(self) -> [u16; 3] {
+        let Self::Rgb([r, g, b]) = self else {
+            let Self::Hsv(c) = self else { unreachable!() };
+            return c;
+        };
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        if max == min {
+            return [u16::MAX, 0, max];
+        }
+        let chroma = f32::from(max - min);
+        let saturation = qround_f32((chroma / f32::from(max)) * 65535.0) as u16;
+        let hue = if max == r {
+            let mut hue = 0.0 + (i32::from(g) - i32::from(b)) as f32 / chroma;
+            if hue < 0.0 {
+                hue += 6.0;
+            }
+            hue
+        } else if max == g {
+            2.0 + (i32::from(b) - i32::from(r)) as f32 / chroma
+        } else {
+            4.0 + (i32::from(r) - i32::from(g)) as f32 / chroma
+        };
+        [qround_f32(hue * (60 * 100) as f32) as u16, saturation, max]
+    }
+
+    /// Returns `hsv` in this colour's own spec (`QColor::convertTo(cspec)`).
+    fn respec(self, hsv: [u16; 3]) -> Self {
+        match self {
+            Self::Rgb(_) => Self::Rgb(Self::Hsv(hsv).to_rgb16()),
+            Self::Hsv(_) => Self::Hsv(hsv),
+        }
+    }
+
+    /// `QColor::lighter` (`qcolor.cpp:2942`).
+    pub(super) fn lighter(self, factor: i32) -> Self {
+        if factor <= 0 {
+            return self;
+        }
+        if factor < 100 {
+            return self.darker(10000 / factor);
+        }
+        let [h, s, v] = self.to_hsv16();
+        let mut s = i32::from(s);
+        let mut v = (factor as u32 * u32::from(v)) / 100;
+        if v > 65535 {
+            s -= (v - 65535) as i32;
+            s = s.max(0);
+            v = 65535;
+        }
+        self.respec([h, s as u16, v as u16])
+    }
+
+    /// `QColor::darker` (`qcolor.cpp:2987`).
+    pub(super) fn darker(self, factor: i32) -> Self {
+        if factor <= 0 {
+            return self;
+        }
+        if factor < 100 {
+            return self.lighter(10000 / factor);
+        }
+        let [h, s, v] = self.to_hsv16();
+        self.respec([h, s, ((u32::from(v) * 100) / factor as u32) as u16])
+    }
+
+    /// `QColor::red()`, `green()`, `blue()`.
+    pub(super) fn get8(self) -> [u8; 3] {
+        self.to_rgb16().map(|v| div257(u32::from(v)) as u8)
+    }
+
+    /// The colour a painter uses: `rgba64()` converted to 8 bits.
+    pub(super) fn paint8(self) -> [u8; 3] {
+        self.to_rgb16().map(|v| to8(u32::from(v)))
+    }
+
+    /// `QColor::getHsv` (`qcolor.cpp:1218`).
+    fn get_hsv8(self) -> (i32, i32, i32) {
+        let [h, s, v] = self.to_hsv16();
+        let hue = if h == u16::MAX {
+            -1
+        } else {
+            i32::from(h) / 100
+        };
+        (
+            hue,
+            div257(u32::from(s)) as i32,
+            div257(u32::from(v)) as i32,
+        )
+    }
+
+    /// `QColor::setHsv` (`qcolor.cpp:1268`).
+    fn from_hsv8(h: i32, s: i32, v: i32) -> Self {
+        let hue = if h == -1 {
+            u16::MAX
+        } else {
+            ((h % 360) * 100) as u16
+        };
+        Self::Hsv([hue, (s * 0x101) as u16, (v * 0x101) as u16])
+    }
+}
+
+/// `QFusionStylePrivate::buttonColor` (`qfusionstyle_p_p.h:93`).
+pub(super) fn button_color(window: [u8; 3]) -> QColor {
+    let [r, g, b] = window.map(i32::from);
+    let gray = (r * 11 + g * 16 + b * 5) / 32;
+    let c = QColor::rgb8(window).lighter(100 + 1.max((180 - gray) / 6));
+    let (h, s, v) = c.get_hsv8();
+    QColor::from_hsv8(h, (f64::from(s) * 0.75) as i32, v)
+}
+
+/// `mergedColors` (`qfusionstyle.cpp:101`).
+fn merged_colors(a: QColor, b: QColor, factor: i32) -> QColor {
+    let (a, b) = (a.get8().map(i32::from), b.get8().map(i32::from));
+    let m = |i: usize| (a[i] * factor / 100 + b[i] * (100 - factor) / 100) as u8;
+    QColor::rgb8([m(0), m(1), m(2)])
+}
+
+/// `QFusionStylePrivate::outline` (`qfusionstyle_p_p.h:70`).
+fn outline_color(window: [u8; 3]) -> QColor {
+    QColor::rgb8(window).darker(140)
+}
+
+/// `highlightedOutline` for Fusion's highlight (48, 140, 198)
+/// (`qfusionstyle_p_p.h:77`); its value is 158, below the HSL clamp at 160.
+fn highlighted_outline() -> QColor {
+    QColor::rgb8([48, 140, 198]).darker(125)
+}
+
+// ------------------------------------------------------- gradient tables
+
+const TABLE: usize = 1024;
+
+/// The two stop table of `QGradientCache::generateGradientColorTable`
+/// (`qpaintengine_raster.cpp:4278`), stops at 0 and 1.
+fn gradient_table2(first: [u16; 3], second: [u16; 3]) -> Vec<[u16; 3]> {
+    let first_index = 0usize;
+    let second_index = TABLE - 1;
+    let mut table = Vec::with_capacity(TABLE);
+    let mut f = first.map(|v| u32::from(v) << 16);
+    let s = second.map(|v| u32::from(v) << 16);
+    table.push(first);
+    let mut i = first_index + 1;
+    if i < second_index {
+        let reciprocal = 1.0 / (second_index - first_index) as f64;
+        let delta: [i32; 3] = std::array::from_fn(|k| {
+            qround((f64::from(s[k]) - f64::from(f[k])) * reciprocal) as i32
+        });
+        f = f.map(|v| v + (1 << 15));
+        while i < second_index {
+            f = std::array::from_fn(|k| f[k].wrapping_add(delta[k] as u32));
+            table.push(f.map(|v| (v >> 16) as u16));
+            i += 1;
+        }
+    }
+    while table.len() < TABLE {
+        table.push(second);
+    }
+    table
+}
+
+/// The colour of each pixel row `0..rows` of a vertical `QLinearGradient`
+/// from `y0` to `y1`: `blend_vertical_gradient_argb` over the fixed point
+/// factors of `qdrawhelper.cpp:5163`. `shift` is the painter's y translation
+/// undone in device space (0.5 for the button, whose painter translates by
+/// -0.5).
+fn gradient_rows(table: &[[u16; 3]], rows: usize, y0: f64, y1: f64, shift: f64) -> Vec<[u8; 3]> {
+    let d = y1 - y0;
+    let l = d * d;
+    let dy = d / l;
+    let off = -(dy * y0);
+    let gss = 1023.0;
+    let yinc = (dy * gss * 256.0) as i64;
+    let roff = ((dy * (0.5 + shift) + off) * gss * 256.0) as i64;
+    (0..rows as i64)
+        .map(|r| {
+            let ip = ((yinc * r + roff + 128) >> 8).clamp(0, 1023) as usize;
+            table[ip].map(|v| to8(u32::from(v)))
+        })
+        .collect()
+}
+
+// -------------------------------------------------------------- rasteriser
+
+/// `QCosmeticStroker::drawLineAA` (`qcosmeticstroker.cpp:912`) for a line
+/// without caps, calling `px(x, y, coverage)`.
+fn line_aa(px: &mut impl FnMut(i64, i64, u32), x1: f64, y1: f64, x2: f64, y2: f64) {
+    let f26 = |v: f64| (v * 64.0) as i64;
+    let (mut x1, mut y1, mut x2, mut y2) = (f26(x1), f26(y1), f26(x2), f26(y2));
+    let dx = x2 - x1;
+    let dy = y2 - y1;
+    if dx.abs() < dy.abs() {
+        let xinc = dx * 65536 / dy;
+        if y1 > y2 {
+            std::mem::swap(&mut y1, &mut y2);
+            std::mem::swap(&mut x1, &mut x2);
+        }
+        let mut x = (x1 - 32) * 1024;
+        x -= (((y1 & 63) - 32) * xinc) >> 6;
+        let mut y = y1 >> 6;
+        let ys = y2 >> 6;
+        let (a_start, a_end) = if y == ys {
+            (y2 - y1, 0)
+        } else {
+            (64 - (y1 & 63), y2 & 63)
+        };
+        let al = (x >> 8) & 255;
+        px(x >> 16, y, (((255 - al) * a_start) >> 6) as u32);
+        px((x >> 16) + 1, y, ((al * a_start) >> 6) as u32);
+        x += xinc;
+        y += 1;
+        while y < ys {
+            let al = (x >> 8) & 255;
+            px(x >> 16, y, (255 - al) as u32);
+            px((x >> 16) + 1, y, al as u32);
+            x += xinc;
+            y += 1;
+        }
+        if a_end != 0 {
+            let al = (x >> 8) & 255;
+            px(x >> 16, y, (((255 - al) * a_end) >> 6) as u32);
+            px((x >> 16) + 1, y, ((al * a_end) >> 6) as u32);
+        }
+    } else {
+        if dx == 0 {
+            return;
+        }
+        let yinc = dy * 65536 / dx;
+        if x1 > x2 {
+            std::mem::swap(&mut x1, &mut x2);
+            std::mem::swap(&mut y1, &mut y2);
+        }
+        let mut y = (y1 - 32) * 1024;
+        y -= (((x1 & 63) - 32) * yinc) >> 6;
+        let mut x = x1 >> 6;
+        let xs = x2 >> 6;
+        let (a_start, a_end) = if x == xs {
+            (x2 - x1, 0)
+        } else {
+            (64 - (x1 & 63), x2 & 63)
+        };
+        let al = (y >> 8) & 255;
+        px(x, y >> 16, (((255 - al) * a_start) >> 6) as u32);
+        px(x, (y >> 16) + 1, ((al * a_start) >> 6) as u32);
+        y += yinc;
+        x += 1;
+        while x < xs {
+            let al = (y >> 8) & 255;
+            px(x, y >> 16, (255 - al) as u32);
+            px(x, (y >> 16) + 1, al as u32);
+            y += yinc;
+            x += 1;
+        }
+        if a_end != 0 {
+            let al = (y >> 8) & 255;
+            px(x, y >> 16, (((255 - al) * a_end) >> 6) as u32);
+            px(x, (y >> 16) + 1, ((al * a_end) >> 6) as u32);
+        }
+    }
+}
+
+type P2 = [f64; 2];
+
+/// `QCosmeticStroker::splitCubic` (`qcosmeticstroker.cpp:640`).
+fn split_cubic(p: &[P2]) -> [P2; 7] {
+    let mut out = [[0.0; 2]; 7];
+    for k in 0..2 {
+        let (p0, p1, p2, p3) = (p[0][k], p[1][k], p[2][k], p[3][k]);
+        out[6][k] = p3;
+        let mut a = (p0 + p1) * 0.5;
+        out[1][k] = a;
+        let mut b = (p3 + p2) * 0.5;
+        out[5][k] = b;
+        let c = (p1 + p2) * 0.5;
+        a = (a + c) * 0.5;
+        out[2][k] = a;
+        b = (b + c) * 0.5;
+        out[4][k] = b;
+        out[3][k] = (a + b) * 0.5;
+        out[0][k] = p0;
+    }
+    out
+}
+
+/// `QCosmeticStroker::renderCubicSubdivision` (`qcosmeticstroker.cpp:666`).
+fn cubic_subdivision(px: &mut impl FnMut(i64, i64, u32), pts: &mut [P2; 22], o: usize, level: u32) {
+    if level > 0 {
+        let p = &pts[o..o + 4];
+        let dx = p[3][0] - p[0][0];
+        let dy = p[3][1] - p[0][1];
+        let len = 0.25 * (dx.abs() + dy.abs());
+        let far = |q: P2| (dx * (p[0][1] - q[1]) - dy * (p[0][0] - q[0])).abs();
+        if far(p[2]) >= len || far(p[1]) >= len {
+            let s = split_cubic(&pts[o..o + 4]);
+            pts[o..o + 7].copy_from_slice(&s);
+            cubic_subdivision(px, pts, o + 3, level - 1);
+            cubic_subdivision(px, pts, o, level - 1);
+            return;
+        }
+    }
+    line_aa(px, pts[o + 3][0], pts[o + 3][1], pts[o][0], pts[o][1]);
+}
+
+/// `QCosmeticStroker::renderCubic` (`qcosmeticstroker.cpp:619`).
+fn cubic_aa(px: &mut impl FnMut(i64, i64, u32), p1: P2, p2: P2, p3: P2, p4: P2) {
+    let mut pts = [[0.0; 2]; 22];
+    pts[3] = p1;
+    pts[2] = p2;
+    pts[1] = p3;
+    pts[0] = p4;
+    cubic_subdivision(px, &mut pts, 0, 6);
+}
+
+/// One element of the outline `QPainterPath::addRoundedRect` builds.
+enum Seg {
+    Move(P2),
+    Line(P2),
+    Cubic(P2, P2, P2),
+}
+
+const KAPPA: f64 = 0.552_284_749_8;
+
+/// `QPainterPath::addRoundedRect` (`qpainterpath.cpp:3449`) over `arcTo`
+/// (`qt_curves_for_arc`, `qstroker.cpp:823`), for a radius `r` on both axes.
+fn rounded_rect_segments(x: f64, y: f64, w: f64, h: f64, r: f64) -> Vec<Seg> {
+    let xr = 100.0 * r.min(w / 2.0) / (w / 2.0);
+    let yr = 100.0 * r.min(h / 2.0) / (h / 2.0);
+    let rxx2 = w * xr / 100.0;
+    let ryy2 = h * yr / 100.0;
+    let arc_pts = |ax: f64, ay: f64, aw: f64, ah: f64| -> [P2; 13] {
+        let w2 = aw / 2.0;
+        let w2k = w2 * KAPPA;
+        let h2 = ah / 2.0;
+        let h2k = h2 * KAPPA;
+        [
+            [ax + aw, ay + h2],
+            [ax + aw, ay + h2 + h2k],
+            [ax + w2 + w2k, ay + ah],
+            [ax + w2, ay + ah],
+            [ax + w2 - w2k, ay + ah],
+            [ax, ay + h2 + h2k],
+            [ax, ay + h2],
+            [ax, ay + h2 - h2k],
+            [ax + w2 - w2k, ay],
+            [ax + w2, ay],
+            [ax + w2 + w2k, ay],
+            [ax + aw, ay + h2 - h2k],
+            [ax + aw, ay + h2],
+        ]
+    };
+    // `qt_find_ellipse_coords` (`qpainterpath.cpp:68`) for a quarter arc start.
+    let ellipse = |ax: f64, ay: f64, aw: f64, ah: f64, angle: f64| -> P2 {
+        let (cx, cy, w2, h2) = (ax + aw / 2.0, ay + ah / 2.0, aw / 2.0, ah / 2.0);
+        let theta = angle - 360.0 * (angle / 360.0).floor();
+        let mut t = theta / 90.0;
+        let q = t as i32;
+        t -= f64::from(q);
+        if q & 1 != 0 {
+            t = 1.0 - t;
+        }
+        let m = 1.0 - t;
+        let mut b = m * m;
+        let mut c = t * t;
+        let d = c * t;
+        let a = b * m;
+        b *= 3.0 * t;
+        c *= 3.0 * m;
+        let mut px = a + b + c * KAPPA;
+        let mut py = d + c + b * KAPPA;
+        if q == 1 || q == 2 {
+            px = -px;
+        }
+        if q == 0 || q == 1 {
+            py = -py;
+        }
+        [cx + w2 * px, cy + h2 * py]
+    };
+    let start = ellipse(x, y, rxx2, ryy2, 180.0);
+    let mut segs = vec![Seg::Move(start)];
+    let arcs = [
+        ((x, y, rxx2, ryy2), 180.0, 90.0, (7, 8)),
+        ((x + w - rxx2, y, rxx2, ryy2), 90.0, 0.0, (10, 11)),
+        ((x + w - rxx2, y + h - ryy2, rxx2, ryy2), 0.0, 270.0, (1, 2)),
+        ((x, y + h - ryy2, rxx2, ryy2), 270.0, 180.0, (4, 5)),
+    ];
+    for ((ax, ay, aw, ah), from, to, (i2, i3)) in arcs {
+        let pts = arc_pts(ax, ay, aw, ah);
+        segs.push(Seg::Line(ellipse(ax, ay, aw, ah, from)));
+        segs.push(Seg::Cubic(pts[i2], pts[i3], ellipse(ax, ay, aw, ah, to)));
+    }
+    segs.push(Seg::Line(start));
+    segs
+}
+
+/// `QPainter::drawRoundedRect` with a cosmetic one pixel pen, translated.
+fn stroke_rounded_rect(
+    px: &mut impl FnMut(i64, i64, u32),
+    rect: (f64, f64, f64, f64),
+    radius: f64,
+    translate: (f64, f64),
+) {
+    let (x, y, w, h) = rect;
+    let at = |p: P2| [p[0] + translate.0, p[1] + translate.1];
+    let mut cur = [0.0; 2];
+    for seg in rounded_rect_segments(x, y, w, h, radius) {
+        match seg {
+            Seg::Move(p) => cur = at(p),
+            Seg::Line(p) => {
+                let q = at(p);
+                line_aa(px, cur[0], cur[1], q[0], q[1]);
+                cur = q;
+            }
+            Seg::Cubic(c1, c2, e) => {
+                let (c1, c2, e) = (at(c1), at(c2), at(e));
+                cubic_aa(px, cur, c1, c2, e);
+                cur = e;
+            }
+        }
+    }
+}
+
+/// `QBezier::addToPolygon` (`qbezier.cpp:66`), threshold 0.25 as
+/// `QOutlineMapper::curveTo` passes it.
+fn flatten(b: [f64; 8], out: &mut Vec<P2>) {
+    let mid = |a: P2, c: P2| [(a[0] + c[0]) * 0.5, (a[1] + c[1]) * 0.5];
+    let pt = |b: &[f64; 8], i: usize| [b[2 * i], b[2 * i + 1]];
+    let mut stack = vec![(b, 9u32)];
+    while let Some(&(b, level)) = stack.last() {
+        let [x1, y1, x2, y2, x3, y3, x4, y4] = b;
+        let (y4y1, x4x1) = (y4 - y1, x4 - x1);
+        let mut l = x4x1.abs() + y4y1.abs();
+        let d = if l > 1.0 {
+            (x4x1 * (y1 - y2) - y4y1 * (x1 - x2)).abs()
+                + (x4x1 * (y1 - y3) - y4y1 * (x1 - x3)).abs()
+        } else {
+            let d = (x1 - x2).abs() + (y1 - y2).abs() + (x1 - x3).abs() + (y1 - y3).abs();
+            l = 1.0;
+            d
+        };
+        stack.pop();
+        if d < 0.25 * l || level == 0 {
+            out.push([x4, y4]);
+        } else {
+            let (p1, p2, p3, p4) = (pt(&b, 0), pt(&b, 1), pt(&b, 2), pt(&b, 3));
+            let (m12, m23, m34) = (mid(p1, p2), mid(p2, p3), mid(p3, p4));
+            let (m1223, m2334) = (mid(m12, m23), mid(m23, m34));
+            let c = mid(m1223, m2334);
+            let flat = |a: P2, b2: P2, c2: P2, d2: P2| {
+                [a[0], a[1], b2[0], b2[1], c2[0], c2[1], d2[0], d2[1]]
+            };
+            stack.push((flat(c, m2334, m34, p4), level - 1));
+            stack.push((flat(p1, m12, m1223, c), level - 1));
+        }
+    }
+}
+
+/// The 26.6 outline `QOutlineMapper` hands the gray raster, from the same
+/// rounded rectangle path.
+fn rounded_rect_polygon(rect: (f64, f64, f64, f64), radius: f64, translate: (f64, f64)) -> Vec<P2> {
+    let (x, y, w, h) = rect;
+    let at = |p: P2| [p[0] + translate.0, p[1] + translate.1];
+    let mut pts = Vec::new();
+    let mut cur = [0.0; 2];
+    for seg in rounded_rect_segments(x, y, w, h, radius) {
+        match seg {
+            Seg::Move(p) => {
+                cur = at(p);
+                pts.push(cur);
+            }
+            Seg::Line(p) => {
+                cur = at(p);
+                pts.push(cur);
+            }
+            Seg::Cubic(c1, c2, e) => {
+                let (c1, c2, e) = (at(c1), at(c2), at(e));
+                flatten(
+                    [cur[0], cur[1], c1[0], c1[1], c2[0], c2[1], e[0], e[1]],
+                    &mut pts,
+                );
+                cur = e;
+            }
+        }
+    }
+    pts
+}
+
+const ONE_PIXEL: i64 = 256;
+
+/// The cell accumulation of `qgrayraster.c` (`gray_render_line`,
+/// `gray_render_scanline`), 8 bit sub pixels.
+#[derive(Default)]
+struct Gray {
+    cells: BTreeMap<(i64, i64), (i64, i64)>,
+    area: i64,
+    cover: i64,
+    ex: i64,
+    ey: i64,
+    x: i64,
+    y: i64,
+}
+
+impl Gray {
+    fn record(&mut self) {
+        if self.area != 0 || self.cover != 0 {
+            let cell = self.cells.entry((self.ey, self.ex)).or_default();
+            cell.0 += self.area;
+            cell.1 += self.cover;
+        }
+    }
+
+    fn set_cell(&mut self, ex: i64, ey: i64) {
+        if ex != self.ex || ey != self.ey {
+            self.record();
+            self.area = 0;
+            self.cover = 0;
+            self.ex = ex;
+            self.ey = ey;
+        }
+    }
+
+    fn move_to(&mut self, x: i64, y: i64) {
+        self.record();
+        self.area = 0;
+        self.cover = 0;
+        self.ex = x >> 8;
+        self.ey = y >> 8;
+        self.x = x;
+        self.y = y;
+    }
+
+    fn scanline(&mut self, ey: i64, x1: i64, y1: i64, x2: i64, y2: i64) {
+        let (mut ex1, ex2) = (x1 >> 8, x2 >> 8);
+        if y1 == y2 {
+            self.set_cell(ex2, ey);
+            return;
+        }
+        let mut y1 = y1;
+        let mut fx1 = x1 & 255;
+        let fx2 = x2 & 255;
+        if ex1 != ex2 {
+            let mut dx = x2 - x1;
+            let dy = y2 - y1;
+            let (p, first, incr);
+            if dx > 0 {
+                p = (ONE_PIXEL - fx1) * dy;
+                first = ONE_PIXEL;
+                incr = 1;
+            } else {
+                p = fx1 * dy;
+                first = 0;
+                incr = -1;
+                dx = -dx;
+            }
+            let mut delta = p.div_euclid(dx);
+            let mut modulo = p.rem_euclid(dx);
+            self.area += (fx1 + first) * delta;
+            self.cover += delta;
+            y1 += delta;
+            ex1 += incr;
+            self.set_cell(ex1, ey);
+            if ex1 != ex2 {
+                let lift = (ONE_PIXEL * dy).div_euclid(dx);
+                let rem = (ONE_PIXEL * dy).rem_euclid(dx);
+                loop {
+                    delta = lift;
+                    modulo += rem;
+                    if modulo >= dx {
+                        modulo -= dx;
+                        delta += 1;
+                    }
+                    self.area += ONE_PIXEL * delta;
+                    self.cover += delta;
+                    y1 += delta;
+                    ex1 += incr;
+                    self.set_cell(ex1, ey);
+                    if ex1 == ex2 {
+                        break;
+                    }
+                }
+            }
+            fx1 = ONE_PIXEL - first;
+        }
+        let dy = y2 - y1;
+        self.area += (fx1 + fx2) * dy;
+        self.cover += dy;
+    }
+
+    fn line_to(&mut self, to_x: i64, to_y: i64) {
+        let mut ey1 = self.y >> 8;
+        let ey2 = to_y >> 8;
+        let fy1 = self.y & 255;
+        let fy2 = to_y & 255;
+        if ey1 == ey2 {
+            self.scanline(ey1, self.x, fy1, to_x, fy2);
+        } else {
+            let dx = to_x - self.x;
+            let mut dy = to_y - self.y;
+            if dx == 0 {
+                let ex = self.x >> 8;
+                let two_fx = (self.x & 255) << 1;
+                let first = if dy > 0 { ONE_PIXEL } else { 0 };
+                let mut delta = first - fy1;
+                self.area += two_fx * delta;
+                self.cover += delta;
+                delta = first + first - ONE_PIXEL;
+                let area = two_fx * delta;
+                if dy < 0 {
+                    ey1 -= 1;
+                    self.set_cell(ex, ey1);
+                    while ey1 > ey2 {
+                        self.area += area;
+                        self.cover += delta;
+                        ey1 -= 1;
+                        self.set_cell(ex, ey1);
+                    }
+                } else {
+                    ey1 += 1;
+                    self.set_cell(ex, ey1);
+                    while ey1 < ey2 {
+                        self.area += area;
+                        self.cover += delta;
+                        ey1 += 1;
+                        self.set_cell(ex, ey1);
+                    }
+                }
+                delta = fy2 - ONE_PIXEL + first;
+                self.area += two_fx * delta;
+                self.cover += delta;
+            } else {
+                let (p, first, incr);
+                if dy > 0 {
+                    p = (ONE_PIXEL - fy1) * dx;
+                    first = ONE_PIXEL;
+                    incr = 1;
+                } else {
+                    p = fy1 * dx;
+                    first = 0;
+                    incr = -1;
+                    dy = -dy;
+                }
+                let mut delta = p.div_euclid(dy);
+                let mut modulo = p.rem_euclid(dy);
+                let mut x = self.x + delta;
+                self.scanline(ey1, self.x, fy1, x, first);
+                ey1 += incr;
+                self.set_cell(x >> 8, ey1);
+                if ey1 != ey2 {
+                    let lift = (ONE_PIXEL * dx).div_euclid(dy);
+                    let rem = (ONE_PIXEL * dx).rem_euclid(dy);
+                    loop {
+                        delta = lift;
+                        modulo += rem;
+                        if modulo >= dy {
+                            modulo -= dy;
+                            delta += 1;
+                        }
+                        let x2 = x + delta;
+                        self.scanline(ey1, x, ONE_PIXEL - first, x2, first);
+                        x = x2;
+                        ey1 += incr;
+                        self.set_cell(x >> 8, ey1);
+                        if ey1 == ey2 {
+                            break;
+                        }
+                    }
+                }
+                self.scanline(ey1, x, ONE_PIXEL - first, to_x, fy2);
+            }
+        }
+        self.x = to_x;
+        self.y = to_y;
+    }
+}
+
+/// The coverage `gray_sweep` / `gray_hline` give each pixel of `width` x
+/// `height` for the closed `polygon` (non zero winding), 0..=255.
+fn fill_coverage(polygon: &[P2], width: usize, height: usize) -> Vec<u8> {
+    let fixed = |v: f64| qround(v * 64.0) * 4;
+    let pts: Vec<(i64, i64)> = polygon.iter().map(|p| (fixed(p[0]), fixed(p[1]))).collect();
+    let mut gray = Gray::default();
+    gray.move_to(pts[0].0, pts[0].1);
+    for &(x, y) in &pts[1..] {
+        gray.line_to(x, y);
+    }
+    gray.line_to(pts[0].0, pts[0].1);
+    gray.record();
+    let mut out = vec![0u8; width * height];
+    let mut rows: BTreeMap<i64, Vec<(i64, i64, i64)>> = BTreeMap::new();
+    for (&(ey, ex), &(area, cover)) in &gray.cells {
+        rows.entry(ey).or_default().push((ex, area, cover));
+    }
+    for (ey, cells) in rows {
+        let mut hline = |x: i64, area: i64, count: i64| {
+            let cov = (area >> 9).abs().min(255) as u8;
+            for k in 0..count {
+                let (px, py) = (x + k, ey);
+                if (0..width as i64).contains(&px) && (0..height as i64).contains(&py) {
+                    out[py as usize * width + px as usize] = cov;
+                }
+            }
+        };
+        let mut cover = 0;
+        let mut x = 0;
+        for (ex, area, c) in cells {
+            if ex > x && cover != 0 {
+                hline(x, cover * (ONE_PIXEL * 2), ex - x);
+            }
+            cover += c;
+            let area = cover * (ONE_PIXEL * 2) - area;
+            if area != 0 && ex >= 0 {
+                hline(ex, area, 1);
+            }
+            x = ex + 1;
+        }
+        if width as i64 > x && cover != 0 {
+            hline(x, cover * (ONE_PIXEL * 2), width as i64 - x);
+        }
+    }
+    out
+}
+
+// ------------------------------------------------------------------ button
+
+/// What `PE_PanelButtonCommand` reads from the style option.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ButtonState {
+    pub enabled: bool,
+    pub default: bool,
+    /// `State_Sunken | State_On`.
+    pub down: bool,
+    /// `State_MouseOver`.
+    pub hover: bool,
+}
+
+/// Premultiplied source-over target of a `QPainter` on an ARGB pixmap.
+struct Pixmap {
+    width: usize,
+    height: usize,
+    color: Vec<[u32; 3]>,
+    alpha: Vec<u32>,
+}
+
+impl Pixmap {
+    fn new(width: usize, height: usize) -> Self {
+        Self {
+            width,
+            height,
+            color: vec![[0; 3]; width * height],
+            alpha: vec![0; width * height],
+        }
+    }
+
+    /// A pen or brush `rgb` of `alpha`, scaled by the span `coverage`
+    /// (`BYTE_MUL`), over what is there.
+    fn blend(&mut self, x: i64, y: i64, rgb: [u8; 3], alpha: u32, coverage: u32) {
+        if !(0..self.width as i64).contains(&x) || !(0..self.height as i64).contains(&y) {
+            return;
+        }
+        let i = y as usize * self.width + x as usize;
+        let sa = div255(alpha * coverage);
+        for (dst, &src) in self.color[i].iter_mut().zip(&rgb) {
+            let sc = div255(div255(u32::from(src) * alpha) * coverage);
+            *dst = sc + div255(*dst * (255 - sa));
+        }
+        self.alpha[i] = sa + div255(self.alpha[i] * (255 - sa));
+    }
+
+    /// `drawPixmap` onto an opaque `window` (`s + BYTE_MUL(d, 255 - sa)`).
+    fn over(&self, window: [u8; 3]) -> Vec<[u8; 3]> {
+        (0..self.width * self.height)
+            .map(|i| {
+                std::array::from_fn(|k| {
+                    (self.color[i][k] + div255(u32::from(window[k]) * (255 - self.alpha[i]))) as u8
+                })
+            })
+            .collect()
+    }
+}
+
+/// The pixels of a `width` x `height` Fusion push button (`PE_PanelButtonCommand`,
+/// `qfusionstyle.cpp:706`) over an opaque `window` colour, row major. A
+/// non-editable `QComboBox` is painted through the same primitive.
+pub(super) fn button_pixels(
+    window: [u8; 3],
+    width: usize,
+    height: usize,
+    state: ButtonState,
+) -> Vec<[u8; 3]> {
+    let mut base = button_color(window);
+    if state.default {
+        base = merged_colors(base, highlighted_outline().lighter(130), 90);
+    }
+    let gradient_base = if state.enabled && state.hover {
+        base
+    } else {
+        base.darker(104)
+    };
+    let fill: Vec<[u8; 3]> = if state.down {
+        vec![base.darker(110).paint8(); height]
+    } else {
+        // `qt_fusion_gradient` (`qfusionstyle.cpp:112`): `lighter(124)` to
+        // `lighter(102)` over the rect's top and bottom pixel rows.
+        let table = gradient_table2(
+            gradient_base.lighter(124).to_rgb16(),
+            gradient_base.lighter(102).to_rgb16(),
+        );
+        gradient_rows(&table, height, 0.0, height as f64 - 1.0, 0.5)
+    };
+    let dark_outline = if state.default {
+        highlighted_outline()
+    } else {
+        outline_color(window)
+    };
+    let pen = if state.enabled {
+        dark_outline
+    } else {
+        dark_outline.lighter(115)
+    }
+    .paint8();
+
+    let (w, h) = (width as f64, height as f64);
+    // `rect.adjusted(0, 1, -1, 0)` under `translate(0.5, -0.5)`.
+    let rect = (0.0, 1.0, w - 1.0, h - 1.0);
+    let translate = (0.5, -0.5);
+    let mut pixmap = Pixmap::new(width, height);
+    let coverage = fill_coverage(&rounded_rect_polygon(rect, 2.0, translate), width, height);
+    for y in 0..height {
+        for x in 0..width {
+            let c = u32::from(coverage[y * width + x]);
+            if c != 0 {
+                pixmap.blend(x as i64, y as i64, fill[y], 255, c);
+            }
+        }
+    }
+    stroke_rounded_rect(
+        &mut |x, y, c| pixmap.blend(x, y, pen, 255, c),
+        rect,
+        2.0,
+        translate,
+    );
+    // `innerContrastLine` on `r.adjusted(1, 1, -1, -1)`.
+    stroke_rounded_rect(
+        &mut |x, y, c| pixmap.blend(x, y, [255; 3], 30, c),
+        (1.0, 2.0, w - 3.0, h - 3.0),
+        2.0,
+        translate,
+    );
+    pixmap.over(window)
+}
+
+// ---------------------------------------------------------------- painting
+
+/// Paints `pixels` (row major, `width` wide) with its top left at `origin` as
+/// opaque rects, merging equal neighbours.
+pub(super) fn pixel_grid_shape(origin: egui::Pos2, width: usize, pixels: &[[u8; 3]]) -> Shape {
+    let height = pixels.len() / width.max(1);
+    let color = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
+    let mut mesh = Mesh::default();
+    // (x0, x1, first row, colour) of the runs still growing downwards.
+    let mut open: Vec<(usize, usize, usize, [u8; 3])> = Vec::new();
+    let flush = |mesh: &mut Mesh, run: (usize, usize, usize, [u8; 3]), end: usize| {
+        let (x0, x1, y0, c) = run;
+        let rect = Rect::from_min_max(
+            pos2(origin.x + x0 as f32, origin.y + y0 as f32),
+            pos2(origin.x + x1 as f32, origin.y + end as f32),
+        );
+        mesh.add_colored_rect(rect, color(c));
+    };
+    for y in 0..height {
+        let row = &pixels[y * width..(y + 1) * width];
+        let mut runs = Vec::new();
+        let mut x = 0;
+        while x < width {
+            let mut end = x + 1;
+            while end < width && row[end] == row[x] {
+                end += 1;
+            }
+            runs.push((x, end, row[x]));
+            x = end;
+        }
+        let mut next = Vec::with_capacity(runs.len());
+        for (x0, x1, c) in runs {
+            if let Some(i) = open.iter().position(|o| (o.0, o.1, o.3) == (x0, x1, c)) {
+                next.push(open.swap_remove(i));
+            } else {
+                next.push((x0, x1, y, c));
+            }
+        }
+        for run in open.drain(..) {
+            flush(&mut mesh, run, y);
+        }
+        open = next;
+    }
+    for run in open {
+        flush(&mut mesh, run, height);
+    }
+    Shape::mesh(mesh)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WINDOW: [u8; 3] = [239, 239, 239];
+
+    fn grid(state: ButtonState, w: usize, h: usize) -> Vec<[u8; 3]> {
+        button_pixels(WINDOW, w, h, state)
+    }
+
+    fn rest() -> ButtonState {
+        ButtonState {
+            enabled: true,
+            default: false,
+            down: false,
+            hover: false,
+        }
+    }
+
+    fn gray(v: &[u8]) -> Vec<[u8; 3]> {
+        v.iter().map(|&g| [g; 3]).collect()
+    }
+
+    fn column(px: &[[u8; 3]], w: usize, x: usize, rows: std::ops::Range<usize>) -> Vec<[u8; 3]> {
+        rows.map(|y| px[y * w + x]).collect()
+    }
+
+    fn patch(
+        px: &[[u8; 3]],
+        w: usize,
+        rows: std::ops::Range<usize>,
+        cols: std::ops::Range<usize>,
+    ) -> Vec<Vec<u8>> {
+        rows.map(|y| cols.clone().map(|x| px[y * w + x][0]).collect())
+            .collect()
+    }
+
+    // Expected values are `QWidget::grab()` of a Fusion `QPushButton` /
+    // `QComboBox` / `QHeaderView` (PySide6, qtbase 6.12 sources), window 239.
+
+    #[test]
+    fn normal_button_gradient_is_qts_at_both_heights() {
+        let h25 = grid(rest(), 80, 25);
+        assert_eq!(
+            column(&h25, 80, 6, 1..24),
+            gray(&[
+                253, 253, 252, 251, 250, 250, 249, 248, 247, 246, 246, 245, 244, 243, 243, 242,
+                241, 240, 239, 239, 238, 237, 238
+            ])
+        );
+        let h31 = grid(rest(), 80, 31);
+        assert_eq!(
+            column(&h31, 80, 6, 1..30),
+            gray(&[
+                254, 253, 253, 252, 251, 251, 250, 249, 249, 248, 248, 247, 246, 246, 245, 244,
+                244, 243, 243, 242, 241, 241, 240, 239, 239, 238, 238, 237, 238
+            ])
+        );
+    }
+
+    #[test]
+    fn normal_button_corners_are_qts_pixel_for_pixel() {
+        let px = grid(rest(), 80, 25);
+        assert_eq!(
+            patch(&px, 80, 0..5, 0..6),
+            vec![
+                vec![239, 203, 190, 171, 171, 171],
+                vec![203, 204, 253, 253, 253, 253],
+                vec![190, 253, 253, 253, 253, 253],
+                vec![171, 252, 252, 252, 252, 252],
+                vec![171, 251, 251, 251, 251, 251],
+            ]
+        );
+        assert_eq!(
+            patch(&px, 80, 20..25, 0..6),
+            vec![
+                vec![171, 241, 239, 239, 239, 239],
+                vec![171, 240, 238, 238, 238, 238],
+                vec![188, 238, 239, 237, 237, 237],
+                vec![203, 197, 237, 238, 238, 238],
+                vec![239, 202, 188, 171, 171, 171],
+            ]
+        );
+        assert_eq!(
+            patch(&px, 80, 21..25, 75..80),
+            vec![
+                vec![238, 238, 238, 240, 171],
+                vec![237, 237, 239, 238, 188],
+                vec![238, 238, 237, 196, 203],
+                vec![171, 171, 188, 203, 239],
+            ]
+        );
+    }
+
+    #[test]
+    fn default_button_is_the_highlight_merged_gradient() {
+        let px = grid(
+            ButtonState {
+                default: true,
+                ..rest()
+            },
+            80,
+            25,
+        );
+        assert_eq!(
+            column(&px, 80, 6, 1..24),
+            [
+                [252, 253, 253],
+                [250, 251, 252],
+                [249, 250, 251],
+                [247, 249, 250],
+                [245, 248, 249],
+                [244, 246, 248],
+                [242, 245, 247],
+                [241, 244, 246],
+                [239, 243, 245],
+                [237, 242, 244],
+                [236, 240, 243],
+                [234, 239, 242],
+                [233, 238, 241],
+                [231, 237, 240],
+                [230, 235, 239],
+                [228, 234, 238],
+                [226, 233, 237],
+                [225, 232, 236],
+                [223, 230, 235],
+                [222, 229, 234],
+                [220, 228, 233],
+                [218, 227, 232],
+                [221, 229, 234],
+            ]
+        );
+        assert_eq!(px[3], [38, 112, 158]);
+        assert_eq!(px[80 + 1], [122, 168, 196]);
+    }
+
+    #[test]
+    fn checked_button_is_the_darker_110_fill() {
+        let px = grid(
+            ButtonState {
+                down: true,
+                ..rest()
+            },
+            80,
+            25,
+        );
+        let mut want = vec![223];
+        want.extend([219; 21]);
+        want.push(223);
+        assert_eq!(column(&px, 80, 6, 1..24), gray(&want));
+        assert_eq!(
+            patch(&px, 80, 0..4, 0..5),
+            vec![
+                vec![239, 199, 186, 171, 171],
+                vec![199, 190, 221, 223, 223],
+                vec![186, 221, 222, 219, 219],
+                vec![171, 223, 219, 219, 219],
+            ]
+        );
+    }
+
+    #[test]
+    fn hovered_button_drops_the_darker_104() {
+        let px = grid(
+            ButtonState {
+                hover: true,
+                ..rest()
+            },
+            80,
+            25,
+        );
+        assert_eq!(
+            column(&px, 80, 6, 1..24),
+            gray(&[
+                254, 254, 253, 253, 253, 252, 252, 252, 251, 251, 250, 250, 250, 249, 249, 248,
+                248, 248, 247, 247, 247, 246, 247
+            ])
+        );
+    }
+
+    #[test]
+    fn disabled_button_has_the_outline_lighter_115() {
+        let px = grid(
+            ButtonState {
+                enabled: false,
+                ..rest()
+            },
+            80,
+            25,
+        );
+        assert_eq!(
+            patch(&px, 80, 0..4, 0..5),
+            vec![
+                vec![239, 217, 210, 196, 196],
+                vec![217, 218, 253, 253, 253],
+                vec![209, 253, 253, 253, 253],
+                vec![196, 252, 252, 252, 252],
+            ]
+        );
+    }
+}
