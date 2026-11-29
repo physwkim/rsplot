@@ -13912,37 +13912,38 @@ impl ProfileTool {
 /// `_handleScaleToSelectionToggled`).
 #[derive(Default)]
 struct SelectionDraw {
-    /// The mode to go back to; `Some` while armed.
-    prev_mode: Option<PlotInteractionMode>,
+    armed: bool,
 }
 
 impl SelectionDraw {
     const MODE: PlotInteractionMode = PlotInteractionMode::RoiCreate(RoiDrawKind::Rect);
 
     /// Before the plot is shown: arm the draw while the button is on, until it
-    /// is toggled off, which restores the mode, or another mode takes over.
+    /// is toggled off, which resets the plot to its default mode (silx
+    /// `RegionOfInterestManager.stop`, roi.py:904-917), or another mode takes
+    /// over.
     fn sync(
         &mut self,
         dialog: &mut crate::widget::colormap_dialog::ColormapDialog,
         plot: &mut PlotWidget,
     ) {
         let drawing = plot.interaction_mode() == Self::MODE;
-        match (dialog.selecting, self.prev_mode) {
-            (true, None) => {
-                self.prev_mode = Some(plot.interaction_mode());
+        match (dialog.selecting, self.armed) {
+            (true, false) => {
+                self.armed = true;
                 plot.set_interaction_mode(Self::MODE);
             }
-            (true, Some(_)) if !drawing => {
+            (true, true) if !drawing => {
                 dialog.selecting = false;
-                self.prev_mode = None;
+                self.armed = false;
             }
-            (false, Some(prev)) => {
+            (false, true) => {
                 if drawing {
-                    plot.set_interaction_mode(prev);
+                    plot.reset_interactive_mode();
                 }
-                self.prev_mode = None;
+                self.armed = false;
             }
-            (true, Some(_)) | (false, None) => {}
+            (true, true) | (false, false) => {}
         }
     }
 
@@ -20230,7 +20231,7 @@ impl ScatterView {
         self.show_position_info(ui);
         // Drawing the selection ends the profile tool (silx: one interactive
         // mode at a time).
-        if self.colormap_dialog.selecting && self.selection_draw.prev_mode.is_none() {
+        if self.colormap_dialog.selecting && !self.selection_draw.armed {
             self.set_profile_mode(false);
         }
         self.selection_draw
