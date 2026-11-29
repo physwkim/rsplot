@@ -1191,7 +1191,7 @@ impl ColormapDialog {
                 // silx "Scale:" row: the `_AutoScaleButton`, checked when both
                 // bounds autoscale, beside the autoscale mode combo; the
                 // percentile slider below is enabled for Percentile only.
-                crate::widget::form::row(ui, LABEL_W, "Scale:", |ui, _| {
+                crate::widget::form::row_top(ui, LABEL_W, "Scale:", |ui, _| {
                     let both = self.vmin_auto && self.vmax_auto;
                     if icons::push_button(ui, "Autoscale", None, both, false)
                         .on_hover_text("Enable/disable the autoscale for both min and max")
@@ -2910,20 +2910,30 @@ mod tests {
         dialog: &std::rc::Rc<std::cell::RefCell<ColormapDialog>>,
         pixels: &'static [f64],
     ) -> egui_kittest::Harness<'static> {
+        dialog_harness_in(
+            egui_kittest::Harness::builder().with_size(egui::vec2(500.0, 700.0)),
+            dialog,
+            pixels,
+        )
+    }
+
+    fn dialog_harness_in(
+        builder: egui_kittest::HarnessBuilder<()>,
+        dialog: &std::rc::Rc<std::cell::RefCell<ColormapDialog>>,
+        pixels: &'static [f64],
+    ) -> egui_kittest::Harness<'static> {
         let d = dialog.clone();
         d.borrow_mut().open = true;
         let mut cmap = Colormap::autoscale(ColormapName::Gray);
-        let mut h = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(500.0, 700.0))
-            .build_ui(move |ui| {
-                let source = ColormapSource {
-                    pixels: Some(pixels),
-                    image_width: pixels.len(),
-                    stats_range: None,
-                    visible_bounds: None,
-                };
-                d.borrow_mut().show_colormap(ui.ctx(), &mut cmap, &source);
-            });
+        let mut h = builder.build_ui(move |ui| {
+            let source = ColormapSource {
+                pixels: Some(pixels),
+                image_width: pixels.len(),
+                stats_range: None,
+                visible_bounds: None,
+            };
+            d.borrow_mut().show_colormap(ui.ctx(), &mut cmap, &source);
+        });
         h.run();
         h
     }
@@ -3043,6 +3053,45 @@ mod tests {
         assert!(histogram < y("Min"), "histogram above the bounds");
         assert_eq!(y("Min"), y("Max"));
         assert!(y("Max") < y("Scale:"));
+    }
+
+    /// The last row of dark ink inside `rect` of a rendered `width`-wide RGBA image.
+    fn ink_bottom(width: u32, rgba: &[u8], rect: egui::Rect) -> Option<u32> {
+        (rect.top() as u32..rect.bottom() as u32).rev().find(|&y| {
+            (rect.left() as u32..rect.right() as u32).any(|x| {
+                let i = ((y * width + x) * 4) as usize;
+                u32::from(rgba[i]) + u32::from(rgba[i + 1]) + u32::from(rgba[i + 2]) < 3 * 120
+            })
+        })
+    }
+
+    /// silx sets `scaleLabel.setAlignment(Qt.AlignTop)` (ColormapDialog.py:1092):
+    /// in the 9 pt Fusion dump, "Scale:" has its baseline row 12 px below the top
+    /// of its row (glyph rows 364..372 of a row starting at 360).
+    #[test]
+    fn scale_caption_is_top_aligned_with_the_autoscale_row() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        let mut h = dialog_harness_in(
+            egui_kittest::Harness::builder()
+                .with_size(egui::vec2(500.0, 700.0))
+                .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs)),
+            &dialog,
+            &[1.0, 2.0, 3.0, 4.0],
+        );
+        h.ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        h.run();
+        let img = h.render().expect("headless wgpu render");
+        let w = img.width();
+        let raw = img.into_raw();
+        let cell = h.get_by_label("Scale:").rect();
+        let bottom = ink_bottom(w, &raw, cell).unwrap();
+        assert_eq!(bottom, cell.top() as u32 + 12);
     }
 
     /// silx `_AutoScaleButton` and `_AutoscaleModeComboBox` tooltips.

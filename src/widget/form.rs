@@ -27,6 +27,27 @@ pub fn row<R>(
     caption: &str,
     add_field: impl FnOnce(&mut Ui, egui::Id) -> R,
 ) -> R {
+    caption_row(ui, width, caption, Align::Center, add_field)
+}
+
+/// [`row`] with the caption at the top of the row (`QLabel.setAlignment(Qt.AlignTop)`):
+/// its baseline is the font's ascent below the row's top.
+pub fn row_top<R>(
+    ui: &mut Ui,
+    width: f32,
+    caption: &str,
+    add_field: impl FnOnce(&mut Ui, egui::Id) -> R,
+) -> R {
+    caption_row(ui, width, caption, Align::Min, add_field)
+}
+
+fn caption_row<R>(
+    ui: &mut Ui,
+    width: f32,
+    caption: &str,
+    valign: Align,
+    add_field: impl FnOnce(&mut Ui, egui::Id) -> R,
+) -> R {
     let id = ui.id().with(("form_caption", caption));
     ui.horizontal(|ui| {
         let galley = ui.painter().layout_no_wrap(
@@ -44,7 +65,14 @@ pub fn row<R>(
         let enabled = ui.is_enabled();
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, enabled, caption));
-        let at = egui::pos2(cell.left(), cell.center().y - galley.size().y / 2.0);
+        let top = match valign {
+            Align::Min => {
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                cell.top() + crate::widget::qt_font_metrics::galley_shift(ui, &font)
+            }
+            _ => cell.center().y - galley.size().y / 2.0,
+        };
+        let at = egui::pos2(cell.left(), top);
         ui.painter().galley(at, galley, ui.visuals().text_color());
         inner
     })
