@@ -1220,12 +1220,18 @@ pub(crate) struct GestureFrame {
     /// The button of a drag still in progress after this frame's events (egui's
     /// `dragged_by`: false on the frame the drag ends).
     dragging: Option<interaction::MouseButton>,
+    /// The buttons still down that were pressed on the plot, with their press
+    /// positions, oldest first (silx `_pressedButtons`).
+    pressed: Vec<(interaction::MouseButton, Pos2)>,
+    /// Where on the plot the pointer last moved to this frame.
+    moved: Option<Pos2>,
 }
 
 #[derive(Clone, Default)]
 struct GestureMemory {
     machine: interaction::ClickOrDrag,
     last_drag_pos: Option<Pos2>,
+    pressed: Vec<(interaction::MouseButton, Pos2)>,
     /// `(cumulative_pass_nr, frame)` of the last advance, so the machine steps
     /// once per pass however many consumers ask.
     cached: Option<(u64, GestureFrame)>,
@@ -1279,6 +1285,7 @@ fn cancel_on_mode_change(response: &egui::Response, mode: PlotInteractionMode) {
             d.remove::<Pos2>(id);
             d.remove::<interaction::DrawState>(id.with("roi-draw"));
             d.remove::<GestureMemory>(id.with("gesture"));
+            d.remove::<interaction::LastClick>(id.with("last-left-click"));
         }
     });
 }
@@ -1312,7 +1319,9 @@ pub(crate) fn pointer_gesture(response: &egui::Response) -> GestureFrame {
                 pressed: true,
                 ..
             } if on_plot(pos) => {
-                mem.machine.press(pos, MouseButton::from_egui(button));
+                let button = MouseButton::from_egui(button);
+                mem.pressed.push((button, pos));
+                mem.machine.press(pos, button);
             }
             egui::Event::PointerButton {
                 pos,
@@ -1320,10 +1329,16 @@ pub(crate) fn pointer_gesture(response: &egui::Response) -> GestureFrame {
                 pressed: false,
                 ..
             } => {
-                mem.machine
-                    .release(pos, MouseButton::from_egui(button), &mut out);
+                let button = MouseButton::from_egui(button);
+                mem.pressed.retain(|(b, _)| *b != button);
+                mem.machine.release(pos, button, &mut out);
             }
-            egui::Event::PointerMoved(pos) => mem.machine.move_to(pos, &mut out),
+            egui::Event::PointerMoved(pos) => {
+                if on_plot(pos) {
+                    frame.moved = Some(pos);
+                }
+                mem.machine.move_to(pos, &mut out);
+            }
             _ => {}
         }
         for step in out.drain(..) {
@@ -1348,6 +1363,7 @@ pub(crate) fn pointer_gesture(response: &egui::Response) -> GestureFrame {
     if mem.machine.is_dragging() {
         frame.dragging = mem.machine.active_button();
     }
+    frame.pressed = mem.pressed.clone();
     mem.cached = Some((pass, frame.clone()));
     ctx.data_mut(|d| d.insert_temp(key, mem));
     frame
@@ -1453,9 +1469,10 @@ fn mode_grabs_roi_edge(mode: PlotInteractionMode) -> bool {
     )
 }
 
-/// Whether a click in `mode` reaches the ROIs (silx `ItemsInteraction`, part of
-/// the zoom, pan and select interactions; the draw modes have none).
-fn mode_clicks_roi(mode: PlotInteractionMode) -> bool {
+/// Whether `mode` handles clicks: ROI clicks and click events (silx
+/// `ItemsInteraction`, part of the zoom, pan and select interactions; the draw
+/// modes have none).
+fn mode_clicks(mode: PlotInteractionMode) -> bool {
     !matches!(
         mode,
         PlotInteractionMode::MaskDraw
@@ -1651,7 +1668,7 @@ fn apply_interaction(
     // Skipped in full when wheel zoom is disabled for this plot — no scroll read,
     // no momentum guard, no zoom (box-drag / toolbar / context-menu zoom remain).
     if plot.scroll_zoom {
-        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+        let scroll = wheel_scroll(ui);
         if plot.reset_scroll_guard {
             // A recent Reset Zoom / Zoom Back armed the settle guard: swallow the
             // decaying pointer-scroll momentum instead of zooming, so it cannot undo
@@ -2124,7 +2141,7 @@ fn apply_interaction(
     };
     // silx `_plotSignals`: grabbing or clicking a selectable ROI makes it
     // current; a click that hits no ROI changes nothing.
-    let clicked_roi = (mode_clicks_roi(mode) && !marker_dragging)
+    let clicked_roi = (mode_clicks(mode) && !marker_dragging)
         .then(|| gesture.clicked_by(Btn::Left))
         .flatten()
         .and_then(|p| {
@@ -2267,7 +2284,7 @@ fn apply_interaction(
     // move (no button held) is reported at the hover position. Click and
     // double-click take precedence over a move in the same frame, mirroring silx
     // emitting the click/double-click signal in `click()` rather than a move.
-    let pointer_event = detect_pointer_event(response, view, area, item_hit);
+    let pointer_event = detect_pointer_event(response, view, area, mode, item_hit);
 
     Interaction {
         item_drag: item_drag_step,
@@ -2297,6 +2314,9 @@ fn apply_interaction(
 /// `PlotEvents.py:58-71`). Returns, in priority order: a double-click, a single
 /// click, then a bare move. `None` when nothing happened over the data area.
 ///
+/// The draw modes report no click (silx `DrawMode`, `PlotInteraction.py:1707-1728`)
+/// and the select mode no double click (`ItemsInteraction.click`, l.1186-1205).
+///
 /// A left click is a double click when it follows another left click within
 /// 0.4 s, and is then reported at the first click's position; a click on an
 /// item (`item_hit`) never is (silx `_PlotInteractionWithClickEvents.click`).
@@ -2304,6 +2324,7 @@ fn detect_pointer_event(
     response: &egui::Response,
     view: &Transform,
     area: Rect,
+    mode: PlotInteractionMode,
     item_hit: Option<&dyn Fn(Pos2) -> bool>,
 ) -> Option<interaction::PlotPointerEvent> {
     use interaction::{LastClick, LeftClick, MouseButton, PlotPointerEvent};
@@ -2311,10 +2332,15 @@ fn detect_pointer_event(
     // Clicks come from silx's ClickOrDrag machine at the release pixel, which is
     // what silx passes to prepareMouseSignal.
     let gesture = pointer_gesture(response);
-    if let Some(p) = gesture
-        .clicked_by(MouseButton::Left)
-        .filter(|p| area.contains(*p))
-    {
+    let clicked = |button| {
+        gesture
+            .clicked_by(button)
+            .filter(|p| mode_clicks(mode) && area.contains(*p))
+    };
+    if let Some(p) = clicked(MouseButton::Left) {
+        if mode == PlotInteractionMode::Select {
+            return Some(PlotPointerEvent::clicked(MouseButton::Left, view, p));
+        }
         let last_id = response.id.with("last-left-click");
         let mut last = response
             .ctx
@@ -2333,35 +2359,45 @@ fn detect_pointer_event(
         }
         return Some(PlotPointerEvent::clicked(MouseButton::Left, view, p));
     }
-    if let Some(p) = gesture
-        .clicked_by(MouseButton::Right)
-        .filter(|p| area.contains(*p))
-    {
+    if let Some(p) = clicked(MouseButton::Right) {
         return Some(PlotPointerEvent::clicked(MouseButton::Right, view, p));
     }
 
-    // Bare move: the cursor moved over the data area this frame. silx leaves the
-    // button unset for a hover move; report the held button when one is down.
-    if let Some(p) = response.hover_pos()
+    // A move over the data area, with the last button pressed in it that is
+    // still down (silx `onMouseMove`, PlotWidget.py:3714-3737).
+    if let Some(p) = gesture.moved
         && area.contains(p)
-        && ui_pointer_moved(response)
+        && response.enabled()
     {
-        let button = [MouseButton::Left, MouseButton::Right, MouseButton::Middle]
-            .into_iter()
-            .find(|b| gesture.dragged_by(*b));
+        let button = gesture
+            .pressed
+            .iter()
+            .rev()
+            .find(|(_, at)| area.contains(*at))
+            .map(|(button, _)| *button);
         return Some(PlotPointerEvent::moved(button, view, p));
     }
 
     None
 }
 
-/// Whether the pointer moved this frame (silx hover "mouseMoved" only fires on
-/// actual movement). Uses the egui per-frame pointer delta via the response's
-/// context.
-fn ui_pointer_moved(response: &egui::Response) -> bool {
-    response
-        .ctx
-        .input(|i| i.pointer.delta() != egui::Vec2::ZERO)
+/// The frame's wheel scroll along the axis silx reads: y, else x
+/// (BackendOpenGL.py:325-332). egui moves the delta to x under Shift and turns
+/// it into a zoom factor under Ctrl/Cmd; silx zooms on both.
+fn wheel_scroll(ui: &egui::Ui) -> f32 {
+    let zoom_speed = ui.ctx().options(|o| o.input_options.scroll_zoom_speed);
+    ui.input(|i| {
+        let delta = i.smooth_scroll_delta;
+        if delta.y != 0.0 {
+            delta.y
+        } else if delta.x != 0.0 {
+            delta.x
+        } else if i.modifiers.command {
+            i.zoom_delta().ln() / zoom_speed
+        } else {
+            0.0
+        }
+    })
 }
 
 /// Pan the plot by one arrow-key step in `dir`, mirroring silx
@@ -2398,8 +2434,8 @@ fn arrow_pan(plot: &mut Plot, dir: interaction::PanDirection) {
 /// Adopt the next view — left/X `next` limits plus the full next right-axis
 /// range `next_y2` — only if it is non-degenerate, otherwise keep the current
 /// one (guards against a collapsed/inverted view). Clamps into the
-/// float32-safe range (silx `checkAxisLimits` after pan/zoom), then applies
-/// per-axis constraints, before the validity check.
+/// float32-safe range (silx `checkAxisLimits` after pan/zoom) and hands the
+/// result to [`Plot::set_view`].
 ///
 /// The single owner through which every gesture (drag-pan, wheel zoom, box
 /// zoom, arrow-key pan) writes the view, so the left, right, and X axes can
@@ -2418,19 +2454,12 @@ fn commit(plot: &mut Plot, next: interaction::Limits, next_y2: (f64, f64)) {
     if !interaction::is_valid(next) {
         return;
     }
-    let (x0, x1, y0, y1) = next;
-    let (x0, x1) = plot.x_constraints.apply(x0, x1);
-    let (y0, y1) = plot.y_constraints.apply(y0, y1);
-    let constrained = (x0, x1, y0, y1);
-    if interaction::is_valid(constrained) {
-        plot.limits = constrained;
-        // The right axis adopts its own checked range in the same write (silx
-        // `setLimits` runs `_checkLimits` on y2 too, `PlotWidget.py:2705-2712`);
-        // the left-Y log flag drives its log lower bound as in silx.
-        plot.y2 =
-            interaction::clamp_axis_limits(next_y2.0, next_y2.1, plot.y_scale == Scale::Log10);
-        plot.refit_aspect();
-    }
+    // The right axis adopts its own checked range in the same write (silx
+    // `setLimits` runs `_checkLimits` on y2 too, `PlotWidget.py:2705-2712`);
+    // the left-Y log flag drives its log lower bound as in silx.
+    let next_y2 =
+        interaction::clamp_axis_limits(next_y2.0, next_y2.1, plot.y_scale == Scale::Log10);
+    plot.set_view(next, next_y2, None);
 }
 
 #[cfg(test)]
@@ -3242,6 +3271,47 @@ mod tests {
     }
 
     #[test]
+    fn wheel_zoom_works_with_shift_alt_and_ctrl_held() {
+        // silx reads `angleDelta().y()`, or `.x()` when the platform moved the
+        // delta there (BackendOpenGL.py:325-332); egui moves or consumes it
+        // under these modifiers.
+        use egui::Modifiers;
+        let ctrl = Modifiers {
+            ctrl: true,
+            command: true,
+            ..Modifiers::NONE
+        };
+        for (modifiers, x_zooms, y_zooms) in [
+            (Modifiers::SHIFT, false, true),
+            (Modifiers::ALT, true, false),
+            (ctrl, true, true),
+        ] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            let screen = egui::vec2(200.0, 200.0);
+            let (_r0, area) = run_frame(&ctx, &mut plot, screen_input(screen));
+            let mut warm = screen_input(screen);
+            warm.events.push(egui::Event::PointerMoved(area.center()));
+            let _ = run_frame(&ctx, &mut plot, warm);
+
+            let mut f = screen_input(screen);
+            f.events.push(egui::Event::ModifiersChanged(modifiers));
+            f.events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 7.0),
+                phase: egui::TouchPhase::Move,
+                modifiers,
+            });
+            let _ = run_frame(&ctx, &mut plot, f);
+
+            let (x0, x1, y0, y1) = plot.limits;
+            assert_eq!(x1 - x0 < 10.0, x_zooms, "{modifiers:?} x {x0} {x1}");
+            assert_eq!(y1 - y0 < 10.0, y_zooms, "{modifiers:?} y {y0} {y1}");
+        }
+    }
+
+    #[test]
     fn wheel_zoom_does_not_push_limits_history() {
         // silx pushes to the limits history only from `Zoom._zoom` (the
         // box-zoom commit, PlotInteraction.py:475-478) — never from the wheel
@@ -3547,6 +3617,60 @@ mod tests {
         }
     }
 
+    #[test]
+    fn move_events_report_the_last_pressed_button() {
+        // silx `onMouseMove` reports `_pressedButtons[-1]`, which holds the
+        // presses made inside the plot area (PlotWidget.py:3708-3737), whether
+        // or not they became a drag.
+        use egui::PointerButton::{Primary, Secondary};
+        use interaction::MouseButton::{Left, Right};
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let screen = egui::vec2(200.0, 200.0);
+        let (_r0, area) = run_frame(&ctx, &mut plot, screen_input(screen));
+        let p = area.center();
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut raw = screen_input(screen);
+            raw.events = events;
+            run_frame(&ctx, &mut plot, raw).0.pointer_event
+        };
+        let button = |pos, button, pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        let _ = frame(vec![egui::Event::PointerMoved(p)]);
+        let mut step = |events: Vec<egui::Event>, x: f32| {
+            let mut events = events;
+            events.push(egui::Event::PointerMoved(p + egui::vec2(x, 0.0)));
+            match frame(events) {
+                Some(interaction::PlotPointerEvent::Moved { button, .. }) => button,
+                other => panic!("expected Moved, got {other:?}"),
+            }
+        };
+        assert_eq!(step(vec![], 1.0), None);
+        assert_eq!(step(vec![button(p, Primary, true)], 2.0), Some(Left));
+        assert_eq!(step(vec![button(p, Secondary, true)], 3.0), Some(Right));
+        // A release away from the press ends without a click.
+        let away = p + egui::vec2(40.0, 0.0);
+        let events = vec![
+            egui::Event::PointerMoved(away),
+            button(away, Secondary, false),
+        ];
+        assert_eq!(step(events, 2.0), Some(Left));
+        let events = vec![button(away, Primary, false)];
+        assert_eq!(step(events, 1.0), None);
+        let margin = egui::pos2(2.0, 2.0);
+        assert!(!area.contains(margin));
+        let events = vec![
+            egui::Event::PointerMoved(margin),
+            button(margin, Primary, true),
+        ];
+        assert_eq!(step(events, 0.0), None);
+    }
+
     /// Press + release `button` at `px` across two frames and return the
     /// [`PlotResponse`] from the release frame (where egui registers the click).
     fn click_cycle(
@@ -3746,6 +3870,83 @@ mod tests {
             matches!(event, Some(interaction::PlotPointerEvent::Clicked { .. })),
             "{event:?}"
         );
+    }
+
+    #[test]
+    fn click_events_follow_the_interaction_mode() {
+        // silx `DrawMode` (PlotInteraction.py:1707-1728) has no click handler;
+        // `ItemsInteraction.click` (l.1186-1205) has no double click.
+        use PlotInteractionMode as Mode;
+        use interaction::PlotPointerEvent as Event;
+        let kind = |e: Option<Event>| match e {
+            Some(Event::Clicked { .. }) => "clicked",
+            Some(Event::DoubleClicked { .. }) => "double",
+            None => "none",
+            Some(_) => "other",
+        };
+        for (mode, button, want) in [
+            (
+                Mode::Zoom,
+                egui::PointerButton::Primary,
+                ["clicked", "double"],
+            ),
+            (
+                Mode::Pan,
+                egui::PointerButton::Primary,
+                ["clicked", "double"],
+            ),
+            (
+                Mode::Select,
+                egui::PointerButton::Primary,
+                ["clicked", "clicked"],
+            ),
+            (
+                Mode::Select,
+                egui::PointerButton::Secondary,
+                ["clicked", "clicked"],
+            ),
+            (Mode::Draw, egui::PointerButton::Primary, ["none", "none"]),
+            (
+                Mode::MaskDraw,
+                egui::PointerButton::Primary,
+                ["none", "none"],
+            ),
+            (
+                Mode::RoiCreate(RoiDrawKind::Rect),
+                egui::PointerButton::Secondary,
+                ["none", "none"],
+            ),
+        ] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            let screen = egui::vec2(200.0, 200.0);
+            let mut frame = |events: Vec<egui::Event>, time: f64| {
+                let mut raw = screen_input(screen);
+                raw.time = Some(time);
+                raw.events = events;
+                let mut out = None;
+                let _ = ctx.run_headless(raw, |ui| {
+                    let r = PlotView::new().show_with_interaction(ui, &mut plot, mode);
+                    out = Some(r.pointer_event);
+                });
+                out.unwrap()
+            };
+            let _ = frame(vec![], 0.0);
+            let px = egui::pos2(100.0, 100.0);
+            let press = |pressed| egui::Event::PointerButton {
+                pos: px,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            let _ = frame(vec![egui::Event::PointerMoved(px)], 0.05);
+            let got = [0.10, 0.20].map(|time| {
+                let _ = frame(vec![press(true)], time);
+                kind(frame(vec![press(false)], time + 0.02))
+            });
+            assert_eq!(got, want, "{mode:?} {button:?}");
+        }
     }
 
     #[test]
