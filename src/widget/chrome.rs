@@ -2012,18 +2012,34 @@ fn draw_styled_line(
         gl_line_raster(&path, points_to_px(width), painter.ctx().pixels_per_point());
     let stroke = Stroke::new(width, color);
     match line_style.painter_dashes(width) {
-        None => {
-            painter.add(egui::Shape::line(path, stroke));
-        }
+        None => add_segments(painter, &path, stroke),
         Some((dashes, gaps, offset)) => {
             if let Some(gc) = gap_color {
-                painter.add(egui::Shape::line(path.clone(), Stroke::new(width, gc)));
+                add_segments(painter, &path, Stroke::new(width, gc));
             }
             for shape in egui::Shape::dashed_line_with_offset(&path, stroke, &dashes, &gaps, offset)
             {
-                painter.add(shape);
+                match shape {
+                    egui::Shape::Path(p) => add_segments(painter, &p.points, stroke),
+                    egui::Shape::LineSegment { points, .. } => {
+                        add_segments(painter, &points, stroke);
+                    }
+                    other => {
+                        painter.add(other);
+                    }
+                }
             }
         }
+    }
+}
+
+/// Add `path` as one line segment per edge: GL rasterises each segment of a
+/// `GL_LINE_STRIP` on its own, so a vertex has no join and the overlap blends
+/// twice (GLPlotCurve.py:490).
+fn add_segments(painter: &Painter, path: &[Pos2], stroke: Stroke) {
+    for pair in path.windows(2) {
+        // A two-point path: egui snaps a `LineSegment` to pixel centres.
+        painter.add(egui::Shape::line(vec![pair[0], pair[1]], stroke));
     }
 }
 
@@ -2904,6 +2920,35 @@ mod tests {
         );
         let flat = [pos2(0.0, 306.9), pos2(50.0, 306.9)];
         assert_eq!(gl_line_raster(&flat, 1.411, 1.0).0[0].y, 306.0);
+    }
+
+    /// `GL_LINE_STRIP` with `GL_LINE_SMOOTH` (GLPlotCurve.py:457, 490) rasterises
+    /// every segment as its own antialiased line: no miter at a vertex, and
+    /// the dashes of a corner are separate segments too.
+    #[test]
+    fn a_polyline_is_drawn_as_separate_segments_without_joins() {
+        let ctx = egui::Context::default();
+        let corner = vec![pos2(0.0, 0.0), pos2(40.0, 0.0), pos2(40.0, 40.0)];
+        for style in [LineStyle::Solid, LineStyle::Dashed] {
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                draw_styled_line(
+                    ui.painter(),
+                    corner.clone(),
+                    Color32::WHITE,
+                    1.0,
+                    &style,
+                    None,
+                );
+            });
+            assert!(!out.shapes.is_empty());
+            for s in &out.shapes {
+                assert!(
+                    matches!(&s.shape, egui::Shape::Path(p) if p.points.len() == 2),
+                    "{style:?}: {:?}",
+                    s.shape
+                );
+            }
+        }
     }
 
     #[test]
@@ -3875,6 +3920,9 @@ mod tests {
                 _ => None,
             })
             .collect();
+        // Each edge of the rectangle is its own segment.
+        let mut colours = colours;
+        colours.dedup();
         assert_eq!(colours, vec![red, blue, green]);
     }
 
@@ -3939,8 +3987,9 @@ mod tests {
             out.shapes
                 .iter()
                 .filter_map(|s| match &s.shape {
-                    egui::epaint::Shape::LineSegment { points, .. }
-                        if points[0].y == points[1].y =>
+                    // The outline is a GL line of 1.33 px; the handles are 1.5 px.
+                    egui::epaint::Shape::LineSegment { points, stroke }
+                        if stroke.width == 1.0 && points[0].y == points[1].y =>
                     {
                         Some((points[1].x - points[0].x).abs())
                     }
@@ -4088,8 +4137,10 @@ mod tests {
             let (mut plus, mut squares) = (0, 0);
             for s in &out.shapes {
                 match &s.shape {
-                    egui::epaint::Shape::LineSegment { points, .. }
-                        if points[0].y == points[1].y
+                    // The outline is a GL line of 1.33 px; the handles are 1.5 px.
+                    egui::epaint::Shape::LineSegment { points, stroke }
+                        if stroke.width == 1.5
+                            && points[0].y == points[1].y
                             && (points[1].x - points[0].x).abs() == 8.0 =>
                     {
                         plus += 1
