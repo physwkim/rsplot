@@ -595,8 +595,7 @@ fn roi_label_cell(
         }
         checked || edit.changed()
     } else {
-        let shown = if name.is_empty() { "(unnamed)" } else { name };
-        let label = item_text(ui, display, shown, egui::Sense::click(), false);
+        let label = item_text(ui, display, name, egui::Sense::click(), false);
         if label.double_clicked() {
             ui.data_mut(|d| d.insert_temp(id, true));
         }
@@ -2128,7 +2127,8 @@ mod tests {
         frame_color(crate::widget::palette::fusion_visuals().panel_fill)
     }
 
-    /// The shapes the table paints for `rois` ROIs in `ctx`'s fonts.
+    /// The shapes the table paints for `rois` ROIs, each named "roi", in
+    /// `ctx`'s fonts.
     fn table_shapes_of(width: f32, rois: usize, ctx: &egui::Context) -> Vec<egui::Shape> {
         table_shapes_in(width, rois, ctx, crate::widget::palette::fusion_visuals())
     }
@@ -2155,10 +2155,11 @@ mod tests {
     ) -> Vec<(egui::Rect, egui::Shape)> {
         let mut plot = test_plot();
         for _ in 0..rois {
-            plot.add_roi(Roi::Rect {
+            let i = plot.add_roi(Roi::Rect {
                 x: (1.0, 4.0),
                 y: (2.0, 3.0),
             });
+            plot.set_roi_name(i, "roi");
         }
         ctx.set_visuals(visuals);
         let input = egui::RawInput {
@@ -2694,6 +2695,50 @@ mod tests {
         }
     }
 
+    /// silx's Label item shows the ROI's name (roi.py:1428), so an unnamed
+    /// ROI's cell shows no text.
+    #[test]
+    fn an_unnamed_rois_label_cell_is_empty() {
+        use crate::test_util::HeadlessRun;
+        let mut plot = test_plot();
+        for name in ["box", ""] {
+            let i = plot.add_roi(Roi::Rect {
+                x: (1.0, 4.0),
+                y: (2.0, 3.0),
+            });
+            plot.set_roi_name(i, name);
+        }
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(500.0, 300.0),
+            )),
+            ..Default::default()
+        };
+        let out = ctx.run_headless(input, |ui| RegionOfInterestTableWidget::ui(ui, &mut plot));
+        let texts: Vec<String> = qt_font_metrics::drawn_text_sizes(&out)
+            .into_iter()
+            .map(|(t, _)| t)
+            .filter(|t| !t.is_empty())
+            .collect();
+        let coords = "Origin: 1.000000 2.000000; Width: 3.000000; Height: 1.000000";
+        assert_eq!(
+            texts,
+            [
+                "Label",
+                "Edit",
+                "Kind",
+                "Coordinates",
+                "box",
+                "Rectangle",
+                coords,
+                "Rectangle",
+                coords
+            ]
+        );
+    }
+
     /// Qt draws a header's text `PM_HeaderMargin` into its section and an
     /// item's text `PM_FocusFrameHMargin + 1` into its cell's display rect,
     /// which for a checkable item starts after the indicator's column; Kind's
@@ -2744,10 +2789,7 @@ mod tests {
         {
             assert_eq!(text(header).0, sections[i] + HEADER_MARGIN, "{header}");
         }
-        assert_eq!(
-            text("(unnamed)").0,
-            sections[0] + CHECK_COLUMN + ITEM_TEXT_MARGIN
-        );
+        assert_eq!(text("roi").0, sections[0] + CHECK_COLUMN + ITEM_TEXT_MARGIN);
         let (kind, kind_width) = text("Rectangle");
         assert_eq!(kind, sections[2] + ITEM_TEXT_MARGIN);
         assert_eq!(text("Origin").0, sections[3] + ITEM_TEXT_MARGIN);
@@ -2793,7 +2835,7 @@ mod tests {
                 .expect("header section");
             let cell = ROW_SECTION - GRID_LINE_WIDTH;
             let expected = header.max.y + ((cell - height) / 2.0).trunc() + ascent;
-            for needle in ["(unnamed)", "Rectangle", "Origin"] {
+            for needle in ["roi", "Rectangle", "Origin"] {
                 let baseline = shapes
                     .iter()
                     .find_map(|s| match s {
