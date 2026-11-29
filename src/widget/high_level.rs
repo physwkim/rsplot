@@ -41,6 +41,7 @@ use crate::render::save::{SaveError, SaveFormat};
 use crate::widget::complex_image_view::{
     ComplexDisplayedData, ComplexImageState, ComplexMode, ComplexRender,
 };
+use crate::widget::fusion_slider::FusionSlider;
 use crate::widget::icons;
 use crate::widget::interaction::{DrawEvent, DrawMode, DrawParams, MouseButton, RoiDrawKind};
 use crate::widget::plot_widget::{PlotInteractionMode, PlotResponse, PlotView};
@@ -1409,11 +1410,19 @@ struct ToolbarOverflow {
 const TOOLBAR_AREA_HEIGHT: f32 = 39.0;
 
 /// Where the buttons start inside that area (frame rows 4..34 on silx).
-const TOOLBAR_BUTTON_TOP: f32 = 4.0;
+pub(crate) const TOOLBAR_BUTTON_TOP: f32 = 4.0;
 
 /// That area as one shape, set into a placeholder added before the buttons.
 fn toolbar_area_shape(ui: &egui::Ui, left: f32, right: f32, top: f32) -> egui::Shape {
-    let bg = ui.visuals().panel_fill;
+    // Fusion's `QToolBar` gradient runs from `window.lighter(104)` (Qt's integer
+    // `v * 104 / 100`) at the top to the window colour at the bottom.
+    let window = ui.visuals().panel_fill;
+    let lighter = |v: u8| (u32::from(v) * 104 / 100).min(255) as u8;
+    let bg = egui::Color32::from_rgb(
+        lighter(window.r()),
+        lighter(window.g()),
+        lighter(window.b()),
+    );
     let line = |y: f32, c: egui::Color32| {
         egui::Shape::line_segment(
             [
@@ -8882,7 +8891,11 @@ impl PlotWidget {
                     ui.scope(|ui| {
                         // `_DefaultImageProfileRoiEditor`: a `QHBoxLayout` of 6 px spacing.
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.label("W:").on_hover_text("Line width in pixels");
+                        let font = egui::TextStyle::Body.resolve(ui.style());
+                        let width =
+                            crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, "W:");
+                        crate::widget::form::label(ui, width, "W:")
+                            .on_hover_text("Line width in pixels");
                         let mut width = self.tool_checked.profile_width;
                         if ui
                             .add(egui::DragValue::new(&mut width).range(1..=1000))
@@ -14353,7 +14366,7 @@ impl Plot2D {
     /// A drop-down tool button that sets the marker symbol and size of *every*
     /// curve-like item in the plot, mirroring silx `SymbolToolButton`
     /// (`PlotToolButtons.py:458-478`, instant-popup menu). The menu carries a
-    /// size [`egui::DragValue`] (silx's 1..20 size slider) followed by one entry
+    /// size [`FusionSlider`] (silx's 1..20 size slider) followed by one entry
     /// per [`Symbol::MENU`] item (silx order, ending with the empty "None"). Picking a size drives
     /// [`PlotWidget::set_all_symbol_sizes`]; picking a symbol drives
     /// [`PlotWidget::set_all_symbols`]. The pending size persists in egui temp
@@ -14368,16 +14381,19 @@ impl Plot2D {
         let mut size = symbol_tool_size(ui.data(|d| d.get_temp::<f32>(size_id)));
 
         ui.menu_button("Symbol", |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Size:");
-                if ui
-                    .add(egui::DragValue::new(&mut size).range(1.0..=20.0).speed(0.5))
-                    .on_hover_text("Marker size for every curve/scatter")
-                    .changed()
-                {
-                    self.set_all_symbol_sizes(size);
-                }
-            });
+            // silx `_addSizeSliderToMenu`: a bare `QSlider` over 1..20.
+            let mut step = size.round() as i32;
+            if ui
+                .add(
+                    FusionSlider::new(&mut step, 1..=20)
+                        .name("Symbol size")
+                        .length(ui.available_width().max(84.0)),
+                )
+                .changed()
+            {
+                size = step as f32;
+                self.set_all_symbol_sizes(size);
+            }
             ui.separator();
             for symbol in Symbol::MENU {
                 if ui.button(Symbol::menu_name(symbol)).clicked() {
@@ -15900,13 +15916,12 @@ fn sunken_panel(ui: &mut egui::Ui, text: String, tooltip: Option<String>) {
         let f = |v: u8| ((u32::from(v) * num + den / 2) / den).min(255) as u8;
         egui::Color32::from_rgb(f(bg.r()), f(bg.g()), f(bg.b()))
     };
-    // `QLabel::sizeHint`: the text's whole-pixel advance plus the 2 px frame and
-    // the indent of a framed label, half an 'x' on each side.
+    // `QLabel::sizeHint`: the text's `boundingRect` width plus the 2 px frame and
+    // the indent of a framed label, half an 'x' advance on each side.
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let advance =
-        |text: &str| crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, text);
-    let indent = (advance("x") / 2.0).floor();
-    let text_width = advance(&text);
+    let indent =
+        (crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, "x") / 2.0).floor();
+    let text_width = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, &text);
     let inner = egui::Frame::new()
         .inner_margin(egui::Margin::symmetric((2.0 + indent) as i8, 0))
         .show(ui, |ui| {
@@ -21298,11 +21313,15 @@ mod tests {
     }
 
     /// Shapes and the allocated height of one `toolbar_row` at the origin of a
-    /// window whose panel colour is 248 (as measured on silx).
+    /// window whose panel colour is 239 (silx's Fusion window colour).
     fn toolbar_row_paint() -> (Vec<egui::Shape>, f32) {
+        toolbar_row_paint_on(239)
+    }
+
+    fn toolbar_row_paint_on(window: u8) -> (Vec<egui::Shape>, f32) {
         let ctx = egui::Context::default();
         let mut visuals = egui::Visuals::light();
-        visuals.panel_fill = egui::Color32::from_gray(248);
+        visuals.panel_fill = egui::Color32::from_gray(window);
         ctx.set_visuals(visuals);
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -21376,6 +21395,24 @@ mod tests {
         for (y, row) in rows.iter().enumerate().skip(1) {
             assert_eq!(*row, Some(248 - (y / 4) as u8), "row {y}");
         }
+    }
+
+    /// Qt's `lighter(104)` clamps at 255: a 248 window gives a 255 top row,
+    /// not the 257 that wraps to 1.
+    #[test]
+    fn toolbar_gradient_top_clamps_at_255() {
+        let (shapes, _) = toolbar_row_paint_on(248);
+        let top = shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r) if r.fill.r() == r.fill.g() && r.rect.width() >= 399.0 => {
+                    Some(r.fill.r())
+                }
+                _ => None,
+            })
+            .max()
+            .unwrap();
+        assert_eq!(top, 255);
     }
 
     /// silx plot2d_image: the checked button's frame spans y=4..34 of the
