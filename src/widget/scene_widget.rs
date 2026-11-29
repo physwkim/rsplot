@@ -21,6 +21,7 @@
 //! [`SceneWidget::tree`] is merged in beneath the chrome (every channel,
 //! via [`Scene3dGeometry::extend_from`]).
 
+use crate::widget::palette::FusionEnabled;
 use egui::{Color32, PointerButton, Pos2, Response, Sense, Ui};
 use egui_wgpu::RenderState;
 
@@ -1767,7 +1768,7 @@ pub fn interactive_mode_buttons_with(
     between(ui);
     // silx always lists the action and disables it without a plane to move.
     let tip = scene.plane_pan_tooltip;
-    ui.add_enabled_ui(scene.plane_pan_enabled(), |ui| {
+    ui.fusion_enabled_ui(scene.plane_pan_enabled(), |ui| {
         ui.selectable_value(&mut mode, SceneInteractiveMode::PanPlane, "Pan plane")
             .on_hover_text(tip)
             .on_disabled_hover_text(tip);

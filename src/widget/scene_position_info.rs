@@ -17,6 +17,7 @@
 //! Like silx, the readout only updates on a left click while its "Selection"
 //! toggle (silx `PickingModeAction`, unchecked by default) is on.
 
+use crate::widget::palette::FusionEnabled;
 use egui::Ui;
 
 use crate::widget::stats_widget::format_g_python;
@@ -131,7 +132,7 @@ impl ScenePositionInfo {
         // The Item field: the picked item's label, or `-` when nothing is picked.
         let item = self.last.as_ref().map_or_else(dash, |p| p.item.clone());
         ui.horizontal(|ui| {
-            let fields = ui.add_enabled_ui(self.picking, |ui| {
+            let fields = ui.fusion_enabled_ui(self.picking, |ui| {
                 ui.label(format!("X: {x}"));
                 ui.separator();
                 ui.label(format!("Y: {y}"));

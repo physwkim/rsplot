@@ -3,6 +3,7 @@
 use crate::core::background::{
     BackgroundAlgorithm, BackgroundCurves, BackgroundParams, compute_backgrounds,
 };
+use crate::widget::palette::FusionEnabled;
 
 const STRIP_WIDTH_RANGE: (usize, usize) = (1, 100);
 const SNIP_WIDTH_RANGE: (usize, usize) = (0, 300);
@@ -137,27 +138,27 @@ impl BackgroundWidget {
             ui.end_row();
             let strip = p.algorithm == BackgroundAlgorithm::Strip;
             ui.label("Strip Width");
-            ui.add_enabled(
+            ui.fusion_enabled(
                 strip,
                 egui::DragValue::new(&mut p.strip_width)
                     .range(STRIP_WIDTH_RANGE.0..=STRIP_WIDTH_RANGE.1),
             );
             ui.end_row();
             ui.label("Strip Iterations");
-            ui.add_enabled(
+            ui.fusion_enabled(
                 strip,
                 egui::DragValue::new(&mut p.strip_iterations).range(0..=u32::MAX as usize),
             );
             ui.end_row();
             ui.label("Snip Width");
-            ui.add_enabled(
+            ui.fusion_enabled(
                 !strip,
                 egui::DragValue::new(&mut p.snip_width)
                     .range(SNIP_WIDTH_RANGE.0..=SNIP_WIDTH_RANGE.1),
             );
             ui.end_row();
             ui.checkbox(&mut p.smoothing, "Smoothing Width (Savitsky-Golay)");
-            ui.add_enabled_ui(p.smoothing, |ui| {
+            ui.fusion_enabled_ui(p.smoothing, |ui| {
                 ui.horizontal(|ui| {
                     smoothing_spin(ui, &mut p.smoothing_width);
                 });
@@ -168,7 +169,7 @@ impl BackgroundWidget {
             ui.checkbox(&mut p.anchors_enabled, "Use anchors")
                 .on_hover_text("Define X coordinates of points that must remain fixed");
             for a in &mut p.anchors {
-                ui.add_enabled(
+                ui.fusion_enabled(
                     p.anchors_enabled,
                     egui::DragValue::new(a).range(0..=ANCHOR_MAX),
                 );

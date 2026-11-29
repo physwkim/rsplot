@@ -11,6 +11,7 @@
 //! mode's phase colormap (default `hsv` over `[-pi, pi]`) and whose alpha is
 //! the amplitude, as silx `_complex2rgbalin` / `_complex2rgbalog` do.
 
+use crate::widget::palette::FusionEnabled;
 use egui_wgpu::RenderState;
 
 use crate::core::backend::{ImageSpec, ItemHandle};
@@ -440,7 +441,7 @@ impl AmplitudeRangeDialog {
                 egui::Grid::new("amplitude_range_dialog").show(ui, |ui| {
                     ui.label("Displayed Max.:");
                     let before = self.max_text.clone();
-                    let edit = ui.add_enabled(
+                    let edit = ui.fusion_enabled(
                         !self.autoscale,
                         egui::TextEdit::singleline(&mut self.max_text)
                             .horizontal_align(egui::Align::Max),
@@ -558,7 +559,7 @@ pub fn mode_toolbar_ui(ui: &mut egui::Ui, current: ComplexMode) -> ModeToolbarEv
         }
         let range_enabled = current == ComplexMode::Log10AmplitudePhase;
         if ui
-            .add_enabled(range_enabled, egui::Button::new(RANGE_DIALOG_TEXT))
+            .fusion_enabled(range_enabled, egui::Button::new(RANGE_DIALOG_TEXT))
             .clicked()
         {
             event.set_amplitude_range = true;

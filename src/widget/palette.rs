@@ -32,6 +32,74 @@ pub fn fusion_visuals() -> Visuals {
     v
 }
 
+/// Fusion's disabled `QPalette` group applied to `v`: text 190, Base the
+/// window grey, outlines unchanged (w5/colormap_dialog.silx.png, the disabled
+/// Gamma spin box).
+pub fn fusion_disabled_visuals(v: &Visuals) -> Visuals {
+    let text = Color32::from_gray(190);
+    let mut d = v.clone();
+    d.override_text_color = Some(text);
+    d.weak_text_color = Some(text);
+    d.extreme_bg_color = v.window_fill;
+    d.faint_bg_color = v.window_fill;
+    d.disabled_alpha = 1.0;
+    let w = &mut d.widgets;
+    for s in [
+        &mut w.noninteractive,
+        &mut w.inactive,
+        &mut w.hovered,
+        &mut w.active,
+        &mut w.open,
+    ] {
+        s.fg_stroke.color = text;
+    }
+    d
+}
+
+/// Disable `ui` as Fusion does: no interaction, and the disabled palette
+/// group instead of egui's fade (`Ui::disable` halves the opacity, which no
+/// Qt widget does). Anything drawn in `ui` reads the disabled colours from
+/// `ui.visuals()`.
+pub fn fusion_disable(ui: &mut egui::Ui) {
+    let opacity = ui.opacity();
+    ui.disable();
+    ui.set_opacity(opacity);
+    let disabled = fusion_disabled_visuals(ui.visuals());
+    *ui.visuals_mut() = disabled;
+}
+
+/// Fusion replacements for `Ui::add_enabled` and `Ui::add_enabled_ui`.
+pub trait FusionEnabled {
+    /// `Ui::add_enabled_ui` drawing the disabled state as [`fusion_disable`].
+    fn fusion_enabled_ui<R>(
+        &mut self,
+        enabled: bool,
+        add_contents: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> egui::InnerResponse<R>;
+
+    /// `Ui::add_enabled` drawing the disabled state as [`fusion_disable`].
+    fn fusion_enabled(&mut self, enabled: bool, widget: impl egui::Widget) -> egui::Response;
+}
+
+impl FusionEnabled for egui::Ui {
+    fn fusion_enabled_ui<R>(
+        &mut self,
+        enabled: bool,
+        add_contents: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> egui::InnerResponse<R> {
+        self.scope(|ui| {
+            if !enabled {
+                fusion_disable(ui);
+            }
+            add_contents(ui)
+        })
+    }
+
+    fn fusion_enabled(&mut self, enabled: bool, widget: impl egui::Widget) -> egui::Response {
+        self.fusion_enabled_ui(enabled, |ui| ui.add(widget)).inner
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

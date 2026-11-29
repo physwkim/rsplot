@@ -1,5 +1,6 @@
 //! Row of curve legends (silx `plot/tools/CurveLegendsWidget.py`).
 
+use crate::widget::palette::FusionEnabled;
 use egui::{Color32, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
 use crate::core::items::{LineStyle, Symbol};
@@ -149,7 +150,7 @@ impl CurveLegendsWidget {
             for (index, e) in entries.iter().enumerate() {
                 let resp = ui
                     .scope(|ui| {
-                        ui.add_enabled_ui(e.visible, |ui| {
+                        ui.fusion_enabled_ui(e.visible, |ui| {
                             ui.add_space(10.0);
                             let (rect, _) = ui.allocate_exact_size(
                                 vec2(ICON_SIZE.0, ICON_SIZE.1),
