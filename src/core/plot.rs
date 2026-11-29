@@ -695,7 +695,8 @@ pub struct Plot {
     x_tick_mode: TickMode,
     /// X-axis time zone used to lay out date-time ticks when
     /// [`TickMode::TimeSeries`] is active (silx `getXAxis().setTimeZone`).
-    /// Defaults to [`TimeZone::Utc`], matching the previous UTC-only behavior.
+    /// Defaults to the local zone, UTC if it cannot be read: silx's default
+    /// `None` means local time (`items/axis.py:248`, `_PlotAxis.py:50,482`).
     x_time_zone: TimeZone,
     /// Epoch offset added to X tick *values* before they are formatted as
     /// date-times under [`TickMode::TimeSeries`] (rsplot extension, no silx
@@ -892,7 +893,7 @@ impl Plot {
             dirty: DirtyState::Clean,
             autoreplot: true,
             x_tick_mode: TickMode::Numeric,
-            x_time_zone: TimeZone::Utc,
+            x_time_zone: TimeZone::local().unwrap_or(TimeZone::Utc),
             x_time_offset: 0.0,
             lines: StackList::new(),
             next_seq: 0,
@@ -2477,9 +2478,14 @@ mod tests {
     }
 
     #[test]
-    fn time_zone_defaults_utc_and_round_trips() {
+    fn time_zone_defaults_to_the_local_zone() {
+        let local = TimeZone::local().unwrap_or(TimeZone::Utc);
+        assert_eq!(Plot::new(0).x_time_zone(), local);
+    }
+
+    #[test]
+    fn time_zone_round_trips() {
         let mut plot = Plot::new(0);
-        assert_eq!(plot.x_time_zone(), TimeZone::Utc);
         let jst = TimeZone::FixedOffset {
             seconds_east: 32400,
         };
