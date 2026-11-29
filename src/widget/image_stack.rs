@@ -33,6 +33,7 @@
 //! filtering) lives in the pure `FrameNav` state struct, so it is
 //! unit-testable without a GPU; the GPU-backed [`ImageStack`] delegates to it.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 
@@ -1072,10 +1073,144 @@ pub struct ImageStack {
     /// Url last announced through [`StackEvent::CurrentUrlChanged`].
     announced: Option<String>,
     events: Vec<StackEvent>,
+    selection: RowSelection,
     /// Whether the table lets sources be removed (silx `setUrlsEditable`,
     /// default off).
     urls_editable: bool,
     play: PlayState,
+}
+
+/// Margins and spacing of the table dock's grid, and its button's height
+/// (Fusion, around silx `_ToggleableUrlSelectionTable`).
+const TABLE_MARGIN: i8 = 9;
+const TABLE_SPACING: f32 = 6.0;
+const PUSH_BUTTON_HEIGHT: f32 = 24.0;
+
+/// The URL table's selected rows, following Qt's `QItemSelectionModel` under
+/// silx `UrlList`: a `committed` set overlaid by the `pending` rows of the last
+/// gesture, which a `Shift` range replaces. The current row is the displayed
+/// slot; it need not be selected.
+#[derive(Clone, Debug, Default)]
+struct RowSelection {
+    committed: BTreeSet<usize>,
+    pending: BTreeSet<usize>,
+    /// The pending rows are taken out of `committed` rather than added.
+    deselect: bool,
+    /// Fixed end of a `Shift` range (`currentSelectionStartIndex`).
+    anchor: usize,
+    /// The current row these rows belong to; `None` before the first frame.
+    current: Option<usize>,
+}
+
+impl RowSelection {
+    fn contains(&self, row: usize) -> bool {
+        if self.pending.contains(&row) {
+            !self.deselect
+        } else {
+            self.committed.contains(&row)
+        }
+    }
+
+    fn rows(&self) -> BTreeSet<usize> {
+        if self.deselect {
+            &self.committed - &self.pending
+        } else {
+            &self.committed | &self.pending
+        }
+    }
+
+    /// Qt `ClearAndSelect`.
+    fn only(&mut self, row: usize) {
+        self.committed.clear();
+        self.pending = BTreeSet::from([row]);
+        self.deselect = false;
+    }
+
+    /// A new gesture on top of the selected rows (Qt `Select` / `Deselect`).
+    fn layer(&mut self, row: usize, deselect: bool) {
+        self.committed = self.rows();
+        self.pending = BTreeSet::from([row]);
+        self.deselect = deselect;
+    }
+
+    /// Qt `SelectCurrent`: the `Shift` range up to `row`.
+    fn range_to(&mut self, row: usize) {
+        self.pending = (self.anchor.min(row)..=self.anchor.max(row)).collect();
+        self.deselect = false;
+    }
+
+    /// Take over a current row that was moved from outside the table
+    /// (`setCurrentItem`), selecting it alone.
+    fn follow(&mut self, current: usize) {
+        if self.current != Some(current) {
+            self.only(current);
+            self.anchor = current;
+            self.current = Some(current);
+        }
+    }
+
+    /// A left or right press on `row`; `multi` is `ExtendedSelection`.
+    fn press(&mut self, row: usize, secondary: bool, modifiers: egui::Modifiers, multi: bool) {
+        let toggle = modifiers.command || modifiers.ctrl;
+        self.current = Some(row);
+        if secondary {
+            // A modified or an already selected right press changes nothing.
+            if !(toggle || modifiers.shift || self.contains(row)) {
+                self.only(row);
+            }
+        } else if multi && modifiers.shift {
+            self.range_to(row);
+            return;
+        } else if multi && toggle {
+            self.layer(row, self.contains(row));
+        } else if toggle && self.contains(row) {
+            self.layer(row, true);
+        } else {
+            self.only(row);
+        }
+        self.anchor = row;
+    }
+
+    /// A cursor key moving the current row to `row`.
+    fn step(&mut self, row: usize, modifiers: egui::Modifiers, multi: bool) {
+        let toggle = modifiers.command || modifiers.ctrl;
+        if self.current.replace(row) == Some(row) {
+            return;
+        }
+        if multi && toggle {
+            // The current row moves alone.
+        } else if multi && modifiers.shift {
+            self.range_to(row);
+            return;
+        } else if toggle && self.contains(row) {
+            self.layer(row, true);
+        } else {
+            self.only(row);
+        }
+        self.anchor = row;
+    }
+
+    /// `Space`: select the current row, or toggle it with `Ctrl`.
+    fn space(&mut self, modifiers: egui::Modifiers, multi: bool) {
+        let Some(row) = self.current else {
+            return;
+        };
+        let toggle = modifiers.command || modifiers.ctrl;
+        let selected = self.contains(row);
+        if toggle {
+            self.layer(row, selected);
+        } else if multi {
+            self.layer(row, false);
+        } else {
+            self.only(row);
+        }
+    }
+
+    fn select_all(&mut self, len: usize) {
+        self.committed.clear();
+        self.pending = (0..len).collect();
+        self.deselect = false;
+    }
 }
 
 /// Clone `base` with its value range autoscaled to `data` (the colormap's own
@@ -1122,6 +1257,7 @@ impl ImageStack {
             cache: FrameCache::default(),
             announced: None,
             events: Vec::new(),
+            selection: RowSelection::default(),
             urls_editable: false,
             play: PlayState::default(),
         }
@@ -1236,6 +1372,7 @@ impl ImageStack {
     /// Drop the results of the running loads (silx `_freeLoadingThreads`): they
     /// belong to the sources being replaced.
     fn forget_loads(&mut self) {
+        self.selection = RowSelection::default();
         (self.load_tx, self.load_rx) = std::sync::mpsc::channel();
     }
 
@@ -1294,6 +1431,8 @@ impl ImageStack {
         self.schedule.remove(index);
         self.nav.remove(index);
         self.cache.remove(index);
+        // Qt's list selects the new current url alone after a removal.
+        self.selection = RowSelection::default();
         // The displayed image's slot may have shifted/changed; drop the handle so
         // the next render rebuilds from the (possibly new) current slot.
         self.image_handle = None;
@@ -1428,8 +1567,8 @@ impl ImageStack {
         self.auto_reset_zoom
     }
 
-    /// Toggle whether the frame table is shown (silx toggle button,
-    /// `_ToggleableUrlSelectionTable.toggleUrlSelectionTable`).
+    /// Toggle whether the frame table is shown, as the button above it does
+    /// (silx `_ToggleableUrlSelectionTable.toggleUrlSelectionTable`).
     pub fn set_table_visible(&mut self, visible: bool) {
         self.show_table = visible;
     }
@@ -1561,11 +1700,11 @@ impl ImageStack {
         // is the central widget, the URL table docks on the right and the
         // slider/browser docks at the bottom.
         let _ = self.plot.show_toolbar(ui);
-        if self.show_table {
-            egui::Panel::right("image_stack_table")
-                .resizable(true)
-                .show(ui, |ui| self.frame_table_ui(ui));
-        }
+        let margins = egui::Frame::side_top_panel(ui.style()).inner_margin(TABLE_MARGIN);
+        egui::Panel::right("image_stack_table")
+            .resizable(true)
+            .frame(margins)
+            .show(ui, |ui| self.table_dock_ui(ui));
         // The slider row is a plain `QWidget`: window fill, no rule above it.
         let fill = ui.visuals().panel_fill;
         egui::Panel::bottom("image_stack_slider")
@@ -1595,21 +1734,95 @@ impl ImageStack {
         response
     }
 
+    /// silx `_ToggleableUrlSelectionTable`: the table below the button that
+    /// hides it, at the right. Alone, the button sits halfway down the dock.
+    fn table_dock_ui(&mut self, ui: &mut egui::Ui) {
+        let shown = self.show_table;
+        let (icon, size) = if shown {
+            let row = egui::vec2(ui.available_width(), PUSH_BUTTON_HEIGHT);
+            ("toolbar-ext-h", row)
+        } else {
+            ("toolbar-ext-h-flipped", ui.available_size())
+        };
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        ui.allocate_ui_with_layout(size, layout, |ui| {
+            ui.set_min_size(size);
+            if icons::push_button(ui, "", Some(icon), false, false).clicked() {
+                self.show_table = !shown;
+                ui.ctx().request_repaint();
+            }
+        });
+        if shown {
+            ui.add_space(TABLE_SPACING - ui.spacing().item_spacing.y);
+            self.frame_table_ui(ui);
+        }
+    }
+
     /// The frame/URL table: one selectable row per frame slot with a per-frame
     /// visibility checkbox and, in lazy mode, a remove button (silx
     /// `_ToggleableUrlSelectionTable` + `UrlList`, extended with the visibility
     /// toggle the task requires). Lazy rows show the source/URL text (silx
-    /// `UrlList`); in-memory rows show the frame label.
+    /// `UrlList`); in-memory rows show the frame label. The list is one `Tab`
+    /// stop and takes the cursor keys while focused.
     fn frame_table_ui(&mut self, ui: &mut egui::Ui) {
         let len = self.nav.len();
-        let current = self.nav.current;
         let lazy = !self.sources.is_empty();
-        let mut to_remove = None;
-        egui::ScrollArea::vertical()
+        let multi = self.urls_editable;
+        let removable = lazy && self.urls_editable;
+        let list = ui.id().with("url_list");
+        let mut remove = BTreeSet::new();
+        let mut moved = false;
+        if len > 0 {
+            self.selection.follow(self.nav.current);
+        }
+        if len > 0 && ui.memory(|m| m.has_focus(list)) {
+            // The viewport and row pitch of the last frame size a page.
+            let page = ui.data(|d| d.get_temp::<usize>(list)).unwrap_or(1);
+            for (key, modifiers) in take_list_keys(ui, removable) {
+                let current = self.nav.current;
+                let target = match key {
+                    egui::Key::ArrowUp => current.saturating_sub(1),
+                    egui::Key::ArrowDown => current + 1,
+                    egui::Key::PageUp => current.saturating_sub(page),
+                    egui::Key::PageDown => current + page,
+                    egui::Key::Home => 0,
+                    egui::Key::End => len - 1,
+                    egui::Key::Space => {
+                        self.selection.space(modifiers, multi);
+                        continue;
+                    }
+                    egui::Key::A => {
+                        if multi {
+                            self.selection.select_all(len);
+                        }
+                        continue;
+                    }
+                    egui::Key::Delete => {
+                        remove = self.selection.rows();
+                        continue;
+                    }
+                    _ => continue,
+                };
+                let target = target.min(len - 1);
+                self.selection.step(target, modifiers, multi);
+                self.nav.set_current(target);
+                moved = true;
+            }
+        }
+        let current = self.nav.current;
+        // Registered ahead of the rows: a widget gives up focus on a click that
+        // does not hover it, which would undo a row's `request_focus`.
+        ui.interact(
+            ui.available_rect_before_wrap(),
+            list,
+            egui::Sense::focusable_noninteractive(),
+        );
+        let output = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                let mut pitch = 0.0;
                 for index in 0..len {
-                    ui.horizontal(|ui| {
+                    let line = ui.horizontal(|ui| {
                         let mut vis = self.nav.is_visible(index);
                         if ui
                             .checkbox(&mut vis, "")
@@ -1619,44 +1832,63 @@ impl ImageStack {
                             self.nav.set_visible(index, vis);
                         }
                         // silx UrlList row delete -> sigUrlRemoved (lazy mode only).
-                        if lazy
-                            && self.urls_editable
+                        if removable
                             && ui
                                 .small_button("✕")
                                 .on_hover_text("Remove this source")
                                 .clicked()
                         {
-                            to_remove = Some(index);
+                            remove = BTreeSet::from([index]);
                         }
                         let label = self.row_label(index);
-                        let row = ui.selectable_label(index == current, label);
-                        // A Qt item view selects on either button and takes
-                        // the focus its `Delete` shortcut needs.
+                        // Not a focus stop of its own: the list holds the focus.
+                        let row = ui.add(
+                            egui::Button::selectable(self.selection.contains(index), label)
+                                .sense(egui::Sense::CLICK),
+                        );
                         if row.clicked() || row.secondary_clicked() {
-                            row.request_focus();
+                            ui.memory_mut(|m| m.request_focus(list));
+                            let modifiers = ui.input(|i| i.modifiers);
+                            self.selection
+                                .press(index, row.secondary_clicked(), modifiers, multi);
                             self.nav.set_current(index);
                         }
-                        if lazy && self.urls_editable {
+                        if removable {
                             // silx `UrlList._removeAction`.
                             row.context_menu(|ui| {
-                                let remove = egui::Button::new("Remove").shortcut_text("Del");
-                                if ui.add(remove).clicked() {
-                                    to_remove = Some(index);
+                                let action = egui::Button::new("Remove").shortcut_text("Del");
+                                if ui.add(action).clicked() {
+                                    remove = self.selection.rows();
                                     ui.close();
                                 }
                             });
-                            if row.has_focus()
-                                && ui.input_mut(|i| {
-                                    i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
-                                })
-                            {
-                                to_remove = Some(index);
-                            }
                         }
                     });
+                    pitch = line.response.rect.height() + ui.spacing().item_spacing.y;
+                    if moved && index == current {
+                        ui.scroll_to_rect_animation(
+                            line.response.rect,
+                            None,
+                            egui::style::ScrollAnimation::none(),
+                        );
+                    }
                 }
+                pitch
             });
-        if let Some(index) = to_remove {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                list,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+        // Qt pages by the rows in the viewport, less one.
+        let page = (output.inner_rect.height() / output.inner.max(1.0)) as usize;
+        ui.data_mut(|d| d.insert_temp(list, page.saturating_sub(1).max(1)));
+        for index in remove.into_iter().rev() {
             self.remove_source(index);
         }
     }
@@ -1720,6 +1952,42 @@ impl ImageStack {
     }
 }
 
+/// Take this frame's key presses that belong to the focused URL list.
+fn take_list_keys(ui: &egui::Ui, removable: bool) -> Vec<(egui::Key, egui::Modifiers)> {
+    use egui::Key;
+    let mut taken = Vec::new();
+    ui.input_mut(|input| {
+        input.events.retain(|event| {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = *event
+            else {
+                return true;
+            };
+            let ours = match key {
+                Key::ArrowUp
+                | Key::ArrowDown
+                | Key::PageUp
+                | Key::PageDown
+                | Key::Home
+                | Key::End
+                | Key::Space => true,
+                Key::A => modifiers.command || modifiers.ctrl,
+                Key::Delete => removable && modifiers.is_none(),
+                _ => false,
+            };
+            if ours {
+                taken.push((key, modifiers));
+            }
+            !ours
+        });
+    });
+    taken
+}
+
 /// The waiting overlay shows while the current slot has nothing to display,
 /// except once its load failed: silx `_urlLoaded` hides it whatever the load
 /// returned.
@@ -1729,6 +1997,96 @@ fn shows_waiting_overlay(nav: &FrameNav, schedule: &LoadSchedule) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// Replay `UrlList` gestures on 30 rows, starting from nothing. `5` clicks
+    /// row 5; `s` / `c` / `r` before a row are Shift, Ctrl and right clicks;
+    /// `[s|c]down`, `up`, `home`, `end` are keys; `space`, `cspace`, `all`.
+    fn replay(gestures: &str, multi: bool) -> (usize, Vec<usize>) {
+        let mut selection = RowSelection::default();
+        for gesture in gestures.split(',') {
+            let (modifiers, rest) = match gesture.split_at(1) {
+                ("s", rest) if rest != "pace" => (egui::Modifiers::SHIFT, rest),
+                ("c", rest) => (egui::Modifiers::COMMAND, rest),
+                _ => (egui::Modifiers::NONE, gesture),
+            };
+            let current = selection.current.unwrap_or(0);
+            match rest {
+                "down" => selection.step((current + 1).min(29), modifiers, multi),
+                "up" => selection.step(current.saturating_sub(1), modifiers, multi),
+                "home" => selection.step(0, modifiers, multi),
+                "end" => selection.step(29, modifiers, multi),
+                "space" => selection.space(modifiers, multi),
+                "all" => {
+                    if multi {
+                        selection.select_all(30);
+                    }
+                }
+                _ => match rest.strip_prefix('r') {
+                    Some(row) => selection.press(row.parse().unwrap(), true, modifiers, multi),
+                    None => selection.press(rest.parse().unwrap(), false, modifiers, multi),
+                },
+            }
+        }
+        (
+            selection.current.unwrap(),
+            selection.rows().into_iter().collect(),
+        )
+    }
+
+    /// Expected values recorded from silx `UrlList` run offscreen with
+    /// `ExtendedSelection`.
+    #[test]
+    fn row_selection_follows_extended_selection() {
+        let span = |a: usize, b: usize| (a..=b).collect::<Vec<_>>();
+        for (gestures, current, rows) in [
+            ("5,s8", 8, span(5, 8)),
+            ("5,s8,c6", 6, vec![5, 7, 8]),
+            ("5,s8,c6,s9", 9, span(5, 9)),
+            ("5,c8,sdown", 9, vec![5, 8, 9]),
+            ("5,c8,sdown,sdown", 10, vec![5, 8, 9, 10]),
+            ("5,c8,sdown,sdown,sup", 9, vec![5, 8, 9]),
+            ("5,cdown,cdown,sdown", 8, vec![7, 8]),
+            ("5,cdown,cdown,s10", 10, span(7, 10)),
+            ("5,cdown,down", 7, vec![7]),
+            ("5,cdown,space,space", 6, vec![5, 6]),
+            ("5,cspace", 5, vec![]),
+            ("5,cspace,down", 6, vec![6]),
+            ("5,s8,cdown,sdown", 10, vec![9, 10]),
+            ("5,c8,cdown,cdown,sdown", 11, vec![5, 10, 11]),
+            ("5,c8,cdown,cdown,c12,sdown", 13, vec![5, 8, 12, 13]),
+            ("5,cdown,cdown,space,sdown", 8, vec![5, 7, 8]),
+            ("5,s7,r6,sdown", 7, vec![6, 7]),
+            ("5,s7,r6,down", 7, vec![7]),
+            ("5,s7,r6", 6, span(5, 7)),
+            ("5,s7,r10", 10, vec![10]),
+            ("5,s7,6", 6, vec![6]),
+            ("5,cend", 29, vec![5]),
+            ("5,send", 29, span(5, 29)),
+            ("5,send,shome", 0, span(0, 5)),
+            ("5,all", 5, span(0, 29)),
+        ] {
+            assert_eq!(replay(gestures, true), (current, rows), "{gestures}");
+        }
+    }
+
+    /// The same with `SingleSelection`.
+    #[test]
+    fn row_selection_follows_single_selection() {
+        for (gestures, current, rows) in [
+            ("5,s8", 8, vec![8]),
+            ("5,s8,s3", 3, vec![3]),
+            ("5,c5", 5, vec![]),
+            ("5,c8", 8, vec![8]),
+            ("5,sdown", 6, vec![6]),
+            ("5,cdown", 6, vec![6]),
+            ("5,cspace", 5, vec![]),
+            ("5,cspace,space", 5, vec![5]),
+            ("5,all", 5, vec![5]),
+            ("5,r5", 5, vec![5]),
+        ] {
+            assert_eq!(replay(gestures, false), (current, rows), "{gestures}");
+        }
+    }
+
     use super::*;
     use crate::test_util::HeadlessRun;
 
