@@ -267,7 +267,7 @@ fn text_edit(
             top: (text_top - outline.width) as i8,
             bottom: 0,
         });
-    ui.add_sized(
+    let response = ui.add_sized(
         size,
         egui::TextEdit::singleline(text)
             .id(id)
@@ -278,7 +278,28 @@ fn text_edit(
             .return_key(return_key)
             .desired_width(f32::INFINITY)
             .min_size(egui::vec2(0.0, size.y)),
-    )
+    );
+    if spec.frame {
+        // `PE_FrameLineEdit`'s inner shadow, over its outline
+        // (qfusionstyle.cpp:553-554, 562-564).
+        paint_top_shadow(ui, response.rect);
+    }
+    response
+}
+
+/// Fusion's inner shadow `topShadow` (black at alpha 18) in the frame `r`:
+/// Qt's `drawLine` from `r.left() + 2` to `r.right() - 2` on `r.top() + 1`,
+/// its square cap ending on whole pixels.
+fn paint_top_shadow(ui: &Ui, r: egui::Rect) {
+    let mut shadow = egui::Mesh::default();
+    shadow.add_colored_rect(
+        egui::Rect::from_min_max(
+            r.min + egui::vec2(2.0, 1.0),
+            egui::pos2(r.right() - 2.0, r.top() + 2.0),
+        ),
+        egui::Color32::from_black_alpha(18),
+    );
+    ui.painter().add(egui::Shape::mesh(shadow));
 }
 
 /// `QValidator::State`.
@@ -767,12 +788,18 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
             |ui| {
                 ui.set_min_size(slot);
                 let bounds = egui::Rect::from_min_size(ui.max_rect().min, slot);
-                // The frame, 1 px inside the box top and bottom
-                // (qfusionstyle.cpp:1770, 1796).
-                ui.painter().add(egui::epaint::RectShape::new(
-                    bounds.shrink2(egui::vec2(0.0, 1.0)),
+                // The frame, 1 px inside the box top and bottom: the Base, the
+                // inner shadow, then the outline over both; the button column
+                // covers the shadow's right end (qfusionstyle.cpp:1770,
+                // 1793-1800, 1834-1836).
+                let frame = bounds.shrink2(egui::vec2(0.0, 1.0));
+                let base = ui.visuals().extreme_bg_color;
+                ui.painter()
+                    .add(egui::epaint::RectShape::filled(frame, 3.0, base));
+                paint_top_shadow(ui, frame);
+                ui.painter().add(egui::epaint::RectShape::stroke(
+                    frame,
                     3.0,
-                    ui.visuals().extreme_bg_color,
                     ui.visuals().widgets.noninteractive.bg_stroke,
                     egui::StrokeKind::Inside,
                 ));
@@ -1222,19 +1249,25 @@ mod tests {
                 visuals.extreme_bg_color,
                 visuals.widgets.noninteractive.bg_stroke,
             );
-            let frames: Vec<egui::Rect> = shapes
+            // The Base, then the outline over the inner shadow.
+            let frames: Vec<(&str, egui::Rect)> = shapes
                 .iter()
                 .filter_map(|shape| match shape {
-                    egui::Shape::Rect(r) if r.fill == base && r.stroke == outline => Some(r.rect),
+                    // Not the typed value's `TextEdit`, filled as well.
+                    egui::Shape::Rect(r) if r.fill == base && r.stroke.is_empty() => {
+                        Some(("base", r.rect))
+                    }
+                    egui::Shape::Rect(r) if r.stroke == outline => Some(("outline", r.rect)),
                     _ => None,
                 })
                 .collect();
+            let frame = egui::Rect::from_min_max(
+                rect.min + egui::vec2(0.0, 1.0),
+                rect.max - egui::vec2(0.0, 1.0),
+            );
             assert_eq!(
                 frames,
-                [egui::Rect::from_min_max(
-                    rect.min + egui::vec2(0.0, 1.0),
-                    rect.max - egui::vec2(0.0, 1.0)
-                )],
+                [("base", frame), ("outline", frame)],
                 "{pt} pt, typing {typing}"
             );
             let edit = egui::Rect::from_min_size(
@@ -1343,6 +1376,32 @@ mod tests {
                 [r(-15.0, 3.0, 14.0, 14.0), r(-15.0, 17.0, 14.0, 15.0)],
             ]
         );
+    }
+
+    /// Fusion's inner shadow: `topShadow` over the Base on the row inside the
+    /// frame's top, from 2 px in to the button column, under the outline
+    /// (qfusionstyle.cpp:1793-1800, 1834-1836). Qt's offscreen grab at Noto 9
+    /// and 14 pt reads 237 there and the Base's 255 on the row below. From
+    /// 3 px in: the outline's corner covers 2 px in.
+    #[test]
+    fn the_spin_box_has_fusions_inner_top_shadow() {
+        for pt in [9.0, 14.0] {
+            let Some(ProfileSpinBox { rect, red, .. }) = profile_width_spin_box(pt, false) else {
+                return;
+            };
+            let (left, right) = (rect.min.x as usize + 3, rect.max.x as usize - 15);
+            let top = rect.min.y as usize;
+            assert_eq!(
+                red[top + 2][left..right],
+                vec![237; right - left],
+                "{pt} pt"
+            );
+            assert_eq!(
+                red[top + 3][left..right],
+                vec![255; right - left],
+                "{pt} pt"
+            );
+        }
     }
 
     /// The caption is centred on its row's field whatever the field's height.
@@ -1457,6 +1516,45 @@ mod tests {
                 (34.0, 23.0, true)
             ]
         );
+    }
+
+    /// Fusion's inner shadow: `PE_FrameLineEdit` draws `topShadow` over its
+    /// outline on the row inside the top, from 2 px in on either side
+    /// (qfusionstyle.cpp:553-554, 562-564). Qt's offscreen grab of a
+    /// `QLineEdit` and of silx's `FloatEdit` at Noto 9 pt reads 237 there and
+    /// the Base's 255 on the row below. From 3 px in: egui's outline corner
+    /// reaches 2 px in (236).
+    #[test]
+    fn a_framed_line_edit_has_fusions_inner_top_shadow() {
+        use crate::widget::mask_tools::panel_hint_tests::{set_body_pt, with_noto};
+        let out = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
+        let o = out.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(160.0, 40.0))
+            .wgpu()
+            .build_ui(move |ui| {
+                ui.ctx()
+                    .set_visuals(crate::widget::palette::fusion_visuals());
+                let mut text = "12".to_owned();
+                let spec = LineEditSpec::FLOAT_EDIT.at_size_hint(ui);
+                o.set(line_edit_with(ui, egui::Id::new("edit"), &mut text, spec).rect);
+            });
+        if with_noto(&h.ctx).is_none() {
+            return;
+        }
+        set_body_pt(&h.ctx, 9.0);
+        h.run();
+        let rect = out.get();
+        let img = h.render().expect("headless wgpu render");
+        let (left, right, top) = (rect.min.x as u32, rect.max.x as u32, rect.min.y as u32);
+        let row = |y: u32| -> Vec<u8> {
+            (left + 3..right - 3)
+                .map(|x| img.get_pixel(x, top + y).0[0])
+                .collect()
+        };
+        let n = (right - left - 6) as usize;
+        assert_eq!(row(1), vec![237; n]);
+        assert_eq!(row(2), vec![255; n]);
     }
 
     /// `QLineEdit` starts left-aligned text 3 px in from a framed field's left
