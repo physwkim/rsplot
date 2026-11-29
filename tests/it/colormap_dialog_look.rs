@@ -724,8 +724,9 @@ fn the_percentile_slider_draws_a_groove_and_a_handle() {
         .raw_bounds()
         .unwrap();
     let px = |x: f64, y: f64| img.pixels[y.round() as usize * img.width() + x.round() as usize].r();
-    // The groove starts 6 px under the top of the 20 px slider.
-    let top = (r.y0 + 6.0).round();
+    // The groove starts 4 px under the top of the 20 px slider (capture rows
+    // 403 + 4..10).
+    let top = (r.y0 + 4.0).round();
     let groove: Vec<u8> = (0..6)
         .map(|i| px(r.x0 + 30.0, top + f64::from(i)))
         .collect();

@@ -5,6 +5,7 @@ use crate::core::marker::{Marker, MarkerConstraint, MarkerFilter};
 use crate::core::plot::{BackendLook, DataMargins, DataRange, Plot};
 use crate::core::transform::Scale;
 use crate::core::triangles::Triangles;
+use crate::widget::fusion_slider::FusionSlider;
 use crate::widget::high_level::{ImageGeometry, Plot2D};
 use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
@@ -237,104 +238,6 @@ const PERCENTILE_MARGIN: f32 = 9.0;
 
 /// Its height: the margins around the 26 px `QSpinBox`.
 const PERCENTILE_WIDGET_HEIGHT: f32 = PERCENTILE_MARGIN + 26.0 + PERCENTILE_MARGIN;
-
-/// Fusion `QSlider` handle: 15 px wide, 14 px high.
-const PERCENTILE_HANDLE: egui::Vec2 = egui::vec2(15.0, 14.0);
-
-/// The `QSlider`'s height with its ticks, in the dump.
-const PERCENTILE_HEIGHT: f32 = 20.0;
-
-/// silx's percentile `QSlider` (Fusion, `TicksBelow`): a 6 px high groove over
-/// the whole `width`, a 15 x 14 handle travelling from one end to the other,
-/// and a tick every 10 under the handle. Returns whether the user moved it.
-fn percentile_slider(ui: &mut egui::Ui, value: &mut u8, width: f32) -> egui::Response {
-    const TICK: f32 = 4.0;
-    let enabled = ui.is_enabled();
-    let (rect, mut response) = ui.allocate_exact_size(
-        egui::vec2(width, PERCENTILE_HEIGHT),
-        egui::Sense::click_and_drag(),
-    );
-    let half = PERCENTILE_HANDLE.x / 2.0;
-    let (left, right) = (rect.left() + half, rect.right() - half);
-    let before = *value;
-    if let Some(p) = response.interact_pointer_pos() {
-        *value = (((p.x - left) / (right - left)).clamp(0.0, 1.0) * 100.0).round() as u8;
-    }
-    if response.has_focus() {
-        let (down, up) = ui.input(|i| {
-            (
-                i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowDown),
-                i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::ArrowUp),
-            )
-        });
-        if down {
-            *value = value.saturating_sub(1);
-        }
-        if up {
-            *value = (*value + 1).min(100);
-        }
-    }
-    if *value != before {
-        response.mark_changed();
-    }
-    response
-        .widget_info(|| egui::WidgetInfo::slider(enabled, f64::from(*value), "Percentile slider"));
-    if ui.is_rect_visible(rect) {
-        // Fusion shades the groove and handle from the window colour; a
-        // disabled slider is the measured one, an enabled one 15% darker.
-        // The disabled group is the one whose Base is the window grey.
-        let disabled = ui.visuals().extreme_bg_color == ui.visuals().window_fill;
-        let k = if disabled { 1.0 } else { 0.85 };
-        let shade = |g: f32| {
-            let g = (g * k).round() as u8;
-            egui::Color32::from_gray(g)
-        };
-        let painter = ui.painter().clone();
-        let centre_y = rect.top() + PERCENTILE_HANDLE.y / 2.0 + 2.0;
-        let top = (centre_y - 3.0).round();
-        for (i, g) in [138.0, 137.0, 168.0, 175.0, 148.0, 171.0]
-            .into_iter()
-            .enumerate()
-        {
-            let y = top + i as f32;
-            painter.add(egui::Shape::mesh({
-                let mut mesh = egui::Mesh::default();
-                mesh.add_colored_rect(
-                    egui::Rect::from_min_max(
-                        egui::pos2(rect.left() + 1.0, y),
-                        egui::pos2(rect.right() - 1.0, y + 1.0),
-                    ),
-                    shade(g),
-                );
-                mesh
-            }));
-        }
-        let x = egui::lerp(left..=right, f32::from(*value) / 100.0);
-        let handle = egui::Rect::from_center_size(
-            egui::pos2(x.round(), centre_y.round()),
-            PERCENTILE_HANDLE,
-        );
-        painter.rect(
-            handle,
-            3.0,
-            egui::Color32::from_gray(252),
-            egui::Stroke::new(1.0, shade(190.0)),
-            egui::StrokeKind::Inside,
-        );
-        let stroke = egui::Stroke::new(1.0, shade(171.0));
-        for i in 0..=10 {
-            let tx = egui::lerp(left..=right, i as f32 / 10.0).round() + 0.5;
-            painter.line_segment(
-                [
-                    egui::pos2(tx, handle.bottom() + 1.0),
-                    egui::pos2(tx, handle.bottom() + 1.0 + TICK),
-                ],
-                stroke,
-            );
-        }
-    }
-    response
-}
 
 /// silx `_AutoscaleModeComboBox.DATA` tooltips.
 fn autoscale_mode_tooltip(mode: AutoscaleMode) -> &'static str {
@@ -1303,7 +1206,12 @@ impl ColormapDialog {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 ui.add_space(12.0);
                                 let mut value = saturation;
-                                let slider = percentile_slider(ui, &mut value, slider_width);
+                                let slider = ui.add(
+                                    FusionSlider::new(&mut value, 0..=100)
+                                        .ticks_below(10.0)
+                                        .length(slider_width)
+                                        .name("Percentile slider"),
+                                );
                                 saturation = value;
                                 slider
                             })
