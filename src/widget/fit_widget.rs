@@ -741,7 +741,8 @@ fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
                 .with_min_x(origin.x.max(ui.clip_rect().min.x) + COLUMN_WIDTHS[0]),
         )
         .set(strip, egui::Shape::Vec(shapes));
-    // The corner stays at the viewport's left edge with the row numbers.
+    // The corner stays at the viewport's left edge with the row numbers; Qt's is
+    // a lone section, without a separator (`qtableview.cpp:573`).
     let shift = (ui.clip_rect().min.x - origin.x).max(0.0);
     let corner = egui::Rect::from_min_size(
         origin + egui::vec2(shift, 0.0),
@@ -750,7 +751,7 @@ fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
     ui.painter().extend(icons::header_view_shapes(
         ui.visuals().panel_fill,
         corner,
-        &[corner.max.x - 1.0],
+        &[],
         origin.y + HEADER_HEIGHT - 0.5,
         corner.min.x..corner.max.x,
     ));
@@ -4100,6 +4101,21 @@ mod tests {
             "the line below the header"
         );
         assert!(col.windows(2).all(|w| w[0].1 >= w[1].1), "{col:?}");
+        // `QTableCornerButton` is an `OnlyOneSection` header
+        // (`qtableview.cpp:573`): no separator down its right edge.
+        let corner = meshes
+            .iter()
+            .find(|m| {
+                let r = m.calc_bounds();
+                r.width() < 30.0 && r.min.y == b.min.y
+            })
+            .expect("the corner section");
+        let r = corner.calc_bounds();
+        assert_eq!(
+            column(corner, r.max.x - 1.0),
+            column(corner, r.min.x),
+            "the corner's last column"
+        );
         let rows: Vec<_> = meshes
             .iter()
             .filter(|m| {
