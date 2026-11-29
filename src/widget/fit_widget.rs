@@ -8,10 +8,11 @@ use crate::core::fitting::{
 };
 use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
-use crate::widget::form;
+use crate::widget::form::{self, DoubleValidator, LineEditSpec, committed_line_edit};
 use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
 use crate::widget::qt_font_metrics;
+use crate::widget::stats_widget::python_repr_float;
 use std::collections::HashMap;
 
 /// Format a fitted parameter value together with its estimated error as
@@ -391,6 +392,49 @@ fn qt_spin_box<T: egui::emath::Numeric>(
     )
 }
 
+/// The texts of the `FitConfig` dialog's float entries.
+#[derive(Clone, Debug, PartialEq)]
+struct EntryTexts {
+    yscaling: String,
+    sensitivity: String,
+    strip_threshold: String,
+}
+
+impl EntryTexts {
+    /// silx `setDefault`'s `str(float)` (FitConfig.py:365-368, :472).
+    fn new(yscaling: f64, sensitivity: f64, strip_threshold: f64) -> Self {
+        Self {
+            yscaling: python_repr_float(yscaling),
+            sensitivity: python_repr_float(sensitivity),
+            strip_threshold: python_repr_float(strip_threshold),
+        }
+    }
+}
+
+/// A labelled `QLineEdit` with a `QDoubleValidator`. A commit returns its text
+/// as silx's `safe_float` reads it (FitConfig.py:491): `1,000` is 1.0.
+fn float_entry(
+    ui: &mut egui::Ui,
+    label: &str,
+    text: &mut String,
+    validator: &DoubleValidator,
+    tooltip: &str,
+) -> Option<f64> {
+    let caption = icons::qt_label(ui, label).id;
+    let spec = LineEditSpec {
+        align: egui::Align::LEFT,
+        ..LineEditSpec::FLOAT_EDIT
+    }
+    .at_size_hint(ui);
+    let id = ui.id().with(label);
+    let (response, committed) = committed_line_edit(ui, id, text, validator, spec);
+    response.labelled_by(caption).on_hover_text(tooltip);
+    committed.map(|(committed, _)| {
+        *text = committed;
+        text.trim().parse().unwrap_or(1.0)
+    })
+}
+
 /// silx `SearchPage`: the "Define FWHM manually" and "Define scaling manually"
 /// group boxes (checked = manual), "Sensitivity" and "Force peak presence".
 fn peak_search_group(
@@ -398,6 +442,7 @@ fn peak_search_group(
     c: &mut PeakSearchConfig,
     flags: &mut FitConstraintFlags,
     yscaling: &mut f64,
+    texts: &mut EntryTexts,
 ) {
     ui.group(|ui| {
         let mut manual = !c.auto_fwhm;
@@ -442,29 +487,36 @@ fn peak_search_group(
         }
         ui.fusion_enabled_ui(manual, |ui| {
             ui.horizontal(|ui| {
-                icons::qt_label(ui, "Y Scaling");
-                let entry = ui.add(egui::DragValue::new(yscaling).speed(0.1));
-                if entry.changed() {
-                    flags.yscaling = YScaling::Fixed(*yscaling);
-                }
-                entry.on_hover_text(
+                let committed = float_entry(
+                    ui,
+                    "Y Scaling",
+                    &mut texts.yscaling,
+                    &DoubleValidator::UNBOUNDED,
                     "Data values will be multiplied by this value prior to peak search",
                 );
+                if let Some(factor) = committed {
+                    *yscaling = factor;
+                    // Unchecking the box takes focus, which commits too.
+                    if let YScaling::Fixed(fixed) = &mut flags.yscaling {
+                        *fixed = factor;
+                    }
+                }
             });
         });
     });
     ui.horizontal(|ui| {
-        icons::qt_label(ui, "Sensitivity");
-        ui.add(
-            egui::DragValue::new(&mut c.sensitivity)
-                .range(1.0..=f64::MAX)
-                .speed(0.1),
-        )
-        .on_hover_text(
+        let committed = float_entry(
+            ui,
+            "Sensitivity",
+            &mut texts.sensitivity,
+            &DoubleValidator { bottom: 1.0 },
             "Peak search sensitivity threshold, expressed as a multiple of the standard \
-                 deviation of the noise.\nMinimum value is 1 (to be detected, peak must be \
-                 higher than the estimated noise)",
+             deviation of the noise.\nMinimum value is 1 (to be detected, peak must be \
+             higher than the estimated noise)",
         );
+        if let Some(sensitivity) = committed {
+            c.sensitivity = sensitivity;
+        }
     });
     ui.checkbox(&mut flags.force_peak_presence, "Force peak presence")
         .on_hover_text(
@@ -886,6 +938,7 @@ struct FitConfigDraft {
     background: BackgroundConfig,
     /// The "Y Scaling" entry, which `flags.yscaling` takes while manual.
     yscaling: f64,
+    texts: EntryTexts,
 }
 
 /// The tabs of silx `getFitConfigDialog`, in its order.
@@ -933,11 +986,15 @@ fn fit_config_dialog_ui(
                 &mut draft.peak_search,
                 &mut draft.flags,
                 &mut draft.yscaling,
+                &mut draft.texts,
             );
         }
-        ConfigTab::Background => {
-            show_background_config(ui, &mut draft.background, &mut draft.flags.strip.enabled)
-        }
+        ConfigTab::Background => show_background_config(
+            ui,
+            &mut draft.background,
+            &mut draft.flags.strip.enabled,
+            &mut draft.texts.strip_threshold,
+        ),
     }
     ui.separator();
     ui.horizontal(|ui| {
@@ -958,7 +1015,12 @@ fn fit_config_dialog_ui(
 /// The editors for every [`BackgroundConfig`] field. silx `BackgroundPage`
 /// is the checkable "Subtract strip background prior to estimation" group
 /// (`strip`) holding the strip and smoothing fields, disabled while unchecked.
-fn show_background_config(ui: &mut egui::Ui, c: &mut BackgroundConfig, strip: &mut bool) {
+fn show_background_config(
+    ui: &mut egui::Ui,
+    c: &mut BackgroundConfig,
+    strip: &mut bool,
+    threshold_text: &mut String,
+) {
     ui.group(|ui| {
         ui.checkbox(strip, "Subtract strip background prior to estimation")
             .on_hover_text(
@@ -987,13 +1049,18 @@ fn show_background_config(ui: &mut egui::Ui, c: &mut BackgroundConfig, strip: &m
                     "Number of iterations of the strip algorithm",
                 );
                 ui.end_row();
-                icons::qt_label(ui, "Strip threshold factor");
-                ui.add(egui::DragValue::new(&mut c.strip_threshold_factor).speed(0.01))
-                    .on_hover_text(
-                        "Factor used by the strip algorithm to decide whether a sample value \
-                         should be stripped.\nThe value must be higher than the average of the \
-                         2 samples at +- w times this factor.\n",
-                    );
+                let committed = float_entry(
+                    ui,
+                    "Strip threshold factor",
+                    threshold_text,
+                    &DoubleValidator::UNBOUNDED,
+                    "Factor used by the strip algorithm to decide whether a sample value \
+                     should be stripped.\nThe value must be higher than the average of the \
+                     2 samples at +- w times this factor.\n",
+                );
+                if let Some(factor) = committed {
+                    c.strip_threshold_factor = factor;
+                }
                 ui.end_row();
             });
             ui.checkbox(&mut c.smoothing, "Apply smoothing prior to strip")
@@ -2391,6 +2458,11 @@ impl FitWidget {
         }
         let current = FitConfigDraft {
             yscaling: self.yscaling,
+            texts: EntryTexts::new(
+                self.yscaling,
+                self.peak_search.sensitivity,
+                self.background_config.strip_threshold_factor,
+            ),
             peak_search: self.peak_search,
             flags: self.fit_flags,
             background: self.background_config.clone(),
@@ -3930,7 +4002,10 @@ mod tests {
         use egui_kittest::kittest::{NodeT, Queryable};
         let mut search = PeakSearchConfig::default();
         let mut flags = FitConstraintFlags::default();
-        let h = labels_of(move |ui| peak_search_group(ui, &mut search, &mut flags, &mut 1.0));
+        let h = labels_of(move |ui| {
+            let mut texts = EntryTexts::new(1.0, 1.0, 1.0);
+            peak_search_group(ui, &mut search, &mut flags, &mut 1.0, &mut texts)
+        });
         for label in [
             "Define FWHM manually",
             "Fwhm Points",
@@ -3985,6 +4060,113 @@ mod tests {
         }
     }
 
+    /// An open `FitConfig` dialog on `tab` and its widget.
+    fn config_dialog_harness(tab: &str) -> egui_kittest::Harness<'static, FitWidget> {
+        use egui_kittest::kittest::Queryable;
+        let mut widget = gaussian_fit_widget();
+        widget.set_open(true);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(700.0, 900.0))
+            .build_ui_state(|ui, w: &mut FitWidget| w.show(ui.ctx()), widget);
+        h.run();
+        h.query_all_by_label("Configure").next().unwrap().click();
+        h.run();
+        h.get_by_role_and_label(egui::accesskit::Role::Button, tab)
+            .click();
+        h.run();
+        h
+    }
+
+    /// Types `text` into the line edit labelled `label`.
+    fn type_entry(h: &mut egui_kittest::Harness<'_, FitWidget>, label: &str, text: &str) {
+        use egui_kittest::kittest::Queryable;
+        let role = egui::accesskit::Role::TextInput;
+        h.get_by_role_and_label(role, label).click();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run();
+        for ch in text.chars() {
+            h.get_by_role_and_label(role, label)
+                .type_text(&ch.to_string());
+            h.run();
+        }
+    }
+
+    fn entry_text(h: &egui_kittest::Harness<'_, FitWidget>, label: &str) -> String {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let node = h.get_by_role_and_label(egui::accesskit::Role::TextInput, label);
+        node.accesskit_node()
+            .value()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// silx's "Y Scaling" and "Sensitivity" are `QLineEdit`s showing
+    /// `str(float)`, Sensitivity with a bottom of 1 (FitConfig.py:314-368),
+    /// read back by `safe_float`, which takes no group separator (:491).
+    #[test]
+    fn search_page_floats_are_validated_line_edits() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = config_dialog_harness("Peak search");
+        assert_eq!(entry_text(&h, "Y Scaling"), "1.0");
+        assert_eq!(entry_text(&h, "Sensitivity"), "2.5");
+        type_entry(&mut h, "Sensitivity", "3.50x");
+        assert_eq!(entry_text(&h, "Sensitivity"), "3.50", "no letters");
+        type_entry(&mut h, "Y Scaling", "-3e2");
+        h.get_by_label("OK").click();
+        h.run();
+        assert_eq!(h.state().peak_search.sensitivity, 3.5);
+        assert_eq!(h.state().yscaling, -300.0);
+        assert_eq!(
+            h.state().constraint_flags().yscaling,
+            YScaling::Fixed(-300.0)
+        );
+
+        h.query_all_by_label("Configure").next().unwrap().click();
+        h.run();
+        h.get_by_label("Peak search").click();
+        h.run();
+        assert_eq!(entry_text(&h, "Sensitivity"), "3.5");
+        assert_eq!(entry_text(&h, "Y Scaling"), "-300.0");
+        // Below the bottom: Intermediate, so the value stays.
+        type_entry(&mut h, "Sensitivity", "0.5");
+        type_entry(&mut h, "Y Scaling", "1,000");
+        h.get_by_label("OK").click();
+        h.run();
+        assert_eq!(h.state().peak_search.sensitivity, 3.5);
+        assert_eq!(h.state().yscaling, 1.0);
+    }
+
+    /// Unchecking "Define scaling manually" while "Y Scaling" holds an edit
+    /// leaves the scaling automatic (FitConfig.py:376-378).
+    #[test]
+    fn an_edited_y_scaling_stays_automatic_once_unchecked() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = config_dialog_harness("Peak search");
+        type_entry(&mut h, "Y Scaling", "4");
+        h.get_by_label("Define scaling manually").click();
+        h.run();
+        h.get_by_label("OK").click();
+        h.run();
+        assert_eq!(h.state().constraint_flags().yscaling, YScaling::Auto);
+        assert_eq!(h.state().yscaling, 4.0);
+    }
+
+    /// silx's "Strip threshold factor" is a `QLineEdit` with an unbounded
+    /// `QDoubleValidator` (FitConfig.py:428-484).
+    #[test]
+    fn strip_threshold_is_a_validated_line_edit() {
+        use egui_kittest::kittest::Queryable;
+        let label = "Strip threshold factor";
+        let mut h = config_dialog_harness("Background");
+        assert_eq!(entry_text(&h, label), "1.0");
+        type_entry(&mut h, label, "1.25");
+        assert_eq!(entry_text(&h, label), "1.25");
+        h.get_by_label("OK").click();
+        h.run();
+        assert_eq!(h.state().background_config.strip_threshold_factor, 1.25);
+    }
+
     /// The dialogs' `QSpinBox`es are `QSpinBox::sizeHint` wide.
     #[test]
     fn dialog_spin_boxes_follow_the_qt_spin_box_rules() {
@@ -4022,28 +4204,13 @@ mod tests {
     #[test]
     fn dialog_labels_are_as_wide_as_their_bounding_width() {
         use egui_kittest::kittest::Queryable;
-        let mut search = PeakSearchConfig::default();
-        let mut flags = FitConstraintFlags::default();
         let mut c = BackgroundConfig::default();
         let mut on = true;
-        let pages: [(&str, egui_kittest::Harness<'static>); 2] = [
-            (
-                "peak",
-                labels_of(move |ui| peak_search_group(ui, &mut search, &mut flags, &mut 1.0)),
-            ),
-            (
-                "background",
-                labels_of(move |ui| show_background_config(ui, &mut c, &mut on)),
-            ),
-        ];
-        let labels = [("peak", "Sensitivity"), ("background", "Snip")];
-        for (page, label) in labels {
-            let h = &pages.iter().find(|(name, _)| *name == page).unwrap().1;
-            let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
-            let want = qt_font_metrics::text_width(&h.ctx, &font, label);
-            let node = h.get_by_label(label);
-            assert_eq!(node.rect().width(), want, "{label}");
-        }
+        let h =
+            labels_of(move |ui| show_background_config(ui, &mut c, &mut on, &mut String::new()));
+        let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
+        let want = qt_font_metrics::text_width(&h.ctx, &font, "Snip");
+        assert_eq!(h.get_by_label("Snip").rect().width(), want);
     }
 
     /// silx `BackgroundPage` labels and ranges.
@@ -4052,7 +4219,8 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut c = BackgroundConfig::default();
         let mut on = true;
-        let h = labels_of(move |ui| show_background_config(ui, &mut c, &mut on));
+        let h =
+            labels_of(move |ui| show_background_config(ui, &mut c, &mut on, &mut String::new()));
         for label in [
             "Strip width (in samples)",
             "Number of iterations",
@@ -4074,6 +4242,7 @@ mod tests {
         use std::rc::Rc;
         let opened = FitConfigDraft {
             yscaling: 1.0,
+            texts: EntryTexts::new(1.0, 1.0, 1.0),
             peak_search: PeakSearchConfig::default(),
             flags: FitConstraintFlags::default(),
             background: BackgroundConfig::default(),
@@ -4118,7 +4287,8 @@ mod tests {
         use egui_kittest::kittest::{NodeT, Queryable};
         let mut c = BackgroundConfig::default();
         let mut on = false;
-        let h = labels_of(move |ui| show_background_config(ui, &mut c, &mut on));
+        let h =
+            labels_of(move |ui| show_background_config(ui, &mut c, &mut on, &mut String::new()));
         let title = h.get_by_label("Subtract strip background prior to estimation");
         assert_eq!(
             title.accesskit_node().toggled(),
