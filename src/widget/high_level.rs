@@ -1409,7 +1409,7 @@ struct ToolbarOverflow {
 const TOOLBAR_AREA_HEIGHT: f32 = 39.0;
 
 /// Where the buttons start inside that area (frame rows 4..34 on silx).
-const TOOLBAR_BUTTON_TOP: f32 = 4.0;
+pub(crate) const TOOLBAR_BUTTON_TOP: f32 = 4.0;
 
 /// That area as one shape, set into a placeholder added before the buttons.
 fn toolbar_area_shape(ui: &egui::Ui, left: f32, right: f32, top: f32) -> egui::Shape {
