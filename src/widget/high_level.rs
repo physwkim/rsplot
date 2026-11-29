@@ -13947,17 +13947,26 @@ impl Plot2D {
             self.colormap_dialog.image_geometry.scale = scale;
         }
         // The dialog's "Selection" button arms a rectangle draw (silx
-        // ColormapDialog `_selectionButtonClicked`); restore the mode after.
+        // `_handleScaleToSelectionToggled`) until it is toggled off, which
+        // restores the mode, or another mode takes over.
         let selecting_mode = PlotInteractionMode::RoiCreate(RoiDrawKind::Rect);
-        if self.colormap_dialog.selecting {
-            if self.selection_prev_mode.is_none() {
+        let drawing = self.inner.interaction_mode() == selecting_mode;
+        match (self.colormap_dialog.selecting, self.selection_prev_mode) {
+            (true, None) => {
                 self.selection_prev_mode = Some(self.inner.interaction_mode());
-            }
-            if self.inner.interaction_mode() != selecting_mode {
                 self.inner.set_interaction_mode(selecting_mode);
             }
-        } else if let Some(prev) = self.selection_prev_mode.take() {
-            self.inner.set_interaction_mode(prev);
+            (true, Some(_)) if !drawing => {
+                self.colormap_dialog.selecting = false;
+                self.selection_prev_mode = None;
+            }
+            (false, Some(prev)) => {
+                if drawing {
+                    self.inner.set_interaction_mode(prev);
+                }
+                self.selection_prev_mode = None;
+            }
+            (true, Some(_)) | (false, None) => {}
         }
         // The primary drag paints while a tool is active (silx mask-draw mode).
         if self.mask_open {
@@ -13992,9 +14001,6 @@ impl Plot2D {
             }
             self.colormap_dialog
                 .finish_selection((x, x + width, y, y + height));
-            if let Some(prev) = self.selection_prev_mode.take() {
-                self.inner.set_interaction_mode(prev);
-            }
         }
         self.show_profile(ui, &response);
         if self.mask_open && self.mask_tools.width != 0 {

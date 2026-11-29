@@ -573,10 +573,10 @@ impl ColormapDialog {
         true
     }
 
-    /// Finish the "Selection" button: untoggle; the next [`Self::ui`] scales
-    /// its source to the drawn rectangle and writes the colormap back.
+    /// A rectangle drawn with "Selection" on: the next [`Self::ui`] scales its
+    /// source to it and writes the colormap back. The button stays on, as silx
+    /// keeps drawing.
     pub fn finish_selection(&mut self, bounds: (f64, f64, f64, f64)) {
-        self.selecting = false;
         self.selection = Some(bounds);
     }
 
@@ -799,6 +799,7 @@ impl ColormapDialog {
     pub(crate) fn poll_open(&mut self) -> bool {
         if !self.open {
             self.was_open = false;
+            self.selecting = false;
             self.selection = None;
             self.host = None;
         }
