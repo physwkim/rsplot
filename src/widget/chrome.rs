@@ -1136,6 +1136,36 @@ fn draw_rotated_label(
     };
     let quad_left = (anchor.x * ppp).trunc() + across;
     let quad_bottom = (anchor.y * ppp).trunc() + (image.width / 2.0).ceil();
+    if let Some(glyphs) = &image.raster {
+        // Image row r is screen x = quad_left + r, column c screen y =
+        // quad_bottom - c.
+        let rect = Rect::from_min_max(
+            pos2(quad_left, quad_bottom - image.width),
+            pos2(quad_left + image.height, quad_bottom),
+        );
+        let rect = Rect::from_min_max(rect.min / ppp, rect.max / ppp);
+        let uv = [
+            pos2(1.0, 0.0),
+            pos2(1.0, 1.0),
+            pos2(0.0, 1.0),
+            pos2(0.0, 0.0),
+        ];
+        paint_coverage(painter, glyphs, &galley, rect, uv, color);
+        #[cfg(test)]
+        record_text(
+            painter.ctx(),
+            TextShape::new(
+                pos2(
+                    quad_left - (image.glyph_baseline * ppp - image.to_baseline),
+                    quad_bottom + image.ink_x0 * ppp - 1.0,
+                ) / ppp,
+                galley,
+                color,
+            )
+            .with_angle(-std::f32::consts::FRAC_PI_2),
+        );
+        return;
+    }
     // Galley point (gx, gy) lands on screen (pos.x + gy, pos.y - gx).
     let pos = pos2(
         quad_left - (image.glyph_baseline * ppp - image.to_baseline),
@@ -1174,6 +1204,8 @@ struct TextImage {
     /// Ink left edge and glyph baseline in the galley's own logical units.
     ink_x0: f32,
     glyph_baseline: f32,
+    /// silx's hinted raster of the text; `None` for a character it cannot set.
+    raster: Option<std::sync::Arc<plot_font::GlyphImage>>,
 }
 
 impl TextImage {
@@ -1217,14 +1249,66 @@ impl TextImage {
             width: ((ink_x1 - ink_x0) * ppp + 1e-3).round() + 2.0,
             ink_x: 1.0,
         });
+        let glyphs = plot_font::glyph_image(
+            raster,
+            galley.text(),
+            em,
+            crate::core::items::dots_per_inch(),
+        );
+        let (width, height, ink_x) = glyphs.as_ref().map_or(
+            (
+                columns.width,
+                (rows.bottom - 1e-3).ceil() + 1.0,
+                columns.ink_x,
+            ),
+            |g| (g.width as f32, g.height as f32, g.ink_x as f32),
+        );
         Some(Self {
-            width: columns.width,
-            ink_x: columns.ink_x,
-            height: (rows.bottom - 1e-3).ceil() + 1.0,
+            width,
+            ink_x,
+            height,
             to_baseline,
             ink_x0,
             glyph_baseline,
+            raster: glyphs,
         })
+    }
+
+    /// Draw the text with the image's top-left, inset by `pad` device pixels,
+    /// at `quad_min` (logical): silx's hinted coverage as a texture, or the
+    /// galley where the font lacks a character.
+    fn paint(
+        &self,
+        painter: &Painter,
+        quad_min: Pos2,
+        pad: f32,
+        galley: std::sync::Arc<egui::Galley>,
+        color: Color32,
+    ) {
+        let ppp = painter.ctx().pixels_per_point();
+        match &self.raster {
+            Some(image) => {
+                let rect = Rect::from_min_size(
+                    quad_min + egui::Vec2::splat(pad / ppp),
+                    vec2(self.width, self.height) / ppp,
+                );
+                let uv = [
+                    pos2(0.0, 0.0),
+                    pos2(1.0, 0.0),
+                    pos2(1.0, 1.0),
+                    pos2(0.0, 1.0),
+                ];
+                paint_coverage(painter, image, &galley, rect, uv, color);
+                #[cfg(test)]
+                record_text(
+                    painter.ctx(),
+                    TextShape::new(self.galley_origin(quad_min, pad, ppp), galley, color),
+                );
+            }
+            None => {
+                painter.galley(self.galley_origin(quad_min, pad, ppp), galley, color);
+            }
+        }
     }
 
     /// Where the galley is drawn so the image's top-left, inset by `pad`
@@ -1270,7 +1354,92 @@ fn gl_text(
         ((anchor.x * ppp).trunc() + left) / ppp,
         ((anchor.y * ppp).trunc() + top) / ppp,
     );
-    painter.galley(image.galley_origin(quad_min, 0.0, ppp), galley, color);
+    image.paint(painter, quad_min, 0.0, galley, color);
+}
+
+/// The text a pass painted as textures, as the shape the galley path would
+/// have drawn, for tests to read where the ink landed.
+#[cfg(test)]
+fn record_text(ctx: &egui::Context, shape: TextShape) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        let log = d.get_temp_mut_or_default::<(u64, Vec<TextShape>)>(egui::Id::new("painted-text"));
+        if log.0 != pass {
+            *log = (pass, Vec::new());
+        }
+        log.1.push(shape);
+    });
+}
+
+/// The texts the last pass of `ctx` painted as textures.
+#[cfg(test)]
+pub(crate) fn painted_texts(ctx: &egui::Context) -> Vec<TextShape> {
+    ctx.data(|d| {
+        d.get_temp::<(u64, Vec<TextShape>)>(egui::Id::new("painted-text"))
+            .map(|l| l.1)
+            .unwrap_or_default()
+    })
+}
+
+/// `image` as a texture over `rect`, its corners (top-left, top-right,
+/// bottom-right, bottom-left of the screen quad) at `uv`, tinted by `color`.
+/// The textures are kept per text in the context; the cache is dropped when it
+/// outgrows a few hundred labels.
+fn paint_coverage(
+    painter: &Painter,
+    image: &plot_font::GlyphImage,
+    galley: &egui::Galley,
+    rect: Rect,
+    uv: [Pos2; 4],
+    color: Color32,
+) {
+    use std::collections::HashMap;
+    use std::hash::{Hash, Hasher};
+    type Cache = HashMap<u64, egui::TextureHandle>;
+    let ctx = painter.ctx();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    galley.text().hash(&mut hasher);
+    (image.width, image.height, image.coverage.len()).hash(&mut hasher);
+    image.coverage.hash(&mut hasher);
+    let key = hasher.finish();
+    let cache_id = egui::Id::new("rsplot-plot-text-textures");
+    let cached = ctx.data(|d| {
+        d.get_temp::<Cache>(cache_id)
+            .and_then(|c| c.get(&key).cloned())
+    });
+    let texture = cached.unwrap_or_else(|| {
+        let pixels = image
+            .coverage
+            .iter()
+            .map(|&a| Color32::from_white_alpha(a))
+            .collect();
+        let handle = ctx.load_texture(
+            "plot-text",
+            egui::ColorImage::new([image.width, image.height], pixels),
+            egui::TextureOptions::NEAREST,
+        );
+        ctx.data_mut(|d| {
+            let cache = d.get_temp_mut_or_default::<Cache>(cache_id);
+            if cache.len() > 512 {
+                cache.clear();
+            }
+            cache.insert(key, handle.clone());
+        });
+        handle
+    });
+    let texture = texture.id();
+    let mut mesh = egui::Mesh::with_texture(texture);
+    let corners = [
+        rect.left_top(),
+        rect.right_top(),
+        rect.right_bottom(),
+        rect.left_bottom(),
+    ];
+    for (pos, uv) in corners.into_iter().zip(uv) {
+        mesh.vertices.push(egui::epaint::Vertex { pos, uv, color });
+    }
+    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 /// Lay out `text` on one line, elided with '…' so it never exceeds `max_w` —
@@ -2036,11 +2205,7 @@ fn draw_marker_label(painter: &Painter, label: &MarkerLabel<'_>, pixel_padding: 
     if let Some(bg) = bg {
         painter.rect_filled(quad_rect, egui::CornerRadius::same(2), bg);
     }
-    painter.galley(
-        image.galley_origin(quad_rect.min, pad_dev, ppp),
-        galley,
-        color,
-    );
+    image.paint(painter, quad_rect.min, pad_dev, galley, color);
 }
 
 /// Matplotlib's default dpi: the size of a point in `BackendMatplotlib`.
@@ -3002,7 +3167,7 @@ mod tests {
     #[test]
     fn marker_label_font_is_ten_points() {
         let ctx = egui::Context::default();
-        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
             draw_marker_label(
                 ui.painter(),
                 &MarkerLabel {
@@ -3016,13 +3181,9 @@ mod tests {
                 (0.0, 0.0),
             );
         });
-        let size = out
-            .shapes
-            .iter()
-            .find_map(|s| match &s.shape {
-                egui::epaint::Shape::Text(t) => Some(t.galley.job.sections[0].format.font_id.size),
-                _ => None,
-            })
+        let size = painted_texts(&ctx)
+            .first()
+            .map(|t| t.galley.job.sections[0].format.font_id.size)
             .expect("label text drawn");
         assert_eq!(size, points_to_px(10.0));
     }
@@ -3032,7 +3193,7 @@ mod tests {
     #[test]
     fn marker_label_uses_the_marker_font() {
         let ctx = egui::Context::default();
-        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
             draw_marker_label(
                 ui.painter(),
                 &MarkerLabel {
@@ -3050,13 +3211,9 @@ mod tests {
                 (0.0, 0.0),
             );
         });
-        let format = out
-            .shapes
-            .iter()
-            .find_map(|s| match &s.shape {
-                egui::epaint::Shape::Text(t) => Some(t.galley.job.sections[0].format.clone()),
-                _ => None,
-            })
+        let format = painted_texts(&ctx)
+            .first()
+            .map(|t| t.galley.job.sections[0].format.clone())
             .expect("label text drawn");
         assert_eq!(format.font_id.size, points_to_px(18.0));
         assert_eq!(format.font_id.family, egui::FontFamily::Monospace);
@@ -3067,9 +3224,8 @@ mod tests {
     /// after the font family is active (egui applies `add_font` next pass).
     fn plot_texts() -> Vec<std::sync::Arc<egui::Galley>> {
         let ctx = egui::Context::default();
-        let mut shapes = Vec::new();
         for _ in 0..2 {
-            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
                 let area = Rect::from_min_max(pos2(60.0, 40.0), pos2(460.0, 320.0));
                 let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
                 let style = Style::new(Color32::WHITE, Color32::from_gray(27), None);
@@ -3106,14 +3262,10 @@ mod tests {
                     (0.0, 0.0),
                 );
             });
-            shapes = out.shapes;
         }
-        let texts: Vec<_> = shapes
+        let texts: Vec<_> = painted_texts(&ctx)
             .iter()
-            .filter_map(|s| match &s.shape {
-                egui::epaint::Shape::Text(t) => Some(t.galley.clone()),
-                _ => None,
-            })
+            .map(|t| t.galley.clone())
             .collect();
         assert!(texts.len() >= 10, "{} texts", texts.len());
         texts
@@ -3133,29 +3285,20 @@ mod tests {
             y: None,
             y2: None,
         };
-        let mut shapes = Vec::new();
         for _ in 0..2 {
             // The bundled font registers on the first pass.
-            shapes = ctx
-                .run_headless(egui::RawInput::default(), |ui| {
-                    draw_labels(
-                        ui.painter(),
-                        area.expand(60.0),
-                        area,
-                        &labels,
-                        false,
-                        &style,
-                    );
-                })
-                .shapes;
+            let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+                draw_labels(
+                    ui.painter(),
+                    area.expand(60.0),
+                    area,
+                    &labels,
+                    false,
+                    &style,
+                );
+            });
         }
-        let t = shapes
-            .into_iter()
-            .find_map(|s| match s.shape {
-                egui::epaint::Shape::Text(t) => Some(t),
-                _ => None,
-            })
-            .unwrap();
+        let t = painted_texts(&ctx).into_iter().next().unwrap();
         let (ink, _) = ink_box(&t);
         assert_eq!(ink.bottom(), area.top() - 1.0 - 5.0 - 1.0);
         let (quad_left, quad_right) = quad_span(&t, Raster::Plain);
@@ -3280,7 +3423,7 @@ mod tests {
                 .entry(raw.viewport_id)
                 .or_default()
                 .native_pixels_per_point = Some(ppp);
-            let out = ctx.run_headless(raw, |ui| {
+            let _ = ctx.run_headless(raw, |ui| {
                 draw_markers(ui.painter(), &t, None, std::slice::from_ref(&marker));
             });
             let at = snap_pos(t.data_to_pixel(5.0, 5.0), ppp);
@@ -3298,26 +3441,18 @@ mod tests {
             .round();
             let want_baseline = at.y + (3.0 + 4.0 * ppp + to_baseline) / ppp;
             let want_x = at.x + (3.0 + 4.0 * ppp + 1.0) / ppp;
-            let mut texts = 0;
-            for s in &out.shapes {
-                match &s.shape {
-                    egui::epaint::Shape::Text(tx) => {
-                        texts += 1;
-                        let (ink, baseline) = ink_box(tx);
-                        assert!(
-                            (ink.left() - want_x).abs() < 1e-3,
-                            "ppp {ppp}: x {}",
-                            ink.left()
-                        );
-                        assert!(
-                            (baseline - want_baseline).abs() < 1e-3,
-                            "ppp {ppp}: baseline {baseline} vs {want_baseline}"
-                        );
-                    }
-                    other => panic!("non-text shape {other:?}"),
-                }
-            }
-            assert_eq!(texts, 1);
+            let texts = painted_texts(&ctx);
+            assert_eq!(texts.len(), 1);
+            let (ink, baseline) = ink_box(&texts[0]);
+            assert!(
+                (ink.left() - want_x).abs() < 1e-3,
+                "ppp {ppp}: x {}",
+                ink.left()
+            );
+            assert!(
+                (baseline - want_baseline).abs() < 1e-3,
+                "ppp {ppp}: baseline {baseline} vs {want_baseline}"
+            );
         }
     }
 
@@ -3330,16 +3465,12 @@ mod tests {
         let t = Transform::new(0.0, 10.0, 0.0, 10.0, area);
         let marker = Marker::vline(5.0).with_text("\n\nMax\n");
         let ctx = egui::Context::default();
-        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
             draw_markers(ui.painter(), &t, None, std::slice::from_ref(&marker));
         });
-        let texts: Vec<String> = out
-            .shapes
+        let texts: Vec<String> = painted_texts(&ctx)
             .iter()
-            .filter_map(|s| match &s.shape {
-                egui::epaint::Shape::Text(tx) => Some(tx.galley.text().to_owned()),
-                _ => None,
-            })
+            .map(|tx| tx.galley.text().to_owned())
             .collect();
         assert_eq!(texts, ["Max"]);
     }
@@ -3371,6 +3502,7 @@ mod tests {
                 &Style::new(Color32::WHITE, Color32::from_gray(27), None),
             );
         });
+        // The Agg marker text is laid out by egui, not rasterised as silx's GL text.
         let mut texts = Vec::new();
         let mut columns = Vec::new();
         for s in &out.shapes {
@@ -3448,16 +3580,10 @@ mod tests {
                 draw(ui.painter(), &t, &style)
             });
             // The bundled font registers on the first pass.
-            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
                 draw(ui.painter(), &t, &style)
             });
-            out.shapes
-                .into_iter()
-                .filter_map(|s| match s.shape {
-                    egui::epaint::Shape::Text(t) => Some(t),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
+            painted_texts(&ctx)
         };
         let em = plot_font::text_px();
         let to_baseline =
@@ -4000,11 +4126,12 @@ mod tests {
                 .iter()
                 .any(|s| matches!(&s.shape, egui::epaint::Shape::Rect(r) if r.fill == tint))
         );
-        assert!(out.shapes.iter().any(|s| matches!(
-            &s.shape,
-            egui::epaint::Shape::Text(t) if t.override_text_color == Some(Color32::BLACK)
-                || t.fallback_color == Color32::BLACK
-        )));
+        assert!(
+            painted_texts(&ctx)
+                .iter()
+                .any(|t| t.override_text_color == Some(Color32::BLACK)
+                    || t.fallback_color == Color32::BLACK)
+        );
     }
 
     #[test]
@@ -4030,13 +4157,9 @@ mod tests {
         });
         // Bottom-left corner of the rectangle on screen.
         let (cx, cy) = (60.0 + 0.2 * 400.0, 320.0 - 0.2 * 300.0);
-        let text = out
-            .shapes
-            .iter()
-            .find_map(|s| match &s.shape {
-                egui::epaint::Shape::Text(t) => Some(t.pos),
-                _ => None,
-            })
+        let text = painted_texts(&ctx)
+            .first()
+            .map(|t| t.pos)
             .expect("label text");
         assert!(
             text.x >= cx + 3.0 && text.y >= cy + 3.0,
@@ -4885,7 +5008,7 @@ mod tests {
     fn the_rotated_label_is_silxs_rotated_quad() {
         crate::core::items::set_dots_per_inch(101.6);
         let ctx = egui::Context::default();
-        let mut shape = None;
+        let mut quad = None;
         for _ in 0..3 {
             let out = ctx.run_headless(egui::RawInput::default(), |ui| {
                 let font = plot_font::font_id(ui.ctx(), plot_font::text_px());
@@ -4899,13 +5022,23 @@ mod tests {
                     400.0,
                 );
             });
-            shape = out.shapes.into_iter().find_map(|s| match s.shape {
-                egui::epaint::Shape::Text(t) => Some(t),
+            quad = out.shapes.into_iter().find_map(|s| match s.shape {
+                egui::epaint::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => {
+                    Some(m)
+                }
                 _ => None,
             });
         }
+        let texts = painted_texts(&ctx);
         crate::core::items::set_dots_per_inch(96.0);
-        let t = shape.expect("a text shape");
+        let quad = quad.expect("a text quad");
+        let xs = quad.vertices.iter().map(|v| v.pos.x);
+        let ys = quad.vertices.iter().map(|v| v.pos.y);
+        assert_eq!(xs.clone().fold(f32::MAX, f32::min), 6.0);
+        assert_eq!(xs.fold(f32::MIN, f32::max), 21.0);
+        assert_eq!(ys.clone().fold(f32::MAX, f32::min), 202.0);
+        assert_eq!(ys.fold(f32::MIN, f32::max), 239.0);
+        let t = &texts[0];
         let g = t.galley.rows[0]
             .row
             .glyphs
