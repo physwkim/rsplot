@@ -224,11 +224,13 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
     ui.painter().add(egui::Shape::mesh(gradient));
     ui.painter()
         .rect_stroke(rect, top_round, outline, egui::StrokeKind::Inside);
-    ui.painter().galley(
-        rect.center() - galley.size() / 2.0,
-        galley,
-        ui.visuals().text_color(),
+    // `SE_TabBarTabText` is the tab less 6 px above and below.
+    let text_pos = egui::pos2(
+        rect.center().x - galley.size().x / 2.0,
+        rect.top() + 6.0 + qt_font_metrics::galley_shift(ui.ctx(), &font),
     );
+    ui.painter()
+        .galley(text_pos, galley, ui.visuals().text_color());
     let pane = egui::Frame::new()
         .stroke(outline)
         .inner_margin(egui::Margin {
@@ -3212,6 +3214,32 @@ mod tests {
             .map(|y| img.get_pixel(x, y)[0])
             .collect();
         assert!(!column.contains(&171), "{column:?}");
+    }
+
+    /// Qt centres the tab text between `PM_TabBarTabVSpace`'s 6 px margins
+    /// (`qcommonstyle.cpp:1206`) of a tab its font height plus 12 tall: the
+    /// text line starts 6 px below the tab's top.
+    #[test]
+    fn the_fit_tab_text_line_starts_six_pixels_down() {
+        use egui_kittest::kittest::Queryable;
+        let shift = std::rc::Rc::new(std::cell::Cell::new(0.0));
+        let seen = shift.clone();
+        let h = row_harness(move |ui| {
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            seen.set(qt_font_metrics::galley_shift(ui.ctx(), &font));
+            parameters_tab(ui, "Fit", |ui| ui.add_space(20.0));
+        });
+        let top = h.get_by_label("Fit").rect().min.y;
+        let text_y = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Fit" => Some(t.pos.y),
+                _ => None,
+            })
+            .expect("tab text");
+        assert_eq!(text_y - top, 6.0 + shift.get());
     }
 
     /// silx's `FitConfigWidget` grid spaces its rows 6 px (Fusion layout
