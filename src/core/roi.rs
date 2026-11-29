@@ -9,6 +9,7 @@
 use egui::{Color32, Pos2, Rect};
 
 use crate::core::items::LineStyle;
+use crate::core::marker::{PICK_OFFSET_PX, picks_point};
 use crate::core::shape::DrawSeq;
 use crate::core::transform::Transform;
 
@@ -18,24 +19,12 @@ pub const DEFAULT_ROI_COLOR: Color32 = Color32::RED;
 /// silx `RegionOfInterest._DEFAULT_LINEWIDTH` (`items/_roi_base.py:245`).
 pub const DEFAULT_ROI_LINE_WIDTH: f32 = 1.0;
 
-/// silx `BackendOpenGL._PICK_OFFSET`: how far in logical px from a line marker
-/// the cursor still picks it.
-const RANGE_PICK_PX: f32 = 3.0;
-
-/// The first of a range ROI's `lines` (front to back) within [`RANGE_PICK_PX`]
+/// The first of a range ROI's `lines` (front to back) within [`PICK_OFFSET_PX`]
 /// of `cursor_px`, the cursor coordinate along the range axis.
-fn range_line_at(
-    t: &Transform,
-    cursor: Pos2,
-    cursor_px: f32,
-    lines: [(RoiEdge, f32); 3],
-) -> Option<RoiEdge> {
-    if !t.area.contains(cursor) {
-        return None;
-    }
+fn range_line_at(cursor_px: f32, lines: [(RoiEdge, f32); 3]) -> Option<RoiEdge> {
     lines
         .into_iter()
-        .find(|&(_, px)| (cursor_px - px).abs() <= RANGE_PICK_PX)
+        .find(|&(_, px)| (cursor_px - px).abs() <= PICK_OFFSET_PX)
         .map(|(edge, _)| edge)
 }
 
@@ -462,13 +451,17 @@ impl Roi {
             .collect()
     }
 
-    /// The edge under `cursor` (screen pixels) within `grab_px`, or `None`.
-    /// When several edges are in range, the perpendicularly-closest one wins.
+    /// The edge under `cursor` (screen pixels), or `None`: silx picks a handle
+    /// or line marker within [`PICK_OFFSET_PX`] of it along each axis, and
+    /// nothing outside the data area. When several edges are in range, the
+    /// closest one wins.
     ///
-    /// The two ranges are line markers (silx `HorizontalRangeROI`): they ignore
-    /// `grab_px`, are picked within `RANGE_PICK_PX` of a line inside the plot
-    /// area, and the frontmost line wins (max, then min, then centre).
-    pub fn edge_at(&self, t: &Transform, cursor: Pos2, grab_px: f32) -> Option<RoiEdge> {
+    /// The two ranges are line markers (silx `HorizontalRangeROI`): the
+    /// frontmost line wins (max, then min, then centre).
+    pub fn edge_at(&self, t: &Transform, cursor: Pos2) -> Option<RoiEdge> {
+        if !t.area.contains(cursor) {
+            return None;
+        }
         match self {
             Roi::Point { .. }
             | Roi::Line { .. }
@@ -484,7 +477,7 @@ impl Roi {
                         && let Some(p) = self.vertex_pixel(t, n)
                     {
                         let dist = cursor.distance(p);
-                        if dist <= grab_px && best.is_none_or(|(_, d)| dist < d) {
+                        if picks_point(cursor, p) && best.is_none_or(|(_, d)| dist < d) {
                             best = Some((edge, dist));
                         }
                     }
@@ -494,8 +487,6 @@ impl Roi {
             Roi::VRange { x: (a, b) } => {
                 let px = |v: f64| t.data_to_pixel(v, t.y.min).x;
                 range_line_at(
-                    t,
-                    cursor,
                     cursor.x,
                     [
                         (RoiEdge::Right, px(*b)),
@@ -507,8 +498,6 @@ impl Roi {
             Roi::HRange { y: (a, b) } => {
                 let py = |v: f64| t.data_to_pixel(t.x.min, v).y;
                 range_line_at(
-                    t,
-                    cursor,
                     cursor.y,
                     [
                         (RoiEdge::Top, py(*b)),
@@ -596,7 +585,8 @@ impl Roi {
                 for edge in self.edges() {
                     if let Some(corner) = corner_pos(edge) {
                         let dist = cursor.distance(corner);
-                        if dist <= grab_px && best_corner.is_none_or(|(_, d)| dist < d) {
+                        if picks_point(cursor, corner) && best_corner.is_none_or(|(_, d)| dist < d)
+                        {
                             best_corner = Some((edge, dist));
                         }
                     }
@@ -611,7 +601,8 @@ impl Roi {
                     let dist = match edge {
                         // Vertical edges: cursor must be within the y span.
                         RoiEdge::Left | RoiEdge::Right => {
-                            if cursor.y < y_lo - grab_px || cursor.y > y_hi + grab_px {
+                            if cursor.y < y_lo - PICK_OFFSET_PX || cursor.y > y_hi + PICK_OFFSET_PX
+                            {
                                 continue;
                             }
                             let ex = if edge == RoiEdge::Left { lx } else { rx };
@@ -622,7 +613,8 @@ impl Roi {
                         }
                         // Horizontal edges: cursor must be within the x span.
                         RoiEdge::Bottom | RoiEdge::Top => {
-                            if cursor.x < x_lo - grab_px || cursor.x > x_hi + grab_px {
+                            if cursor.x < x_lo - PICK_OFFSET_PX || cursor.x > x_hi + PICK_OFFSET_PX
+                            {
                                 continue;
                             }
                             let ey = if edge == RoiEdge::Top { ty } else { by };
@@ -634,7 +626,7 @@ impl Roi {
                         // Corners handled above; vertices do not apply here.
                         _ => continue,
                     };
-                    if dist <= grab_px && best.is_none_or(|(_, d)| dist < d) {
+                    if dist <= PICK_OFFSET_PX && best.is_none_or(|(_, d)| dist < d) {
                         best = Some((edge, dist));
                     }
                 }
@@ -1650,8 +1642,8 @@ impl ManagedRoi {
     /// [`Roi::edge_at`] restricted to the handles [`Self::handles`] shows: in
     /// `ArcTranslation` only the mid handle (`Vertex(0)`) is grabbable.
     #[must_use]
-    pub fn edge_at(&self, t: &Transform, cursor: Pos2, grab_px: f32) -> Option<RoiEdge> {
-        let edge = self.roi.edge_at(t, cursor, grab_px)?;
+    pub fn edge_at(&self, t: &Transform, cursor: Pos2) -> Option<RoiEdge> {
+        let edge = self.roi.edge_at(t, cursor)?;
         if self.arc_move_mode() && edge != RoiEdge::Vertex(0) {
             return None;
         }
@@ -2035,22 +2027,13 @@ mod tests {
         // data y=3 -> screen 30; data y=7 -> screen 70. data x=2 -> 20, 8 -> 80.
         // So screen-top-left (20,30) is data (x.min, y.min) = BottomLeft;
         // screen-bottom-left (20,70) is data (x.min, y.max) = TopLeft.
+        assert_eq!(roi.edge_at(&t, pos2(20.0, 30.0)), Some(RoiEdge::BottomLeft));
+        assert_eq!(roi.edge_at(&t, pos2(20.0, 70.0)), Some(RoiEdge::TopLeft));
         assert_eq!(
-            roi.edge_at(&t, pos2(20.0, 30.0), 4.0),
-            Some(RoiEdge::BottomLeft)
-        );
-        assert_eq!(
-            roi.edge_at(&t, pos2(20.0, 70.0), 4.0),
-            Some(RoiEdge::TopLeft)
-        );
-        assert_eq!(
-            roi.edge_at(&t, pos2(80.0, 30.0), 4.0),
+            roi.edge_at(&t, pos2(80.0, 30.0)),
             Some(RoiEdge::BottomRight)
         );
-        assert_eq!(
-            roi.edge_at(&t, pos2(80.0, 70.0), 4.0),
-            Some(RoiEdge::TopRight)
-        );
+        assert_eq!(roi.edge_at(&t, pos2(80.0, 70.0)), Some(RoiEdge::TopRight));
     }
 
     #[test]
@@ -2067,7 +2050,7 @@ mod tests {
         // screen 70 (bottom). So the visual bottom-left handle @ (20,70) is data
         // (x.min=2, y.max=7) = TopLeft.
         let grab = pos2(20.0, 70.0);
-        let edge = roi.edge_at(&t, grab, 4.0).expect("corner grabbed");
+        let edge = roi.edge_at(&t, grab).expect("corner grabbed");
         assert_eq!(edge, RoiEdge::TopLeft);
         // Drag it to screen (10, 90) = data (1, 9): x.min -> 1, y.max -> 9, with
         // y.min (3) untouched. The grabbed corner tracks the cursor; no collapse.
@@ -2094,11 +2077,8 @@ mod tests {
             y: (3.0, 7.0),
         };
         let t = t_inv();
-        assert_eq!(
-            roi.edge_at(&t, pos2(50.0, 30.0), 4.0),
-            Some(RoiEdge::Bottom)
-        );
-        assert_eq!(roi.edge_at(&t, pos2(50.0, 70.0), 4.0), Some(RoiEdge::Top));
+        assert_eq!(roi.edge_at(&t, pos2(50.0, 30.0)), Some(RoiEdge::Bottom));
+        assert_eq!(roi.edge_at(&t, pos2(50.0, 70.0)), Some(RoiEdge::Top));
         // Dragging the screen-top edge (data Bottom = y.min) up to screen y=10
         // (data y=1) moves y.min, so the visual top edge tracks the cursor.
         let mut moved = roi.clone();
@@ -2124,7 +2104,7 @@ mod tests {
         let t = t_inv();
         // Perimeter handle at data (center.x + r, center.y) = (7, 5).
         let handle = t.data_to_pixel(7.0, 5.0);
-        assert_eq!(circ.edge_at(&t, handle, 6.0), Some(RoiEdge::Vertex(1)));
+        assert_eq!(circ.edge_at(&t, handle), Some(RoiEdge::Vertex(1)));
         // Drag it out to data x=8: radius becomes 3.
         circ.move_edge(
             RoiEdge::Vertex(1),
@@ -2158,14 +2138,11 @@ mod tests {
             y: (3.0, 7.0),
         };
         // Near the left edge (x≈20px), mid-height.
-        assert_eq!(
-            roi.edge_at(&t(), pos2(21.0, 50.0), 4.0),
-            Some(RoiEdge::Left)
-        );
+        assert_eq!(roi.edge_at(&t(), pos2(21.0, 50.0)), Some(RoiEdge::Left));
         // Near the top edge (screen y≈30px).
-        assert_eq!(roi.edge_at(&t(), pos2(50.0, 31.0), 4.0), Some(RoiEdge::Top));
+        assert_eq!(roi.edge_at(&t(), pos2(50.0, 31.0)), Some(RoiEdge::Top));
         // Far from any edge -> None.
-        assert_eq!(roi.edge_at(&t(), pos2(50.0, 50.0), 4.0), None);
+        assert_eq!(roi.edge_at(&t(), pos2(50.0, 50.0)), None);
     }
 
     #[test]
@@ -2177,28 +2154,19 @@ mod tests {
         // Screen corners: TL(20,30) TR(80,30) BL(20,70) BR(80,70).
         // A cursor a pixel inside each corner is also within grab range of the
         // two adjoining edges, so the corner must win.
+        assert_eq!(roi.edge_at(&t(), pos2(21.0, 31.0)), Some(RoiEdge::TopLeft));
+        assert_eq!(roi.edge_at(&t(), pos2(79.0, 31.0)), Some(RoiEdge::TopRight));
         assert_eq!(
-            roi.edge_at(&t(), pos2(21.0, 31.0), 4.0),
-            Some(RoiEdge::TopLeft)
-        );
-        assert_eq!(
-            roi.edge_at(&t(), pos2(79.0, 31.0), 4.0),
-            Some(RoiEdge::TopRight)
-        );
-        assert_eq!(
-            roi.edge_at(&t(), pos2(21.0, 69.0), 4.0),
+            roi.edge_at(&t(), pos2(21.0, 69.0)),
             Some(RoiEdge::BottomLeft)
         );
         assert_eq!(
-            roi.edge_at(&t(), pos2(79.0, 69.0), 4.0),
+            roi.edge_at(&t(), pos2(79.0, 69.0)),
             Some(RoiEdge::BottomRight)
         );
         // Mid-edge probes (far from every corner) still resolve to the edge.
-        assert_eq!(
-            roi.edge_at(&t(), pos2(21.0, 50.0), 4.0),
-            Some(RoiEdge::Left)
-        );
-        assert_eq!(roi.edge_at(&t(), pos2(50.0, 31.0), 4.0), Some(RoiEdge::Top));
+        assert_eq!(roi.edge_at(&t(), pos2(21.0, 50.0)), Some(RoiEdge::Left));
+        assert_eq!(roi.edge_at(&t(), pos2(50.0, 31.0)), Some(RoiEdge::Top));
     }
 
     #[test]
@@ -2318,12 +2286,9 @@ mod tests {
     fn hrange_only_exposes_horizontal_edges() {
         let roi = Roi::HRange { y: (3.0, 7.0) };
         // Anywhere along the bottom band edge (full-width) grabs Bottom.
-        assert_eq!(
-            roi.edge_at(&t(), pos2(5.0, 70.0), 4.0),
-            Some(RoiEdge::Bottom)
-        );
+        assert_eq!(roi.edge_at(&t(), pos2(5.0, 70.0)), Some(RoiEdge::Bottom));
         // A vertical-edge probe finds nothing (no Left/Right on a band).
-        assert_eq!(roi.edge_at(&t(), pos2(0.0, 40.0), 4.0), None);
+        assert_eq!(roi.edge_at(&t(), pos2(0.0, 40.0)), None);
     }
 
     #[test]
@@ -2333,16 +2298,10 @@ mod tests {
         let mut roi = Roi::HLine { y: 4.0 };
         assert_eq!(roi.edges(), vec![RoiEdge::Bottom]);
         // Grab near the line at any x within grab radius.
-        assert_eq!(
-            roi.edge_at(&t(), pos2(5.0, 61.0), 4.0),
-            Some(RoiEdge::Bottom)
-        );
-        assert_eq!(
-            roi.edge_at(&t(), pos2(95.0, 59.0), 4.0),
-            Some(RoiEdge::Bottom)
-        );
+        assert_eq!(roi.edge_at(&t(), pos2(5.0, 61.0)), Some(RoiEdge::Bottom));
+        assert_eq!(roi.edge_at(&t(), pos2(95.0, 59.0)), Some(RoiEdge::Bottom));
         // Far from the line in Y -> no grab.
-        assert_eq!(roi.edge_at(&t(), pos2(50.0, 20.0), 4.0), None);
+        assert_eq!(roi.edge_at(&t(), pos2(50.0, 20.0)), None);
         // Dragging the edge sets the line's y (no normalization needed).
         roi.move_edge(RoiEdge::Bottom, (7.0, 6.5));
         assert_eq!(roi, Roi::HLine { y: 6.5 });
@@ -2356,15 +2315,9 @@ mod tests {
         // Single vertical line at x=2 -> screen x=20, full height.
         let mut roi = Roi::VLine { x: 2.0 };
         assert_eq!(roi.edges(), vec![RoiEdge::Left]);
-        assert_eq!(
-            roi.edge_at(&t(), pos2(21.0, 10.0), 4.0),
-            Some(RoiEdge::Left)
-        );
-        assert_eq!(
-            roi.edge_at(&t(), pos2(19.0, 90.0), 4.0),
-            Some(RoiEdge::Left)
-        );
-        assert_eq!(roi.edge_at(&t(), pos2(60.0, 50.0), 4.0), None);
+        assert_eq!(roi.edge_at(&t(), pos2(21.0, 10.0)), Some(RoiEdge::Left));
+        assert_eq!(roi.edge_at(&t(), pos2(19.0, 90.0)), Some(RoiEdge::Left));
+        assert_eq!(roi.edge_at(&t(), pos2(60.0, 50.0)), None);
         roi.move_edge(RoiEdge::Left, (8.0, 3.0));
         assert_eq!(roi, Roi::VLine { x: 8.0 });
         roi.translate(-1.0, 5.0);
@@ -2766,14 +2719,14 @@ mod tests {
         };
         // start is at data (2,5) → pixel (20, 50); end at (8,5) → pixel (80, 50)
         assert_eq!(
-            roi.edge_at(&t(), pos2(21.0, 50.0), 4.0),
+            roi.edge_at(&t(), pos2(21.0, 50.0)),
             Some(RoiEdge::Vertex(0))
         );
         assert_eq!(
-            roi.edge_at(&t(), pos2(79.0, 50.0), 4.0),
+            roi.edge_at(&t(), pos2(79.0, 50.0)),
             Some(RoiEdge::Vertex(1))
         );
-        assert_eq!(roi.edge_at(&t(), pos2(50.0, 50.0), 4.0), None); // mid-line, no handle
+        assert_eq!(roi.edge_at(&t(), pos2(50.0, 50.0)), None); // mid-line, no handle
     }
 
     // --- contains() boundary tests (one case per boundary) ---
@@ -3727,15 +3680,11 @@ mod tests {
         let on = |p: (f64, f64)| t.data_to_pixel(p.0, p.1);
         let mid = arc_vertex_pos(&m.roi, 0).unwrap();
         let start = arc_vertex_pos(&m.roi, 2).unwrap();
-        assert_eq!(m.edge_at(&t, on(mid), 3.0), Some(RoiEdge::Vertex(0)));
-        assert_eq!(
-            m.edge_at(&t, on(start), 3.0),
-            None,
-            "start handle is hidden"
-        );
+        assert_eq!(m.edge_at(&t, on(mid)), Some(RoiEdge::Vertex(0)));
+        assert_eq!(m.edge_at(&t, on(start)), None, "start handle is hidden");
         // The same cursor grabs the start handle outside MoveMode.
         let polar = ManagedRoi::new(sample_arc());
-        assert_eq!(polar.edge_at(&t, on(start), 3.0), Some(RoiEdge::Vertex(2)));
+        assert_eq!(polar.edge_at(&t, on(start)), Some(RoiEdge::Vertex(2)));
     }
 
     #[test]

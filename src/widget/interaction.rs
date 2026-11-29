@@ -11,7 +11,7 @@
 
 use egui::{Pos2, Rect, Vec2};
 
-use crate::core::marker::{Marker, MarkerKind};
+use crate::core::marker::{Marker, MarkerKind, picks_point};
 use crate::core::plot::EnabledAxes;
 use crate::core::roi::{HandleKind, ManagedRoi, Roi, RoiEdge, RoiHandle, RoiInteractionMode};
 use crate::core::transform::{Scale, Transform};
@@ -1802,23 +1802,20 @@ pub fn arc_three_point_handles(arc: &Roi) -> Option<[RoiHandle; 3]> {
     Some([h(start), h(mid), h(end)])
 }
 
-/// Index of the ThreePointMode control-point handle within `grab_px` of
-/// `cursor` (screen pixels), as a [`RoiEdge::Vertex`] (`0=start, 1=mid, 2=end`),
-/// or `None`. The closest handle within range wins, mirroring
+/// Index of the ThreePointMode control-point handle picked at `cursor` (screen
+/// pixels), as a [`RoiEdge::Vertex`] (`0=start, 1=mid, 2=end`), or `None`. The closest handle within range wins, mirroring
 /// [`Roi::edge_at`]'s nearest-handle rule. Pure (geometry only).
 #[must_use]
-pub fn arc_three_point_grab(
-    arc: &Roi,
-    transform: &Transform,
-    cursor: Pos2,
-    grab_px: f32,
-) -> Option<RoiEdge> {
+pub fn arc_three_point_grab(arc: &Roi, transform: &Transform, cursor: Pos2) -> Option<RoiEdge> {
+    if !transform.area.contains(cursor) {
+        return None;
+    }
     let handles = arc_three_point_handles(arc)?;
     let mut best: Option<(usize, f32)> = None;
     for (i, handle) in handles.iter().enumerate() {
         let p = transform.data_to_pixel(handle.pos[0], handle.pos[1]);
         let dist = cursor.distance(p);
-        if dist <= grab_px && best.is_none_or(|(_, d)| dist < d) {
+        if picks_point(cursor, p) && best.is_none_or(|(_, d)| dist < d) {
             best = Some((i, dist));
         }
     }
@@ -1894,8 +1891,9 @@ pub enum RoiGrab {
 
 /// Classify what an on-plot primary-drag grabs at `cursor` (screen pixels) over
 /// `rois`, mirroring silx's per-ROI hit priority: a handle wins over the body.
-/// Iterates topmost-first (last drawn = highest z); for each ROI returns
-/// [`RoiGrab::Edge`] when an edge handle is within `grab_px` of the cursor, else
+/// Iterates topmost-first (last drawn = highest z) over the ROIs `condition`
+/// accepts (silx `PlotWidget._pickTopMost`); for each ROI returns
+/// [`RoiGrab::Edge`] when [`ManagedRoi::edge_at`] picks an edge handle, else
 /// [`RoiGrab::Translate`] when the cursor's data position is inside the shape
 /// (ranges excepted: silx draws them as lines only).
 /// Returns the `(index, grab)` of the first ROI that matches, or `None`. Pure,
@@ -1904,23 +1902,23 @@ pub fn roi_grab_at(
     rois: &[ManagedRoi],
     transform: &Transform,
     cursor: Pos2,
-    grab_px: f32,
+    condition: impl Fn(&ManagedRoi) -> bool,
 ) -> Option<(usize, RoiGrab)> {
     let data = transform.pixel_to_data(cursor);
     for (i, managed) in rois.iter().enumerate().rev() {
         // silx setVisible(False) hides the ROI's plot items and their handles
         // (_roi_base.py:479-489, handle visibility at :824) — a hidden ROI is
         // neither grabbable nor translatable.
-        if !managed.visible {
+        if !managed.visible || !condition(managed) {
             continue;
         }
         let roi = &managed.roi;
         // ThreePointMode Arc: only the three control-point handles are grabbable
         // (not the polar handles). PolarMode and every other ROI use `edge_at`.
         let edge = if arc_is_three_point(managed) {
-            arc_three_point_grab(roi, transform, cursor, grab_px)
+            arc_three_point_grab(roi, transform, cursor)
         } else {
-            managed.edge_at(transform, cursor, grab_px)
+            managed.edge_at(transform, cursor)
         };
         if let Some(edge) = edge {
             return Some((i, RoiGrab::Edge(edge)));
@@ -4196,16 +4194,16 @@ mod tests {
         })];
         // Near the left edge -> Edge(Left).
         assert_eq!(
-            roi_grab_at(&rois, &t, pos2(21.0, 50.0), 4.0),
+            roi_grab_at(&rois, &t, pos2(21.0, 50.0), |_| true),
             Some((0, RoiGrab::Edge(RoiEdge::Left)))
         );
         // Inside the body, away from any edge -> Translate.
         assert_eq!(
-            roi_grab_at(&rois, &t, pos2(50.0, 50.0), 4.0),
+            roi_grab_at(&rois, &t, pos2(50.0, 50.0), |_| true),
             Some((0, RoiGrab::Translate))
         );
         // Fully outside the shape -> None.
-        assert_eq!(roi_grab_at(&rois, &t, pos2(95.0, 95.0), 4.0), None);
+        assert_eq!(roi_grab_at(&rois, &t, pos2(95.0, 95.0), |_| true), None);
     }
 
     #[test]
@@ -4225,7 +4223,7 @@ mod tests {
         ];
         // Cursor at data (5,5) -> pixel (50,50): inside both, away from edges.
         assert_eq!(
-            roi_grab_at(&rois, &t, pos2(50.0, 50.0), 4.0),
+            roi_grab_at(&rois, &t, pos2(50.0, 50.0), |_| true),
             Some((1, RoiGrab::Translate))
         );
     }
@@ -4248,18 +4246,18 @@ mod tests {
         ];
         rois[1].visible = false;
         assert_eq!(
-            roi_grab_at(&rois, &t, pos2(50.0, 50.0), 4.0),
+            roi_grab_at(&rois, &t, pos2(50.0, 50.0), |_| true),
             Some((0, RoiGrab::Translate))
         );
         // Near the hidden rect's left edge (data x=2 -> px 20): no edge grab.
         assert_eq!(
-            roi_grab_at(&rois, &t, pos2(21.0, 50.0), 4.0),
+            roi_grab_at(&rois, &t, pos2(21.0, 50.0), |_| true),
             Some((0, RoiGrab::Translate)),
             "a hidden ROI's handles must not grab"
         );
         // Hide both: nothing grabs anywhere.
         rois[0].visible = false;
-        assert_eq!(roi_grab_at(&rois, &t, pos2(50.0, 50.0), 4.0), None);
+        assert_eq!(roi_grab_at(&rois, &t, pos2(50.0, 50.0), |_| true), None);
     }
 
     // --- Arc ThreePointMode vs PolarMode handle dispatch (rows 1180/1184) ---
@@ -4324,7 +4322,7 @@ mod tests {
         // Mid control point at data (5,7) -> pixel (50,30).
         let tp = vec![managed_arc(RoiInteractionMode::ArcThreePoint)];
         assert_eq!(
-            roi_grab_at(&tp, &t, pos2(50.0, 30.0), 4.0),
+            roi_grab_at(&tp, &t, pos2(50.0, 30.0), |_| true),
             Some((0, RoiGrab::Edge(RoiEdge::Vertex(1)))),
             "ThreePointMode grabs the mid control point"
         );
@@ -4332,14 +4330,14 @@ mod tests {
         // pixel (50,20) is NOT a ThreePoint handle: the cursor falls through to
         // a body translate.
         assert_eq!(
-            roi_grab_at(&tp, &t, pos2(50.0, 20.0), 4.0),
+            roi_grab_at(&tp, &t, pos2(50.0, 20.0), |_| true),
             Some((0, RoiGrab::Translate)),
             "ThreePointMode does not expose the polar weight handle"
         );
         // PolarMode grabs the weight handle at that same pixel.
         let polar = vec![managed_arc(RoiInteractionMode::ArcPolar)];
         assert_eq!(
-            roi_grab_at(&polar, &t, pos2(50.0, 20.0), 4.0),
+            roi_grab_at(&polar, &t, pos2(50.0, 20.0), |_| true),
             Some((0, RoiGrab::Edge(RoiEdge::Vertex(1)))),
             "PolarMode grabs the polar weight handle"
         );
