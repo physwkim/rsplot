@@ -9896,8 +9896,10 @@ impl PlotWidget {
         // silx `ColorBarWidget._defaultColormapChanged`: the bar follows the
         // default only while no image and no scatter is active.
         if self.active.image.is_none() && self.active.scatter.is_none() {
+            // With no item the bar resolves over no data (silx
+            // `getColormapRange(None)`, ColorBar.py:410).
             self.backend
-                .set_colorbar_source(None, Some(colormap.clone()));
+                .set_colorbar_source(None, Some(colormap.resolved(&[])));
         }
         self.default_colormap = colormap;
     }

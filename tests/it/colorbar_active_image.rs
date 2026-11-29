@@ -217,3 +217,17 @@ fn an_rgba_active_image_does_not_fall_back_to_the_scatter() {
     assert!(p.colorbar_colormap().is_none());
     assert!(p.colorbar_is_empty());
 }
+
+#[test]
+fn a_colorbar_without_an_item_spans_the_normalization_default_range() {
+    // silx `ColorBarWidget.setColormap(default, data=None)`: autoscale bounds
+    // resolve to the normalization's `DEFAULT_RANGE` (colors.py:725-749).
+    let (_h, plot) = shown();
+    let log =
+        Colormap::autoscale(ColormapName::Gray).with_normalization(rsplot::Normalization::Log);
+    plot.borrow_mut().set_default_colormap(log);
+    let p = plot.borrow();
+    let bar = p.colorbar_colormap().unwrap();
+    assert_eq!((bar.vmin, bar.vmax), (1.0, 10.0));
+    assert!(bar.vmin_auto && bar.vmax_auto);
+}
