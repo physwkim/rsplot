@@ -1136,13 +1136,10 @@ pub struct RegularGridInfo {
 }
 
 /// Per-axis grid bounds `(begin, end)`, ordered so the first sample is nearest
-/// `begin` (silx `__getRegularGridInfo`). `(0, 0)` for an empty or all-non-finite
-/// axis.
+/// `begin` (silx `__getRegularGridInfo`). Infinite coordinates are bounds like
+/// any other; `(NaN, NaN)` when no value is a number.
 pub(crate) fn grid_axis_bounds(coord: &[f64]) -> (f64, f64) {
-    let (min, max) = min_max(coord);
-    if min.is_nan() {
-        return (0.0, 0.0);
-    }
+    let (min, max) = min_max_with_inf(coord);
     let first = coord.first().copied().unwrap_or(min);
     if (first - min) < (max - first) {
         (min, max)
@@ -1987,6 +1984,58 @@ mod tests {
         let y = [0.0, 1.0, 2.0];
         let grid = detect_regular_grid(&x, &y).expect("line detected");
         assert_eq!(grid.shape, (1, 3), "x range is inf, wider than y");
+    }
+
+    /// Expected values from silx `Scatter.__getRegularGridInfo`, whose
+    /// `min_max(x)` keeps infinities (scatter.py:430-448).
+    #[test]
+    fn regular_grid_info_keeps_infinite_coordinates() {
+        let (n, i) = (f64::NAN, f64::INFINITY);
+        let six = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
+        let rows = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        // [bounds begin x, y, end x, y, origin x, y, scale x, y]
+        let check = |x: &[f64], y: &[f64], shape: (usize, usize), want: [f64; 8]| {
+            let g = regular_grid_info(x, y, &GridParameters::default()).expect("grid");
+            assert_eq!(g.shape, shape);
+            let ((a, b), (c, d)) = g.bounds;
+            let got = [a, b, c, d, g.origin.0, g.origin.1, g.scale.0, g.scale.1];
+            assert!(
+                got.iter()
+                    .zip(want)
+                    .all(|(&g, w)| g == w || (g.is_nan() && w.is_nan())),
+                "{x:?} {y:?}: {got:?} want {want:?}"
+            );
+        };
+        check(
+            &six,
+            &[0.0, 0.0, 0.0, i, i, i],
+            (1, 6),
+            [0.0, 0.0, 5.0, i, -0.5, -i, 1.0, i],
+        );
+        check(
+            &[-i, 1.0, 2.0, -i, 1.0, 2.0],
+            &rows,
+            (2, 3),
+            [2.0, 0.0, -i, 1.0, i, -0.5, -i, 1.0],
+        );
+        check(
+            &[-i, 1.0, i, -i, 1.0, i],
+            &rows,
+            (2, 3),
+            [i, 0.0, -i, 1.0, i, -0.5, -i, 1.0],
+        );
+        check(
+            &[n, n, n],
+            &[0.0, 1.0, 2.0],
+            (3, 1),
+            [n, 0.0, n, 2.0, n, -0.5, n, 1.0],
+        );
+        check(
+            &[i, i, i],
+            &[0.0, 1.0, 2.0],
+            (3, 1),
+            [i, 0.0, i, 2.0, n, -0.5, n, 1.0],
+        );
     }
 
     // --- BINNED_STATISTIC ---------------------------------------------------
