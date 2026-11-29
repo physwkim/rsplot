@@ -8426,7 +8426,7 @@ impl PlotWidget {
             ui.next_widget_position(),
             egui::vec2(
                 ui.available_width(),
-                icons::TOOLBAR_ICON_PX + icons::BUTTON_PAD.y,
+                icons::tool_button_size(icons::TOOLBAR_ICON_PX).y,
             ),
         );
         // Registered before the buttons so that they stay on top of it.
@@ -8436,7 +8436,7 @@ impl PlotWidget {
             let result = body(self, ui, &mut out);
             if kind.has_options_button() {
                 icons::toolbar_separator(ui);
-                let rest = ui.available_width() - (icons::TOOLBAR_ICON_PX + icons::BUTTON_PAD.x);
+                let rest = ui.available_width() - icons::tool_button_size(icons::TOOLBAR_ICON_PX).x;
                 if rest > 0.0 {
                     ui.add_space(rest - ui.spacing().item_spacing.x);
                 }
@@ -15345,22 +15345,29 @@ impl CompareImages {
     /// [`Self::show`], which updates the tracked cursor. GPU/UI — not covered by
     /// the tests.
     pub fn show_status_bar(&self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            // silx `layout().setSpacing(0)`; QStatusBar's own 2 px margin and 6 px gap
-            // are added around the fields.
-            ui.spacing_mut().item_spacing.x = 0.0;
+        // `QStatusBar::reformat`: 3 px above and 2 px below the 21 px fields, so
+        // the bar is 26 px tall whatever frame the host puts around it.
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                // silx `layout().setSpacing(0)`; QStatusBar's own 2 px margin and 6 px gap
+                // are added around the fields.
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(2.0);
+                let (a_text, b_text) = self.status_bar_texts(self.cursor);
+                let (a_tip, b_tip) = self.status_bar_tooltips(self.cursor);
+                sunken_panel(ui, a_text, Some(a_tip).filter(|t| !t.is_empty()));
+                sunken_panel(ui, b_text, Some(b_tip).filter(|t| !t.is_empty()));
+                if let Some(t) = self.transformation() {
+                    sunken_panel(
+                        ui,
+                        format!("Align: {}", align_summary(&t)),
+                        Some(align_tooltip(&t)),
+                    );
+                }
+            });
             ui.add_space(2.0);
-            let (a_text, b_text) = self.status_bar_texts(self.cursor);
-            let (a_tip, b_tip) = self.status_bar_tooltips(self.cursor);
-            sunken_panel(ui, a_text, Some(a_tip).filter(|t| !t.is_empty()));
-            sunken_panel(ui, b_text, Some(b_tip).filter(|t| !t.is_empty()));
-            if let Some(t) = self.transformation() {
-                sunken_panel(
-                    ui,
-                    format!("Align: {}", align_summary(&t)),
-                    Some(align_tooltip(&t)),
-                );
-            }
         });
     }
 
@@ -16752,6 +16759,12 @@ fn finite_minmax(data: &[f64]) -> Option<(f64, f64)> {
     (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
 }
 
+/// silx plots are child widgets: nothing, axis labels included, draws outside the
+/// widget rect.
+fn clip_to_slot(ui: &mut egui::Ui) {
+    ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
+}
+
 /// Extent (points) to reserve for a side-histogram strip given the show flag
 /// (silx `ImageView.setSideHistogramDisplayed`): the `requested` size when
 /// shown, else `0.0` — the strip is not drawn and the image reclaims the space.
@@ -17494,11 +17507,15 @@ impl ImageView {
         let mut dragged_gamma: Option<f64> = None;
         let response = ui.horizontal(|ui| {
             let response = ui
-                .allocate_ui(egui::vec2(img_w, img_h), |ui| self.image_plot.show(ui))
+                .allocate_ui(egui::vec2(img_w, img_h), |ui| {
+                    clip_to_slot(ui);
+                    self.image_plot.show(ui)
+                })
                 .inner;
             // Vertical histogram (skipped when side histograms hidden).
             if show_histos {
                 ui.allocate_ui(egui::vec2(histo_v_w, img_h), |ui| {
+                    clip_to_slot(ui);
                     self.histo_v.show(ui);
                 });
             }
@@ -17537,6 +17554,7 @@ impl ImageView {
         if show_histos {
             ui.horizontal(|ui| {
                 ui.allocate_ui(egui::vec2(img_w, histo_h_h), |ui| {
+                    clip_to_slot(ui);
                     self.histo_h.show(ui);
                 });
                 // The radar follows the image plot itself (silx
@@ -20779,7 +20797,7 @@ impl StackView {
             let (y, x) = p.display_axes();
             format!("Dim{}-Dim{}", first + y, first + x)
         };
-        ui.label("Axes selection:");
+        crate::widget::mask_tools::form_caption(ui, "Axes selection:");
         let planes = [
             StackPerspective::Axis0,
             StackPerspective::Axis1,
@@ -20851,8 +20869,10 @@ impl StackView {
         // The row centres its 23 px buttons 1 px down.
         ui.add_space(5.0);
         let row = ui.horizontal(|ui| {
+            // silx's row layout spacing.
+            ui.spacing_mut().item_spacing.x = 6.0;
             self.plane_selection_ui(ui);
-            ui.label(label);
+            crate::widget::mask_tools::form_caption(ui, &label);
             ui.fusion_enabled_ui(loaded, |ui| {
                 crate::widget::image_stack::navigation_controls(ui, current, n, &mut play)
             })

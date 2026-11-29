@@ -361,7 +361,14 @@ fn status_bar_fields_sit_in_sunken_panels() {
     let all_top = rects.iter().map(|(r, _)| r.min.y).fold(f32::MAX, f32::min);
     let all_bottom = rects.iter().map(|(r, _)| r.max.y).fold(f32::MIN, f32::max);
     assert_eq!(all_bottom - all_top, 21.0);
-    assert!(all_left >= 0.0);
+    // `QStatusBar::reformat`: fields 3 px below the bar's top and 2 px from its
+    // left, the bar 26 px tall.
+    assert_eq!((all_left, all_top), (2.0, 3.0));
+    let bar = ctx.run_ui(egui::RawInput::default(), |ui| {
+        v.show_status_bar(ui);
+        assert_eq!(ui.min_rect().height(), 26.0);
+    });
+    drop(bar);
     let (first, second) = (tops[0], tops[1]);
     let gap = second.min.x - first.max.x;
     assert_eq!(gap, 6.0, "{first:?} {second:?}");
