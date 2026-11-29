@@ -1412,17 +1412,21 @@ const TOOLBAR_AREA_HEIGHT: f32 = 39.0;
 /// Where the buttons start inside that area (frame rows 4..34 on silx).
 pub(crate) const TOOLBAR_BUTTON_TOP: f32 = 4.0;
 
+/// Fusion's `QToolBar` gradient colour `row` rows below the top of the toolbar
+/// area for a `window` colour: it runs from `window.lighter(104)` (Qt's integer
+/// `v * 104 / 100`, clamped at 255) and steps down by 1 every 4 rows (rows 1-3
+/// are the top colour).
+pub(crate) fn toolbar_gradient_color(window: egui::Color32, row: f32) -> egui::Color32 {
+    let lighter = |v: u8| (u32::from(v) * 104 / 100).min(255) as u8;
+    let step = (row / 4.0).floor().max(0.0) as u8;
+    let at = |v: u8| lighter(v).saturating_sub(step);
+    egui::Color32::from_rgb(at(window.r()), at(window.g()), at(window.b()))
+}
+
 /// That area as one shape, set into a placeholder added before the buttons.
 fn toolbar_area_shape(ui: &egui::Ui, left: f32, right: f32, top: f32) -> egui::Shape {
-    // Fusion's `QToolBar` gradient runs from `window.lighter(104)` (Qt's integer
-    // `v * 104 / 100`) at the top to the window colour at the bottom.
     let window = ui.visuals().panel_fill;
-    let lighter = |v: u8| (u32::from(v) * 104 / 100).min(255) as u8;
-    let bg = egui::Color32::from_rgb(
-        lighter(window.r()),
-        lighter(window.g()),
-        lighter(window.b()),
-    );
+    let bg = toolbar_gradient_color(window, 0.0);
     let line = |y: f32, c: egui::Color32| {
         egui::Shape::line_segment(
             [
@@ -1436,11 +1440,7 @@ fn toolbar_area_shape(ui: &egui::Ui, left: f32, right: f32, top: f32) -> egui::S
     let mut shapes = vec![line(0.0, icons::scaled(bg, 1008, 1000))];
     for step in 0..=9u8 {
         let rows = (4.0 * f32::from(step)).max(1.0)..(4.0 * f32::from(step) + 4.0).min(37.0);
-        let c = egui::Color32::from_rgb(
-            bg.r().saturating_sub(step),
-            bg.g().saturating_sub(step),
-            bg.b().saturating_sub(step),
-        );
+        let c = toolbar_gradient_color(window, 4.0 * f32::from(step));
         shapes.push(egui::Shape::rect_filled(
             egui::Rect::from_min_max(
                 egui::pos2(left, top + rows.start),
@@ -21401,6 +21401,15 @@ mod tests {
         }
         for (y, row) in rows.iter().enumerate().skip(1) {
             assert_eq!(*row, Some(248 - (y / 4) as u8), "row {y}");
+        }
+    }
+
+    /// The one gradient rule: 248 at rows 1-3 for window 239, one less per 4 rows.
+    #[test]
+    fn toolbar_gradient_color_is_lighter_104_stepped_every_4_rows() {
+        let w = egui::Color32::from_gray(239);
+        for (row, v) in [(0.0, 248), (3.0, 248), (4.0, 247), (36.0, 239)] {
+            assert_eq!(toolbar_gradient_color(w, row), egui::Color32::from_gray(v));
         }
     }
 
