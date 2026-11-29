@@ -2609,7 +2609,7 @@ pub struct OverlayItems<'a> {
     pub rois: &'a [ManagedRoi],
     pub(crate) look: BackendLook,
     /// The widget's top-left corner, where full-span lines start.
-    pub(crate) origin: Pos2,
+    pub(crate) frame: Rect,
 }
 
 /// Draw `items` back to front by z, then insertion order ([`DrawSeq`]), marker labels
@@ -2650,18 +2650,14 @@ pub fn draw_overlay_items(
     let mut labels = Vec::new();
     for (_, entry) in &entries {
         match entry {
-            Entry::Shape(s) => draw_shapes_from(
-                painter,
-                items.origin,
-                t_left,
-                std::slice::from_ref(*s),
-                true,
-            ),
+            Entry::Shape(s) => {
+                draw_shapes_from(painter, items.frame, t_left, std::slice::from_ref(*s), true)
+            }
             Entry::Line(l) => draw_lines(painter, t_left, std::slice::from_ref(*l), true),
             Entry::Marker(m) => draw_marker(
                 painter,
                 items.look,
-                items.origin,
+                items.frame.min,
                 t_left,
                 t_right,
                 m,
@@ -2669,7 +2665,7 @@ pub fn draw_overlay_items(
             ),
             Entry::Roi(r) => draw_rois_from(
                 painter,
-                items.origin,
+                items.frame.min,
                 t_left,
                 std::slice::from_ref(*r),
                 roi_color,
@@ -2694,50 +2690,57 @@ pub fn draw_triangles(painter: &Painter, t: &Transform, triangles: &[Triangles])
     }
 }
 
-/// Hatch the interior of the polygon `pts` the way silx's OpenGL backend does
-/// for `fill=True` (`FilledShape2D`, `hatchStep = 20`): 1-px diagonal lines on
-/// the physical pixels where `gl_FragCoord.x - gl_FragCoord.y` is a multiple of
-/// 20, with the window origin at the bottom-left of the viewport. Concave
-/// polygons work: each line is cut at the polygon's edge crossings (even-odd).
-fn hatch_polygon(painter: &Painter, pts: &[Pos2], color: Color32) {
+/// Hatch the polygon `pts` (even-odd) as silx's OpenGL `FilledShape2D` does:
+/// the whole device pixels whose centre is inside and where `gl_FragCoord.x -
+/// gl_FragCoord.y` is a multiple of 20, y up from the bottom of the widget
+/// `frame`.
+pub(crate) fn hatch_polygon(painter: &Painter, frame: Rect, pts: &[Pos2], color: Color32) {
     const HATCH_STEP: i64 = 20;
     let ppp = painter.ctx().pixels_per_point();
-    let height_px = (painter.ctx().content_rect().height() * ppp).round() as i64;
-    // Physical-pixel coordinates; a pixel (col, row) is hatched when
-    // col + row == n * STEP + height_px - 1, i.e. the line x + y = K + 1 in
-    // pixel-centre coordinates.
-    let px: Vec<Pos2> = pts.iter().map(|p| pos2(p.x * ppp, p.y * ppp)).collect();
-    let (lo, hi) = px
+    let origin = (frame.min.to_vec2() * ppp).round();
+    let height = (frame.height() * ppp).round() as i64;
+    // Device pixels from the widget's top-left.
+    let px: Vec<Pos2> = pts
         .iter()
-        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| {
-            (lo.min(p.x + p.y), hi.max(p.x + p.y))
-        });
-    let phase = (height_px - 1).rem_euclid(HATCH_STEP);
-    let first = ((lo as i64 - phase).div_euclid(HATCH_STEP)) * HATCH_STEP + phase;
-    let stroke = Stroke::new(1.0 / ppp, color);
-    let mut k = first;
-    while (k as f32) <= hi {
-        let sum = k as f32 + 1.0;
+        .map(|p| pos2(p.x * ppp, p.y * ppp) - origin)
+        .collect();
+    let bounds = Rect::from_points(&px);
+    let clip = painter.clip_rect();
+    let clip = Rect::from_min_max(
+        pos2(clip.min.x * ppp, clip.min.y * ppp) - origin,
+        pos2(clip.max.x * ppp, clip.max.y * ppp) - origin,
+    );
+    let visible = bounds.intersect(clip);
+    let mut mesh = egui::Mesh::default();
+    for row in visible.top().floor() as i64..visible.bottom().ceil() as i64 {
+        let y = row as f32 + 0.5;
         let mut xs: Vec<f32> = Vec::new();
         for (i, a) in px.iter().enumerate() {
             let b = px[(i + 1) % px.len()];
-            let (da, db) = (a.x + a.y - sum, b.x + b.y - sum);
-            if (da < 0.0) != (db < 0.0) {
-                let t = da / (da - db);
-                xs.push(a.x + t * (b.x - a.x));
+            if (a.y < y) != (b.y < y) {
+                xs.push(a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y));
             }
         }
         xs.sort_by(f32::total_cmp);
         for &[x0, x1] in xs.as_chunks::<2>().0 {
-            painter.line_segment(
-                [
-                    pos2(x0 / ppp, (sum - x0) / ppp),
-                    pos2(x1 / ppp, (sum - x1) / ppp),
-                ],
-                stroke,
-            );
+            let first = (x0.max(visible.left()) - 0.5).ceil() as i64;
+            let end = x1.min(visible.right());
+            let mut col = first + (height - 1 - row - first).rem_euclid(HATCH_STEP);
+            while (col as f32 + 0.5) < end {
+                let min = pos2(col as f32, row as f32) + origin;
+                mesh.add_colored_rect(
+                    Rect::from_min_size(
+                        pos2(min.x / ppp, min.y / ppp),
+                        egui::Vec2::splat(1.0 / ppp),
+                    ),
+                    color,
+                );
+                col += HATCH_STEP;
+            }
         }
-        k += HATCH_STEP;
+    }
+    if !mesh.is_empty() {
+        painter.add(egui::Shape::mesh(mesh));
     }
 }
 
@@ -2777,13 +2780,13 @@ fn fill_polygon(painter: &Painter, pts: &[Pos2], color: Color32) {
 /// (`overlay = true`) belong to the overlay layer drawn on top of the chrome
 /// (silx `_drawOverlays` / `set_animated`). The caller drives the two passes.
 pub fn draw_shapes(painter: &Painter, t: &Transform, shapes: &[Shape], overlay: bool) {
-    draw_shapes_from(painter, t.area.min, t, shapes, overlay);
+    draw_shapes_from(painter, t.area, t, shapes, overlay);
 }
 
-/// [`draw_shapes`] in a widget whose top-left corner is `origin`.
+/// [`draw_shapes`] in the widget `frame`.
 pub(crate) fn draw_shapes_from(
     painter: &Painter,
-    origin: Pos2,
+    frame: Rect,
     t: &Transform,
     shapes: &[Shape],
     overlay: bool,
@@ -2798,7 +2801,7 @@ pub(crate) fn draw_shapes_from(
                     continue;
                 }
                 if s.fill {
-                    hatch_polygon(&painter, &pts, s.color);
+                    hatch_polygon(&painter, frame, &pts, s.color);
                 }
                 // Close the outline back to the first vertex.
                 let mut path = pts;
@@ -2830,7 +2833,7 @@ pub(crate) fn draw_shapes_from(
                     }
                     draw_styled_line(
                         &painter,
-                        hline_path(origin, area, py),
+                        hline_path(frame.min, area, py),
                         s.color,
                         s.line_width,
                         &s.line_style,
@@ -2846,7 +2849,7 @@ pub(crate) fn draw_shapes_from(
                     }
                     draw_styled_line(
                         &painter,
-                        vline_path(origin, area, px),
+                        vline_path(frame.min, area, px),
                         s.color,
                         s.line_width,
                         &s.line_style,
@@ -3242,7 +3245,7 @@ mod tests {
                         markers: &markers,
                         rois: &rois,
                         look: BackendLook::OpenGl,
-                        origin: Pos2::ZERO,
+                        frame: Rect::ZERO,
                     },
                     Color32::WHITE,
                     &Style::new(Color32::WHITE, Color32::from_gray(27), None),
@@ -3739,7 +3742,7 @@ mod tests {
                         markers: &[],
                         rois: &[],
                         look: BackendLook::OpenGl,
-                        origin: Pos2::ZERO,
+                        frame: Rect::ZERO,
                     },
                     Color32::WHITE,
                     &Style::new(Color32::WHITE, Color32::from_gray(27), None),
@@ -3892,7 +3895,7 @@ mod tests {
                     markers: std::slice::from_ref(&marker),
                     rois: &[],
                     look: BackendLook::Matplotlib,
-                    origin: Pos2::ZERO,
+                    frame: Rect::ZERO,
                 },
                 Color32::WHITE,
                 &Style::new(Color32::WHITE, Color32::from_gray(27), None),
@@ -4213,7 +4216,7 @@ mod tests {
                     markers: &plot.markers,
                     rois: &[],
                     look: BackendLook::OpenGl,
-                    origin: Pos2::ZERO,
+                    frame: Rect::ZERO,
                 },
                 Color32::WHITE,
                 &Style::new(Color32::WHITE, Color32::from_gray(27), None),

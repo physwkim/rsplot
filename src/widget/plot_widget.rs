@@ -790,7 +790,7 @@ impl<'a> PlotView<'a> {
                 BaseEntry::Shape(i) => {
                     chrome::draw_shapes_from(
                         painter,
-                        rect.min,
+                        rect,
                         &transform,
                         std::slice::from_ref(&plot.shapes[i]),
                         false,
@@ -902,7 +902,7 @@ impl<'a> PlotView<'a> {
                 markers: &plot.markers,
                 rois: &plot.rois,
                 look: plot.look,
-                origin: rect.min,
+                frame: rect,
             },
             plot.roi_color,
             &style,
@@ -1101,9 +1101,6 @@ fn draw_overlay(
 /// marks an area (filled, outline wraps back to the first vertex) vs. an open
 /// polyline. Shared by the box-zoom rubber band and the draw-mode preview so
 /// both render identically.
-/// silx `FilledShape2D._HATCH_STEP`, in framebuffer pixels.
-const HATCH_STEP_PX: f32 = 20.0;
-
 fn draw_selection_polygon(
     painter: &egui::Painter,
     frame: Rect,
@@ -1118,19 +1115,9 @@ fn draw_selection_polygon(
     }
 
     if closed && pix.len() >= 3 {
-        // silx maps every `fill != "none"` to its hatch shader: 1 px "/"
-        // diagonals, 20 framebuffer px apart, exactly inside the polygon.
+        // silx maps every `fill != "none"` to its hatch shader.
         if style.fill != FillMode::None {
-            let ppp = painter.ctx().pixels_per_point();
-            // `mod(gl_FragCoord.x - gl_FragCoord.y, 20) == 0` with y up from
-            // the widget's bottom-left: in y-down px from its top-left the
-            // lit diagonals satisfy x + y = height (mod 20).
-            let step = HATCH_STEP_PX / ppp;
-            let height = (frame.height() * ppp).round() / ppp;
-            let phase = (frame.min.x + frame.min.y + height).rem_euclid(step);
-            for (a, b) in interaction::hatch_segments(pix, step, phase) {
-                painter.line_segment([a, b], Stroke::new(1.0 / ppp, style.color));
-            }
+            chrome::hatch_polygon(painter, frame, pix, style.color);
         }
     }
 
@@ -5015,24 +5002,20 @@ mod tests {
         assert_eq!(plot.limits_history_len(), 0, "no history push either");
     }
 
-    /// Interior hatch segments (not on the outline) painted for `fill`.
-    fn hatch_segments_painted(
+    /// Device pixels, from `frame`'s top-left, of the hatch mesh painted for
+    /// `fill` over the [`HATCH_TRI`] triangle.
+    fn hatch_pixels_painted(
         fill: interaction::FillMode,
         ppp: f32,
         frame: Rect,
-    ) -> Vec<[Pos2; 2]> {
+    ) -> std::collections::BTreeSet<(i32, i32)> {
         let ctx = egui::Context::default();
         let mut raw = screen_input(egui::vec2(300.0, 300.0));
         raw.viewports
             .get_mut(&egui::ViewportId::ROOT)
             .unwrap()
             .native_pixels_per_point = Some(ppp);
-        let d = frame.min.to_vec2();
-        let tri = [
-            Pos2::new(50.0, 50.0) + d,
-            Pos2::new(250.0, 50.0) + d,
-            Pos2::new(50.0, 250.0) + d,
-        ];
+        let tri = HATCH_TRI.map(|(x, y)| frame.min + egui::vec2(x, y));
         let color = egui::Color32::from_rgb(10, 20, 30);
         let out = ctx.run_headless(raw, |ui| {
             draw_selection_polygon(
@@ -5043,73 +5026,57 @@ mod tests {
                 interaction::SelectionStyle::new(fill, color),
             );
         });
-        fn walk(s: &egui::Shape, out: &mut Vec<[Pos2; 2]>) {
-            match s {
-                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
-                egui::Shape::LineSegment { points, stroke } if stroke.color.r() == 10 => {
-                    out.push(*points)
+        let mut lit = std::collections::BTreeSet::new();
+        for c in &out.shapes {
+            let egui::Shape::Mesh(mesh) = &c.shape else {
+                continue;
+            };
+            for quad in mesh.vertices.chunks(4) {
+                if quad[0].color != color {
+                    continue;
                 }
-                _ => {}
+                let mut r = Rect::NOTHING;
+                quad.iter().for_each(|v| r.extend_with(v.pos));
+                let min = (r.min - frame.min) * ppp;
+                assert!(
+                    (r.size() * ppp - egui::Vec2::splat(1.0)).length() < 1e-3,
+                    "{r:?}"
+                );
+                lit.insert((min.x.round() as i32, min.y.round() as i32));
             }
         }
-        let mut all = Vec::new();
-        for c in &out.shapes {
-            walk(&c.shape, &mut all);
-        }
-        // Outline pieces lie on a triangle edge; hatch pieces cross the interior.
-        all.into_iter()
-            .filter(|[a, b]| {
-                let m = Pos2::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0) - d;
-                m.x > 51.0 && m.y > 51.0 && m.x + m.y < 299.0
-            })
-            .collect()
+        lit
     }
+
+    const HATCH_TRI: [(f32, f32); 3] = [(50.0, 50.0), (250.0, 50.0), (50.0, 250.0)];
 
     fn hatch_frame(at: Pos2) -> Rect {
         Rect::from_min_size(at, egui::vec2(300.0, 295.0))
     }
 
     #[test]
-    fn hatch_fill_is_step_20_px_and_clipped_to_the_polygon() {
-        // silx hatch keeps `mod(gl_FragCoord.x - gl_FragCoord.y, 20) == 0`: "/"
-        // diagonals every 20 framebuffer px, only inside the shape, with the
-        // phase fixed by the widget's height (y up from its bottom-left).
+    fn hatch_lights_the_pixels_silx_does() {
+        // silx keeps the fragments with `mod(gl_FragCoord.x - gl_FragCoord.y,
+        // 20) == 0`, y up from the widget's bottom: whole, unfeathered pixels.
         for ppp in [1.0_f32, 2.0] {
             let frame = hatch_frame(Pos2::ZERO);
-            let height_px = (frame.height() * ppp).round();
-            let segs = hatch_segments_painted(interaction::FillMode::Hatch, ppp, frame);
-            assert!(!segs.is_empty(), "ppp {ppp}");
-            for [a, b] in &segs {
-                for p in [a, b] {
-                    let c = ((p.x + p.y) * ppp - height_px) / 20.0;
-                    assert!((c - c.round()).abs() < 1e-3, "{p:?} ppp {ppp}");
-                    assert!(p.x >= 49.9 && p.y >= 49.9 && p.x + p.y <= 300.1, "{p:?}");
-                }
-            }
+            let height = (frame.height() * ppp) as i32;
+            let (near, sum) = ((50.0 * ppp) as i32, (300.0 * ppp) as i32);
+            let want: std::collections::BTreeSet<_> = (near..sum)
+                .flat_map(|x| (near..sum).map(move |y| (x, y)))
+                .filter(|&(x, y)| x + y + 1 < sum && (x + y - (height - 1)) % 20 == 0)
+                .collect();
+            let got = hatch_pixels_painted(interaction::FillMode::Hatch, ppp, frame);
+            assert_eq!(got, want, "ppp {ppp}");
         }
     }
 
     #[test]
     fn hatch_is_anchored_to_the_widget_not_the_screen() {
-        // The same plot at two screen offsets hatches the same pixels
-        // relative to the plot.
         for ppp in [1.0_f32, 2.0] {
-            let at = |o: Pos2| {
-                let frame = hatch_frame(o);
-                let mut segs = hatch_segments_painted(interaction::FillMode::Hatch, ppp, frame);
-                for [a, b] in &mut segs {
-                    *a -= o.to_vec2();
-                    *b -= o.to_vec2();
-                }
-                segs
-            };
-            let (a, b) = (at(Pos2::ZERO), at(Pos2::new(7.0, 12.0)));
-            assert_eq!(a.len(), b.len(), "ppp {ppp}");
-            for (s, t) in a.iter().zip(&b) {
-                for i in 0..2 {
-                    assert!((s[i] - t[i]).length() < 1e-3, "{s:?} vs {t:?} ppp {ppp}");
-                }
-            }
+            let at =
+                |o: Pos2| hatch_pixels_painted(interaction::FillMode::Hatch, ppp, hatch_frame(o));
+            assert_eq!(at(Pos2::ZERO), at(Pos2::new(7.0, 12.0)), "ppp {ppp}");
         }
     }
 
@@ -5117,8 +5084,8 @@ mod tests {
     fn solid_fill_renders_as_hatch_like_silx() {
         // silx maps every `fill != "none"` to hatch, so "solid" is hatched too.
         let f = hatch_frame(Pos2::ZERO);
-        let solid = hatch_segments_painted(interaction::FillMode::Solid, 1.0, f);
-        let hatch = hatch_segments_painted(interaction::FillMode::Hatch, 1.0, f);
+        let solid = hatch_pixels_painted(interaction::FillMode::Solid, 1.0, f);
+        let hatch = hatch_pixels_painted(interaction::FillMode::Hatch, 1.0, f);
         assert!(!solid.is_empty());
         assert_eq!(solid, hatch);
     }
