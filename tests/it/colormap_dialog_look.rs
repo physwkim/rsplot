@@ -575,7 +575,7 @@ fn the_combos_and_plot_end_at_the_content_edge() {
 
 /// silx's percentile widget is a 42 px high row (slider, ticks, spin box)
 /// under the Scale row (capture: Close 78 px below the mode combo, slider
-/// centre 27 px below it), starting 9 px in from the mode combo's left edge and ending
+/// centre 28 px below it: the 20 px slider at 403..423 under a combo ending at 385), starting 9 px in from the mode combo's left edge and ending
 /// 9 px short of the content edge (the widget's layout margins).
 #[test]
 fn the_percentile_row_aligns_with_the_mode_combo_and_is_42_px_high() {
@@ -592,7 +592,7 @@ fn the_percentile_row_aligns_with_the_mode_combo_and_is_42_px_high() {
     assert_eq!(close.y0 - mode.y1, 79.0, "{close:?} {mode:?}");
     assert_eq!(
         (slider.y0 + slider.y1) / 2.0 - mode.y1,
-        27.0,
+        28.0,
         "{slider:?} {mode:?}"
     );
     // The widget's 9 px layout margins, both sides (qtgeom: widget 186..342,
@@ -723,7 +723,8 @@ fn the_percentile_slider_draws_a_groove_and_a_handle() {
         .raw_bounds()
         .unwrap();
     let px = |x: f64, y: f64| img.pixels[y.round() as usize * img.width() + x.round() as usize].r();
-    let top = ((r.y0 + r.y1) / 2.0).round() - 3.0;
+    // The groove starts 6 px under the top of the 20 px slider.
+    let top = (r.y0 + 6.0).round();
     let groove: Vec<u8> = (0..6)
         .map(|i| px(r.x0 + 30.0, top + f64::from(i)))
         .collect();

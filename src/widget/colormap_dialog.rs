@@ -241,6 +241,9 @@ const PERCENTILE_WIDGET_HEIGHT: f32 = PERCENTILE_MARGIN + 26.0 + PERCENTILE_MARG
 /// Fusion `QSlider` handle: 15 px wide, 14 px high.
 const PERCENTILE_HANDLE: egui::Vec2 = egui::vec2(15.0, 14.0);
 
+/// The `QSlider`'s height with its ticks, in the dump.
+const PERCENTILE_HEIGHT: f32 = 20.0;
+
 /// silx's percentile `QSlider` (Fusion, `TicksBelow`): a 6 px high groove over
 /// the whole `width`, a 15 x 14 handle travelling from one end to the other,
 /// and a tick every 10 under the handle. Returns whether the user moved it.
@@ -248,11 +251,9 @@ fn percentile_slider(ui: &mut egui::Ui, value: &mut u8, width: f32) -> egui::Res
     const TICK: f32 = 4.0;
     let enabled = ui.is_enabled();
     let (rect, mut response) = ui.allocate_exact_size(
-        egui::vec2(width, PERCENTILE_HANDLE.y + 4.0),
+        egui::vec2(width, PERCENTILE_HEIGHT),
         egui::Sense::click_and_drag(),
     );
-    // The ticks hang below the handle, past the slider's own rect.
-    ui.allocate_space(egui::vec2(width, 4.0));
     let half = PERCENTILE_HANDLE.x / 2.0;
     let (left, right) = (rect.left() + half, rect.right() - half);
     let before = *value;
@@ -289,7 +290,8 @@ fn percentile_slider(ui: &mut egui::Ui, value: &mut u8, width: f32) -> egui::Res
             egui::Color32::from_gray(g)
         };
         let painter = ui.painter().clone();
-        let top = (rect.center().y - 3.0).round();
+        let centre_y = rect.top() + PERCENTILE_HANDLE.y / 2.0 + 2.0;
+        let top = (centre_y - 3.0).round();
         for (i, g) in [138.0, 137.0, 168.0, 175.0, 148.0, 171.0]
             .into_iter()
             .enumerate()
@@ -309,7 +311,7 @@ fn percentile_slider(ui: &mut egui::Ui, value: &mut u8, width: f32) -> egui::Res
         }
         let x = egui::lerp(left..=right, f32::from(*value) / 100.0);
         let handle = egui::Rect::from_center_size(
-            egui::pos2(x.round(), rect.center().y.round()),
+            egui::pos2(x.round(), centre_y.round()),
             PERCENTILE_HANDLE,
         );
         painter.rect(
@@ -3097,6 +3099,31 @@ mod tests {
         let cell = h.get_by_label("Scale:").rect();
         let bottom = ink_bottom(w, &raw, cell).unwrap();
         assert_eq!(bottom, cell.top() as u32 + 12);
+    }
+
+    /// The percentile slider and the combo above it, in the 9 pt Fusion dump.
+    fn percentile_slider_and_combo(h: &egui_kittest::Harness<'_>) -> (egui::Rect, egui::Rect) {
+        use egui_kittest::kittest::Queryable;
+        let combo = h
+            .get_all_by_role(egui::accesskit::Role::ComboBox)
+            .last()
+            .unwrap()
+            .rect();
+        (h.get_by_role(egui::accesskit::Role::Slider).rect(), combo)
+    }
+
+    /// silx's percentile `QSlider` is 20 px high, with its ticks, 12 px under the
+    /// top of the widget that sits 6 px below the autoscale mode combo.
+    #[test]
+    fn percentile_slider_is_20_px_high_12_px_under_the_widget_top() {
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        let (slider, combo) = percentile_slider_and_combo(&h);
+        assert_eq!(
+            (slider.top(), slider.height()),
+            (combo.bottom() + 6.0 + 12.0, 20.0)
+        );
+        assert_eq!(slider.left(), combo.left() + 9.0);
     }
 
     /// silx `_AutoScaleButton` and `_AutoscaleModeComboBox` tooltips.
