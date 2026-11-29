@@ -56,11 +56,6 @@ pub const CREATE_ROI_KINDS: [RoiDrawKind; 12] = [
 
 /// Icon size of the creation `QToolBar` (`setIconSize(QSize(16, 16))`).
 const TOOLBAR_ICON_PX: f32 = icons::FRAMED_ICON_PX;
-/// `icons::icon_button_sized`'s `QToolButton` at [`TOOLBAR_ICON_PX`].
-const TOOL_BUTTON_HINT: egui::Vec2 = egui::vec2(
-    TOOLBAR_ICON_PX + icons::BUTTON_PAD.x,
-    TOOLBAR_ICON_PX + icons::BUTTON_PAD.y,
-);
 /// `QToolBarLayout` margins: Fusion `PM_ToolBarItemMargin` plus
 /// `PM_ToolBarFrameWidth`.
 const TOOLBAR_MARGIN: i8 = 2 + 2;
@@ -133,7 +128,10 @@ impl RoiManagerWidget {
     /// as wide as the widest, inside `LAYOUT_MARGIN`.
     pub fn size_hint(&self) -> egui::Vec2 {
         let items = [
-            tool_bar_hint(&vec![TOOL_BUTTON_HINT; self.create_actions().len()]),
+            tool_bar_hint(&vec![
+                icons::tool_button_size(TOOLBAR_ICON_PX);
+                self.create_actions().len()
+            ]),
             tool_bar_hint(&[]),
             RegionOfInterestTableWidget::SIZE_HINT,
         ];
@@ -450,11 +448,12 @@ fn delete_button_rect(cell: egui::Pos2, gap: f32) -> egui::Rect {
     let section = cell_section(cell, gap);
     let widget = egui::vec2(RegionOfInterestTableWidget::BUTTON_SECTION, ROW_SECTION)
         - egui::Vec2::splat(GRID_LINE_WIDTH);
-    let free = widget - egui::Vec2::splat(2.0 * DELETE_CELL_MARGIN) - TOOL_BUTTON_HINT;
+    let button = icons::tool_button_size(icons::FRAMED_ICON_PX);
+    let free = widget - egui::Vec2::splat(2.0 * DELETE_CELL_MARGIN) - button;
     let offset = egui::vec2((free.x / 2.0).round(), (free.y / 2.0).floor());
     egui::Rect::from_min_size(
         section + egui::Vec2::splat(DELETE_CELL_MARGIN) + offset,
-        TOOL_BUTTON_HINT,
+        button,
     )
 }
 
@@ -2257,7 +2256,11 @@ mod tests {
             for (gradient, start) in buttons.iter().zip([rows_start, ends[0]]) {
                 // The gradient fills the button inside its 1 px outline.
                 let button = gradient.expand(1.0);
-                assert_eq!(button.size(), TOOL_BUTTON_HINT, "{font:?}");
+                assert_eq!(
+                    button.size(),
+                    icons::tool_button_size(icons::FRAMED_ICON_PX),
+                    "{font:?}"
+                );
                 assert_eq!(
                     button.min - egui::pos2(delete_section, start),
                     egui::vec2(7.0, 3.0),
