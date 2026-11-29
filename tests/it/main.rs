@@ -128,6 +128,7 @@ mod position_info_snap;
 mod profile_draw;
 mod profile_editor_layout;
 mod profile_item_revision;
+mod profile_roi_drawn;
 mod profile_toolbar_state;
 mod profile_tracking;
 mod profile_windows;

@@ -13575,6 +13575,15 @@ impl ProfileHost {
         overlay_roi_of(kind, self.manager.geometry(id)?)
     }
 
+    /// The manager's colour of the ROI the drag positions.
+    fn roi_color(&self) -> egui::Color32 {
+        self.roi
+            .and_then(|(id, _)| self.manager.color(id))
+            .map_or(egui::Color32::RED, |[r, g, b, a]| {
+                egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+            })
+    }
+
     /// The name of the ROI [`Self::overlay_roi`] draws.
     fn overlay_roi_name(&self) -> &str {
         self.roi
@@ -16611,11 +16620,6 @@ fn image_view_profile_values(
     }
 }
 
-/// Overlay accent for the profile ROI drawn on the image (a bright,
-/// colormap-contrasting magenta), mirroring silx drawing the active profile ROI
-/// on the plot so the extracted row/column/line is visible in place.
-const PROFILE_OVERLAY_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 64, 192);
-
 /// Draw a scatter line or slice profile ROI: a horizontal or vertical line
 /// across the data area, or both for a cross.
 fn draw_scatter_profile_overlay(
@@ -19192,7 +19196,7 @@ impl ScatterView {
                     OverlayImage::PLAIN,
                     1,
                     OverlayStyle {
-                        color: PROFILE_OVERLAY_COLOR,
+                        color: self.profile.roi_color(),
                         mode: ProfileMode::Line,
                         name: self.profile.overlay_roi_name(),
                         line_style: LineStyle::Solid,
@@ -19206,7 +19210,7 @@ impl ScatterView {
                     OverlayPlot::of(plot_response),
                     kind,
                     geometry,
-                    PROFILE_OVERLAY_COLOR,
+                    self.profile.roi_color(),
                     self.profile.overlay_roi_name(),
                     match self.profile.manager.item() {
                         Some(ProfileItem::Scatter(item)) => Some(item),
@@ -20925,6 +20929,8 @@ impl StackView {
     /// profile ROI, drawn over the frame with its windows.
     fn show_profile(&mut self, ui: &egui::Ui, plot_response: &PlotResponse) {
         self.sync_profile_item_if_used();
+        let colormap = self.colormap().clone();
+        self.profile.manager.set_colormap(Some(&colormap));
         let t = &plot_response.transform;
         let x = self.inner.graph_x_label().unwrap_or("").to_string();
         let y = self
@@ -20962,7 +20968,7 @@ impl StackView {
                     },
                     self.profile.params.line_width,
                     OverlayStyle {
-                        color: PROFILE_OVERLAY_COLOR,
+                        color: self.profile.roi_color(),
                         mode: self.profile_mode,
                         name: self.profile.overlay_roi_name(),
                         line_style: profile_line_style(true),
