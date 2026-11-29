@@ -1279,6 +1279,7 @@ fn cancel_on_mode_change(response: &egui::Response, mode: PlotInteractionMode) {
             d.remove::<Pos2>(id);
             d.remove::<interaction::DrawState>(id.with("roi-draw"));
             d.remove::<GestureMemory>(id.with("gesture"));
+            d.remove::<interaction::LastClick>(id.with("last-left-click"));
         }
     });
 }
@@ -1453,9 +1454,10 @@ fn mode_grabs_roi_edge(mode: PlotInteractionMode) -> bool {
     )
 }
 
-/// Whether a click in `mode` reaches the ROIs (silx `ItemsInteraction`, part of
-/// the zoom, pan and select interactions; the draw modes have none).
-fn mode_clicks_roi(mode: PlotInteractionMode) -> bool {
+/// Whether `mode` handles clicks: ROI clicks and click events (silx
+/// `ItemsInteraction`, part of the zoom, pan and select interactions; the draw
+/// modes have none).
+fn mode_clicks(mode: PlotInteractionMode) -> bool {
     !matches!(
         mode,
         PlotInteractionMode::MaskDraw
@@ -2124,7 +2126,7 @@ fn apply_interaction(
     };
     // silx `_plotSignals`: grabbing or clicking a selectable ROI makes it
     // current; a click that hits no ROI changes nothing.
-    let clicked_roi = (mode_clicks_roi(mode) && !marker_dragging)
+    let clicked_roi = (mode_clicks(mode) && !marker_dragging)
         .then(|| gesture.clicked_by(Btn::Left))
         .flatten()
         .and_then(|p| {
@@ -2267,7 +2269,7 @@ fn apply_interaction(
     // move (no button held) is reported at the hover position. Click and
     // double-click take precedence over a move in the same frame, mirroring silx
     // emitting the click/double-click signal in `click()` rather than a move.
-    let pointer_event = detect_pointer_event(response, view, area, item_hit);
+    let pointer_event = detect_pointer_event(response, view, area, mode, item_hit);
 
     Interaction {
         item_drag: item_drag_step,
@@ -2297,6 +2299,9 @@ fn apply_interaction(
 /// `PlotEvents.py:58-71`). Returns, in priority order: a double-click, a single
 /// click, then a bare move. `None` when nothing happened over the data area.
 ///
+/// The draw modes report no click (silx `DrawMode`, `PlotInteraction.py:1707-1728`)
+/// and the select mode no double click (`ItemsInteraction.click`, l.1186-1205).
+///
 /// A left click is a double click when it follows another left click within
 /// 0.4 s, and is then reported at the first click's position; a click on an
 /// item (`item_hit`) never is (silx `_PlotInteractionWithClickEvents.click`).
@@ -2304,6 +2309,7 @@ fn detect_pointer_event(
     response: &egui::Response,
     view: &Transform,
     area: Rect,
+    mode: PlotInteractionMode,
     item_hit: Option<&dyn Fn(Pos2) -> bool>,
 ) -> Option<interaction::PlotPointerEvent> {
     use interaction::{LastClick, LeftClick, MouseButton, PlotPointerEvent};
@@ -2311,10 +2317,15 @@ fn detect_pointer_event(
     // Clicks come from silx's ClickOrDrag machine at the release pixel, which is
     // what silx passes to prepareMouseSignal.
     let gesture = pointer_gesture(response);
-    if let Some(p) = gesture
-        .clicked_by(MouseButton::Left)
-        .filter(|p| area.contains(*p))
-    {
+    let clicked = |button| {
+        gesture
+            .clicked_by(button)
+            .filter(|p| mode_clicks(mode) && area.contains(*p))
+    };
+    if let Some(p) = clicked(MouseButton::Left) {
+        if mode == PlotInteractionMode::Select {
+            return Some(PlotPointerEvent::clicked(MouseButton::Left, view, p));
+        }
         let last_id = response.id.with("last-left-click");
         let mut last = response
             .ctx
@@ -2333,10 +2344,7 @@ fn detect_pointer_event(
         }
         return Some(PlotPointerEvent::clicked(MouseButton::Left, view, p));
     }
-    if let Some(p) = gesture
-        .clicked_by(MouseButton::Right)
-        .filter(|p| area.contains(*p))
-    {
+    if let Some(p) = clicked(MouseButton::Right) {
         return Some(PlotPointerEvent::clicked(MouseButton::Right, view, p));
     }
 
@@ -3781,6 +3789,83 @@ mod tests {
             matches!(event, Some(interaction::PlotPointerEvent::Clicked { .. })),
             "{event:?}"
         );
+    }
+
+    #[test]
+    fn click_events_follow_the_interaction_mode() {
+        // silx `DrawMode` (PlotInteraction.py:1707-1728) has no click handler;
+        // `ItemsInteraction.click` (l.1186-1205) has no double click.
+        use PlotInteractionMode as Mode;
+        use interaction::PlotPointerEvent as Event;
+        let kind = |e: Option<Event>| match e {
+            Some(Event::Clicked { .. }) => "clicked",
+            Some(Event::DoubleClicked { .. }) => "double",
+            None => "none",
+            Some(_) => "other",
+        };
+        for (mode, button, want) in [
+            (
+                Mode::Zoom,
+                egui::PointerButton::Primary,
+                ["clicked", "double"],
+            ),
+            (
+                Mode::Pan,
+                egui::PointerButton::Primary,
+                ["clicked", "double"],
+            ),
+            (
+                Mode::Select,
+                egui::PointerButton::Primary,
+                ["clicked", "clicked"],
+            ),
+            (
+                Mode::Select,
+                egui::PointerButton::Secondary,
+                ["clicked", "clicked"],
+            ),
+            (Mode::Draw, egui::PointerButton::Primary, ["none", "none"]),
+            (
+                Mode::MaskDraw,
+                egui::PointerButton::Primary,
+                ["none", "none"],
+            ),
+            (
+                Mode::RoiCreate(RoiDrawKind::Rect),
+                egui::PointerButton::Secondary,
+                ["none", "none"],
+            ),
+        ] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            let screen = egui::vec2(200.0, 200.0);
+            let mut frame = |events: Vec<egui::Event>, time: f64| {
+                let mut raw = screen_input(screen);
+                raw.time = Some(time);
+                raw.events = events;
+                let mut out = None;
+                let _ = ctx.run_headless(raw, |ui| {
+                    let r = PlotView::new().show_with_interaction(ui, &mut plot, mode);
+                    out = Some(r.pointer_event);
+                });
+                out.unwrap()
+            };
+            let _ = frame(vec![], 0.0);
+            let px = egui::pos2(100.0, 100.0);
+            let press = |pressed| egui::Event::PointerButton {
+                pos: px,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            let _ = frame(vec![egui::Event::PointerMoved(px)], 0.05);
+            let got = [0.10, 0.20].map(|time| {
+                let _ = frame(vec![press(true)], time);
+                kind(frame(vec![press(false)], time + 0.02))
+            });
+            assert_eq!(got, want, "{mode:?} {button:?}");
+        }
     }
 
     #[test]
