@@ -405,3 +405,57 @@ fn the_row_widgets_sit_6_px_apart_after_whole_pixel_labels() {
     let first = h.get_by_label("first").rect();
     assert!(first.min.x >= label.min.x + label.width().round() + 6.0 - 0.01);
 }
+
+/// The stack view row under Qt's desktop font (Noto Sans 9 pt, 12 px), which
+/// the qtgeom capture was taken with. `None` without the font installed.
+fn qt_font_harness() -> Option<Harness<'static>> {
+    let Ok(noto) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+        eprintln!("Noto Sans is not installed; skipped");
+        return None;
+    };
+    let mut h = harness();
+    let mut defs = egui::FontDefinitions::default();
+    defs.font_data.insert(
+        "noto".into(),
+        std::sync::Arc::new(egui::FontData::from_owned(noto)),
+    );
+    defs.families
+        .get_mut(&egui::FontFamily::Proportional)
+        .unwrap()
+        .insert(0, "noto".into());
+    h.ctx.set_fonts(defs);
+    h.ctx.global_style_mut(|s| {
+        for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
+            s.text_styles.get_mut(&style).unwrap().size = 12.0;
+        }
+    });
+    h.run();
+    Some(h)
+}
+
+/// `QLabel::sizeHint` is the text's whole-pixel advance, so "Axes selection:"
+/// takes 83 px and the combo starts 6 px after it (qtgeom/stack_view.txt:
+/// x=0, 89).
+#[test]
+fn the_axes_selection_label_takes_its_qt_size_hint() {
+    let Some(h) = qt_font_harness() else { return };
+    let axes = h.get_by_label("Axes selection:").rect();
+    let combo = h.get_by_label("Dim1-Dim2").rect();
+    assert_eq!(combo.min.x - axes.min.x, 83.0 + 6.0, "{axes:?} {combo:?}");
+}
+
+/// "Image index (Dim0):" takes its 114 px size hint: it starts 6 px after the
+/// combo (x=208) and the slider 6 px after it (x=328).
+#[test]
+fn the_browser_label_takes_its_qt_size_hint() {
+    let Some(h) = qt_font_harness() else { return };
+    let axes = h.get_by_label("Axes selection:").rect();
+    let label = h.get_by_label("Image index (Dim0):").rect();
+    let slider = h.get_by_role(egui::accesskit::Role::Slider).rect();
+    assert_eq!(label.min.x - axes.min.x, 208.0, "{axes:?} {label:?}");
+    assert_eq!(
+        slider.min.x - label.min.x,
+        114.0 + 6.0,
+        "{label:?} {slider:?}"
+    );
+}
