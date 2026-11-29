@@ -9,7 +9,7 @@
 use egui::{Color32, Pos2, Rect, Response, Sense, Ui, Vec2, Widget, emath::Numeric};
 
 use crate::widget::icons::scaled;
-use crate::widget::qt_color::{Hsv, gradient, gray, over};
+use crate::widget::qt_color::{Hsv, button_color, gradient, gray, over};
 
 /// `PM_SliderLength` = `PM_SliderThickness`: the handle is 15x15.
 pub(crate) const HANDLE: f32 = 15.0;
@@ -315,6 +315,26 @@ fn groove_rows(button: Color32) -> [u8; 3] {
     })
 }
 
+/// Handle rows 3 to 12 (the ink rows 2 to 11) across x 2..12: the
+/// `qt_fusion_gradient` from `buttonColor.lighter(124)` to `.lighter(102)`
+/// over `gradRect` (y 2..12 of the handle, qfusionstyle.cpp:112-146,
+/// 2377-2395), read at row 2.5 + i, with the contrast pen (alpha 30) over
+/// the first row and the last (coverage 128 and 127).
+fn handle_rows(button: Color32) -> [Color32; 10] {
+    let button = button_color(button);
+    let (first, second) = (button.lighter(124).rgb16(), button.lighter(102).rgb16());
+    std::array::from_fn(|i| {
+        let row = 3 + i;
+        let mut c = gradient(first, second, (row as f64 - 2.5) / 10.0);
+        match row {
+            3 => c = over(c, [255; 3], 30, 128),
+            12 => c = over(c, [255; 3], 30, 127),
+            _ => {}
+        }
+        Color32::from_rgb(c[0], c[1], c[2])
+    })
+}
+
 /// The groove, ticks and handle, with greys scaled from the panel colour
 /// (Fusion's `darker`/`lighter` of the window colour; values are for 239).
 fn paint(ui: &Ui, f: &Frame, len: f32, cross: Cross, frac: f64, ticks: &[f32]) {
@@ -395,12 +415,12 @@ fn paint(ui: &Ui, f: &Frame, len: f32, cross: Cross, frac: f64, ticks: &[f32]) {
     for (u, v) in [(1.0, 1.0), (12.0, 1.0), (1.0, 12.0), (12.0, 12.0)] {
         px(u, v, g(200));
     }
-    for (i, v) in [255, 254, 253, 252, 251, 250, 249, 248, 248, 247]
+    for (i, c) in handle_rows(ui.visuals().widgets.inactive.weak_bg_fill)
         .into_iter()
         .enumerate()
     {
         let row = 2.0 + i as f32;
-        run(2.0, row, 12.0, row + 1.0, Color32::from_gray(v));
+        run(2.0, row, 12.0, row + 1.0, c);
     }
 }
 
@@ -548,6 +568,43 @@ mod tests {
         ] {
             assert_eq!(groove_rows(Color32::from_gray(button)), rows, "{button}");
         }
+    }
+
+    /// Handle rows 3 to 12 read from `QSlider` pixel columns for each Button.
+    #[test]
+    fn the_handle_gradient_follows_the_button() {
+        let rgb = Color32::from_rgb;
+        let col = |rows: [[u8; 3]; 10]| rows.map(|c| rgb(c[0], c[1], c[2]));
+        let grey = |v: [u8; 10]| col(v.map(|v| [v; 3]));
+        assert_eq!(
+            handle_rows(Color32::from_gray(239)),
+            grey([255, 254, 253, 252, 251, 250, 249, 248, 247, 247])
+        );
+        assert_eq!(
+            handle_rows(Color32::from_gray(150)),
+            grey([197, 190, 186, 183, 179, 176, 172, 169, 165, 167])
+        );
+        assert_eq!(
+            handle_rows(Color32::from_gray(60)),
+            grey([98, 87, 85, 84, 82, 81, 79, 77, 76, 85])
+        );
+        assert_eq!(handle_rows(Color32::from_gray(255)), grey([255; 10]));
+        // Coloured Buttons keep their hue through the gradient.
+        assert_eq!(
+            handle_rows(Color32::from_rgb(200, 100, 50)),
+            col([
+                [253, 173, 134],
+                [250, 165, 123],
+                [247, 162, 120],
+                [244, 159, 117],
+                [240, 156, 114],
+                [237, 153, 111],
+                [234, 150, 108],
+                [231, 147, 105],
+                [227, 144, 102],
+                [226, 148, 108]
+            ])
+        );
     }
 
     /// Measured ticks of a 0..100 slider with the default interval (the page

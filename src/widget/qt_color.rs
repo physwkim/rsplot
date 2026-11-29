@@ -186,3 +186,26 @@ pub fn over(dst: [u8; 3], src: [u8; 3], alpha: i32, cov: i32) -> [u8; 3] {
 pub fn gray(c: [u8; 3]) -> i32 {
     (i32::from(c[0]) * 11 + i32::from(c[1]) * 16 + i32::from(c[2]) * 5) / 32
 }
+
+/// `QColor::setHsv` with 8 bit components (hue -1 for grey).
+fn from_hsv8(hue: i32, sat: i32, val: i32) -> Hsv {
+    Hsv {
+        hue: if hue < 0 { ACHROMATIC } else { hue % 360 * 100 },
+        sat: sat * 257,
+        val: val * 257,
+    }
+}
+
+/// `QColor::hue()`, `saturation()` and `value()`: 8 bit, hue -1 for grey.
+fn hsv8(c: Hsv) -> (i32, i32, i32) {
+    let hue = if c.hue == ACHROMATIC { -1 } else { c.hue / 100 };
+    (hue, div_257(c.sat), div_257(c.val))
+}
+
+/// `QFusionStyle`'s `buttonColor(palette)` (qfusionstyle_p_p.h:93-99).
+pub fn button_color(button: Color32) -> Hsv {
+    let [r, g, b] = [button.r(), button.g(), button.b()];
+    let lit = Hsv::of(button).lighter(100 + ((180 - gray([r, g, b])) / 6).max(1));
+    let (hue, sat, val) = hsv8(to_hsv(to_rgb16(lit)));
+    from_hsv8(hue, (sat as f64 * 0.75) as i32, val)
+}
