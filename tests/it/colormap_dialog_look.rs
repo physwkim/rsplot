@@ -710,3 +710,18 @@ fn the_captions_are_centred_on_their_rows() {
         assert!((text - row).abs() <= 0.5, "{caption} {c:?} row {field:?}");
     }
 }
+
+/// The Normalization combo is the shared Fusion combo given its grid cell
+/// (qtgeom: x=100 w=242 h=25): it is named by its text and ends at the cell's
+/// right edge.
+#[test]
+fn the_normalization_combo_is_the_shared_fusion_combo() {
+    let h = open_dialog();
+    let node = h.get_by_label("Linear");
+    assert_eq!(
+        node.accesskit_node().role(),
+        rsplot::egui::accesskit::Role::ComboBox
+    );
+    let b = node.accesskit_node().raw_bounds().unwrap();
+    assert_eq!((b.x1, b.y1 - b.y0), (342.0, 25.0), "{b:?}");
+}
