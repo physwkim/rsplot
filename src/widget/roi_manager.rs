@@ -396,15 +396,35 @@ const GRID_LINE_WIDTH: f32 = 1.0;
 /// Fusion `PM_HeaderMargin`, above and below a header section's text.
 const HEADER_MARGIN: f32 = 2.0;
 /// `PM_HeaderDefaultSectionSizeVertical`: a row's section, its cell and the
-/// grid line on its last pixel.
+/// grid line on its last pixel, unless the font needs more ([`row_section`]).
 const ROW_SECTION: f32 = 30.0;
 /// The margins of the `QHBoxLayout` in silx's delete cell widget.
 const DELETE_CELL_MARGIN: f32 = 2.0;
 
+/// `QHeaderView::minimumSectionSize` under Fusion (`qheaderview.cpp:1632`):
+/// the font's `maxWidth` across a horizontal section, its height down a
+/// vertical one, between two `PM_HeaderMargin`s.
+fn minimum_section(ui: &egui::Ui, horizontal: bool) -> f32 {
+    let font = form::body_text_font(ui);
+    let size = if horizontal {
+        qt_font_metrics::max_width(ui.ctx(), &font)
+    } else {
+        qt_font_metrics::height(ui.ctx(), &font)
+    };
+    size + 2.0 * HEADER_MARGIN
+}
+
+/// A row's section: `QHeaderViewPrivate::updateDefaultSectionSizeFromStyle`
+/// (`qheaderview.cpp:4037`) makes the vertical default at least the vertical
+/// `minimumSectionSize`.
+fn row_section(ui: &egui::Ui) -> f32 {
+    minimum_section(ui, false).max(ROW_SECTION)
+}
+
 /// One table cell `width` wide: Qt's cell rect, its section less the grid
 /// line on the section's last pixel, which the Grid's spacing leaves.
 fn row_cell<R>(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let size = egui::vec2(width, ROW_SECTION - GRID_LINE_WIDTH);
+    let size = egui::vec2(width, row_section(ui) - GRID_LINE_WIDTH);
     ui.allocate_ui_with_layout(
         size,
         egui::Layout::left_to_right(egui::Align::Center),
@@ -625,21 +645,20 @@ impl RegionOfInterestTableWidget {
     /// The column headers (`RegionOfInterestTableWidget.__init__`).
     pub const HEADERS: [&'static str; 5] = ["Label", "Edit", "Kind", "Coordinates", ""];
 
-    /// Section widths of silx's table: Label is `Interactive` (the 100 px
-    /// default) and Edit / delete `ResizeToContents` (38 px measured).
+    /// `PM_HeaderDefaultSectionSizeHorizontal`: silx's `Interactive` Label
+    /// section.
     const LABEL_SECTION: f32 = 100.0;
-    const BUTTON_SECTION: f32 = 38.0;
     /// `QAbstractScrollArea::sizeHint` under its default `AdjustIgnored`
     /// size-adjust policy.
     const SIZE_HINT: egui::Vec2 = egui::vec2(256.0, 192.0);
 
     /// The cell width of each of [`Self::HEADERS`]' sections in a viewport
-    /// `width` wide, as silx's header sizes them: Label, Edit and delete
-    /// fixed, Kind (`ResizeToContents`) the widest of its header's and its
-    /// items' size hints, the items' with the grid line, and the header's
-    /// `minimumSectionSize`, and Coordinates
-    /// (`Stretch`) what is left, so the cells elide to the viewport instead
-    /// of widening it. A cell is its section less the grid line.
+    /// `width` wide, as silx's header sizes them: Label fixed, Edit, Kind and
+    /// delete (`ResizeToContents`) the widest of their header's and items'
+    /// size hints, the items' with the grid line, and the header's
+    /// `minimumSectionSize`, and Coordinates (`Stretch`) what is left, so the
+    /// cells elide to the viewport instead of widening it. A cell is its
+    /// section less the grid line.
     fn section_widths(
         ui: &egui::Ui,
         rows: &[RoiTableRow],
@@ -654,24 +673,35 @@ impl RegionOfInterestTableWidget {
                 .x
                 .ceil()
         };
-        let items = rows
-            .iter()
-            .map(|r| text_width(&r.kind) + 2.0 * ITEM_TEXT_MARGIN + GRID_LINE_WIDTH)
-            .fold(0.0, f32::max);
-        let header = text_width(Self::HEADERS[2]) + 2.0 * HEADER_MARGIN;
-        // `QHeaderView::minimumSectionSize` under Fusion.
-        let minimum = qt_font_metrics::max_width(ui.ctx(), &font) + 2.0 * HEADER_MARGIN;
-        let kind = items.max(header).max(minimum);
+        // `ResizeToContents`: the header's hint, the items' (`sizeHintForColumn`
+        // with the grid line) and `minimumSectionSize`, whichever is widest.
+        let minimum = minimum_section(ui, true);
+        let resize_to_contents = |column: usize, items: f32| {
+            (text_width(Self::HEADERS[column]) + 2.0 * HEADER_MARGIN)
+                .max(items + GRID_LINE_WIDTH)
+                .max(minimum)
+        };
+        let kind = resize_to_contents(
+            2,
+            rows.iter()
+                .map(|r| text_width(&r.kind) + 2.0 * ITEM_TEXT_MARGIN)
+                .fold(0.0, f32::max),
+        );
+        let edit = resize_to_contents(1, CHECK_COLUMN);
+        // silx's delete cell widget: the button inside its layout's margins.
+        let delete = resize_to_contents(
+            4,
+            icons::tool_button_size(icons::FRAMED_ICON_PX).x + 2.0 * DELETE_CELL_MARGIN,
+        );
         let extra = if has_extra { 160.0 } else { 0.0 };
-        let coordinates = width - Self::LABEL_SECTION - 2.0 * Self::BUTTON_SECTION - kind - extra;
+        let coordinates = width - Self::LABEL_SECTION - edit - kind - delete - extra;
         let cell = |section: f32| section - GRID_LINE_WIDTH;
-        let button = cell(Self::BUTTON_SECTION);
         [
             cell(Self::LABEL_SECTION),
-            button,
+            cell(edit),
             cell(kind),
             cell(coordinates).max(40.0),
-            button,
+            cell(delete),
         ]
     }
 
@@ -1513,6 +1543,19 @@ mod tests {
         PlotWidget::new(&rs, 0)
     }
 
+    /// Noto Sans at `pt` in `ctx`'s Body and Button styles, as a Qt host's
+    /// application font sets both; `None` when Noto Sans is not installed.
+    fn with_noto_pt(ctx: &egui::Context, pt: f32) -> Option<()> {
+        crate::widget::mask_tools::panel_hint_tests::with_noto(ctx)?;
+        ctx.all_styles_mut(|s| {
+            for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
+                s.text_styles
+                    .insert(style, egui::FontId::proportional(pt * 96.0 / 72.0));
+            }
+        });
+        Some(())
+    }
+
     /// Qt's Fusion `QComboBox`: the mode row's combo and the table's line-style
     /// combo are the 25 px framed boxes the colormap dialog uses.
     #[test]
@@ -1651,7 +1694,11 @@ mod tests {
     #[test]
     fn table_frame_is_the_table_geometry() {
         let (width, height) = (307.0, 300.0);
-        let shapes = table_shapes_at(width);
+        let ctx = egui::Context::default();
+        if with_noto_pt(&ctx, 9.0).is_none() {
+            return;
+        }
+        let shapes = table_shapes_of(width, 1, &ctx);
         let frame = shapes
             .iter()
             .find_map(|s| match s {
@@ -1696,13 +1743,7 @@ mod tests {
             })
             .collect();
         columns.sort_by(f32::total_cmp);
-        assert_eq!(
-            columns[columns.len() - 2..],
-            [
-                viewport.max.x - RegionOfInterestTableWidget::BUTTON_SECTION,
-                viewport.max.x
-            ]
-        );
+        assert_eq!(columns.last(), Some(&viewport.max.x));
     }
 
     /// silx's Label column is plain item text (a `QTableWidgetItem` with a check
@@ -2234,12 +2275,17 @@ mod tests {
         });
         assert!(under, "the line below the header");
     }
-    /// silx `RegionOfInterestTableWidget` sections: Label Interactive (100 px),
-    /// Edit and the delete column sized to their content (38 px measured), Kind
-    /// to its text, Coordinates stretched over what is left.
+    /// silx `RegionOfInterestTableWidget` sections in Noto Sans 9 pt: Label
+    /// Interactive (100 px), Edit and the delete column sized to their content
+    /// (38 px measured), Kind to its text, Coordinates stretched over what is
+    /// left.
     #[test]
     fn table_columns_have_the_silx_widths() {
-        let shapes = table_shapes_at(306.0);
+        let ctx = egui::Context::default();
+        if with_noto_pt(&ctx, 9.0).is_none() {
+            return;
+        }
+        let shapes = table_shapes_of(306.0, 1, &ctx);
         let xs: Vec<f32> = shapes
             .iter()
             .filter_map(|s| match s {
@@ -2316,6 +2362,45 @@ mod tests {
             let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
                 let kind = RegionOfInterestTableWidget::section_widths(ui, &rows, 500.0, false)[2];
                 assert_eq!(kind, section - GRID_LINE_WIDTH, "{pt} pt");
+            });
+        }
+    }
+
+    /// Edit and delete (`ResizeToContents`) are never narrower than the
+    /// header's `minimumSectionSize`, and a row's section never shorter than
+    /// the vertical one (`qheaderview.cpp:1632`, `4037`). Read offscreen on
+    /// silx's ROI table in Noto Sans from 6 to 20 pt: Edit 27, 30, 38, 47, 58
+    /// and 81 px; delete the same but at 6 pt, where its cell widget's 28 px
+    /// hint and the grid line make 29; rows 30 px but at 20 pt, 41.
+    #[test]
+    fn button_and_row_sections_are_at_least_the_header_minimum() {
+        use crate::test_util::HeadlessRun;
+        let rows = [RoiTableRow {
+            visible: true,
+            name: String::new(),
+            editable: false,
+            kind: "Rectangle".into(),
+            coordinates: String::new(),
+        }];
+        for (pt, edit, delete, row) in [
+            (6.0, 27.0, 29.0, 30.0),
+            (7.0, 30.0, 30.0, 30.0),
+            (9.0, 38.0, 38.0, 30.0),
+            (11.0, 47.0, 47.0, 30.0),
+            (14.0, 58.0, 58.0, 30.0),
+            (20.0, 81.0, 81.0, 41.0),
+        ] {
+            let ctx = egui::Context::default();
+            if with_noto_pt(&ctx, pt).is_none() {
+                return;
+            }
+            let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+                let widths = RegionOfInterestTableWidget::section_widths(ui, &rows, 500.0, false);
+                assert_eq!(
+                    (widths[1], widths[4], row_section(ui)),
+                    (edit - GRID_LINE_WIDTH, delete - GRID_LINE_WIDTH, row),
+                    "{pt} pt"
+                );
             });
         }
     }
@@ -2618,7 +2703,11 @@ mod tests {
     /// first line with "…" (silx: 'Origin: …' in the 59 px Coordinates text).
     #[test]
     fn item_text_elides_at_a_word_boundary() {
-        let shapes = table_shapes_of(320.0, 1, &egui::Context::default());
+        let ctx = egui::Context::default();
+        if with_noto_pt(&ctx, 9.0).is_none() {
+            return;
+        }
+        let shapes = table_shapes_of(320.0, 1, &ctx);
         let shown = shapes
             .iter()
             .find_map(|s| match s {
@@ -2835,6 +2924,9 @@ mod tests {
         });
         plot.set_roi_name(i, "Initial ROI");
         let ctx = egui::Context::default();
+        if with_noto_pt(&ctx, 9.0).is_none() {
+            return;
+        }
         ctx.set_visuals(crate::widget::palette::fusion_visuals());
         let input = || egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
