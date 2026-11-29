@@ -393,7 +393,12 @@ fn qt_spin_box<T: egui::emath::Numeric>(
 
 /// silx `SearchPage`: the "Define FWHM manually" and "Define scaling manually"
 /// group boxes (checked = manual), "Sensitivity" and "Force peak presence".
-fn peak_search_group(ui: &mut egui::Ui, c: &mut PeakSearchConfig, flags: &mut FitConstraintFlags) {
+fn peak_search_group(
+    ui: &mut egui::Ui,
+    c: &mut PeakSearchConfig,
+    flags: &mut FitConstraintFlags,
+    yscaling: &mut f64,
+) {
     ui.group(|ui| {
         let mut manual = !c.auto_fwhm;
         if ui
@@ -430,7 +435,7 @@ fn peak_search_group(ui: &mut egui::Ui, c: &mut PeakSearchConfig, flags: &mut Fi
             .changed()
         {
             flags.yscaling = if manual {
-                YScaling::default()
+                YScaling::Fixed(*yscaling)
             } else {
                 YScaling::Auto
             };
@@ -438,11 +443,13 @@ fn peak_search_group(ui: &mut egui::Ui, c: &mut PeakSearchConfig, flags: &mut Fi
         ui.fusion_enabled_ui(manual, |ui| {
             ui.horizontal(|ui| {
                 icons::qt_label(ui, "Y Scaling");
-                if let YScaling::Fixed(f) = &mut flags.yscaling {
-                    ui.add(egui::DragValue::new(f).speed(0.1)).on_hover_text(
-                        "Data values will be multiplied by this value prior to peak search",
-                    );
+                let entry = ui.add(egui::DragValue::new(yscaling).speed(0.1));
+                if entry.changed() {
+                    flags.yscaling = YScaling::Fixed(*yscaling);
                 }
+                entry.on_hover_text(
+                    "Data values will be multiplied by this value prior to peak search",
+                );
             });
         });
     });
@@ -877,6 +884,8 @@ struct FitConfigDraft {
     peak_search: PeakSearchConfig,
     flags: FitConstraintFlags,
     background: BackgroundConfig,
+    /// The "Y Scaling" entry, which `flags.yscaling` takes while manual.
+    yscaling: f64,
 }
 
 /// The tabs of silx `getFitConfigDialog`, in its order.
@@ -919,7 +928,12 @@ fn fit_config_dialog_ui(
     match *tab {
         ConfigTab::Constraints => constraints_group(ui, &mut draft.flags),
         ConfigTab::PeakSearch => {
-            peak_search_group(ui, &mut draft.peak_search, &mut draft.flags);
+            peak_search_group(
+                ui,
+                &mut draft.peak_search,
+                &mut draft.flags,
+                &mut draft.yscaling,
+            );
         }
         ConfigTab::Background => {
             show_background_config(ui, &mut draft.background, &mut draft.flags.strip.enabled)
@@ -1767,6 +1781,8 @@ pub struct FitWidget {
     peak_search: PeakSearchConfig,
     /// Constraint switches for the multi-gaussian estimate (silx `FitConfig`).
     fit_flags: FitConstraintFlags,
+    /// silx `Yscaling` as last configured, kept while the scaling is automatic.
+    yscaling: f64,
     /// silx `WeightFlag`: weight the fit.
     weight_flag: bool,
     /// Per-sample uncertainties of `y_data` (silx `sigmay0`), the weights in
@@ -1809,6 +1825,7 @@ impl FitWidget {
             background_config: BackgroundConfig::default(),
             peak_search: PeakSearchConfig::default(),
             fit_flags: FitConstraintFlags::default(),
+            yscaling: 1.0,
             weight_flag: false,
             sigma_data: None,
         }
@@ -2354,7 +2371,11 @@ impl FitWidget {
 
     /// Open silx's `FitConfig` dialog on `tab` with the current settings.
     fn open_config_dialog(&mut self, tab: ConfigTab) {
+        if let YScaling::Fixed(factor) = self.fit_flags.yscaling {
+            self.yscaling = factor;
+        }
         let current = FitConfigDraft {
+            yscaling: self.yscaling,
             peak_search: self.peak_search,
             flags: self.fit_flags,
             background: self.background_config.clone(),
@@ -2394,6 +2415,7 @@ impl FitWidget {
                 self.peak_search = draft.peak_search;
                 self.fit_flags = draft.flags;
                 self.background_config = draft.background;
+                self.yscaling = draft.yscaling;
                 self.config_dialog = None;
                 self.clear_estimate();
             }
@@ -3890,7 +3912,7 @@ mod tests {
         use egui_kittest::kittest::{NodeT, Queryable};
         let mut search = PeakSearchConfig::default();
         let mut flags = FitConstraintFlags::default();
-        let h = labels_of(move |ui| peak_search_group(ui, &mut search, &mut flags));
+        let h = labels_of(move |ui| peak_search_group(ui, &mut search, &mut flags, &mut 1.0));
         for label in [
             "Define FWHM manually",
             "Fwhm Points",
@@ -3911,6 +3933,38 @@ mod tests {
             toggled("Define scaling manually"),
             Some(egui::accesskit::Toggled::True)
         );
+    }
+
+    /// silx's "Y Scaling" entry keeps its value while "Define scaling
+    /// manually" is unchecked, disabled, across openings of the dialog
+    /// (`SearchPage.setDefault` / `get`, FitConfig.py:365, :378).
+    #[test]
+    fn y_scaling_survives_automatic_scaling() {
+        use egui_kittest::kittest::Queryable;
+        let mut widget = gaussian_fit_widget();
+        widget.set_open(true);
+        widget.set_constraint_flags(FitConstraintFlags {
+            yscaling: YScaling::Fixed(2.5),
+            ..FitConstraintFlags::default()
+        });
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(widget));
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(700.0, 900.0))
+            .build_ui(move |ui| host.borrow_mut().show(ui.ctx()));
+        h.run();
+        for want in [YScaling::Auto, YScaling::Fixed(2.5)] {
+            h.query_all_by_label("Configure").next().unwrap().click();
+            h.run();
+            h.get_by_label("Peak search").click();
+            h.run();
+            h.get_by_label("Define scaling manually").click();
+            h.run();
+            assert!(h.query_all_by_value("2.5").next().is_some(), "{want:?}");
+            h.get_by_label("OK").click();
+            h.run();
+            assert_eq!(fit.borrow().constraint_flags().yscaling, want);
+        }
     }
 
     /// The dialogs' `QSpinBox`es are `QSpinBox::sizeHint` wide.
@@ -3957,7 +4011,7 @@ mod tests {
         let pages: [(&str, egui_kittest::Harness<'static>); 2] = [
             (
                 "peak",
-                labels_of(move |ui| peak_search_group(ui, &mut search, &mut flags)),
+                labels_of(move |ui| peak_search_group(ui, &mut search, &mut flags, &mut 1.0)),
             ),
             (
                 "background",
@@ -4001,6 +4055,7 @@ mod tests {
         use std::cell::{Cell, RefCell};
         use std::rc::Rc;
         let opened = FitConfigDraft {
+            yscaling: 1.0,
             peak_search: PeakSearchConfig::default(),
             flags: FitConstraintFlags::default(),
             background: BackgroundConfig::default(),
