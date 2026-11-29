@@ -299,8 +299,8 @@ impl PositionInfo {
         ui.scope(|ui| {
             ui.spacing_mut().interact_size.y = row_height;
             ui.horizontal_top(|ui| {
-                // A `QLabel` takes no selection; the values opt back in.
-                ui.style_mut().interaction.selectable_labels = false;
+                // The values opt back into selection.
+                crate::widget::palette::qwidget_defaults(ui);
                 // QHBoxLayout's default spacing between the labels.
                 ui.spacing_mut().item_spacing.x = LAYOUT_SPACING;
                 let values = self.values(cursor);

@@ -451,7 +451,7 @@ impl AmplitudeRangeDialog {
             .resizable(false)
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.style_mut().interaction.selectable_labels = false;
+                crate::widget::palette::qwidget_defaults(ui);
                 cancelled = escape_rejects(ui);
                 done = enter_presses_default(ui);
                 if let Some(line) = self.data_range_line() {

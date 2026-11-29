@@ -1173,7 +1173,7 @@ impl PrintPreview {
             .open(&mut open)
             .collapsible(false)
             .show(ui.ctx(), |ui| {
-                ui.style_mut().interaction.selectable_labels = false;
+                crate::widget::palette::qwidget_defaults(ui);
                 ui.label(text);
                 accepted = ui.button("OK").clicked();
             });

@@ -250,7 +250,7 @@ impl PrintDialog {
 
         let title = self.title.clone();
         let signals = crate::widget::detached::show_detached(ctx, id, &title, size, pos, |ui| {
-            ui.style_mut().interaction.selectable_labels = false;
+            crate::widget::palette::qwidget_defaults(ui);
             if escape_rejects(ui) {
                 self.open = false;
             }
@@ -417,7 +417,7 @@ impl PrintGeometryDialog {
 
     /// The dialog's fields and buttons; the choice made this frame.
     fn ui(&mut self, ui: &mut egui::Ui) -> Option<PrintGeometryAction> {
-        ui.style_mut().interaction.selectable_labels = false;
+        crate::widget::palette::qwidget_defaults(ui);
         let rejected = escape_rejects(ui);
         ui.vertical_centered(|ui| ui.label("Units"));
         ui.horizontal(|ui| {
@@ -643,7 +643,7 @@ impl PrintPreviewToolButton {
                 .open(&mut open)
                 .collapsible(false)
                 .show(ui.ctx(), |ui| {
-                    ui.style_mut().interaction.selectable_labels = false;
+                    crate::widget::palette::qwidget_defaults(ui);
                     ui.label(text);
                     if ui.button("OK").clicked() {
                         self.warning = None;
