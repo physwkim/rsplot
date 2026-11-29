@@ -15,7 +15,7 @@ use crate::widget::interaction::{
     DrawEvent, DrawMode, DrawParams, DrawState, FillMode, SelectionStyle,
 };
 use crate::widget::plot_widget::{
-    PlotResponse, feed_draw_state, paint_draw_preview, preview_outline_shapes,
+    PlotResponse, feed_draw_state, paint_draw_preview, preview_outline_shapes, take_close_polygon,
 };
 
 /// Drawing tools mirroring silx `_BaseMaskToolsWidget` draw modes
@@ -1220,6 +1220,12 @@ impl MaskToolsWidget {
         self.enabled
     }
 
+    /// Whether [`Self::handle_draw`] draws a polygon, so the plot's menu offers
+    /// "Close the polygon" ([`PlotView::with_polygon_draw`](crate::widget::plot_widget::PlotView::with_polygon_draw)).
+    pub fn draws_polygon(&self) -> bool {
+        self.enabled && self.active_tool == MaskTool::Polygon
+    }
+
     /// Enable or disable the tools; disabling drops the active tool (silx
     /// `setEnabled` + `_updateInteractiveMode`).
     pub fn set_enabled(&mut self, enabled: bool) {
@@ -1881,7 +1887,13 @@ impl MaskToolsWidget {
             self.shape_draw = Some(DrawState::new(mode));
         }
         let draw = self.shape_draw.as_mut().expect("armed above");
-        let events = feed_draw_state(draw, &plot_response.response, &plot_response.transform);
+        // The menu's "Close the polygon" (silx `ClosePolygonInteractionAction`
+        // -> `interaction()._validate()`, actions/control.py:653-680).
+        let events = if take_close_polygon(&plot_response.response) {
+            draw.validate().into_iter().collect()
+        } else {
+            feed_draw_state(draw, &plot_response.response, &plot_response.transform)
+        };
         for event in &events {
             let DrawEvent::Finished { params, .. } = event else {
                 continue;
