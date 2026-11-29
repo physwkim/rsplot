@@ -21261,30 +21261,44 @@ fn marker_changes(old: &Marker, new: &Marker) -> Vec<ItemChangedType> {
 
 #[cfg(test)]
 mod tests {
-    /// silx's position strip is the window grey (239) with no rule above it.
+    /// silx's position strip is one `QLabel` high, window grey with no rule
+    /// above it (`PositionInfo.py:123`).
     #[test]
     fn the_position_strip_is_window_grey_without_a_top_rule() {
-        use crate::test_util::HeadlessRun;
+        // The strip's rect, and the height of the font in it.
+        let out = std::rc::Rc::new(std::cell::Cell::new((egui::Rect::NOTHING, 0.0)));
+        let seen = out.clone();
         let bar = super::PositionBar::new();
-        let ctx = egui::Context::default();
-        ctx.set_visuals(crate::widget::palette::fusion_visuals());
-        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
-            bar.show(ui, 1, None, true, &[]);
-        });
-        let grey = egui::Color32::from_gray(239);
-        assert!(
-            out.shapes.iter().any(|s| matches!(
-                &s.shape,
-                egui::Shape::Rect(r) if r.fill == grey && r.stroke.width == 0.0
-            )),
-            "no stroke-less 239 strip"
-        );
-        assert!(
-            !out.shapes
-                .iter()
-                .any(|s| matches!(&s.shape, egui::Shape::LineSegment { .. })),
-            "a rule is drawn"
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(300.0, 80.0))
+            .with_pixels_per_point(1.0)
+            .wgpu()
+            .build_ui(move |ui| {
+                let all = ui.max_rect();
+                ui.painter().rect_filled(all, 0.0, egui::Color32::WHITE);
+                bar.show(ui, 1, None, true, &[]);
+                let top = ui.available_rect_before_wrap().max.y;
+                let strip = egui::Rect::from_min_max(egui::pos2(all.min.x, top), all.max);
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                seen.set((
+                    strip,
+                    crate::widget::qt_font_metrics::height(ui.ctx(), &font),
+                ));
+            });
+        h.ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        h.run();
+        let image = h.render().expect("headless wgpu render");
+        let (strip, font_height) = out.get();
+        assert_eq!(strip.height(), font_height);
+        let (top, bottom) = (strip.min.y as u32, strip.max.y as u32);
+        // Right of the labels, down the strip and just above it.
+        let x = strip.max.x as u32 - 4;
+        for y in top..bottom {
+            assert_eq!(image.get_pixel(x, y).0, [239, 239, 239, 255], "row {y}");
+        }
+        for y in top - 2..top {
+            assert_eq!(image.get_pixel(x, y).0, [255; 4], "row {y} above");
+        }
     }
 
     /// A QToolBar's extension menu starts at the first item that did not fit:
