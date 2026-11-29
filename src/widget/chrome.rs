@@ -22,7 +22,7 @@ use crate::core::ticklayout::{
     TICK_LABELS_PER_INCH_MICROSECONDS, adaptive_n_ticks, adaptive_n_ticks_density, nice_num,
 };
 use crate::core::transform::Margins;
-use crate::core::transform::{Axis, AxisSide, Scale, Transform, YAxis};
+use crate::core::transform::{Axis, AxisSide, GL_TIE_SHIFT, Scale, Transform, YAxis};
 use crate::core::triangles::Triangles;
 use crate::widget::interaction;
 use crate::widget::plot_font::{self, Raster};
@@ -2212,14 +2212,109 @@ fn add_gl_segment(
     }
 }
 
-/// Draw one marker symbol centered at `c` with full extent `size` (logical
-/// points). Filled glyphs use `color`; the stroked glyphs (+ × lines ticks
-/// carets) use a line weight scaled from the size. Covers the full silx
-/// `_SUPPORTED_SYMBOLS` catalog ([`Symbol`]) — markers share it with curve
-/// vertices (silx `Marker` is a `SymbolMixIn`); the on-plot sizing here is the
-/// backend analogue of [`crate::widget::high_level`]'s legend-icon painter,
-/// which uses fixed-size geometry instead.
-fn draw_marker_symbol(painter: &Painter, c: Pos2, symbol: Symbol, size: f32, color: Color32) {
+/// silx's `local_smoothstep` (GLSL 1.20 has no reversed-edge `smoothstep`).
+fn gl_smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// silx `alphaSymbol` (GLPlotCurve.py:612-745) for the point sprite of half
+/// extent `half` device px, at the pixel centred `d` device px from its centre,
+/// y down. The same rule as `markers.wgsl`, which draws curve symbols.
+fn gl_symbol_coverage(symbol: Symbol, half: f32, d: Vec2) -> f32 {
+    let uv = d / half;
+    let (x, y) = (d.x, d.y);
+    let hard = |inside: bool| f32::from(u8::from(inside));
+    let stroke = |distance: f32| gl_smoothstep(1.5, 0.5, distance);
+    let tick = |blank: bool, distance: f32| if blank { 0.0 } else { stroke(distance) };
+    let caret = |side: bool, wedge: f32| {
+        if side && wedge >= -0.1 {
+            gl_smoothstep(-0.1, 0.1, wedge)
+        } else {
+            0.0
+        }
+    };
+    match symbol {
+        Symbol::Circle | Symbol::Point => (half * (1.0 - uv.length())).clamp(0.0, 1.0),
+        Symbol::Square | Symbol::Pixel => 1.0,
+        Symbol::Diamond => (half * (1.0 - uv.x.abs() - uv.y.abs())).clamp(0.0, 1.0),
+        Symbol::Cross => {
+            let size = 2.0 * half;
+            let cell = |v: f32| (size * (v * 0.5 + 0.5)).floor() + 0.5;
+            let (cx, cy) = (cell(uv.x), cell(uv.y));
+            stroke((cx - cy).abs().min((cx + cy - size).abs()))
+        }
+        Symbol::Plus => stroke(x.abs().min(y.abs())),
+        Symbol::Triangle => {
+            let edge = |a: Vec2, b: Vec2| (b - a).x * (uv - a).y - (b - a).y * (uv - a).x;
+            let [a, b, c] = [vec2(0.0, -1.0), vec2(-0.866, 0.5), vec2(0.866, 0.5)];
+            let sides = [edge(a, b), edge(b, c), edge(c, a)];
+            hard(sides.iter().all(|&e| e >= 0.0) || sides.iter().all(|&e| e <= 0.0))
+        }
+        Symbol::VerticalLine => stroke(x.abs()),
+        Symbol::HorizontalLine => stroke(y.abs()),
+        Symbol::TickLeft => tick(x > 0.5, y.abs()),
+        Symbol::TickRight => tick(x < -0.5, y.abs()),
+        Symbol::TickUp => tick(y > 0.5, x.abs()),
+        Symbol::TickDown => tick(y < -0.5, x.abs()),
+        Symbol::CaretLeft => caret(x > 0.5, x.abs() - y.abs()),
+        Symbol::CaretRight => caret(x < 0.5, x.abs() - y.abs()),
+        Symbol::CaretUp => caret(y > 0.5, y.abs() - x.abs()),
+        Symbol::CaretDown => caret(y < 0.5, y.abs() - x.abs()),
+        Symbol::Heart => {
+            let p = uv * 0.75 + vec2(0.0, 0.25);
+            let h = (p.x.atan2(-p.y) / std::f32::consts::PI).abs();
+            let rim = (13.0 * h - 22.0 * h * h + 10.0 * h * h * h) / (6.0 - 5.0 * h);
+            gl_smoothstep(0.1, 0.001, (p.length() - rim).clamp(0.0, 1.0))
+        }
+    }
+}
+
+/// Draw the point sprite silx's `Points2D` rasterises for `symbol` at `c`, with
+/// `size` in points: one quad for each device pixel it covers.
+fn draw_gl_marker_symbol(painter: &Painter, c: Pos2, symbol: Symbol, size: f32, color: Color32) {
+    let ppp = painter.ctx().pixels_per_point();
+    let half = 0.5 * symbol.render_size_px(size, ppp);
+    let c = c.to_vec2() * ppp;
+    // The sprite's pixels are those of the curve marker quad, which sits the
+    // GL tie shift down (device px); the glyph is sampled unshifted.
+    let shift = GL_TIE_SHIFT as f32 * ppp;
+    let clip = painter.clip_rect();
+    let span = |at: f32, lo: f32, hi: f32| {
+        let first = (at - half - 0.5).ceil().max((lo * ppp).floor());
+        let end = (at + half - 0.5).ceil().min((hi * ppp).ceil());
+        first as i64..end as i64
+    };
+    let mut mesh = egui::Mesh::default();
+    for row in span(c.y + shift, clip.top(), clip.bottom()) {
+        for col in span(c.x, clip.left(), clip.right()) {
+            let p = vec2(col as f32 + 0.5, row as f32 + 0.5);
+            let coverage = gl_symbol_coverage(symbol, half, p - c);
+            if coverage > 0.0 {
+                mesh.add_colored_rect(
+                    Rect::from_min_size(
+                        (p - Vec2::splat(0.5)).to_pos2() / ppp,
+                        Vec2::splat(1.0 / ppp),
+                    ),
+                    color.gamma_multiply(coverage),
+                );
+            }
+        }
+    }
+    painter.add(mesh);
+}
+
+/// Draw one marker symbol as silx's matplotlib backend look: egui shapes of full
+/// extent `size` (points) centred at `c`. Filled glyphs use `color`; the
+/// stroked glyphs (+ × lines ticks carets) use a line weight scaled from the
+/// size. Covers the full silx `_SUPPORTED_SYMBOLS` catalog ([`Symbol`]).
+fn draw_matplotlib_marker_symbol(
+    painter: &Painter,
+    c: Pos2,
+    symbol: Symbol,
+    size: f32,
+    color: Color32,
+) {
     // `size` is in points; `render_size_px` applies silx's per-symbol overrides
     // and the points-to-pixels conversion.
     let ppp = painter.ctx().pixels_per_point();
@@ -2615,8 +2710,14 @@ fn draw_marker<'a>(
                     return;
                 }
                 let pos = snap_pos(pos, ppp);
-                if let Some(symbol) = symbol {
-                    draw_marker_symbol(painter, pos, symbol, size, m.color);
+                match (symbol, look) {
+                    (Some(symbol), BackendLook::OpenGl) => {
+                        draw_gl_marker_symbol(painter, pos, symbol, size, m.color);
+                    }
+                    (Some(symbol), BackendLook::Matplotlib) => {
+                        draw_matplotlib_marker_symbol(painter, pos, symbol, size, m.color);
+                    }
+                    (None, _) => {}
                 }
                 if let Some(text) = &m.text {
                     // silx GL offsets the label a fixed 3 device px, symbol or not.
