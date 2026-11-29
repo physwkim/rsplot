@@ -1329,6 +1329,9 @@ impl ProfileManager {
                     ProfileItem::Scatter(s) => roi.compute_scatter(s, &self.labels, &self.limits),
                     ProfileItem::Stack(s) => roi.compute_stack(s, &self.labels),
                 };
+                // silx `__runnerFinished` returns early on a failed
+                // computation: the window keeps the last profile.
+                let data = data.or_else(|| self.entry_mut(id).and_then(|e| e.data.take()));
                 (false, data)
             }
             Some(_) => (true, None),
