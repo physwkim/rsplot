@@ -724,31 +724,10 @@ fn play_split_button(ui: &mut egui::Ui, playing: bool) -> (egui::Response, egui:
             "camera",
             mode,
         );
-        paint_menu_arrow(ui, arrow_rect);
+        let color = ui.visuals().text_color().gamma_multiply(160.0 / 255.0);
+        crate::widget::icons::qt_fusion_draw_arrow(ui.painter(), arrow_rect, false, color);
     }
     (button, arrow)
-}
-
-/// `qt_fusion_draw_arrow`'s down triangle, 8 x 4 and centred in `rect`, in
-/// the text colour at alpha 160 (`qfusionstyle.cpp:148-176, 396-420`). Painted
-/// as its pixel coverage: egui's feathered path would smear it.
-fn paint_menu_arrow(ui: &egui::Ui, rect: egui::Rect) {
-    let color = ui.visuals().text_color().gamma_multiply(160.0 / 255.0);
-    let top_left = (rect.min + (rect.size() - egui::vec2(8.0, 4.0)) / 2.0).floor();
-    let mut mesh = egui::Mesh::default();
-    for row in 0..4u8 {
-        // Row `row` is inset by `row` pixels, its two end pixels half covered.
-        for x in row..8 - row {
-            let color = if x == row || x == 7 - row {
-                color.gamma_multiply(0.5)
-            } else {
-                color
-            };
-            let min = top_left + egui::vec2(f32::from(x), f32::from(row));
-            mesh.add_colored_rect(egui::Rect::from_min_size(min, egui::vec2(1.0, 1.0)), color);
-        }
-    }
-    ui.painter().add(egui::Shape::mesh(mesh));
 }
 
 /// silx `_HorizontalSlider`: a Fusion `QSlider` over the frames, `width` wide.
@@ -2421,5 +2400,49 @@ mod tests {
             .filter(|c| matches!(c.shape, egui::Shape::Text(_)))
             .count();
         assert_eq!(texts, 0);
+    }
+
+    /// `qt_fusion_draw_arrow` (qfusionstyle.cpp:148) centres its 4 rows even
+    /// onto a half pixel: in an odd-height menu area they cover 5 pixel rows.
+    #[test]
+    fn the_play_arrow_keeps_qts_half_pixel_centring() {
+        let red = egui::Color32::from_rgb(255, 0, 0);
+        let ctx = egui::Context::default();
+        let mut visuals = egui::Visuals::light();
+        visuals.override_text_color = Some(red);
+        ctx.set_visuals(visuals);
+        let mut odd = 0;
+        for size in 10..=20u8 {
+            ctx.all_styles_mut(|s| {
+                let body = s.text_styles.get_mut(&egui::TextStyle::Body).unwrap();
+                body.size = f32::from(size);
+            });
+            let mut arrow = egui::Rect::NOTHING;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                arrow = play_split_button(ui, false).1.rect;
+            });
+            out.textures_delta.clear();
+            if arrow.height() % 2.0 == 0.0 {
+                continue;
+            }
+            odd += 1;
+            let rows: std::collections::BTreeSet<i32> = out
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Mesh(mesh) => Some(mesh),
+                    _ => None,
+                })
+                .flat_map(|mesh| mesh.vertices.chunks(4))
+                .filter(|quad| {
+                    let c = quad[0].color;
+                    c.r() > 0 && c.g() == 0 && c.b() == 0
+                })
+                .map(|quad| quad[0].pos.y as i32)
+                .collect();
+            let top = (arrow.min.y + (arrow.height() - 4.0) / 2.0).floor() as i32;
+            assert_eq!(rows, (top..top + 5).collect(), "{arrow:?}");
+        }
+        assert!(odd > 0);
     }
 }
