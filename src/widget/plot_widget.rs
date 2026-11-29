@@ -21,7 +21,7 @@ use egui::{Pos2, Rect, Sense, Stroke, Ui};
 use crate::core::plot::{EnabledAxes, Plot};
 use crate::core::roi::{ManagedRoi, Roi, RoiInteractionMode};
 use crate::core::transform::{Scale, Transform};
-use crate::widget::colorbar::{COLORBAR_WIDTH, ColorBarWidget};
+use crate::widget::colorbar::ColorBarWidget;
 use crate::widget::interaction::{RoiDrawKind, RoiGrab};
 
 fn is_range(roi: &Roi) -> bool {
@@ -609,11 +609,14 @@ impl<'a> PlotView<'a> {
         let with_colorbar = (plot.colormap.is_some() || plot.colorbar_empty) && plot.show_colorbar;
         // A colormap-less plot has no histogram to show: its bar is the empty widget.
         let interactive_bar = plot.colorbar_interactive && plot.colormap.is_some();
-        let side_bar = (with_colorbar && !interactive_bar).then(|| match &plot.colormap {
-            Some(cmap) => ColorBarWidget::new(cmap.clone()),
-            None => ColorBarWidget::empty(),
+        let side_bar = (with_colorbar && !interactive_bar).then(|| {
+            match &plot.colormap {
+                Some(cmap) => ColorBarWidget::new(cmap.clone()),
+                None => ColorBarWidget::empty(),
+            }
+            .with_settings(&plot.colorbar_settings)
         });
-        let bar_w = side_bar.as_ref().map_or(0.0, |_| COLORBAR_WIDTH);
+        let bar_w = side_bar.as_ref().map_or(0.0, ColorBarWidget::column_width);
         let avail = ui.available_size();
         let (rect, response) = ui.allocate_exact_size(
             egui::vec2((avail.x - bar_w).max(0.0), avail.y),
@@ -2830,6 +2833,56 @@ mod tests {
             .for_each(|s| collect_texts(&s.shape, &mut texts));
         assert!(texts.contains(&min_text), "no {min_text:?} in {texts:?}");
         assert!(texts.contains(&max_text), "no {max_text:?} in {texts:?}");
+    }
+
+    /// silx `getColorBarWidget()`: the legend, `setMinMaxVisible(False)` and
+    /// `setTicksNumber` stay on the side bar.
+    #[test]
+    fn the_side_colorbar_takes_the_plots_colorbar_settings() {
+        fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let cmap = crate::core::colormap::Colormap::viridis(0.0183, 1.0);
+        let show = |settings: crate::core::plot::ColorBarSettings| {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (100.0, 200.0, 100.0, 200.0);
+            plot.colormap = Some(cmap.clone());
+            plot.colorbar_settings = settings;
+            let mut width = 0.0;
+            let out = ctx.run_headless(screen_input(egui::vec2(400.0, 300.0)), |ui| {
+                width = PlotView::new().show(ui, &mut plot).response.rect.width();
+            });
+            let mut all = Vec::new();
+            out.shapes.iter().for_each(|s| texts(&s.shape, &mut all));
+            // The bar's tick labels: the only texts below 1 besides the ends.
+            let ticks = all
+                .iter()
+                .filter(|t| t.starts_with("0.") && t.len() <= 4)
+                .count();
+            (width, all, ticks)
+        };
+        let (min_text, max_text) = crate::widget::colorbar::ColorBarWidget::new(cmap.clone())
+            .end_label_texts()
+            .expect("end labels shown");
+        let (plain_width, plain, plain_ticks) = show(Default::default());
+        assert!(plain.contains(&min_text) && plain.contains(&max_text));
+        let (width, set, ticks) = show(crate::core::plot::ColorBarSettings {
+            legend: "Counts".to_owned(),
+            min_max_visible: false,
+            ticks_number: Some(2),
+        });
+        assert!(set.iter().any(|t| t == "Counts"), "{set:?}");
+        assert!(
+            !set.contains(&min_text) && !set.contains(&max_text),
+            "{set:?}"
+        );
+        assert!(ticks < plain_ticks, "{ticks} of {plain_ticks}: {set:?}");
+        assert_eq!(plain_width - width, 23.0);
     }
 
     /// silx `ColorBarWidget` lays its bar out inside the widget's contents

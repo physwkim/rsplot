@@ -451,6 +451,31 @@ pub(crate) enum BackendLook {
     Matplotlib,
 }
 
+/// The settings of the side colorbar (silx `PlotWindow.getColorBarWidget()`),
+/// kept across the colormaps it follows. The interactive histogram colorbar,
+/// which silx lacks, takes none of them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColorBarSettings {
+    /// Title drawn along the bar, widening its column; empty hides it (silx
+    /// `ColorBarWidget.setLegend`).
+    pub legend: String,
+    /// Whether the min/max end labels show (silx `setMinMaxVisible`).
+    pub min_max_visible: bool,
+    /// Fixed tick count, `None` following the bar's length (silx
+    /// `_TickBar.setTicksNumber`).
+    pub ticks_number: Option<usize>,
+}
+
+impl Default for ColorBarSettings {
+    fn default() -> Self {
+        Self {
+            legend: String::new(),
+            min_max_visible: true,
+            ticks_number: None,
+        }
+    }
+}
+
 /// One plot.
 #[derive(Clone)]
 pub struct Plot {
@@ -486,6 +511,8 @@ pub struct Plot {
     /// carries the active image's colormap) set this `false` so the colorbar is
     /// not drawn twice.
     pub show_colorbar: bool,
+    /// What a caller sets on the static side colorbar.
+    pub colorbar_settings: ColorBarSettings,
     /// Fill behind the static side colorbar's column, `None` leaving the
     /// host's background (silx `ScatterView` paints it white).
     pub colorbar_background: Option<Color32>,
@@ -846,6 +873,7 @@ impl Plot {
             colorbar_empty: false,
             show_colorbar: true,
             colorbar_interactive: false,
+            colorbar_settings: ColorBarSettings::default(),
             colorbar_background: None,
             colorbar_histogram: None,
             colorbar_value_range: None,

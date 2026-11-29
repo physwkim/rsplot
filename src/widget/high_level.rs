@@ -16684,12 +16684,9 @@ fn split_composite(
 /// A colorbar column sits at the far right, synced to the active image's
 /// colormap (silx `ImageView` grid column 2, ImageView.py:501).
 ///
-/// Width in points reserved for the right-hand colorbar column.
-const COLORBAR_WIDTH: f32 = crate::widget::colorbar::COLORBAR_WIDTH;
-
 /// Width in points for the side colorbar column when the interactive
 /// [`HistogramColorBar`](crate::widget::histogram_colorbar::HistogramColorBar) is
-/// enabled: wider than [`COLORBAR_WIDTH`] to fit the value histogram beside the
+/// enabled: wider than the plain bar to fit the value histogram beside the
 /// gradient, handles, and level labels.
 const INTERACTIVE_COLORBAR_WIDTH: f32 = 175.0;
 
@@ -17320,15 +17317,12 @@ const HISTOGRAMS_COLOR: Color32 = Color32::from_rgb(0, 0, 255);
 
 /// Width in points to reserve for the side colorbar column given the show flag
 /// and whether a colorbar is available, mirroring silx `ColorBarAction` toggling
-/// the `ColorBarWidget`'s visibility. Returns [`COLORBAR_WIDTH`] only when the
-/// bar is both shown and available, else `0.0` (no column reserved). Split out
+/// the `ColorBarWidget`'s visibility. Returns the bar's column only when it
+/// is both shown and available, else `0.0` (no column reserved). Split out
 /// so the show/hide reservation is unit-testable without a GPU backend.
-fn colorbar_column_width(show: bool, has_colorbar: bool) -> f32 {
-    if show && has_colorbar {
-        COLORBAR_WIDTH
-    } else {
-        0.0
-    }
+fn colorbar_column_width(show: bool, bar: Option<&crate::widget::colorbar::ColorBarWidget>) -> f32 {
+    bar.filter(|_| show)
+        .map_or(0.0, crate::widget::colorbar::ColorBarWidget::column_width)
 }
 
 /// Finite `(min, max)` of a slice, or `None` when no value is finite. Used to
@@ -18034,6 +18028,7 @@ impl ImageView {
             Some(colormap) => image_view_colorbar(colormap),
             None => ColorBarWidget::empty(),
         }
+        .with_settings(&self.image_plot.plot().colorbar_settings)
     }
 
     /// Render the image + side histogram panels.
@@ -18069,7 +18064,7 @@ impl ImageView {
         // ImageView.py:501), unless the colorbar is hidden (silx
         // `ColorBarAction`). The interactive histogram colorbar needs a wider
         // column for the value histogram beside the gradient.
-        let colorbar_w = colorbar_column_width(self.show_colorbar, true);
+        let colorbar_w = colorbar_column_width(self.show_colorbar, Some(&self.colorbar()));
         let colorbar_w = if self.interactive_colorbar && colorbar_w > 0.0 {
             INTERACTIVE_COLORBAR_WIDTH
         } else {
@@ -22305,6 +22300,7 @@ mod tests {
     use super::*;
     use crate::core::colormap::AutoscaleMode;
     use crate::core::scatter_viz::BinnedStatisticParams;
+    use crate::widget::colorbar::{COLORBAR_WIDTH, ColorBarWidget};
 
     /// A row-major `[2, 3, 4]` volume whose element `(i, j, k)` encodes its own
     /// indices as `100*i + 10*j + k`, so a sliced frame is easy to verify.
@@ -23264,14 +23260,15 @@ mod tests {
 
     #[test]
     fn colorbar_column_width_reserves_only_when_shown_and_available() {
+        let bar = ColorBarWidget::empty();
         // Shown and available: column reserved.
-        assert_eq!(colorbar_column_width(true, true), COLORBAR_WIDTH);
+        assert_eq!(colorbar_column_width(true, Some(&bar)), COLORBAR_WIDTH);
         // Hidden: no column even when available.
-        assert_eq!(colorbar_column_width(false, true), 0.0);
+        assert_eq!(colorbar_column_width(false, Some(&bar)), 0.0);
         // Shown but no colorbar available (e.g. ScatterView before data): none.
-        assert_eq!(colorbar_column_width(true, false), 0.0);
+        assert_eq!(colorbar_column_width(true, None), 0.0);
         // Hidden and unavailable: none.
-        assert_eq!(colorbar_column_width(false, false), 0.0);
+        assert_eq!(colorbar_column_width(false, None), 0.0);
     }
 
     #[test]
@@ -23368,21 +23365,22 @@ mod tests {
         // side colorbar column is reserved — is the show_colorbar transition fed to
         // colorbar_column_width, exercised here without a GPU (the analog of
         // show_axis_toggle_flips_axes_displayed driving the bare Plot model).
+        let bar = ColorBarWidget::empty();
         let mut show = true;
         assert_eq!(
-            colorbar_column_width(show, true),
+            colorbar_column_width(show, Some(&bar)),
             COLORBAR_WIDTH,
             "shown reserves the column"
         );
         show = !show; // toggle hides
         assert_eq!(
-            colorbar_column_width(show, true),
+            colorbar_column_width(show, Some(&bar)),
             0.0,
             "toggling off frees the column"
         );
         show = !show; // toggle shows again
         assert_eq!(
-            colorbar_column_width(show, true),
+            colorbar_column_width(show, Some(&bar)),
             COLORBAR_WIDTH,
             "toggling back on reserves it again"
         );
