@@ -55,13 +55,10 @@ struct RoiDrag {
 /// frames. `handle` is the stable identity of the grabbed marker; the index into
 /// `plot.markers` (the per-frame, z-sorted mirror that `sync_plot_items`
 /// rebuilds) is re-resolved from `handle` each frame, so the drag keeps tracking
-/// the same marker even if the mirror is rebuilt or reordered mid-drag. `anchor`
-/// is the marker's data position at grab time, the constraint anchor passed to
-/// [`Marker::drag`](crate::core::marker::Marker::drag) each frame.
+/// the same marker even if the mirror is rebuilt or reordered mid-drag.
 #[derive(Clone, Copy)]
 struct MarkerDrag {
     handle: crate::core::backend::ItemHandle,
-    anchor: (f64, f64),
 }
 
 /// A draggable non-marker item (silx `DraggableMixIn`, e.g. `ImageBase`) being
@@ -916,8 +913,17 @@ impl<'a> PlotView<'a> {
             && let Some(p) = response.hover_pos()
             && area.contains(p)
         {
+            // silx draws it after the overlay items, selection areas among
+            // them (BackendOpenGL.py:776-818). A sublayer also covers the
+            // previews that callers paint after `show`.
+            let parent = response.layer_id;
+            let layer = egui::LayerId::new(parent.order, response.id.with("crosshair"));
+            ui.ctx().set_sublayer(parent, layer);
+            if let Some(to_global) = ui.ctx().layer_transform_to_global(parent) {
+                ui.ctx().set_transform_layer(layer, to_global);
+            }
             chrome::draw_crosshair(
-                painter,
+                &painter.clone().with_layer_id(layer),
                 &transform,
                 p,
                 &style,
@@ -1592,8 +1598,7 @@ fn apply_interaction(
         && let Some(index) = interaction::marker_at(&plot.markers, view, p)
         && let Some(&handle) = plot.marker_handles.get(index)
     {
-        let anchor = plot.markers[index].position();
-        ui.data_mut(|d| d.insert_temp(marker_id, MarkerDrag { handle, anchor }));
+        ui.data_mut(|d| d.insert_temp(marker_id, MarkerDrag { handle }));
         marker_drag_started = Some(handle);
     }
     // Whether a marker drag is active this frame; gates pan/zoom/ROI below so
@@ -1613,7 +1618,8 @@ fn apply_interaction(
         {
             // Live-render this frame via the mirror; persistence to the backend
             // item happens in PlotWidget::show via the returned handle.
-            marker.drag(md.anchor, view.pixel_to_data(cur));
+            let (x, y) = view.pixel_to_data(cur);
+            marker.set_position(x, y);
             marker_moved = Some(md.handle);
             marker_cursor = Some(cur);
         }
@@ -5562,6 +5568,98 @@ mod tests {
             r3.marker_moved, None,
             "the release frame carries no markerMoving"
         );
+    }
+
+    /// silx's `_horizontalConstraint` pins x to the marker's x at each move
+    /// (items/marker.py:286-287), not to its x when grabbed.
+    #[test]
+    fn constrained_drag_keeps_the_current_coordinate() {
+        use crate::core::marker::{Marker, MarkerConstraint};
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let screen = egui::vec2(200.0, 200.0);
+        let mode = PlotInteractionMode::Zoom;
+        let (r0, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let c = area.center();
+        let (mx, my) = r0.transform.pixel_to_data(c);
+        plot.add_marker(
+            Marker::point(mx, my)
+                .with_draggable(true)
+                .with_constraint(MarkerConstraint::Horizontal),
+        );
+        plot.marker_handles.push(42);
+
+        let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, c));
+        let step = move_to(screen, c + egui::vec2(12.0, 9.0));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, step);
+        // The application moves the marker while it is held.
+        plot.markers[0] = Marker::point(2.0, my)
+            .with_draggable(true)
+            .with_constraint(MarkerConstraint::Horizontal);
+        let to = c + egui::vec2(24.0, 18.0);
+        let (r, _) = run_mode_frame(&ctx, &mut plot, mode, move_to(screen, to));
+        assert_eq!(r.marker_moved, Some(42));
+        let want = (2.0, r.transform.pixel_to_data(to).1);
+        assert_eq!(plot.markers[0].position(), want);
+    }
+
+    /// silx renders the crosshair after the overlay items, selection areas
+    /// among them (BackendOpenGL.py:776-818).
+    #[test]
+    fn crosshair_is_drawn_over_the_selection_areas() {
+        use crate::core::plot::GraphCursor;
+        let cursor = egui::Color32::from_rgb(1, 250, 2);
+        let zoom = egui::Color32::from_rgb(250, 1, 2);
+        let preview = egui::Color32::from_rgb(2, 1, 250);
+        let screen = egui::vec2(200.0, 200.0);
+        for drawing in [false, true] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.crosshair = true;
+            plot.crosshair_style = GraphCursor {
+                color: cursor,
+                ..GraphCursor::default()
+            };
+            plot.zoom_color = Some(zoom);
+            let mut draw = interaction::DrawState::new(interaction::DrawMode::Rectangle);
+            let style = interaction::SelectionStyle::new(interaction::FillMode::None, preview);
+            let mut frame = |plot: &mut Plot, raw| {
+                let mut area = Rect::NOTHING;
+                let out = ctx.run_headless(raw, |ui| {
+                    let view = PlotView::new();
+                    area = if drawing {
+                        view.show_with_draw(ui, plot, &mut draw, style)
+                            .plot
+                            .transform
+                            .area
+                    } else {
+                        view.show(ui, plot).transform.area
+                    };
+                });
+                (out, area)
+            };
+            let c = frame(&mut plot, screen_input(screen)).1.center();
+            let _ = frame(&mut plot, press_at(screen, c));
+            let to = c + egui::vec2(30.0, 20.0);
+            let _ = frame(&mut plot, move_to(screen, to));
+            let (out, _) = frame(&mut plot, move_to(screen, to));
+            let colors: Vec<egui::Color32> = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::LineSegment { stroke, .. } => Some(stroke.color),
+                    _ => None,
+                })
+                .collect();
+            let selection = if drawing { preview } else { zoom };
+            let last = colors.iter().rposition(|&color| color == selection);
+            let first = colors.iter().position(|&color| color == cursor);
+            assert!(
+                last.expect("selection drawn") < first.expect("crosshair drawn"),
+                "drawing={drawing}: {colors:?}"
+            );
+        }
     }
 
     #[test]
