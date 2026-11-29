@@ -30,6 +30,7 @@ pub mod limits_widget;
 pub mod mask_tools;
 pub mod palette;
 pub(crate) mod plot_font;
+pub use plot_font::BOLD_FAMILY_NAME;
 pub mod plot_widget;
 pub mod position_info;
 pub mod print_dialog;

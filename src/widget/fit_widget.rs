@@ -176,6 +176,8 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
         egui::vec2(galley.size().x + 24.0, 28.0),
         egui::Sense::click(),
     );
+    // The pane's outline starts on the tab's base row.
+    ui.add_space(-1.0);
     ui.spacing_mut().item_spacing.y = spacing;
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(egui::accesskit::Role::Tab);
@@ -207,7 +209,7 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
     );
     let pane = egui::Frame::new()
         .stroke(outline)
-        .inner_margin(egui::Margin::same(2))
+        .inner_margin(egui::Margin::same(1))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui)
@@ -477,6 +479,19 @@ fn table_cell<R>(
     header: bool,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
+    table_cell_inset(ui, col, height, header, cell_margin(header), add)
+}
+
+/// `table_cell` with `inset` px between the cell edge and its content; a cell
+/// widget (silx `setCellWidget`) fills the cell less 1 px, not the text margin.
+fn table_cell_inset<R>(
+    ui: &mut egui::Ui,
+    col: usize,
+    height: f32,
+    header: bool,
+    inset: f32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(COLUMN_WIDTHS[col], height), egui::Sense::hover());
     let visuals = ui.visuals();
@@ -508,7 +523,7 @@ fn table_cell<R>(
     ui.painter().extend(chrome);
     let mut cell = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(rect.shrink2(egui::vec2(cell_margin(header), 0.0)))
+            .max_rect(rect.shrink2(egui::vec2(inset, 0.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     add(&mut cell)
@@ -1062,10 +1077,17 @@ fn constraint_cell(
 ) -> bool {
     let current = constraint_kind(constraints[i]);
     let mut kind = current;
-    icons::fusion_combo(
-        ui,
+    // The cell widget fills the cell's visual rect: the cell less its grid
+    // line (right and bottom edges).
+    let cell = ui.max_rect();
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
+        cell.min,
+        cell.size() - egui::vec2(1.0, 1.0),
+    )));
+    icons::fusion_combo_sized(
+        &mut inner,
         ("fit_constraint_combo", i),
-        Some(ui.available_width()),
+        cell.size() - egui::vec2(1.0, 1.0),
         None,
         constraint_kind_label(kind),
         |ui| {
@@ -2368,9 +2390,10 @@ impl FitWidget {
                                     ui.label(format_g(sigma, 6, 3));
                                 });
                                 if self.constraints.len() == n {
-                                    add_requested |= table_cell(ui, 5, ROW_HEIGHT, false, |ui| {
-                                        constraint_cell(ui, i, &mut self.constraints, group(i))
-                                    });
+                                    add_requested |=
+                                        table_cell_inset(ui, 5, ROW_HEIGHT, false, 0.0, |ui| {
+                                            constraint_cell(ui, i, &mut self.constraints, group(i))
+                                        });
                                     constraint_value_cells(
                                         ui,
                                         i,
@@ -2574,6 +2597,86 @@ mod tests {
         let header = h.get_by_label("Parameter").rect().center().y;
         let row = h.get_by_label("Height1").rect().center().y;
         assert!((row - header - 25.5).abs() <= 1.0, "{header} {row}");
+    }
+
+    /// Qt's tab widget: the tab bar is the tab box plus its 1 px base, the
+    /// pane's 2 px frame (outline + inner line) starts on that base row, and
+    /// the table inside has a 1 px frame, so the header starts 30 px under the
+    /// tab's top and the vertical header 3 px right of the tab's left.
+    #[test]
+    fn parameter_table_origin_follows_the_tab_widget_frame() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .build_ui(move |ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        let tab = h.get_by_label("Fit").rect();
+        let header_top = tab.min.y + (tab.height() + 1.0) + 1.0;
+        let header = h.get_by_label("Parameter").rect().center().y;
+        assert!(
+            (header - (header_top + HEADER_HEIGHT / 2.0)).abs() <= 0.75,
+            "{header} vs header top {header_top}"
+        );
+        let column = h.get_by_label("Parameter").rect().min.x - cell_margin(true);
+        let want = tab.min.x + 2.0 + 1.0 + COLUMN_WIDTHS[0];
+        assert!((column - want).abs() <= 0.5, "{column} vs {want}");
+    }
+
+    /// silx sets the Constraints combo as the cell widget, so it fills the
+    /// cell's visual rect: the 100x30 cell less its grid line (99x29).
+    #[test]
+    fn constraint_combo_fills_the_cells_visual_rect() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .build_ui(move |ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        let column = h.get_by_label("Constraints").rect().min.x - cell_margin(true);
+        let combo = h
+            .get_all_by_role(egui::accesskit::Role::ComboBox)
+            .map(|n| n.rect())
+            .find(|r| r.min.x > column - 0.5 && r.min.x < column + 10.0)
+            .expect("a Constraints combo");
+        assert!((combo.min.x - column).abs() <= 0.5, "{combo:?} {column}");
+        assert!((combo.width() - 99.0).abs() <= 0.5, "{combo:?}");
+        assert!((combo.height() - 29.0).abs() <= 0.5, "{combo:?}");
+    }
+
+    /// The table is as wide as its columns (11 + 69 + 69 + 100 + 41 + 100 +
+    /// 78 + 108), so the horizontal scroll range reaches silx's last column.
+    #[test]
+    fn value_columns_follow_the_constraints_column_at_silx_offsets() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .build_ui(move |ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        let x = |label: &str| h.get_by_label(label).rect().min.x;
+        let min = x("Min/Parame") - x("Constraints");
+        let max = x("Max/Factor/Delta") - x("Min/Parame");
+        assert!((min - 100.0).abs() <= 1.5, "{min}");
+        assert!((max - 78.0).abs() <= 1.5, "{max}");
     }
 
     /// silx's `FitConfigWidget` grid spaces its rows 6 px (Fusion layout

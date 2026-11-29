@@ -14,7 +14,7 @@ use crate::core::transform::Scale;
 /// styles are lengths in points (`--` 3.7/1.6, `-.` 6.4/1.6/1/1.6, `:` 1/1.65)
 /// multiplied by the line width, and a [`LineStyle::Custom`] pattern is scaled
 /// the same way (`BackendOpenGL.py:898-924`, `GLPlotCurve.py:425-431`); there is
-/// no minimum width. [`LineStyle::dash_lengths`] is the single source of the
+/// no minimum width. `LineStyle::dash_lengths` is the single source of the
 /// pattern for both the GPU curve and the egui painter paths.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LineStyle {

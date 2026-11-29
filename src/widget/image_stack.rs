@@ -1331,7 +1331,7 @@ impl ImageStack {
     /// Set the colormap applied to every frame (silx frames use the plot's
     /// active colormap; this exposes it directly). Only the name /
     /// normalization / gamma are honored — the value range is re-derived from
-    /// each frame's own data by [`Self::rebuild_image`], matching silx's
+    /// each frame's own data by `rebuild_image`, matching silx's
     /// default autoscale (`vmin`/`vmax = None`). Pinning an explicit range is
     /// the per-bound-autoscale surface silx exposes but rsplot does not yet.
     pub fn set_colormap(&mut self, colormap: Colormap) {

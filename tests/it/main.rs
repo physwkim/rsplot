@@ -72,6 +72,7 @@ mod fit_action_flow;
 mod fit_window_look;
 mod frame_outside_data_render;
 mod framebuffer_alpha_render;
+mod fusion_disabled;
 mod gallery_stack_view_row;
 mod graph_cursor_shape;
 mod grid_under_image_render;

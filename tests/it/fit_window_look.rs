@@ -50,12 +50,21 @@ fn darkest(img: &rsplot::egui::ColorImage, x0: f64, x1: f64, y0: f64, y1: f64) -
     m
 }
 
-/// silx `Parameters` is a `QTableWidget` in a scroll area: both scroll bars
-/// stay visible even when the empty table fits.
+/// silx `Parameters` is a `QTableWidget` in a scroll area with
+/// `ScrollBarAsNeeded`: the empty table is shorter than its frame but wider
+/// than the window, so only the horizontal bar is shown.
 #[test]
-fn the_parameter_table_shows_both_scroll_bars() {
+fn the_parameter_table_shows_only_the_bar_of_the_axis_that_overflows() {
     let h = open_fit_window();
-    assert_eq!(h.query_all_by_role(Role::ScrollBar).count(), 2);
+    let bars: Vec<_> = h
+        .query_all_by_role(Role::ScrollBar)
+        .map(|n| n.accesskit_node().raw_bounds().unwrap())
+        .collect();
+    assert_eq!(bars.len(), 1, "{bars:?}");
+    assert!(
+        bars[0].x1 - bars[0].x0 > bars[0].y1 - bars[0].y0,
+        "{bars:?}"
+    );
 }
 
 /// silx `QTableWidget` draws a grid line between rows and between columns.

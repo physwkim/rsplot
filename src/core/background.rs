@@ -99,7 +99,7 @@ fn smooth1d_inplace(data: &mut [f64]) {
 /// `3·(3m² + 3m − 1 − 5i²)` for offsets `i = −m..m`, `m = npoints/2`,
 /// normalised by `(2m−1)(2m+1)(2m+3)`. Before the convolution, the first `m`
 /// and last `m` samples (window ending one short of the final sample, as in
-/// the C pointer arithmetic) get `npoints/3 + 1` rounds of [`smooth1d_inplace`].
+/// the C pointer arithmetic) get `npoints/3 + 1` rounds of `smooth1d_inplace`.
 /// A smoothed value is only written where the convolution sum is positive
 /// (`dhelp > 0`), so non-positive regions keep their original samples. Returns
 /// the input unchanged when `npoints` (after promotion) is below 3, above 101,

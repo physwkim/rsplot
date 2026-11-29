@@ -328,7 +328,7 @@ impl ImageData {
     /// Build a colormapped scalar image at origin `(0, 0)` with unit scale and
     /// full opacity. `data` is row-major, length `width * height`. An auto
     /// `colormap` is pinned to its range over `data`
-    /// ([`colormap_for_rendering`]).
+    /// (`colormap_for_rendering`).
     pub fn new(width: u32, height: u32, data: Vec<f32>, colormap: Colormap) -> Self {
         assert_eq!(
             data.len(),
@@ -783,7 +783,7 @@ impl GpuImage {
     /// `R32Float` tiles plus a shared 256x1 colormap LUT and uses the colormap
     /// pipeline; an RGBA image uploads RGBA tiles and uses the direct pipeline
     /// (no LUT). The LUT and the RGBA tiles take the 8-bit format
-    /// [`color_texel_format`] picks for the render target's encoding. Either way
+    /// `color_texel_format` picks for the render target's encoding. Either way
     /// the image is split into tiles no larger than the device's
     /// `max_texture_dimension_2d`, so it can exceed the single-texture limit.
     pub fn new(

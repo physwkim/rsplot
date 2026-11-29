@@ -737,8 +737,9 @@ impl ScalarFieldView {
     /// Combines the two pick channels silx's `PositionInfoWidget` reduces to for
     /// a [`ScalarFieldView`]: the iso-surfaces / scatter geometry
     /// ([`SceneWidget::pick`]) and the cut plane
-    /// ([`ScalarField3D::pick_cut_plane`]). The nearest by NDC depth wins; the
-    /// value is sampled with [`ScalarField3D::value_at`] at the chosen position.
+    /// ([`CutPlane::pick`]). The nearest by NDC depth wins; the value is read
+    /// with [`ScalarField3D::isosurface_value_at`] or
+    /// [`ScalarField3D::cut_plane_value_at`], by which item won.
     /// Call after [`show`](ScalarFieldView::show) so the camera aspect is current.
     pub fn pick(&mut self, ndc: (f32, f32)) -> Option<FieldPick> {
         let scene_hit = self.scene.pick(ndc);

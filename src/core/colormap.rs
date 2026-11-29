@@ -1382,7 +1382,7 @@ impl Colormap {
     /// Map a data value to its `[0, 1]` LUT coordinate under this colormap's
     /// normalization — the f32 mirror of the `image.wgsl` fragment math, used
     /// to place colorbar ticks at the same position the GPU colors them. CPU
-    /// binning (silx computes in double) goes through [`lut_index`](Self::lut_index).
+    /// binning (silx computes in double) goes through `lut_index`.
     pub fn normalize(&self, v: f64) -> f32 {
         // Match the shader's domain guards for log/sqrt.
         match self.normalization {
@@ -1463,7 +1463,7 @@ impl Colormap {
     /// [`nan_color`](Self::nan_color) (silx `_colormap.pyx:362-376`: `nancolor`
     /// is used solely for `isnan`); `±inf` survive normalization and clamp into
     /// the LUT ends (`+inf` → top color, `-inf` → bottom). The index is
-    /// [`lut_index`](Self::lut_index) (silx's `int(ratio · 256)` binning).
+    /// `lut_index` (silx's `int(ratio · 256)` binning).
     pub fn color_at(&self, v: f64) -> [u8; 4] {
         if v.is_nan() {
             return self.nan_color;

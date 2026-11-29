@@ -882,6 +882,22 @@ pub(crate) fn icon_combo(
     picked
 }
 
+/// Width of the glyph ink of a one-row `galley`: Qt's
+/// `QFontMetrics::boundingRect(text).width()`, which excludes the side
+/// bearings that the advance includes.
+fn ink_width(galley: &egui::Galley) -> f32 {
+    let mut ink: Option<(f32, f32)> = None;
+    for glyph in galley.rows.iter().flat_map(|row| &row.glyphs) {
+        if glyph.uv_rect.is_nothing() {
+            continue;
+        }
+        let left = glyph.pos.x + glyph.uv_rect.offset.x;
+        let right = left + glyph.uv_rect.size.x;
+        ink = Some(ink.map_or((left, right), |(l, r)| (l.min(left), r.max(right))));
+    }
+    ink.map_or(0.0, |(left, right)| right - left)
+}
+
 /// A `QComboBox` box showing `text` (after `icon`), whose list `popup` fills;
 /// `width` is its width, else the natural one.
 ///
@@ -899,9 +915,9 @@ pub(crate) fn fusion_combo(
     popup: impl FnOnce(&mut Ui),
 ) {
     const HEIGHT: f32 = 25.0;
-    const PAD_LEFT: f32 = 6.0;
     const ICON_GAP: f32 = 4.0;
-    const ARROW_AREA: f32 = 25.5;
+    // Qt's `QComboBox::sizeHint` adds this to the text's `boundingRect`.
+    const SIZE_HINT_EXTRA: f32 = 30.0;
     let font = egui::TextStyle::Button.resolve(ui.style());
     let galley = ui
         .painter()
@@ -911,8 +927,32 @@ pub(crate) fn fusion_combo(
     } else {
         0.0
     };
-    let width = width.unwrap_or(PAD_LEFT + icon_w + galley.size().x + ARROW_AREA);
-    let (rect, button) = ui.allocate_exact_size(vec2(width, HEIGHT), egui::Sense::click());
+    let width = width.unwrap_or(ink_width(&galley) + icon_w + SIZE_HINT_EXTRA);
+    fusion_combo_sized(ui, id_salt, vec2(width, HEIGHT), icon, text, popup);
+}
+
+/// `fusion_combo` at a given `size`, for a combo whose geometry is not its
+/// size hint (a table cell widget fills the cell's visual rect).
+pub(crate) fn fusion_combo_sized(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    size: egui::Vec2,
+    icon: Option<&'static str>,
+    text: &str,
+    popup: impl FnOnce(&mut Ui),
+) {
+    const PAD_LEFT: f32 = 6.0;
+    const ICON_GAP: f32 = 4.0;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, ui.visuals().text_color());
+    let icon_w = if icon.is_some() {
+        COMBO_ICON_PX + ICON_GAP
+    } else {
+        0.0
+    };
+    let (rect, button) = ui.allocate_exact_size(size, egui::Sense::click());
     ui.ctx().accesskit_node_builder(button.id, |node| {
         node.set_role(egui::accesskit::Role::ComboBox);
         node.set_label(text);
@@ -951,7 +991,7 @@ pub(crate) fn fusion_combo(
             galley,
             color,
         );
-        paint_combo_arrow(ui, egui::pos2(rect.max.x - 11.5, rect.min.y + 10.5));
+        paint_combo_arrow(ui, egui::pos2(rect.max.x - 11.5, rect.center().y - 2.0));
     }
     egui::Popup::menu(&button)
         .id(egui::Id::new(id_salt))
@@ -1123,9 +1163,12 @@ const SCROLL_BAR: f32 = 14.0;
 const SCROLL_STEP: f32 = 20.0;
 
 /// A scroll area of `size` framed as a `QAbstractScrollArea` under Fusion
-/// (measured over window 239): a 184 frame, both bars always shown, each 14 px
-/// thick with an arrow button at both ends, a 230 groove and a 254 to 242
-/// gradient handle; the groove alone when the content fits.
+/// (measured over window 239): a 184 frame, each bar shown only when the
+/// content overflows (`ScrollBarAsNeeded`), 14 px thick with an arrow button
+/// at both ends, a 230 groove and a 254 to 242 gradient handle. A bar that
+/// appears narrows the other axis' viewport, so the need is judged against
+/// that. Content is only measured after it is laid out, so a bar follows an
+/// overflow one frame late.
 pub(crate) fn fusion_scroll_area<R>(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
@@ -1135,7 +1178,18 @@ pub(crate) fn fusion_scroll_area<R>(
     let (outer, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let bg = ui.visuals().panel_fill;
     let frame = Rect::from_min_max(outer.min + vec2(1.0, 1.0), outer.max - vec2(1.0, 1.0));
-    let viewport = Rect::from_min_max(frame.min, frame.max - vec2(SCROLL_BAR, SCROLL_BAR));
+    let id = ui.id().with(&id_salt).with("fusion_scroll_bars");
+    let (show_h, show_v) = ui
+        .data(|d| d.get_temp::<(bool, bool)>(id))
+        .unwrap_or((false, false));
+    let viewport = Rect::from_min_max(
+        frame.min,
+        frame.max
+            - vec2(
+                if show_v { SCROLL_BAR } else { 0.0 },
+                if show_h { SCROLL_BAR } else { 0.0 },
+            ),
+    );
     ui.painter()
         .rect_filled(frame, 0.0, ui.visuals().extreme_bg_color);
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(viewport));
@@ -1145,6 +1199,11 @@ pub(crate) fn fusion_scroll_area<R>(
         .auto_shrink([false, false])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .show(&mut inner, add);
+    let needed = bars_needed(out.content_size, frame.size());
+    if needed != (show_h, show_v) {
+        ui.data_mut(|d| d.insert_temp(id, needed));
+        ui.ctx().request_repaint();
+    }
     let mut offset = out.state.offset;
     let max = (out.content_size - out.inner_rect.size()).max(vec2(0.0, 0.0));
     let horizontal = Rect::from_min_size(
@@ -1156,32 +1215,38 @@ pub(crate) fn fusion_scroll_area<R>(
         vec2(SCROLL_BAR, viewport.height()),
     );
     let view = out.inner_rect.size();
-    offset.x = scroll_bar(
-        ui,
-        horizontal,
-        true,
-        offset.x,
-        max.x,
-        view.x,
-        out.content_size.x,
-    );
-    offset.y = scroll_bar(
-        ui,
-        vertical,
-        false,
-        offset.y,
-        max.y,
-        view.y,
-        out.content_size.y,
-    );
+    if show_h {
+        offset.x = scroll_bar(
+            ui,
+            horizontal,
+            true,
+            offset.x,
+            max.x,
+            view.x,
+            out.content_size.x,
+        );
+    }
+    if show_v {
+        offset.y = scroll_bar(
+            ui,
+            vertical,
+            false,
+            offset.y,
+            max.y,
+            view.y,
+            out.content_size.y,
+        );
+    }
     if offset != out.state.offset {
         let mut state = out.state;
         state.offset = offset;
         state.store(ui.ctx(), out.id);
         ui.ctx().request_repaint();
     }
-    let corner = Rect::from_min_size(viewport.max, vec2(SCROLL_BAR, SCROLL_BAR));
-    ui.painter().rect_filled(corner, 0.0, bg);
+    if show_h && show_v {
+        let corner = Rect::from_min_size(viewport.max, vec2(SCROLL_BAR, SCROLL_BAR));
+        ui.painter().rect_filled(corner, 0.0, bg);
+    }
     ui.painter().rect_stroke(
         outer,
         0.0,
@@ -1189,6 +1254,19 @@ pub(crate) fn fusion_scroll_area<R>(
         egui::StrokeKind::Inside,
     );
     out.inner
+}
+
+/// Which bars `content` needs in a `frame`: `(horizontal, vertical)`.
+fn bars_needed(content: egui::Vec2, frame: egui::Vec2) -> (bool, bool) {
+    let mut h = content.x > frame.x;
+    let mut v = content.y > frame.y;
+    if v && !h {
+        h = content.x > frame.x - SCROLL_BAR;
+    }
+    if h && !v {
+        v = content.y > frame.y - SCROLL_BAR;
+    }
+    (h, v)
 }
 
 /// One Fusion scroll bar in `bar`; returns the offset after this frame's
@@ -1483,6 +1561,44 @@ mod tests {
         }
     }
 
+    /// Qt's Fusion `QComboBox::sizeHint`: the text's ink width (its
+    /// `boundingRect`, not the advance) plus 16 + 4 for an icon, plus 30.
+    #[test]
+    fn a_combos_natural_width_is_ink_plus_30_and_plus_20_with_an_icon() {
+        let ctx = Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+            ..Default::default()
+        };
+        let mut widths = Vec::new();
+        let mut inks = Vec::new();
+        let mut out = ctx.run_ui(input, |ui| {
+            for text in ["Dim1-Dim2", "Linear", "A"] {
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                let galley =
+                    ui.painter()
+                        .layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE);
+                inks.push(ink_width(&galley));
+                for icon in [None, Some("cube-front")] {
+                    let scope = ui.scope(|ui| fusion_combo(ui, text, None, icon, text, |_| {}));
+                    widths.push(scope.response.rect.width());
+                }
+            }
+        });
+        out.textures_delta.clear();
+        for (i, ink) in inks.iter().enumerate() {
+            assert!(
+                (widths[2 * i] - (ink + 30.0)).abs() < 0.01,
+                "{widths:?} {inks:?}"
+            );
+            assert!(
+                (widths[2 * i + 1] - (ink + 50.0)).abs() < 0.01,
+                "{widths:?}"
+            );
+            assert!(*ink > 0.0);
+        }
+    }
+
     /// silx's `QComboBox` under Fusion, measured on its StackView render: a
     /// 25 px tall rounded box with a `lighter(…)` top-to-bottom gradient, and
     /// the down arrow 11.5 px in from the right edge, 7 px wide.
@@ -1523,6 +1639,21 @@ mod tests {
         assert!(frame.contains_rect(arrow));
     }
 
+    /// A combo given a size (a table cell widget) is exactly that size and
+    /// keeps its arrow 11.5 px from the right edge, centred vertically.
+    #[test]
+    fn a_sized_combo_takes_the_given_geometry() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(200.0, 100.0))
+            .build_ui(|ui| {
+                fusion_combo_sized(ui, "c", vec2(99.0, 29.0), None, "FREE", |_| {});
+            });
+        h.run();
+        let r = h.get_by_role(egui::accesskit::Role::ComboBox).rect();
+        assert_eq!((r.width(), r.height()), (99.0, 29.0));
+    }
+
     /// A click on a scroll bar's right end button scrolls by Qt's single
     /// step, and the content moves with it.
     #[test]
@@ -1560,6 +1691,37 @@ mod tests {
         h.drop_at(button);
         h.run();
         assert_eq!(before - content_x.get(), SCROLL_STEP);
+    }
+
+    /// Qt's `ScrollBarAsNeeded`: no bar for content that fits, and only the
+    /// bar of the axis that overflows.
+    #[test]
+    fn a_scroll_area_shows_a_bar_only_for_an_overflowing_axis() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        // (horizontal bar, vertical bar) for content of `content` in 150 x 60.
+        let bars = |content: egui::Vec2| {
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(vec2(200.0, 100.0))
+                .build_ui(move |ui| {
+                    fusion_scroll_area(ui, "area", vec2(150.0, 60.0), |ui| {
+                        ui.allocate_space(content);
+                    });
+                });
+            h.run();
+            h.run();
+            let orient: Vec<bool> = h
+                .query_all_by_role(egui::accesskit::Role::ScrollBar)
+                .map(|n| {
+                    let r = n.accesskit_node().raw_bounds().unwrap();
+                    r.x1 - r.x0 > r.y1 - r.y0
+                })
+                .collect();
+            (orient.contains(&true), orient.contains(&false))
+        };
+        assert_eq!(bars(vec2(100.0, 20.0)), (false, false));
+        assert_eq!(bars(vec2(600.0, 20.0)), (true, false));
+        assert_eq!(bars(vec2(100.0, 400.0)), (false, true));
+        assert_eq!(bars(vec2(600.0, 400.0)), (true, true));
     }
 
     #[test]

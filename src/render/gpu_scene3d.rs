@@ -208,7 +208,7 @@ pub struct Scene3dPoint {
     pub marker: u32,
     /// World-space half-space `(n, d)`: a fragment is kept when
     /// `n·p + d >= 0` (silx clips each sprite fragment, not its centre).
-    /// [`NOT_CLIPPED`] keeps everything.
+    /// `NOT_CLIPPED` keeps everything.
     pub clip: [f32; 4],
 }
 
