@@ -623,8 +623,9 @@ fn table_cell_inset<R>(
         visible.with_min_y(view.min.y + HEADER_HEIGHT)
     };
     let visuals = ui.visuals();
-    let line = visuals.widgets.noninteractive.bg_stroke;
     let bg = visuals.panel_fill;
+    // Fusion's `SH_Table_GridLineColor` (`qfusionstyle.cpp:3212`).
+    let line = egui::Stroke::new(1.0, icons::scaled(bg, 100, 120));
     let chrome = if header {
         Vec::new()
     } else if col == 0 {
@@ -3240,6 +3241,36 @@ mod tests {
             })
             .expect("tab text");
         assert_eq!(text_y - top, 6.0 + shift.get());
+    }
+
+    /// `SH_Table_GridLineColor` is the window colour `darker(120)`
+    /// (`qfusionstyle.cpp:3212`): 199 over the 239 window, under silx's three
+    /// 30 px parameter rows.
+    #[test]
+    fn the_parameter_table_grid_is_fusions_grid_line_colour() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .wgpu()
+            .build_ui(move |ui| {
+                ui.ctx()
+                    .set_visuals(crate::widget::palette::fusion_visuals());
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        let top = h.get_by_label("Fit").rect().min.y as u32;
+        let img = h.render().expect("headless wgpu render");
+        // Column 180 runs through the "Fit Value" cells, clear of their text.
+        let lines: Vec<u8> = (top + 60..top + 160)
+            .map(|y| img.get_pixel(180, y)[0])
+            .filter(|&v| v != 255)
+            .collect();
+        assert_eq!(lines, [199; 3]);
     }
 
     /// silx's `FitConfigWidget` grid spaces its rows 6 px (Fusion layout
