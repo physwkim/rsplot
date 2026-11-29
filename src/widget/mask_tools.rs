@@ -847,6 +847,13 @@ pub(crate) fn form_row<R>(
     add(&mut row)
 }
 
+/// Qt's rich-text `<small>`: the base font's point size scaled by 0.8 and
+/// rounded to a whole point (9 pt, 12 px -> 7 pt, 9.33 px), returned in px.
+fn qt_small_px(body_px: f32) -> f32 {
+    const PX_PER_PT: f32 = 4.0 / 3.0;
+    (body_px / PX_PER_PT * 0.8).round().max(1.0) * PX_PER_PT
+}
+
 /// A form row's caption: Qt's `QLabel::sizeHint` width is the text advance in
 /// whole pixels, so the field after it starts a whole number of pixels on.
 pub(crate) fn form_caption(ui: &mut egui::Ui, text: &str) -> egui::Response {
@@ -1013,9 +1020,8 @@ pub(crate) fn display_rows(ui: &mut egui::Ui, alpha: &mut f32) -> bool {
     ui.add_space(QT_LAYOUT_SPACING - ui.spacing().item_spacing.y);
     form_row(ui, DISPLAY_CAPTION_ROW, |ui| {
         ui.add_space(label_width);
-        // `<small><b>`: Qt's rich-text `<small>` scales the base font by 0.8.
         let body = egui::TextStyle::Body.resolve(ui.style()).size;
-        let font = crate::widget::plot_font::bold_font_id(ui.ctx(), body * 0.8);
+        let font = crate::widget::plot_font::bold_font_id(ui.ctx(), qt_small_px(body));
         let caption = |t| egui::RichText::new(t).font(font.clone());
         ui.label(caption("Transparent"));
         let opaque = ui
@@ -3719,7 +3725,8 @@ mod tests {
         assert!(v[4] > v[2] && v[4] < v[3], "{v:?}");
     }
 
-    /// `<small>` is 0.8 of the base font, whatever the host's Body size is.
+    /// `<small>` is 0.8 of the base font's point size, rounded to whole points,
+    /// whatever the host's Body size is.
     #[test]
     fn transparency_captions_are_the_body_size_times_point_eight() {
         use egui_kittest::kittest::Queryable;

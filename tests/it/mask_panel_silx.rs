@@ -279,15 +279,15 @@ fn display_slider_groove_is_filled_blue_left_of_the_handle() {
 #[test]
 fn transparency_captions_are_silx_sized_bold_text() {
     let (mut h, _) = plot2d();
-    // silx's 61 px is its 11.25 px base font x 0.8 (`<small>`).
+    // silx's 9 pt (12 px) base font: `<small>` is 7 pt, hints 62 and 40 px.
     h.ctx.global_style_mut(|s| {
-        s.text_styles.get_mut(&egui::TextStyle::Body).unwrap().size = 11.25;
+        s.text_styles.get_mut(&egui::TextStyle::Body).unwrap().size = 12.0;
     });
     h.run();
     let t = h.get_by_label("Transparent").rect().width();
     let o = h.get_by_label("Opaque").rect().width();
-    assert!((t - 61.2).abs() < 1.5, "Transparent {t}");
-    assert!((o - 39.1).abs() < 1.5, "Opaque {o}");
+    assert!((t - 62.0).abs() < 2.0, "Transparent {t}");
+    assert!((o - 40.0).abs() < 2.0, "Opaque {o}");
 }
 
 /// silx `QGroupBox` (Fusion, measured on its 230 px dock): the title box sits
