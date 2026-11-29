@@ -884,7 +884,10 @@ fn browser_row(
     if button.clicked() {
         play.set_playing(!play.playing);
     }
-    egui::Popup::menu(&arrow).show(|ui| {
+    // A `QMenu` keeps its widget actions open while they are used.
+    let menu =
+        egui::Popup::menu(&arrow).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    menu.show(|ui| {
         ui.horizontal(|ui| {
             ui.label("FPS:")
                 .on_hover_text("Display speed in frames per second");
@@ -2226,6 +2229,30 @@ mod tests {
         h.get_by_label("Display dataset movie.").click();
         h.run();
         assert!(h.state().playing);
+    }
+
+    /// silx puts the spin boxes in the play button's `QMenu`
+    /// (`FrameBrowser.py:224-254`), which stays open while they are used.
+    #[test]
+    fn the_play_options_stay_open_until_a_click_outside() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, play: &mut PlayState| {
+                let _ = navigation_toolbar_ui(ui, 0, 3, play);
+                ui.add_space(200.0);
+                ui.label("outside");
+            },
+            PlayState::default(),
+        );
+        h.run();
+        h.get_by_label("Play options").click();
+        h.run();
+        h.get_by_label("Step:").click();
+        h.run();
+        assert!(h.query_by_label("FPS:").is_some(), "after a click inside");
+        h.get_by_label("outside").click();
+        h.run();
+        assert!(h.query_by_label("FPS:").is_none(), "after a click outside");
     }
 
     #[test]
