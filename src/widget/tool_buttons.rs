@@ -124,7 +124,6 @@ impl ProfileToolButton {
                 Self::action_label(dim),
                 Some(self.dimension == dim),
             )
-            .on_hover_text(Self::state_tooltip(dim))
             .clicked();
             if clicked {
                 if self.set_dimension(dim) {
@@ -238,7 +237,6 @@ impl ProfileOptionToolButton {
                 Self::action_label(method),
                 Some(self.method == method),
             )
-            .on_hover_text(Self::state_tooltip(method))
             .clicked();
             if clicked {
                 if self.set_method(method) {
@@ -460,9 +458,8 @@ impl AspectToolButton {
     fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<bool> {
         let mut changed = None;
         for keep in [true, false] {
-            let clicked = icon_action(ui, Self::icon_name(keep), Self::action_label(keep), None)
-                .on_hover_text(Self::state_tooltip(keep))
-                .clicked();
+            let clicked =
+                icon_action(ui, Self::icon_name(keep), Self::action_label(keep), None).clicked();
             if clicked {
                 if self.set_keep(keep) {
                     changed = Some(keep);
@@ -569,7 +566,6 @@ impl AxisOriginToolButton {
                 self.action_label(inverted),
                 None,
             )
-            .on_hover_text(self.state_tooltip(inverted))
             .clicked();
             if clicked {
                 if self.set_inverted(inverted) {
@@ -843,9 +839,8 @@ impl AxisScaleToolButton {
     fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<Scale> {
         let mut changed = None;
         for scale in [Scale::Linear, Scale::Log10, Scale::Asinh] {
-            let clicked = icon_action(ui, self.icon_name(scale), &self.action_label(scale), None)
-                .on_hover_text(self.state_tooltip(scale))
-                .clicked();
+            let clicked =
+                icon_action(ui, self.icon_name(scale), &self.action_label(scale), None).clicked();
             if clicked {
                 if self.set_scale(scale) {
                     changed = Some(scale);
@@ -1135,6 +1130,26 @@ mod tests {
             move |ui| {
                 symbol.ui(ui);
             },
+        );
+    }
+
+    /// `QMenu` shows no action tooltips unless `toolTipsVisible` is set,
+    /// which silx leaves off.
+    #[test]
+    fn menu_actions_show_no_tooltip() {
+        use egui_kittest::kittest::Queryable;
+        let mut aspect = AspectToolButton::new();
+        let mut h = open_menu(AspectToolButton::state_tooltip(false), move |ui| {
+            aspect.ui(ui);
+        });
+        h.get_by_label(AspectToolButton::action_label(true)).hover();
+        // Past egui's tooltip delay.
+        for _ in 0..8 {
+            h.step();
+        }
+        assert!(
+            h.query_by_label(AspectToolButton::state_tooltip(true))
+                .is_none()
         );
     }
 
