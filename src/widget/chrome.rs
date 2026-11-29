@@ -1986,9 +1986,11 @@ struct MarkerLabel<'a> {
     font: Option<MarkerFont>,
 }
 
-fn draw_marker_labels(painter: &Painter, labels: &[MarkerLabel<'_>]) {
-    for l in labels {
-        draw_marker_label(painter, l, (3.0, 3.0));
+/// Each label with the plot area its marker was scissored to.
+fn draw_marker_labels(painter: &Painter, labels: &[(Rect, MarkerLabel<'_>)]) {
+    for (area, l) in labels {
+        let clipped = painter.with_clip_rect(area.intersect(painter.clip_rect()));
+        draw_marker_label(&clipped, l, (3.0, 3.0));
     }
 }
 
@@ -1998,7 +2000,7 @@ fn draw_marker<'a>(
     t_left: &Transform,
     t_right: Option<&Transform>,
     m: &'a Marker,
-    labels: &mut Vec<MarkerLabel<'a>>,
+    labels: &mut Vec<(Rect, MarkerLabel<'a>)>,
 ) {
     let ppp = painter.ctx().pixels_per_point();
     {
@@ -2021,14 +2023,17 @@ fn draw_marker<'a>(
                 }
                 if let Some(text) = &m.text {
                     // silx GL offsets the label a fixed 3 device px, symbol or not.
-                    labels.push(MarkerLabel {
-                        attach: pos,
-                        anchor: m.text_anchor,
-                        text,
-                        color: m.color,
-                        bg: m.bgcolor,
-                        font: m.font,
-                    });
+                    labels.push((
+                        area,
+                        MarkerLabel {
+                            attach: pos,
+                            anchor: m.text_anchor,
+                            text,
+                            color: m.color,
+                            bg: m.bgcolor,
+                            font: m.font,
+                        },
+                    ));
                 }
             }
             MarkerKind::VLine { .. } => {
@@ -2050,7 +2055,7 @@ fn draw_marker<'a>(
                     // silx XMarker: text at the top of the line, ha="left",
                     // va="top", pixel_offset (5, 3).
                     draw_marker_label(
-                        painter,
+                        &clipped,
                         &MarkerLabel {
                             attach: pos2(px, area.top()),
                             anchor: m.text_anchor,
@@ -2082,7 +2087,7 @@ fn draw_marker<'a>(
                     // silx OpenGL YMarker: text at the right edge of the line,
                     // right-aligned above it, pixelOffset 3.
                     draw_marker_label(
-                        painter,
+                        &clipped,
                         &MarkerLabel {
                             attach: pos2(area.right(), py),
                             anchor: m.text_anchor,

@@ -34,6 +34,10 @@ impl Shot {
     fn inked(&self, x: usize, y: usize) -> bool {
         self.px(x, y).iter().any(|&c| c < 245)
     }
+    fn blue(&self, x: usize, y: usize) -> bool {
+        let p = self.px(x, y);
+        p[2] as i32 - p[0] as i32 > 60
+    }
 }
 
 fn shoot(markers: &[Marker]) -> Shot {
@@ -130,4 +134,36 @@ fn an_hline_spans_exactly_the_plot_width() {
     assert!(s.red(left, row) && s.red(right - 1, row), "{:?}", s.area);
     assert!(!s.red(left - 1, row), "line left of the plot");
     assert!(!s.red(right, row), "line right of the plot");
+}
+
+/// Count text-coloured pixels outside the plot area on its right.
+fn blue_outside_right(s: &Shot) -> usize {
+    let right = s.area.right() as usize;
+    let mut n = 0;
+    for y in 0..H {
+        for x in right..W {
+            if s.blue(x, y) {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+#[test]
+fn a_vline_label_is_clipped_to_the_plot_area() {
+    let m = Marker::vline(0.95)
+        .with_color(Color32::BLUE)
+        .with_text("a long marker label");
+    let s = shoot(&[m]);
+    assert_eq!(blue_outside_right(&s), 0);
+}
+
+#[test]
+fn a_point_label_is_clipped_to_the_plot_area() {
+    let m = Marker::point(0.95, 0.5)
+        .with_color(Color32::BLUE)
+        .with_text("a long marker label");
+    let s = shoot(&[m]);
+    assert_eq!(blue_outside_right(&s), 0);
 }
