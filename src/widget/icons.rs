@@ -14,7 +14,6 @@
 //! Print `document-print` · AutoscaleX `plot-xauto` · AutoscaleY `plot-yauto` ·
 //! MedianFilter `median-filter` · PixelHistogram `pixel-intensities` ·
 //! ColormapDialog display mode `colormap-range` / `colormap-histogram`.
-//! No silx counterpart: MinorGrid (keeps its hand-painted glyph).
 //!
 //! States follow Qt/silx: checked is a background highlight drawn by the
 //! button, not the icon; disabled is [`IconMode::Disabled`], a port of Qt's

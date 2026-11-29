@@ -189,7 +189,8 @@ pub enum GraphGrid {
     None,
     /// Major tick grid lines only.
     Major,
-    /// Major and minor tick grid lines.
+    /// silx's "both". It draws as [`Self::Major`]: the OpenGL backend has no
+    /// sub-tick grid (`BackendOpenGL.setGraphGrid`, BackendOpenGL.py:1627-1629).
     MajorAndMinor,
 }
 
@@ -197,11 +198,6 @@ impl GraphGrid {
     /// Whether major grid lines are drawn.
     pub fn major(self) -> bool {
         matches!(self, Self::Major | Self::MajorAndMinor)
-    }
-
-    /// Whether minor grid lines are drawn.
-    pub fn minor(self) -> bool {
-        matches!(self, Self::MajorAndMinor)
     }
 }
 

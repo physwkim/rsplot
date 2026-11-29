@@ -826,10 +826,8 @@ pub struct ToolbarResponse {
     pub interaction_mode_changed: bool,
     /// Crosshair cursor toggle was clicked.
     pub cursor_changed: bool,
-    /// Major grid toggle was clicked.
+    /// Grid toggle was clicked.
     pub grid_changed: bool,
-    /// Minor grid toggle was clicked.
-    pub minor_grid_changed: bool,
     /// Keep-aspect-ratio toggle was clicked.
     pub aspect_changed: bool,
     /// X log toggle was clicked.
@@ -957,7 +955,6 @@ pub(crate) enum ToolbarItem {
     ZoomBack,
     Select,
     ZoomAxes,
-    MinorGrid,
     Cursor,
 }
 
@@ -1078,22 +1075,22 @@ impl ToolbarKind {
         use ToolbarItem::*;
         match self {
             Self::Window => &[
-                ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, MinorGrid, Cursor, ShowAxis, Colorbar,
+                ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, Cursor, ShowAxis, Colorbar,
             ],
             Self::Curves => &[
-                ZoomIn, ZoomOut, ZoomBack, Select, MinorGrid, Cursor, ShowAxis, Colorbar,
+                ZoomIn, ZoomOut, ZoomBack, Select, Cursor, ShowAxis, Colorbar,
             ],
             Self::Image => &[
                 ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY,
-                Grid, CurveStyle, MinorGrid, Cursor,
+                Grid, CurveStyle, Cursor,
             ],
             Self::Stack | Self::ImageView => &[
                 ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY,
-                Grid, CurveStyle, MinorGrid, Cursor, ShowAxis,
+                Grid, CurveStyle, Cursor, ShowAxis,
             ],
             Self::Compare => &[
                 ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY,
-                Grid, CurveStyle, MinorGrid, Cursor, ShowAxis, Colorbar, Copy, Save, Print,
+                Grid, CurveStyle, Cursor, ShowAxis, Colorbar, Copy, Save, Print,
             ],
         }
     }
@@ -1107,7 +1104,6 @@ enum ToolbarIcon {
     Zoom,
     Cursor,
     Grid,
-    MinorGrid,
     LogX,
     LogY,
     ScaleX,
@@ -1172,7 +1168,6 @@ impl ToolbarIcon {
             Self::Zoom => "Zoom-in on mouse selection",
             Self::Cursor => "Enable crosshair cursor when checked",
             Self::Grid => "Toggle grid (on/off)",
-            Self::MinorGrid => "Toggle minor grid",
             Self::LogX => "Logarithmic x-axis when checked",
             Self::LogY => "Logarithmic y-axis when checked",
             Self::ScaleX | Self::ScaleY => "",
@@ -1200,21 +1195,20 @@ impl ToolbarIcon {
         }
     }
 
-    /// The silx icon the matching silx action uses. `None` for the variant
-    /// silx has no icon for (`MinorGrid`).
-    fn silx_icon(self) -> Option<&'static str> {
-        Some(match self {
+    /// The silx icon the matching silx action uses; a scale button's is the
+    /// linear one until [`Self::scale_icon`] picks it.
+    fn silx_icon(self) -> &'static str {
+        match self {
             Self::Home => "zoom-original",
             Self::Select => "normal",
             Self::Pan => "pan",
             Self::Zoom => "zoom",
             Self::Cursor => "crosshair",
             Self::Grid => "plot-grid",
-            Self::MinorGrid => return None,
             Self::LogX => "plot-xlog",
             Self::LogY => "plot-ylog",
-            // Scale buttons follow a three-state scale: see `scale_icon`.
-            Self::ScaleX | Self::ScaleY => return None,
+            Self::ScaleX => AxisScaleToolButton::x_axis().icon_name(Scale::Linear),
+            Self::ScaleY => AxisScaleToolButton::y_axis().icon_name(Scale::Linear),
             Self::ShowAxis => "axis",
             Self::Colorbar => "colorbar",
             Self::Colormap => "colormap",
@@ -1232,7 +1226,7 @@ impl ToolbarIcon {
             Self::AutoscaleY => "plot-yauto",
             Self::MedianFilter => "median-filter",
             Self::PixelHistogram => "pixel-intensities",
-        })
+        }
     }
 }
 
@@ -1736,41 +1730,7 @@ fn toolbar_icon_button(
     // Aspect and the axis-invert buttons are not checkable in silx: their
     // state is shown by swapping the icon, not by a checked background.
     let checked = selected && icon.is_checkable();
-    match icon.silx_icon() {
-        Some(name) => icons::icon_button(ui, name, checked, true, tooltip),
-        // MinorGrid: silx has no minor-grid action, so no silx icon.
-        None => icons::icon_button_with(
-            ui,
-            icons::TOOLBAR_ICON_PX,
-            checked,
-            true,
-            tooltip,
-            |ui, rect, _, _| draw_minor_grid_icon(ui.painter(), rect),
-        ),
-    }
-}
-
-/// silx's `plot-grid` (three green lines each way, 32-unit viewBox) plus a
-/// thinner line midway between neighbours: the same glyph, denser.
-fn draw_minor_grid_icon(painter: &egui::Painter, rect: egui::Rect) {
-    let green = Color32::from_rgb(0x00, 0xA1, 0x4B);
-    let k = rect.width() / 32.0;
-    let major = egui::Stroke::new(1.5 * k, green);
-    let minor = egui::Stroke::new(0.75 * k, green.gamma_multiply(0.7));
-    let (v, h) = ([8.15_f32, 16.0, 23.511], [8.835_f32, 16.685, 24.195]);
-    let (vy, hx) = ((4.79_f32, 28.24_f32), (4.105_f32, 27.556_f32));
-    let at = |x: f32, y: f32| rect.min + egui::vec2(x * k, y * k);
-    let mids = |l: [f32; 3]| [(l[0] + l[1]) / 2.0, (l[1] + l[2]) / 2.0];
-    for (xs, stroke) in [(mids(v).to_vec(), minor), (v.to_vec(), major)] {
-        for x in xs {
-            painter.line_segment([at(x, vy.0), at(x, vy.1)], stroke);
-        }
-    }
-    for (ys, stroke) in [(mids(h).to_vec(), minor), (h.to_vec(), major)] {
-        for y in ys {
-            painter.line_segment([at(hx.0, y), at(hx.1, y)], stroke);
-        }
-    }
+    icons::icon_button(ui, icon.silx_icon(), checked, true, tooltip)
 }
 
 fn mask_rgba_pixels(mask: &[bool], color: Color32) -> Vec<[u8; 4]> {
@@ -8905,30 +8865,14 @@ impl PlotWidget {
                     .clicked()
                 {
                     grid = !grid;
-                    // silx's deployed GridAction uses gridMode="both": toggling the grid
-                    // on shows major AND minor lines, not major only
-                    // (PlotWindow.py:199 `gridMode="both"`; actions/control.py:293,314
-                    // `setGraphGrid(self._gridMode if checked else None)`). The minor
-                    // sub-button below then lets the user drop to major-only.
+                    // silx's deployed GridAction uses gridMode="both"
+                    // (PlotWindow.py:199; actions/control.py:314).
                     self.set_graph_grid_mode(if grid {
                         GraphGrid::MajorAndMinor
                     } else {
                         GraphGrid::None
                     });
                     out.grid_changed = true;
-                }
-            }
-            ToolbarItem::MinorGrid => {
-                let mut minor = self.graph_minor_grid();
-                let minor_response = ui
-                    .fusion_enabled_ui(self.graph_grid(), |ui| {
-                        toolbar_icon_button(ui, ToolbarIcon::MinorGrid, minor, "Toggle minor grid")
-                    })
-                    .inner;
-                if minor_response.clicked() {
-                    minor = !minor;
-                    self.set_graph_minor_grid(minor);
-                    out.minor_grid_changed = true;
                 }
             }
             ToolbarItem::Cursor => {
@@ -9808,20 +9752,6 @@ impl PlotWidget {
     /// `vmin`/`vmax`.
     pub fn set_colorbar_value_range(&mut self, range: Option<(f64, f64)>) {
         self.backend.plot_mut().colorbar_value_range = range;
-    }
-
-    pub fn set_graph_minor_grid(&mut self, on: bool) {
-        self.set_graph_grid_mode(if on {
-            GraphGrid::MajorAndMinor
-        } else if self.graph_grid() {
-            GraphGrid::Major
-        } else {
-            GraphGrid::None
-        });
-    }
-
-    pub fn graph_minor_grid(&self) -> bool {
-        self.backend.plot().grid.minor()
     }
 
     /// What the active image lets the mask panel do (silx
@@ -22191,17 +22121,6 @@ mod tests {
         };
         assert!(button(ToolbarIcon::ZoomIn) == icon_pixels("zoom-in"));
         assert!(button(ToolbarIcon::Home) == icon_pixels("zoom-original"));
-        // MinorGrid has no silx icon and keeps its hand-painted glyph, in the
-        // green of silx's `plot-grid`; the bare button has no green.
-        let minor = button(ToolbarIcon::MinorGrid);
-        let green = |p: &[u8]| {
-            p.as_chunks::<4>()
-                .0
-                .iter()
-                .any(|c| c[1] > c[0].saturating_add(60) && c[1] > c[2].saturating_add(30))
-        };
-        assert!(green(&minor), "no glyph");
-        assert!(minor != icon_pixels("plot-grid"));
     }
 
     #[test]

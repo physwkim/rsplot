@@ -489,7 +489,7 @@ fn log_minor_ticks(axis: &Axis) -> Vec<f64> {
     ticks
 }
 
-/// Unlabeled sub-ticks (the minor grid lines). silx emits them on log axes
+/// Unlabeled sub-ticks (tick marks, no grid line). silx emits them on log axes
 /// only (`_PlotAxis._ticksGenerator`); linear axes have none.
 fn minor_ticks(axis: &Axis) -> Vec<f64> {
     match axis.scale {
@@ -686,9 +686,11 @@ fn hline_pos(v: f32, ppp: f32) -> f32 {
     span_stroke(hline_span(v * ppp, 1.0), ppp).0
 }
 
-/// Draw the grid lines (major and/or minor per `grid_mode`) on the major ticks
-/// of [`draw_axes_with_x_tick_mode`]. silx paints the grid in the frame layer,
-/// under the plot items, so call this before the image/curve callbacks.
+/// Draw the grid lines on the major ticks of [`draw_axes_with_x_tick_mode`],
+/// whatever grid `grid_mode` asks for: silx's OpenGL backend turns "major" and
+/// "both" into `GRID_MAIN_TICKS` (BackendOpenGL.py:1627-1629,
+/// GLPlotFrame.py:292-315), the labelled ticks. It paints the grid in the frame
+/// layer, under the plot items, so call this before the image/curve callbacks.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_grid_with_x_tick_mode(
     painter: &Painter,
@@ -707,13 +709,6 @@ pub fn draw_grid_with_x_tick_mode(
     let painter = &painter.with_clip_rect(area);
     let ppp = painter.ctx().pixels_per_point();
     let grid = Stroke::new(1.0 / ppp, style.grid);
-    // `style.grid` is itself translucent (alpha 28), so a premultiplied read +
-    // rewrap would crush the minor-grid RGB toward black; `with_alpha` keeps the
-    // straight RGB and just halves the alpha.
-    let minor_grid = Stroke::new(
-        1.0 / ppp,
-        crate::core::color::with_alpha(style.grid, style.grid.a() / 2),
-    );
     let (xticks, yticks) = axis_tick_lists(
         t,
         x_max_ticks,
@@ -723,17 +718,6 @@ pub fn draw_grid_with_x_tick_mode(
         x_time_offset,
         ppp,
     );
-    if grid_mode.minor() {
-        for xv in minor_ticks(&t.x) {
-            let px = tick_x(t, xv, ppp);
-            painter.vline(vline_pos(px, ppp), area.y_range(), minor_grid);
-        }
-        for yv in minor_ticks(&t.y) {
-            let py = tick_y(t, yv, ppp);
-            painter.hline(area.x_range(), hline_pos(py, ppp), minor_grid);
-        }
-    }
-
     if grid_mode.major() {
         // Grid lines first, so the frame and ticks sit on top of them.
         // A tick on the data-area edge has its grid line on the frame, outside
