@@ -20670,11 +20670,20 @@ impl StackView {
         self.goto_frame(0);
         // Frame dimensions change with perspective, so drop the old image item
         // and re-add it fresh on the next show().
+        self.drop_image();
+        self.mark_dirty();
+        self.apply_axis_labels();
+    }
+
+    /// Remove the image item. silx's stack item shows the plot default
+    /// colormap object (StackView.py:886-897), so what was edited on the item
+    /// must outlive it.
+    fn drop_image(&mut self) {
+        let colormap = self.colormap().clone();
+        self.inner.set_default_colormap(colormap);
         if let Some(handle) = self.image_handle.take() {
             self.inner.remove_image(handle);
         }
-        self.mark_dirty();
-        self.apply_axis_labels();
     }
 
     /// Clear the widget — silx `StackView.clear`: drops the stack, its name and
@@ -20688,7 +20697,7 @@ impl StackView {
         self.current_frame = 0;
         self.stack_name = None;
         self.perspective = StackPerspective::default();
-        self.image_handle = None;
+        self.drop_image();
         self.profile_item_stale = true;
         self.dirty = false;
         self.inner.clear();
@@ -20780,11 +20789,9 @@ impl StackView {
             return;
         }
         self.calibrations = calibrations;
-        // Geometry is applied at image-add time; drop the handle so the next
+        // Geometry is applied at image-add time; drop the item so the next
         // show() re-adds with the new origin/scale.
-        if let Some(handle) = self.image_handle.take() {
-            self.inner.remove_image(handle);
-        }
+        self.drop_image();
         self.mark_dirty();
         if !self.frames.is_empty() {
             self.inner.reset_zoom();
