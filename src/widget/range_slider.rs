@@ -513,16 +513,38 @@ impl RangeSlider {
                 self.moving = None;
             }
             if response.has_focus() && self.focus.is_some() {
-                use egui::Key::*;
-                for (key, step) in [
-                    (ArrowLeft, -1),
-                    (ArrowDown, -1),
-                    (ArrowRight, 1),
-                    (ArrowUp, 1),
-                ] {
-                    if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
-                        changed |= self.step_focused(step);
-                    }
+                // Accepted keys, not egui's focus navigation.
+                let arrows = egui::EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..Default::default()
+                };
+                ui.memory_mut(|m| m.set_focus_lock_filter(response.id, arrows));
+                let mut steps = Vec::new();
+                ui.input_mut(|i| {
+                    i.events.retain(|event| {
+                        let egui::Event::Key {
+                            key,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } = event
+                        else {
+                            return true;
+                        };
+                        let step = match key {
+                            egui::Key::ArrowLeft | egui::Key::ArrowDown => -1,
+                            egui::Key::ArrowRight | egui::Key::ArrowUp => 1,
+                            _ => return true,
+                        };
+                        if modifiers.is_none() {
+                            steps.push(step);
+                        }
+                        !modifiers.is_none()
+                    });
+                });
+                for step in steps {
+                    changed |= self.step_focused(step);
                 }
             } else if self.focus.is_some() && self.moving.is_none() {
                 self.focus = None; // silx focusOutEvent
@@ -1113,6 +1135,33 @@ mod tests {
         h.run();
         let want = s.borrow().x_to_position(115);
         assert_eq!(s.borrow().second_position(), want);
+    }
+
+    /// silx `keyPressEvent`: with `NoModifier` only, once per key event, and
+    /// accepted, so the arrows do not move the focus.
+    #[test]
+    fn the_arrows_step_the_handle_and_keep_the_focus() {
+        use egui::{Key, Modifiers};
+        let (s, mut h) = harness(slider(0.0, 189.0));
+        s.borrow_mut().set_positions(50, 100);
+        h.run();
+        let x = s.borrow().handle_x(Handle::Second).0 as f32 + 4.0;
+        h.event(egui::Event::PointerMoved(pos2(x, 40.0)));
+        h.event(button(x, true));
+        h.event(button(x, false));
+        h.run();
+        for key in [Key::ArrowDown, Key::ArrowDown, Key::ArrowUp, Key::ArrowLeft] {
+            h.key_press(key);
+            h.run();
+        }
+        assert_eq!(s.borrow().positions(), (50, 98));
+        h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowRight);
+        h.run();
+        assert_eq!(s.borrow().positions(), (50, 98));
+        h.key_press(Key::ArrowRight);
+        h.key_press(Key::ArrowRight);
+        h.run();
+        assert_eq!(s.borrow().positions(), (50, 100));
     }
 
     /// silx `setMinimumSize(50, 20)` / `sizeHint` 200: in a layout a
