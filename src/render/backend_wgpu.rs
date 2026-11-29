@@ -1025,6 +1025,9 @@ impl Backend for WgpuBackend {
     fn add_marker(&mut self, marker: MarkerSpec<'_>) -> ItemHandle {
         let handle = self.alloc_handle(0.0);
         let mut data = marker_from_spec(marker);
+        // silx `_addMarker` constrains the initial position too.
+        let (x, y) = data.position();
+        data.set_position(x, y);
         data.seq = self.stack_key(handle);
         self.items.push(BackendItem::Marker { handle, data });
         self.sync_plot_items();
@@ -1876,7 +1879,7 @@ mod tests {
     use crate::core::colormap::Colormap;
     use crate::core::curve_pick::DataPrecision;
     use crate::core::items::{Baseline, ErrorBars, LineStyle, Symbol};
-    use crate::core::marker::{MarkerConstraint, MarkerKind};
+    use crate::core::marker::{MarkerConstraint, MarkerFilter, MarkerKind};
     use crate::render::gpu_image::{ImagePixels, InterpolationMode};
 
     #[test]
@@ -2191,6 +2194,21 @@ mod tests {
             is_draggable: false,
             constraint: MarkerConstraint::None,
         }
+    }
+
+    /// silx `_addMarker` runs the new marker's position through its constraint
+    /// (PlotWidget.py:2036-2040).
+    #[test]
+    fn add_marker_applies_the_constraint_to_the_initial_position() {
+        let mut backend = right_axis_backend();
+        let mut spec = right_marker();
+        spec.x = Some(0.4);
+        spec.y = Some(0.6);
+        spec.constraint =
+            MarkerConstraint::Custom(MarkerFilter::new(|x, y| (x.round(), y.round())));
+        let handle = backend.add_marker(spec);
+        let marker = backend.marker(handle).expect("added");
+        assert_eq!(marker.position(), (0.0, 1.0));
     }
 
     #[test]
