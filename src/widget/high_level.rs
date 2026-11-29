@@ -15919,13 +15919,12 @@ fn sunken_panel(ui: &mut egui::Ui, text: String, tooltip: Option<String>) {
         let f = |v: u8| ((u32::from(v) * num + den / 2) / den).min(255) as u8;
         egui::Color32::from_rgb(f(bg.r()), f(bg.g()), f(bg.b()))
     };
-    // `QLabel::sizeHint`: the text's whole-pixel advance plus the 2 px frame and
-    // the indent of a framed label, half an 'x' on each side.
+    // `QLabel::sizeHint`: the text's `boundingRect` width plus the 2 px frame and
+    // the indent of a framed label, half an 'x' advance on each side.
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let advance =
-        |text: &str| crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, text);
-    let indent = (advance("x") / 2.0).floor();
-    let text_width = advance(&text);
+    let indent =
+        (crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, "x") / 2.0).floor();
+    let text_width = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, &text);
     let inner = egui::Frame::new()
         .inner_margin(egui::Margin::symmetric((2.0 + indent) as i8, 0))
         .show(ui, |ui| {
