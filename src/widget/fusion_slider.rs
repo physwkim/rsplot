@@ -205,6 +205,12 @@ impl<N: Numeric> Widget for FusionSlider<'_, N> {
             now = self.value_at(pos, len);
         }
         if response.has_focus() {
+            let arrows = egui::EventFilter {
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                ..Default::default()
+            };
+            ui.memory_mut(|m| m.set_focus_lock_filter(response.id, arrows));
             let (down, up) = ui.input(|i| {
                 (
                     i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowDown),
@@ -790,6 +796,37 @@ mod tests {
                     want.2
                 );
             }
+        }
+    }
+
+    /// A focused `QSlider` takes the arrow keys itself: they step the value
+    /// and focus stays (qabstractslider.cpp `keyPressEvent`).
+    #[test]
+    fn arrow_keys_step_a_focused_slider_and_keep_focus() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, value: &mut i32| {
+                ui.horizontal(|ui| {
+                    ui.add(FusionSlider::new(value, 0..=9).name("frame"));
+                    let _ = ui.button("beside");
+                });
+                let _ = ui.button("below");
+            },
+            4,
+        );
+        h.key_press(egui::Key::Tab);
+        h.run();
+        for (key, want) in [
+            (egui::Key::ArrowRight, 5),
+            (egui::Key::ArrowRight, 6),
+            (egui::Key::ArrowDown, 5),
+            (egui::Key::ArrowLeft, 4),
+            (egui::Key::ArrowUp, 5),
+        ] {
+            h.key_press(key);
+            h.run();
+            assert_eq!(*h.state(), want, "{key:?}");
+            assert!(h.get_by_label("frame").is_focused(), "{key:?} moved focus");
         }
     }
 
