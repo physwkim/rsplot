@@ -426,8 +426,9 @@ fn quadrilateral_grid_as_triangles(
 
 /// Arrange unstructured `(x, y)` points onto a detected grid for
 /// `Visualization.IRREGULAR_GRID`, faithful to silx's points-array construction
-/// (items/scatter.py:682-775). Returns `(points, dim0, dim1, swap_xy)`: a flat
-/// row-major `dim0 × dim1` grid whose first `x.len()` entries are the input
+/// (items/scatter.py:682-775). The grid is that of all the points, but only the
+/// `kept` ones are arranged on it. Returns `(points, dim0, dim1, swap_xy)`: a flat
+/// row-major `dim0 × dim1` grid whose first `kept.len()` entries are those
 /// points in data order (later entries pad an incomplete grid), and `swap_xy`
 /// telling the caller to swap the resulting coordinates back (silx stores a
 /// column-major grid transposed as `(y, x)`).
@@ -437,13 +438,16 @@ fn quadrilateral_grid_as_triangles(
 fn arrange_irregular_grid_points(
     x: &[f64],
     y: &[f64],
+    kept: &[usize],
     params: &GridParameters,
 ) -> Option<(Vec<[f64; 2]>, usize, usize, bool)> {
-    let nbpoints = x.len();
+    let nbpoints = kept.len();
     if nbpoints < 2 {
         return None;
     }
     let grid = regular_grid_info(x, y, params)?;
+    let x: Vec<f64> = kept.iter().map(|&i| x[i]).collect();
+    let y: Vec<f64> = kept.iter().map(|&i| y[i]).collect();
     let (mut s0, mut s1) = grid.shape; // (rows, cols)
     let order = grid.order;
     // silx: grow the shape so it includes every point.
@@ -526,8 +530,8 @@ fn arrange_irregular_grid_points(
 ///
 /// The points are arranged onto the detected grid
 /// (`arrange_irregular_grid_points`), expanded into a dual grid of cell
-/// corners, and emitted as `2` flat-shaded triangles per input point: every
-/// point owns four consecutive vertices carrying its colormapped `colors[k]`
+/// corners, and emitted as `2` flat-shaded triangles per point with finite
+/// coordinates: every input point `k` owns vertices `4k..4k+4` carrying its colormapped `colors[k]`
 /// (silx `gridcolors[first::4] = rgbacolors[:nbpoints]`). The caller maps
 /// `value` through a colormap before calling, as silx's `__applyColormapToData`
 /// does.
@@ -548,19 +552,29 @@ pub fn irregular_grid_triangles(
         x.len(),
         "colors must have one entry per point"
     );
-    let nbpoints = x.len();
-    let (points, dim0, dim1, swap_xy) = arrange_irregular_grid_points(x, y, params)?;
-    let (mut coords, mut indices) = quadrilateral_grid_as_triangles(&points, dim0, dim1);
-    // Keep only the real points' quads (silx coords[:4*nb], indices[:2*nb]).
-    coords.truncate(4 * nbpoints);
-    indices.truncate(2 * nbpoints);
+    let finite: Vec<usize> = (0..x.len())
+        .filter(|&i| x[i].is_finite() && y[i].is_finite())
+        .collect();
+    let (points, dim0, dim1, swap_xy) = arrange_irregular_grid_points(x, y, &finite, params)?;
+    let (coords, _) = quadrilateral_grid_as_triangles(&points, dim0, dim1);
+    // Only the real points' quads are kept (silx coords[:4*nb]). A left-out
+    // point's vertices sit unreferenced on a drawn one, so that vertex `// 4`
+    // stays the source index.
+    let mut vertices = vec![coords[0]; 4 * x.len()];
+    let mut indices = Vec::with_capacity(2 * finite.len());
+    for (quad, &i) in coords.as_chunks::<4>().0.iter().zip(&finite) {
+        vertices[4 * i..4 * i + 4].copy_from_slice(quad);
+        let b = u32::try_from(4 * i).expect("vertex index fits in u32");
+        indices.push([b, b + 1, b + 2]);
+        indices.push([b + 1, b + 2, b + 3]);
+    }
     let (vx, vy): (Vec<f64>, Vec<f64>) = if swap_xy {
-        coords.iter().map(|c| (c[1], c[0])).unzip()
+        vertices.iter().map(|c| (c[1], c[0])).unzip()
     } else {
-        coords.iter().map(|c| (c[0], c[1])).unzip()
+        vertices.iter().map(|c| (c[0], c[1])).unzip()
     };
     // Flat-shade each cell: point k's four vertices share colors[k].
-    let mut vcolors = Vec::with_capacity(4 * nbpoints);
+    let mut vcolors = Vec::with_capacity(4 * x.len());
     for &c in colors {
         vcolors.extend_from_slice(&[c; 4]);
     }
@@ -2427,6 +2441,37 @@ mod tests {
         // Each data point lies inside its own cell.
         assert_eq!(irregular_grid_pick(&mesh, 1.0, 0.0), Some(1));
         assert_eq!(irregular_grid_pick(&mesh, 2.0, 0.0), Some(2));
+    }
+
+    #[test]
+    fn irregular_grid_leaves_non_finite_points_out_of_the_mesh() {
+        let x = [0.0, 1.0, 2.0, f64::NAN, 1.0, 2.0];
+        let y = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let colors = [0, 1, 2, 3, 4, 5].map(Color32::from_gray);
+        let mesh = irregular_grid_triangles(&x, &y, &colors, &GridParameters::default())
+            .expect("five finite points");
+        // silx `Scatter._addBackendRenderer` coordinates for these points, four
+        // vertices per finite point.
+        let silx_x = [
+            -0.5, -0.5, 0.5, 0.5, 0.5, 0.5, 1.75, 1.75, 1.75, 1.75, 1.75, 1.75, 1.75, 1.75, 1.5,
+            1.5, 1.5, 1.5, 2.5, 2.5,
+        ];
+        let silx_y = [
+            0.5, -0.5, 0.5, -0.5, 0.5, -0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 0.5, 1.5, 0.5, 1.5,
+            0.5, 1.5, 0.5,
+        ];
+        assert_eq!(mesh.indices.len(), 10);
+        for (k, i) in [0, 1, 2, 4, 5].into_iter().enumerate() {
+            let quad = 4 * i..4 * i + 4;
+            assert_eq!(mesh.x[quad.clone()], silx_x[4 * k..4 * k + 4], "point {i}");
+            assert_eq!(mesh.y[quad.clone()], silx_y[4 * k..4 * k + 4], "point {i}");
+            assert_eq!(mesh.colors[quad], [colors[i]; 4], "point {i}");
+            let b = 4 * i as u32;
+            assert_eq!(mesh.indices[2 * k], [b, b + 1, b + 2]);
+            assert_eq!(mesh.indices[2 * k + 1], [b + 1, b + 2, b + 3]);
+        }
+        // The pick still names the source point.
+        assert_eq!(irregular_grid_pick(&mesh, 2.0, 1.0), Some(5));
     }
 
     #[test]
