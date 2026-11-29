@@ -23,6 +23,7 @@
 
 use std::sync::Arc;
 
+use egui::util::undoer::Undoer;
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 
 use crate::widget::detached::{DetachedWindow, show_detached};
@@ -409,70 +410,90 @@ fn text_edit_id(ui: &egui::Ui) -> egui::Id {
     ui.id().with("print_page_text")
 }
 
-/// A `TextEdit`'s selection and text, as its history holds them.
-type TextState = (egui::text::CCursorRange, String);
+/// What `QWidgetTextControl` keeps beside a page text.
+#[derive(Clone, Default)]
+struct TextControl {
+    /// The caret and selection.
+    state: egui::text_edit::TextEditState,
+    /// The undo and redo stacks. They hold the text alone, so that only a new
+    /// edit drops the redos (`QTextDocumentPrivate::appendUndoItem`,
+    /// qtextdocument_p.cpp:1044), which a caret move is not.
+    history: Undoer<String>,
+}
 
-/// Where an undo, or a `redo`, takes the text of `state`. egui's history also
-/// holds caret moves, which `QTextDocument`'s does not.
-fn history_step(
-    undoer: &mut egui::util::undoer::Undoer<TextState>,
-    mut state: TextState,
-    redo: bool,
-) -> Option<TextState> {
-    loop {
-        let next = if redo {
-            undoer.redo(&state)
+impl TextControl {
+    /// Undo, or `redo`, on `text`, leaving the caret after the change.
+    fn step(&mut self, text: &mut String, redo: bool) {
+        let to = if redo {
+            self.history.redo(text)
         } else {
-            undoer.undo(&state)
+            self.history.undo(text)
         };
-        let next = next?.clone();
-        if next.1 != state.1 {
-            return Some(next);
-        }
-        state = next;
+        let Some(to) = to.cloned() else {
+            return;
+        };
+        let caret = egui::text::CCursor::new(change_end(text, &to));
+        let range = egui::text::CCursorRange::one(caret);
+        self.state.cursor.set_char_range(Some(range));
+        *text = to;
     }
+
+    /// Take the keys of Undo and Redo from `TextEdit`, which has a history of
+    /// its own.
+    fn take_history_keys(&mut self, ctx: &egui::Context, text: &mut String) {
+        use egui::{Key, Modifiers};
+        // The shortcut with Shift first: the one without matches it too.
+        for (modifiers, key, redo) in [
+            (Modifiers::COMMAND | Modifiers::SHIFT, Key::Z, true),
+            (Modifiers::COMMAND, Key::Y, true),
+            (Modifiers::COMMAND, Key::Z, false),
+        ] {
+            for _ in 0..ctx.input_mut(|i| i.count_and_consume_key(modifiers, key)) {
+                self.step(text, redo);
+            }
+        }
+    }
+}
+
+/// Where in `to`, in characters, its difference from `from` ends.
+fn change_end(from: &str, to: &str) -> usize {
+    let (from_len, to_len) = (from.chars().count(), to.chars().count());
+    let head = from.chars().zip(to.chars());
+    let head = head.take_while(|(a, b)| a == b).count();
+    let tail = from.chars().rev().zip(to.chars().rev());
+    let tail = tail
+        .take(from_len.min(to_len) - head)
+        .take_while(|(a, b)| a == b)
+        .count();
+    to_len - tail
 }
 
 /// Carry out `action` on the focused `TextEdit` of `text`, as the input it
 /// knows where there is one.
-fn perform(ctx: &egui::Context, id: egui::Id, text: &mut String, action: TextAction) {
-    let key = |key, modifiers| egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers,
-    };
+fn perform(ctx: &egui::Context, control: &mut TextControl, text: &mut String, action: TextAction) {
     let event = match action {
         TextAction::Undo | TextAction::Redo => {
-            let Some(mut state) = egui::text_edit::TextEditState::load(ctx, id) else {
-                return;
-            };
-            let mut undoer = state.undoer();
-            let range = state.cursor.char_range().unwrap_or_default();
-            let redo = matches!(action, TextAction::Redo);
-            if let Some((range, to)) = history_step(&mut undoer, (range, text.clone()), redo) {
-                *text = to;
-                state.cursor.set_char_range(Some(range));
-                state.set_undoer(undoer);
-                state.store(ctx, id);
-            }
+            control.step(text, matches!(action, TextAction::Redo));
             return;
         }
         TextAction::Cut => egui::Event::Cut,
         TextAction::Copy => egui::Event::Copy,
-        TextAction::Delete => key(egui::Key::Delete, egui::Modifiers::NONE),
+        TextAction::Delete => egui::Event::Key {
+            key: egui::Key::Delete,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        },
         // The clipboard comes back as an `Event::Paste`.
         TextAction::Paste => {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
             return;
         }
         TextAction::SelectAll => {
-            let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
             let end = egui::text::CCursor::new(text.chars().count());
             let all = egui::text::CCursorRange::two(egui::text::CCursor::default(), end);
-            state.cursor.set_char_range(Some(all));
-            state.store(ctx, id);
+            control.state.cursor.set_char_range(Some(all));
             return;
         }
     };
@@ -663,13 +684,13 @@ fn text_box(at: Pos2, place: &TextPlace, size: Vec2, unit: f32) -> Rect {
 
 /// The focused `QGraphicsTextItem` (silx `TextEditorInteraction`): `text`
 /// edited where it is painted with its own caret, selection and history in
-/// `state`, `focus` set on the first draw and `action` carried out, `menu` its
+/// `control`, `focus` set on the first draw and `action` carried out, `menu` its
 /// context menu being up. Returns the text's size on screen and whether it
 /// keeps the focus.
 fn edit_text(
     ui: &mut egui::Ui,
     (place, at, view_scale): (&TextPlace, Pos2, f32),
-    (text, state): (&mut String, &mut egui::text_edit::TextEditState),
+    (text, control): (&mut String, &mut TextControl),
     (focus, action, menu): (Option<Focus>, Option<TextAction>, bool),
 ) -> (Vec2, bool) {
     let id = text_edit_id(ui);
@@ -678,20 +699,25 @@ fn edit_text(
     if let Some(Focus::At(p)) = focus {
         let cursor = galley.cursor_from_pos(p - at - offset);
         let range = egui::text::CCursorRange::one(cursor);
-        state.cursor.set_char_range(Some(range));
+        control.state.cursor.set_char_range(Some(range));
     }
     // The menu leaves the `QTextCursor` alone, while `TextEdit` takes its
     // right click and Escape to itself.
-    let selection = menu.then(|| state.cursor.char_range()).flatten();
-    // The texts share the id: it holds the state of the one being edited.
-    state.clone().store(&ctx, id);
+    let selection = menu.then(|| control.state.cursor.char_range()).flatten();
     if focus.is_some() || action.is_some() {
         ui.memory_mut(|m| m.request_focus(id));
     }
+    let time = ui.input(|i| i.time);
+    control.history.feed_state(time, text);
+    if ui.memory(|m| m.has_focus(id)) {
+        control.take_history_keys(&ctx, text);
+    }
     if let Some(action) = action {
-        perform(&ctx, id, text, action);
+        perform(&ctx, control, text, action);
         ctx.request_repaint();
     }
+    // The texts share the id: it holds the state of the one being edited.
+    control.state.clone().store(&ctx, id);
     let rect = Rect::from_min_size(at + offset, galley.size() + vec2(2.0, 0.0));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     child.visuals_mut().text_cursor.stroke = egui::Stroke::new(1.0, Color32::BLACK);
@@ -712,9 +738,10 @@ fn edit_text(
     if edit.response.changed() {
         ctx.request_repaint();
     }
-    *state = edit.state;
+    control.history.feed_state(time, text);
+    control.state = edit.state;
     if selection.is_some() {
-        state.cursor.set_char_range(selection);
+        control.state.cursor.set_char_range(selection);
     }
     let focused = focus.is_some() || action.is_some() || edit.response.has_focus();
     (edit.galley.size(), focused)
@@ -740,8 +767,8 @@ struct PageItem {
     title: String,
     /// Comment drawn below the item, editable on the page.
     comment: String,
-    /// The caret, selection and history of the title and of the comment.
-    text_states: [egui::text_edit::TextEditState; 2],
+    /// The title's and the comment's.
+    controls: [TextControl; 2],
     /// The title and comment the texts were placed around; editing them
     /// moves neither.
     placed: [String; 2],
@@ -838,7 +865,7 @@ impl PageItem {
             selected: false,
             title,
             comment,
-            text_states: Default::default(),
+            controls: Default::default(),
             placed,
             comment_pos,
             title_offset: Vec2::ZERO,
@@ -1497,8 +1524,8 @@ impl PrintPreview {
                     let menu = self.text_menu.as_ref();
                     let menu = menu.is_some_and(|m| m.item == i && m.which == k);
                     let input = (focus, action, menu);
-                    let state = &mut it.text_states[k];
-                    let (size, focused) = edit_text(ui, (&place, at, scale), (text, state), input);
+                    let edited = (text, &mut it.controls[k]);
+                    let (size, focused) = edit_text(ui, (&place, at, scale), edited, input);
                     let outline = text_box(at, &place, size / scale, scale);
                     painter.add(selection_outline(outline, ui.ctx().pixels_per_point()));
                     if focused || menu {
@@ -1627,13 +1654,12 @@ impl PrintPreview {
             self.text_menu = None;
             return;
         };
-        let state = &it.text_states[which];
-        let current = state.cursor.char_range().unwrap_or_default();
-        let selected = !current.is_empty();
-        let history = (current, it.text(which).to_owned());
-        let undoer = state.undoer();
-        let can = |redo| history_step(&mut undoer.clone(), history.clone(), redo).is_some();
-        let (undo, redo) = (can(false), can(true));
+        let control = &it.controls[which];
+        let selected = control.state.cursor.char_range();
+        let selected = selected.is_some_and(|range| !range.is_empty());
+        let text = it.text(which).to_owned();
+        let undo = control.history.has_undo(&text);
+        let redo = control.history.has_redo(&text);
         let enabled = |action| match action {
             TextAction::Undo => undo,
             TextAction::Redo => redo,
@@ -2796,6 +2822,72 @@ mod tests {
         escape(&mut h);
         typed(&mut h, "new");
         assert_eq!(text(&h, 0), "new");
+    }
+
+    /// `QTextDocument` drops its redo stack for a new edit only, so Redo
+    /// outlives caret moves; undo and redo leave the caret after the change.
+    #[test]
+    fn redo_outlives_a_caret_move() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut pv = PrintPreview::new();
+        pv.view_scale = 1.0;
+        pv.open = true;
+        add_plot(&mut pv, vec![0; 300 * 200 * 4], 300, 200, "Title", "");
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(900.0, 1200.0))
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        h.run_steps(4);
+        let title = page_corner(&h) + h.state().items[0].title_rect.center().to_vec2();
+        let right = |h: &mut egui_kittest::Harness<PrintPreview>| {
+            h.hover_at(title);
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos: title,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                h.run_steps(2);
+            }
+            h.run_steps(4);
+        };
+        let key = |h: &mut egui_kittest::Harness<PrintPreview>, modifiers, key| {
+            h.key_press_modifiers(modifiers, key);
+            h.run_steps(90);
+        };
+        let typed = |h: &mut egui_kittest::Harness<PrintPreview>, text: &str| {
+            h.event(egui::Event::Text(text.into()));
+            h.run_steps(90);
+        };
+        let none = egui::Modifiers::NONE;
+        let command = egui::Modifiers::COMMAND;
+        let text = |h: &egui_kittest::Harness<PrintPreview>| h.state().items[0].title.clone();
+
+        right(&mut h);
+        key(&mut h, none, egui::Key::Escape);
+        typed(&mut h, "ab");
+        key(&mut h, command, egui::Key::Z);
+        assert_eq!(text(&h), "Title");
+        key(&mut h, none, egui::Key::ArrowRight);
+        right(&mut h);
+        let redo = h.get_by_label_contains("Redo");
+        assert!(!redo.accesskit_node().is_disabled());
+        key(&mut h, none, egui::Key::Escape);
+        key(&mut h, command, egui::Key::Y);
+        assert_eq!(text(&h), "abTitle");
+        typed(&mut h, "c");
+        assert_eq!(text(&h), "abcTitle");
+
+        // A new edit drops it.
+        key(&mut h, command, egui::Key::Z);
+        assert_eq!(text(&h), "abTitle");
+        typed(&mut h, "d");
+        key(&mut h, command | egui::Modifiers::SHIFT, egui::Key::Z);
+        assert_eq!(text(&h), "abdTitle");
+        key(&mut h, command, egui::Key::Z);
+        key(&mut h, command | egui::Modifiers::SHIFT, egui::Key::Z);
+        assert_eq!(text(&h), "abdTitle");
     }
 
     /// silx zooms with `view.scale` (PrintPreview.py `_zoomPlus`), so
