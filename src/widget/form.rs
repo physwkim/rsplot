@@ -322,12 +322,9 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
         down_label,
     } = spec;
     let mut changed = false;
-    let frame = egui::Frame::new()
-        .fill(ui.visuals().extreme_bg_color)
-        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-        .corner_radius(3.0);
     // An exact `QSpinBox::sizeHint` slot, whatever the parent layout's
-    // available height; Fusion draws the frame 1 px inside it.
+    // available height. Every part sits at Fusion's fixed rects in it, so no
+    // content can move or resize another.
     let height = body_spin_box_height(ui);
     let slot = egui::vec2(width, height);
     let mut response = ui
@@ -335,141 +332,141 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
             slot,
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
-                ui.set_min_height(height);
-                let bounds = ui.max_rect();
-                frame.show(ui, |ui| {
-                    ui.set_width(width - 2.0);
-                    ui.set_height(height - 4.0);
-                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    ui.horizontal_centered(|ui| {
-                        // Fusion's `SC_SpinBoxEditField`, 3 px inside the box
-                        // and clear of the buttons (qfusionstyle.cpp:2931-2936),
-                        // holds a frameless `QLineEdit` drawing the value in the
-                        // box's font: 2 px in, its line centred.
-                        let edit = egui::Rect::from_min_size(
-                            bounds.min + egui::vec2(3.0, 3.0),
-                            egui::vec2(width - 20.0, height - 6.0),
-                        );
-                        let font = body_text_font(ui);
-                        let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
-                        let text_top = line_edit_text_top(edit.height(), font_height)
-                            + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
-                        // Left-aligned as the `QLineEdit` (`DragValue`'s
-                        // `TextEdit` takes the layout's alignment).
-                        let layout = egui::Layout::left_to_right(egui::Align::Min)
-                            .with_main_align(egui::Align::Min);
-                        ui.scope_builder(
-                            egui::UiBuilder::new().max_rect(edit).layout(layout),
-                            |ui| {
-                                let style = ui.style_mut();
-                                let text_style = egui::TextStyle::Name("qt_spin_box".into());
-                                style.text_styles.insert(text_style.clone(), font);
-                                style.drag_value_text_style = text_style;
-                                // Bottom-aligned as [`galley_shift`] measures, in
-                                // the button as in the `TextEdit` while typing.
-                                style.override_text_valign = Some(egui::Align::Max);
-                                style.spacing.interact_size = egui::Vec2::ZERO;
-                                style.spacing.button_padding =
-                                    egui::vec2(f32::from(FRAMELESS_LINE_EDIT_TEXT_INSET), text_top);
-                                let widgets = &mut style.visuals.widgets;
-                                for w in [
-                                    &mut widgets.inactive,
-                                    &mut widgets.hovered,
-                                    &mut widgets.active,
-                                ] {
-                                    w.weak_bg_fill = egui::Color32::TRANSPARENT;
-                                    w.bg_fill = egui::Color32::TRANSPARENT;
-                                    w.bg_stroke = egui::Stroke::NONE;
-                                }
-                                let mut drag = egui::DragValue::new(value).range(range.clone());
-                                if let Some(d) = *decimals {
-                                    drag = drag.fixed_decimals(d);
-                                }
-                                if ui
-                                    .add(drag)
-                                    .labelled_by(*caption)
-                                    .on_hover_text(*tooltip)
-                                    .changed()
-                                {
-                                    changed = true;
-                                }
-                            },
-                        );
-                        // Fusion's button column: a 1 px separator on the
-                        // buttons' left edge and a vertical gradient right of
-                        // it, then the arrows over it.
-                        let buttons = spin_box_buttons(egui::Rect::from_min_size(bounds.min, slot));
-                        let inner = ui.max_rect();
-                        let column = egui::Rect::from_min_max(
-                            egui::pos2(buttons[0].left() + 1.0, inner.top()),
-                            inner.right_bottom(),
-                        );
-                        let bg = ui.visuals().panel_fill;
-                        let (top, bottom) = (
-                            crate::widget::icons::scaled(bg, 254, 239),
-                            crate::widget::icons::scaled(bg, 237, 239),
-                        );
-                        let mut mesh = egui::Mesh::default();
-                        for (x, y, c) in [
-                            (column.left(), column.top(), top),
-                            (column.right(), column.top(), top),
-                            (column.right(), column.bottom(), bottom),
-                            (column.left(), column.bottom(), bottom),
-                        ] {
-                            mesh.colored_vertex(egui::pos2(x, y), c);
-                        }
-                        mesh.add_triangle(0, 1, 2);
-                        mesh.add_triangle(0, 2, 3);
-                        ui.painter().add(egui::Shape::mesh(mesh));
-                        ui.painter().vline(
-                            column.left() - 0.5,
-                            column.y_range(),
-                            egui::Stroke::new(1.0, crate::widget::icons::scaled(bg, 100, 140)),
-                        );
-                        let id = caption.with("spin_arrows");
-                        for (i, ((up, label), rect)) in [(true, *up_label), (false, *down_label)]
-                            .into_iter()
-                            .zip(buttons)
-                            .enumerate()
-                        {
-                            // Placed on the column rather than laid out, so
-                            // the digits never widen the box.
-                            let r = ui.interact(rect, id.with(i), egui::Sense::click());
-                            r.widget_info(|| {
-                                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
-                            });
-                            let enabled = if up {
-                                value.to_f64() < range.end().to_f64()
-                            } else {
-                                value.to_f64() > range.start().to_f64()
-                            };
-                            // Fusion paints the arrow in the window text colour
-                            // at alpha 160, or 80 when the step is unavailable.
-                            let [red, green, blue, _] = ui.visuals().text_color().to_array();
-                            let alpha = if enabled { 160 } else { 80 };
-                            let color =
-                                egui::Color32::from_rgba_unmultiplied(red, green, blue, alpha);
-                            // The up arrow is centred 1 px lower
-                            // (qfusionstyle.cpp:1888-1891).
-                            let arrow_rect = if up {
-                                rect.with_max_y(rect.max.y + 1.0)
-                            } else {
-                                rect
-                            };
-                            ui.painter().add(egui::Shape::convex_polygon(
-                                fusion_arrow(arrow_rect, up).to_vec(),
-                                color,
-                                egui::Stroke::NONE,
-                            ));
-                            if r.clicked() && enabled {
-                                let to = step(*value, up).to_f64();
-                                let to = to.clamp(range.start().to_f64(), range.end().to_f64());
-                                *value = T::from_f64(to);
-                                changed = true;
-                            }
-                        }
+                ui.set_min_size(slot);
+                let bounds = egui::Rect::from_min_size(ui.max_rect().min, slot);
+                // The frame, 1 px inside the box top and bottom
+                // (qfusionstyle.cpp:1770, 1796).
+                ui.painter().add(egui::epaint::RectShape::new(
+                    bounds.shrink2(egui::vec2(0.0, 1.0)),
+                    3.0,
+                    ui.visuals().extreme_bg_color,
+                    ui.visuals().widgets.noninteractive.bg_stroke,
+                    egui::StrokeKind::Inside,
+                ));
+                // Fusion's `SC_SpinBoxEditField`, 3 px inside the box and clear
+                // of the buttons (qfusionstyle.cpp:2931-2936), holds a
+                // frameless `QLineEdit` drawing the value in the box's font:
+                // 2 px in, its line centred. The value is laid out from that
+                // line's top, so it is no taller than its text.
+                let edit = egui::Rect::from_min_size(
+                    bounds.min + egui::vec2(3.0, 3.0),
+                    egui::vec2(width - 20.0, height - 6.0),
+                );
+                let font = body_text_font(ui);
+                let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+                let text_top = line_edit_text_top(edit.height(), font_height)
+                    + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+                // Left-aligned as the `QLineEdit` (`DragValue`'s `TextEdit`
+                // takes the layout's alignment).
+                let layout =
+                    egui::Layout::left_to_right(egui::Align::Min).with_main_align(egui::Align::Min);
+                let line = edit.with_min_y(edit.top() + text_top);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(line).layout(layout), |ui| {
+                    let style = ui.style_mut();
+                    let text_style = egui::TextStyle::Name("qt_spin_box".into());
+                    style.text_styles.insert(text_style.clone(), font);
+                    style.drag_value_text_style = text_style;
+                    // Bottom-aligned as [`galley_shift`] measures, in the
+                    // button as in the `TextEdit` while typing.
+                    style.override_text_valign = Some(egui::Align::Max);
+                    style.spacing.interact_size = egui::Vec2::ZERO;
+                    style.spacing.button_padding =
+                        egui::vec2(f32::from(FRAMELESS_LINE_EDIT_TEXT_INSET), 0.0);
+                    let widgets = &mut style.visuals.widgets;
+                    for w in [
+                        &mut widgets.inactive,
+                        &mut widgets.hovered,
+                        &mut widgets.active,
+                    ] {
+                        w.weak_bg_fill = egui::Color32::TRANSPARENT;
+                        w.bg_fill = egui::Color32::TRANSPARENT;
+                        w.bg_stroke = egui::Stroke::NONE;
+                    }
+                    let mut drag = egui::DragValue::new(value).range(range.clone());
+                    if let Some(d) = *decimals {
+                        drag = drag.fixed_decimals(d);
+                    }
+                    if ui
+                        .add(drag)
+                        .labelled_by(*caption)
+                        .on_hover_text(*tooltip)
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                });
+                // Fusion's button column: a 1 px separator on the buttons'
+                // left edge and a vertical gradient right of it inside the
+                // frame, then the arrows over it.
+                let buttons = spin_box_buttons(bounds);
+                let inner = bounds.shrink2(egui::vec2(1.0, 2.0));
+                let column = egui::Rect::from_min_max(
+                    egui::pos2(buttons[0].left() + 1.0, inner.top()),
+                    inner.right_bottom(),
+                );
+                let bg = ui.visuals().panel_fill;
+                let (top, bottom) = (
+                    crate::widget::icons::scaled(bg, 254, 239),
+                    crate::widget::icons::scaled(bg, 237, 239),
+                );
+                let mut mesh = egui::Mesh::default();
+                for (x, y, c) in [
+                    (column.left(), column.top(), top),
+                    (column.right(), column.top(), top),
+                    (column.right(), column.bottom(), bottom),
+                    (column.left(), column.bottom(), bottom),
+                ] {
+                    mesh.colored_vertex(egui::pos2(x, y), c);
+                }
+                mesh.add_triangle(0, 1, 2);
+                mesh.add_triangle(0, 2, 3);
+                ui.painter().add(egui::Shape::mesh(mesh));
+                ui.painter().vline(
+                    column.left() - 0.5,
+                    column.y_range(),
+                    egui::Stroke::new(1.0, crate::widget::icons::scaled(bg, 100, 140)),
+                );
+                let id = caption.with("spin_arrows");
+                for (i, ((up, label), rect)) in [(true, *up_label), (false, *down_label)]
+                    .into_iter()
+                    .zip(buttons)
+                    .enumerate()
+                {
+                    // Placed on the column rather than laid out, so the
+                    // digits never widen the box.
+                    let r = ui.interact(rect, id.with(i), egui::Sense::click());
+                    r.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
                     });
-                })
+                    let enabled = if up {
+                        value.to_f64() < range.end().to_f64()
+                    } else {
+                        value.to_f64() > range.start().to_f64()
+                    };
+                    // Fusion paints the arrow in the window text colour at
+                    // alpha 160, or 80 when the step is unavailable.
+                    let [red, green, blue, _] = ui.visuals().text_color().to_array();
+                    let alpha = if enabled { 160 } else { 80 };
+                    let color = egui::Color32::from_rgba_unmultiplied(red, green, blue, alpha);
+                    // The up arrow is centred 1 px lower
+                    // (qfusionstyle.cpp:1888-1891).
+                    let arrow_rect = if up {
+                        rect.with_max_y(rect.max.y + 1.0)
+                    } else {
+                        rect
+                    };
+                    ui.painter().add(egui::Shape::convex_polygon(
+                        fusion_arrow(arrow_rect, up).to_vec(),
+                        color,
+                        egui::Stroke::NONE,
+                    ));
+                    if r.clicked() && enabled {
+                        let to = step(*value, up).to_f64();
+                        let to = to.clamp(range.start().to_f64(), range.end().to_f64());
+                        *value = T::from_f64(to);
+                        changed = true;
+                    }
+                }
             },
         )
         .response;
@@ -657,6 +654,8 @@ mod tests {
         shapes: Vec<egui::Shape>,
         /// The up and down buttons' rects.
         buttons: [egui::Rect; 2],
+        /// The value's `DragValue` rect.
+        value: egui::Rect,
     }
 
     /// silx's profile `W:` spin box (1-1000, at 1) at `pt` in Noto Sans under
@@ -696,11 +695,13 @@ mod tests {
             .query_all_by_role(egui::accesskit::Role::Button)
             .map(|n| n.rect());
         let buttons = [buttons.next()?, buttons.next()?];
+        let value = h.get_by_role(egui::accesskit::Role::SpinButton).rect();
         let shapes = h.output().shapes.iter().map(|c| c.shape.clone()).collect();
         Some(ProfileSpinBox {
             rect: out.get(),
             shapes,
             buttons,
+            value,
         })
     }
 
@@ -742,6 +743,53 @@ mod tests {
         );
     }
 
+    /// Fusion frames the spin box 1 px inside its rect top and bottom
+    /// (qfusionstyle.cpp:1770, 1796), and its line edit is the
+    /// `SC_SpinBoxEditField` rect (3, 3, w-20, h-6) (qfusionstyle.cpp:2931-2936),
+    /// at 9 and 14 pt as at any height, shown or typed in.
+    #[test]
+    fn the_spin_box_value_stays_in_its_edit_field() {
+        for (pt, typing) in [(9.0, false), (14.0, false), (9.0, true), (14.0, true)] {
+            let Some(ProfileSpinBox {
+                rect,
+                shapes,
+                value,
+                ..
+            }) = profile_width_spin_box(pt, typing)
+            else {
+                return;
+            };
+            let visuals = crate::widget::palette::fusion_visuals();
+            let (base, outline) = (
+                visuals.extreme_bg_color,
+                visuals.widgets.noninteractive.bg_stroke,
+            );
+            let frames: Vec<egui::Rect> = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    egui::Shape::Rect(r) if r.fill == base && r.stroke == outline => Some(r.rect),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                frames,
+                [egui::Rect::from_min_max(
+                    rect.min + egui::vec2(0.0, 1.0),
+                    rect.max - egui::vec2(0.0, 1.0)
+                )],
+                "{pt} pt, typing {typing}"
+            );
+            let edit = egui::Rect::from_min_size(
+                rect.min + egui::vec2(3.0, 3.0),
+                rect.size() - egui::vec2(20.0, 6.0),
+            );
+            assert!(
+                edit.contains_rect(value),
+                "{pt} pt, typing {typing}: {value:?} outside {edit:?}"
+            );
+        }
+    }
+
     /// Fusion's spin box buttons are `SC_SpinBoxUp` and `SC_SpinBoxDown`: 14 px
     /// wide, 15 px in from the right, split at half the height
     /// (qfusionstyle.cpp:2909-2928). `qt_fusion_draw_arrow` draws an 8 x 4
@@ -758,6 +806,7 @@ mod tests {
                 rect,
                 shapes,
                 buttons,
+                ..
             }) = profile_width_spin_box(pt, false)
             else {
                 return;
