@@ -228,8 +228,18 @@ fn changing_the_perspective_clears_the_profile() {
     let view = app.borrow();
     assert!(view.profile_manager().rois().is_empty());
     assert!(view.profile_windows().rois().is_empty());
-    assert_eq!(view.profile_mode(), ProfileMode::Horizontal);
     drop(view);
+
+    // silx `clearProfile` also ends a draw mode that has drawn nothing yet
+    // (plot/tools/profile/manager.py:799-801).
+    app.borrow_mut().set_profile_mode(ProfileMode::Horizontal);
+    app.borrow_mut()
+        .set_perspective(rsplot::StackPerspective::Axis0);
+    assert_eq!(app.borrow().profile_mode(), ProfileMode::None);
+    app.borrow_mut()
+        .set_perspective(rsplot::StackPerspective::Axis1);
+    harness.step();
+    app.borrow_mut().set_profile_mode(ProfileMode::Horizontal);
 
     drag_horizontal(&app, &mut harness, 0.5);
     let (data, shape) = sample_volume();

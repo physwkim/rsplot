@@ -13411,6 +13411,9 @@ fn stack_roi_from_drag(
     }
 }
 
+/// The data-space start and end of a profile draw, and whether it ends there.
+type DrawnPoints = ((f64, f64), (f64, f64), bool);
+
 /// A host's profile machinery (silx `ProfileManager` + its profile windows):
 /// the ROI the last drag positioned, the item and plot state the manager was
 /// last told, and the windows that follow the manager.
@@ -13418,10 +13421,12 @@ struct ProfileHost {
     render_state: RenderState,
     manager: ProfileManager,
     windows: ProfileWindows,
-    /// The root ROI the drag positions, with its kind.
+    /// The root ROI the draw positions, with its kind.
     roi: Option<(ProfileRoiId, ManagedKind)>,
     /// Data-space start of the line being drawn.
     line_start: Option<(f64, f64)>,
+    /// [`Self::roi`] is not finished: abandoning the draw removes it.
+    drawing: bool,
     /// The parameters new ROIs get and the toolbar edits (silx
     /// `_StoreLastParamBehavior`).
     params: ProfileParams,
@@ -13444,6 +13449,7 @@ impl ProfileHost {
             windows: ProfileWindows::new(profile_window_plot_id(id)),
             roi: None,
             line_start: None,
+            drawing: false,
             params: ProfileParams::default(),
             embedded: false,
             item_key: None,
@@ -13496,12 +13502,44 @@ impl ProfileHost {
         }
     }
 
+    /// Place the ROI `roi` builds from what the pointer draws this frame. True
+    /// when that finishes the ROI: silx's profile actions are single shot
+    /// (tools/profile/manager.py:601, tools/roi.py:157-162), so the host then
+    /// ends its draw mode.
+    fn draw(
+        &mut self,
+        response: &PlotResponse,
+        line: bool,
+        roi: impl FnOnce((f64, f64), (f64, f64)) -> Option<(ManagedKind, ManagedGeometry)>,
+    ) -> bool {
+        let Some((start, end, finished)) = self.drawn_points(response, line) else {
+            return false;
+        };
+        let Some((kind, geometry)) = roi(start, end) else {
+            return false;
+        };
+        self.place(kind, geometry);
+        self.drawing = !finished;
+        finished
+    }
+
+    /// Abandon the draw in progress (silx tools/roi.py:892-896).
+    fn cancel_draw(&mut self) {
+        self.line_start = None;
+        if std::mem::take(&mut self.drawing)
+            && let Some((id, _)) = self.roi.take()
+        {
+            self.manager.remove_roi(id);
+        }
+    }
+
     /// The `(start, end)` data-space points the pointer draws the ROI between
-    /// this frame (silx `Select1Point` / `Select2Points`): a click or drag
-    /// places a one-point ROI at its end; a `line` is dragged from the press,
-    /// or clicked at both ends and follows the pointer in between. Every point
-    /// is in the data area ([`pointer_gesture`]).
-    fn draw(&mut self, response: &PlotResponse, line: bool) -> Option<((f64, f64), (f64, f64))> {
+    /// this frame, and whether the draw ends there (silx `Select1Point` /
+    /// `Select2Points`): a click or drag places a one-point ROI at its end; a
+    /// `line` is dragged from the press, or clicked at both ends and follows the
+    /// pointer in between. Every point is in the data area
+    /// ([`pointer_gesture`]).
+    fn drawn_points(&mut self, response: &PlotResponse, line: bool) -> Option<DrawnPoints> {
         use MouseButton::Left;
         let t = &response.transform;
         let data = |p: egui::Pos2| t.pixel_to_data(p);
@@ -13513,11 +13551,12 @@ impl ProfileHost {
             .flatten()
             .map(data);
         if !line {
-            return clicked.or(dragged).map(|p| (p, p));
+            let finished = clicked.is_some() || stopped;
+            return clicked.or(dragged).map(|p| (p, p, finished));
         }
         if let Some(end) = clicked {
             return match self.line_start.take() {
-                Some(start) => Some((start, end)),
+                Some(start) => Some((start, end, true)),
                 None => {
                     self.line_start = Some(end);
                     None
@@ -13528,7 +13567,7 @@ impl ProfileHost {
             self.line_start = self.line_start.or(Some(data(press)));
         }
         if let Some(end) = dragged {
-            let drawn = self.line_start.map(|start| (start, end));
+            let drawn = self.line_start.map(|start| (start, end, stopped));
             if stopped {
                 self.line_start = None;
             }
@@ -13537,6 +13576,7 @@ impl ProfileHost {
         let hover = response.response.hover_pos();
         self.line_start
             .zip(hover.filter(|&p| t.area.contains(p)).map(data))
+            .map(|(start, end)| (start, end, false))
     }
 
     /// Put the profile ROI at `geometry`: move the current one when it is of
@@ -13597,6 +13637,7 @@ impl ProfileHost {
         self.manager.clear_profile();
         self.roi = None;
         self.line_start = None;
+        self.drawing = false;
         self.windows.sync(&self.manager, &self.render_state, None);
     }
 
@@ -13736,7 +13777,15 @@ fn overlay_roi_of(kind: ManagedKind, geometry: ManagedGeometry) -> Option<Roi> {
     }
 }
 
-/// The profile tool of [`Plot2D`] (silx `ProfileToolBar`): the drag that
+/// Give the primary drag back when a profile draw mode ends, unless another
+/// interaction mode already took it (silx tools/roi.py:904-919).
+fn end_profile_draw(plot: &mut PlotWidget) {
+    if plot.interaction_mode() == PlotInteractionMode::Select {
+        plot.reset_interactive_mode();
+    }
+}
+
+/// The profile tool of [`Plot2D`] (silx `ProfileToolBar`): the draw that
 /// positions the profile ROI and its overlay; the manager and windows are the
 /// [`ProfileHost`]'s.
 struct ProfileTool {
@@ -13756,18 +13805,16 @@ impl ProfileTool {
     }
 
     fn set_mode(&mut self, mode: ProfileMode) {
+        self.host.cancel_draw();
         self.mode = mode;
-        self.host.line_start = None;
-        if mode == ProfileMode::None {
-            self.host.clear();
-        } else {
+        if mode != ProfileMode::None {
             self.chosen = mode;
         }
     }
 
-    /// A drag positions the profile ROI (silx moves the profile ROI by
-    /// dragging it); the ROI stays drawn between drags. `image` is the active
-    /// image, or `None` while there is none.
+    /// Draw the profile ROI while a mode is armed, then show it. `image` is the
+    /// active image, or `None` while there is none. True when this frame
+    /// finished the ROI.
     fn show(
         &mut self,
         ui: &egui::Ui,
@@ -13776,7 +13823,8 @@ impl ProfileTool {
         colormap: Option<&Colormap>,
         build_image: impl FnOnce() -> Option<ImageItem>,
         labels: (&str, &str),
-    ) {
+    ) -> bool {
+        let mut finished = false;
         if image.is_some() {
             let t = &plot_response.transform;
             self.host.set_plot(
@@ -13792,18 +13840,18 @@ impl ProfileTool {
             self.host
                 .follow_item(image, colormap, || build_image().map(ProfileItem::Image));
             let Some(ProfileItem::Image(item)) = self.host.manager.item() else {
-                return;
+                return false;
             };
             let (origin, scale, dims) = (item.origin, item.scale, (item.width, item.height));
             let line = matches!(
                 self.mode,
                 ProfileMode::Line | ProfileMode::DirectedLine | ProfileMode::Rectangle
             );
-            if self.mode != ProfileMode::None
-                && let Some((start, end)) = self.host.draw(plot_response, line)
-                && let Some((kind, geometry)) = image_roi_from_drag(self.mode, start, end)
-            {
-                self.host.place(kind, geometry);
+            let mode = self.mode;
+            if mode != ProfileMode::None {
+                finished = self.host.draw(plot_response, line, |start, end| {
+                    image_roi_from_drag(mode, start, end)
+                });
             }
             self.host.draw_rois(
                 ui,
@@ -13815,10 +13863,11 @@ impl ProfileTool {
                 },
             );
         } else {
-            self.host.line_start = None;
+            self.host.cancel_draw();
             self.host.follow_item(None, None, || None);
         }
         self.host.show_windows(ui.ctx());
+        finished
     }
 }
 
@@ -14137,15 +14186,17 @@ impl Plot2D {
         self.profile.mode
     }
 
-    /// Set the profile mode. [`ProfileMode::None`] disables the tool, closes
-    /// its window and returns the plot to zoom; any other mode takes the
-    /// primary drag so it positions the profile instead of box-zooming.
+    /// Arm the draw of one profile ROI, which takes the primary drag from the
+    /// zoom; drawing it, or another interaction mode, ends the draw mode.
+    /// [`ProfileMode::None`] ends it too. The profiles already drawn stay until
+    /// [`Self::clear_profile`].
     pub fn set_profile_mode(&mut self, mode: ProfileMode) {
+        let armed = self.profile.mode != ProfileMode::None;
         self.profile.set_mode(mode);
-        if mode == ProfileMode::None {
-            crate::widget::actions::mode::zoom_mode(&mut self.inner);
-        } else {
+        if mode != ProfileMode::None {
             crate::widget::actions::mode::select_mode(&mut self.inner);
+        } else if armed {
+            end_profile_draw(&mut self.inner);
         }
     }
 
@@ -14226,8 +14277,14 @@ impl Plot2D {
         }
     }
 
-    /// Track the profile drag over the plot, draw its overlay and window.
+    /// Draw the profile over the plot while a mode is armed, with its overlay
+    /// and window.
     fn show_profile(&mut self, ui: &egui::Ui, response: &PlotResponse) {
+        if self.profile.mode != ProfileMode::None
+            && self.inner.interaction_mode() != PlotInteractionMode::Select
+        {
+            self.set_profile_mode(ProfileMode::None);
+        }
         let image = if self.profile.mode == ProfileMode::None && !self.profile.host.has_profile() {
             None
         } else {
@@ -14246,7 +14303,7 @@ impl Plot2D {
             .host
             .apply_item_changes(&changes, watched.and_then(|h| self.inner.image_colormap(h)));
         let active = self.inner.active_image_handle();
-        self.profile.show(
+        let finished = self.profile.show(
             ui,
             response,
             image,
@@ -14254,6 +14311,9 @@ impl Plot2D {
             || Self::active_profile_image(&self.inner),
             (&x_label, &y_label),
         );
+        if finished {
+            self.set_profile_mode(ProfileMode::None);
+        }
         self.inner.watch_item(self.profile.host.watched_item());
     }
 
@@ -18117,12 +18177,12 @@ impl ImageView {
     }
 
     /// Choose where profiles are shown (silx `setProfileWindowBehavior`).
-    /// Changing it clears the current profile and leaves the tool as it is.
+    /// Changing it clears the profile and its draw mode.
     pub fn set_profile_window_behavior(&mut self, behavior: ProfileWindowBehavior) {
         if behavior == self.profile_behavior {
             return;
         }
-        self.image_plot.profile.host.clear();
+        self.image_plot.clear_profile();
         self.profile_behavior = behavior;
         self.image_plot
             .set_profile_embedded(behavior == ProfileWindowBehavior::Embedded);
@@ -18186,10 +18246,15 @@ impl ImageView {
         self.sync_sum_curves(false);
     }
 
-    /// Set the active profile-extraction mode (silx `_ProfileToolBar` action
-    /// toggle). [`ProfileMode::None`] disables the tool and closes the window.
+    /// Arm the draw of one profile ROI, or end it with [`ProfileMode::None`]
+    /// ([`Plot2D::set_profile_mode`]).
     pub fn set_profile_mode(&mut self, mode: ProfileMode) {
         self.image_plot.set_profile_mode(mode);
+    }
+
+    /// Remove the profile and leave the profile mode ([`Plot2D::clear_profile`]).
+    pub fn clear_profile(&mut self) {
+        self.image_plot.clear_profile();
     }
 
     /// Extract the profile for `mode` directly from a drag between data-space
@@ -19242,20 +19307,18 @@ impl ScatterView {
     /// profile menu).
     pub fn set_profile_scatter_mode(&mut self, mode: ScatterProfileMode) {
         self.profile_scatter_mode = mode;
-        self.profile.line_start = None;
+        self.profile.cancel_draw();
         self.set_profile_mode(true);
     }
 
-    /// Arm or disarm the interactive line-profile tool (silx
-    /// `ScatterProfileToolBar`'s profile ROI). While armed, a primary drag across
-    /// the scatter samples a line profile between its data-space endpoints and
-    /// shows it in the side window (see `show_line_profile`).
+    /// Arm or disarm the draw of one profile ROI of the
+    /// [`Self::profile_scatter_mode`] (silx `ScatterProfileToolBar`).
     ///
-    /// Arming switches the plot to [`PlotInteractionMode::Select`] so the drag
-    /// neither pans nor box-zooms (and, with no ROI under the cursor, nothing else
-    /// consumes it); disarming returns to the last zoom or pan mode ([`PlotWidget::reset_interactive_mode`]),
-    /// drops any in-progress drag, and closes the profile window (silx clears the
-    /// profile when its tool is deselected).
+    /// Arming switches the plot to [`PlotInteractionMode::Select`] so the draw
+    /// neither pans nor box-zooms; drawing the ROI, or another interaction mode,
+    /// disarms. Disarming returns to the last zoom or pan mode
+    /// ([`PlotWidget::reset_interactive_mode`]) and drops a draw in progress.
+    /// The profiles already drawn stay until [`Self::clear_profile`].
     pub fn set_profile_mode(&mut self, enabled: bool) {
         if self.profile_mode == enabled {
             return;
@@ -19264,14 +19327,24 @@ impl ScatterView {
         if enabled {
             self.inner.set_interaction_mode(PlotInteractionMode::Select);
         } else {
-            self.inner.reset_interactive_mode();
-            self.profile.clear();
+            end_profile_draw(&mut self.inner);
+            self.profile.cancel_draw();
         }
     }
 
-    /// Follow the profile drag while the tool is armed: it positions one
-    /// [`ProfileRoiKind::ScatterLine`], drawn over the plot with its window.
+    /// Remove the profile and leave the profile mode (silx
+    /// `ProfileManager.clearProfile`).
+    pub fn clear_profile(&mut self) {
+        self.set_profile_mode(false);
+        self.profile.clear();
+    }
+
+    /// Draw the profile ROI while the tool is armed, then show the profiles
+    /// over the plot with their windows.
     fn show_profile(&mut self, ui: &egui::Ui, plot_response: &PlotResponse) {
+        if self.inner.interaction_mode() != PlotInteractionMode::Select {
+            self.set_profile_mode(false);
+        }
         let t = &plot_response.transform;
         let x = self.inner.graph_x_label().unwrap_or("").to_string();
         let y = self
@@ -19287,13 +19360,15 @@ impl ScatterView {
             },
         );
         if self.profile_mode && self.points.is_some() {
-            let line = self.profile_scatter_mode == ScatterProfileMode::Line;
-            if let Some((start, end)) = self.profile.draw(plot_response, line) {
-                let (kind, geometry) = self.profile_scatter_mode.roi_from_drag(start, end);
-                self.profile.place(kind, geometry);
+            let mode = self.profile_scatter_mode;
+            let line = mode == ScatterProfileMode::Line;
+            if self.profile.draw(plot_response, line, |start, end| {
+                Some(mode.roi_from_drag(start, end))
+            }) {
+                self.set_profile_mode(false);
             }
         } else {
-            self.profile.line_start = None;
+            self.profile.cancel_draw();
         }
         if self.points.is_some() {
             self.profile
@@ -20027,8 +20102,7 @@ impl ScatterView {
             self.set_profile_scatter_mode(mode);
         }
         if clear_profile {
-            self.set_profile_mode(false);
-            self.profile.clear();
+            self.clear_profile();
         }
         if toggle_mask {
             self.mask_open = !self.mask_open;
@@ -20739,7 +20813,7 @@ impl StackView {
     fn change_perspective(&mut self, perspective: StackPerspective) {
         self.perspective = perspective;
         self.browser_dimension = self.first_stack_dimension + perspective.axis();
-        self.profile.clear();
+        self.clear_profile();
     }
 
     /// Re-slice every frame out of the loaded volume for the current
@@ -20995,22 +21069,22 @@ impl StackView {
         self.profile_mode
     }
 
-    /// Arm or disarm the Profile3D ROI tool (silx `Profile3DToolBar`'s
-    /// `ProfileImageStack*ROI` actions). While armed, a primary drag on the
-    /// image positions a stack profile ROI whose window follows
-    /// [`profile_dimension`](Self::profile_dimension). [`ProfileMode::None`]
-    /// disables the tool and removes the profile and its windows.
+    /// Arm the draw of one stack profile ROI (silx `Profile3DToolBar`'s
+    /// `ProfileImageStack*ROI` actions), whose window follows
+    /// [`profile_dimension`](Self::profile_dimension); drawing it, or another
+    /// interaction mode, ends the draw mode. [`ProfileMode::None`] ends it too.
+    /// The profiles already drawn stay until [`Self::clear_profile`].
     pub fn set_profile_mode(&mut self, mode: ProfileMode) {
+        let armed = self.profile_mode != ProfileMode::None;
+        self.profile.cancel_draw();
         self.profile_mode = mode;
-        self.profile.line_start = None;
         if mode != ProfileMode::None {
             self.profile_chosen = mode;
         }
         if mode == ProfileMode::None {
-            self.profile.clear();
-            // The profile no longer owns the primary drag: return the plot to
-            // box-zoom.
-            crate::widget::actions::mode::zoom_mode(&mut self.inner);
+            if armed {
+                end_profile_draw(&mut self.inner);
+            }
         } else {
             // A profile drag positions/moves the ROI, so the plot must not also
             // box-zoom or pan on that same primary drag (silx switches the plot's
@@ -21018,6 +21092,13 @@ impl StackView {
             // frees the primary drag for the profile without starting a box zoom.
             crate::widget::actions::mode::select_mode(&mut self.inner);
         }
+    }
+
+    /// Remove the profile and leave the profile mode (silx
+    /// `ProfileManager.clearProfile`).
+    pub fn clear_profile(&mut self) {
+        self.set_profile_mode(ProfileMode::None);
+        self.profile.clear();
     }
 
     /// Whether the profile tool yields a 1D current-frame profile or a 2D
@@ -21063,9 +21144,14 @@ impl StackView {
         self.profile.edit_params(f);
     }
 
-    /// Follow the profile drag while a tool is armed: it positions one stack
-    /// profile ROI, drawn over the frame with its windows.
+    /// Draw the stack profile ROI while a tool is armed, then show the profiles
+    /// over the frame with their windows.
     fn show_profile(&mut self, ui: &egui::Ui, plot_response: &PlotResponse) {
+        if self.profile_mode != ProfileMode::None
+            && self.inner.interaction_mode() != PlotInteractionMode::Select
+        {
+            self.set_profile_mode(ProfileMode::None);
+        }
         self.sync_profile_item_if_used();
         let colormap = self.colormap().clone();
         self.profile.manager.set_colormap(Some(&colormap));
@@ -21088,13 +21174,14 @@ impl StackView {
                 self.profile_mode,
                 ProfileMode::Line | ProfileMode::DirectedLine
             );
-            if let Some((start, end)) = self.profile.draw(plot_response, line)
-                && let Some((kind, geometry)) = stack_roi_from_drag(self.profile_mode, start, end)
-            {
-                self.profile.place(kind, geometry);
+            let mode = self.profile_mode;
+            if self.profile.draw(plot_response, line, |start, end| {
+                stack_roi_from_drag(mode, start, end)
+            }) {
+                self.set_profile_mode(ProfileMode::None);
             }
         } else {
-            self.profile.line_start = None;
+            self.profile.cancel_draw();
         }
         if !self.frames.is_empty() {
             let (origin, scale) = calibrated_image_geometry(self.perspective, &self.calibrations);
@@ -21144,7 +21231,7 @@ impl StackView {
         );
         self.set_aggregation(aggregation);
         if out.profile_clear_clicked {
-            self.set_profile_mode(ProfileMode::None);
+            self.clear_profile();
         }
         if let Some(mode) = out.profile_mode {
             self.set_profile_mode(mode);

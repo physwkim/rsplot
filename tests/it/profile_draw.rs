@@ -10,7 +10,7 @@ use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_set
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::widget::profile_manager::{ManagedGeometry, ManagedKind};
-use rsplot::{Colormap, ImageSpec, Plot2D, ProfileMode, YAxis};
+use rsplot::{Colormap, ImageSpec, Plot2D, PlotInteractionMode, ProfileMode, YAxis};
 
 fn harness(mode: ProfileMode) -> (Rc<RefCell<Plot2D>>, Harness<'static>) {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
@@ -120,6 +120,53 @@ fn drag(app: &Rc<RefCell<Plot2D>>, h: &mut Harness<'static>, from: (f64, f64), t
     h.drop_at(b);
     h.step();
     h.step();
+}
+
+/// silx's profile actions are single shot (plot/tools/profile/manager.py:601,
+/// plot/tools/roi.py:157-162): the drawn ROI ends the draw mode and stays, and
+/// the next drag zooms.
+#[test]
+fn one_profile_is_drawn_per_arming() {
+    for mode in [ProfileMode::Horizontal, ProfileMode::Line] {
+        let (app, mut h) = harness(mode);
+        drag(&app, &mut h, (2.0, 2.0), (6.0, 5.0));
+        assert_eq!(app.borrow().profile_mode(), ProfileMode::None, "{mode:?}");
+        let drawn = geometries(&app);
+        assert_eq!(drawn.len(), 1, "{mode:?}");
+        drag(&app, &mut h, (1.0, 1.0), (4.0, 8.0));
+        assert_eq!(geometries(&app), drawn, "{mode:?}");
+        assert!(app.borrow().x_limits().1 < 9.0, "{mode:?}: zoomed");
+
+        app.borrow_mut().clear_profile();
+        assert!(geometries(&app).is_empty());
+    }
+}
+
+/// silx removes an unfinished ROI with its draw mode (plot/tools/roi.py:892-896),
+/// which another interaction mode ends too.
+#[test]
+fn leaving_the_draw_mode_drops_the_unfinished_line() {
+    for by_mode in [true, false] {
+        let (app, mut h) = harness(ProfileMode::Line);
+        click(&app, &mut h, 1.5, 1.5);
+        h.hover_at(px(&app, 4.5, 2.5));
+        h.step();
+        h.step();
+        assert_eq!(geometries(&app).len(), 1);
+        if by_mode {
+            app.borrow_mut()
+                .set_interaction_mode(PlotInteractionMode::Pan);
+        } else {
+            app.borrow_mut().set_profile_mode(ProfileMode::None);
+        }
+        h.step();
+        h.step();
+        assert_eq!(app.borrow().profile_mode(), ProfileMode::None);
+        assert!(geometries(&app).is_empty(), "by_mode {by_mode}");
+        if by_mode {
+            assert_eq!(app.borrow().interaction_mode(), PlotInteractionMode::Pan);
+        }
+    }
 }
 
 /// silx projects a move or release outside the data area onto it

@@ -444,7 +444,7 @@ fn plot1d_fit_ignores_hidden_curves_when_choosing_the_item() {
 }
 
 #[test]
-fn plot2d_profile_drag_adds_one_roi_and_moves_it_on_the_next_drag() {
+fn plot2d_profile_drag_adds_one_roi_and_moves_it_when_drawn_again() {
     use rsplot::YAxis;
     let (p, mut h) = plot2d_harness();
     let ramp: Vec<f32> = (0..16).map(|i| (i % 4) as f32).collect();
@@ -472,6 +472,8 @@ fn plot2d_profile_drag_adds_one_roi_and_moves_it_on_the_next_drag() {
     assert_eq!(rois.len(), 1);
     assert_eq!(p.borrow().profile_windows().rois(), rois);
     // The popup window opened by the first drag covers the left of the plot.
+    p.borrow_mut().set_profile_mode(ProfileMode::Horizontal);
+    h.step();
     drag(&mut h, 3.0, 2.5);
     assert_eq!(p.borrow().profile_manager().rois(), rois);
     let Some(rsplot::widget::profile_manager::ManagedGeometry::Position(y)) =
