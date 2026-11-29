@@ -5,6 +5,9 @@ use egui::{Color32, Id, Pos2, Rect, Sense, Shape, Ui, UiBuilder, vec2};
 
 /// Width of the splitter handle between the dock and the central widget.
 pub(crate) const HANDLE: f32 = 6.0;
+/// The title rect Qt centres the title text in (the bar is taller by the
+/// 3 px of the group box's own top).
+const QT_TITLE_RECT: f32 = 19.0;
 /// Height of the title bar, up to where the dock's contents start.
 pub(crate) const TITLE_BAR: f32 = 22.0;
 
@@ -156,13 +159,15 @@ fn paint_handle(ui: &Ui, rect: Rect, side: DockSide) {
 fn title_bar(ui: &mut Ui, title: &str) -> DockResponse {
     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), TITLE_BAR), Sense::hover());
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let text = ui.painter().text(
-        Pos2::new(bar.min.x + 5.0, bar.min.y + 9.0),
-        egui::Align2::LEFT_CENTER,
-        title,
-        font,
-        ui.visuals().text_color(),
-    );
+    // Qt centres the font-height box in its 19 px title rect (integer
+    // division) and puts the baseline one integer ascent below the box top.
+    let color = ui.visuals().text_color();
+    let galley = ui.painter().layout_no_wrap(title.to_owned(), font, color);
+    let glyph = &galley.rows[0].row.glyphs[0];
+    let box_top = ((QT_TITLE_RECT - galley.size().y) / 2.0).floor();
+    let top = box_top + glyph.font_ascent.ceil() - glyph.pos.y;
+    let text = Rect::from_min_size(Pos2::new(bar.min.x + 5.0, bar.min.y + top), galley.size());
+    ui.painter().galley(text.min, galley, color);
     ui.interact(text, ui.id().with("dock_title"), Sense::hover())
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, title));
     let button =

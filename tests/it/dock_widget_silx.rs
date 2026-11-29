@@ -159,3 +159,24 @@ fn the_title_buttons_and_the_handle_are_drawn() {
         .count();
     assert_eq!(dark, 6, "six dark handle dots");
 }
+
+/// Qt centres the title's capitals in the 19 px title rect: for the 12 px base font (silx's 9 pt, qtgeom) "Mask" ink
+/// ends on row 13 of the dock (silx rows 44-52 from a dock top of 39).
+#[test]
+fn the_title_text_sits_on_qts_baseline() {
+    let (mut h, _) = plot2d();
+    h.ctx.all_styles_mut(|s| {
+        s.text_styles.get_mut(&egui::TextStyle::Body).unwrap().size = 12.0;
+    });
+    h.run();
+    let img = h.render().expect("render");
+    let title = h.get_all_by_label("Mask").next().unwrap().rect();
+    let top = title.min.y.floor() as u32;
+    let ink: Vec<u32> = (top..top + 22)
+        .filter(|&y| {
+            (title.min.x as u32..title.max.x as u32).any(|x| img.get_pixel(x, y).0[0] < 150)
+        })
+        .collect();
+    let bar_top = h.get_by_label("Float").rect().min.y - 4.0;
+    assert_eq!(*ink.last().unwrap() as f32 - bar_top, 13.0, "{ink:?}");
+}
