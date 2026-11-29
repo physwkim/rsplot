@@ -37,7 +37,6 @@ fn every_group_starts_with_silx_grip_dots() {
         .collect();
     buttons.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
     let img = h.render().unwrap();
-    let bg = img.get_pixel(2, 2).0[0];
     let pan = buttons.iter().position(|b| b.0 == "Pan the view").unwrap();
     // (next button, distance from its left edge to the first dot column's cell start)
     for (name, rect, back) in [
@@ -52,6 +51,8 @@ fn every_group_starts_with_silx_grip_dots() {
                 let (x, y) = (x0 + col, y0 + 7 + 3 * k);
                 let dark = img.get_pixel(x, y).0[0];
                 let light = img.get_pixel(x + 1, y).0[0];
+                // The toolbar area is a gradient: compare with its row.
+                let bg = img.get_pixel(x - 1, y).0[0];
                 assert!(
                     dark + 40 < bg && light > bg,
                     "{name}: dot ({x},{y}) dark {dark} light {light} on bg {bg}"
