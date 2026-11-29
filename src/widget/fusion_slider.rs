@@ -207,6 +207,39 @@ impl<'a, N: Numeric> FusionSlider<'a, N> {
         (held, self.snap(before + page))
     }
 
+    /// `QAbstractSliderPrivate::scrollByDelta` (qabstractslider.cpp:661-722):
+    /// the value after `notches` of the wheel, a whole page of them with Ctrl
+    /// or Shift.
+    fn scroll(&self, value: f64, notches: f64, by_page: bool, wheel: &mut Wheel) -> f64 {
+        let (lo, hi) = self.bounds();
+        let steps = if by_page {
+            wheel.rest = 0.0;
+            (notches * PAGE_STEPS).trunc()
+        } else {
+            if notches * wheel.rest < 0.0 {
+                wheel.rest = 0.0;
+            }
+            wheel.rest += WHEEL_LINES * notches;
+            let whole = wheel.rest.trunc();
+            wheel.rest -= whole;
+            whole
+        }
+        .clamp(-PAGE_STEPS, PAGE_STEPS);
+        if steps == 0.0 {
+            wheel.taken = (wheel.rest > 0.0 && value < hi) || (wheel.rest < 0.0 && value > lo);
+            if !wheel.taken {
+                wheel.rest = 0.0;
+            }
+            return value;
+        }
+        let next = self.snap(value + steps * self.step_size());
+        wheel.taken = next != value;
+        if !wheel.taken {
+            wheel.rest = 0.0;
+        }
+        next
+    }
+
     fn step_size(&self) -> f64 {
         let (lo, hi) = self.bounds();
         self.step
@@ -241,6 +274,17 @@ enum Press {
     /// A press `QSlider` ignores.
     Ignored,
 }
+
+/// The wheel's state over a slider: the fraction of a step not yet moved
+/// (`offset_accumulated`) and whether the slider took the last event.
+#[derive(Clone, Copy, Default)]
+struct Wheel {
+    rest: f64,
+    taken: bool,
+}
+
+/// `QApplication::wheelScrollLines`.
+const WHEEL_LINES: f64 = 3.0;
 
 /// `setRepeatAction`'s threshold and repeat times in seconds
 /// (qabstractslider.h:101).
@@ -345,6 +389,37 @@ impl<N: Numeric> Widget for FusionSlider<'_, N> {
         }
         if !response.is_pointer_button_down_on() {
             ui.data_mut(|d| d.remove::<Press>(press_id));
+        }
+        if response.hovered() {
+            let wheel_id = response.id.with("wheel");
+            let mut wheel: Wheel = ui.data(|d| d.get_temp(wheel_id)).unwrap_or_default();
+            let line = ui.options(|o| o.input_options.line_scroll_speed);
+            ui.input(|i| {
+                for event in &i.events {
+                    let egui::Event::MouseWheel {
+                        unit,
+                        delta,
+                        modifiers,
+                        ..
+                    } = event
+                    else {
+                        continue;
+                    };
+                    // A horizontal wheel counts the other way.
+                    let delta = if delta.y != 0.0 { delta.y } else { -delta.x };
+                    let notches = match unit {
+                        egui::MouseWheelUnit::Point => delta / line,
+                        egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => delta,
+                    };
+                    let by_page = modifiers.ctrl || modifiers.shift || modifiers.command;
+                    now = self.scroll(now, f64::from(notches), by_page, &mut wheel);
+                }
+            });
+            if wheel.taken {
+                // Egui spreads the event over later frames, all of them ours.
+                ui.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
+            }
+            ui.data_mut(|d| d.insert_temp(wheel_id, wheel));
         }
         if response.has_focus() {
             let arrows = egui::EventFilter {
@@ -1157,6 +1232,69 @@ mod tests {
         h.hover_at(at(82.0, -6.0));
         h.run_steps(2);
         assert_eq!(*h.state(), 75);
+    }
+
+    fn wheel(
+        h: &mut egui_kittest::Harness<'_, (i32, f32)>,
+        delta: Vec2,
+        modifiers: egui::Modifiers,
+    ) {
+        use egui_kittest::kittest::Queryable;
+        let centre = h.get_by_label("px").rect().center();
+        h.hover_at(centre);
+        h.run_steps(2);
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta,
+            phase: egui::TouchPhase::Move,
+            modifiers,
+        });
+        h.run_steps(30);
+    }
+
+    /// `QAbstractSlider::scrollByDelta` (qabstractslider.cpp:661-722): a notch
+    /// is three single steps, Ctrl or Shift a page, fractions accumulate, one
+    /// event moves a page at most, and a slider at its end lets the wheel pass
+    /// to the scroll area around it.
+    #[test]
+    fn the_wheel_steps_the_slider_under_the_pointer() {
+        use egui::Modifiers;
+        let mut h = egui_kittest::Harness::builder()
+            .with_step_dt(0.02)
+            .build_ui_state(
+                |ui, state: &mut (i32, f32)| {
+                    let out = egui::ScrollArea::vertical()
+                        .max_height(60.0)
+                        .show(ui, |ui| {
+                            ui.add_space(20.0);
+                            ui.add(FusionSlider::new(&mut state.0, 0..=99).name("px"));
+                            ui.add_space(500.0);
+                        });
+                    state.1 = out.state.offset.y;
+                },
+                (50, 0.0),
+            );
+        h.run();
+        let none = Modifiers::NONE;
+        for (delta, modifiers, want) in [
+            (Vec2::new(0.0, 1.0), none, 53),
+            (Vec2::new(0.0, -1.0), none, 50),
+            (Vec2::new(1.0, 0.0), none, 47),
+            (Vec2::new(0.0, 1.0), Modifiers::CTRL, 57),
+            (Vec2::new(0.0, -1.0), Modifiers::SHIFT, 47),
+            (Vec2::new(0.0, 9.0), none, 57),
+            (Vec2::new(0.0, 0.125), none, 57),
+            (Vec2::new(0.0, 0.125), none, 57),
+            (Vec2::new(0.0, 0.125), none, 58),
+        ] {
+            wheel(&mut h, delta, modifiers);
+            assert_eq!(h.state().0, want, "{delta:?} {modifiers:?}");
+            assert_eq!(h.state().1, 0.0, "{delta:?} scrolled the area");
+        }
+        h.state_mut().0 = 0;
+        wheel(&mut h, Vec2::new(0.0, -1.0), none);
+        assert_eq!(h.state().0, 0);
+        assert!(h.state().1 > 0.0, "the area takes the wheel at the end");
     }
 
     /// Measured: the widget is 15 high without ticks (groove y=4, handle y=0)
