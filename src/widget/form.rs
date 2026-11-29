@@ -144,18 +144,24 @@ pub(crate) fn body_line_edit_height(ui: &Ui) -> f32 {
 /// The field of silx's `FloatEdit` and `IntEdit`, a right-aligned Fusion
 /// `QLineEdit` as wide as `ui`: [`body_line_edit_height`] high with a
 /// `darker(140)` outline, the text line [`line_edit_text_top`] below its top
-/// and 4 px in from its right edge.
+/// and right-aligned as `QLineEdit` aligns it.
 pub(crate) fn line_edit(ui: &mut Ui, id: egui::Id, text: &mut String) -> egui::Response {
     line_edit_with(ui, id, text, LineEditSpec::FLOAT_EDIT)
 }
 
-/// The text's inset from a framed [`line_edit`]'s left edge, inside its
-/// outline: Fusion's 2 px frame and `QLineEditPrivate::horizontalMargin`.
+/// The text origin's inset from a framed [`line_edit`]'s left edge: Fusion's
+/// 1 px frame and the 2 px `QLineEditPrivate::horizontalMargin`.
 pub(crate) const LINE_EDIT_TEXT_INSET: i8 = 3;
 
-/// The text's inset from a frameless line edit's left edge:
+/// The text origin's inset from a frameless line edit's left edge:
 /// `QLineEditPrivate::horizontalMargin` alone.
 pub(crate) const FRAMELESS_LINE_EDIT_TEXT_INSET: i8 = 2;
+
+/// How much further in from the right edge right-aligned text ends than
+/// left-aligned text starts: `QLineEdit::paintEvent` takes the text as its
+/// whole-pixel advance plus 1 wide and scrolls it 1 px further, putting its
+/// origin at `width - 5 - round(advance)` in a framed field.
+const RIGHT_ALIGNED_TEXT_SLACK: i8 = 2;
 
 /// How [`line_edit_with`] draws its `QLineEdit`.
 #[derive(Clone, Copy)]
@@ -168,8 +174,8 @@ pub(crate) struct LineEditSpec {
     /// `QLineEdit::hasFrame`: Fusion's frame with a `darker(140)` outline, or
     /// none, with only the Base fill.
     pub frame: bool,
-    /// The text's inset from the left edge (room for a side widget the
-    /// caller paints), inside the outline.
+    /// The text origin's inset from the left edge, outline included (room
+    /// for a side widget the caller paints).
     pub left_inset: i8,
     /// Off for a read-only field.
     pub editable: bool,
@@ -234,20 +240,30 @@ fn text_edit(
         .unwrap_or_else(|| egui::vec2(ui.available_width(), line_edit_height(font_height)));
     let text_top = line_edit_text_top(size.y, font_height)
         + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
-    // The outline counts in the frame's margin.
+    // Every inset counts from the outer edge, while the frame's margin lies
+    // inside its outline.
     let (outline, right_inset, corner_radius) = if spec.frame {
         let color = crate::widget::icons::scaled(ui.visuals().panel_fill, 100, 140);
-        (egui::Stroke::new(1.0, color), LINE_EDIT_TEXT_INSET, 2.0)
+        (
+            egui::Stroke::new(1.0, color),
+            LINE_EDIT_TEXT_INSET + RIGHT_ALIGNED_TEXT_SLACK,
+            2.0,
+        )
     } else {
-        (egui::Stroke::NONE, FRAMELESS_LINE_EDIT_TEXT_INSET, 0.0)
+        (
+            egui::Stroke::NONE,
+            FRAMELESS_LINE_EDIT_TEXT_INSET + RIGHT_ALIGNED_TEXT_SLACK,
+            0.0,
+        )
     };
+    let outline_width = outline.width as i8;
     let frame = egui::Frame::new()
         .fill(ui.visuals().extreme_bg_color)
         .stroke(outline)
         .corner_radius(corner_radius)
         .inner_margin(egui::Margin {
-            left: spec.left_inset,
-            right: right_inset,
+            left: spec.left_inset - outline_width,
+            right: right_inset - outline_width,
             top: (text_top - outline.width) as i8,
             bottom: 0,
         });
@@ -1336,6 +1352,73 @@ mod tests {
                 (34.0, 23.0, true)
             ]
         );
+    }
+
+    /// `QLineEdit` starts left-aligned text 3 px in from a framed field's left
+    /// edge and right-aligned text at `width - 5 - round(advance)`, ending it
+    /// within half a pixel of 5 px in from the right edge; 1 px less of each
+    /// frameless. Offscreen, Fusion draws the cursor at 0 of "1,000" (advance
+    /// 30.64 and 40.84) at Noto 9 and 12 pt in a 120 px field in columns 3,
+    /// 84, 2, 85 and 3, 74, 2, 75. egui snaps each glyph to a pixel, so its
+    /// right-aligned text is held to that end.
+    #[test]
+    fn line_edit_text_starts_where_qlineedit_draws_it() {
+        use crate::widget::mask_tools::panel_hint_tests::{set_body_pt, with_noto};
+        let mut got = Vec::new();
+        for pt in [9.0, 12.0] {
+            let ctx = egui::Context::default();
+            if with_noto(&ctx).is_none() {
+                return;
+            }
+            set_body_pt(&ctx, pt);
+            let mut rects = Vec::new();
+            let mut out = egui::FullOutput::default();
+            for _ in 0..2 {
+                rects.clear();
+                out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                    for (i, (align, frame, left_inset)) in [
+                        (egui::Align::LEFT, true, LINE_EDIT_TEXT_INSET),
+                        (egui::Align::RIGHT, true, LINE_EDIT_TEXT_INSET),
+                        (egui::Align::LEFT, false, FRAMELESS_LINE_EDIT_TEXT_INSET),
+                        (egui::Align::RIGHT, false, FRAMELESS_LINE_EDIT_TEXT_INSET),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let spec = LineEditSpec {
+                            size: Some(egui::vec2(120.0, 25.0)),
+                            align,
+                            frame,
+                            left_inset,
+                            editable: true,
+                        };
+                        let mut text = "1,000".to_owned();
+                        let id = egui::Id::new(("edit", i));
+                        rects.push(line_edit_with(ui, id, &mut text, spec).rect);
+                    }
+                });
+            }
+            let spans = out.shapes.iter().filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => {
+                    let row = &t.galley.rows[0];
+                    let (first, last) = (row.glyphs.first()?, row.glyphs.last()?);
+                    let x = t.pos.x + row.pos.x;
+                    Some((x + first.pos.x, x + last.pos.x + last.advance_width))
+                }
+                _ => None,
+            });
+            // The origin's inset left-aligned, the end's right-aligned.
+            got.push(
+                spans
+                    .zip(&rects)
+                    .zip([true, false, true, false])
+                    .map(|(((start, end), r), left)| {
+                        if left { start - r.min.x } else { r.max.x - end }.round()
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
+        assert_eq!(got, [[3.0, 5.0, 2.0, 4.0]; 2]);
     }
 
     /// silx `levelSpinBox` tooltip and `_initTransparencyWidget` captions.
