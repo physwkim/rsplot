@@ -1169,6 +1169,8 @@ struct TextImage {
     width: f32,
     height: f32,
     to_baseline: f32,
+    /// Columns left of the ink in the image.
+    ink_x: f32,
     /// Ink left edge and glyph baseline in the galley's own logical units.
     ink_x0: f32,
     glyph_baseline: f32,
@@ -1205,8 +1207,19 @@ impl TextImage {
             crate::core::items::dots_per_inch(),
         );
         let to_baseline = rows.baseline.round();
-        Some(Self {
+        let columns = plot_font::text_columns(
+            raster,
+            galley.text(),
+            em,
+            crate::core::items::dots_per_inch(),
+        )
+        .unwrap_or(plot_font::TextColumns {
             width: ((ink_x1 - ink_x0) * ppp + 1e-3).round() + 2.0,
+            ink_x: 1.0,
+        });
+        Some(Self {
+            width: columns.width,
+            ink_x: columns.ink_x,
             height: (rows.bottom - 1e-3).ceil() + 1.0,
             to_baseline,
             ink_x0,
@@ -1219,7 +1232,7 @@ impl TextImage {
     fn galley_origin(&self, quad_min: Pos2, pad: f32, ppp: f32) -> Pos2 {
         quad_min
             + vec2(
-                (pad + 1.0) / ppp - self.ink_x0,
+                (pad + self.ink_x) / ppp - self.ink_x0,
                 (pad + self.to_baseline) / ppp - self.glyph_baseline,
             )
     }
@@ -3071,8 +3084,8 @@ mod tests {
             .unwrap();
         let (ink, _) = ink_box(&t);
         assert_eq!(ink.bottom(), area.top() - 1.0 - 5.0 - 1.0);
-        let quad_left = ink.left() - 1.0;
-        let width = ink.width() + 2.0;
+        let (quad_left, quad_right) = quad_span(&t, Raster::Plain);
+        let width = quad_right - quad_left;
         assert_eq!(quad_left, area.center().x + (-width / 2.0).floor());
     }
 
@@ -3161,8 +3174,13 @@ mod tests {
             assert_eq!(g.1, r, "{} rows", g.0);
         }
         for (t, w) in [
+            ("label", 35.0),
+            ("Ag", 19.0),
+            ("xmark", 46.0),
+            ("ymark", 46.0),
             ("Columns", 63.0),
             ("Rows", 37.0),
+            ("0", 9.0),
             ("50", 18.0),
             ("100", 27.0),
         ] {
@@ -3251,6 +3269,22 @@ mod tests {
         assert_eq!(texts, ["Max"]);
     }
 
+    /// Left and right edge of silx's text image for a text shape: the ink
+    /// box shifted by the columns before the ink, `width` wide.
+    fn quad_span(t: &TextShape, raster: Raster) -> (f32, f32) {
+        let (ink, _) = ink_box(t);
+        let em = plot_font::text_px();
+        let c = plot_font::text_columns(
+            raster,
+            t.galley.text(),
+            em,
+            crate::core::items::dots_per_inch(),
+        )
+        .unwrap();
+        let left = ink.left() - c.ink_x;
+        (left, left + c.width)
+    }
+
     /// The ink box of a text shape, from its glyphs' bitmaps, and the baseline.
     fn ink_box(t: &TextShape) -> (Rect, f32) {
         let mut ink: Option<Rect> = None;
@@ -3313,23 +3347,24 @@ mod tests {
             );
         }
         for t in &y_labels {
-            let (ink, _) = ink_box(t);
-            assert_eq!(ink.right(), area.left() - 1.0 - TICK_LENGTH - 1.0);
+            assert_eq!(
+                quad_span(t, Raster::Math).1,
+                area.left() - 1.0 - TICK_LENGTH
+            );
         }
         let y2 = texts(&|p, t, s| draw_y2_ticks(p, t, s, None));
         assert!(!y2.is_empty());
         for t in &y2 {
-            let (ink, _) = ink_box(t);
-            assert_eq!(ink.left(), area.right() + TICK_LENGTH + 1.0);
+            assert_eq!(quad_span(t, Raster::Math).0, area.right() + TICK_LENGTH);
         }
         for (side, base) in [(AxisSide::Right, 480.0), (AxisSide::Left, 80.0)] {
             let e = texts(&|p, t, s| draw_extra_y_ticks(p, t, side, base, base, None, s, None));
             assert!(!e.is_empty());
             for t in &e {
-                let (ink, _) = ink_box(t);
+                let (left, right) = quad_span(t, Raster::Math);
                 match side {
-                    AxisSide::Right => assert_eq!(ink.left(), base + TICK_LENGTH + 1.0),
-                    AxisSide::Left => assert_eq!(ink.right(), base - TICK_LENGTH - 1.0),
+                    AxisSide::Right => assert_eq!(left, base + TICK_LENGTH),
+                    AxisSide::Left => assert_eq!(right, base - TICK_LENGTH),
                 }
             }
         }

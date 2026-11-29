@@ -153,6 +153,129 @@ pub(crate) fn text_rows(raster: Raster, text: &str, em: f32, dpi: f32) -> TextRo
     }
 }
 
+/// Columns of silx's text image: its width, and the whole columns left of
+/// the first ink column (one, unless the ink starts in column 0).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TextColumns {
+    pub(crate) width: f32,
+    pub(crate) ink_x: f32,
+}
+
+/// The [`TextColumns`] of silx's `rasterMathText` image of `text` at `em` device pixels
+/// under `dpi`: the ink with one blank column either side, cropped from
+/// `max(0, first - 1)` to `last + 2` of the canvas matplotlib sized from the
+/// text's unhinted advances. `None` for characters DejaVu Sans lacks.
+///
+/// Plain text sets each glyph on hinted integer advances plus 26.6 kerning;
+/// mathtext keeps the unrounded advances. Ink edges are the glyph bounds at
+/// FreeType's 26.6 scale. A last column whose ink overshoots the pixel edge by
+/// less than [`TIP_OVERSHOOT`] puts no coverage there; that depends on the
+/// hinted outline, so it is measured per glyph, not derived.
+pub(crate) fn text_columns(raster: Raster, text: &str, em: f32, dpi: f32) -> Option<TextColumns> {
+    use skrifa::MetadataProvider;
+    let font = skrifa::FontRef::new(DEJAVU_SANS).ok()?;
+    let metrics = font.glyph_metrics(
+        skrifa::instance::Size::unscaled(),
+        skrifa::instance::LocationRef::default(),
+    );
+    let charmap = font.charmap();
+    let fs = f64::from(em * dpi.floor() / dpi);
+    let ppem = fs.round();
+    let r26 = |v: f64| (v * 64.0 + 0.5).floor() / 64.0;
+    let chars: Vec<char> = text
+        .chars()
+        .map(|c| {
+            if raster == Raster::Math && c == '-' {
+                '\u{2212}'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let mut pen = 0.0;
+    let mut canvas = 0.0;
+    let (mut first, mut last): (Option<f64>, Option<(f64, char)>) = (None, None);
+    for (i, &c) in chars.iter().enumerate() {
+        let gid = charmap.map(c)?;
+        let advance = f64::from(metrics.advance_width(gid)?);
+        let kern = chars.get(i + 1).map_or(0.0, |&n| pair_kerning(c, n));
+        if c != ' ' {
+            let bounds = metrics.bounds(gid)?;
+            let edge = |units: f32| pen + r26(f64::from(units) * ppem / 2048.0);
+            first.get_or_insert(edge(bounds.x_min));
+            last = Some((edge(bounds.x_max), c));
+        }
+        canvas += advance * fs / 2048.0;
+        // FT_Get_Kerning DEFAULT: 26.6, scaled down below 25 ppem, then to whole pixels.
+        let mut k = (kern * ppem / 2048.0 * 64.0 + 0.5).floor();
+        if ppem < 25.0 {
+            k = (k * ppem / 25.0 + 0.5).floor();
+        }
+        canvas += ((k + 32.0) / 64.0).floor();
+        pen += match raster {
+            Raster::Math => advance * fs / 2048.0,
+            Raster::Plain => {
+                (r26(advance * ppem / 2048.0) + 0.5).floor() + r26(kern * ppem / 2048.0)
+            }
+        };
+    }
+    let canvas = canvas.ceil() + 1.0;
+    let (first, (right, c)) = first.zip(last)?;
+    let overshoot = right - right.floor();
+    let last_column = if overshoot > 0.0 && overshoot <= tip_overshoot(c) {
+        right.floor() - 1.0
+    } else {
+        right.ceil() - 1.0
+    }
+    .min(canvas - 1.0);
+    let first_column = first.floor().max(0.0);
+    Some(TextColumns {
+        width: (last_column + 2.0 - (first_column - 1.0).max(0.0)) as f32,
+        ink_x: first_column.min(1.0) as f32,
+    })
+}
+
+/// The kerning DejaVu Sans' `kern`/GPOS gives `a` followed by `b`, in font units.
+fn pair_kerning(a: char, b: char) -> f64 {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<(char, char), f64>>> = OnceLock::new();
+    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap();
+    *cache.entry((a, b)).or_insert_with(|| {
+        let Ok(font) = skrifa::FontRef::new(DEJAVU_SANS) else {
+            return 0.0;
+        };
+        let data = harfrust::ShaperData::new(&font);
+        let shaper = data.shaper(&font).build();
+        let shape = |features: &[harfrust::Feature]| {
+            let mut buffer = harfrust::UnicodeBuffer::new();
+            buffer.push_str(&format!("{a}{b}"));
+            buffer.guess_segment_properties();
+            let out = shaper.shape(buffer, harfrust::ShapeOptions::new().features(features));
+            f64::from(out.glyph_positions()[0].x_advance)
+        };
+        let off = [harfrust::Feature::new(harfrust::Tag::new(b"kern"), 0, ..)];
+        shape(&[]) - shape(&off)
+    })
+}
+
+/// Overshoot of a last glyph's ink past a pixel edge, in pixels, up to which
+/// FreeType's rasteriser leaves that column empty (default for round glyphs).
+const TIP_OVERSHOOT: f64 = 0.0157;
+
+fn tip_overshoot(c: char) -> f64 {
+    match c {
+        '3' => 0.075,
+        '*' | 'Y' | '^' | 'k' | 'x' => 0.078,
+        '/' | '\\' | 'W' | 'X' | 'v' | 'y' => 0.055,
+        ')' => 0.05,
+        '(' | '`' | 'b' | 'p' => 0.047,
+        '9' | '0' | '@' | 's' => 0.03,
+        'o' => 0.024,
+        _ => TIP_OVERSHOOT,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,5 +403,171 @@ mod tests {
         // The `0` of the user's probe: ink rows 2..12 in a 14 row image.
         let zero = text_rows(Raster::Math, "0", 10.0 / 72.0 * 101.6, 101.6);
         assert!((12.85..12.9).contains(&zero.baseline), "{zero:?}");
+    }
+
+    /// Columns of `rasterMathText` measured on silx's image, per string at
+    /// 8, 10, 12, 16 pt under 96, 101.6, 120, 144 dpi (dpi-major).
+    #[test]
+    fn the_columns_follow_freetype_hinted_metrics() {
+        let sweep: &[(Raster, &str, [u16; 16])] = &[
+            (
+                Raster::Math,
+                "0",
+                [8, 9, 11, 13, 8, 9, 11, 14, 9, 11, 13, 17, 11, 13, 15, 19],
+            ),
+            (
+                Raster::Math,
+                "1",
+                [7, 9, 10, 12, 7, 9, 11, 12, 9, 11, 11, 15, 10, 11, 14, 17],
+            ),
+            (
+                Raster::Math,
+                "50",
+                [
+                    15, 17, 21, 27, 15, 18, 22, 28, 17, 22, 26, 33, 21, 26, 30, 39,
+                ],
+            ),
+            (
+                Raster::Math,
+                "100",
+                [
+                    21, 26, 31, 40, 22, 27, 33, 42, 26, 32, 37, 50, 31, 37, 45, 58,
+                ],
+            ),
+            (
+                Raster::Math,
+                "20",
+                [
+                    15, 17, 21, 27, 15, 18, 22, 28, 17, 22, 26, 34, 21, 26, 30, 39,
+                ],
+            ),
+            (
+                Raster::Math,
+                "2.5",
+                [
+                    18, 21, 26, 33, 18, 23, 27, 35, 21, 27, 32, 42, 26, 32, 38, 49,
+                ],
+            ),
+            (
+                Raster::Math,
+                "-1",
+                [
+                    16, 20, 24, 30, 17, 21, 25, 31, 20, 25, 28, 38, 24, 28, 34, 44,
+                ],
+            ),
+            (
+                Raster::Math,
+                "1e3",
+                [
+                    21, 25, 30, 39, 22, 27, 32, 41, 25, 32, 37, 49, 30, 37, 44, 57,
+                ],
+            ),
+            (
+                Raster::Math,
+                "0.5",
+                [
+                    18, 21, 26, 33, 18, 23, 27, 35, 21, 27, 32, 42, 26, 32, 38, 49,
+                ],
+            ),
+            (
+                Raster::Math,
+                "999",
+                [
+                    21, 26, 31, 41, 22, 27, 33, 42, 26, 32, 38, 51, 31, 38, 46, 59,
+                ],
+            ),
+            (
+                Raster::Math,
+                "10",
+                [
+                    15, 17, 21, 26, 15, 18, 22, 27, 17, 22, 25, 33, 21, 25, 29, 38,
+                ],
+            ),
+            (
+                Raster::Math,
+                "5",
+                [8, 9, 10, 13, 8, 9, 11, 14, 9, 11, 12, 15, 10, 12, 15, 18],
+            ),
+            (
+                Raster::Plain,
+                "label",
+                [
+                    28, 32, 38, 50, 28, 35, 41, 52, 32, 41, 48, 64, 38, 48, 57, 74,
+                ],
+            ),
+            (
+                Raster::Plain,
+                "Ag",
+                [
+                    15, 18, 21, 27, 15, 19, 23, 28, 18, 23, 26, 34, 21, 26, 31, 41,
+                ],
+            ),
+            (
+                Raster::Plain,
+                "xmark",
+                [
+                    36, 43, 53, 68, 38, 46, 55, 70, 43, 55, 64, 87, 53, 64, 77, 103,
+                ],
+            ),
+            (
+                Raster::Plain,
+                "ymark",
+                [
+                    36, 43, 53, 68, 38, 46, 55, 70, 43, 55, 64, 87, 53, 64, 77, 103,
+                ],
+            ),
+            (
+                Raster::Plain,
+                "Columns",
+                [
+                    49, 58, 70, 91, 50, 63, 76, 95, 58, 75, 88, 118, 70, 88, 105, 139,
+                ],
+            ),
+            (
+                Raster::Plain,
+                "Rows",
+                [
+                    30, 35, 42, 54, 30, 37, 45, 56, 35, 45, 52, 70, 42, 52, 63, 81,
+                ],
+            ),
+            (
+                Raster::Plain,
+                "Title",
+                [
+                    24, 29, 34, 46, 24, 31, 38, 47, 29, 38, 44, 59, 34, 44, 52, 69,
+                ],
+            ),
+            (
+                Raster::Plain,
+                "Time (s)",
+                [
+                    46, 54, 65, 85, 46, 57, 69, 88, 54, 69, 80, 111, 65, 80, 98, 129,
+                ],
+            ),
+            (
+                Raster::Plain,
+                "Intensity",
+                [
+                    49, 58, 69, 90, 49, 61, 76, 96, 58, 75, 89, 118, 69, 89, 104, 138,
+                ],
+            ),
+            (
+                Raster::Plain,
+                "x",
+                [8, 9, 10, 13, 8, 9, 11, 14, 9, 11, 13, 17, 10, 13, 15, 19],
+            ),
+        ];
+        for (raster, text, widths) in sweep {
+            let mut got = Vec::new();
+            for dpi in [96.0, 101.6, 120.0, 144.0] {
+                for pt in [8.0, 10.0, 12.0, 16.0] {
+                    let w = text_columns(*raster, text, pt / 72.0 * dpi, dpi)
+                        .unwrap()
+                        .width;
+                    got.push(w as u16);
+                }
+            }
+            assert_eq!(&got, widths, "{text:?}");
+        }
     }
 }
