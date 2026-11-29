@@ -26,7 +26,11 @@
 //! global egui loader is installed. Dark mode mirrors silx's `_SvgIconEngine`,
 //! which adds `class="dark"` to the root so the icon's `.dark *` CSS applies.
 
+mod cosmetic_stroker;
 mod fusion_paint;
+mod gray_raster;
+mod qstroker;
+mod svg_paint;
 
 use std::sync::Arc;
 
@@ -299,11 +303,7 @@ fn rasterize(
     let mut pixmap = resvg::tiny_skia::Pixmap::new(px, px)?;
     let size = tree.size();
     let scale = (px as f32 / size.width()).min(px as f32 / size.height());
-    resvg::render(
-        &tree,
-        resvg::tiny_skia::Transform::from_scale(scale, scale),
-        &mut pixmap.as_mut(),
-    );
+    svg_paint::paint(&tree, scale, &mut pixmap);
     let pixels = pixmap
         .pixels()
         .iter()
@@ -2705,10 +2705,14 @@ mod tests {
             render(Draw::ComboWithoutIcon),
             render(Draw::ImageAt64),
         );
-        // The icon's strong ink only: its faint antialiasing edge blends
-        // differently over the combo's gradient than over the plain window.
-        let strong =
-            |a: [i32; 3], b: [i32; 3]| (0..3).map(|c| (a[c] - b[c]).abs()).sum::<i32>() > 150;
+        // The icon's strong ink only, relative to what it covers: the combo's
+        // gradient is lighter than the plain window.
+        let strong = |a: [i32; 3], b: [i32; 3]| {
+            (0..3)
+                .map(|c| (a[c] - b[c]).abs() * 239 / b[c])
+                .sum::<i32>()
+                > 150
+        };
         let bbox = |f: &dyn Fn(u32, u32) -> bool| {
             let hits: Vec<(u32, u32)> = (100..130)
                 .flat_map(|x| (41..66).map(move |y| (x, y)))
@@ -3385,6 +3389,29 @@ mod tests {
         let light = rasterize("pan", 32, false, IconMode::Normal, BG, icon_options()).unwrap();
         let dark = rasterize("pan", 32, true, IconMode::Normal, BG, icon_options()).unwrap();
         assert_ne!(light.pixels, dark.pixels);
+    }
+
+    /// The pan icon's horizontal bar covers 44/64 of rows 11 and 12 at 24 px:
+    /// Qt's exact area, not a quarter of a pixel.
+    #[test]
+    fn icon_edges_carry_exact_area_coverage() {
+        let img = rasterize("pan", 24, false, IconMode::Normal, BG, icon_options()).unwrap();
+        assert_eq!([11, 12].map(|y| img.pixels[y * 24 + 8].a()), [176, 176]);
+    }
+
+    /// Row 2 of the stroked circle at 16 px as `QSvgRenderer` draws it: Qt's
+    /// stroker, then curves flattened to a quarter pixel, then exact areas.
+    #[test]
+    fn a_stroked_circle_matches_qt_to_the_grey_level() {
+        let name = "add-shape-circle";
+        let img = rasterize(name, 16, false, IconMode::Normal, BG, icon_options()).unwrap();
+        let row: Vec<u8> = img.pixels[32..48].iter().map(|p| p.a()).collect();
+        assert_eq!(
+            row,
+            [
+                0, 0, 2, 117, 249, 219, 130, 91, 94, 140, 231, 239, 91, 0, 0, 0
+            ]
+        );
     }
 
     #[test]
