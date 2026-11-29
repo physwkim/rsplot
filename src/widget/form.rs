@@ -569,19 +569,68 @@ fn finished<V: LineEditValidator>(validator: &V, text: &str) -> Option<(String, 
     Some((text, value))
 }
 
-/// The text a focused [`committed_line_edit`] is editing, and whether an edit
-/// changed it since focus came or the last commit (`QLineEditPrivate::edited`).
+/// The text a [`committed_line_edit`] holds, and whether an edit changed it
+/// since focus came or the last commit (`QLineEditPrivate::edited`).
 #[derive(Clone)]
 struct Editing {
     text: String,
     edited: bool,
 }
 
+/// A [`committed_line_edit`] holding its own text instead of its model's.
+#[derive(Clone)]
+enum Held {
+    /// Focused: the text being edited.
+    Editing(Editing),
+    /// Unfocused over text its focus-out did not commit, which Qt's field
+    /// keeps until `setText`: until its model shows other text than `model`,
+    /// the model's when focus left.
+    Kept { editing: Editing, model: String },
+}
+
 /// What silx's `setText` on the field `id` does: from its next draw it shows
 /// its model's text, focused or not.
 pub(crate) fn reset_field(ctx: &egui::Context, id: egui::Id) {
-    ctx.data_mut(|d| d.remove::<Editing>(id));
+    ctx.data_mut(|d| d.remove::<Held>(id));
 }
+
+/// The text the field `id` holds instead of its model's, if it holds one.
+fn held_text(ctx: &egui::Context, id: egui::Id) -> Option<String> {
+    ctx.data(|d| d.get_temp::<Held>(id)).map(|held| match held {
+        Held::Editing(editing) | Held::Kept { editing, .. } => editing.text,
+    })
+}
+
+/// silx `FloatEdit.value()` over a field's `text`: the number it reads as in
+/// en_US, or 0 when it reads as none, which the field then shows
+/// (`setValue(0)`, FloatEdit.py:64-69).
+pub(crate) fn float_edit_value(text: &mut String) -> f64 {
+    locale_to_double(text).unwrap_or_else(|| {
+        *text = float_edit_text(0.0);
+        0.0
+    })
+}
+
+/// [`float_edit_value`] of the [`float_edit`] `id` whose model is `value`,
+/// which the caller sets to what this returns.
+pub(crate) fn float_field_value(ctx: &egui::Context, id: egui::Id, value: f64) -> f64 {
+    let mut text = held_text(ctx, id).unwrap_or_else(|| float_edit_text(value));
+    let held = text.clone();
+    let v = float_edit_value(&mut text);
+    if text != held {
+        reset_field(ctx, id);
+    }
+    v
+}
+
+/// silx `FloatEdit.text()` of the [`float_edit`] `id` whose model is `value`.
+pub(crate) fn float_field_text(ctx: &egui::Context, id: egui::Id, value: f64) -> String {
+    held_text(ctx, id).unwrap_or_else(|| float_edit_text(value))
+}
+
+/// The text a [`committed_line_edit`]'s edit ended on, and its value when it
+/// committed.
+pub(crate) type EditEnd<T> = (String, Option<T>);
 
 /// What a committed field is in Qt, which decides how its edit ends.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -599,24 +648,25 @@ pub(crate) enum Field<'a> {
 /// silx's `FloatEdit` and `FrameBrowser` index field: a [`line_edit_with`]
 /// whose `QValidator` vets every edit and which commits on
 /// `editingFinished`. `value` is the model's text,
-/// shown while the field is not being edited; once it has focus the field
-/// keeps its own text, starting from `value`.
+/// shown while the field holds no text of its own; once it has focus the
+/// field keeps its own text, starting from `value`.
 ///
 /// An edit that turns the text Invalid is undone (`QWidgetLineControl::
 /// finishChange`, qwidgetlinecontrol.cpp:675-700). Enter commits when the
 /// text, or its fixup, is Acceptable, and keeps focus and that text
 /// (qwidgetlinecontrol.cpp:1634-1644). Losing focus commits the same when
-/// the text was edited since the last commit (qlineedit.cpp:1870); the field
-/// then shows `value`, also over unacceptable text, which Qt would keep. The
-/// committed text and its value come back once, with the response marked
-/// changed: a model that keeps the text shows what Qt's field keeps.
+/// the text was edited since the last commit, and otherwise keeps the text,
+/// Intermediate or not, until the model's text changes (qlineedit.cpp:1870).
+/// The text comes back once when the edit ends, with its value when it
+/// committed, and the response is then marked changed: a model that keeps
+/// the text holds what Qt's field holds.
 pub(crate) fn committed_line_edit<V: LineEditValidator>(
     ui: &mut Ui,
     id: egui::Id,
     value: &str,
     validator: &V,
     spec: LineEditSpec,
-) -> (egui::Response, Option<(String, V::Value)>) {
+) -> (egui::Response, Option<EditEnd<V::Value>>) {
     committed_field(ui, id, value, validator, spec, Field::LineEdit)
 }
 
@@ -628,13 +678,24 @@ fn committed_field<V: LineEditValidator>(
     validator: &V,
     spec: LineEditSpec,
     field: Field<'_>,
-) -> (egui::Response, Option<(String, V::Value)>) {
+) -> (egui::Response, Option<EditEnd<V::Value>>) {
     let ctx = ui.ctx().clone();
-    let held = ui.data(|d| d.get_temp::<Editing>(id));
-    let mut editing = held.clone().unwrap_or_else(|| Editing {
-        text: value.to_owned(),
-        edited: false,
-    });
+    let held = ui.data(|d| d.get_temp::<Held>(id));
+    let was_editing = matches!(held, Some(Held::Editing(_)));
+    let mut editing = match held {
+        Some(Held::Editing(editing)) => editing,
+        Some(Held::Kept { editing, model }) if model == value => editing,
+        kept => {
+            if kept.is_some() {
+                // `setText` replaces a kept text.
+                reset_field(&ctx, id);
+            }
+            Editing {
+                text: value.to_owned(),
+                edited: false,
+            }
+        }
+    };
     let (before, cursor) = (editing.text.clone(), egui::TextEdit::load_state(&ctx, id));
     let mut response = text_edit(ui, id, &mut editing.text, spec, None);
     response.flags.remove(egui::response::Flags::CHANGED);
@@ -651,8 +712,9 @@ fn committed_field<V: LineEditValidator>(
         }
     }
     let mut committed = None;
+    let mut ended = None;
     if response.has_focus() {
-        if held.is_none()
+        if !was_editing
             && let Field::ItemEditor { editor_data } = field
             && editing.text != editor_data
         {
@@ -665,7 +727,7 @@ fn committed_field<V: LineEditValidator>(
         if committed.is_some() && matches!(field, Field::ItemEditor { .. }) {
             // `_q_commitDataAndCloseEditor`.
             ui.memory_mut(|m| m.surrender_focus(id));
-            ui.data_mut(|d| d.remove::<Editing>(id));
+            reset_field(&ctx, id);
         } else {
             if let Some((text, _)) = &committed {
                 editing = Editing {
@@ -673,10 +735,10 @@ fn committed_field<V: LineEditValidator>(
                     edited: false,
                 };
             }
-            ui.data_mut(|d| d.insert_temp(id, editing));
+            ui.data_mut(|d| d.insert_temp(id, Held::Editing(editing)));
         }
-    } else if held.is_some() {
-        ui.data_mut(|d| d.remove::<Editing>(id));
+    } else if was_editing {
+        reset_field(&ctx, id);
         let commits = match field {
             Field::LineEdit => editing.edited,
             Field::ItemEditor { .. } => !ui.input(|i| i.key_pressed(egui::Key::Escape)),
@@ -684,11 +746,19 @@ fn committed_field<V: LineEditValidator>(
         if commits {
             committed = finished(validator, &editing.text);
         }
+        if committed.is_none() && field == Field::LineEdit {
+            ended = Some((editing.text.clone(), None));
+            let model = value.to_owned();
+            ui.data_mut(|d| d.insert_temp(id, Held::Kept { editing, model }));
+        }
     }
     if committed.is_some() {
         response.mark_changed();
     }
-    (response, committed)
+    (
+        response,
+        committed.map(|(text, v)| (text, Some(v))).or(ended),
+    )
 }
 
 /// The text silx `FloatEdit.setValue` gives `v`, `QLocale::toString(v, 'g')`
@@ -729,7 +799,7 @@ pub(crate) fn float_edit(
     let shown = float_edit_text(value);
     let validator = DoubleValidator::UNBOUNDED;
     let (response, committed) = committed_field(ui, id, &shown, &validator, spec, field);
-    (response, committed.map(|(_, v)| v))
+    (response, committed.and_then(|(_, v)| v))
 }
 
 /// silx `QSpinBox`: a white rounded field holding the value, with a pair of
@@ -1907,12 +1977,14 @@ mod tests {
                     let id = egui::Id::new("field");
                     let spec = LineEditSpec::FLOAT_EDIT;
                     let validator = DoubleValidator::UNBOUNDED;
-                    let (response, v) = committed_line_edit(ui, id, &field.value, &validator, spec);
-                    assert_eq!(response.changed(), v.is_some());
-                    if let Some((text, v)) = v {
-                        field.commits.push(v);
+                    let (response, ended) =
+                        committed_line_edit(ui, id, &field.value, &validator, spec);
+                    let committed = ended.as_ref().and_then(|(_, v)| *v);
+                    assert_eq!(response.changed(), committed.is_some());
+                    if let Some((text, _)) = ended {
                         field.value = text;
                     }
+                    field.commits.extend(committed);
                     let _ = ui.button("Elsewhere");
                 },
                 Field {
@@ -1992,10 +2064,11 @@ mod tests {
         assert_eq!(shown(&h), "1e3");
     }
 
-    /// Unacceptable text commits nothing, on Enter or focus-out, and losing
-    /// focus shows the model's value again.
+    /// Unacceptable text commits nothing, on Enter or focus-out, and the
+    /// field keeps it, as `QLineEdit::focusOutEvent` does (qlineedit.cpp:1870),
+    /// handing it to the model as the edit ends.
     #[test]
-    fn focus_out_reverts_unacceptable_text() {
+    fn focus_out_keeps_unacceptable_text() {
         let mut h = field_harness("3");
         type_into(&mut h, "1e");
         h.key_press(egui::Key::Enter);
@@ -2003,7 +2076,67 @@ mod tests {
         assert_eq!(shown(&h), "1e");
         click_elsewhere(&mut h);
         assert!(h.state().commits.is_empty());
-        assert_eq!(shown(&h), "3");
+        assert_eq!((shown(&h), h.state().value.as_str()), ("1e".into(), "1e"));
+    }
+
+    /// A model that does not take the text: the field keeps it until the
+    /// model's text changes, as `setText` replaces it.
+    #[test]
+    fn a_kept_text_gives_way_to_a_new_model_text() {
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(200.0, 80.0))
+            .build_ui_state(
+                |ui, value: &mut f64| {
+                    let id = egui::Id::new("field");
+                    float_edit(
+                        ui,
+                        id,
+                        *value,
+                        LineEditSpec::FLOAT_EDIT,
+                        super::Field::LineEdit,
+                    );
+                    let _ = ui.button("Elsewhere");
+                },
+                3.0,
+            );
+        h.run();
+        line_edit_keys::type_into(&mut h, 0, "-");
+        {
+            use egui_kittest::kittest::Queryable;
+            h.get_by_label("Elsewhere").click();
+        }
+        h.run();
+        h.run();
+        assert_eq!(line_edit_keys::shown(&h, 0), "-");
+        *h.state_mut() = 4.0;
+        h.run();
+        assert_eq!(line_edit_keys::shown(&h, 0), "4");
+    }
+
+    /// `FloatEdit.value()` reads what the field shows, 0 for none, and the
+    /// field then shows 0.
+    #[test]
+    fn a_float_field_reads_its_text() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::new("field");
+        assert_eq!(float_field_value(&ctx, id, 1234567.0), 1234570.0);
+        let kept = Editing {
+            text: "-".into(),
+            edited: true,
+        };
+        let model = float_edit_text(3.0);
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                id,
+                Held::Kept {
+                    editing: kept,
+                    model,
+                },
+            )
+        });
+        assert_eq!(float_field_text(&ctx, id, 3.0), "-");
+        assert_eq!(float_field_value(&ctx, id, 3.0), 0.0);
+        assert_eq!(float_field_text(&ctx, id, 0.0), "0");
     }
 
     /// An edit that turns the text Invalid is undone as it is typed

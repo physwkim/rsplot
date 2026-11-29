@@ -815,7 +815,10 @@ mod tests {
         type_into(&mut h, 3, "-");
         h.get_by_label("Keep screen aspect ratio").click();
         h.run();
-        assert_eq!(shown(&h, 3), "0.9");
+        assert_eq!(
+            (shown(&h, 3), h.state_mut().print_geometry().height),
+            ("-".to_owned(), Some(0.0))
+        );
     }
 
     /// silx `setPrintGeometry` replaces the fields' text, whatever was typed

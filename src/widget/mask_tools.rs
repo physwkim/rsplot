@@ -1,7 +1,10 @@
 use crate::widget::palette::FusionEnabled;
 use std::io::{self, Read, Write};
 
-use crate::widget::form::{Field, LineEditSpec, SpinSpec, float_edit, spin_box, spin_box_by_width};
+use crate::widget::form::{
+    Field, LineEditSpec, SpinSpec, float_edit, float_field_text, float_field_value, spin_box,
+    spin_box_by_width,
+};
 use crate::widget::fusion_slider::FusionSlider;
 use crate::widget::icons;
 use egui::Color32;
@@ -1589,13 +1592,14 @@ impl MaskToolsWidget {
             }
             let mode = self.threshold_mode;
             let line_edit_height = crate::widget::form::body_line_edit_height(ui);
+            let min_id = ui.make_persistent_id("threshold_min");
+            let max_id = ui.make_persistent_id("threshold_max");
             if mode.shows_min() {
                 form_row(ui, line_edit_height, |ui| {
                     form_caption(ui, "Min:");
                     let value = f64::from(self.threshold_min);
-                    let id = ui.make_persistent_id("threshold_min");
                     if let Some(v) =
-                        float_edit(ui, id, value, LineEditSpec::FLOAT_EDIT, Field::LineEdit).1
+                        float_edit(ui, min_id, value, LineEditSpec::FLOAT_EDIT, Field::LineEdit).1
                     {
                         self.threshold_min = v as f32;
                     }
@@ -1605,17 +1609,32 @@ impl MaskToolsWidget {
                 form_row(ui, line_edit_height, |ui| {
                     form_caption(ui, "Max:");
                     let value = f64::from(self.threshold_max);
-                    let id = ui.make_persistent_id("threshold_max");
                     if let Some(v) =
-                        float_edit(ui, id, value, LineEditSpec::FLOAT_EDIT, Field::LineEdit).1
+                        float_edit(ui, max_id, value, LineEditSpec::FLOAT_EDIT, Field::LineEdit).1
                     {
                         self.threshold_max = v as f32;
                     }
                 });
             }
             if column_push_button(ui, mode.apply_label(), applicable, mode.tooltip()) {
-                self.update_threshold(pixels, mode, self.threshold_min, self.threshold_max);
-                self.commit();
+                // silx `_maskBtnClicked` reads the fields the mode uses by
+                // `value()`, unless one is empty (_BaseMaskToolsWidget.py:1210-1231).
+                let ctx = ui.ctx();
+                let filled = |id, v: f32| !float_field_text(ctx, id, f64::from(v)).is_empty();
+                if (!mode.shows_min() || filled(min_id, self.threshold_min))
+                    && (!mode.shows_max() || filled(max_id, self.threshold_max))
+                {
+                    if mode.shows_min() {
+                        let v = float_field_value(ctx, min_id, f64::from(self.threshold_min));
+                        self.threshold_min = v as f32;
+                    }
+                    if mode.shows_max() {
+                        let v = float_field_value(ctx, max_id, f64::from(self.threshold_max));
+                        self.threshold_max = v as f32;
+                    }
+                    self.update_threshold(pixels, mode, self.threshold_min, self.threshold_max);
+                    self.commit();
+                }
             }
         });
     }
@@ -4620,21 +4639,46 @@ mod tests {
     }
 
     /// The `FloatEdit` validator turns an Invalid keystroke down and commits
-    /// no unfinished number: the threshold keeps its value.
+    /// no unfinished number, which the field keeps; `_maskBtnClicked` reads
+    /// it by `value()` as 0, which the field then shows (FloatEdit.py:64-69).
     #[test]
     fn threshold_field_rejects_an_invalid_entry() {
         use crate::widget::form::line_edit_keys::{shown, type_into};
         use egui_kittest::kittest::Queryable;
         let m = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 1)));
+        m.borrow_mut().threshold_min = 5.0;
         let mut h = threshold_harness(&m, &[-1.0, 1.0]);
         type_into(&mut h, 0, "x");
-        assert_eq!(shown(&h, 0), "0");
+        assert_eq!(shown(&h, 0), "5");
         type_into(&mut h, 0, "1e");
         h.get_by_label("Mask below").click();
         h.run();
+        h.run();
+        assert_eq!(shown(&h, 0), "0");
         let w = m.borrow();
         assert_eq!(w.threshold_min, 0.0);
         assert_eq!(w.mask, vec![1, 0]);
+    }
+
+    /// `_maskBtnClicked` masks nothing while a field its mode uses is empty
+    /// (_BaseMaskToolsWidget.py:1210-1231).
+    #[test]
+    fn an_empty_threshold_field_masks_nothing() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 1)));
+        m.borrow_mut().threshold_min = 5.0;
+        let mut h = threshold_harness(&m, &[-1.0, 1.0]);
+        type_into(&mut h, 0, "");
+        h.key_press(egui::Key::Backspace);
+        h.run();
+        h.get_by_label("Mask below").click();
+        h.run();
+        h.run();
+        assert_eq!(shown(&h, 0), "");
+        let w = m.borrow();
+        assert_eq!(w.threshold_min, 5.0);
+        assert_eq!(w.mask, vec![0, 0]);
     }
 
     #[test]

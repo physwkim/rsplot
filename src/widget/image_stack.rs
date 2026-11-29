@@ -770,7 +770,8 @@ fn index_edit(ui: &mut egui::Ui, current: usize, last: usize) -> Option<usize> {
     let id = ui.make_persistent_id("frame_index");
     let (_, committed) = committed_line_edit(ui, id, &current.to_string(), &validator, spec);
     committed
-        .and_then(|(_, index)| usize::try_from(index).ok())
+        .and_then(|(_, index)| index)
+        .and_then(|index| usize::try_from(index).ok())
         .filter(|&index| index != current)
 }
 
@@ -2283,7 +2284,8 @@ mod tests {
     }
 
     /// `QIntValidator(0, 4)` undoes a letter, and holds `7` as Intermediate:
-    /// Enter goes nowhere and focus leaving shows the current index again.
+    /// Enter and focus leaving go nowhere, and the field keeps `7`
+    /// (qlineedit.cpp:1870; FrameBrowser.py:114 connects only `editingFinished`).
     #[test]
     fn index_edit_rejects_an_invalid_entry() {
         use crate::widget::form::line_edit_keys::{shown, type_into};
@@ -2297,7 +2299,7 @@ mod tests {
         h.key_press(egui::Key::Tab);
         h.run();
         h.run();
-        assert_eq!(shown(&h, 0), "1");
+        assert_eq!(shown(&h, 0), "7");
         assert!(h.state().is_empty(), "{:?}", h.state());
     }
 
