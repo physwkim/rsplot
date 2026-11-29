@@ -43,6 +43,7 @@ pub fn fusion_disabled_visuals(v: &Visuals) -> Visuals {
     d.extreme_bg_color = v.window_fill;
     d.faint_bg_color = v.window_fill;
     d.disabled_alpha = 1.0;
+    d.selection.bg_fill = Color32::from_gray(145);
     let w = &mut d.widgets;
     for s in [
         &mut w.noninteractive,
