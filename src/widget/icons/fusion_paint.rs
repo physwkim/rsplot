@@ -1083,6 +1083,42 @@ pub(super) fn row_header_grid(window: [u8; 3], width: usize, height: usize) -> V
     pixels
 }
 
+// -------------------------------------------------------------- menu glyph
+
+/// The `mdi6-menu` glyph of `qtawesome` drawn into a `px` square (silx's
+/// `PlotOptionButton`): the coverage, 0..=255, of every touched pixel as
+/// `(x, y, coverage)` relative to the square.
+pub(super) fn menu_glyph(px: u32) -> Vec<(i32, i32, u8)> {
+    // The three bars of `materialdesignicons6-webfont` (units per em 512,
+    // ascent 448): (left, right, bottom, top) in font units.
+    const BARS: [(i32, i32, i32, i32); 3] =
+        [(64, 448, 277, 320), (64, 448, 171, 213), (64, 448, 64, 107)];
+    // `qtawesome/iconic_font.py:210` draws the glyph at 0.875 of the box,
+    // centred; FreeType scales font units to 26.6 pixels, rounding each.
+    let draw = (0.875 * px as f32).round();
+    let unit = draw * 64.0 / 512.0;
+    let scaled = |fu: i32| (fu as f32 * unit).round() as i32;
+    let left = ((px as f32 - draw) / 2.0 * 64.0) as i32;
+    let baseline = (((px as f32 - draw) / 2.0 + 448.0 * draw / 512.0).round() * 64.0) as i32;
+    let mut cells: BTreeMap<(i32, i32), u32> = BTreeMap::new();
+    for (x0, x1, y0, y1) in BARS {
+        let (x0, x1) = (left + scaled(x0), left + scaled(x1));
+        let (top, bottom) = (baseline - scaled(y1), baseline - scaled(y0));
+        for y in top.div_euclid(64)..=(bottom - 1).div_euclid(64) {
+            for x in x0.div_euclid(64)..=(x1 - 1).div_euclid(64) {
+                let across = (x1.min(x * 64 + 64) - x0.max(x * 64)).max(0);
+                let down = (bottom.min(y * 64 + 64) - top.max(y * 64)).max(0);
+                *cells.entry((x, y)).or_default() += (across * down) as u32;
+            }
+        }
+    }
+    // qgrayraster.c: the area in 1/64 x 1/64 pixels, 256 at full cover.
+    cells
+        .into_iter()
+        .map(|((x, y), area)| (x, y, (area / 16).min(255) as u8))
+        .collect()
+}
+
 // ---------------------------------------------------------------- painting
 
 /// Paints `pixels` (row major, `width` wide) with its top left at `origin` as
@@ -1400,5 +1436,44 @@ mod tests {
                 237, 236, 230, 171
             ]
         );
+    }
+
+    /// silx's options button over window 239 (`_PlotOptionButton.py:16`), read
+    /// from its grab: the glyph's pixels (columns 4..=19 of the 24 px box, rows
+    /// 6..=17) over the toolbar gradient (245, 244, 243, 242 by row).
+    #[test]
+    fn menu_glyph_is_qtawesomes_at_24() {
+        let bg = |y: i32| match y {
+            ..=8 => 245,
+            9..=12 => 244,
+            13..=16 => 243,
+            _ => 242,
+        };
+        let mut seen = std::collections::BTreeMap::new();
+        for (x, y, a) in menu_glyph(24) {
+            let b = bg(y) as u32;
+            seen.insert((x, y), div255(b * (255 - u32::from(a))));
+        }
+        // (row in the box, value of the left edge, interior, right edge)
+        let rows = [
+            (6, 218, 214, 218),
+            (7, 30, 0, 30),
+            (8, 108, 87, 108),
+            (11, 87, 64, 87),
+            (12, 33, 3, 33),
+            (15, 160, 148, 160),
+            (16, 30, 0, 30),
+            (17, 162, 151, 162),
+        ];
+        for (y, left, mid, right) in rows {
+            assert_eq!(seen.get(&(4, y)), Some(&left), "row {y} left");
+            assert_eq!(seen.get(&(10, y)), Some(&mid), "row {y} mid");
+            assert_eq!(seen.get(&(19, y)), Some(&right), "row {y} right");
+        }
+        let cells: Vec<i32> = seen.keys().map(|k| k.1).collect();
+        assert_eq!(cells.iter().min(), Some(&6));
+        assert_eq!(cells.iter().max(), Some(&17));
+        assert_eq!(seen.keys().map(|k| k.0).min(), Some(4));
+        assert_eq!(seen.keys().map(|k| k.0).max(), Some(19));
     }
 }

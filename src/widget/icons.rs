@@ -290,6 +290,10 @@ fn texture(
 pub(crate) fn paint_icon(ui: &Ui, rect: Rect, name: &'static str, mode: IconMode) -> bool {
     let ppp = ui.ctx().pixels_per_point();
     let px = (rect.width().min(rect.height()) * ppp).floor().max(1.0) as u32;
+    if name == "mdi6-menu" {
+        paint_menu_glyph(ui, rect, px, mode);
+        return true;
+    }
     let dark = ui.visuals().dark_mode;
     let bg = ui.visuals().panel_fill.to_array();
     let bg = [bg[0], bg[1], bg[2]];
@@ -307,6 +311,27 @@ pub(crate) fn paint_icon(ui: &Ui, rect: Rect, name: &'static str, mode: IconMode
         Color32::WHITE,
     );
     true
+}
+
+/// silx's `mdi6.menu` icon is a `qtawesome` font glyph; its coverage is
+/// computed as FreeType rasterises it ([`fusion_paint::menu_glyph`]) and painted
+/// as one alpha quad per device pixel in the text colour.
+fn paint_menu_glyph(ui: &Ui, rect: Rect, px: u32, mode: IconMode) {
+    let ppp = ui.ctx().pixels_per_point();
+    let side = px as f32 / ppp;
+    let min = rect.center() - vec2(side, side) * 0.5;
+    let min = pos2((min.x * ppp).round() / ppp, (min.y * ppp).round() / ppp);
+    let color = fusion_text_color(ui, mode != IconMode::Disabled);
+    let mut mesh = egui::Mesh::default();
+    for (x, y, coverage) in fusion_paint::menu_glyph(px) {
+        let at = min + vec2(x as f32, y as f32) / ppp;
+        let alpha = u32::from(coverage) * u32::from(color.a()) / 255;
+        mesh.add_colored_rect(
+            Rect::from_min_size(at, vec2(1.0, 1.0) / ppp),
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha as u8),
+        );
+    }
+    ui.painter().add(egui::Shape::mesh(mesh));
 }
 
 /// Qt Fusion `PM_ToolBarIconSize`: a toolbar icon is 24x24 logical px.
@@ -1756,6 +1781,39 @@ mod tests {
             })
             .collect();
         (button, found)
+    }
+
+    /// silx's options button (`_PlotOptionButton.py:16`, `qtawesome` `mdi6.menu`)
+    /// is a font glyph, not the 24 px svg: three bars 16 px wide whose left
+    /// edge pixel is 7/8 covered, at (4, 6) in the 24 px box.
+    #[test]
+    fn the_options_button_draws_qtawesomes_menu_glyph() {
+        let ctx = Context::default();
+        ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+            ..Default::default()
+        };
+        let mut button = Rect::NOTHING;
+        let mut out = ctx.run_ui(input, |ui| {
+            button = popup_icon_button(ui, "mdi6-menu", false, true, "t").rect;
+        });
+        out.textures_delta.clear();
+        let quads: Vec<(egui::Pos2, Color32)> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Mesh(m) if m.texture_id == egui::TextureId::default() => Some(m),
+                _ => None,
+            })
+            .flat_map(|m| m.vertices.chunks(4))
+            .map(|q| (q[0].pos, q[0].color))
+            .collect();
+        let origin = button.min + vec2(4.0, 3.0);
+        assert!(
+            quads.contains(&(origin + vec2(4.0, 7.0), Color32::from_black_alpha(224))),
+            "{quads:?}"
+        );
     }
 
     #[test]
