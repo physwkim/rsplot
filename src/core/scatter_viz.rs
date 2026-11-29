@@ -1374,7 +1374,11 @@ impl BinnedStatisticParams {
 /// `span / n_bins` (`scatter.py:504-507`), which is `0.0` for a degenerate
 /// extent.
 ///
-/// Returns `None` when there are no finite points or `rows`/`cols` is 0.
+/// An axis with no finite value gives an empty grid whose origin and scale are
+/// NaN along it.
+///
+/// Returns `None` when there are no points, `rows`/`cols` is 0, or a `hint`
+/// meets an axis with no finite value (where silx raises).
 ///
 /// `x`, `y`, and `values` must have equal length.
 #[must_use]
@@ -1405,16 +1409,14 @@ pub fn binned_statistic_with_hint(
         x.len(),
         "values must have one entry per point"
     );
-    if rows == 0 || cols == 0 {
+    if x.is_empty() || rows == 0 || cols == 0 {
         return None;
     }
 
     let (x_min, x_max) = min_max(x);
     let (y_min, y_max) = min_max(y);
-    if !x_min.is_finite() || !y_min.is_finite() {
-        return None; // no finite points
-    }
     let (x_min, x_max, y_min, y_max) = match hint {
+        Some(_) if x_min.is_nan() || y_min.is_nan() => return None,
         Some(h) => (
             x_min.min(h.x.0),
             x_max.max(h.x.1),
@@ -2139,6 +2141,26 @@ mod tests {
     fn binned_statistic_none_for_empty_or_zero_shape() {
         assert!(binned_statistic(&[], &[], &[], 2, 2).is_none());
         assert!(binned_statistic(&[0.0], &[0.0], &[1.0], 0, 2).is_none());
+    }
+
+    /// silx `__getHistogramInfo` for x `[nan, nan]`, y `[1, 2]`, shape (2, 2):
+    /// origin `(nan, 1.0)`, scale `(nan, 0.5)`, mean all nan, count and sum all
+    /// zero; all-infinite x gives the same. With a bounds hint it raises.
+    #[test]
+    fn binned_statistic_of_an_axis_with_no_finite_value_is_empty() {
+        for x in [[f64::NAN; 2], [f64::INFINITY, f64::NEG_INFINITY]] {
+            let bs = binned_statistic(&x, &[1.0, 2.0], &[1.0, 2.0], 2, 2).expect("empty grid");
+            assert!(bs.origin.0.is_nan() && bs.scale.0.is_nan());
+            assert_eq!((bs.origin.1, bs.scale.1), (1.0, 0.5));
+            assert!(bs.mean.iter().all(|m| m.is_nan()));
+            assert_eq!((bs.count, bs.sum), (vec![0; 4], vec![0.0; 4]));
+        }
+        let hint = DataBoundsHint {
+            y: (0.0, 10.0),
+            x: (-5.0, 5.0),
+        };
+        let x = [f64::NAN; 2];
+        assert!(binned_statistic_with_hint(&x, &[1.0, 2.0], &x, 2, 2, Some(hint)).is_none());
     }
 
     #[test]
