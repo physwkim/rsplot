@@ -505,7 +505,22 @@ fn groove_cov(
     }
 }
 
-fn blend(px: &mut [u8; 3], src: [u8; 3], alpha: i32, cov: u8) {
+/// The (fill, outline pen) coverage of the radius 1 rounded rect of a
+/// `QFusionStyle` groove at column `x` of `len` and row `row` of `rows` (7 or
+/// more): only the straight middle row repeats with the height.
+pub(crate) fn groove_coverage(x: usize, len: usize, row: usize, rows: usize) -> (u8, u8) {
+    let r = match row {
+        0..3 => row,
+        _ if row + 3 >= rows => row + 7 - rows,
+        _ => 3,
+    };
+    (
+        groove_cov(&A_FILL_LEFT, &A_FILL_MID, Some(&A_FILL_RIGHT), x, len)[r],
+        groove_cov(&A_STROKE_LEFT, &A_STROKE_MID, Some(&A_STROKE_RIGHT), x, len)[r],
+    )
+}
+
+pub(crate) fn blend(px: &mut [u8; 3], src: [u8; 3], alpha: i32, cov: u8) {
     if cov > 0 {
         *px = over(*px, src, alpha, i32::from(cov));
     }
@@ -654,22 +669,35 @@ fn paint(
     let colors = QtPalette::of(ui.visuals());
     let bg = colors.window;
     let hx = handle_offset(frac, len);
-    let (n, rows) = (len as usize, cross.thickness as usize);
+    let n = len as usize;
     let ticks: Vec<(usize, bool)> = ticks.iter().map(|t| (t.0 as usize, t.1)).collect();
     let px = slider_pixels(&colors, n, cross, hx as usize, &ticks, keyboard_focus);
+    paint_pixels(ui, &px, n, bg, |x0, y0, x1| {
+        f.rect(x0 as f32, y0 as f32, x1 as f32, y0 as f32 + 1.0)
+    });
+}
+
+/// The row-major `px`, `width` to a row, as the runs of one colour that differ
+/// from `bg`; `rect` places columns `x0..x1` of row `y`.
+pub(crate) fn paint_pixels(
+    ui: &Ui,
+    px: &[Color32],
+    width: usize,
+    bg: Color32,
+    rect: impl Fn(usize, usize, usize) -> Rect,
+) {
     // A mesh, not rect shapes: the tessellator feathers a 1 px rect away.
     let mut mesh = egui::Mesh::default();
-    for y in 0..rows {
+    for (y, row) in px.chunks_exact(width.max(1)).enumerate() {
         let mut x = 0;
-        while x < n {
-            let c = px[y * n + x];
+        while x < width {
+            let c = row[x];
             let mut end = x + 1;
-            while end < n && px[y * n + end] == c {
+            while end < width && row[end] == c {
                 end += 1;
             }
             if c != bg {
-                let rect = f.rect(x as f32, y as f32, end as f32, y as f32 + 1.0);
-                mesh.add_colored_rect(rect, c);
+                mesh.add_colored_rect(rect(x, y, end), c);
             }
             x = end;
         }
