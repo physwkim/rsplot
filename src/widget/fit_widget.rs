@@ -3,7 +3,7 @@ use crate::core::background::{
 };
 use crate::core::fitting::{
     BackgroundPeakFit, Constraint, DEFAULT_FIT_SENSITIVITY, FitConstraintFlags, FitError,
-    FitResult, IterativeFitResult, PeakModel, SolverOptions, fit_peak_from,
+    FitResult, FitSeed, IterativeFitResult, PeakModel, SolverOptions, fit_peak_from,
     fit_peak_from_with_background,
 };
 use crate::core::peaks::{YScaling, guess_fwhm};
@@ -1761,10 +1761,8 @@ pub struct FitWidget {
     estimated_constraints: Vec<Constraint>,
     /// The `(val1, val2)` pair typed into each QUOTED row, by row ([`quoted_cell_values`]).
     quoted_typed: HashMap<usize, (f64, f64)>,
-    /// How many table rows the last fit ran on.
-    fit_rows: usize,
-    /// Editable initial parameters for the current single-peak model (silx
-    /// `FitWidget` parameter table value column). `None` until the first fit
+    /// The table's Estimation column: the background's parameters, then the
+    /// function's (silx `FitManager.fit_results`). `None` until the first fit
     /// populates it; the next fit then starts from these (possibly edited)
     /// values. Reset on data or model change.
     initial_params: Option<Vec<f64>>,
@@ -1818,7 +1816,6 @@ impl FitWidget {
             constraints: Vec::new(),
             estimated_constraints: Vec::new(),
             quoted_typed: HashMap::new(),
-            fit_rows: 0,
             initial_params: None,
             seeded: false,
             estimation_names: Vec::new(),
@@ -1947,34 +1944,33 @@ impl FitWidget {
         self.background_config = config;
     }
 
-    /// The per-parameter constraints applied to the current single-peak model
-    /// (silx `FitWidget` parameter table). Empty until first synced.
+    /// The constraint of each table row, the background's rows first (silx
+    /// `FitWidget` parameter table). Empty until first synced.
     pub fn param_constraints(&self) -> &[Constraint] {
         &self.constraints
     }
 
-    /// Set the per-parameter constraints for the current single-peak model. The
-    /// vector is resynced to all-`Free` if its length stops matching the
-    /// selected model's parameter count.
+    /// Set the constraint of each table row. The vector is resynced to
+    /// all-`Free` if its length stops matching the number of rows.
     pub fn set_param_constraints(&mut self, constraints: Vec<Constraint>) {
         self.constraints = constraints;
     }
 
-    /// The editable initial parameters for the current single-peak model, once a
-    /// fit has populated them (silx `FitWidget` parameter table value column).
+    /// The table's Estimation column, the background's rows first, once an
+    /// estimate or an edit has filled it.
     pub fn initial_params(&self) -> Option<&[f64]> {
         self.initial_params.as_deref()
     }
 
-    /// Set the initial parameters the next single-peak fit starts from. Dropped
-    /// if the length stops matching the selected model's parameter count.
+    /// Set the Estimation column the next fit starts from, the background's
+    /// rows first. Dropped if the length stops matching the table's rows.
     pub fn set_initial_params(&mut self, params: Option<Vec<f64>>) {
         self.seeded = true;
         self.initial_params = params;
     }
 
     /// The parameter names of the table's rows (silx `FitManager.get_names`):
-    /// the selected peak model's, else those the last Estimate or fit produced.
+    /// the background's, then the function's.
     pub fn parameter_names(&self) -> Vec<String> {
         if !self.estimation_names.is_empty() {
             return self.estimation_names.clone();
@@ -1987,47 +1983,53 @@ impl FitWidget {
         let n = self
             .initial_params
             .as_ref()
-            .map_or(model.param_names().len(), Vec::len);
-        model.param_names_for(n)
+            .and_then(|p| p.len().checked_sub(self.background_rows()))
+            .unwrap_or(model.param_names().len());
+        self.row_names(model, n)
+    }
+
+    /// How many rows the background theory puts ahead of the function's.
+    fn background_rows(&self) -> usize {
+        self.background.param_names().len()
+    }
+
+    /// The names of the table with `n` function parameters.
+    fn row_names(&self, model: PeakModel, n: usize) -> Vec<String> {
+        let mut names = self.background.param_names();
+        names.extend(model.param_names_for(n));
+        names
     }
 
     /// The Fit Value column (silx `FitManager.get_fitted_parameters`): the
-    /// fitted value of each table row, `None` before a fit. With a background
-    /// theory the solver's vector starts with the background's parameters;
-    /// those are not rows, so they are left out.
+    /// fitted value of each table row, `None` before a fit.
     pub fn fitted_parameters(&self) -> Option<Vec<f64>> {
         let r = self.fit_result.as_ref()?;
-        self.table_column(&r.parameters)
+        Some(self.table_column(&r.parameters))
     }
 
     /// The Sigma column (silx `fit_results["sigma"]`): the uncertainty of each
     /// table row's fitted value, `None` before a fit.
     pub fn parameter_sigmas(&self) -> Option<Vec<f64>> {
-        self.table_column(self.iterative_result.as_ref()?.uncertainties())
+        Some(self.table_column(self.iterative_result.as_ref()?.uncertainties()))
     }
 
-    /// The table rows of a per-fit-parameter `column`: the tail that belongs to
-    /// the rows the fit ran on, then 0 for rows added since (silx `addGroup`
-    /// leaves the other rows' results alone).
-    fn table_column(&self, column: &[f64]) -> Option<Vec<f64>> {
-        let rows = self.fit_rows;
-        let n = self.parameter_names().len();
-        if column.len() < rows || n < rows {
-            return None;
-        }
-        let mut out = column[column.len() - rows..].to_vec();
-        out.resize(n, 0.0);
-        Some(out)
+    /// A per-fit-parameter `column` over the table's rows: 0 for rows added
+    /// since the fit (silx `addGroup` leaves the other rows' results alone).
+    fn table_column(&self, column: &[f64]) -> Vec<f64> {
+        let mut out = column.to_vec();
+        out.resize(self.parameter_names().len(), 0.0);
+        out
     }
 
     /// Keep the table's per-parameter state sized for `model` without
     /// re-estimating (silx refills it only on Estimate).
     fn sync_table_len(&mut self, model: PeakModel) {
-        if self
-            .initial_params
-            .as_ref()
-            .is_some_and(|p| !model.fits_parameter_count(p.len()))
-        {
+        let nb = self.background_rows();
+        if self.initial_params.as_ref().is_some_and(|p| {
+            p.len()
+                .checked_sub(nb)
+                .is_none_or(|n| !model.fits_parameter_count(n))
+        }) {
             self.initial_params = None;
         }
         let n = self.parameter_names().len();
@@ -2177,9 +2179,25 @@ impl FitWidget {
                 self.peak_search.search_sensitivity(),
                 &self.estimator_flags(),
             )
-            .map(|(p0, cons)| (model.param_names_for(p0.len()), p0, cons));
+            .map(|(p0, constraints)| {
+                let (x, y) = self.ranged_data();
+                FitSeed {
+                    names: model.param_names_for(p0.len()),
+                    p0,
+                    constraints,
+                }
+                .over_background(
+                    self.background.with(&self.background_config),
+                    &x,
+                    &y,
+                )
+            });
         match seed {
-            Ok((names, mut p0, mut constraints)) => {
+            Ok(FitSeed {
+                names,
+                mut p0,
+                mut constraints,
+            }) => {
                 if as_table_text {
                     p0.iter_mut().for_each(|v| *v = round_to_cell(*v));
                     constraints
@@ -2231,7 +2249,7 @@ impl FitWidget {
         self.initial_params = Some(p0);
         self.constraints.resize(new_n, Constraint::Free);
         if !self.estimation_names.is_empty() {
-            self.estimation_names = model.param_names_for(new_n);
+            self.estimation_names = self.row_names(model, new_n - self.background_rows());
         }
     }
 
@@ -2267,9 +2285,7 @@ impl FitWidget {
                 .get(i)
                 .is_none_or(|c| !matches!(c, Constraint::Fixed) && !is_tied(*c))
         });
-        let background_free =
-            !self.background.param_names().is_empty() && !self.background.params_are_fixed();
-        if !rows_free && !background_free {
+        if !rows_free {
             return Err(FitError::NoFreeParameters);
         }
         let (xs, ys) = self.ranged_data();
@@ -2297,7 +2313,6 @@ impl FitWidget {
             Ok(ir) => {
                 let fit = ir.fit.clone();
                 self.iterative_result = Some(ir);
-                self.fit_rows = p0.len();
                 self.chisq = self
                     .iterative_result
                     .as_ref()
@@ -2561,20 +2576,21 @@ impl FitWidget {
             self.sync_table_len(model);
         }
         let names = self.parameter_names();
+        let background_rows = self.background_rows();
         // silx tab widget: the parameter table lives on the "Fit" tab.
         parameters_tab(ui, "Fit", |ui| {
-            // With a background theory the fit's parameter vector is
-            // the background's parameters first; the table lists the
-            // function's, which are the tail.
             let n = names.len();
-            // The rows of the peak a row belongs to (silx "group");
-            // single-peak models are one group.
+            // The rows of the group a row belongs to (silx "group"): the
+            // background's, then one per peak; single-peak models are one.
             let per_peak = match peak_model {
                 Some(m) if m.is_multi_peak() => m.param_names().len(),
                 _ => n.max(1),
             };
             let group = |i: usize| {
-                let start = i / per_peak * per_peak;
+                if i < background_rows {
+                    return 0..background_rows;
+                }
+                let start = i - (i - background_rows) % per_peak;
                 start..(start + per_peak).min(n)
             };
             let fitted = self.fitted_parameters();
@@ -2651,10 +2667,12 @@ impl FitWidget {
                                     item_label(ui, &format_g(sigma, 6, 3));
                                 });
                                 if self.constraints.len() == n {
-                                    add_requested |=
+                                    let add =
                                         table_cell_inset(ui, 5, ROW_HEIGHT, false, 0.0, |ui| {
                                             constraint_cell(ui, i, &mut self.constraints, group(i))
                                         });
+                                    // silx: "One cannot add a background group".
+                                    add_requested |= add && i >= background_rows;
                                     constraint_value_cells(
                                         ui,
                                         i,
@@ -4957,6 +4975,94 @@ mod tests {
         for (got, want) in fitted(&fit.borrow()).iter().zip(fitted(&plain)) {
             assert!((got - want).abs() < 1e-6, "{got} vs unweighted {want}");
         }
+    }
+
+    /// silx `__initialParameters` and `estimate` list the background theory's
+    /// parameters as the table's first rows, estimated from the data and FREE
+    /// (FIXED for strip and snip), and `runfit` fits what those rows hold.
+    #[test]
+    fn background_parameters_are_the_first_table_rows() {
+        let mut fit = gaussian_fit_widget();
+        fit.set_fit_background(Background::Linear);
+        assert_eq!(
+            fit.parameter_names(),
+            ["Constant", "Slope", "Height1", "Position1", "FWHM1"]
+        );
+        fit.estimate();
+        let mut p0 = fit.initial_params().expect("estimated").to_vec();
+        assert_eq!(p0.len(), 5);
+        assert_eq!(&fit.constraints[..2], &[Constraint::Free; 2]);
+
+        p0[0] = 2.0;
+        p0[1] = 0.0;
+        fit.set_initial_params(Some(p0));
+        fit.constraints[..2].fill(Constraint::Fixed);
+        fit.start_fit();
+        let values = fit.fitted_parameters().expect("fitted");
+        assert_eq!(values.len(), 5);
+        assert_eq!(&values[..2], &[2.0, 0.0]);
+
+        fit.set_fit_background(Background::Strip);
+        fit.estimate();
+        assert_eq!(
+            fit.parameter_names()[..2],
+            ["StripWidth", "StripIterations"]
+        );
+        assert_eq!(&fit.constraints[..2], &[Constraint::Fixed; 2]);
+    }
+
+    /// silx `estimate` offsets the function estimator's FACTOR/DELTA/SUM
+    /// references by the number of background rows.
+    #[test]
+    fn estimated_ties_point_past_the_background_rows() {
+        let x: Vec<f64> = (0..200).map(f64::from).collect();
+        let y: Vec<f64> = x
+            .iter()
+            .map(|&x| {
+                10.0 * (-((x - 60.0) / 8.0).powi(2) / 2.0).exp()
+                    + 6.0 * (-((x - 140.0) / 8.0).powi(2) / 2.0).exp()
+            })
+            .collect();
+        let mut fit = FitWidget::new(1);
+        fit.set_data(&x, &y);
+        fit.set_fit_background(Background::Constant);
+        fit.set_constraint_flags(FitConstraintFlags {
+            same_fwhm: true,
+            ..Default::default()
+        });
+        fit.estimate();
+        assert_eq!(fit.parameter_names().len(), 7);
+        let references: Vec<usize> = fit
+            .constraints
+            .iter()
+            .filter_map(|c| match *c {
+                Constraint::Factor { reference, .. } => Some(reference),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(references.len(), 1);
+        assert!(fit.parameter_names()[references[0]].starts_with("FWHM"));
+    }
+
+    /// silx `addGroup` clones a function group; the background rows (group 0)
+    /// stay as they are.
+    #[test]
+    fn add_leaves_the_background_rows_alone() {
+        let mut fit = gaussian_fit_widget();
+        fit.set_fit_background(Background::Constant);
+        fit.add_peak_group();
+        assert_eq!(
+            fit.parameter_names(),
+            [
+                "Constant",
+                "Height1",
+                "Position1",
+                "FWHM1",
+                "Height2",
+                "Position2",
+                "FWHM2"
+            ]
+        );
     }
 
     /// silx `startFit` on the zeros the table shows before any estimate:
