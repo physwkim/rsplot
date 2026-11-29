@@ -14,6 +14,8 @@ pub fn fusion_visuals() -> Visuals {
     v.faint_bg_color = Color32::from_gray(247);
     v.extreme_bg_color = Color32::WHITE;
     v.override_text_color = None;
+    // Qt draws text unhinted: glyph outlines keep their fractional heights.
+    v.text_options.font_hinting = false;
     v.weak_text_color = Some(Color32::from_gray(190));
     v.hyperlink_color = Color32::from_rgb(0, 0, 255);
     v.selection.bg_fill = Color32::from_rgb(48, 140, 198);

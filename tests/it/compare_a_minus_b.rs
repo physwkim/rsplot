@@ -490,9 +490,9 @@ fn status_bar_labels_take_their_qt_size_hints() {
         .filter(|r| r.width() > 1.0)
         .collect();
     let widths: Vec<f32> = tops.iter().map(|r| r.width()).collect();
-    // "ImageB: NA" is 78 in Qt but 77 here: horizontal_advance of the egui
-    // layout rounds 67.09 down where Qt's shaping gives 68, so only the first
-    // label and the 6 px gap (x=2, 85) are asserted.
+    // `QLabel::sizeHint` uses `boundingRect(..).width()`: "ImageB: NA" is 68 px
+    // of text, so 78 with the frame and indent; the 6 px gap puts x at 2, 85.
     assert_eq!(widths[0], 77.0, "{tops:?}");
+    assert_eq!(widths[1], 78.0, "{tops:?}");
     assert_eq!(tops[1].min.x - tops[0].max.x, 6.0);
 }

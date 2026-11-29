@@ -632,22 +632,26 @@ impl ColorBarWidget {
         let Some((min_text, max_text)) = self.end_label_texts() else {
             return;
         };
+        // A `QLabel` is `text_width` wide and draws its text from its left edge,
+        // so a right-aligned one starts `text_width` before the right edge.
+        let at_right = |x: f32, y: f32, align: Align2, text: String| {
+            let width = crate::widget::qt_font_metrics::text_width(painter.ctx(), &font, &text);
+            painter.text(pos2(x - width, y), align, text, font.clone(), fg);
+        };
         match self.orientation {
             ColorBarOrientation::Vertical => {
                 // Right-aligned in their own rows (silx `AlignRight`).
-                painter.text(
-                    pos2(bar_rect.right(), bar_rect.top()),
-                    Align2::RIGHT_BOTTOM,
+                at_right(
+                    bar_rect.right(),
+                    bar_rect.top(),
+                    Align2::LEFT_BOTTOM,
                     max_text,
-                    font.clone(),
-                    fg,
                 );
-                painter.text(
-                    pos2(bar_rect.right(), bar_rect.bottom()),
-                    Align2::RIGHT_TOP,
+                at_right(
+                    bar_rect.right(),
+                    bar_rect.bottom(),
+                    Align2::LEFT_TOP,
                     min_text,
-                    font,
-                    fg,
                 );
             }
             ColorBarOrientation::Horizontal => {
@@ -658,12 +662,11 @@ impl ColorBarWidget {
                     font.clone(),
                     fg,
                 );
-                painter.text(
-                    pos2(bar_rect.right(), bar_rect.bottom() + TICK_LABEL_GAP),
-                    Align2::RIGHT_TOP,
+                at_right(
+                    bar_rect.right(),
+                    bar_rect.bottom() + TICK_LABEL_GAP,
+                    Align2::LEFT_TOP,
                     max_text,
-                    font,
-                    fg,
                 );
             }
         }
@@ -1016,6 +1019,42 @@ mod tests {
                 assert!(points[0].y <= bar.bottom(), "tick line below the bar");
             }
         }
+    }
+
+    #[test]
+    fn end_labels_are_placed_by_their_qlabel_text_width() {
+        // A `QLabel` right-aligned in its cell is `QFontMetrics::boundingRect`
+        // wide and draws its text from its left edge.
+        let w = ColorBarWidget::new(Colormap::viridis(0.0, 1.0));
+        let column = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(COLORBAR_WIDTH, 300.0));
+        let ctx = egui::Context::default();
+        let mut out = None;
+        let mut widths = std::collections::HashMap::new();
+        for _ in 0..3 {
+            out = Some(ctx.run_headless(egui::RawInput::default(), |ui| {
+                w.show_column(ui, column);
+                let font = label_font(ui.ctx());
+                for text in ["0", "1"] {
+                    let width = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text);
+                    widths.insert(text, width);
+                }
+            }));
+        }
+        let inner = column.shrink(COLORBAR_MARGIN);
+        let bar = w.bar_rect(inner);
+        let mut checked = 0;
+        for s in out.unwrap().shapes {
+            let egui::Shape::Text(t) = &s.shape else {
+                continue;
+            };
+            let text = t.galley.text();
+            if text != "0" && text != "1" {
+                continue;
+            }
+            assert_eq!(t.pos.x, bar.right() - widths[text], "{text:?}");
+            checked += 1;
+        }
+        assert_eq!(checked, 2);
     }
 
     #[test]
