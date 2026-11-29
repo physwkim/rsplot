@@ -481,6 +481,23 @@ fn naming_the_stack_leaves_the_title_until_the_next_update() {
     assert_eq!(v.graph_title(), Some("scan z=1"));
 }
 
+/// silx calls `_updateTitle` on a stack, plane, frame or callback change only
+/// (StackView.py:392,463,625,834).
+#[test]
+fn a_redraw_leaves_a_title_set_on_the_plot() {
+    let mut v = loaded();
+    frame(&mut v, 0.0);
+    v.set_graph_title("mine");
+    v.set_colormap(Colormap::viridis(0.0, 2.0));
+    frame(&mut v, 0.1);
+    v.set_aggregation(rsplot::AggregationMode::Max);
+    frame(&mut v, 0.2);
+    assert_eq!(v.graph_title(), Some("mine"));
+    v.set_frame(1);
+    frame(&mut v, 0.3);
+    assert_eq!(v.graph_title(), Some("Image z=1"));
+}
+
 /// silx `StackView` never turns `keepDataAspectRatio` on: the image fills the
 /// frame.
 #[test]

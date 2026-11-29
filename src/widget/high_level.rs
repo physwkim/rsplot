@@ -20450,6 +20450,9 @@ pub struct StackView {
     /// The profile manager and its windows (silx `Profile3DToolBar`); its
     /// parameters hold the 1D/2D profile type and the shared width and method.
     profile: ProfileHost,
+    /// The next redraw writes the plot title (silx `_updateTitle` runs on a
+    /// stack, plane, frame or title-callback change only).
+    title_stale: bool,
     /// The volume or frame changed since the manager was last given the item.
     profile_item_stale: bool,
     /// The browser's play button state (silx `_playButton`).
@@ -20495,6 +20498,7 @@ impl StackView {
             stack_name: None,
             title_callback: None,
             profile: ProfileHost::new(render_state, id),
+            title_stale: false,
             profile_item_stale: true,
             play: crate::widget::image_stack::PlayState::default(),
         };
@@ -20671,6 +20675,7 @@ impl StackView {
         // Frame dimensions change with perspective, so drop the old image item
         // and re-add it fresh on the next show().
         self.drop_image();
+        self.title_stale = true;
         self.mark_dirty();
         self.apply_axis_labels();
     }
@@ -20792,6 +20797,7 @@ impl StackView {
         // Geometry is applied at image-add time; drop the item so the next
         // show() re-adds with the new origin/scale.
         self.drop_image();
+        self.title_stale = true;
         self.mark_dirty();
         if !self.frames.is_empty() {
             self.inner.reset_zoom();
@@ -21083,6 +21089,7 @@ impl StackView {
     fn goto_frame(&mut self, index: usize) {
         if index != self.current_frame {
             self.current_frame = index;
+            self.title_stale = true;
             self.mark_dirty();
             self.stack_events.push(StackViewEvent::FrameChanged(index));
         }
@@ -21194,6 +21201,7 @@ impl StackView {
     /// returns an empty string shows no title.
     pub fn set_title_callback(&mut self, callback: Option<Box<dyn Fn(usize) -> String>>) {
         self.title_callback = callback;
+        self.title_stale = true;
         self.mark_dirty();
     }
 
@@ -21417,8 +21425,10 @@ impl StackView {
                 self.inner.set_auto_reset_zoom(auto);
             }
             self.keep_view_on_add = false;
-            let title = self.frame_title(self.current_frame);
-            self.inner.set_graph_title(title);
+            if mem::take(&mut self.title_stale) {
+                let title = self.frame_title(self.current_frame);
+                self.inner.set_graph_title(title);
+            }
             self.dirty = false;
         }
         let response = self.inner.show(ui);
