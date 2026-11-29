@@ -252,6 +252,73 @@ fn gradient_table2(first: [u16; 3], second: [u16; 3]) -> Vec<[u16; 3]> {
     table
 }
 
+/// The multi stop table (`qpaintengine_raster.cpp:4348`), with the
+/// `interpolate256` of `qdrawhelper_p.h:757` shifting each term on its own.
+fn gradient_table(stops: &[(f64, [u16; 3])]) -> Vec<[u16; 3]> {
+    let mut table = vec![[0u16; 3]; TABLE];
+    let incr = 1.0 / TABLE as f64;
+    let mut dpos = 1.5 * incr;
+    let mut pos = 0usize;
+    let mut cur = stops[0].1;
+    table[pos] = cur;
+    pos += 1;
+    while dpos <= stops[0].0 {
+        table[pos] = table[pos - 1];
+        pos += 1;
+        dpos += incr;
+    }
+    let end = stops[stops.len() - 1].0;
+    let mut cs = 0usize;
+    if dpos < end {
+        while dpos > stops[cs + 1].0 {
+            cs += 1;
+        }
+        if cs > 0 {
+            cur = stops[cs].1;
+        }
+        let mut next = stops[cs + 1].1;
+        let scale = |cs: usize| {
+            let diff = stops[cs + 1].0 - stops[cs].0;
+            if diff == 0.0 { 0.0 } else { 256.0 / diff }
+        };
+        let mut c = scale(cs);
+        let mut t = (dpos - stops[cs].0) * c;
+        let mut td = incr * c;
+        loop {
+            let dist = qround(t) as u32;
+            let idist = 256 - dist;
+            table[pos] = std::array::from_fn(|k| {
+                (((u32::from(cur[k]) * idist) >> 8) + ((u32::from(next[k]) * dist) >> 8)) as u16
+            });
+            pos += 1;
+            dpos += incr;
+            if dpos >= end {
+                break;
+            }
+            t += td;
+            let mut skip = 0;
+            while dpos > stops[cs + skip + 1].0 {
+                skip += 1;
+            }
+            if skip > 0 {
+                cs += skip;
+                cur = if skip == 1 { next } else { stops[cs].1 };
+                next = stops[cs + 1].1;
+                c = scale(cs);
+                t = (dpos - stops[cs].0) * c;
+                td = incr * c;
+            }
+        }
+    }
+    let last = stops[stops.len() - 1].1;
+    while pos < TABLE - 1 {
+        table[pos] = last;
+        pos += 1;
+    }
+    table[TABLE - 1] = last;
+    table
+}
+
 /// The colour of each pixel row `0..rows` of a vertical `QLinearGradient`
 /// from `y0` to `y1`: `blend_vertical_gradient_argb` over the fixed point
 /// factors of `qdrawhelper.cpp:5163`. `shift` is the painter's y translation
@@ -941,6 +1008,81 @@ pub(super) fn button_pixels(
     pixmap.over(window)
 }
 
+// ------------------------------------------------------------------ header
+
+/// The rows of a `CE_HeaderSection` of `height` pixels (`qfusionstyle.cpp:1076`)
+/// over its whole width: the gradient, the `innerContrastLine` in the top row
+/// and the outline in the bottom one.
+pub(super) fn header_rows(window: [u8; 3], height: usize) -> Vec<[u8; 3]> {
+    let button = button_color(window);
+    let start = button.lighter(104);
+    let stop = button.darker(102);
+    let mid1 = merged_colors(start, stop, 60);
+    let mid2 = merged_colors(start, stop, 40);
+    let table = gradient_table(&[
+        (0.0, start.to_rgb16()),
+        (0.5, mid1.to_rgb16()),
+        (0.501, mid2.to_rgb16()),
+        (0.92, stop.to_rgb16()),
+        (1.0, stop.darker(104).to_rgb16()),
+    ]);
+    let mut rows = gradient_rows(&table, height, 0.0, height as f64 - 1.0, 0.0);
+    if let Some(top) = rows.first_mut() {
+        *top = top.map(over_contrast);
+    }
+    if let Some(bottom) = rows.last_mut() {
+        *bottom = outline_color(window).paint8();
+    }
+    rows
+}
+
+/// `innerContrastLine` (255, 255, 255, 30) over a channel value.
+fn over_contrast(c: u8) -> u8 {
+    (30 + div255(u32::from(c) * 225)) as u8
+}
+
+/// The `QColor(0, 0, 0, 40)` separator over a channel value.
+fn over_shadow(c: u8) -> u8 {
+    div255(u32::from(c) * 215) as u8
+}
+
+/// A horizontal `QHeaderView` strip `width` x `height` pixels: its sections end
+/// at the columns `separators` (their last pixel), each but the strip's last
+/// drawing the `(0, 0, 0, 40)` line there and the contrast line before it from
+/// the top to the row above the bottom outline (`qfusionstyle.cpp:1100`).
+pub(super) fn header_grid(
+    window: [u8; 3],
+    width: usize,
+    height: usize,
+    separators: &[usize],
+) -> Vec<[u8; 3]> {
+    let body = header_rows(window, height);
+    let mut pixels: Vec<[u8; 3]> = body.iter().flat_map(|&c| vec![c; width]).collect();
+    for &x in separators.iter().filter(|&&x| x < width) {
+        for y in 0..height.saturating_sub(1) {
+            pixels[y * width + x] = body[y].map(over_shadow);
+            if x > 0 {
+                pixels[y * width + x - 1] = body[y].map(over_contrast);
+            }
+        }
+    }
+    pixels
+}
+
+/// A vertical `QHeaderView` section `width` x `height` pixels: the horizontal
+/// gradient rows with the outline down its right edge (`qfusionstyle.cpp:1111`).
+pub(super) fn row_header_grid(window: [u8; 3], width: usize, height: usize) -> Vec<[u8; 3]> {
+    let outline = outline_color(window).paint8();
+    let mut pixels: Vec<[u8; 3]> = header_rows(window, height)
+        .iter()
+        .flat_map(|&c| vec![c; width])
+        .collect();
+    for y in 0..height {
+        pixels[y * width + width - 1] = outline;
+    }
+    pixels
+}
+
 // ---------------------------------------------------------------- painting
 
 /// Paints `pixels` (row major, `width` wide) with its top left at `origin` as
@@ -1187,6 +1329,75 @@ mod tests {
                 vec![217, 218, 253, 253, 253],
                 vec![209, 253, 253, 253, 253],
                 vec![196, 252, 252, 252, 252],
+            ]
+        );
+    }
+
+    #[test]
+    fn header_section_is_qts_gradient_with_edge_lines() {
+        let body = header_rows(WINDOW, 24);
+        let red: Vec<u8> = body.iter().map(|c| c[0]).collect();
+        assert_eq!(
+            red,
+            [
+                251, 250, 249, 249, 248, 247, 247, 246, 246, 245, 245, 244, 241, 240, 240, 239,
+                239, 238, 238, 237, 237, 235, 230, 171
+            ]
+        );
+    }
+
+    #[test]
+    fn horizontal_strip_puts_the_edge_lines_at_each_separator() {
+        let px = header_grid(WINDOW, 180, 20, &[59, 119]);
+        let col = |x: usize| -> Vec<u8> { (0..20).map(|y| px[y * 180 + x][0]).collect() };
+        assert_eq!(
+            col(3),
+            [
+                251, 250, 249, 248, 247, 247, 246, 245, 245, 244, 240, 240, 239, 239, 238, 237,
+                237, 236, 230, 171
+            ]
+        );
+        assert_eq!(
+            col(58),
+            [
+                251, 251, 250, 249, 248, 248, 247, 246, 246, 245, 242, 242, 241, 241, 240, 239,
+                239, 238, 233, 171
+            ]
+        );
+        assert_eq!(
+            col(59),
+            [
+                212, 211, 210, 209, 208, 208, 207, 207, 207, 206, 202, 202, 202, 202, 201, 200,
+                200, 199, 194, 171
+            ]
+        );
+        assert_eq!(col(179), col(3));
+    }
+
+    #[test]
+    fn vertical_section_has_the_outline_on_its_right_edge() {
+        let px = row_header_grid(WINDOW, 40, 25);
+        let col = |x: usize, r: std::ops::Range<usize>| -> Vec<u8> {
+            r.map(|y| px[y * 40 + x][0]).collect()
+        };
+        assert_eq!(col(3, 0..9), [251, 250, 249, 249, 248, 248, 247, 246, 246]);
+        assert_eq!(
+            col(3, 11..25),
+            [
+                244, 241, 240, 240, 239, 239, 238, 238, 237, 237, 237, 234, 230, 171
+            ]
+        );
+        assert_eq!(col(39, 0..25), vec![171; 25]);
+    }
+
+    #[test]
+    fn header_gradient_steps_at_the_middle_at_every_height() {
+        let red = |h| -> Vec<u8> { header_rows(WINDOW, h).iter().map(|c| c[0]).collect() };
+        assert_eq!(
+            red(20),
+            [
+                251, 250, 249, 248, 247, 247, 246, 245, 245, 244, 240, 240, 239, 239, 238, 237,
+                237, 236, 230, 171
             ]
         );
     }

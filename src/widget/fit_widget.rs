@@ -3745,41 +3745,46 @@ mod tests {
             }
         }
         shapes.iter().for_each(|s| walk(s, &mut meshes, &mut lines));
-        let near = |c: egui::Color32, v: u8| c.r().abs_diff(v) <= 2;
-        let ends = |m: &egui::Mesh| {
-            let b = m.calc_bounds();
-            let at = |y: f32| {
-                m.vertices
-                    .iter()
-                    .find(|v| (v.pos.y - y).abs() < 0.01)
-                    .map(|v| v.color)
-                    .unwrap()
-            };
-            (at(b.min.y), at(b.max.y), b)
-        };
-        let count = |top: u8, bottom: u8, wide: bool| {
-            meshes
-                .iter()
-                .map(|m| ends(m))
-                .filter(|(t, b, r)| {
-                    (r.width() > 100.0) == wide && near(*t, top) && near(*b, bottom)
+        // The sections are Qt's exact pixel grids, merged into rectangles:
+        // read one column of quads at `x`, top to bottom.
+        let column = |mesh: &egui::Mesh, x: f32| -> Vec<(f32, u8)> {
+            let mut c: Vec<(f32, u8)> = mesh
+                .vertices
+                .chunks(4)
+                .filter(|q| q[0].pos.x <= x && x < q[1].pos.x)
+                .flat_map(|q| {
+                    let (top, bottom) = (q[0].pos.y, q[2].pos.y);
+                    (top as i32..bottom as i32).map(move |y| (y as f32, q[0].color.r()))
                 })
-                .count()
+                .collect();
+            c.sort_by(|a, b| a.0.total_cmp(&b.0));
+            c
         };
-        assert_eq!(count(251, 236, true), 1, "the header gradient");
-        assert_eq!(count(210, 199, false), TABLE_COLUMNS.len(), "separators");
-        assert!(
-            lines
-                .iter()
-                .any(|(p, s)| near(s.color, 171) && p[0].y == p[1].y && p[1].x - p[0].x > 100.0),
+        let header = meshes
+            .iter()
+            .filter(|m| m.calc_bounds().width() > 100.0)
+            .max_by(|a, b| a.calc_bounds().width().total_cmp(&b.calc_bounds().width()))
+            .expect("the header grid");
+        let b = header.calc_bounds();
+        let col = column(header, b.min.x + 3.0);
+        assert_eq!(col.first().map(|c| c.1), Some(251), "{col:?}");
+        assert_eq!(
+            col.last().map(|c| c.1),
+            Some(171),
             "the line below the header"
         );
-        let row = meshes
+        assert!(col.windows(2).all(|w| w[0].1 >= w[1].1), "{col:?}");
+        let rows: Vec<_> = meshes
             .iter()
-            .map(|m| ends(m))
-            .filter(|(t, b, r)| near(*t, 250) && near(*b, 233) && r.width() < 30.0)
-            .count();
-        assert_eq!(row, 1, "the row-number section");
+            .filter(|m| {
+                let r = m.calc_bounds();
+                r.width() < 30.0 && r.min.y >= b.max.y
+            })
+            .collect();
+        assert_eq!(rows.len(), 1, "the row-number section");
+        let col = column(rows[0], 3.0);
+        assert_eq!(col.first().map(|c| c.1), Some(251), "{col:?}");
+        assert_eq!(col.last().map(|c| c.1), Some(171), "{col:?}");
     }
 
     /// silx's FitWidget has no explicit size: its layout hint is the 407 px

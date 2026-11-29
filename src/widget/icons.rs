@@ -1243,11 +1243,11 @@ pub(crate) fn read_only_line_edit(ui: &mut Ui, text: &str, width: f32) -> egui::
     response
 }
 
-/// Fusion's horizontal `QHeaderView` over `header` (measured on silx's ROI and
-/// fit tables over window 239): a vertical gradient 251 to 236, a gradient
-/// separator (210 to 199) at each of `separators` (x of the section edges, the
-/// last section has none) and a darker line (171) along the bottom edge
-/// `rule`, drawn across `line` (the whole table width).
+/// Fusion's horizontal `QHeaderView` strip (`CE_HeaderSection`,
+/// `qfusionstyle.cpp:1076`), pixel for pixel: it spans `line` across and from
+/// `header`'s top to the row of `rule` (the bottom outline), and each of
+/// `separators` (the last pixel column of a section; the last section has
+/// none) carries the shadow and contrast lines.
 pub(crate) fn header_view_shapes(
     bg: Color32,
     header: Rect,
@@ -1255,48 +1255,27 @@ pub(crate) fn header_view_shapes(
     rule: f32,
     line: std::ops::Range<f32>,
 ) -> Vec<egui::Shape> {
-    let mut shapes = vec![vertical_gradient(
-        header,
-        scaled(bg, 105, 100),
-        scaled(bg, 99, 100),
-    )];
-    for &x in separators {
-        shapes.push(vertical_gradient(
-            Rect::from_min_max(pos2(x, header.min.y), pos2(x + 1.0, header.max.y)),
-            scaled(bg, 88, 100),
-            scaled(bg, 83, 100),
-        ));
-    }
-    shapes.push(egui::Shape::line_segment(
-        [pos2(line.start, rule), pos2(line.end, rule)],
-        egui::Stroke::new(1.0, scaled(bg, 100, 140)),
-    ));
-    shapes
+    // Qt's section spans the viewport; `line` (the frame) only clips it.
+    let origin = pos2(line.start.max(header.min.x).round(), header.min.y.round());
+    let right = line.end.min(header.max.x).round();
+    let width = (right - origin.x).max(1.0) as usize;
+    let height = ((rule.floor() + 1.0 - origin.y).max(1.0)) as usize;
+    let columns: Vec<usize> = separators
+        .iter()
+        .filter(|x| x.floor() >= origin.x)
+        .map(|x| (x.floor() - origin.x) as usize)
+        .collect();
+    let pixels = fusion_paint::header_grid([bg.r(), bg.g(), bg.b()], width, height, &columns);
+    vec![fusion_paint::pixel_grid_shape(origin, width, &pixels)]
 }
 
-/// A section of Fusion's vertical `QHeaderView` (a row number), measured on
-/// silx's fit table over window 239: a gradient 250 to 233 with the 171 outline
-/// along its right and bottom edges.
+/// A section of Fusion's vertical `QHeaderView` (a row number): the gradient
+/// with the outline down its right edge and along its bottom row.
 pub(crate) fn row_header_shapes(bg: Color32, section: Rect) -> Vec<egui::Shape> {
-    let outline = egui::Stroke::new(1.0, scaled(bg, 100, 140));
-    let inner = Rect::from_min_max(section.min, section.max - vec2(1.0, 1.0));
-    vec![
-        vertical_gradient(inner, scaled(bg, 250, 239), scaled(bg, 233, 239)),
-        egui::Shape::line_segment(
-            [
-                pos2(section.max.x - 0.5, section.min.y),
-                pos2(section.max.x - 0.5, section.max.y),
-            ],
-            outline,
-        ),
-        egui::Shape::line_segment(
-            [
-                pos2(section.min.x, section.max.y - 0.5),
-                pos2(section.max.x, section.max.y - 0.5),
-            ],
-            outline,
-        ),
-    ]
+    let width = section.width().round().max(1.0) as usize;
+    let height = section.height().round().max(1.0) as usize;
+    let pixels = fusion_paint::row_header_grid([bg.r(), bg.g(), bg.b()], width, height);
+    vec![fusion_paint::pixel_grid_shape(section.min, width, &pixels)]
 }
 
 /// Thickness of a Fusion scroll bar and of its end buttons.
