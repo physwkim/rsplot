@@ -1062,11 +1062,12 @@ pub struct ImageStack {
     loader: Option<Arc<dyn FrameLoader>>,
     /// Pure per-slot load bookkeeping (silx `_urlData` keys + in-flight set).
     schedule: LoadSchedule,
-    /// Sends `(slot index, loaded frame or None)` from a load thread back to the
+    /// Sends `(source, loaded frame or None)` from a load thread back to the
     /// UI thread (silx `UrlLoader.finished` → `_urlLoaded`, queued connection).
-    load_tx: Sender<(usize, Option<Frame>)>,
+    /// Keyed by source, not slot: a removal shifts the slots under a load.
+    load_tx: Sender<(String, Option<Frame>)>,
     /// Receives load results, drained each frame in [`Self::ui`].
-    load_rx: Receiver<(usize, Option<Frame>)>,
+    load_rx: Receiver<(String, Option<Frame>)>,
     cache: FrameCache,
     /// Slot last announced through [`StackEvent::CurrentUrlChanged`].
     announced: Option<usize>,
@@ -1224,6 +1225,7 @@ impl ImageStack {
     /// then re-add). Leaves the lazy-loading mode: any source list and pending
     /// load state are cleared, so these resident frames are shown as-is.
     pub fn set_frames(&mut self, frames: Vec<Option<Frame>>) {
+        self.forget_loads();
         self.nav.set_frames(frames);
         self.sources.clear();
         self.schedule.reset(0);
@@ -1232,6 +1234,12 @@ impl ImageStack {
         self.image_handle = None;
         self.plot.clear_images();
         self.note_current();
+    }
+
+    /// Drop the results of the running loads (silx `_freeLoadingThreads`): they
+    /// belong to the sources being replaced.
+    fn forget_loads(&mut self) {
+        (self.load_tx, self.load_rx) = std::sync::mpsc::channel();
     }
 
     /// Set the loader used to turn a source string into a [`Frame`] off the UI
@@ -1252,6 +1260,7 @@ impl ImageStack {
         let len = sources.len();
         // Every slot empty -> the existing None-slot waiting-overlay path covers
         // "not yet loaded"; a completed load fills the slot in place.
+        self.forget_loads();
         self.nav.set_frames(vec![None; len]);
         self.sources = sources;
         self.schedule.reset(len);
@@ -1446,29 +1455,33 @@ impl ImageStack {
         prefetch_candidates(self.nav.current, self.nav.len(), self.n_prefetch)
     }
 
-    /// Move every completed background load into its slot and update its load
-    /// state (silx `_urlLoaded`): a `Some` frame becomes resident and, if it is
-    /// the current slot, marks the display dirty; a `None` marks the slot failed
-    /// (terminal, not retried).
+    /// Move every completed background load into the slots of its source and
+    /// update their load state (silx `_urlLoaded`): a `Some` frame becomes
+    /// resident and, in the current slot, marks the display dirty; a `None`
+    /// marks the slot failed (terminal, not retried). The result of a removed
+    /// source is dropped.
     fn drain_loaded(&mut self) {
-        while let Ok((index, frame)) = self.load_rx.try_recv() {
-            match frame {
-                Some(frame) => {
-                    if let Some(slot) = self.nav.frames.get_mut(index) {
-                        *slot = Some(frame);
+        while let Ok((source, frame)) = self.load_rx.try_recv() {
+            let slots: Vec<usize> = (0..self.sources.len())
+                .filter(|&i| self.sources[i] == source)
+                .collect();
+            if slots.is_empty() {
+                continue;
+            }
+            for index in slots {
+                match &frame {
+                    Some(frame) => {
+                        self.nav.frames[index] = Some(frame.clone());
                         self.schedule.mark_loaded(index);
                         self.cache.touch(index);
                         if index == self.nav.current {
                             self.nav.dirty = true;
                         }
                     }
+                    None => self.schedule.mark_failed(index),
                 }
-                None => self.schedule.mark_failed(index),
             }
-            if index < self.sources.len() {
-                self.events
-                    .push(StackEvent::Loaded(self.sources[index].clone()));
-            }
+            self.events.push(StackEvent::Loaded(source));
         }
         self.evict_frames();
     }
@@ -1495,7 +1508,7 @@ impl ImageStack {
             // QThread (`_loadingThreads`), freed implicitly on drop here.
             std::thread::spawn(move || {
                 let frame = loader.load(&source);
-                let _ = tx.send((index, frame));
+                let _ = tx.send((source, frame));
                 ctx.request_repaint();
             });
         }

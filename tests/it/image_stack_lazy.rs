@@ -10,6 +10,7 @@
 //! through egui_kittest.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -89,6 +90,31 @@ fn release(gate: &Arc<(Mutex<bool>, Condvar)>) {
     cv.notify_all();
 }
 
+/// A loader that blocks each source until the test releases that source.
+#[derive(Clone, Default)]
+struct PerSourceLoader {
+    released: Arc<(Mutex<HashSet<String>>, Condvar)>,
+}
+
+impl PerSourceLoader {
+    fn release(&self, source: &str) {
+        let (lock, cv) = &*self.released;
+        lock.lock().unwrap().insert(source.to_string());
+        cv.notify_all();
+    }
+}
+
+impl FrameLoader for PerSourceLoader {
+    fn load(&self, source: &str) -> Option<Frame> {
+        let (lock, cv) = &*self.released;
+        let mut released = lock.lock().unwrap();
+        while !released.contains(source) {
+            released = cv.wait(released).unwrap();
+        }
+        synth_frame(source)
+    }
+}
+
 /// Build a harness over an `ImageStack` with `loader` installed and `sources`
 /// set.
 fn harness_lazy(
@@ -123,7 +149,16 @@ fn step_until(
     app: &RefCell<ImageStack>,
     pred: impl Fn(&ImageStack) -> bool,
 ) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    step_until_within(harness, app, Duration::from_secs(5), pred)
+}
+
+fn step_until_within(
+    harness: &mut Harness<'static>,
+    app: &RefCell<ImageStack>,
+    timeout: Duration,
+    pred: impl Fn(&ImageStack) -> bool,
+) -> bool {
+    let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         harness.step();
         if pred(&app.borrow()) {
@@ -325,6 +360,49 @@ fn enabling_auto_reset_zoom_resets_the_view_at_once() {
 
     app.borrow_mut().set_auto_reset_zoom(true);
     assert_square_view(0.0, 8.0);
+}
+
+/// silx `reset` blocks the signals of the running loaders (`_freeLoadingThreads`).
+#[test]
+fn a_load_of_replaced_sources_is_dropped() {
+    let loader = PerSourceLoader::default();
+    let (app, mut harness) = harness_lazy(Arc::new(loader.clone()), vec!["4x4".to_string()]);
+    harness.step();
+    app.borrow_mut().set_sources(vec!["6x6".to_string()]);
+    harness.step();
+    app.borrow_mut().drain_events();
+
+    loader.release("4x4");
+    assert!(
+        !step_until_within(&mut harness, &app, Duration::from_millis(300), |s| s
+            .current_is_displayable()),
+        "the old source's frame landed in the new stack"
+    );
+    assert_eq!(app.borrow_mut().drain_events(), []);
+    loader.release("6x6");
+    assert!(step_until(&mut harness, &app, |s| s.current_is_displayable()));
+    assert_eq!(app.borrow().frame_label(0), "6x6");
+}
+
+/// silx `_urlLoaded` files a result under its url, not under a position.
+#[test]
+fn a_load_follows_its_source_across_a_removal() {
+    let loader = PerSourceLoader::default();
+    let (app, mut harness) = harness_lazy(
+        Arc::new(loader.clone()),
+        vec!["4x4".to_string(), "6x6".to_string()],
+    );
+    harness.step();
+    app.borrow_mut().remove_source(0);
+    harness.step();
+
+    loader.release("6x6");
+    assert!(
+        step_until(&mut harness, &app, |s| s.current_is_displayable()),
+        "the remaining source's load was lost"
+    );
+    assert_eq!(app.borrow().frame_label(0), "6x6");
+    loader.release("4x4");
 }
 
 /// silx `ImageStack` docks the URL table on the right and the slider at the
