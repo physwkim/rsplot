@@ -44,7 +44,7 @@ use crate::widget::complex_image_view::{
 use crate::widget::fusion_slider::FusionSlider;
 use crate::widget::icons;
 use crate::widget::interaction::{DrawEvent, DrawMode, DrawParams, MouseButton, RoiDrawKind};
-use crate::widget::plot_widget::{PlotInteractionMode, PlotResponse, PlotView};
+use crate::widget::plot_widget::{PlotInteractionMode, PlotResponse, PlotView, mode_hovers_items};
 use crate::widget::position_info::{
     SNAP_THRESHOLD_DIST, Snap, SnapItem, SnapItemKind, SnappingMode, pick_filled_histogram,
     snapping_candidates,
@@ -5173,7 +5173,8 @@ impl PlotWidget {
     /// [`PlotEvent`]s (silx `curveClicked`/`imageClicked`/`markerClicked` and the
     /// hover signal). A primary-button click on an item queues the
     /// matching click event; a bare hover (no button held) over a marker queues
-    /// [`PlotEvent::ItemHovered`] (silx announces markers only). The pointer
+    /// [`PlotEvent::ItemHovered`] (silx announces markers only, and none in a
+    /// draw mode). The pointer
     /// pixel is already gated to the data area by `detect_pointer_event`.
     fn emit_item_pointer_events(&mut self, response: &PlotResponse) {
         use crate::widget::interaction::PlotPointerEvent;
@@ -5211,7 +5212,7 @@ impl PlotWidget {
                 button: None,
                 data,
                 pixel,
-            } => {
+            } if mode_hovers_items(response.interaction_mode) => {
                 let pos = egui::pos2(pixel.0, pixel.1);
                 if let Some(handle) = self.marker_at(pos)
                     && let Some(kind) = self.item_kind(handle)

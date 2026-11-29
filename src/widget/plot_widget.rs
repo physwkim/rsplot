@@ -1481,6 +1481,14 @@ fn mode_clicks(mode: PlotInteractionMode) -> bool {
     )
 }
 
+/// Whether a bare move in `mode` announces the marker under it: the modes that
+/// click, plus point and cross ROI creation, which silx runs in select mode
+/// (`tools/roi.py` `_restart`).
+pub(crate) fn mode_hovers_items(mode: PlotInteractionMode) -> bool {
+    use interaction::RoiDrawKind::{Cross, Point};
+    mode_clicks(mode) || matches!(mode, PlotInteractionMode::RoiCreate(Point | Cross))
+}
+
 /// Whether `mode` allows the highest-precedence marker drag (and the marker
 /// hover cursor) to consume the primary drag. Every mode except
 /// [`PlotInteractionMode::MaskDraw`] and [`PlotInteractionMode::RoiCreate`] does;
