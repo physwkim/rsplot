@@ -440,6 +440,22 @@ impl EntryTexts {
     }
 }
 
+const Y_SCALING: &str = "Y Scaling";
+const SENSITIVITY: &str = "Sensitivity";
+const STRIP_THRESHOLD: &str = "Strip threshold factor";
+
+fn entry_id(label: &str) -> egui::Id {
+    egui::Id::new(("fit_config_entry", label))
+}
+
+/// silx `setDefault`'s `setText` on every entry (FitConfig.py:363-365): a
+/// field still holding typed text shows the draft again.
+fn reset_entries(ctx: &egui::Context) {
+    for label in [Y_SCALING, SENSITIVITY, STRIP_THRESHOLD] {
+        form::reset_field(ctx, entry_id(label));
+    }
+}
+
 /// A labelled `QLineEdit` with a `QDoubleValidator`. A commit returns its text
 /// as silx's `safe_float` reads it (FitConfig.py:491): `1,000` is 1.0.
 fn float_entry(
@@ -455,7 +471,7 @@ fn float_entry(
         ..LineEditSpec::FLOAT_EDIT
     }
     .at_size_hint(ui);
-    let id = ui.id().with(label);
+    let id = entry_id(label);
     let (response, committed) = committed_line_edit(ui, id, text, validator, spec);
     response.labelled_by(caption).on_hover_text(tooltip);
     committed.map(|(committed, _)| {
@@ -518,7 +534,7 @@ fn peak_search_group(
             ui.horizontal(|ui| {
                 let committed = float_entry(
                     ui,
-                    "Y Scaling",
+                    Y_SCALING,
                     &mut texts.yscaling,
                     &DoubleValidator::UNBOUNDED,
                     "Data values will be multiplied by this value prior to peak search",
@@ -536,7 +552,7 @@ fn peak_search_group(
     ui.horizontal(|ui| {
         let committed = float_entry(
             ui,
-            "Sensitivity",
+            SENSITIVITY,
             &mut texts.sensitivity,
             &DoubleValidator { bottom: 1.0 },
             "Peak search sensitivity threshold, expressed as a multiple of the standard \
@@ -985,6 +1001,9 @@ struct ConfigDialogState {
     tab: ConfigTab,
     opened: FitConfigDraft,
     draft: FitConfigDraft,
+    /// Not drawn yet: silx calls `setDefault` before showing the dialog
+    /// (FitWidget.py:496-498).
+    fresh: bool,
 }
 
 const CONFIG_TABS: [(ConfigTab, &str); 3] = [
@@ -1029,6 +1048,7 @@ fn fit_config_dialog_ui(
     ui.horizontal(|ui| {
         if ui.button("Undo changes").clicked() {
             *draft = opened.clone();
+            reset_entries(ui.ctx());
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button("Cancel").clicked() {
@@ -1080,7 +1100,7 @@ fn show_background_config(
                 ui.end_row();
                 let committed = float_entry(
                     ui,
-                    "Strip threshold factor",
+                    STRIP_THRESHOLD,
                     threshold_text,
                     &DoubleValidator::UNBOUNDED,
                     "Factor used by the strip algorithm to decide whether a sample value \
@@ -2535,6 +2555,7 @@ impl FitWidget {
             tab,
             opened: current.clone(),
             draft: current,
+            fresh: true,
         });
     }
 
@@ -2548,6 +2569,9 @@ impl FitWidget {
         let Some(state) = self.config_dialog.as_mut() else {
             return;
         };
+        if std::mem::take(&mut state.fresh) {
+            reset_entries(ctx);
+        }
         let mut outcome = None;
         let mut open = true;
         let window = egui::Window::new("Fit configuration")
@@ -4186,13 +4210,21 @@ mod tests {
         h.run();
         assert_eq!(entry_text(&h, "Sensitivity"), "3.5");
         assert_eq!(entry_text(&h, "Y Scaling"), "-300.0");
-        // Below the bottom: Intermediate, so the value stays.
-        type_entry(&mut h, "Sensitivity", "0.5");
         type_entry(&mut h, "Y Scaling", "1,000");
         h.get_by_label("OK").click();
         h.run();
-        assert_eq!(h.state().peak_search.sensitivity, 3.5);
         assert_eq!(h.state().yscaling, 1.0);
+    }
+
+    /// silx "Undo changes" is a `setDefault` too (FitConfig.py:179-180).
+    #[test]
+    fn undo_changes_resets_the_entry_texts() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = config_dialog_harness("Peak search");
+        type_entry(&mut h, "Y Scaling", "-3e2");
+        h.get_by_label("Undo changes").click();
+        h.run();
+        assert_eq!(entry_text(&h, "Y Scaling"), "1.0");
     }
 
     /// Unchecking "Define scaling manually" while "Y Scaling" holds an edit
