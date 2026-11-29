@@ -78,6 +78,10 @@ const MIN_ITEM_SIZE: f32 = 16.0;
 const RESIZE_HANDLE: f32 = 40.0;
 /// A4 portrait at 96 dpi — the default page (silx uses the live `QPrinter` page).
 const DEFAULT_PAGE: Vec2 = vec2(794.0, 1123.0);
+/// The area silx `_updatePrinter` fits the page in: the viewport of a
+/// `QGraphicsView` not laid out yet (640x480 less its frame and scroll bar
+/// reserve, 624x464), less `fitInView`'s 2 px margin on each side.
+const FIT_AREA: Vec2 = vec2(620.0, 460.0);
 
 /// Resize `rect` by a bottom-right-handle drag of `delta` (page units), keeping
 /// the top-left corner fixed. Faithful to silx `_GraphicsResizeRectItem`: with
@@ -102,6 +106,11 @@ pub fn resize_item_rect(rect: Rect, delta: Vec2, keep_ratio: bool) -> Rect {
         (w + delta.x, h + delta.y)
     };
     Rect::from_min_size(rect.min, vec2(nw.max(MIN_ITEM_SIZE), nh.max(MIN_ITEM_SIZE)))
+}
+
+/// silx `fitInView(page, KeepAspectRatio)` in [`FIT_AREA`].
+fn fit_scale(page: Vec2) -> f32 {
+    (FIT_AREA / page).min_elem()
 }
 
 /// `geometry`'s view box on `page` for an image of pixel size `img`.
@@ -288,10 +297,10 @@ impl PrintPreview {
             items: Vec::new(),
             selected: None,
             hovered_handle: None,
-            view_scale: 0.5,
+            view_scale: fit_scale(DEFAULT_PAGE),
             open: false,
             last_shown_pass: None,
-            win: DetachedWindow::new(egui::Id::new("rsplot_print_preview"), vec2(480.0, 640.0)),
+            win: DetachedWindow::new(egui::Id::new("rsplot_print_preview"), vec2(560.0, 500.0)),
             drag: None,
             to_be_cleared: false,
         }
@@ -299,14 +308,15 @@ impl PrintPreview {
 
     /// Use a custom page size in pixels (default A4 portrait @96 dpi).
     pub fn with_page_size(mut self, width: u32, height: u32) -> Self {
-        self.page_size = vec2(width.max(1) as f32, height.max(1) as f32);
+        self.set_page_size(width, height);
         self
     }
 
     /// Change the page (silx `_updatePrinter` after a printer setup); placed
-    /// items keep their rectangles.
+    /// items keep their rectangles and the view is fitted to the new page.
     pub fn set_page_size(&mut self, width: u32, height: u32) {
         self.page_size = vec2(width.max(1) as f32, height.max(1) as f32);
+        self.view_scale = fit_scale(self.page_size);
     }
 
     /// Whether the window is currently open.
@@ -1126,6 +1136,23 @@ mod tests {
         let w = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
         let h = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
         assert_eq!((w, h), (16, 24));
+    }
+
+    /// silx `_updatePrinter` fits the page in the `QGraphicsView` it has just
+    /// made, still 640x480: a 624x464 viewport less `fitInView`'s 2 px
+    /// margin. Offscreen silx at A4: scale 0.40998 for a 793x1122 page.
+    #[test]
+    fn a_new_page_is_fitted_as_silx_fit_in_view() {
+        let mut pv = PrintPreview::new().with_page_size(793, 1122);
+        assert!(
+            (pv.view_scale - 0.409_982).abs() < 1e-5,
+            "{}",
+            pv.view_scale
+        );
+        pv.zoom_in();
+        pv.set_page_size(1122, 793);
+        assert!((pv.view_scale - 620.0 / 1122.0).abs() < 1e-5);
+        assert_eq!(PrintPreview::new().view_scale, 460.0 / 1123.0);
     }
 
     #[test]
