@@ -13930,9 +13930,8 @@ impl Plot2D {
                 let last = self.inner.rois().len().saturating_sub(1);
                 self.inner.remove_roi(last);
             }
-            let mut dialog = std::mem::take(&mut self.colormap_dialog);
-            dialog.finish_selection(self, (x, x + width, y, y + height));
-            self.colormap_dialog = dialog;
+            self.colormap_dialog
+                .finish_selection((x, x + width, y, y + height));
             if let Some(prev) = self.selection_prev_mode.take() {
                 self.inner.set_interaction_mode(prev);
             }

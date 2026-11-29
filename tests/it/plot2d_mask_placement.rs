@@ -16,6 +16,15 @@ use rsplot::{Colormap, ColormapName, ImageSpec, Plot2D, YAxis};
 const W: usize = 10;
 
 fn shown() -> (Rc<RefCell<Plot2D>>, Harness<'static>) {
+    shown_by(500.0, |p, ui| {
+        p.show(ui);
+    })
+}
+
+fn shown_by(
+    width: f32,
+    show: fn(&mut Plot2D, &mut egui::Ui),
+) -> (Rc<RefCell<Plot2D>>, Harness<'static>) {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let mut plot = Plot2D::new(&rs, 0);
@@ -36,11 +45,11 @@ fn shown() -> (Rc<RefCell<Plot2D>>, Harness<'static>) {
     let app = Rc::new(RefCell::new(plot));
     let app_ui = app.clone();
     let mut harness = Harness::builder()
-        .with_size(egui::vec2(500.0, 400.0))
+        .with_size(egui::vec2(width, 400.0))
         .with_pixels_per_point(1.0)
         .renderer(WgpuTestRenderer::from_render_state(rs))
         .build_ui(move |ui| {
-            app_ui.borrow_mut().show(ui);
+            show(&mut app_ui.borrow_mut(), ui);
         });
     harness.step();
     harness.step();
@@ -83,11 +92,17 @@ fn pencil_stroke_lands_on_the_pixel_under_the_cursor() {
 
 #[test]
 fn selection_button_rectangle_rescales_the_colormap_to_the_drawn_area() {
-    let (app, mut h) = shown();
+    // The toolbar host draws the dialog; wide enough to leave the area free.
+    let (app, mut h) = shown_by(1600.0, |p, ui| {
+        p.show_with_toolbar(ui);
+    });
     {
         let mut p = app.borrow_mut();
-        p.colormap_dialog_mut().selecting = true;
+        p.set_colormap_dialog_open(true);
     }
+    h.step();
+    h.step();
+    app.borrow_mut().colormap_dialog_mut().selecting = true;
     h.step();
     // Rectangle over columns 2..4 and rows 1..3 of the image.
     let a = px(&app.borrow(), 104.5, 203.5);
@@ -116,4 +131,7 @@ fn selection_button_rectangle_rescales_the_colormap_to_the_drawn_area() {
         (p.colormap_dialog().vmin, p.colormap_dialog().vmax),
         (12.0, 34.0)
     );
+    // silx `__roiFinalized` sets the colormap's range: the image recolours.
+    let shown = p.colorbar_colormap().expect("image colormap");
+    assert_eq!((shown.vmin, shown.vmax), (12.0, 34.0));
 }

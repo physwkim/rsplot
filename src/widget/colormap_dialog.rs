@@ -158,6 +158,8 @@ pub struct ColormapDialog {
     /// "Selection" toggled on: the next rectangle drawn on the plot is passed
     /// to [`Self::finish_selection`] (silx `_roiForColormapManager`).
     pub selecting: bool,
+    /// The finished selection rectangle, applied by the next [`Self::ui`].
+    selection: Option<(f64, f64, f64, f64)>,
     /// The saturation slider's value while it is held (silx tracking off:
     /// the colormap changes on release).
     saturation_drag: Option<u8>,
@@ -438,6 +440,7 @@ impl Default for ColormapDialog {
             stored: None,
             image_geometry: ImageGeometry::default(),
             selecting: false,
+            selection: None,
             saturation_drag: None,
             dragging: None,
             histogram_plot: {
@@ -564,10 +567,11 @@ impl ColormapDialog {
         true
     }
 
-    /// Finish the "Selection" button: scale to the drawn rectangle and untoggle.
-    pub fn finish_selection(&mut self, plot: &Plot2D, bounds: (f64, f64, f64, f64)) -> bool {
+    /// Finish the "Selection" button: untoggle; the next [`Self::ui`] scales
+    /// its source to the drawn rectangle and writes the colormap back.
+    pub fn finish_selection(&mut self, bounds: (f64, f64, f64, f64)) {
         self.selecting = false;
-        self.scale_to_bounds(plot, bounds)
+        self.selection = Some(bounds);
     }
 
     /// The "Autoscale" button (silx `_AutoScaleButton`): both bounds
@@ -815,6 +819,7 @@ impl ColormapDialog {
     ) -> bool {
         if !self.open {
             self.was_open = false;
+            self.selection = None;
             return false;
         }
         let pos = self.win.position(ctx);
@@ -1339,7 +1344,8 @@ impl ColormapDialog {
             });
         });
 
-        if scale_visible && let Some(bounds) = source.visible_bounds {
+        let visible = source.visible_bounds.filter(|_| scale_visible);
+        if let Some(bounds) = self.selection.take().or(visible) {
             changed |= self.scale_to_source_bounds(source, bounds);
         }
 
