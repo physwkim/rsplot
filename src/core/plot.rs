@@ -674,7 +674,7 @@ pub struct Plot {
     /// layer holds no items, so this is `None` until populated.
     data_range: Option<DataRange>,
     /// See [`Self::set_log_data_range`].
-    log_data_range: Option<DataRange>,
+    log_data_range: Option<(DataRange, DataRange)>,
     /// Per-side data margins applied around the visible data on reset-zoom
     /// (silx `setDataMargins`). Zero by default.
     data_margins: DataMargins,
@@ -1116,10 +1116,11 @@ impl Plot {
         self.data_range = Some(range);
     }
 
-    /// Store the data bounds of the points a log axis can show: `x` filtered
-    /// for a log X axis, `y` for a log Y one. A scale switch refits from them.
-    pub fn set_log_data_range(&mut self, range: DataRange) {
-        self.log_data_range = Some(range);
+    /// Store the data bounds of the points a log axis can show, which a scale
+    /// switch refits from: `alone.x` filtered for a log X axis and `alone.y`
+    /// for a log Y one, `both` for the two together.
+    pub fn set_log_data_range(&mut self, alone: DataRange, both: DataRange) {
+        self.log_data_range = Some((alone, both));
     }
 
     /// Set the X axis scale. A switch to log with a lower limit `<= 0` refits
@@ -1132,7 +1133,7 @@ impl Plot {
         self.x_scale = scale;
         let (x0, x1, y0, y1) = self.limits;
         if scale == Scale::Log10 && x0 <= 0.0 {
-            let (lo, hi) = self.log_refit(x1, |r| r.x);
+            let (lo, hi) = self.log_refit(x1, self.y_scale, |r| r.x);
             let x = clamp_axis_limits(lo, hi, true);
             self.set_view((x.0, x.1, y0, y1), self.y2, Some(KeepDim::X));
         }
@@ -1147,7 +1148,7 @@ impl Plot {
         self.y_scale = scale;
         let (x0, x1, y0, y1) = self.limits;
         if scale == Scale::Log10 && y0 <= 0.0 {
-            let (lo, hi) = self.log_refit(y1, |r| r.y);
+            let (lo, hi) = self.log_refit(y1, self.x_scale, |r| r.y);
             let y = clamp_axis_limits(lo, hi, true);
             self.set_view((x0, x1, y.0, y.1), self.y2, Some(KeepDim::Y));
         }
@@ -1155,9 +1156,14 @@ impl Plot {
 
     /// The range a log axis with upper limit `vmax` refits to. Without
     /// [`Self::set_log_data_range`], [`Self::data_range`] serves if positive.
-    fn log_refit(&self, vmax: f64, axis: fn(DataRange) -> Option<(f64, f64)>) -> (f64, f64) {
+    fn log_refit(
+        &self,
+        vmax: f64,
+        other: Scale,
+        axis: fn(DataRange) -> Option<(f64, f64)>,
+    ) -> (f64, f64) {
         let positive = match self.log_data_range {
-            Some(range) => axis(range),
+            Some((alone, both)) => axis(if other == Scale::Log10 { both } else { alone }),
             None => axis(self.data_range()).filter(|&(lo, _)| lo > 0.0),
         };
         match positive {

@@ -703,11 +703,12 @@ mod tests {
     fn a_synced_log_scale_refits_to_the_followers_positive_data() {
         let mut a = plot_with_limits(1.0, 10.0, 1.0, 10.0);
         let mut b = plot_with_limits(-5.0, 50.0, -2.0, 8.0);
-        b.set_log_data_range(DataRange {
+        let data = DataRange {
             x: Some((0.5, 40.0)),
             y: Some((9.0, 90.0)),
             y2: None,
-        });
+        };
+        b.set_log_data_range(data, data);
         let mut sync = SyncAxes::new().with_sync_limits(false);
         sync.sync(&mut [&mut a, &mut b]).unwrap();
         a.x_scale = Scale::Log10;

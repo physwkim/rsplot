@@ -99,6 +99,7 @@ mod limits_history_lifecycle;
 mod limits_margins;
 mod limits_toolbar_commit;
 mod log_aspect_toggle;
+mod log_data_range;
 mod log_reset_zoom;
 mod marker_coverage_caret_heart_render;
 mod marker_coverage_fill_render;

@@ -2707,6 +2707,51 @@ fn log_filtered_curve_range(
     range
 }
 
+/// An item's ranges over the points a log scale can show: `x` with a log X
+/// axis alone, `y` with a log Y one alone, `both_*` with both. Independent of
+/// the plot's current scales.
+#[derive(Clone, Copy, Debug, Default)]
+struct LogRanges {
+    x: Option<(f64, f64)>,
+    y: Option<(f64, f64)>,
+    both_x: Option<(f64, f64)>,
+    both_y: Option<(f64, f64)>,
+}
+
+impl LogRanges {
+    fn of_record(record: &ItemRecord) -> Self {
+        if let Some(invisible) = &record.invisible {
+            let range = |b: Option<Bounds1D>| b.map(|b| (b.min, b.max));
+            let both = invisible.data_bounds(true, true);
+            return Self {
+                x: range(invisible.data_bounds(true, false).x),
+                y: range(invisible.data_bounds(false, true).y_left),
+                both_x: range(both.x),
+                both_y: range(both.y_left),
+            };
+        }
+        Self {
+            x: record_log_range(record, true, false, true),
+            y: record_log_range(record, false, true, false),
+            both_x: record_log_range(record, true, true, true),
+            both_y: record_log_range(record, true, true, false),
+        }
+    }
+
+    fn include(&mut self, other: Self) {
+        let join = |a: &mut Option<(f64, f64)>, b: Option<(f64, f64)>| {
+            *a = match (*a, b) {
+                (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
+                (a, b) => a.or(b),
+            };
+        };
+        join(&mut self.x, other.x);
+        join(&mut self.y, other.y);
+        join(&mut self.both_x, other.both_x);
+        join(&mut self.both_y, other.both_y);
+    }
+}
+
 /// One record's contribution to the data range under log axes, mirroring the
 /// range silx recomputes after a log toggle (`_internalSetScale` invalidates
 /// the data range; items re-derive bounds against the new scales): when no
@@ -3619,6 +3664,9 @@ impl RgbaImageState {
 
 #[derive(Clone, Debug)]
 struct ItemRecord {
+    /// [`LogRanges::of_record`], emptied by every write of `bounds` or `data`:
+    /// it scans the points of an item that reaches zero.
+    log_ranges: std::cell::OnceCell<LogRanges>,
     handle: ItemHandle,
     kind: PlotItemKind,
     bounds: DataBounds,
@@ -5377,6 +5425,7 @@ impl PlotWidget {
     ) {
         let legend = self.default_legend(kind);
         self.item_records.push(ItemRecord {
+            log_ranges: Default::default(),
             handle,
             kind,
             bounds,
@@ -5419,6 +5468,7 @@ impl PlotWidget {
         {
             record.kind = kind;
             record.bounds = bounds;
+            record.log_ranges.take();
             record.stats = stats;
             // `data` is set by the typed entry points after this call; an
             // untyped update (e.g. via update_item_record from a path with no
@@ -5427,6 +5477,7 @@ impl PlotWidget {
         } else {
             let legend = self.default_legend(kind);
             self.item_records.push(ItemRecord {
+                log_ranges: Default::default(),
                 handle,
                 kind,
                 bounds,
@@ -5457,6 +5508,7 @@ impl PlotWidget {
 
     fn recompute_data_bounds(&mut self) {
         let mut bounds = DataBounds::default();
+        let mut logs = LogRanges::default();
         let y_log = self.is_y_logarithmic();
         let x_log = self.is_x_logarithmic();
         for record in &self.item_records {
@@ -5464,6 +5516,11 @@ impl PlotWidget {
             if !self.backend.is_item_visible(record.handle) {
                 continue;
             }
+            logs.include(
+                *record
+                    .log_ranges
+                    .get_or_init(|| LogRanges::of_record(record)),
+            );
             if let Some(invisible) = &record.invisible {
                 bounds.include_bounds(&invisible.data_bounds(x_log, y_log));
                 continue;
@@ -5487,6 +5544,10 @@ impl PlotWidget {
         self.backend
             .plot_mut()
             .set_data_range(raw_data_range_from_bounds(&self.data_bounds));
+        let range = |x, y| DataRange { x, y, y2: None };
+        self.backend
+            .plot_mut()
+            .set_log_data_range(range(logs.x, logs.y), range(logs.both_x, logs.both_y));
     }
 
     /// silx removes an item between `sigItemAboutToBeRemoved` and
@@ -5578,8 +5639,10 @@ impl PlotWidget {
         let revision = self.data_revisions;
         if let Some(record) = self.item_record_mut(handle) {
             record.data = data;
+            record.log_ranges.take();
             record.data_revision = revision;
         }
+        self.recompute_data_bounds();
     }
 
     /// A number that changes every time the item's retained data is written,
@@ -7095,6 +7158,7 @@ impl PlotWidget {
             return;
         };
         record.bounds = xy_bounds(x, y, YAxis::Left);
+        record.log_ranges.take();
         self.recompute_data_bounds();
         self.apply_auto_limits();
     }
