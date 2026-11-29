@@ -486,7 +486,8 @@ fn galley_baseline(galley: &egui::Galley, fallback: f32) -> f32 {
 
 /// Qt's item view text in a cell's display rect `display`, as
 /// `QCommonStyle` draws it: one line an `ITEM_TEXT_MARGIN` in from either
-/// side, elided on the right, centred vertically as a `QFontMetrics` height
+/// side, word-wrapped as QTableView's wordWrap does and ended with "…" when
+/// more follows, centred vertically as a `QFontMetrics` height
 /// line with its baseline the font ascent below the line's top. `selected`
 /// fills the rect with the selection colour.
 fn item_text(
@@ -504,8 +505,12 @@ fn item_text(
     };
     let font_id = egui::TextStyle::Body.resolve(ui.style());
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font_id.clone(), color);
-    job.wrap =
-        egui::text::TextWrapping::truncate_at_width(display.width() - 2.0 * ITEM_TEXT_MARGIN);
+    job.wrap = egui::text::TextWrapping {
+        max_width: display.width() - 2.0 * ITEM_TEXT_MARGIN,
+        max_rows: 1,
+        break_anywhere: false,
+        overflow_character: Some('…'),
+    };
     let galley = ui.painter().layout_job(job);
     let response = ui.allocate_rect(display, sense);
     response.widget_info(|| {
@@ -2449,6 +2454,31 @@ mod tests {
                 assert_eq!(baseline, expected, "{needle} {font:?}");
             }
         }
+    }
+
+    /// QTableView's wordWrap is on by default, so Qt wraps item text at word
+    /// boundaries and, with no room in the cell for a second line, ends the
+    /// first line with "…" (silx: 'Origin: …' in the 59 px Coordinates text).
+    #[test]
+    fn item_text_elides_at_a_word_boundary() {
+        let shapes = table_shapes_of(320.0, 1, &egui::Context::default());
+        let shown = shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Text(t) if t.galley.text().starts_with("Origin") => Some(
+                    t.galley
+                        .rows
+                        .iter()
+                        .flat_map(|row| row.row.glyphs.iter().map(|g| g.chr))
+                        .collect::<String>(),
+                ),
+                _ => None,
+            })
+            .expect("coordinates text");
+        let kept = shown
+            .strip_suffix('…')
+            .unwrap_or_else(|| panic!("{shown:?} is not elided"));
+        assert!(kept.ends_with(' '), "{shown:?}");
     }
 
     #[test]
