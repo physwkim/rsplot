@@ -339,7 +339,7 @@ impl SceneWindow {
             .collapsible(false)
             .resizable(false)
             .show(ui.ctx(), |ui| {
-                ui.add(egui::ProgressBar::new(written as f32 / total as f32));
+                video_progress_bar(ui, written, total);
                 abort = ui.button("Abort").clicked();
             });
         if abort {
@@ -509,6 +509,48 @@ impl SceneWindow {
     }
 }
 
+/// The `QProgressBar` of silx's `_video360` dialog (plot3d/actions/io.py:304-307)
+/// at `value` of `maximum`: Fusion's groove and contents under the "%p%" label,
+/// which `CE_ProgressBarLabel` draws in Text right of the bar's end and in
+/// HighlightedText left of it (qfusionstyle.cpp:1259-1304). The dialog's 200 px
+/// `adjustedSize` floor (qwidget.cpp:8767-8768) less its 11 px margins makes it
+/// 178 px wide; `sizeHint` makes it `fm.height() + 8` high (qprogressbar.cpp:403).
+fn video_progress_bar(ui: &mut Ui, value: usize, maximum: usize) -> Response {
+    let font = crate::widget::form::body_text_font(ui);
+    let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(178.0, font_height + 8.0), egui::Sense::hover());
+    let (value, maximum) = (value as i64, maximum as i64);
+    let visuals = ui.visuals();
+    let palette = [
+        visuals.panel_fill,
+        visuals.extreme_bg_color,
+        visuals.selection.bg_fill,
+    ];
+    let colors = [visuals.text_color(), visuals.selection.stroke.color];
+    ui.painter()
+        .add(crate::widget::icons::fusion_paint::progress_bar(
+            rect, palette, value, maximum,
+        ));
+    let total = maximum.max(1);
+    let text = format!("{}%", (value as f64 * 100.0 / total as f64) as i64);
+    let split = rect.min.x + (value * rect.width() as i64 / total) as f32;
+    let top = rect.top()
+        + ((rect.height() - font_height) / 2.0).round()
+        + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+    for (clip, color) in [
+        (rect.with_min_x(split), colors[0]),
+        (rect.with_max_x(split), colors[1]),
+    ] {
+        let (x, galley) =
+            crate::widget::icons::centred_line(ui.ctx(), rect.x_range(), &text, &font, color);
+        ui.painter()
+            .with_clip_rect(clip)
+            .galley(egui::pos2(x, top), galley, color);
+    }
+    response
+}
+
 /// Whether `events` hold the platform Copy shortcut (silx `CopyAction`'s
 /// `QKeySequence.Copy`): egui turns Ctrl/Cmd+C into [`egui::Event::Copy`], and
 /// a backend that does not still delivers the key press.
@@ -542,6 +584,56 @@ fn log_failure(action: &str, result: Result<(), SaveError>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `QWidget::grab` of silx's `_video360` dialog, Fusion offscreen at Noto
+    /// Sans 9 pt: the bar 178 x 25, its "33%" at 12 of 36 on the baseline 17
+    /// px down, white left of column 59 where the bar ends and black right.
+    #[test]
+    fn the_video_progress_bar_is_silx_s_fusion_bar() {
+        use crate::widget::mask_tools::panel_hint_tests::{set_body_pt, with_noto};
+        let out = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
+        let o = out.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(220.0, 60.0))
+            .build_ui(move |ui| {
+                ui.ctx()
+                    .set_visuals(crate::widget::palette::fusion_visuals());
+                o.set(video_progress_bar(ui, 12, 36).rect);
+            });
+        if with_noto(&h.ctx).is_none() {
+            return;
+        }
+        set_body_pt(&h.ctx, 9.0);
+        h.run();
+        let rect = out.get();
+        assert_eq!(rect.size(), egui::vec2(178.0, 25.0));
+        let mut labels = Vec::new();
+        for clipped in &h.output().shapes {
+            if let egui::Shape::Text(t) = &clipped.shape
+                && t.galley.text() == "33%"
+            {
+                let baseline = t.pos.y + t.galley.rows[0].glyphs[0].pos.y;
+                let color = t.galley.job.sections[0].format.color;
+                labels.push((clipped.clip_rect.x_range(), baseline - rect.top(), color));
+            }
+        }
+        let split = rect.min.x + 59.0;
+        assert_eq!(
+            labels,
+            [
+                (
+                    egui::Rangef::new(split, rect.max.x),
+                    17.0,
+                    egui::Color32::BLACK
+                ),
+                (
+                    egui::Rangef::new(rect.min.x, split),
+                    17.0,
+                    egui::Color32::WHITE
+                ),
+            ]
+        );
+    }
 
     fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
         egui::Event::Key {

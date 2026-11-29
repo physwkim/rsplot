@@ -1,5 +1,5 @@
 use crate::core::transform::YAxis;
-use crate::widget::form::{LineEditSpec, float_edit};
+use crate::widget::form::{Field, LineEditSpec, float_edit, reset_field};
 use crate::widget::high_level::Plot2D;
 
 /// A widget for interactively setting the plot limits, scaling, and grid options.
@@ -19,8 +19,8 @@ pub struct LimitsWidget {
     y_log: bool,
     grid: bool,
 
-    /// Plot limits at the last frame this widget looked: staged values follow
-    /// the plot whenever it moves for another reason (silx
+    /// Plot limits this widget last looked at: staged values follow the plot
+    /// whenever its limits move, this widget's own commits included (silx
     /// `LimitsToolBar._plotWidgetSlot` on `limitsChanged`).
     seen: Option<PlotLimits>,
 }
@@ -53,8 +53,17 @@ impl LimitsWidget {
         Self::default()
     }
 
-    /// Synchronize the widget state with the current plot state.
-    fn sync_from_plot(&mut self, plot: &Plot2D) {
+    /// The limit field `salt`, keyed in the window.
+    fn field_id(&self, salt: &str) -> egui::Id {
+        self.win.id().with(salt)
+    }
+
+    /// Synchronize the widget state with the current plot state: silx
+    /// `_plotWidgetSlot` sets all four fields (LimitsToolBar.py:95-106).
+    fn sync_from_plot(&mut self, ctx: &egui::Context, plot: &Plot2D) {
+        for salt in ["x_min", "x_max", "y_min", "y_max"] {
+            reset_field(ctx, self.field_id(salt));
+        }
         let (x_min, x_max) = plot.get_graph_x_limits();
         self.x_min = x_min;
         self.x_max = x_max;
@@ -82,11 +91,16 @@ impl LimitsWidget {
         self.seen.replace(current) != Some(current)
     }
 
+    /// Refresh all four fields when the plot's limits moved.
+    fn follow_plot(&mut self, ctx: &egui::Context, plot: &Plot2D) {
+        if self.observe(Self::plot_limits(plot)) {
+            self.sync_from_plot(ctx, plot);
+        }
+    }
+
     /// Show the Limits window.
     pub fn show(&mut self, ctx: &egui::Context, plot: &mut Plot2D) {
-        if self.observe(Self::plot_limits(plot)) {
-            self.sync_from_plot(plot);
-        }
+        self.follow_plot(ctx, plot);
 
         if !self.open {
             return;
@@ -107,9 +121,9 @@ impl LimitsWidget {
                     ui.heading("X Axis");
                     ui.horizontal(|ui| {
                         ui.label("Min:");
-                        apply_x |= limit_edit(ui, "x_min", &mut self.x_min);
+                        apply_x |= limit_edit(ui, self.field_id("x_min"), &mut self.x_min);
                         ui.label("Max:");
-                        apply_x |= limit_edit(ui, "x_max", &mut self.x_max);
+                        apply_x |= limit_edit(ui, self.field_id("x_max"), &mut self.x_max);
                     });
                     if ui.checkbox(&mut self.x_log, "Log Scale").changed() {
                         plot.set_graph_x_log(self.x_log);
@@ -120,9 +134,9 @@ impl LimitsWidget {
                     ui.heading("Y Axis");
                     ui.horizontal(|ui| {
                         ui.label("Min:");
-                        apply_y |= limit_edit(ui, "y_min", &mut self.y_min);
+                        apply_y |= limit_edit(ui, self.field_id("y_min"), &mut self.y_min);
                         ui.label("Max:");
-                        apply_y |= limit_edit(ui, "y_max", &mut self.y_max);
+                        apply_y |= limit_edit(ui, self.field_id("y_max"), &mut self.y_max);
                     });
                     if ui.checkbox(&mut self.y_log, "Log Scale").changed() {
                         plot.set_graph_y_log(self.y_log);
@@ -143,7 +157,7 @@ impl LimitsWidget {
 
                 ui.horizontal(|ui| {
                     if ui.button("Sync from Plot").clicked() {
-                        self.sync_from_plot(plot);
+                        self.sync_from_plot(ui.ctx(), plot);
                     }
                 });
             },
@@ -152,28 +166,29 @@ impl LimitsWidget {
         self.win.apply_signals(&signals, &mut self.open);
 
         if apply_x || apply_y {
-            self.apply(plot, apply_x, apply_y);
+            self.apply(ctx, plot, apply_x, apply_y);
         }
     }
 
     /// Push the staged limits of the edited axes to the plot.
-    fn apply(&mut self, plot: &mut Plot2D, x: bool, y: bool) {
+    fn apply(&mut self, ctx: &egui::Context, plot: &mut Plot2D, x: bool, y: bool) {
         if x {
             plot.set_graph_x_limits(self.x_min, self.x_max);
         }
         if y {
             plot.set_graph_y_limits(self.y_min, self.y_max, YAxis::Left);
         }
-        // Our own change is not an external one: keep the staged values.
-        self.seen = Some(Self::plot_limits(plot));
+        // `Axis.setLimits` emits `limitsChanged` only when its checked limits
+        // differ (items/axis.py:123-135); the fields then show the plot's.
+        self.follow_plot(ctx, plot);
     }
 }
 
 /// silx `FloatEdit(self, limit)` (LimitsToolBar.py:76-92): shows the staged
 /// `limit` and stores the value committed on `editingFinished`; `true` then.
-fn limit_edit(ui: &mut egui::Ui, salt: &str, limit: &mut f64) -> bool {
+fn limit_edit(ui: &mut egui::Ui, id: egui::Id, limit: &mut f64) -> bool {
     let spec = LineEditSpec::FLOAT_EDIT.at_size_hint(ui);
-    let (_, Some(value)) = float_edit(ui, salt, *limit, spec) else {
+    let (_, Some(value)) = float_edit(ui, id, *limit, spec, Field::LineEdit) else {
         return false;
     };
     *limit = value;
@@ -209,7 +224,7 @@ mod tests {
         w.x_max = 4.0;
         w.y_min = 5.0;
         w.y_max = 6.0;
-        w.apply(&mut plot, true, false);
+        w.apply(&egui::Context::default(), &mut plot, true, false);
         assert_eq!(plot.get_graph_x_limits(), (2.0, 4.0));
         assert_eq!(plot.get_graph_y_limits(YAxis::Left), Some((0.0, 10.0)));
     }
@@ -221,7 +236,7 @@ mod tests {
         let mut w = LimitsWidget::new();
         w.y_min = 8.0;
         w.y_max = 3.0;
-        w.apply(&mut plot, false, true);
+        w.apply(&egui::Context::default(), &mut plot, false, true);
         assert_eq!(plot.get_graph_y_limits(YAxis::Left), Some((3.0, 8.0)));
     }
 
@@ -256,6 +271,28 @@ mod tests {
         assert_eq!((w.x_min, w.y_max), (2.0, 1000.0));
         assert_eq!(plot.get_graph_y_limits(YAxis::Left), Some((0.0, 1000.0)));
         assert_eq!(shown(&h, 3), "1,000");
+    }
+
+    /// silx `_xFloatEditChanged` swaps a reversed pair and `setLimits`
+    /// widens an empty one (`checkAxisLimits`); `_plotWidgetSlot` then shows
+    /// the limits the plot took, not the typed ones.
+    #[test]
+    fn limit_fields_show_the_limits_the_plot_applied() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        let mut h = fields_harness();
+        type_into(&mut h, 0, "12");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        h.run();
+        assert_eq!(h.state().1.get_graph_x_limits(), (10.0, 12.0));
+        assert_eq!((shown(&h, 0), shown(&h, 1)), ("10".into(), "12".into()));
+        type_into(&mut h, 2, "10");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        h.run();
+        let (lo, hi) = h.state().1.get_graph_y_limits(YAxis::Left).unwrap();
+        assert_eq!((h.state().0.y_min, h.state().0.y_max), (lo, hi));
+        assert_eq!((shown(&h, 2), shown(&h, 3)), ("9".into(), "11".into()));
     }
 
     /// `QDoubleValidator` undoes a letter, and holds `-` as Intermediate:

@@ -1,14 +1,16 @@
-//! Qt Fusion's push-button panel, header section and scroll bar, rasterised
-//! the way Qt 6.12 rasterises them, so every pixel equals a `QWidget::grab` of
-//! silx.
+//! Qt Fusion's push-button panel, header section, scroll bar, line edit frame
+//! and spin box frame, rasterised the way Qt 6.12 rasterises them, so every
+//! pixel equals a `QWidget::grab` of silx.
 //!
 //! Sources (qtbase v6.12.0): `QFusionStyle::drawPrimitive(PE_PanelButtonCommand)`,
-//! `drawControl(CE_HeaderSection)` and `drawComplexControl(CC_ScrollBar)` in
-//! `qfusionstyle.cpp`, `buttonColor` in
+//! `drawPrimitive(PE_FrameLineEdit)`, `drawControl(CE_HeaderSection)`,
+//! `drawComplexControl(CC_ScrollBar)` and `drawComplexControl(CC_SpinBox)` in
+//! `qfusionstyle.cpp`, `PE_PanelLineEdit` in `qcommonstyle.cpp`, `buttonColor` in
 //! `qfusionstyle_p_p.h`, `QColor` in `qcolor.cpp`, the gradient table in
 //! `qpaintengine_raster.cpp`, the cosmetic stroker in `qcosmeticstroker.cpp`
 //! and the fill rasteriser `qgrayraster.c`.
 
+use super::cosmetic_stroker::{self, Element};
 use egui::{Color32, Mesh, Rect, Shape, pos2};
 use std::collections::BTreeMap;
 
@@ -482,76 +484,26 @@ enum Seg {
 
 const KAPPA: f64 = 0.552_284_749_8;
 
-/// `QPainterPath::addRoundedRect` (`qpainterpath.cpp:3449`) over `arcTo`
-/// (`qt_curves_for_arc`, `qstroker.cpp:823`), for a radius `r` on both axes.
+/// The outline `QPaintEngineEx::drawRoundedRect` (`qpaintengineex.cpp:732-770`)
+/// hands the raster engine for `QPainter::drawRoundedRect`, a radius `r` on
+/// both axes clamped to half of each side, unnormalised: a rect of no or
+/// negative width keeps the shape Qt strokes for it.
 fn rounded_rect_segments(x: f64, y: f64, w: f64, h: f64, r: f64) -> Vec<Seg> {
-    let xr = 100.0 * r.min(w / 2.0) / (w / 2.0);
-    let yr = 100.0 * r.min(h / 2.0) / (h / 2.0);
-    let rxx2 = w * xr / 100.0;
-    let ryy2 = h * yr / 100.0;
-    let arc_pts = |ax: f64, ay: f64, aw: f64, ah: f64| -> [P2; 13] {
-        let w2 = aw / 2.0;
-        let w2k = w2 * KAPPA;
-        let h2 = ah / 2.0;
-        let h2k = h2 * KAPPA;
-        [
-            [ax + aw, ay + h2],
-            [ax + aw, ay + h2 + h2k],
-            [ax + w2 + w2k, ay + ah],
-            [ax + w2, ay + ah],
-            [ax + w2 - w2k, ay + ah],
-            [ax, ay + h2 + h2k],
-            [ax, ay + h2],
-            [ax, ay + h2 - h2k],
-            [ax + w2 - w2k, ay],
-            [ax + w2, ay],
-            [ax + w2 + w2k, ay],
-            [ax + aw, ay + h2 - h2k],
-            [ax + aw, ay + h2],
-        ]
-    };
-    // `qt_find_ellipse_coords` (`qpainterpath.cpp:68`) for a quarter arc start.
-    let ellipse = |ax: f64, ay: f64, aw: f64, ah: f64, angle: f64| -> P2 {
-        let (cx, cy, w2, h2) = (ax + aw / 2.0, ay + ah / 2.0, aw / 2.0, ah / 2.0);
-        let theta = angle - 360.0 * (angle / 360.0).floor();
-        let mut t = theta / 90.0;
-        let q = t as i32;
-        t -= f64::from(q);
-        if q & 1 != 0 {
-            t = 1.0 - t;
-        }
-        let m = 1.0 - t;
-        let mut b = m * m;
-        let mut c = t * t;
-        let d = c * t;
-        let a = b * m;
-        b *= 3.0 * t;
-        c *= 3.0 * m;
-        let mut px = a + b + c * KAPPA;
-        let mut py = d + c + b * KAPPA;
-        if q == 1 || q == 2 {
-            px = -px;
-        }
-        if q == 0 || q == 1 {
-            py = -py;
-        }
-        [cx + w2 * px, cy + h2 * py]
-    };
-    let start = ellipse(x, y, rxx2, ryy2, 180.0);
-    let mut segs = vec![Seg::Move(start)];
-    let arcs = [
-        ((x, y, rxx2, ryy2), 180.0, 90.0, (7, 8)),
-        ((x + w - rxx2, y, rxx2, ryy2), 90.0, 0.0, (10, 11)),
-        ((x + w - rxx2, y + h - ryy2, rxx2, ryy2), 0.0, 270.0, (1, 2)),
-        ((x, y + h - ryy2, rxx2, ryy2), 270.0, 180.0, (4, 5)),
-    ];
-    for ((ax, ay, aw, ah), from, to, (i2, i3)) in arcs {
-        let pts = arc_pts(ax, ay, aw, ah);
-        segs.push(Seg::Line(ellipse(ax, ay, aw, ah, from)));
-        segs.push(Seg::Cubic(pts[i2], pts[i3], ellipse(ax, ay, aw, ah, to)));
-    }
-    segs.push(Seg::Line(start));
-    segs
+    let (x1, x2, y1, y2) = (x, x + w, y, y + h);
+    let xr = r.min(w / 2.0);
+    let yr = r.min(h / 2.0);
+    let k = 1.0 - KAPPA;
+    vec![
+        Seg::Move([x1 + xr, y1]),
+        Seg::Line([x2 - xr, y1]),
+        Seg::Cubic([x2 - k * xr, y1], [x2, y1 + k * yr], [x2, y1 + yr]),
+        Seg::Line([x2, y2 - yr]),
+        Seg::Cubic([x2, y2 - k * yr], [x2 - k * xr, y2], [x2 - xr, y2]),
+        Seg::Line([x1 + xr, y2]),
+        Seg::Cubic([x1 + k * xr, y2], [x1, y2 - k * yr], [x1, y2 - yr]),
+        Seg::Line([x1, y1 + yr]),
+        Seg::Cubic([x1, y1 + k * yr], [x1 + k * xr, y1], [x1 + xr, y1]),
+    ]
 }
 
 /// `QPainter::drawRoundedRect` with a cosmetic one pixel pen, translated.
@@ -1026,6 +978,227 @@ pub(super) fn button_pixels(
     pixmap.over(window)
 }
 
+// ------------------------------------------------------------- edit frames
+
+/// Fusion's inner shadow `topShadow`, black at alpha 18: a square capped
+/// cosmetic line from `QPoint(r.left() + 2, r.top() + 1)` to
+/// `QPoint(r.right() - 2, r.top() + 1)` under `translate(0.5, 0.5)`, in the
+/// `width` wide rect `r` whose top is `top`.
+fn top_shadow(pixmap: &mut Pixmap, top: f64, width: f64) {
+    let y = top + 1.5;
+    cosmetic_stroker::stroke(
+        &[Element::Move((2.5, y)), Element::Line((width - 2.5, y))],
+        true,
+        &mut |x, y, c| pixmap.blend(x, y, [0; 3], 18, c),
+    );
+}
+
+/// The pixels of a `width` x `height` framed Fusion `QLineEdit` over an opaque
+/// `window` colour, row major: `PE_PanelLineEdit` fills the rect 1 px in with
+/// `base` (`qcommonstyle.cpp:602-610`, Fusion's frame width 1), then
+/// `PE_FrameLineEdit` draws the outline and the inner shadow
+/// (`qfusionstyle.cpp:542-566`), without focus.
+fn line_edit_frame_pixels(
+    window: [u8; 3],
+    base: [u8; 3],
+    width: usize,
+    height: usize,
+) -> Vec<[u8; 3]> {
+    let (w, h) = (width as f64, height as f64);
+    let mut pixmap = Pixmap::new(width, height);
+    for y in 1..height.saturating_sub(1) {
+        for x in 1..width.saturating_sub(1) {
+            pixmap.blend(x as i64, y as i64, base, 255, 255);
+        }
+    }
+    let pen = outline_color(window).paint8();
+    stroke_rounded_rect(
+        &mut |x, y, c| pixmap.blend(x, y, pen, 255, c),
+        (0.0, 0.0, w - 1.0, h - 1.0),
+        2.0,
+        (0.5, 0.5),
+    );
+    top_shadow(&mut pixmap, 0.0, w);
+    pixmap.over(window)
+}
+
+/// The pixels of a `width` x `height` framed Fusion `QSpinBox` but for its
+/// arrows, over an opaque `window` colour, row major: `CC_SpinBox`
+/// (`qfusionstyle.cpp:1765-1853`), neither hovered, pressed nor focused, in
+/// its rect 1 px in top and bottom. The `base` fill, the inner shadow, the
+/// button column's gradient and contrast line clipped to `updownRect`, the
+/// outline over them and the column's separator.
+fn spin_box_frame_pixels(
+    window: [u8; 3],
+    base: [u8; 3],
+    width: usize,
+    height: usize,
+) -> Vec<[u8; 3]> {
+    let (w, h) = (width as f64, height as f64);
+    let (wi, hi) = (width as i64, height as i64);
+    // `r.adjusted(0, 0, -1, -1)` of `r = pixmapRect.adjusted(0, 1, 0, -1)`.
+    let rect = (0.0, 1.0, w - 1.0, h - 3.0);
+    let translate = (0.5, 0.5);
+    let mut pixmap = Pixmap::new(width, height);
+    let coverage = fill_coverage(&rounded_rect_polygon(rect, 2.0, translate), width, height);
+    let fill = |pixmap: &mut Pixmap, x: i64, y: i64, rgb: [u8; 3]| {
+        let c = coverage[y as usize * width + x as usize];
+        if c != 0 {
+            pixmap.blend(x, y, rgb, 255, u32::from(c));
+        }
+    };
+    for y in 0..hi {
+        for x in 0..wi {
+            fill(&mut pixmap, x, y, base);
+        }
+    }
+    top_shadow(&mut pixmap, 1.0, w);
+    // `SC_SpinBoxUp` starts 15 px in from the right and 3 px down, and
+    // `SC_SpinBoxDown` ends 4 px above the bottom (qfusionstyle.cpp:2909-2928),
+    // so `updownRect` is (x, 1, 14, h - 2). Its `setClipRect` under the 0.5
+    // translation rounds to the pixels 1 right and 1 down (`qt_mapFillRect`,
+    // qmath_p.h:28-44).
+    let x = wi - 15;
+    let clip = |px: i64, py: i64| (x + 1..=x + 14).contains(&px) && (2..hi).contains(&py);
+    let gradient_base = button_color(window).darker(104);
+    let table = gradient_table2(
+        gradient_base.lighter(124).to_rgb16(),
+        gradient_base.lighter(102).to_rgb16(),
+    );
+    let rows = gradient_rows(&table, height, 1.0, h - 2.0, -0.5);
+    for py in 2..hi {
+        for px in x + 1..=x + 14 {
+            fill(&mut pixmap, px, py, rows[py as usize]);
+        }
+    }
+    stroke_rounded_rect(
+        &mut |px, py, c| {
+            if clip(px, py) {
+                pixmap.blend(px, py, [255; 3], 30, c);
+            }
+        },
+        (1.0, 2.0, w - 3.0, h - 5.0),
+        2.0,
+        translate,
+    );
+    let pen = outline_color(window).paint8();
+    stroke_rounded_rect(
+        &mut |px, py, c| pixmap.blend(px, py, pen, 255, c),
+        rect,
+        2.0,
+        translate,
+    );
+    // The separator `QLineF(upRect.left(), upRect.top() - 0.5, upRect.left(),
+    // downRect.bottom() + 1.5)` comes after the painter's `restore`, so it is
+    // aliased and untranslated: its square caps round to the rows 2 to h - 3
+    // (`drawLine` of qcosmeticstroker.cpp).
+    for py in 2..hi - 2 {
+        pixmap.blend(x, py, pen, 255, 255);
+    }
+    pixmap.over(window)
+}
+
+// ------------------------------------------------------------ progress bar
+
+/// `qGray` (`qrgb.h`).
+fn q_gray([r, g, b]: [u8; 3]) -> i32 {
+    (i32::from(r) * 11 + i32::from(g) * 16 + i32::from(b) * 5) / 32
+}
+
+/// The pixels of a `width` x `height` horizontal Fusion `QProgressBar` of range
+/// 0 to `maximum` (above 0) at `value`, without its label, over an opaque
+/// `window` colour, row major: `CE_ProgressBarGroove` then
+/// `CE_ProgressBarContents` (`qfusionstyle.cpp:1122-1257`) on the widget rect.
+fn progress_bar_pixels(
+    window: [u8; 3],
+    base: [u8; 3],
+    highlight: [u8; 3],
+    (width, height): (usize, usize),
+    value: i64,
+    maximum: i64,
+) -> Vec<[u8; 3]> {
+    let (w, h) = (width as f64, height as f64);
+    let translate = (0.5, 0.5);
+    let mut pixmap = Pixmap::filled(width, height, window);
+    let fill = |pixmap: &mut Pixmap, rect, clip: &dyn Fn(i64) -> bool, rows: &[[u8; 3]]| {
+        let coverage = fill_coverage(&rounded_rect_polygon(rect, 2.0, translate), width, height);
+        for (i, &c) in coverage.iter().enumerate() {
+            let (x, y) = ((i % width) as i64, i / width);
+            if c != 0 && clip(x) {
+                pixmap.blend(x, y as i64, rows[y], 255, u32::from(c));
+            }
+        }
+    };
+    let line = |pixmap: &mut Pixmap, from, to, rgb, alpha| {
+        cosmetic_stroker::stroke(
+            &[Element::Move(from), Element::Line(to)],
+            true,
+            &mut |x, y, c| pixmap.blend(x, y, rgb, alpha, c),
+        );
+    };
+
+    // The groove; its `shadowAlpha` line lies on row -1.
+    line(&mut pixmap, (0.5, -0.5), (w - 0.5, -0.5), [0; 3], 16);
+    let groove = (0.0, 0.0, w - 1.0, h - 1.0);
+    fill(&mut pixmap, groove, &|_| true, &vec![base; height]);
+    let pen = outline_color(window).paint8();
+    stroke_rounded_rect(
+        &mut |x, y, c| pixmap.blend(x, y, pen, 255, c),
+        groove,
+        2.0,
+        translate,
+    );
+    line(&mut pixmap, (1.5, 1.5), (w - 1.5, 1.5), [0; 3], 18);
+
+    // The contents: `progressBar` is `QRect(0, 0, bar - 1, h - 1)`.
+    let bar = value.max(0) * width as i64 / maximum.max(1);
+    let complete = value == maximum;
+    let highlight = QColor::rgb8(highlight);
+    let mut outline = outline_color(window);
+    if q_gray(outline.get8()) > q_gray(highlight.darker(140).get8()) {
+        outline = highlight.darker(140);
+    }
+    let b = bar as f64;
+    if value > 0 {
+        let table = gradient_table2(highlight.lighter(120).to_rgb16(), highlight.to_rgb16());
+        let rows = gradient_rows(&table, height, 0.0, h - 1.0, -0.5);
+        // Short of complete, the fill is 2 px wider than `progressBar` and its
+        // clip `QRectF(progressBar).adjusted(-1, -1, 0.5, 1)` maps to the
+        // columns left of `bar` (`qt_mapFillRect`, qmath_p.h:28-44).
+        let clip = |x: i64| complete || x < bar;
+        let fill_rect = if complete {
+            groove
+        } else {
+            (0.0, 0.0, (b + 1.0).min(w - 1.0), h - 1.0)
+        };
+        fill(&mut pixmap, fill_rect, &clip, &rows);
+        let pen = outline.paint8();
+        stroke_rounded_rect(
+            &mut |x, y, c| {
+                if clip(x) {
+                    pixmap.blend(x, y, pen, 255, c);
+                }
+            },
+            fill_rect,
+            2.0,
+            translate,
+        );
+        stroke_rounded_rect(
+            &mut |x, y, c| pixmap.blend(x, y, [255; 3], 50, c),
+            (1.0, 1.0, b - 3.0, h - 3.0),
+            1.0,
+            translate,
+        );
+    }
+    if !complete {
+        let (top, bottom) = (1.5, h - 1.5);
+        line(&mut pixmap, (b + 0.5, top), (b + 0.5, bottom), [0; 3], 35);
+        let dark = highlight.darker(140).paint8();
+        line(&mut pixmap, (b - 0.5, top), (b - 0.5, bottom), dark, 255);
+    }
+    pixmap.over(window)
+}
+
 // ------------------------------------------------------------------ header
 
 /// The rows of a `CE_HeaderSection` of `height` pixels (`qfusionstyle.cpp:1076`)
@@ -1422,6 +1595,49 @@ pub(super) fn pixel_grid_shape(origin: egui::Pos2, width: usize, pixels: &[[u8; 
     Shape::mesh(mesh)
 }
 
+fn rgb(c: Color32) -> [u8; 3] {
+    [c.r(), c.g(), c.b()]
+}
+
+/// A framed `QLineEdit`'s panel and frame filling `rect` over `window`, for
+/// its text to be drawn on.
+pub(crate) fn line_edit_frame(rect: Rect, window: Color32, base: Color32) -> Shape {
+    let (w, h) = (
+        rect.width().round() as usize,
+        rect.height().round() as usize,
+    );
+    let pixels = line_edit_frame_pixels(rgb(window), rgb(base), w, h);
+    pixel_grid_shape(rect.min, w, &pixels)
+}
+
+/// A framed `QSpinBox` filling `rect` over `window`, for its value and arrows
+/// to be drawn on.
+pub(crate) fn spin_box_frame(rect: Rect, window: Color32, base: Color32) -> Shape {
+    let (w, h) = (
+        rect.width().round() as usize,
+        rect.height().round() as usize,
+    );
+    let pixels = spin_box_frame_pixels(rgb(window), rgb(base), w, h);
+    pixel_grid_shape(rect.min, w, &pixels)
+}
+
+/// The groove and contents of a horizontal `QProgressBar` of range 0 to
+/// `maximum` at `value` filling `rect` over `window`, for its label to be
+/// drawn on.
+pub(crate) fn progress_bar(
+    rect: Rect,
+    [window, base, highlight]: [Color32; 3],
+    value: i64,
+    maximum: i64,
+) -> Shape {
+    let size = (
+        rect.width().round() as usize,
+        rect.height().round() as usize,
+    );
+    let pixels = progress_bar_pixels(rgb(window), rgb(base), rgb(highlight), size, value, maximum);
+    pixel_grid_shape(rect.min, size.0, &pixels)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1479,6 +1695,259 @@ mod tests {
                 254, 253, 253, 252, 251, 251, 250, 249, 249, 248, 248, 247, 246, 246, 245, 244,
                 244, 243, 243, 242, 241, 241, 240, 239, 239, 238, 238, 237, 238
             ])
+        );
+    }
+
+    /// The four 4 x 4 corner patches of a `w` x `h` grid, red channel.
+    fn corners(px: &[[u8; 3]], w: usize, h: usize) -> [Vec<Vec<u8>>; 4] {
+        [
+            patch(px, w, 0..4, 0..4),
+            patch(px, w, 0..4, w - 4..w),
+            patch(px, w, h - 4..h, 0..4),
+            patch(px, w, h - 4..h, w - 4..w),
+        ]
+    }
+
+    // `QWidget::grab()` of silx's `FloatEdit` and of a `QSpinBox(1..1000)`,
+    // Fusion offscreen at Noto 9 and 14 pt: 108 x 25 and 176 x 34, 55 x 26
+    // and 74 x 35.
+
+    #[test]
+    fn line_edit_frame_is_qts_pixel_for_pixel() {
+        for (w, h) in [(108, 25), (176, 34)] {
+            let px = line_edit_frame_pixels(WINDOW, [255; 3], w, h);
+            assert_eq!(
+                corners(&px, w, h),
+                [
+                    vec![
+                        vec![239, 202, 188, 171],
+                        vec![202, 205, 237, 237],
+                        vec![188, 255, 255, 255],
+                        vec![171, 255, 255, 255],
+                    ],
+                    vec![
+                        vec![171, 188, 203, 239],
+                        vec![237, 237, 204, 203],
+                        vec![255, 255, 255, 188],
+                        vec![255, 255, 255, 171],
+                    ],
+                    vec![
+                        vec![171, 255, 255, 255],
+                        vec![188, 255, 255, 255],
+                        vec![203, 204, 255, 255],
+                        vec![239, 203, 188, 171],
+                    ],
+                    vec![
+                        vec![255, 255, 255, 171],
+                        vec![255, 255, 255, 188],
+                        vec![255, 255, 203, 203],
+                        vec![171, 188, 203, 239],
+                    ],
+                ],
+                "{w} x {h}"
+            );
+            assert_eq!(patch(&px, w, 0..3, 4..w - 4), {
+                let row = |v: u8| vec![v; w - 8];
+                vec![row(171), row(237), row(255)]
+            });
+            assert_eq!(column(&px, w, 0, 4..h - 4), gray(&vec![171; h - 8]));
+        }
+    }
+
+    #[test]
+    fn spin_box_frame_is_qts_pixel_for_pixel() {
+        let gradient_9 = [
+            239, 171, 254, 253, 253, 252, 251, 250, 249, 249, 248, 247, 246, 245, 244, 244, 243,
+            242, 241, 240, 240, 239, 238, 239, 171, 239,
+        ];
+        let contrast_9 = [
+            239, 205, 203, 253, 253, 252, 251, 251, 250, 250, 249, 248, 247, 246, 245, 245, 244,
+            244, 243, 242, 242, 241, 239, 196, 204, 239,
+        ];
+        let gradient_14 = [
+            239, 171, 254, 254, 253, 253, 252, 252, 251, 250, 250, 249, 249, 248, 247, 247, 246,
+            246, 245, 245, 244, 243, 243, 242, 242, 241, 240, 240, 239, 239, 238, 238, 239, 171,
+            239,
+        ];
+        let contrast_14 = [
+            239, 205, 203, 254, 253, 253, 252, 252, 251, 251, 251, 250, 250, 249, 248, 248, 247,
+            247, 246, 246, 245, 244, 244, 244, 244, 243, 242, 242, 241, 241, 240, 239, 196, 204,
+            239,
+        ];
+        for (w, h, gradient, contrast) in [
+            (55, 26, &gradient_9[..], &contrast_9[..]),
+            (74, 35, &gradient_14[..], &contrast_14[..]),
+        ] {
+            let px = spin_box_frame_pixels(WINDOW, [255; 3], w, h);
+            assert_eq!(
+                corners(&px, w, h),
+                [
+                    vec![
+                        vec![239, 239, 239, 239],
+                        vec![239, 203, 190, 171],
+                        vec![203, 205, 237, 237],
+                        vec![190, 255, 255, 255],
+                    ],
+                    vec![
+                        vec![239, 239, 239, 239],
+                        vec![171, 190, 205, 239],
+                        vec![gradient[2], gradient[2], 203, 205],
+                        vec![gradient[3], gradient[3], gradient[3], 191],
+                    ],
+                    vec![
+                        vec![190, 255, 255, 255],
+                        vec![205, 204, 255, 255],
+                        vec![239, 204, 190, 171],
+                        vec![239, 239, 239, 239],
+                    ],
+                    vec![
+                        vec![238, 240, 239, 189],
+                        vec![239, 238, 196, 204],
+                        vec![171, 189, 204, 239],
+                        vec![239, 239, 239, 239],
+                    ],
+                ],
+                "{w} x {h}"
+            );
+            assert_eq!(column(&px, w, w - 14, 0..h), gray(gradient), "{w} x {h}");
+            assert_eq!(column(&px, w, w - 2, 0..h), gray(contrast), "{w} x {h}");
+            let mut separator = vec![171; h];
+            (separator[0], separator[h - 1]) = (239, 239);
+            assert_eq!(column(&px, w, w - 15, 0..h), gray(&separator));
+            assert_eq!(patch(&px, w, 2..3, 4..w - 15), vec![vec![237; w - 19]]);
+            assert_eq!(patch(&px, w, 3..4, 4..w - 15), vec![vec![255; w - 19]]);
+        }
+    }
+
+    fn rgb_patch(
+        px: &[[u8; 3]],
+        w: usize,
+        rows: std::ops::Range<usize>,
+        cols: std::ops::Range<usize>,
+    ) -> Vec<Vec<[u8; 3]>> {
+        rows.map(|y| cols.clone().map(|x| px[y * w + x]).collect())
+            .collect()
+    }
+
+    // `QWidget::grab()` of the `QProgressBar` of silx's `_video360` dialog,
+    // 178 x 25 with its label hidden, `setRange(0, 100)`, Fusion offscreen.
+
+    #[test]
+    fn progress_bar_is_qts_pixel_for_pixel() {
+        let px =
+            |value| progress_bar_pixels(WINDOW, [255; 3], [48, 140, 198], (178, 25), value, 100);
+        let (o, d) = ([34, 100, 141], [220; 3]);
+        // Empty, `value()` -1 or 0: the inner shadow darkens column 0.
+        assert_eq!(px(-1), px(0));
+        let mut edge = vec![[148; 3]; 25];
+        (edge[0], edge[1], edge[2]) = ([239; 3], [175; 3], [164; 3]);
+        (edge[22], edge[23], edge[24]) = ([164; 3], [177; 3], [239; 3]);
+        assert_eq!(column(&px(0), 178, 0, 0..25), edge);
+        assert_eq!(
+            rgb_patch(&px(0), 178, 0..3, 0..4),
+            [
+                vec![[239; 3], [203; 3], [190; 3], [171; 3]],
+                vec![[175; 3], [191; 3], [237; 3], [237; 3]],
+                vec![[164; 3], [255; 3], [255; 3], [255; 3]],
+            ]
+        );
+        // 1 %: a bar 1 px wide, its inner contrast rect of negative width.
+        assert_eq!(
+            rgb_patch(&px(1), 178, 0..4, 0..4),
+            [
+                vec![[229, 233, 236], [203; 3], [190; 3], [171; 3]],
+                vec![o, [167; 3], [237; 3], [237; 3]],
+                vec![o, d, [255; 3], [255; 3]],
+                vec![o, d, [255; 3], [255; 3]],
+            ]
+        );
+        // 50 %: the bar ends at column 89, 88 its `highlight.darker(140)`.
+        let half = px(50);
+        assert_eq!(
+            rgb_patch(&half, 178, 0..3, 86..91),
+            [
+                vec![o, o, [55, 118, 156], [171; 3], [171; 3]],
+                vec![[97, 185, 240], [67, 171, 236], o, [204; 3], [237; 3]],
+                vec![[57, 166, 234], [96, 184, 238], o, d, [255; 3]],
+            ]
+        );
+        assert_eq!(
+            rgb_patch(&half, 178, 22..25, 86..91),
+            [
+                vec![[49, 142, 201], [90, 164, 212], o, d, [255; 3]],
+                vec![[89, 164, 211], [58, 147, 202], o, d, [255; 3]],
+                vec![o, o, [54, 114, 151], [171; 3], [171; 3]],
+            ]
+        );
+        assert_eq!(
+            column(&half, 178, 10, 0..25),
+            [
+                o,
+                [96, 184, 240],
+                [57, 166, 234],
+                [56, 164, 233],
+                [56, 163, 231],
+                [56, 162, 229],
+                [55, 161, 228],
+                [55, 160, 226],
+                [54, 159, 224],
+                [54, 157, 223],
+                [54, 156, 221],
+                [53, 155, 219],
+                [53, 154, 218],
+                [52, 153, 216],
+                [52, 152, 214],
+                [52, 151, 213],
+                [51, 149, 211],
+                [51, 148, 210],
+                [50, 147, 208],
+                [50, 146, 206],
+                [50, 145, 205],
+                [49, 144, 203],
+                [49, 142, 201],
+                [89, 163, 211],
+                o,
+            ]
+        );
+        // Complete: the fill takes the groove's rounded right end.
+        let full = px(100);
+        assert_eq!(
+            rgb_patch(&full, 178, 0..4, 174..178),
+            [
+                vec![o, [57, 120, 159], [101, 146, 175], [239; 3]],
+                vec![
+                    [96, 184, 240],
+                    [97, 185, 240],
+                    [53, 132, 182],
+                    [99, 145, 173]
+                ],
+                vec![
+                    [57, 166, 234],
+                    [57, 166, 234],
+                    [96, 184, 238],
+                    [57, 120, 158]
+                ],
+                vec![[56, 164, 233], [56, 164, 233], [95, 182, 237], o],
+            ]
+        );
+        assert_eq!(
+            rgb_patch(&full, 178, 21..25, 174..178),
+            [
+                vec![[49, 144, 203], [49, 144, 203], [89, 166, 213], o],
+                vec![
+                    [49, 142, 201],
+                    [49, 142, 201],
+                    [90, 164, 212],
+                    [56, 117, 154]
+                ],
+                vec![
+                    [89, 163, 211],
+                    [89, 164, 211],
+                    [50, 122, 168],
+                    [101, 144, 172]
+                ],
+                vec![o, [56, 117, 154], [101, 144, 172], [239; 3]],
+            ]
         );
     }
 

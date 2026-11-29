@@ -23,9 +23,10 @@
 
 use crate::core::scene3d::mat4::Vec3;
 use crate::render::gpu_scene3d::ImageInterpolation;
-use crate::widget::form::{LineEditSpec, float_edit};
+use crate::widget::form::{Field, LineEditSpec, float_edit, float_edit_text};
 use crate::widget::palette::FusionEnabled;
 use crate::widget::scene_param_tree::colour_dialog_button;
+use crate::widget::stats_widget::python_repr_float;
 use egui::Color32;
 
 use crate::core::colormap::{AutoscaleMode, Colormap, Normalization};
@@ -334,15 +335,27 @@ impl ScalarFieldProperties {
 
         // Value range, editable only in User mode (silx disables the rows in
         // Auto); silx `PlaneMinRangeItem` / `PlaneMaxRangeItem` edit each bound
-        // in a `FloatEdit` (SFViewParamTree.py:1156-1231).
+        // in the tree delegate's `FloatEdit` (SFViewParamTree.py:1156-1231).
         ui.fusion_enabled_ui(!auto, |ui| {
             for (label, salt, lower) in [("Min", "vmin", true), ("Max", "vmax", false)] {
                 let cm = view.cut_plane().colormap();
                 let bound = if lower { cm.vmin } else { cm.vmax };
+                // `PlaneMinRangeItem.setEditorData` calls `setValue`,
+                // `PlaneMaxRangeItem`'s `setText(str(vmax))` (:1187, :1224).
+                let editor_data = if lower {
+                    float_edit_text(bound)
+                } else {
+                    python_repr_float(bound)
+                };
                 let committed = ui
                     .horizontal(|ui| {
                         ui.label(label);
-                        float_edit(ui, salt, bound, LineEditSpec::FLOAT_EDIT.at_size_hint(ui)).1
+                        let id = ui.make_persistent_id(salt);
+                        let spec = LineEditSpec::FLOAT_EDIT.at_size_hint(ui);
+                        let field = Field::ItemEditor {
+                            editor_data: &editor_data,
+                        };
+                        float_edit(ui, id, bound, spec, field).1
                     })
                     .inner;
                 if let Some(value) = committed {
@@ -432,10 +445,17 @@ impl ScalarFieldProperties {
                 if ui.checkbox(&mut vis, "").on_hover_text("Visible").changed() {
                     visible_edits.push((i, vis));
                 }
-                // silx `IsoSurfaceLevelItem`: a `FloatEdit` (SFViewParamTree.py:762-784).
+                // silx `IsoSurfaceLevelItem`: a `FloatEdit` its `setEditorData`
+                // fills by `setValue` (SFViewParamTree.py:762-784).
                 let spec = LineEditSpec::FLOAT_EDIT.at_size_hint(ui);
                 let salt = format!("iso_level{i}");
-                let (field, lvl) = float_edit(ui, &salt, f64::from(*level), spec);
+                let id = ui.make_persistent_id(salt);
+                let level = f64::from(*level);
+                let editor_data = float_edit_text(level);
+                let field = Field::ItemEditor {
+                    editor_data: &editor_data,
+                };
+                let (field, lvl) = float_edit(ui, id, level, spec, field);
                 field.on_hover_text("Iso-level");
                 if let Some(lvl) = lvl {
                     level_edits.push((i, lvl as f32));
@@ -803,6 +823,70 @@ mod tests {
         h.run();
         assert_eq!(shown(&h, 0), "1");
         assert_eq!(vrange(&h), (1.0, 5.0));
+    }
+
+    /// The delegate commits on focus-out and on Enter whatever was typed
+    /// (qabstractitemdelegate.cpp:488-529): `PlaneMinRangeItem.setEditorData`
+    /// fills the editor with `setValue`'s six digits, so an untouched vmin
+    /// is set rounded. Escape closes the editor without a commit.
+    #[test]
+    fn an_unedited_range_field_commits_what_its_editor_shows() {
+        use crate::widget::form::line_edit_keys::{focus, shown, type_into};
+        let mut h = panel_harness();
+        h.state_mut()
+            .1
+            .cut_plane_mut()
+            .colormap_mut()
+            .set_vrange(1.234567, 5.0);
+        h.run();
+        focus(&mut h, 0);
+        h.key_press(egui::Key::Tab);
+        h.run();
+        h.run();
+        assert_eq!(vrange(&h), (1.23457, 5.0));
+        type_into(&mut h, 0, "3");
+        h.key_press(egui::Key::Escape);
+        h.run();
+        h.run();
+        assert_eq!(
+            (vrange(&h), shown(&h, 0)),
+            ((1.23457, 5.0), "1.23457".into())
+        );
+        focus(&mut h, 2);
+        h.key_press(egui::Key::Enter);
+        h.run();
+        h.run();
+        assert_eq!(h.state().1.isosurfaces()[0].level(), 10.0);
+        assert!(
+            !h.ctx.memory(|m| m.focused().is_some()),
+            "Enter closed the editor"
+        );
+    }
+
+    /// `PlaneMaxRangeItem.setEditorData` opens the editor on `str(vmax)`
+    /// (SFViewParamTree.py:1224-1226) over the cell's six digits, so an
+    /// untouched vmax commits exactly.
+    #[test]
+    fn the_vmax_editor_opens_on_str_of_vmax() {
+        use crate::widget::form::line_edit_keys::{focus, shown};
+        let mut h = panel_harness();
+        h.state_mut()
+            .1
+            .cut_plane_mut()
+            .colormap_mut()
+            .set_vrange(1.0, 1234567.0);
+        h.run();
+        assert_eq!(shown(&h, 1), "1.23457e+06");
+        focus(&mut h, 1);
+        h.run();
+        assert_eq!(shown(&h, 1), "1234567.0");
+        h.key_press(egui::Key::Tab);
+        h.run();
+        h.run();
+        assert_eq!(
+            (vrange(&h), shown(&h, 1)),
+            ((1.0, 1234567.0), "1.23457e+06".into())
+        );
     }
 
     #[test]
