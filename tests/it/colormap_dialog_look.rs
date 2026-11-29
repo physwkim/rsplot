@@ -971,6 +971,30 @@ fn the_display_mode_buttons_sit_2_px_into_their_toolbar_column() {
     assert_eq!(plot.x0 - range.x0, 20.0, "{range:?} {plot:?}");
 }
 
+/// silx's `_plotToolbar` keeps `PM_ToolBarItemMargin` = 2 px above its first
+/// button and stacks the buttons `PM_ToolBarItemSpacing` = 1 px apart (capture:
+/// frames at y = 107 and 123, 2 px below the plot's top).
+#[test]
+fn the_display_mode_buttons_start_with_the_plot_and_stack_1_px_apart() {
+    let h = open_dialog();
+    let plot = histogram_plot_bounds(&h);
+    let range = bounds(
+        &h,
+        "Display the data range within the colormap range. \
+         A fast data processing have to be done.",
+    );
+    let hist = h
+        .get_by_label_contains("Display the data histogram")
+        .accesskit_node()
+        .raw_bounds()
+        .unwrap();
+    assert_eq!(
+        (range.y0 - plot.y0, hist.y0 - range.y1),
+        (2.0, 1.0),
+        "{range:?} {hist:?} {plot:?}"
+    );
+}
+
 /// The "Fixed scale on:" label is a `QLabel` whose text line starts at the
 /// row top, so its glyphs' top ink sits 140 px below the histogram's end
 /// (capture: histogram ends at 305, the "F" top at 445).

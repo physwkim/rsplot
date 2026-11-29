@@ -1097,7 +1097,10 @@ impl ColormapDialog {
                         egui::Layout::top_down(egui::Align::Center),
                         |ui| {
                             ui.set_min_width(20.0);
-                            ui.spacing_mut().item_spacing.y = 0.0;
+                            // QToolBar: PM_ToolBarItemMargin above the buttons,
+                            // PM_ToolBarItemSpacing between them.
+                            ui.add_space(2.0);
+                            ui.spacing_mut().item_spacing.y = 1.0;
                             for (mode, icon, tooltip) in [
                                 (
                                     DisplayMode::Range,
