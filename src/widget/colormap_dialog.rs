@@ -55,13 +55,12 @@ pub struct ColormapSource<'a> {
 }
 
 impl<'a> ColormapSource<'a> {
-    /// The source a plot offers: its first image (`pixels` are that image's
-    /// raw pixels, fetched by the caller so they outlive the source).
+    /// The source a plot offers: the item whose colormap the dialog edits
+    /// (silx `setItem`; `pixels` are its [`Plot2D::item_value_data`], fetched
+    /// by the caller so they outlive the source). A scatter has no
+    /// `image_width`.
     fn from_plot(plot: &Plot2D, pixels: Option<&'a [f64]>) -> Self {
-        let stats = plot
-            .get_all_images()
-            .first()
-            .and_then(|&h| plot.image_stats(h));
+        let stats = plot.dialog_item().and_then(|h| plot.image_stats(h));
         Self {
             pixels,
             image_width: stats.as_ref().map_or(0, |s| s.width as usize),
@@ -551,11 +550,11 @@ impl ColormapDialog {
         self.vmax_auto = false;
     }
 
-    /// Scale the colormap to the pixels of `plot`'s active image inside the
+    /// Scale the colormap to the pixels of `plot`'s dialog image inside the
     /// data rectangle (silx `setColormapRangeFromDataBounds`). No-op when the
     /// rectangle holds no pixel.
     pub fn scale_to_bounds(&mut self, plot: &Plot2D, bounds: (f64, f64, f64, f64)) -> bool {
-        let pixels = plot.get_image_pixels_raw();
+        let pixels = plot.dialog_item().and_then(|h| plot.item_value_data(h));
         self.scale_to_source_bounds(&ColormapSource::from_plot(plot, pixels.as_deref()), bounds)
     }
 
@@ -839,11 +838,13 @@ impl ColormapDialog {
                 self.histogram = None;
             }
         }
-        let pixels = plot.get_image_pixels_raw();
+        let pixels = plot.dialog_item().and_then(|h| plot.item_value_data(h));
         let mut source = ColormapSource::from_plot(plot, pixels.as_deref());
         let (x0, x1) = plot.get_graph_x_limits();
+        // The rectangle scales walk an image grid.
         source.visible_bounds = plot
             .get_graph_y_limits(crate::YAxis::Left)
+            .filter(|_| source.image_width > 0)
             .map(|(y0, y1)| (x0.min(x1), x0.max(x1), y0.min(y1), y0.max(y1)));
         let mut colormap = plot.dialog_colormap();
         self.follow(&colormap);

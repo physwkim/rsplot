@@ -7,7 +7,7 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{Colormap, ColormapName, ImageSpec, ItemHandle, Plot2D};
+use rsplot::{Colormap, ColormapName, ImageSpec, ItemHandle, Plot2D, YAxis};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -72,4 +72,58 @@ fn the_open_dialog_moves_to_the_new_active_image() {
         plot.borrow().colormap_dialog().colormap().lut,
         Colormap::viridis(0.0, 1.0).lut
     );
+}
+
+/// silx `ColormapDialog.setColormapRangeFromDataBounds`
+/// (dialog/ColormapDialog.py:1490-1535) reads the dialog's own item.
+#[test]
+fn visible_area_scales_over_the_active_image_grid() {
+    let (plot, mut h) = harness();
+    let data: Vec<f32> = (100..116).map(|i| i as f32).collect();
+    let tall = plot.borrow_mut().add_image_spec(ImageSpec::scalar(
+        2,
+        8,
+        &data,
+        Colormap::viridis(0.0, 1.0),
+    ));
+    assert!(plot.borrow_mut().set_active_image(Some(tall)));
+    h.run();
+    {
+        let mut plot = plot.borrow_mut();
+        plot.set_graph_x_limits(0.0, 2.0);
+        plot.set_graph_y_limits(0.0, 2.0, YAxis::Left);
+    }
+    h.run();
+    h.get_by_label("Visible Area").click();
+    h.run();
+    assert_eq!(dialog_range(&plot), (100.0, 103.0));
+}
+
+/// silx `ColormapAction._updateColormap` (actions/control.py:429-442): with no
+/// image, the dialog's item is the active scatter.
+#[test]
+fn a_lone_scatter_gives_the_dialog_its_values() {
+    let (plot, mut h) = harness();
+    {
+        let mut plot = plot.borrow_mut();
+        plot.clear();
+        let scatter = plot.add_scatter(
+            &[0.0, 1.0, 2.0],
+            &[0.0, 1.0, 0.0],
+            &[100.0, 150.0, 200.0],
+            Some(&Colormap::viridis(0.0, 1.0)),
+        );
+        assert!(plot.set_active_scatter(Some(scatter)));
+    }
+    h.run();
+    {
+        let plot = plot.borrow();
+        let (_, edges) = plot.colormap_dialog().histogram().expect("histogram");
+        assert_eq!((edges[0], edges[edges.len() - 1]), (100.0, 200.0));
+    }
+    h.get_by_label("Autoscale").click();
+    h.run();
+    assert_eq!(dialog_range(&plot), (100.0, 200.0));
+    // Its values are no image grid to take a rectangle of.
+    assert!(h.query_by_label("Visible Area").is_none());
 }
