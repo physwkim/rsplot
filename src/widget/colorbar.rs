@@ -78,10 +78,10 @@ pub enum TickDisplay {
 /// `ColorBarWidget` as laid out in `Plot2D` (the 25 px `_ColorScale`, the
 /// `_TickBar` and its labels, and the layout's contents margins), measured from
 /// a silx render; `ImageView` and `Plot2D` columns are this wide.
-pub(crate) const COLORBAR_WIDTH: f32 = 87.0;
-/// Contents margin of silx's `ColorBarWidget` layout (the Qt default, ~10 px)
-/// kept free above, below and right of the bar.
-const COLORBAR_MARGIN: f32 = 10.0;
+pub(crate) const COLORBAR_WIDTH: f32 = 88.0;
+/// Contents margin of silx's `ColorBarWidget` layout (Fusion's 9 px), kept
+/// free on every side of the `ColorScaleBar`.
+const COLORBAR_MARGIN: f32 = 9.0;
 /// Width of the tick-label gutter (silx `_TickBar._WIDTH_DISP_VAL`).
 const WIDTH_DISP_VAL: f32 = 45.0;
 /// Tick line length in points (silx `_TickBar._LINE_WIDTH`).
@@ -93,9 +93,10 @@ const BAR_THICKNESS: f32 = 25.0;
 const TICK_FONT_SIZE: f32 = 10.0;
 /// Gap between a tick mark and its label, in points.
 const TICK_LABEL_GAP: f32 = 3.0;
-/// Height reserved for each min/max end-label row above and below a vertical
-/// bar (silx `ColorScaleBar` grid rows 0 and 2, one `QLabel` line each).
-const END_LABEL_HEIGHT: f32 = 14.0;
+/// Height of each min/max end-label row above and below a vertical bar: silx
+/// `ColorScaleBar` grid rows 0 and 2, an 11 px `QLabel` line plus the 6 px
+/// layout spacing before the scale (qtgeom: scale y=65, bar y=48).
+const END_LABEL_HEIGHT: f32 = 11.0 + 6.0;
 /// Margin kept free at both ends of the bar so edge tick labels fit (silx
 /// `ColorScaleBar._TEXT_MARGIN`, shared by `_ColorScale` and `_TickBar`).
 const TEXT_MARGIN: f32 = 5.0;
@@ -214,7 +215,10 @@ impl ColorBarWidget {
     /// plot's side colorbar share, so both get the same bar and hover tooltip.
     pub(crate) fn show_column(&self, ui: &mut egui::Ui, column: Rect) -> egui::Response {
         let inner = Rect::from_min_max(
-            pos2(column.left(), column.top() + COLORBAR_MARGIN),
+            pos2(
+                column.left() + COLORBAR_MARGIN,
+                column.top() + COLORBAR_MARGIN,
+            ),
             pos2(
                 column.right() - COLORBAR_MARGIN,
                 column.bottom() - COLORBAR_MARGIN,
@@ -1034,6 +1038,40 @@ mod tests {
             }
         }
         assert!(ticks > 0 && ends > 0);
+    }
+
+    /// Window-relative outline of the gradient when the colorbar fills silx's
+    /// 88x464 `ColorBarWidget` column (qtgeom/plot2d_image.txt).
+    fn qt_column_outline() -> Rect {
+        let w = ColorBarWidget::new(Colormap::viridis(0.0, 1.0));
+        let column = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(88.0, 464.0));
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            w.show_column(ui, column);
+        });
+        out.shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == Color32::TRANSPARENT => Some(r.rect),
+                _ => None,
+            })
+            .expect("no gradient outline")
+    }
+
+    #[test]
+    fn the_column_keeps_qts_nine_pixel_margin_on_the_scale_side() {
+        // ColorBarWidget x=612 w=88, layout margins 9: _ColorScale x=666 w=25
+        // ends at 691 = 700 - 9.
+        let r = qt_column_outline();
+        assert_eq!((r.left(), r.right()), (54.0, 79.0));
+    }
+
+    #[test]
+    fn the_scale_starts_below_the_end_label_row() {
+        // ColorBarWidget y=39 h=464, margins 9; _ColorScale y=65 h=412 (a 17 px
+        // label row above and below); gradient (0, 5, w-1, h-11): y 70..471.
+        let r = qt_column_outline();
+        assert_eq!((r.top(), r.bottom()), (70.0 - 39.0, 471.0 - 39.0));
     }
 
     #[test]
