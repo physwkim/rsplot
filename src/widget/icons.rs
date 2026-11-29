@@ -313,6 +313,12 @@ pub(crate) const TOOLBAR_ICON_PX: f32 = 24.0;
 /// Padding Qt Fusion adds around the icon in a `QToolButton` (32x31 for 24 px).
 pub(crate) const BUTTON_PAD: egui::Vec2 = vec2(8.0, 7.0);
 
+/// The size of a Qt `QToolButton` showing an `icon_px` icon: the icon plus
+/// Fusion's padding. The buttons here are drawn at exactly this size.
+pub(crate) fn tool_button_size(icon_px: f32) -> egui::Vec2 {
+    vec2(icon_px, icon_px) + BUTTON_PAD
+}
+
 /// An icon-only button, as a silx toolbar/`QToolButton`: `checked` is a
 /// background highlight, `!enabled` paints the Qt disabled pixmap.
 pub(crate) fn icon_button(
@@ -598,7 +604,7 @@ fn icon_button_core(
     } else {
         egui::Sense::hover()
     };
-    let (rect, response) = ui.allocate_exact_size(vec2(icon_px, icon_px) + BUTTON_PAD, sense);
+    let (rect, response) = ui.allocate_exact_size(tool_button_size(icon_px), sense);
     let response = response
         .on_hover_text(tooltip)
         .on_disabled_hover_text(tooltip);
@@ -826,6 +832,28 @@ pub(crate) fn combo_icon(ui: &Ui, name: &'static str) -> Option<egui::Image<'sta
     )))
 }
 
+/// The icon of a `fusion_combo`: a named SVG icon, or an image built at run
+/// time (the colormap gradient). Either fills the same 16 px box.
+pub(crate) enum ComboIcon {
+    Named(&'static str),
+    Image(egui::Image<'static>),
+}
+
+impl From<egui::Image<'static>> for ComboIcon {
+    fn from(image: egui::Image<'static>) -> Self {
+        Self::Image(image)
+    }
+}
+
+impl ComboIcon {
+    fn image(self, ui: &Ui) -> Option<egui::Image<'static>> {
+        match self {
+            Self::Named(name) => combo_icon(ui, name),
+            Self::Image(image) => Some(image),
+        }
+    }
+}
+
 /// Icon of a colormap entry (silx `ColormapNameComboBox.createIconPreview`): a
 /// 32 px square whose columns are the `lut`'s first 32 colours, cached by `key`.
 pub(crate) fn lut_icon(ui: &Ui, key: &str, lut: &[[u8; 4]]) -> egui::Image<'static> {
@@ -867,18 +895,25 @@ pub(crate) fn icon_combo(
 ) -> usize {
     let (icon, text) = &items[selected];
     let mut picked = selected;
-    fusion_combo(ui, id_salt, None, Some(icon), text, |ui| {
-        for (index, (icon, text)) in items.iter().enumerate() {
-            let entry = match combo_icon(ui, icon) {
-                Some(image) => egui::Button::image_and_text(image, text.as_str()),
-                None => egui::Button::new(text.as_str()),
-            };
-            if ui.add(entry.selected(index == selected)).clicked() {
-                picked = index;
-                ui.close();
+    fusion_combo(
+        ui,
+        id_salt,
+        None,
+        Some(ComboIcon::Named(icon)),
+        text,
+        |ui| {
+            for (index, (icon, text)) in items.iter().enumerate() {
+                let entry = match combo_icon(ui, icon) {
+                    Some(image) => egui::Button::image_and_text(image, text.as_str()),
+                    None => egui::Button::new(text.as_str()),
+                };
+                if ui.add(entry.selected(index == selected)).clicked() {
+                    picked = index;
+                    ui.close();
+                }
             }
-        }
-    });
+        },
+    );
     picked
 }
 
@@ -910,7 +945,7 @@ pub(crate) fn fusion_combo(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     width: Option<f32>,
-    icon: Option<&'static str>,
+    icon: Option<ComboIcon>,
     text: &str,
     popup: impl FnOnce(&mut Ui),
 ) {
@@ -937,18 +972,23 @@ pub(crate) fn fusion_combo_sized(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     size: egui::Vec2,
-    icon: Option<&'static str>,
+    icon: Option<ComboIcon>,
     text: &str,
     popup: impl FnOnce(&mut Ui),
 ) {
-    const PAD_LEFT: f32 = 6.0;
-    const ICON_GAP: f32 = 4.0;
+    // Fusion's `SC_ComboBoxEditField` starts 4 px right and 2 px below the
+    // frame; `CE_ComboBoxLabel` gives the icon a (16 + 4) px wide slot at its
+    // left, the pixmap centred in it, and the text starts 1 px after the slot.
+    const EDIT_LEFT: f32 = 4.0;
+    const EDIT_TOP: f32 = 2.0;
+    const ICON_SLOT_PAD: f32 = 4.0;
+    const TEXT_INSET: f32 = 1.0;
     let font = egui::TextStyle::Button.resolve(ui.style());
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_owned(), font, ui.visuals().text_color());
-    let icon_w = if icon.is_some() {
-        COMBO_ICON_PX + ICON_GAP
+    let slot_w = if icon.is_some() {
+        COMBO_ICON_PX + ICON_SLOT_PAD
     } else {
         0.0
     };
@@ -977,15 +1017,21 @@ pub(crate) fn fusion_combo_sized(
             egui::StrokeKind::Inside,
         );
         let color = ui.visuals().text_color();
-        let mut x = rect.min.x + PAD_LEFT;
-        if let Some(image) = icon.and_then(|name| combo_icon(ui, name)) {
+        let edit_left = rect.min.x + EDIT_LEFT;
+        let edit_height = rect.height() - 2.0 * EDIT_TOP;
+        if let Some(image) = icon.and_then(|icon| icon.image(ui)) {
+            // Integer division, as Qt's `alignedRect`/`drawItemPixmap`.
+            let pad = |slot: f32| ((slot - COMBO_ICON_PX) / 2.0).floor();
             let icon_rect = Rect::from_min_size(
-                egui::pos2(x, rect.center().y - COMBO_ICON_PX / 2.0),
+                egui::pos2(
+                    edit_left + pad(COMBO_ICON_PX + ICON_SLOT_PAD),
+                    rect.min.y + EDIT_TOP + pad(edit_height),
+                ),
                 vec2(COMBO_ICON_PX, COMBO_ICON_PX),
             );
             image.paint_at(ui, icon_rect);
         }
-        x += icon_w;
+        let x = edit_left + slot_w + TEXT_INSET;
         ui.painter().galley(
             egui::pos2(x, rect.center().y - galley.size().y / 2.0),
             galley,
@@ -1580,7 +1626,9 @@ mod tests {
                         .layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE);
                 inks.push(ink_width(&galley));
                 for icon in [None, Some("cube-front")] {
-                    let scope = ui.scope(|ui| fusion_combo(ui, text, None, icon, text, |_| {}));
+                    let scope = ui.scope(|ui| {
+                        fusion_combo(ui, text, None, icon.map(ComboIcon::Named), text, |_| {})
+                    });
                     widths.push(scope.response.rect.width());
                 }
             }
@@ -1637,6 +1685,128 @@ mod tests {
         // The arrow sits on whole pixels, the frame edge need not.
         assert!((frame.max.x - arrow.center().x - 11.5).abs() <= 0.5);
         assert!(frame.contains_rect(arrow));
+    }
+
+    /// An image icon takes the same 16 px box and 4 px gap as a named one, so
+    /// the combo's natural width is the same.
+    #[test]
+    fn an_image_icon_takes_the_icon_box_of_a_named_one() {
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(300.0, 150.0))
+            .build_ui(|ui| {
+                let image = egui::Image::new(egui::load::SizedTexture::new(
+                    egui::TextureId::Managed(0),
+                    vec2(32.0, 32.0),
+                ));
+                fusion_combo(
+                    ui,
+                    0,
+                    None,
+                    Some(ComboIcon::Named("cube-front")),
+                    "Gray",
+                    |_| {},
+                );
+                fusion_combo(ui, 1, None, Some(image.into()), "Gray", |_| {});
+                fusion_combo(ui, 2, None, None, "Gray", |_| {});
+            });
+        h.run();
+        use egui_kittest::kittest::Queryable;
+        let w: Vec<f32> = h
+            .get_all_by_role(egui::accesskit::Role::ComboBox)
+            .map(|n| n.rect().width())
+            .collect();
+        assert_eq!(w[0], w[1], "{w:?}");
+        assert_eq!(w[0] - w[2], COMBO_ICON_PX + 4.0, "{w:?}");
+    }
+
+    /// Fusion's edit field starts at (4, 2) in the 242x25 box, 21 px tall; the
+    /// 16 px icon is centred in its 20 px slot and in that height, so it is
+    /// drawn at (6, 4) from the box's corner.
+    #[test]
+    fn a_combo_icon_sits_where_qts_edit_field_centres_it() {
+        #[derive(Clone, Copy)]
+        enum Draw {
+            ComboWithIcon,
+            ComboWithoutIcon,
+            ImageAt64,
+        }
+        let render = |draw: Draw| {
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(vec2(400.0, 100.0))
+                .wgpu()
+                .build_ui(move |ui| {
+                    ui.ctx()
+                        .set_visuals(crate::widget::palette::fusion_visuals());
+                    let origin = egui::pos2(100.0, 41.0);
+                    let area = Rect::from_min_size(origin, vec2(242.0, 25.0));
+                    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(area));
+                    let icon = ComboIcon::Named("colormap-norm-linear");
+                    match draw {
+                        Draw::ComboWithIcon => {
+                            fusion_combo_sized(&mut c, 0, area.size(), Some(icon), "", |_| {})
+                        }
+                        Draw::ComboWithoutIcon => {
+                            fusion_combo_sized(&mut c, 0, area.size(), None, "", |_| {})
+                        }
+                        Draw::ImageAt64 => {
+                            let image = combo_icon(&c, "colormap-norm-linear").unwrap();
+                            let at = Rect::from_min_size(origin + vec2(6.0, 4.0), vec2(16.0, 16.0));
+                            image.paint_at(&c, at);
+                        }
+                    }
+                });
+            h.run();
+            let img = h.render().expect("headless wgpu render");
+            let w = img.width();
+            let raw = img.into_raw();
+            move |x: u32, y: u32| -> [i32; 3] {
+                let i = ((y * w + x) * 4) as usize;
+                let a = i32::from(raw[i + 3]);
+                // Over the window colour: the render has no background.
+                [0, 1, 2].map(|c| (i32::from(raw[i + c]) * a + 239 * (255 - a)) / 255)
+            }
+        };
+        let (with, without, plain) = (
+            render(Draw::ComboWithIcon),
+            render(Draw::ComboWithoutIcon),
+            render(Draw::ImageAt64),
+        );
+        // The icon's strong ink only: its faint antialiasing edge blends
+        // differently over the combo's gradient than over the plain window.
+        let strong =
+            |a: [i32; 3], b: [i32; 3]| (0..3).map(|c| (a[c] - b[c]).abs()).sum::<i32>() > 150;
+        let bbox = |f: &dyn Fn(u32, u32) -> bool| {
+            let hits: Vec<(u32, u32)> = (100..130)
+                .flat_map(|x| (41..66).map(move |y| (x, y)))
+                .filter(|&(x, y)| f(x, y))
+                .collect();
+            assert!(!hits.is_empty(), "the icon has no ink to compare");
+            let min = |v: Vec<u32>| v.into_iter().min().unwrap();
+            let max = |v: Vec<u32>| v.into_iter().max().unwrap();
+            let (xs, ys): (Vec<u32>, Vec<u32>) = hits.into_iter().unzip();
+            // Rows are exact; the faint edge columns may differ by one.
+            ((min(xs.clone()) + max(xs)) / 2, min(ys.clone()), max(ys))
+        };
+        assert_eq!(
+            bbox(&|x, y| strong(with(x, y), without(x, y))),
+            bbox(&|x, y| strong(plain(x, y), [239; 3])),
+        );
+    }
+
+    /// The drawn tool button is exactly `tool_button_size` for its icon.
+    #[test]
+    fn a_drawn_tool_button_is_its_size_hint() {
+        use egui_kittest::kittest::Queryable;
+        for icon_px in [FRAMED_ICON_PX, TOOLBAR_ICON_PX] {
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(vec2(200.0, 100.0))
+                .build_ui(move |ui| {
+                    icon_button_sized(ui, "zoom-in", icon_px, false, true, "tip");
+                });
+            h.run();
+            let rect = h.get_by_label("tip").rect();
+            assert_eq!(rect.size(), tool_button_size(icon_px), "{icon_px}");
+        }
     }
 
     /// A combo given a size (a table cell widget) is exactly that size and
