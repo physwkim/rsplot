@@ -9433,44 +9433,57 @@ impl PlotWidget {
 
     // --- Axis range constraints (silx Axis.setRangeConstraints / setLimitsConstraints) ---
 
+    /// The single owner of constraint edits: a changed constraint re-applies the
+    /// current limits (silx `setLimitsConstraints` / `setRangeConstraints`,
+    /// items/axis.py:299-340).
+    fn edit_constraints(&mut self, edit: impl FnOnce(&mut Plot)) {
+        let constraints = |p: &Plot| (p.x_constraints, p.y_constraints);
+        let before = constraints(self.backend.plot());
+        edit(self.backend.plot_mut());
+        if constraints(self.backend.plot()) != before {
+            let (limits, y2) = self.limits_snapshot();
+            self.set_limits_internal(limits, Some(y2), None, None);
+        }
+    }
+
     /// Minimum allowed X span (prevents zooming in below this width).
     pub fn set_x_min_range(&mut self, min: Option<f64>) {
-        self.backend.plot_mut().x_constraints.min_range = min;
+        self.edit_constraints(|p| p.x_constraints.min_range = min);
     }
 
     /// Maximum allowed X span (prevents zooming out above this width).
     pub fn set_x_max_range(&mut self, max: Option<f64>) {
-        self.backend.plot_mut().x_constraints.max_range = max;
+        self.edit_constraints(|p| p.x_constraints.max_range = max);
     }
 
     /// Minimum allowed X lower bound (prevents panning below this value).
     pub fn set_x_min_pos(&mut self, min: Option<f64>) {
-        self.backend.plot_mut().x_constraints.min_pos = min;
+        self.edit_constraints(|p| p.x_constraints.min_pos = min);
     }
 
     /// Maximum allowed X upper bound (prevents panning above this value).
     pub fn set_x_max_pos(&mut self, max: Option<f64>) {
-        self.backend.plot_mut().x_constraints.max_pos = max;
+        self.edit_constraints(|p| p.x_constraints.max_pos = max);
     }
 
     /// Minimum allowed Y span (prevents zooming in below this height).
     pub fn set_y_min_range(&mut self, min: Option<f64>) {
-        self.backend.plot_mut().y_constraints.min_range = min;
+        self.edit_constraints(|p| p.y_constraints.min_range = min);
     }
 
     /// Maximum allowed Y span (prevents zooming out above this height).
     pub fn set_y_max_range(&mut self, max: Option<f64>) {
-        self.backend.plot_mut().y_constraints.max_range = max;
+        self.edit_constraints(|p| p.y_constraints.max_range = max);
     }
 
     /// Minimum allowed Y lower bound (prevents panning below this value).
     pub fn set_y_min_pos(&mut self, min: Option<f64>) {
-        self.backend.plot_mut().y_constraints.min_pos = min;
+        self.edit_constraints(|p| p.y_constraints.min_pos = min);
     }
 
     /// Maximum allowed Y upper bound (prevents panning above this value).
     pub fn set_y_max_pos(&mut self, max: Option<f64>) {
-        self.backend.plot_mut().y_constraints.max_pos = max;
+        self.edit_constraints(|p| p.y_constraints.max_pos = max);
     }
 
     /// Read back current X axis constraints.

@@ -81,3 +81,25 @@ fn set_item_legend_replaces_across_silx_item_kind() {
     assert!(!p.get_items().contains(&x));
     assert!(p.get_items().contains(&r));
 }
+
+/// silx `setLimitsConstraints` / `setRangeConstraints` re-apply the current
+/// limits when the constraint changes (items/axis.py:299-340).
+#[test]
+fn a_new_constraint_applies_to_the_current_limits_at_once() {
+    let mut p = plot();
+    p.set_limits(0.0, 1.0, 0.0, 10.0, None);
+    p.drain_events();
+    p.set_x_min_range(Some(5.0));
+    let (lo, hi) = p.x_limits();
+    assert!(hi - lo >= 5.0 - 1e-9, "span {}", hi - lo);
+    assert!(
+        p.drain_events()
+            .iter()
+            .any(|e| matches!(e, rsplot::PlotEvent::LimitsChanged { .. }))
+    );
+    p.set_y_max_pos(Some(4.0));
+    assert!(p.y_limits(rsplot::YAxis::Left).unwrap().1 <= 4.0);
+    p.drain_events();
+    p.set_y_max_pos(Some(4.0));
+    assert!(p.drain_events().is_empty(), "an unchanged constraint");
+}
