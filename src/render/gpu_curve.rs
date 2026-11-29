@@ -25,7 +25,7 @@ use crate::core::items::{
 };
 
 use crate::core::decimate::min_max_decimate_indices;
-use crate::core::transform::{DataOffset, OrthoMatrix, Scale, YAxis};
+use crate::core::transform::{DataOffset, GL_TIE_SHIFT, OrthoMatrix, Scale, YAxis};
 
 /// Identity ortho matrix; replaced every frame by the widget's transform.
 const IDENTITY: OrthoMatrix = [
@@ -153,7 +153,9 @@ struct MarkerParams {
     /// 1.0 to take each marker's color from the per-vertex color buffer
     /// (binding 2), else 0.0 to use the uniform `color`.
     use_vertex_color: f32,
-    _pad: [f32; 3],
+    /// [`GL_TIE_SHIFT`] in physical pixels, which the symbol shading undoes.
+    tie_shift_px: f32,
+    _pad: [f32; 2],
 }
 
 /// A polyline to draw, in data coordinates. `x[i], y[i]` is vertex `i`; the
@@ -1517,7 +1519,8 @@ impl GpuCurve {
             // Per-point marker color when the curve carries per-vertex colors
             // (silx scatter cloud), shared with the line pipeline's flag.
             use_vertex_color: if self.vertex_color { 1.0 } else { 0.0 },
-            _pad: [0.0; 3],
+            tie_shift_px: GL_TIE_SHIFT as f32 * pixels_per_point,
+            _pad: [0.0; 2],
         };
         queue.write_buffer(&self.marker_params, 0, bytemuck::bytes_of(&marker));
 

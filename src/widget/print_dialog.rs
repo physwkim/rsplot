@@ -11,6 +11,7 @@
 //! [`PlotWidget`](crate::PlotWidget) performs the print / save (the same
 //! single-owner pattern as the plot context menu and the colorbar drag).
 
+use crate::widget::complex_image_view::float_field;
 use crate::widget::palette::FusionEnabled;
 use egui::{Rect, pos2, vec2};
 
@@ -385,19 +386,19 @@ impl PrintGeometryDialog {
             ui.radio_value(&mut self.units, PrintUnits::Cm, "Centimeters");
         });
         egui::Grid::new("print_geometry_fields").show(ui, |ui| {
-            for (label, text) in [
-                ("X Offset:", &mut self.x_offset),
-                ("Y Offset:", &mut self.y_offset),
+            for row in [
+                [
+                    ("X Offset:", &mut self.x_offset),
+                    ("Y Offset:", &mut self.y_offset),
+                ],
+                [("Width:", &mut self.width), ("Height:", &mut self.height)],
             ] {
-                ui.label(label);
-                ui.add(egui::TextEdit::singleline(text).desired_width(70.0));
+                for (label, text) in row {
+                    ui.label(label);
+                    float_field(ui, label, text);
+                }
+                ui.end_row();
             }
-            ui.end_row();
-            for (label, text) in [("Width:", &mut self.width), ("Height:", &mut self.height)] {
-                ui.label(label);
-                ui.add(egui::TextEdit::singleline(text).desired_width(70.0));
-            }
-            ui.end_row();
         });
         ui.checkbox(&mut self.keep_aspect_ratio, "Keep screen aspect ratio");
         let mut action = None;
@@ -741,6 +742,42 @@ mod tests {
         // A missing size shows as 0.0, which print_view_box treats as unset.
         d.set_print_geometry(&PrintGeometry { width: None, ..g });
         assert_eq!(d.print_geometry().width, Some(0.0));
+    }
+
+    /// The four fields are silx's `FloatEdit`: `QLineEdit::sizeHint` boxes
+    /// (17 'x' advances + 6 wide, 25 high at F=17).
+    #[test]
+    fn geometry_fields_are_float_edit_boxes() {
+        use egui_kittest::kittest::Queryable;
+        let Ok(noto) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+            eprintln!("Noto Sans is not installed; skipped");
+            return;
+        };
+        let mut d = PrintGeometryDialog::new();
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            d.ui(ui);
+        });
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data.insert(
+            "noto".into(),
+            std::sync::Arc::new(egui::FontData::from_owned(noto)),
+        );
+        defs.families
+            .get_mut(&egui::FontFamily::Proportional)
+            .unwrap()
+            .insert(0, "noto".into());
+        h.ctx.set_fonts(defs);
+        h.ctx.global_style_mut(|s| {
+            for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
+                s.text_styles.get_mut(&style).unwrap().size = 12.0;
+            }
+        });
+        h.run();
+        let sizes: Vec<egui::Vec2> = h
+            .get_all_by_role(egui::accesskit::Role::TextInput)
+            .map(|n| n.rect().size())
+            .collect();
+        assert_eq!(sizes, [egui::vec2(108.0, 25.0); 4]);
     }
 
     fn click_in_geometry_dialog(d: &mut PrintGeometryDialog, label: &str) -> PrintGeometryAction {

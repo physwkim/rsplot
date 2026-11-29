@@ -202,6 +202,61 @@ fn hsv8(c: Hsv) -> (i32, i32, i32) {
     (hue, div_257(c.sat), div_257(c.val))
 }
 
+/// `QColor::toRgb` from `setHsl` with 8 bit components (qcolor.cpp:1379-1391,
+/// 2287-2335), 16 bit channels.
+fn hsl8_to_rgb16(hue: i32, sat: i32, lightness: i32) -> [i32; 3] {
+    if sat == 0 || hue < 0 {
+        return [lightness * 257; 3];
+    }
+    if lightness == 0 {
+        return [0; 3];
+    }
+    let h = (hue % 360 * 100) as f32 / 36000.0;
+    let (s, l) = (
+        (sat * 257) as f32 / 65535.0,
+        (lightness * 257) as f32 / 65535.0,
+    );
+    let high = if l < 0.5 {
+        l * (1.0 + s)
+    } else {
+        l + s - l * s
+    };
+    let low = 2.0 * l - high;
+    [h + 1.0 / 3.0, h, h - 1.0 / 3.0].map(|t| {
+        let t = if t < 0.0 {
+            t + 1.0
+        } else if t > 1.0 {
+            t - 1.0
+        } else {
+            t
+        };
+        let v = if t * 6.0 < 1.0 {
+            low + (high - low) * t * 6.0
+        } else if t * 2.0 < 1.0 {
+            high
+        } else if t * 3.0 < 2.0 {
+            low + (high - low) * (2.0 / 3.0 - t) * 6.0
+        } else {
+            low
+        };
+        let v = q_round(v * 65535.0);
+        if v == 1 { 0 } else { v }
+    })
+}
+
+/// `QFusionStyle`'s `highlightedOutline(palette)` (qfusionstyle_p_p.h:80-85):
+/// the highlight `darker(125)`, and over a value of 160 its hue and HSV
+/// saturation taken as HSL at lightness 160.
+pub fn highlighted_outline(highlight: Color32) -> [u8; 3] {
+    let dark = Hsv::of(highlight).darker(125);
+    let (hue, sat, val) = hsv8(dark);
+    if val > 160 {
+        rgb8(hsl8_to_rgb16(hue, sat, 160))
+    } else {
+        dark.rgb8()
+    }
+}
+
 /// `QFusionStyle`'s `buttonColor(palette)` (qfusionstyle_p_p.h:93-99).
 pub fn button_color(button: Color32) -> Hsv {
     let [r, g, b] = [button.r(), button.g(), button.b()];
