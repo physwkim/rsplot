@@ -8,6 +8,7 @@ use crate::core::fitting::{
 };
 use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
+use crate::widget::form;
 use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
 use crate::widget::qt_font_metrics;
@@ -146,7 +147,9 @@ fn status_field_widths(free: f32) -> (f32, f32) {
 /// silx `FitStatusLines`: the read-only "Status:" and "Reduced chisq:" fields.
 fn status_row(ui: &mut egui::Ui, status: &str, chisq: &str) {
     // The 25 px fields set the row height, so the labels centre on them.
-    let size = egui::vec2(ui.available_width(), 25.0);
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let height = form::line_edit_height(qt_font_metrics::height(ui.ctx(), &font));
+    let size = egui::vec2(ui.available_width(), height);
     ui.allocate_ui_with_layout(
         size,
         egui::Layout::left_to_right(egui::Align::Center),
@@ -3154,7 +3157,12 @@ mod tests {
             )),
             ..Default::default()
         };
-        let mut out = ctx.run_ui(input, |ui| status_row(ui, "Ready", ""));
+        let mut want = 0.0;
+        let mut out = ctx.run_ui(input, |ui| {
+            status_row(ui, "Ready", "");
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            want = form::line_edit_height(qt_font_metrics::height(ui.ctx(), &font));
+        });
         out.textures_delta.clear();
         let boxes: Vec<_> = out
             .shapes
@@ -3166,7 +3174,7 @@ mod tests {
             .collect();
         assert_eq!(boxes.len(), 2, "{boxes:?}");
         for b in &boxes {
-            assert_eq!(b.height(), 25.0);
+            assert_eq!(b.height(), want);
         }
         assert!(
             (boxes[0].width() - boxes[1].width()).abs() <= 1.0,
