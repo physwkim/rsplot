@@ -592,30 +592,38 @@ impl RadarView {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, BACKGROUND);
 
-        let data_px = mapping.data_rect_to_widget(&self.data_extent);
+        // Qt snaps the item's corners to whole device pixels (the view translation
+        // is an int and the pens are not antialiased) and centres the pen on them.
+        let snapped = |r: &DataRect| {
+            let r = mapping.data_rect_to_widget(r);
+            Rect::from_min_max(
+                pos2(r.min.x.floor(), r.min.y.floor()),
+                pos2(r.max.x.floor(), r.max.y.floor()),
+            )
+        };
+        let data_px = snapped(&self.data_extent);
         painter.rect_filled(data_px, 0.0, DATA_FILL);
         painter.rect_stroke(
             data_px,
             0.0,
             Stroke::new(1.0_f32, DATA_STROKE),
-            egui::StrokeKind::Inside,
+            egui::StrokeKind::Middle,
         );
 
         for rect in self.active_bounds.iter().flatten() {
             painter.rect_stroke(
-                mapping.data_rect_to_widget(rect),
+                snapped(rect),
                 0.0,
                 Stroke::new(2.0_f32, self.active_item_color),
-                egui::StrokeKind::Inside,
+                egui::StrokeKind::Middle,
             );
         }
 
-        let view_px = mapping.data_rect_to_widget(&self.viewport);
         painter.rect_stroke(
-            view_px,
+            snapped(&self.viewport),
             0.0,
             Stroke::new(2.0_f32, VISIBLE_STROKE),
-            egui::StrokeKind::Inside,
+            egui::StrokeKind::Middle,
         );
     }
 }
@@ -688,6 +696,35 @@ mod tests {
         assert!((m.scale - 196.0 / 130.0).abs() < EPS, "{}", m.scale);
         let r = m.data_rect_to_widget(&extent);
         assert!((r.min.x - (2.0 + 196.0 / 130.0)).abs() < 1e-4, "{r:?}");
+    }
+
+    /// The pens are 2 px wide and centred on corners snapped to whole pixels,
+    /// so the blue outline of a 128 x 96 image in a 200 px view covers the
+    /// pixels silx inks.
+    #[test]
+    fn visible_outline_is_centred_on_pixel_corners() {
+        use crate::test_util::HeadlessRun;
+        let ctx = egui::Context::default();
+        let mut view = RadarView::new(DataRect::new(0.0, 0.0, 128.0, 96.0));
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            view.ui(ui, vec2(200.0, 200.0));
+        });
+        let outline = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.stroke.color == Color32::BLUE => Some(r.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let m = view.mapping(view.rect());
+        let want = m.data_rect_to_widget(&view.viewport);
+        let snapped = Rect::from_min_max(
+            pos2(want.min.x.floor(), want.min.y.floor()),
+            pos2(want.max.x.floor(), want.max.y.floor()),
+        );
+        assert_eq!(outline.rect, snapped);
+        assert_eq!(outline.stroke_kind, egui::StrokeKind::Middle);
     }
 
     /// silx draws on the `QGraphicsView` base colour, white.
