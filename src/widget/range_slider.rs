@@ -7,7 +7,10 @@
 use egui::{Color32, Rect, Response, Sense, Ui, pos2, vec2};
 
 use crate::core::colormap::{Colormap, ColormapName};
+use crate::widget::fusion_slider::{blend, groove_coverage, paint_pixels};
 use crate::widget::icons;
+use crate::widget::palette::QtPalette;
+use crate::widget::qt_color::{Hsv, gradient, groove_color, over};
 
 /// silx `RangeSlider._SLIDER_WIDTH`: width of one handle, in pixels.
 const SLIDER_WIDTH: i32 = 10;
@@ -18,6 +21,8 @@ const HEIGHT: i32 = 20;
 const SIZE_HINT_WIDTH: i32 = 200;
 /// silx `RangeSlider._PIXMAP_VOFFSET`: vertical groove pixmap offset.
 const PIXMAP_VOFFSET: i32 = 7;
+/// silx `drawRangeSliderBackground`'s `backgroundRect` height.
+const GROOVE_HEIGHT: usize = 8;
 
 /// The uploaded groove pixmap (`TextureHandle` has no `Debug`).
 #[derive(Clone)]
@@ -561,50 +566,57 @@ impl RangeSlider {
         }
     }
 
-    /// silx `drawRangeSliderBackground`.
+    /// silx `drawRangeSliderBackground`: the 8 px groove centred on the draw
+    /// area, then the highlight from one handle's centre to the other's. The
+    /// handles cover both ends of that band, so only its rows are painted.
     fn paint_background(&self, ui: &Ui, rect: Rect) {
-        let painter = ui.painter();
-        let visuals = ui.visuals();
-        let x_at = |x: i32| rect.left() + x as f32;
+        let colors = QtPalette::of(ui.visuals());
         let (dl, dr) = self.draw_area();
-        // silx drawRangeSliderBackground: an 8px groove centred vertically.
-        let groove = Rect::from_min_max(
-            pos2(x_at(dl), rect.center().y - 4.0),
-            pos2(x_at(dr + 1), rect.center().y + 4.0),
-        )
-        .shrink2(vec2(1.0, 1.0));
-        let outline = visuals.panel_fill.gamma_multiply(0.7);
-        painter.rect(
-            groove,
-            1.0,
-            visuals.extreme_bg_color,
-            egui::Stroke::new(1.0, outline),
-            egui::StrokeKind::Inside,
-        );
-        let (_, first_r) = self.handle_x(Handle::First);
-        let (second_l, _) = self.handle_x(Handle::Second);
-        let center1 = first_r as f32 - SLIDER_WIDTH as f32 / 2.0 + 0.5;
-        let center2 = second_l as f32 + SLIDER_WIDTH as f32 / 2.0 - 0.5;
-        let selected = Rect::from_min_max(
-            pos2(x_at(0) + center1, groove.top()),
-            pos2(x_at(0) + center2, groove.bottom()),
-        );
-        if selected.width() > 0.0 {
-            let highlight = visuals.selection.bg_fill;
-            painter.rect(
-                selected,
-                1.0,
-                highlight,
-                egui::Stroke::new(1.0, highlight),
-                egui::StrokeKind::Inside,
-            );
-            painter.rect_stroke(
-                selected.shrink(1.0),
-                1.0,
-                egui::Stroke::new(1.0, Color32::from_white_alpha(30)),
-                egui::StrokeKind::Inside,
-            );
+        let len = (dr - dl + 1).max(0) as usize;
+        let window = [colors.window.r(), colors.window.g(), colors.window.b()];
+        let outline = Hsv::of(colors.window).darker(140).rgb8();
+        let groove = groove_color(colors.button);
+        let (first, second) = (groove.darker(110).rgb16(), groove.lighter(110).rgb16());
+        let highlight = Hsv::of(colors.highlight);
+        let pen = highlight.rgb8();
+        let (lit_first, lit_second) = (highlight.rgb16(), highlight.lighter(130).rgb16());
+        let centre = |handle| self.handle_x(handle).0 + (SLIDER_WIDTH - 1) / 2 - dl;
+        let band = centre(Handle::First) + 1..centre(Handle::Second);
+
+        let mut px = vec![window; len * GROOVE_HEIGHT];
+        for y in 0..GROOVE_HEIGHT {
+            // Both gradients run from the groove rect's top to its bottom.
+            let t = y as f64 / (GROOVE_HEIGHT - 1) as f64;
+            let fill = gradient(first, second, t);
+            let lit = gradient(lit_first, lit_second, t);
+            for x in 0..len {
+                let p = &mut px[y * len + x];
+                let (fill_cov, pen_cov) = groove_coverage(x, len, y, GROOVE_HEIGHT);
+                blend(p, fill, 255, fill_cov);
+                blend(p, outline, 255, pen_cov);
+                if band.contains(&(x as i32)) {
+                    match y {
+                        1 | 6 => *p = pen,
+                        2 | 5 => *p = over(lit, [255; 3], 30, 255),
+                        3 | 4 => *p = lit,
+                        _ => {}
+                    }
+                }
+            }
         }
+        let px: Vec<Color32> = px
+            .into_iter()
+            .map(|c| Color32::from_rgb(c[0], c[1], c[2]))
+            .collect();
+        // `QRect::moveCenter` on the draw area's centre row.
+        let top = (HEIGHT - 1) / 2 - (GROOVE_HEIGHT as i32 - 1) / 2;
+        let min = rect.min + vec2(dl as f32, top as f32);
+        paint_pixels(ui, &px, len, colors.window, |x0, y, x1| {
+            Rect::from_min_max(
+                min + vec2(x0 as f32, y as f32),
+                min + vec2(x1 as f32, y as f32 + 1.0),
+            )
+        });
     }
 
     fn paint_handles(&self, ui: &Ui, rect: Rect, response: &Response, enabled: bool) {
@@ -685,6 +697,51 @@ mod tests {
         };
         assert_eq!(dark(5), (Some((3, 5)), Some((8, 10))));
         assert_eq!(dark(185), (Some((3, 5)), Some((8, 10))));
+    }
+
+    /// silx `drawRangeSliderBackground` rows 6 to 13 in silx's grabs: the
+    /// antialiased ends, the outlined groove and the highlight band.
+    #[test]
+    fn the_groove_is_silx_rounded_gradient_and_highlight_band() {
+        let gray = |v: [u8; 8]| v.map(|v| [v; 3]).to_vec();
+        let blue = [
+            [239, 239, 239],
+            [48, 140, 198],
+            [77, 164, 219],
+            [55, 158, 222],
+            [57, 164, 231],
+            [83, 179, 241],
+            [48, 140, 198],
+            [239, 239, 239],
+        ];
+        let off = [239, 145, 169, 164, 170, 185, 145, 239];
+        for (enabled, band) in [(true, blue.to_vec()), (false, gray(off))] {
+            let mut s = slider(0.0, 1.0);
+            s.set_values(0.2, 0.8);
+            let img = render(s, enabled);
+            for (x, want) in [
+                (10, [239; 8]),
+                (11, [239, 220, 183, 171, 171, 185, 222, 239]),
+                (12, [239, 182, 208, 214, 220, 226, 185, 239]),
+                (25, [239, 171, 208, 214, 220, 226, 171, 239]),
+                (187, [239, 182, 208, 214, 220, 226, 186, 239]),
+                (188, [239, 220, 183, 171, 171, 185, 223, 239]),
+                (189, [239; 8]),
+            ] {
+                // Qt's coverage of the corner pixels differs by up to 8/255
+                // with the groove's width: one grey level.
+                let corner = [11, 12, 187, 188].contains(&x);
+                let tolerance = u8::from(corner);
+                let got = column(&img, x, 6..14);
+                assert!(
+                    got.iter()
+                        .zip(gray(want))
+                        .all(|(g, w)| g[0].abs_diff(w[0]) <= tolerance),
+                    "column {x} {enabled}: {got:?} {want:?}"
+                );
+            }
+            assert_eq!(column(&img, 100, 6..14), band, "band {enabled}");
+        }
     }
 
     /// `slider` shown 200 px wide at the window origin, rendered.
