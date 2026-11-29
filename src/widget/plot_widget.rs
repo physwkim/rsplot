@@ -788,8 +788,9 @@ impl<'a> PlotView<'a> {
                     );
                 }
                 BaseEntry::Shape(i) => {
-                    chrome::draw_shapes(
+                    chrome::draw_shapes_from(
                         painter,
+                        rect.min,
                         &transform,
                         std::slice::from_ref(&plot.shapes[i]),
                         false,
@@ -901,6 +902,7 @@ impl<'a> PlotView<'a> {
                 markers: &plot.markers,
                 rois: &plot.rois,
                 look: plot.look,
+                origin: rect.min,
             },
             plot.roi_color,
             &style,
@@ -2475,6 +2477,48 @@ mod tests {
             captured = Some((resp, area));
         });
         captured.expect("ui ran")
+    }
+
+    /// Full-width lines of both layers dash from the widget's left edge.
+    #[test]
+    fn full_width_lines_dash_from_the_widget_edge() {
+        use crate::core::items::LineStyle;
+        use crate::core::marker::Marker;
+        use crate::core::shape::Shape;
+        let blue = egui::Color32::from_rgb(1, 2, 250);
+        let green = egui::Color32::from_rgb(1, 250, 2);
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        plot.add_shape(
+            Shape::hlines(vec![3.0])
+                .with_color(blue)
+                .with_line_style(LineStyle::Dashed)
+                .with_overlay(false),
+        );
+        plot.add_marker(
+            Marker::hline(7.0)
+                .with_color(green)
+                .with_line_style(LineStyle::Dashed),
+        );
+        let ctx = egui::Context::default();
+        let mut left = 0.0;
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            left = ui.available_rect_before_wrap().left();
+            PlotView::new().show(ui, &mut plot);
+        });
+        for color in [blue, green] {
+            let first = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Path(p) if p.fill == color => {
+                        Some(Rect::from_points(&p.points).left())
+                    }
+                    _ => None,
+                })
+                .fold(f32::INFINITY, f32::min);
+            assert_eq!(first, (left - 0.5).ceil(), "{color:?}");
+        }
     }
 
     /// silx stacks base shapes with images and curves by z, then insertion

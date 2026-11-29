@@ -1517,6 +1517,17 @@ pub fn draw_rois(
     default_color: Color32,
     style: &Style,
 ) {
+    draw_rois_from(painter, t.area.min, t, rois, default_color, style);
+}
+
+fn draw_rois_from(
+    painter: &Painter,
+    origin: Pos2,
+    t: &Transform,
+    rois: &[ManagedRoi],
+    default_color: Color32,
+    style: &Style,
+) {
     for r in rois {
         // silx setVisible(False) hides the ROI's backing plot items
         // (_roi_base.py:479-489) — a hidden ROI is not drawn.
@@ -1531,7 +1542,15 @@ pub fn draw_rois(
         } else {
             Vec::new()
         };
-        draw_roi_with_handles(painter, t, &r.roi, &appearance, style, mode, &handles);
+        draw_roi_with_handles(
+            painter,
+            View { origin, t },
+            &r.roi,
+            &appearance,
+            style,
+            mode,
+            &handles,
+        );
     }
 }
 
@@ -1680,20 +1699,32 @@ pub fn draw_roi(
     mode: Option<RoiInteractionMode>,
 ) {
     let handles = displayed_handles(roi, mode, roi.handles());
-    draw_roi_with_handles(painter, t, roi, appearance, style, mode, &handles);
+    let view = View {
+        origin: t.area.min,
+        t,
+    };
+    draw_roi_with_handles(painter, view, roi, appearance, style, mode, &handles);
+}
+
+/// A data transform and the top-left corner of the widget it is drawn in.
+#[derive(Clone, Copy)]
+struct View<'a> {
+    origin: Pos2,
+    t: &'a Transform,
 }
 
 /// [`draw_roi`] with the handle set given by the caller (a [`ManagedRoi`]'s
 /// mode-aware [`ManagedRoi::handles`]).
 fn draw_roi_with_handles(
     painter: &Painter,
-    t: &Transform,
+    view: View<'_>,
     roi: &Roi,
     appearance: &RoiAppearance,
     style: &Style,
     mode: Option<RoiInteractionMode>,
     handles: &[RoiHandle],
 ) {
+    let View { origin, t } = view;
     let color = appearance.color.unwrap_or(style.axis);
     // Base width from the appearance (silx default 1.0); a selected/current ROI
     // gets at least the silx highlight width 2.0.
@@ -1733,17 +1764,18 @@ fn draw_roi_with_handles(
             // Full-span cross-hairs through the center (silx CrossROI markers).
             let p = overlay_px(painter, t, center.0, center.1);
             let area = t.area;
+            let clipped = painter.with_clip_rect(area.intersect(painter.clip_rect()));
             draw_styled_line(
-                painter,
-                vec![pos2(p.x, area.top()), pos2(p.x, area.bottom())],
+                &clipped,
+                vline_path(origin, area, p.x),
                 color,
                 width,
                 &line_style,
                 gap_color,
             );
             draw_styled_line(
-                painter,
-                vec![pos2(area.left(), p.y), pos2(area.right(), p.y)],
+                &clipped,
+                hline_path(origin, area, p.y),
                 color,
                 width,
                 &line_style,
@@ -1760,8 +1792,8 @@ fn draw_roi_with_handles(
             let area = t.area;
             let py = overlay_px(painter, t, t.x.min, *y).y;
             draw_styled_line(
-                painter,
-                vec![pos2(area.left(), py), pos2(area.right(), py)],
+                &painter.with_clip_rect(area.intersect(painter.clip_rect())),
+                hline_path(origin, area, py),
                 color,
                 width,
                 &line_style,
@@ -1772,8 +1804,8 @@ fn draw_roi_with_handles(
             let area = t.area;
             let px = overlay_px(painter, t, *x, t.y.min).x;
             draw_styled_line(
-                painter,
-                vec![pos2(px, area.top()), pos2(px, area.bottom())],
+                &painter.with_clip_rect(area.intersect(painter.clip_rect())),
+                vline_path(origin, area, px),
                 color,
                 width,
                 &line_style,
@@ -2400,6 +2432,17 @@ fn overlay_px(painter: &Painter, t: &Transform, x: f64, y: f64) -> Pos2 {
     snap_pos(t.data_to_pixel(x, y), painter.ctx().pixels_per_point())
 }
 
+/// A full-width line at `y`. silx's GL path starts at the widget's left edge,
+/// `origin.x` (`(0, width)`), so its dash phase does too.
+fn hline_path(origin: Pos2, area: Rect, y: f32) -> Vec<Pos2> {
+    vec![pos2(origin.x, y), pos2(area.right(), y)]
+}
+
+/// [`hline_path`] for a full-height line, from the widget's top edge.
+fn vline_path(origin: Pos2, area: Rect, x: f32) -> Vec<Pos2> {
+    vec![pos2(x, origin.y), pos2(x, area.bottom())]
+}
+
 /// Draw each marker over the data area (silx `addMarker`): point markers as a
 /// symbol, vertical/horizontal markers as a full-span line in the marker's line
 /// style, each with optional label text. A marker bound to the right (y2) axis
@@ -2415,6 +2458,7 @@ pub fn draw_markers(
         draw_marker(
             painter,
             BackendLook::OpenGl,
+            t_left.area.min,
             t_left,
             t_right,
             m,
@@ -2447,6 +2491,7 @@ fn draw_marker_labels(painter: &Painter, labels: &[(Rect, MarkerLabel<'_>)]) {
 fn draw_marker<'a>(
     painter: &Painter,
     look: BackendLook,
+    origin: Pos2,
     t_left: &Transform,
     t_right: Option<&Transform>,
     m: &'a Marker,
@@ -2497,7 +2542,7 @@ fn draw_marker<'a>(
                 }
                 draw_styled_line(
                     &clipped,
-                    vec![pos2(px, area.top()), pos2(px, area.bottom())],
+                    vline_path(origin, area, px),
                     m.color,
                     m.line_width,
                     &m.line_style,
@@ -2528,7 +2573,7 @@ fn draw_marker<'a>(
                 }
                 draw_styled_line(
                     &clipped,
-                    vec![pos2(area.left(), py), pos2(area.right(), py)],
+                    hline_path(origin, area, py),
                     m.color,
                     m.line_width,
                     &m.line_style,
@@ -2564,6 +2609,8 @@ pub struct OverlayItems<'a> {
     pub markers: &'a [Marker],
     pub rois: &'a [ManagedRoi],
     pub(crate) look: BackendLook,
+    /// The widget's top-left corner, where full-span lines start.
+    pub(crate) origin: Pos2,
 }
 
 /// Draw `items` back to front by z, then insertion order ([`DrawSeq`]), marker labels
@@ -2604,10 +2651,31 @@ pub fn draw_overlay_items(
     let mut labels = Vec::new();
     for (_, entry) in &entries {
         match entry {
-            Entry::Shape(s) => draw_shapes(painter, t_left, std::slice::from_ref(*s), true),
+            Entry::Shape(s) => draw_shapes_from(
+                painter,
+                items.origin,
+                t_left,
+                std::slice::from_ref(*s),
+                true,
+            ),
             Entry::Line(l) => draw_lines(painter, t_left, std::slice::from_ref(*l), true),
-            Entry::Marker(m) => draw_marker(painter, items.look, t_left, t_right, m, &mut labels),
-            Entry::Roi(r) => draw_rois(painter, t_left, std::slice::from_ref(*r), roi_color, style),
+            Entry::Marker(m) => draw_marker(
+                painter,
+                items.look,
+                items.origin,
+                t_left,
+                t_right,
+                m,
+                &mut labels,
+            ),
+            Entry::Roi(r) => draw_rois_from(
+                painter,
+                items.origin,
+                t_left,
+                std::slice::from_ref(*r),
+                roi_color,
+                style,
+            ),
         }
     }
     draw_marker_labels(painter, &labels);
@@ -2710,6 +2778,17 @@ fn fill_polygon(painter: &Painter, pts: &[Pos2], color: Color32) {
 /// (`overlay = true`) belong to the overlay layer drawn on top of the chrome
 /// (silx `_drawOverlays` / `set_animated`). The caller drives the two passes.
 pub fn draw_shapes(painter: &Painter, t: &Transform, shapes: &[Shape], overlay: bool) {
+    draw_shapes_from(painter, t.area.min, t, shapes, overlay);
+}
+
+/// [`draw_shapes`] in a widget whose top-left corner is `origin`.
+pub(crate) fn draw_shapes_from(
+    painter: &Painter,
+    origin: Pos2,
+    t: &Transform,
+    shapes: &[Shape],
+    overlay: bool,
+) {
     let painter = painter.with_clip_rect(t.area);
     let area = t.area;
     for s in shapes.iter().filter(|s| s.is_overlay == overlay) {
@@ -2752,7 +2831,7 @@ pub fn draw_shapes(painter: &Painter, t: &Transform, shapes: &[Shape], overlay: 
                     }
                     draw_styled_line(
                         &painter,
-                        vec![pos2(area.left(), py), pos2(area.right(), py)],
+                        hline_path(origin, area, py),
                         s.color,
                         s.line_width,
                         &s.line_style,
@@ -2768,7 +2847,7 @@ pub fn draw_shapes(painter: &Painter, t: &Transform, shapes: &[Shape], overlay: 
                     }
                     draw_styled_line(
                         &painter,
-                        vec![pos2(px, area.top()), pos2(px, area.bottom())],
+                        vline_path(origin, area, px),
                         s.color,
                         s.line_width,
                         &s.line_style,
@@ -3100,6 +3179,97 @@ mod tests {
         // keeps the unrounded GL width.
         assert_eq!(widths[0].0, 5.0, "{widths:?}");
         assert!((widths[0].1 - 101.6 / 72.0).abs() < 1e-3, "{widths:?}");
+    }
+
+    /// silx's full-width and full-height GL lines run from the widget's edge
+    /// (BackendOpenGL.py `(0, width)` / `(0, height)`), so dashes start there,
+    /// not at the plot area.
+    #[test]
+    fn full_span_lines_dash_from_the_widget_edge() {
+        use crate::RoiLineStyle;
+        use crate::core::shape::DrawSeq;
+        let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+        let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+        let width = crate::core::items::points_to_px(1.0);
+        let [on, off, ..] = LineStyle::Dashed.dash_lengths(width).unwrap().1;
+        // Where a dash can start: the first pixel centred at or after it.
+        let starts: Vec<f32> = (0..100)
+            .map(|n| (n as f32 * (on + off) - 0.5).ceil())
+            .collect();
+        let dashed_marker = |m: Marker| m.with_line_style(LineStyle::Dashed);
+        let dashed_shape = |s: Shape| s.with_line_style(LineStyle::Dashed);
+        let dashed_roi = |roi: Roi| {
+            let mut r = ManagedRoi::new(roi);
+            r.line_style = RoiLineStyle::Dashed;
+            r.editable = false;
+            r.seq = DrawSeq::stamped(0);
+            r
+        };
+        let (h, v) = ([true, false], [false, true]);
+        let cases = [
+            (vec![dashed_marker(Marker::hline(0.5))], vec![], vec![], h),
+            (vec![dashed_marker(Marker::vline(0.5))], vec![], vec![], v),
+            (
+                vec![],
+                vec![dashed_shape(Shape::hlines(vec![0.5]))],
+                vec![],
+                h,
+            ),
+            (
+                vec![],
+                vec![dashed_shape(Shape::vlines(vec![0.5]))],
+                vec![],
+                v,
+            ),
+            (vec![], vec![], vec![dashed_roi(Roi::HLine { y: 0.5 })], h),
+            (vec![], vec![], vec![dashed_roi(Roi::VLine { x: 0.5 })], v),
+            (
+                vec![],
+                vec![],
+                vec![dashed_roi(Roi::Cross { center: (0.5, 0.5) })],
+                [true, true],
+            ),
+        ];
+        for (i, (markers, shapes, rois, [horizontal, vertical])) in cases.into_iter().enumerate() {
+            let ctx = egui::Context::default();
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                draw_overlay_items(
+                    ui.painter(),
+                    &t,
+                    None,
+                    &OverlayItems {
+                        shapes: &shapes,
+                        lines: &[],
+                        markers: &markers,
+                        rois: &rois,
+                        look: BackendLook::OpenGl,
+                        origin: Pos2::ZERO,
+                    },
+                    Color32::WHITE,
+                    &Style::new(Color32::WHITE, Color32::from_gray(27), None),
+                );
+            });
+            let (mut xs, mut ys) = (Vec::new(), Vec::new());
+            for s in &out.shapes {
+                if let egui::Shape::Path(p) = &s.shape {
+                    assert!(area.contains_rect(s.clip_rect), "case {i}: unclipped");
+                    let r = Rect::from_points(&p.points);
+                    // Which of the lines through the area centre the dash lies
+                    // on; the one at the crossing is on both.
+                    let off = r.center() - area.center();
+                    match (off.x.abs() < 3.0, off.y.abs() < 3.0) {
+                        (false, true) => xs.push(r.left()),
+                        (true, false) => ys.push(r.top()),
+                        _ => {}
+                    }
+                }
+            }
+            assert_eq!(!xs.is_empty(), horizontal, "case {i}");
+            assert_eq!(!ys.is_empty(), vertical, "case {i}");
+            for at in xs.iter().chain(&ys) {
+                assert!(starts.contains(at), "case {i}: dash at {at}");
+            }
+        }
     }
 
     /// A highlighted ROI is drawn at 2 pt (silx `_roi_base.py:251`).
@@ -3542,6 +3712,7 @@ mod tests {
                         markers: &[],
                         rois: &[],
                         look: BackendLook::OpenGl,
+                        origin: Pos2::ZERO,
                     },
                     Color32::WHITE,
                     &Style::new(Color32::WHITE, Color32::from_gray(27), None),
@@ -3694,6 +3865,7 @@ mod tests {
                     markers: std::slice::from_ref(&marker),
                     rois: &[],
                     look: BackendLook::Matplotlib,
+                    origin: Pos2::ZERO,
                 },
                 Color32::WHITE,
                 &Style::new(Color32::WHITE, Color32::from_gray(27), None),
@@ -4014,6 +4186,7 @@ mod tests {
                     markers: &plot.markers,
                     rois: &[],
                     look: BackendLook::OpenGl,
+                    origin: Pos2::ZERO,
                 },
                 Color32::WHITE,
                 &Style::new(Color32::WHITE, Color32::from_gray(27), None),
