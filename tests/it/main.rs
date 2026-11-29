@@ -58,6 +58,7 @@ mod complex_view_api;
 mod current_item;
 mod curve_color_cycle;
 mod curve_draw_order_render;
+mod curve_fill_geometry_render;
 mod curve_fill_log_baseline_render;
 mod curve_legends_wiring;
 mod curve_line_aa_render;

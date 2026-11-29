@@ -16,6 +16,11 @@ struct Params {
 @group(0) @binding(1) var<storage, read> points: array<vec2<f32>>;
 @group(0) @binding(2) var<storage, read> baseline: array<f32>;
 
+// Tested on the bits: a comparison such as `v != v` may be optimized away.
+fn is_nan(v: f32) -> bool {
+    return (bitcast<u32>(v) & 0x7fffffffu) > 0x7f800000u;
+}
+
 @vertex
 fn vs_main(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
     let seg = vid / 6u;
@@ -32,6 +37,14 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
     // Clamp guards the 1-element placeholder bound when a curve is not filled.
     let bi = min(seg + ep, arrayLength(&baseline) - 1u);
     let yv = select(pt.y, baseline[bi], is_base[corner] == 1u);
+
+    // silx _Fill2D splits at NaN: a segment touching one is not filled, so all
+    // six corners collapse, the triangle without that endpoint included.
+    let a = points[seg];
+    let b = points[seg + 1u];
+    if (is_nan(a.x) || is_nan(a.y) || is_nan(b.x) || is_nan(b.y)) {
+        return vec4<f32>(0.0);
+    }
 
     // Curve and baseline are already in the axes' scaled space.
     return params.ortho * vec4<f32>(pt.x, yv, 0.0, 1.0);
