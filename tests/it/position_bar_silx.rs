@@ -124,3 +124,20 @@ fn the_labels_stand_on_the_qt_baseline_in_noto_sans() {
         "{x:?}"
     );
 }
+
+/// Qt draws text unhinted, so the "-" of Noto Sans 12 px (2.75 to 3.68 px
+/// above the baseline) covers two pixel rows: silx's "------" is on rows 9
+/// and 10 of its 17 px bar. A hinted glyph snaps to one full row.
+#[test]
+fn the_dashes_are_two_rows_thick_as_in_unhinted_qt_text() {
+    let Some(mut h) = noto_harness() else {
+        eprintln!("Noto Sans is not installed; skipped");
+        return;
+    };
+    let img = h.render().expect("headless wgpu render");
+    let bar_top = SIZE.y as u32 - 8 - 17;
+    let rows: Vec<u32> = (bar_top..bar_top + 17)
+        .filter(|&y| (26..34).any(|px| img.get_pixel(px, y)[0] < 235))
+        .collect();
+    assert_eq!(rows, [bar_top + 9, bar_top + 10]);
+}
