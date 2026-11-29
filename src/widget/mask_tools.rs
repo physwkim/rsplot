@@ -585,12 +585,15 @@ impl MaskPanel<'_> {
     }
 
     /// A titled group box (silx Fusion `QGroupBox`, measured on its dock): the
-    /// title 2 px below the box's top, a 1 px framed column starting 20 px
-    /// below it with 11 px of padding on every side and the layout's 6 px
-    /// between its rows, so its first row starts 32 px below the top and the
-    /// frame ends 12 px below its last row, as [`group_box_hint_height`]
+    /// title 2 px below the box's top; its rows 12 px in from the box on both
+    /// sides, 32 px below its top and the layout's 6 px apart; and a 1 px frame
+    /// from 1 px in from the box's left edge to its right edge, and from 20 px
+    /// below the top to 12 px below the last row, as [`group_box_hint_height`]
     /// counts them.
     pub(crate) fn group_box<R>(&mut self, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+        const ROW_INSET: i8 = 12;
+        const FRAME_LEFT_INSET: i8 = 1;
+        const STROKE: i8 = 1;
         let ui = &mut *self.0;
         let spacing = ui.spacing().item_spacing;
         ui.scope(|ui| {
@@ -602,13 +605,20 @@ impl MaskPanel<'_> {
             let bg = ui.visuals().panel_fill;
             egui::Frame::new()
                 .fill(icons::scaled(bg, 236, 239))
-                .stroke(egui::Stroke::new(1.0, icons::scaled(bg, 215, 239)))
+                .stroke(egui::Stroke::new(
+                    f32::from(STROKE),
+                    icons::scaled(bg, 215, 239),
+                ))
                 .corner_radius(2.0)
+                .outer_margin(egui::Margin {
+                    left: FRAME_LEFT_INSET,
+                    ..egui::Margin::ZERO
+                })
                 .inner_margin(egui::Margin {
-                    left: 10,
-                    right: 11,
-                    top: 11,
-                    bottom: 11,
+                    left: ROW_INSET - FRAME_LEFT_INSET - STROKE,
+                    right: ROW_INSET - STROKE,
+                    top: ROW_INSET - STROKE,
+                    bottom: ROW_INSET - STROKE,
                 })
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing = spacing;
@@ -3592,6 +3602,62 @@ mod tests {
         h.query_all_by_label(label).next().is_some()
     }
 
+    /// silx's undo / redo icons are `getIcon("edit-undo", SP_ArrowBack)` and
+    /// `SP_ArrowForward`: with no theme icon, Fusion's plain filled triangle,
+    /// no bar, in its 13 gray. At 16 px each pixel's alpha is within 48 levels
+    /// of Qt's pixmap (`SP_ArrowBack` alpha below, columns 3..13 of rows
+    /// 1..15; `SP_ArrowForward` is its mirror within 5 levels): tiny-skia's
+    /// coverage comes in quarter pixels, and Qt's corner pixels, 105 beside
+    /// its edge's 85, fall between them.
+    #[test]
+    fn undo_and_redo_are_qts_standard_arrows() {
+        const BACK: [[u8; 10]; 14] = [
+            [0, 0, 0, 0, 0, 0, 20, 201, 55, 0],
+            [0, 0, 0, 0, 0, 20, 238, 255, 105, 0],
+            [0, 0, 0, 0, 20, 237, 255, 255, 85, 0],
+            [0, 0, 0, 20, 237, 255, 255, 255, 85, 0],
+            [0, 0, 20, 237, 255, 255, 255, 255, 85, 0],
+            [0, 20, 237, 255, 255, 255, 255, 255, 85, 0],
+            [0, 234, 255, 255, 255, 255, 255, 255, 85, 0],
+            [0, 234, 255, 255, 255, 255, 255, 255, 85, 0],
+            [0, 18, 237, 255, 255, 255, 255, 255, 85, 0],
+            [0, 0, 18, 237, 255, 255, 255, 255, 85, 0],
+            [0, 0, 0, 18, 237, 255, 255, 255, 85, 0],
+            [0, 0, 0, 0, 18, 237, 255, 255, 85, 0],
+            [0, 0, 0, 0, 0, 19, 237, 255, 106, 0],
+            [0, 0, 0, 0, 0, 0, 20, 201, 55, 0],
+        ];
+        let qt_back = |x: usize, y: usize| match (x.checked_sub(3), y.checked_sub(1)) {
+            (Some(col), Some(row)) if col < 10 && row < 14 => BACK[row][col],
+            _ => 0,
+        };
+        for (name, mirrored) in [("mask-undo", false), ("mask-redo", true)] {
+            let svg = crate::widget::icons::svg_source(name).expect(name);
+            let tree = resvg::usvg::Tree::from_str(svg, &resvg::usvg::Options::default())
+                .expect("valid svg");
+            let mut pixmap = resvg::tiny_skia::Pixmap::new(16, 16).expect("pixmap");
+            let scale = 16.0 / tree.size().width();
+            resvg::render(
+                &tree,
+                resvg::tiny_skia::Transform::from_scale(scale, scale),
+                &mut pixmap.as_mut(),
+            );
+            for (i, p) in pixmap.pixels().iter().enumerate() {
+                let (x, y) = (i % 16, i / 16);
+                let want = qt_back(if mirrored { 15 - x } else { x }, y);
+                assert!(
+                    p.alpha().abs_diff(want) <= 48,
+                    "{name} ({x}, {y}): alpha {} against Qt's {want}",
+                    p.alpha()
+                );
+                if p.alpha() == 255 {
+                    let c = p.demultiply();
+                    assert_eq!((c.red(), c.green(), c.blue()), (13, 13, 13), "{name}");
+                }
+            }
+        }
+    }
+
     /// silx `_updateInteractiveMode`: the Mask/Unmask radios show only while a
     /// drawing tool is active.
     #[test]
@@ -5835,6 +5901,48 @@ mod panel_hint_tests {
             });
         h.run();
         assert_eq!(out.get(), [142.0, 67.0, 129.0, 69.0].map(|hint| hint + 6.0));
+    }
+
+    /// Fusion's `QGroupBox` (qtgeom: box x=779 w=212, its rows x=791 w=188)
+    /// keeps its rows 12 px in from the box on both sides, and draws its frame
+    /// from 1 px in on the left to the box's last column.
+    #[test]
+    fn a_group_box_insets_its_rows_by_12_and_its_frame_by_1_on_the_left() {
+        let out = std::rc::Rc::new(std::cell::Cell::new([egui::Rect::NOTHING; 2]));
+        let o = out.clone();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(260.0, 200.0))
+            .wgpu()
+            .build_ui(move |ui| {
+                ui.ctx()
+                    .set_visuals(crate::widget::palette::fusion_visuals());
+                MaskPanel::show(ui, |p| {
+                    let outer = p.0.available_rect_before_wrap();
+                    p.group_box("Mask", |ui| {
+                        ui.add_space(TOOL_ROW);
+                        o.set([outer, ui.max_rect()]);
+                    });
+                });
+            });
+        h.run();
+        let [outer, rows] = out.get();
+        assert_eq!(
+            (rows.min.x - outer.min.x, outer.max.x - rows.max.x),
+            (12.0, 12.0)
+        );
+        let img = h.render().expect("headless wgpu render");
+        let w = img.width();
+        let raw = img.into_raw();
+        let px = |x: f32| -> i32 {
+            let i = (((rows.min.y + 5.0) as u32 * w + x as u32) * 4) as usize;
+            let a = i32::from(raw[i + 3]);
+            (i32::from(raw[i]) * a + 239 * (255 - a)) / 255
+        };
+        let (left, right) = (outer.min.x, outer.max.x - 1.0);
+        assert_eq!(
+            [px(left), px(left + 1.0), px(right), px(right + 1.0)],
+            [239, 215, 215, 239]
+        );
     }
 
     /// The public `show_toolbar` lays its group boxes out in the panel's own
