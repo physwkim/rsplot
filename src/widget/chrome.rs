@@ -1554,12 +1554,16 @@ fn draw_rois_from(
 }
 
 /// The handles to draw: an Arc in ThreePointMode shows its three control points
-/// (silx `ArcROI._interactiveModeUpdated`), every other ROI `managed_handles`.
+/// (silx `ArcROI._interactiveModeUpdated`), a range none (its lines are silx's
+/// handles), every other ROI `managed_handles`.
 fn displayed_handles(
     roi: &Roi,
     mode: Option<RoiInteractionMode>,
     managed_handles: Vec<RoiHandle>,
 ) -> Vec<RoiHandle> {
+    if matches!(roi, Roi::HRange { .. } | Roi::VRange { .. }) {
+        return Vec::new();
+    }
     if mode == Some(RoiInteractionMode::ArcThreePoint)
         && let Some(h) = interaction::arc_three_point_handles(roi)
     {
@@ -1911,8 +1915,28 @@ fn draw_roi_with_handles(
                 outline(pts);
             }
         }
-        _ => {
-            // Rect, HRange, VRange
+        // silx `HorizontalRangeROI` (items/roi.py:1389-1409): two line
+        // markers, and a dotted centre one while editable (`_updateEditable`,
+        // :1448-1464); no fill, and neither the highlight nor a gap colour
+        // restyles them (`_updatedStyle`, :1434-1438). `HRange`, which silx
+        // lacks, is its transpose.
+        Roi::VRange { x: (a, b) } | Roi::HRange { y: (a, b) } => {
+            let area = t.area;
+            let clipped = painter.with_clip_rect(area.intersect(painter.clip_rect()));
+            let centre = appearance
+                .editable
+                .then_some(((a + b) * 0.5, &LineStyle::Dotted));
+            let ends = [(*a, &line_style), (*b, &line_style)];
+            for (v, style) in centre.into_iter().chain(ends) {
+                let path = if matches!(roi, Roi::VRange { .. }) {
+                    vline_path(origin, area, overlay_px(painter, t, v, t.y.min).x)
+                } else {
+                    hline_path(origin, area, overlay_px(painter, t, t.x.min, v).y)
+                };
+                draw_styled_line(&clipped, path, color, width, style, None);
+            }
+        }
+        Roi::Rect { .. } => {
             let r = roi.screen_rect(t);
             if let Some(fc) = fill {
                 painter.rect_filled(r, egui::CornerRadius::ZERO, fc);
@@ -4591,6 +4615,51 @@ mod tests {
             "silx draws no handle on a non-editable ROI"
         );
         assert!(squares(true) > 0);
+    }
+
+    #[test]
+    fn draw_rois_draws_a_range_as_silx_line_markers() {
+        use crate::core::roi::ManagedRoi;
+        let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+        let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+        // The positions across the range of everything drawn; each shape must
+        // be thin that way (no outline side, fill or handle glyph).
+        let lines = |roi: Roi, editable: bool| {
+            let upright = matches!(roi, Roi::VRange { .. });
+            let mut m = ManagedRoi::new(roi);
+            m.editable = editable;
+            m.fill = true;
+            let ctx = egui::Context::default();
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                draw_rois(
+                    ui.painter(),
+                    &t,
+                    std::slice::from_ref(&m),
+                    Color32::RED,
+                    &Style::new(Color32::WHITE, Color32::from_gray(27), None),
+                )
+            });
+            let mut at: Vec<f32> = out
+                .shapes
+                .iter()
+                .map(|s| {
+                    let r = s.shape.visual_bounding_rect();
+                    let across = if upright { r.width() } else { r.height() };
+                    assert!(across < 4.0, "not a line along the range: {r:?}");
+                    let c = r.center();
+                    (if upright { c.x } else { c.y } / 5.0).round() * 5.0
+                })
+                .collect();
+            at.sort_by(f32::total_cmp);
+            at.dedup();
+            at
+        };
+        let v = Roi::VRange { x: (0.25, 0.75) };
+        assert_eq!(lines(v.clone(), false), [160.0, 360.0]);
+        assert_eq!(lines(v, true), [160.0, 260.0, 360.0]);
+        let h = Roi::HRange { y: (0.2, 0.6) };
+        assert_eq!(lines(h.clone(), false), [140.0, 260.0]);
+        assert_eq!(lines(h, true), [140.0, 200.0, 260.0]);
     }
 
     #[test]
