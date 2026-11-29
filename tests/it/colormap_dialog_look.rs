@@ -340,22 +340,34 @@ fn the_dialog_has_no_separator_lines() {
 }
 
 /// silx's matplotlib histogram leaves one gray(127) pixel per y tick in the
-/// plot's left column: six pixels in one image column below the form rows,
-/// ticks 0, 0.2 ... 1.
+/// plot's left column at the ticks 0, 0.2 ... 1: the first on the fill's top
+/// row, the last on the row under its bottom (silx rows 107 and 285 around a
+/// fill over 107..=284).
 #[test]
 fn the_histogram_plot_has_left_tick_marks() {
     let mut h = open_dialog();
     let img = image(&mut h);
     let plot_top = bounds(&h, "NaN color:").y1.round() as usize + 4;
-    let ticks = |x: usize| {
+    let rows = |x: usize, c: rsplot::egui::Color32| -> Vec<usize> {
         (plot_top..img.height())
-            .filter(|&y| img.pixels[y * img.width() + x] == rsplot::egui::Color32::from_gray(127))
-            .count()
+            .filter(|&y| img.pixels[y * img.width() + x] == c)
+            .collect()
     };
-    assert!(
-        (20..120).any(|x| ticks(x) == 6),
-        "no column with six tick marks"
+    let ticks = (20..120)
+        .map(|x| rows(x, rsplot::egui::Color32::from_gray(127)))
+        .find(|r| r.len() == 6)
+        .expect("a column with six tick marks");
+    let fill = rows(
+        img.width() / 2,
+        rsplot::egui::Color32::from_rgb(160, 160, 164),
     );
+    let (top, bottom) = (fill[0], fill[fill.len() - 1]);
+    assert_eq!((ticks[0], ticks[5]), (top, bottom + 1), "{ticks:?}");
+    let step = (ticks[5] - ticks[0]) as f64 / 5.0;
+    for (i, &y) in ticks.iter().enumerate() {
+        let at = ticks[0] as f64 + step * i as f64;
+        assert!((y as f64 - at).abs() <= 1.0, "{ticks:?}");
+    }
 }
 
 /// Qt Fusion `QPushButton` (measured over window 239): 25 px high, 80 px at
