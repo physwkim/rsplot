@@ -585,12 +585,15 @@ impl MaskPanel<'_> {
     }
 
     /// A titled group box (silx Fusion `QGroupBox`, measured on its dock): the
-    /// title 2 px below the box's top, a 1 px framed column starting 20 px
-    /// below it with 11 px of padding on every side and the layout's 6 px
-    /// between its rows, so its first row starts 32 px below the top and the
-    /// frame ends 12 px below its last row, as [`group_box_hint_height`]
+    /// title 2 px below the box's top; its rows 12 px in from the box on both
+    /// sides, 32 px below its top and the layout's 6 px apart; and a 1 px frame
+    /// from 1 px in from the box's left edge to its right edge, and from 20 px
+    /// below the top to 12 px below the last row, as [`group_box_hint_height`]
     /// counts them.
     pub(crate) fn group_box<R>(&mut self, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+        const ROW_INSET: i8 = 12;
+        const FRAME_LEFT_INSET: i8 = 1;
+        const STROKE: i8 = 1;
         let ui = &mut *self.0;
         let spacing = ui.spacing().item_spacing;
         ui.scope(|ui| {
@@ -602,13 +605,20 @@ impl MaskPanel<'_> {
             let bg = ui.visuals().panel_fill;
             egui::Frame::new()
                 .fill(icons::scaled(bg, 236, 239))
-                .stroke(egui::Stroke::new(1.0, icons::scaled(bg, 215, 239)))
+                .stroke(egui::Stroke::new(
+                    f32::from(STROKE),
+                    icons::scaled(bg, 215, 239),
+                ))
                 .corner_radius(2.0)
+                .outer_margin(egui::Margin {
+                    left: FRAME_LEFT_INSET,
+                    ..egui::Margin::ZERO
+                })
                 .inner_margin(egui::Margin {
-                    left: 10,
-                    right: 11,
-                    top: 11,
-                    bottom: 11,
+                    left: ROW_INSET - FRAME_LEFT_INSET - STROKE,
+                    right: ROW_INSET - STROKE,
+                    top: ROW_INSET - STROKE,
+                    bottom: ROW_INSET - STROKE,
                 })
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing = spacing;
@@ -5891,6 +5901,48 @@ mod panel_hint_tests {
             });
         h.run();
         assert_eq!(out.get(), [142.0, 67.0, 129.0, 69.0].map(|hint| hint + 6.0));
+    }
+
+    /// Fusion's `QGroupBox` (qtgeom: box x=779 w=212, its rows x=791 w=188)
+    /// keeps its rows 12 px in from the box on both sides, and draws its frame
+    /// from 1 px in on the left to the box's last column.
+    #[test]
+    fn a_group_box_insets_its_rows_by_12_and_its_frame_by_1_on_the_left() {
+        let out = std::rc::Rc::new(std::cell::Cell::new([egui::Rect::NOTHING; 2]));
+        let o = out.clone();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(260.0, 200.0))
+            .wgpu()
+            .build_ui(move |ui| {
+                ui.ctx()
+                    .set_visuals(crate::widget::palette::fusion_visuals());
+                MaskPanel::show(ui, |p| {
+                    let outer = p.0.available_rect_before_wrap();
+                    p.group_box("Mask", |ui| {
+                        ui.add_space(TOOL_ROW);
+                        o.set([outer, ui.max_rect()]);
+                    });
+                });
+            });
+        h.run();
+        let [outer, rows] = out.get();
+        assert_eq!(
+            (rows.min.x - outer.min.x, outer.max.x - rows.max.x),
+            (12.0, 12.0)
+        );
+        let img = h.render().expect("headless wgpu render");
+        let w = img.width();
+        let raw = img.into_raw();
+        let px = |x: f32| -> i32 {
+            let i = (((rows.min.y + 5.0) as u32 * w + x as u32) * 4) as usize;
+            let a = i32::from(raw[i + 3]);
+            (i32::from(raw[i]) * a + 239 * (255 - a)) / 255
+        };
+        let (left, right) = (outer.min.x, outer.max.x - 1.0);
+        assert_eq!(
+            [px(left), px(left + 1.0), px(right), px(right + 1.0)],
+            [239, 215, 215, 239]
+        );
     }
 
     /// The public `show_toolbar` lays its group boxes out in the panel's own
