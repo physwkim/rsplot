@@ -2309,6 +2309,15 @@ fn apply_interaction(
             ext(ui);
         }
     });
+    let menu_open = response.context_menu_opened();
+    let menu_closed = ui.data_mut(|d| {
+        let id = response.id.with("context-menu-open");
+        let was_open = d.remove_temp::<bool>(id).is_some();
+        if menu_open {
+            d.insert_temp(id, true);
+        }
+        was_open && !menu_open
+    });
 
     // Low-level pointer event over the data area (silx prepareMouseSignal). A
     // click/double-click is reported at the interaction pointer position; a bare
@@ -2316,14 +2325,22 @@ fn apply_interaction(
     // double-click take precedence over a move in the same frame, mirroring silx
     // emitting the click/double-click signal in `click()` rather than a move.
     let mut pointer_event = detect_pointer_event(response, view, area, mode, item_hit);
-    // The data moved under a still pointer: silx re-sends its position
-    // (`__simulateMouseMove`, PlotWidget.py:3886-3895).
-    if arrow_panned
-        && pointer_event.is_none()
-        && let Some(p) = response.hover_pos().filter(|p| area.contains(*p))
+    // silx re-sends the position of a still pointer (`__simulateMouseMove`,
+    // PlotWidget.py:3886-3895) when the context menu hides, which Qt does
+    // before the chosen action runs, and after an arrow pan moved the data.
+    let resend = if menu_closed {
+        // The closing menu still covers the plot for egui's hover test.
+        ui.input(|i| i.pointer.latest_pos()).map(|p| (p, *view))
+    } else if arrow_panned {
+        response.hover_pos().map(|p| (p, plot.transform(area)))
+    } else {
+        None
+    };
+    if pointer_event.is_none()
+        && let Some((p, transform)) = resend.filter(|(p, _)| area.contains(*p))
     {
         let button = held_button(&pointer_gesture(response), area);
-        let moved = interaction::PlotPointerEvent::moved(button, &plot.transform(area), p);
+        let moved = interaction::PlotPointerEvent::moved(button, &transform, p);
         pointer_event = Some(moved);
     }
 
@@ -3111,6 +3128,37 @@ mod tests {
             .iter()
             .any(|e| matches!(e, interaction::DrawEvent::Finished { .. }));
         assert!(finished, "{events:?}");
+    }
+
+    /// silx re-sends the pointer position when the context menu hides
+    /// (`aboutToHide` -> `__simulateMouseMove`, PlotWidget.py:683, 3886-3895).
+    #[test]
+    fn closing_the_context_menu_reports_the_pointer_again() {
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let screen = egui::vec2(400.0, 300.0);
+        let mut frame = |raw| {
+            let mut event = None;
+            let _ = ctx.run_headless(raw, |ui| {
+                event = PlotView::new().show(ui, &mut plot).pointer_event;
+            });
+            event
+        };
+        let right = egui::PointerButton::Secondary;
+        let at = egui::pos2(150.0, 150.0);
+        let _ = frame(screen_input(screen));
+        let _ = frame(press_button_at(screen, at, right));
+        let _ = frame(release_button_at(screen, at, right));
+        assert_eq!(frame(screen_input(screen)), None);
+
+        let event = frame(key_press(screen, egui::Key::Escape));
+        assert!(
+            matches!(event, Some(interaction::PlotPointerEvent::Moved { pixel, .. })
+                if pixel == (at.x, at.y)),
+            "{event:?}"
+        );
+        assert_eq!(frame(screen_input(screen)), None);
     }
 
     /// Run a headless frame with `show_with_draw`, returning the [`DrawResponse`]
@@ -4073,7 +4121,8 @@ mod tests {
             (
                 Mode::RoiCreate(RoiDrawKind::Rect),
                 egui::PointerButton::Secondary,
-                ["none", "none"],
+                // The second click closes the menu: the position is re-sent.
+                ["none", "other"],
             ),
         ] {
             let ctx = egui::Context::default();
