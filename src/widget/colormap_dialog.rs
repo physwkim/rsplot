@@ -316,7 +316,16 @@ fn bound_field(
     let response = ui
         .scope(|ui| {
             ui.set_max_width(width);
-            crate::widget::form::line_edit_with(ui, id, &mut text, BOUND_FIELD_ICON_INSET, !auto)
+            crate::widget::form::line_edit_with(
+                ui,
+                id,
+                &mut text,
+                crate::widget::form::LineEditSpec {
+                    left_inset: BOUND_FIELD_ICON_INSET,
+                    editable: !auto,
+                    ..crate::widget::form::LineEditSpec::FLOAT_EDIT
+                },
+            )
         })
         .inner;
     let rect = response.rect;

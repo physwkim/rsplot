@@ -10,8 +10,8 @@
 //! is one ROI collection, not two.
 
 use crate::core::roi::{Roi, RoiInteractionMode};
-use crate::widget::icons;
 use crate::widget::qt_font_metrics::{self, font_metrics};
+use crate::widget::{form, icons};
 // `ManagedRoi`/`RoiLineStyle` live in `core::roi` (the geometry's home) so
 // `Plot::rois` can own them; re-exported here to keep the
 // `widget::roi_manager::{ManagedRoi, RoiLineStyle}` import path valid.
@@ -457,7 +457,7 @@ fn delete_button_rect(cell: egui::Rect) -> egui::Rect {
 /// less a `HEADER_MARGIN` on every side.
 fn header_cell(ui: &mut egui::Ui, text: &str, width: f32) -> egui::Response {
     let color = ui.visuals().text_color();
-    let font = egui::TextStyle::Body.resolve(ui.style());
+    let font = form::body_text_font(ui);
     let (ascent, _) = font_metrics(ui.ctx(), &font);
     let height =
         HEADER_MARGIN + qt_font_metrics::height(ui.ctx(), &font) + HEADER_MARGIN - GRID_LINE_WIDTH;
@@ -502,7 +502,7 @@ fn item_text(
     } else {
         visuals.text_color()
     };
-    let font_id = egui::TextStyle::Body.resolve(ui.style());
+    let font_id = form::body_text_font(ui);
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font_id.clone(), color);
     job.wrap = egui::text::TextWrapping {
         max_width: display.width() - 2.0 * ITEM_TEXT_MARGIN,
@@ -545,11 +545,20 @@ fn roi_label_cell(
     let display = cell.with_min_x(cell.min.x + CHECK_COLUMN);
     let id = egui::Id::new(("roi_name_edit", index));
     if ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
-        let height = ui.spacing().interact_size.y;
-        let edit = ui.put(
-            egui::Rect::from_center_size(display.center(), egui::vec2(display.width(), height)),
-            egui::TextEdit::singleline(name).hint_text("(unnamed)"),
-        );
+        // `QStyledItemDelegate`'s default editor, a frameless left-aligned
+        // line edit on the item's text rect.
+        let spec = form::LineEditSpec {
+            size: Some(display.size()),
+            align: egui::Align::LEFT,
+            frame: false,
+            left_inset: form::FRAMELESS_LINE_EDIT_TEXT_INSET,
+            editable: true,
+        };
+        let edit = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(display), |ui| {
+                form::line_edit_with(ui, id.with("editor"), name, spec)
+            })
+            .inner;
         if !edit.has_focus() && !edit.gained_focus() {
             edit.request_focus();
         }
@@ -637,13 +646,10 @@ impl RegionOfInterestTableWidget {
         width: f32,
         has_extra: bool,
     ) -> [f32; 5] {
+        let font = form::body_text_font(ui);
         let text_width = |text: &str| {
             ui.painter()
-                .layout_no_wrap(
-                    text.to_owned(),
-                    egui::TextStyle::Body.resolve(ui.style()),
-                    egui::Color32::WHITE,
-                )
+                .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE)
                 .size()
                 .x
                 .ceil()
@@ -652,7 +658,6 @@ impl RegionOfInterestTableWidget {
             .iter()
             .map(|r| text_width(&r.kind) + 2.0 * ITEM_TEXT_MARGIN + GRID_LINE_WIDTH)
             .fold(0.0, f32::max);
-        let font = egui::TextStyle::Body.resolve(ui.style());
         let header = text_width(Self::HEADERS[2]) + 2.0 * HEADER_MARGIN;
         // `QHeaderView::minimumSectionSize` under Fusion.
         let minimum = qt_font_metrics::max_width(ui.ctx(), &font) + 2.0 * HEADER_MARGIN;
@@ -752,7 +757,7 @@ impl RegionOfInterestTableWidget {
                             column_x.push(header_cell(ui, h, width).rect.min.x);
                         }
                         if let Some(h) = extra_header {
-                            let font = egui::TextStyle::Body.resolve(ui.style());
+                            let font = form::body_text_font(ui);
                             let text = ui
                                 .painter()
                                 .layout_no_wrap(h.to_owned(), font, egui::Color32::WHITE)
@@ -1728,6 +1733,68 @@ mod tests {
         );
     }
 
+    /// silx edits the Label with `QStyledItemDelegate`'s default editor, read
+    /// offscreen at Noto 9 pt: a frameless, left-aligned `QExpandingLineEdit`
+    /// at the cell's `SE_ItemViewItemText` (20, 0, 79, 29) in its 99x29 cell,
+    /// filled with Base, its text 2 px in and its line (29 - 17 + 1) / 2 = 6
+    /// px down, so "abc"'s baseline is 19 px below the cell's top.
+    #[test]
+    fn the_label_editor_is_qt_s_frameless_delegate_line_edit() {
+        use crate::widget::mask_tools::panel_hint_tests::{set_body_pt, with_noto};
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut plot = test_plot();
+        let i = plot.add_roi(Roi::Rect {
+            x: (1.0, 4.0),
+            y: (2.0, 3.0),
+        });
+        plot.set_roi_name(i, "abc");
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 300.0))
+            .build_ui(move |ui| {
+                ui.ctx()
+                    .set_visuals(crate::widget::palette::fusion_visuals());
+                RegionOfInterestTableWidget::ui(ui, &mut plot);
+            });
+        if with_noto(&h.ctx).is_none() {
+            return;
+        }
+        set_body_pt(&h.ctx, 9.0);
+        h.run();
+        h.ctx
+            .data_mut(|d| d.insert_temp(egui::Id::new(("roi_name_edit", 0usize)), true));
+        h.run();
+        // The Label cell's check indicator, the row's leftmost, is at (3, 7)
+        // in the cell.
+        let check = h
+            .query_all_by_role(Role::CheckBox)
+            .map(|n| n.rect().min)
+            .min_by(|a, b| a.x.total_cmp(&b.x))
+            .unwrap();
+        let cell = check - egui::vec2(3.0, 7.0);
+        let editor = h.get_by_role(Role::TextInput).rect();
+        assert_eq!(
+            editor,
+            egui::Rect::from_min_size(cell + egui::vec2(20.0, 0.0), egui::vec2(79.0, 29.0))
+        );
+        let mut text = None;
+        let mut panels = Vec::new();
+        for clipped in &h.output().shapes {
+            match &clipped.shape {
+                egui::Shape::Text(t) if t.galley.text() == "abc" => {
+                    let row = &t.galley.rows[0];
+                    text = Some((t.pos.x, t.pos.y + row.pos.y + row.glyphs[0].pos.y));
+                }
+                egui::Shape::Rect(r) if r.rect == editor => {
+                    panels.push((r.fill, r.stroke.width));
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(text, Some((editor.min.x + 2.0, cell.y + 19.0)));
+        assert_eq!(panels, [(egui::Color32::WHITE, 0.0)]);
+    }
+
     /// Fusion metrics of silx's table: the header over rows 30 px apart (a
     /// 25 px delete button plus its cell margins), so a row's text sits 25 px
     /// below the header's.
@@ -2251,6 +2318,39 @@ mod tests {
                 assert_eq!(kind, section - GRID_LINE_WIDTH, "{pt} pt");
             });
         }
+    }
+
+    /// Qt draws the header and item text at the whole ppem their sections
+    /// are measured at: an 11 pt (14.67 px) Body draws at
+    /// [`qt_font_metrics::text_font`]'s size.
+    #[test]
+    fn the_header_and_items_draw_at_the_whole_ppem() {
+        let ctx = egui::Context::default();
+        crate::widget::mask_tools::panel_hint_tests::set_body_pt(&ctx, 11.0);
+        let _ = table_shapes_of(500.0, 1, &ctx);
+        let body = egui::TextStyle::Body.resolve(&ctx.style_of(ctx.theme()));
+        let drawn = qt_font_metrics::text_font(&ctx, &body);
+        assert_ne!(drawn.size, body.size, "Body must be a fractional ppem here");
+        let sizes: Vec<(String, f32)> = table_shapes_of(500.0, 1, &ctx)
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Text(t) => Some(
+                    t.galley
+                        .job
+                        .sections
+                        .clone()
+                        .into_iter()
+                        .map(move |s| (t.galley.text().to_owned(), s.format.font_id.size)),
+                ),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert!(sizes.len() >= 5, "{sizes:?}");
+        assert!(
+            sizes.iter().all(|(_, size)| *size == drawn.size),
+            "{sizes:?}"
+        );
     }
 
     /// The `QHeaderView` section is the host font's `QFontMetrics` height

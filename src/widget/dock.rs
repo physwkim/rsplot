@@ -86,7 +86,7 @@ pub fn dock_widget(
         }
     });
     let frame = egui::Frame::NONE.fill(ui.visuals().panel_fill);
-    let font = egui::TextStyle::Body.resolve(ui.style());
+    let font = crate::widget::form::body_text_font(ui);
     let title_h = title_height(crate::widget::qt_font_metrics::height(ui.ctx(), &font));
     let size = match side {
         DockSide::Right => hint.x + HANDLE,
@@ -392,6 +392,49 @@ mod tests {
         assert_eq!(h.get_by_label("Mask").rect().min.x - dock.get().min.x, 4.0);
     }
 
+    /// Qt draws the title at the whole ppem its bar is measured at: an 11 pt
+    /// (14.67 px) Body draws at [`qt_font_metrics::text_font`]'s size.
+    #[test]
+    fn the_title_draws_at_the_whole_ppem() {
+        use crate::test_util::HeadlessRun;
+        let ctx = egui::Context::default();
+        crate::widget::mask_tools::panel_hint_tests::set_body_pt(&ctx, 11.0);
+        let mut out = egui::FullOutput::default();
+        for _ in 0..2 {
+            out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                dock_widget(
+                    ui,
+                    Id::new("d"),
+                    "Tools",
+                    Some(DockSide::Right),
+                    vec2(325.0, 31.0),
+                    |_| {},
+                );
+            });
+        }
+        let body = egui::TextStyle::Body.resolve(&ctx.style_of(ctx.theme()));
+        let drawn = qt_font_metrics::text_font(&ctx, &body);
+        assert_ne!(drawn.size, body.size, "Body must be a fractional ppem here");
+        fn texts(shape: &egui::Shape, out: &mut Vec<(String, f32)>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts(s, out)),
+                egui::Shape::Text(t) => out.extend(
+                    t.galley
+                        .job
+                        .sections
+                        .iter()
+                        .map(|s| (t.galley.text().to_owned(), s.format.font_id.size)),
+                ),
+                _ => {}
+            }
+        }
+        let mut sizes = Vec::new();
+        for clipped in &out.shapes {
+            texts(&clipped.shape, &mut sizes);
+        }
+        assert_eq!(sizes, [("Tools".to_owned(), drawn.size)]);
+    }
+
     /// `dock_widget` in the pixel fonts of the five sizes, with a 20 px item
     /// spacing: the contents start at the title height of the font's Qt
     /// height, the buttons sit by Qt's rule and the title's baseline is one Qt
@@ -441,9 +484,10 @@ mod tests {
             assert_eq!(h.get_by_label("Close").rect(), close, "{pt} pt");
             let float = close.translate(vec2(-19.0, 0.0));
             assert_eq!(h.get_by_label("Float").rect(), float, "{pt} pt");
+            let drawn = qt_font_metrics::text_font(&h.ctx, &font);
             let galley = h
                 .ctx
-                .fonts_mut(|f| f.layout_no_wrap("Tools".into(), font.clone(), Color32::BLACK));
+                .fonts_mut(|f| f.layout_no_wrap("Tools".into(), drawn, Color32::BLACK));
             let baseline = h.get_by_label("Tools").rect().min.y + galley.rows[0].glyphs[0].pos.y;
             let box_top = ((title_h - ascent - descent) / 2.0).floor();
             assert_eq!(baseline - dock.min.y, box_top + ascent, "{pt} pt");
