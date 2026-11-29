@@ -8,15 +8,14 @@
 
 use egui::{Color32, Pos2, Rect, Response, Sense, Ui, Vec2, Widget, emath::Numeric};
 
-use crate::widget::icons::scaled;
 use crate::widget::qt_color::{Hsv, button_color, gradient, gray, groove_color, over};
 
 /// `PM_SliderLength` = `PM_SliderThickness`: the handle is 15x15.
 pub(crate) const HANDLE: f32 = 15.0;
 /// `QSlider::sizeHint` length along the track.
 pub(crate) const HINT_LENGTH: f32 = 84.0;
-const TICK_TOP: f32 = 15.0;
-const TICK_LENGTH: f32 = 4.0;
+/// `PM_SliderTickmarkOffset` (qfusionstyle.cpp:2539).
+const TICK_OFFSET: usize = 4;
 
 /// Where the groove and the handle sit across the slider, and its thickness.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,14 +50,21 @@ pub(crate) fn handle_offset(frac: f64, len: f32) -> f32 {
 }
 
 /// The offsets of the tick marks, `tick_interval` apart in value units, each
-/// at the handle's centre for that value.
-pub(crate) fn tick_offsets(len: f32, span: f64, tick_interval: f64) -> Vec<f32> {
+/// at the handle's centre for that value, with whether it is the minimum or
+/// the maximum.
+pub(crate) fn tick_offsets(len: f32, span: f64, tick_interval: f64) -> Vec<(f32, bool)> {
     if !(tick_interval > 0.0 && span > 0.0) {
         return Vec::new();
     }
     let count = (span / tick_interval + 1e-9).floor() as usize;
     (0..=count)
-        .map(|i| handle_offset(i as f64 * tick_interval / span, len) + (HANDLE / 2.0).floor())
+        .map(|i| {
+            let frac = i as f64 * tick_interval / span;
+            (
+                handle_offset(frac, len) + (HANDLE / 2.0).floor(),
+                i == 0 || frac >= 1.0,
+            )
+        })
         .collect()
 }
 
@@ -483,12 +489,14 @@ fn blend(px: &mut [u8; 3], src: [u8; 3], alpha: i32, cov: u8) {
 /// composed in Qt's order over the Window colour (the unfilled groove, the
 /// highlighted groove clipped to the handle, the handle's shadow, outlined
 /// gradient, contrast ring and shadow lines), so anti-aliased edge pixels
-/// blend exactly as Qt's raster engine does. Ticks are not part of it.
+/// blend exactly as Qt's raster engine does. `ticks` are the (column, is the
+/// minimum or maximum) of the marks below the groove.
 pub(crate) fn slider_pixels(
     colors: &SliderColors,
     len: usize,
     cross: Cross,
     hx: usize,
+    ticks: &[(usize, bool)],
 ) -> Vec<Color32> {
     let rows = cross.thickness as usize;
     let window = [colors.window.r(), colors.window.g(), colors.window.b()];
@@ -548,6 +556,17 @@ pub(crate) fn slider_pixels(
         }
     }
 
+    // Ticks in the `outline` pen, from `bottom - extra` to `bottom - 4`
+    // (qfusionstyle.cpp:2433-2490); the end marks are a row longer.
+    for &(x, end) in ticks {
+        let bottom = rows - 1;
+        for y in bottom - TICK_OFFSET..=bottom - if end { 1 } else { 2 } {
+            if x < len {
+                px[y * len + x] = outline;
+            }
+        }
+    }
+
     // The handle: shadow rectangle, outlined gradient, contrast ring and the
     // three shadow lines, over a 15x15 box at (hx, handle_y).
     let button = button_color(colors.button);
@@ -590,13 +609,8 @@ pub(crate) fn slider_pixels(
 
 /// The groove, ticks and handle: the pixels of [`slider_pixels`] painted in
 /// runs, skipping what is the Window colour.
-fn paint(ui: &Ui, f: &Frame, len: f32, cross: Cross, frac: f64, ticks: &[f32]) {
+fn paint(ui: &Ui, f: &Frame, len: f32, cross: Cross, frac: f64, ticks: &[(f32, bool)]) {
     let bg = ui.visuals().panel_fill;
-    let g = |v: u32| scaled(bg, v, 239);
-    let painter = ui.painter();
-    let fill = |x0: f32, y0: f32, x1: f32, y1: f32, color: Color32| {
-        painter.rect_filled(f.rect(x0, y0, x1, y1), 0.0, color);
-    };
     let colors = SliderColors {
         window: bg,
         button: ui.visuals().widgets.inactive.weak_bg_fill,
@@ -604,7 +618,8 @@ fn paint(ui: &Ui, f: &Frame, len: f32, cross: Cross, frac: f64, ticks: &[f32]) {
     };
     let hx = handle_offset(frac, len);
     let (n, rows) = (len as usize, cross.thickness as usize);
-    let px = slider_pixels(&colors, n, cross, hx as usize);
+    let ticks: Vec<(usize, bool)> = ticks.iter().map(|t| (t.0 as usize, t.1)).collect();
+    let px = slider_pixels(&colors, n, cross, hx as usize, &ticks);
     for y in 0..rows {
         let mut x = 0;
         while x < n {
@@ -614,13 +629,11 @@ fn paint(ui: &Ui, f: &Frame, len: f32, cross: Cross, frac: f64, ticks: &[f32]) {
                 end += 1;
             }
             if c != bg {
-                fill(x as f32, y as f32, end as f32, y as f32 + 1.0, c);
+                let rect = f.rect(x as f32, y as f32, end as f32, y as f32 + 1.0);
+                ui.painter().rect_filled(rect, 0.0, c);
             }
             x = end;
         }
-    }
-    for x in ticks {
-        fill(*x, TICK_TOP, *x + 1.0, TICK_TOP + TICK_LENGTH, g(171));
     }
 }
 
@@ -635,7 +648,7 @@ mod tests {
         x: usize,
         ys: std::ops::Range<usize>,
     ) -> Vec<Color32> {
-        let px = slider_pixels(colors, 100, cross(false), hx);
+        let px = slider_pixels(colors, 100, cross(false), hx, &[]);
         ys.map(|y| px[y * 100 + x]).collect()
     }
 
@@ -882,16 +895,54 @@ mod tests {
 
     /// Measured ticks of a 0..100 slider with the default interval (the page
     /// step, 10) in 150 px: 11 marks at 7, 21, 34, 48, 61, 75, 88, 102, 115,
-    /// 129 and 142, each at the handle's centre.
+    /// 129 and 142, each at the handle's centre; the first and the last are
+    /// the minimum and maximum.
     #[test]
     fn ticks_sit_at_the_handle_centre_for_each_interval() {
+        let ticks = tick_offsets(150.0, 100.0, 10.0);
+        let at: Vec<f32> = ticks.iter().map(|t| t.0).collect();
         assert_eq!(
-            tick_offsets(150.0, 100.0, 10.0),
+            at,
             [
                 7.0, 21.0, 34.0, 48.0, 61.0, 75.0, 88.0, 102.0, 115.0, 129.0, 142.0
             ]
         );
+        let ends: Vec<usize> = (0..ticks.len()).filter(|i| ticks[*i].1).collect();
+        assert_eq!(ends, [0, 10]);
         assert_eq!(tick_offsets(150.0, 100.0, 0.0).len(), 0);
+        // An interval that does not divide the span leaves the maximum bare.
+        let uneven = tick_offsets(150.0, 100.0, 30.0);
+        assert_eq!(uneven.iter().filter(|t| t.1).count(), 1);
+    }
+
+    /// Fusion's tick rule (qfusionstyle.cpp:2433-2490) read from a
+    /// `TicksBelow` slider over several Windows: the pen is `outline`
+    /// (Window.darker(140)), and a tick runs from `bottom - extra` up to
+    /// `bottom - 4` with extra 2, or 1 at the minimum and maximum, so the
+    /// inner ticks are 3 rows (15..17) and the end ones 4 (15..18).
+    #[test]
+    fn ticks_are_the_outline_colour_and_one_row_shorter_inside() {
+        let rgb = Color32::from_rgb;
+        for (window, outline) in [
+            (Color32::from_gray(239), Color32::from_gray(171)),
+            (Color32::from_gray(100), Color32::from_gray(71)),
+            (rgb(60, 253, 230), rgb(43, 181, 164)),
+        ] {
+            let colors = SliderColors {
+                window,
+                button: Color32::from_gray(239),
+                highlight: rgb(48, 140, 198),
+            };
+            let ticks = [(7, true), (21, false), (142, true)];
+            let px = slider_pixels(&colors, 150, cross(true), 68, &ticks);
+            let rows = |x: usize| -> Vec<usize> {
+                (14..20).filter(|y| px[y * 150 + x] == outline).collect()
+            };
+            assert_eq!(rows(7), [15, 16, 17, 18], "{window:?} minimum");
+            assert_eq!(rows(21), [15, 16, 17], "{window:?} inner");
+            assert_eq!(rows(142), [15, 16, 17, 18], "{window:?} maximum");
+            assert_eq!(rows(14), Vec::<usize>::new(), "{window:?} between");
+        }
     }
 
     /// The value under the pointer is the handle's centre, snapped to the step
@@ -925,7 +976,7 @@ mod tests {
             highlight: Color32::from_gray(145),
         };
         let (len, hx) = (100, 31);
-        let px = slider_pixels(&colors, len, cross(false), hx);
+        let px = slider_pixels(&colors, len, cross(false), hx, &[]);
         let at = |x: usize, y: usize| px[y * len + x].r();
         let left: [[u8; 4]; 15] = [
             [239, 239, 239, 239],
@@ -1034,7 +1085,7 @@ mod tests {
             highlight: rgb(241, 194, 107),
         };
         let (len, hx) = (100, 31);
-        let px = slider_pixels(&colors, len, cross(false), hx);
+        let px = slider_pixels(&colors, len, cross(false), hx, &[]);
         let at = |x: usize, y: usize| px[y * len + x];
         let corner: [[[u8; 3]; 5]; 4] = [
             [
