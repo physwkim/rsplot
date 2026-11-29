@@ -156,24 +156,51 @@ fn page_outline(page: Rect, scale: f32) -> egui::Shape {
 /// `qt_graphicsItem_highlightSelected` (qgraphicsitem.cpp:7499) along the
 /// screen rectangle `r`: a cosmetic white pen, then the black window-text pen
 /// dashed 4 on 2 off, the dashes running clockwise from the top left corner.
+///
+/// The pixels are those of Qt's aliased `QCosmeticStroker` (`drawLine`,
+/// qcosmeticstroker.cpp:710): corners in 26.6 fixed point, each side on the
+/// floor of its own coordinate and between the rounded ends, a corner pixel
+/// never drawn twice and a diagonal step between two sides filled in.
 fn selection_outline(r: Rect, pixels_per_point: f32) -> egui::Shape {
-    let px = |v: f32| (v * pixels_per_point).floor() as i32;
-    let (x0, y0, x1, y1) = (px(r.min.x), px(r.min.y), px(r.max.x), px(r.max.y));
-    let sides = (x0..x1)
-        .map(|x| (x, y0))
-        .chain((y0..y1).map(|y| (x1, y)))
-        .chain((x0 + 1..=x1).rev().map(|x| (x, y1)))
-        .chain((y0 + 1..=y1).rev().map(|y| (x0, y)));
+    let fixed = |v: f32| (v * pixels_per_point * 64.0) as i32;
+    let (l, t) = (fixed(r.min.x), fixed(r.min.y));
+    let (right, bottom) = (fixed(r.max.x), fixed(r.max.y));
+    let floor = |v: i32| v >> 6;
+    let round = |v: i32| (v + 32) >> 6;
+    let (xs, ys) = (round(l)..round(right), round(t)..round(bottom));
+    // Each side's pixels in drawing order, with the step between them.
+    let sides: [(Vec<(i32, i32)>, (i32, i32)); 4] = [
+        (xs.clone().map(|x| (x, floor(t))).collect(), (1, 0)),
+        (ys.clone().map(|y| (floor(right), y)).collect(), (0, 1)),
+        (xs.rev().map(|x| (x, floor(bottom))).collect(), (-1, 0)),
+        (ys.rev().map(|y| (floor(l), y)).collect(), (0, -1)),
+    ];
+    // The path is closed: the first side follows the left side's end.
+    let mut last = (floor(l), round(t));
     let mut mesh = egui::Mesh::default();
-    for (at, (x, y)) in sides.enumerate() {
-        let color = if at % 6 < 4 {
-            Color32::BLACK
-        } else {
-            Color32::WHITE
+    let mut at = 0;
+    for (mut side, step) in sides {
+        let (Some(&first), Some(&end)) = (side.first(), side.last()) else {
+            continue;
         };
-        let min = pos2(x as f32, y as f32) / pixels_per_point;
-        let pixel = Rect::from_min_size(min, Vec2::splat(1.0 / pixels_per_point));
-        mesh.add_colored_rect(pixel, color);
+        let (dx, dy) = ((first.0 - last.0).abs(), (first.1 - last.1).abs());
+        if first == last {
+            side.remove(0);
+        } else if (dx != 0 && dy != 0) || dx > 1 || dy > 1 {
+            side.insert(0, (first.0 - step.0, first.1 - step.1));
+        }
+        last = end;
+        for (x, y) in side {
+            let color = if at % 6 < 4 {
+                Color32::BLACK
+            } else {
+                Color32::WHITE
+            };
+            let min = pos2(x as f32, y as f32) / pixels_per_point;
+            let pixel = Rect::from_min_size(min, Vec2::splat(1.0 / pixels_per_point));
+            mesh.add_colored_rect(pixel, color);
+            at += 1;
+        }
     }
     mesh.into()
 }
@@ -1802,6 +1829,56 @@ mod tests {
         pv.add_image(blue, 300, 200, "", "", Default::default());
         let at = render(pv);
         assert_eq!((at(150, 36), at(150, 37)), (255, 40));
+    }
+
+    /// The pixels of silx's selection rectangle at two zoomed view scales,
+    /// grabbed offscreen: the item rectangle in device pixels, then each side
+    /// the pixmap leaves uncovered, `#` black and `.` white.
+    #[test]
+    fn the_selection_dashes_fall_on_qts_pixels_when_zoomed() {
+        let pixels = |r: [f32; 4]| {
+            let r = Rect::from_min_max(pos2(r[0], r[1]), pos2(r[2], r[3]));
+            let egui::Shape::Mesh(mesh) = selection_outline(r, 1.0) else {
+                panic!("a mesh");
+            };
+            mesh.vertices
+                .chunks(4)
+                .map(|quad| {
+                    let at = (quad[0].pos.x as i32, quad[0].pos.y as i32);
+                    let on = quad[0].color == Color32::BLACK;
+                    (at, if on { '#' } else { '.' })
+                })
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        let side = |map: &std::collections::HashMap<(i32, i32), char>,
+                    at: &dyn Fn(i32) -> (i32, i32),
+                    from: i32,
+                    n: i32| {
+            (from..from + n)
+                .map(|i| *map.get(&at(i)).unwrap_or(&' '))
+                .collect::<String>()
+        };
+
+        // Two zoom-in steps: scale 0.5904.
+        let map = pixels([57.39786, 50.205_35, 234.51016, 168.28021]);
+        let right = |y| (234, y);
+        let bottom = |x| (x, 168);
+        assert_eq!(side(&map, &right, 50, 24), "##..####..####..####..##");
+        assert_eq!(side(&map, &right, 150, 19), "####..####..####..#");
+        assert_eq!(side(&map, &bottom, 57, 24), "####..####..####..####..");
+        assert_eq!(side(&map, &bottom, 214, 21), "###..####..####..####");
+
+        // One zoom-out step: scale 0.3280.
+        let map = pixels([155.88771, 80.447_42, 254.28343, 146.04456]);
+        let left = |y| (155, y);
+        let right = |y| (254, y);
+        let bottom = |x| (x, 146);
+        assert_eq!(side(&map, &left, 82, 22), "####..####..####..####");
+        assert_eq!(side(&map, &left, 126, 20), "##..####..####..####");
+        assert_eq!(side(&map, &right, 80, 24), "##..####..####..####..##");
+        assert_eq!(side(&map, &right, 126, 21), "####..####..####..###");
+        assert_eq!(side(&map, &bottom, 157, 22), "####..####..####..####");
+        assert_eq!(side(&map, &bottom, 234, 21), ".####..####..####..##");
     }
 
     /// `qt_graphicsItem_highlightSelected` (qgraphicsitem.cpp:7499): a white
