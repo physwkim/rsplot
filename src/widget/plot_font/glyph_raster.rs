@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use super::ink_edge::{clipped_area, outline};
-use super::{DEJAVU_SANS, Raster, pair_kerning, text_rows};
+use super::{DEJAVU_SANS, Raster, pair_kerning};
 
 /// An 8 bit coverage image, row 0 on top, the same crop silx makes: one blank
 /// column before the ink (none if it starts in column 0), one after, and one
@@ -16,17 +16,25 @@ pub(crate) struct GlyphImage {
     pub(crate) width: usize,
     pub(crate) height: usize,
     pub(crate) coverage: Vec<u8>,
+    /// Canvas columns cropped off the left.
+    pub(crate) left: usize,
     /// Columns left of the first ink column.
     pub(crate) ink_x: usize,
 }
 
-/// The [`GlyphImage`] of `text` at `em` device pixels under `dpi`; `None` for a
-/// character DejaVu Sans lacks, a line break, or a text without ink.
+/// The [`GlyphImage`] of `text` at `em` device pixels under `dpi`, its pen
+/// starting at `origin` (right of the canvas' left edge, baseline below its
+/// top) on the 26.6 grid, as matplotlib's `FT_Set_Transform` delta places an
+/// outline after hinting (`ft2font.cpp` `_set_transform`, FreeType
+/// `ftobjs.c` `FT_Load_Glyph`). Ink left of or above the canvas is lost.
+/// `None` for a character DejaVu Sans lacks, a line break, or a text without
+/// ink.
 pub(crate) fn glyph_image(
     raster: Raster,
     text: &str,
     em: f32,
     dpi: f32,
+    origin: (f64, f64),
 ) -> Option<Arc<GlyphImage>> {
     use skrifa::MetadataProvider;
     use skrifa::instance::{LocationRef, Size};
@@ -49,9 +57,7 @@ pub(crate) fn glyph_image(
             }
         })
         .collect();
-    // The image's top is the canvas top; its baseline `b` rows below, on the
-    // 26.6 grid.
-    let baseline = (f64::from(text_rows(raster, text, em, dpi).baseline) * 64.0).round() / 64.0;
+    let baseline = (origin.1 * 64.0).round() / 64.0;
     let rows = baseline.ceil() as usize + ppem as usize + 2;
     let mut pen = 0.0f64;
     let mut glyphs = Vec::new();
@@ -60,7 +66,7 @@ pub(crate) fn glyph_image(
         let advance = f64::from(metrics.advance_width(gid)?);
         let kern = chars.get(i + 1).map_or(0.0, |&n| pair_kerning(c, n));
         if c != ' ' {
-            glyphs.push((c, (pen * 64.0).round() / 64.0));
+            glyphs.push((c, ((origin.0 + pen) * 64.0).round() / 64.0));
         }
         pen += match raster {
             Raster::Math => advance * (fs * 64.0).round() / 64.0 / 2048.0,
@@ -69,7 +75,7 @@ pub(crate) fn glyph_image(
             }
         };
     }
-    let cols = pen.ceil() as usize + ppem as usize;
+    let cols = (origin.0 + pen).ceil() as usize + ppem as usize;
     let mut sums = vec![0.0f64; rows * cols];
     for (c, dx) in glyphs {
         for contour in outline(c, ppem as u32)?.iter() {
@@ -121,6 +127,7 @@ pub(crate) fn glyph_image(
         width,
         height,
         coverage,
+        left,
         ink_x: first_col - left,
     }))
 }

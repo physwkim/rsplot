@@ -1253,6 +1253,7 @@ impl TextImage {
             galley.text(),
             em,
             crate::core::items::dots_per_inch(),
+            (0.0, f64::from(rows.baseline)),
         );
         let (width, height, ink_x) = glyphs.as_ref().map_or(
             (
@@ -2391,6 +2392,55 @@ fn mpl_baseline(k: usize) -> f32 {
     }
 }
 
+/// One line of `em` device pixels as matplotlib's Agg renderer draws it, from
+/// the pen origin `pen` (device px, on the baseline): each outline is moved by
+/// the origin's 26.6 value after hinting and its bitmap blitted on whole pixels
+/// (`backend_agg.py` `_draw_text_glyphs_and_boxes`, `_backend_agg.h`
+/// `draw_text_image`).
+fn draw_agg_text(
+    painter: &Painter,
+    pen: Pos2,
+    em: f32,
+    galley: std::sync::Arc<egui::Galley>,
+    color: Color32,
+) {
+    let ppp = painter.ctx().pixels_per_point();
+    let Some(row) = galley.rows.first() else {
+        return;
+    };
+    let Some(first) = row.glyphs.first() else {
+        return;
+    };
+    let origin = pen / ppp - vec2(first.pos.x, row.pos.y + first.pos.y);
+    // Room for ink above the baseline and left of the pen.
+    let margin = vec2(em.ceil(), 2.0 * em.ceil());
+    let corner = pen.floor() - margin;
+    let Some(image) = plot_font::glyph_image(
+        Raster::Plain,
+        galley.text(),
+        em,
+        MPL_DPI,
+        (f64::from(pen.x - corner.x), f64::from(pen.y - corner.y)),
+    ) else {
+        painter.galley(origin, galley, color);
+        return;
+    };
+    let rect = Rect::from_min_size(
+        corner + vec2(image.left as f32, 0.0),
+        vec2(image.width as f32, image.height as f32),
+    );
+    let uv = [
+        pos2(0.0, 0.0),
+        pos2(1.0, 0.0),
+        pos2(1.0, 1.0),
+        pos2(0.0, 1.0),
+    ];
+    let rect = Rect::from_min_max(rect.min / ppp, rect.max / ppp);
+    paint_coverage(painter, &image, &galley, rect, uv, color);
+    #[cfg(test)]
+    record_text(painter.ctx(), TextShape::new(origin, galley, color));
+}
+
 /// A vertical marker as silx's matplotlib backend draws it
 /// (`BackendMatplotlib.addMarker`): `axvline` of `linewidth` 1 pt (1.39 px at
 /// 100 dpi, antialiased, centred on its pixel), and `_TextWithOffset(x, 1.0,
@@ -2416,27 +2466,17 @@ fn draw_matplotlib_vline(painter: &Painter, area: Rect, px: f32, m: &Marker) {
     }
     painter.add(egui::Shape::mesh(mesh));
     let Some(text) = &m.text else { return };
-    let size = 10.0 * MPL_DPI / 72.0 / ppp;
+    let em = 10.0 * MPL_DPI / 72.0;
     let top = (area.top() + 0.005 * area.height()) * ppp + 3.0;
-    let left = (centre + 5.0).floor() + 1.0;
+    // Agg takes the label's unsnapped position, unlike the line.
+    let x = px * ppp + 5.0;
     for (k, line) in text.split('\n').enumerate() {
         if line.is_empty() {
             continue;
         }
-        let font = plot_font::font_id(painter.ctx(), size);
+        let font = plot_font::font_id(painter.ctx(), em / ppp);
         let galley = painter.layout_no_wrap(line.to_owned(), font, m.color);
-        let ink = galley
-            .rows
-            .iter()
-            .flat_map(|r| r.row.glyphs.iter())
-            .filter(|g| !g.uv_rect.is_nothing())
-            .map(|g| Rect::from_min_size(g.pos + g.uv_rect.offset, g.uv_rect.size))
-            .reduce(|a, b| a.union(b));
-        let Some(ink) = ink else { continue };
-        let row = &galley.rows[0];
-        let baseline = row.pos.y + row.glyphs[0].pos.y;
-        let at = pos2(left, (top + mpl_baseline(k)).round()) / ppp;
-        painter.galley(at - vec2(ink.min.x, baseline), galley, m.color);
+        draw_agg_text(painter, pos2(x, top + mpl_baseline(k)), em, galley, m.color);
     }
 }
 
@@ -3995,11 +4035,8 @@ mod tests {
             let (texts, _) = matplotlib_vline(text);
             let row = &texts[0].galley.rows[0];
             let baseline = texts[0].pos.y + row.pos.y + row.glyphs[0].pos.y;
-            assert_eq!(
-                baseline,
-                (105.0_f32 + 1.0 + 3.0 + 45.28).round(),
-                "{text:?}"
-            );
+            let want = 105.0_f32 + 1.0 + 3.0 + 45.281;
+            assert!((baseline - want).abs() < 1e-3, "{text:?}: {baseline}");
         }
     }
 
@@ -4027,23 +4064,19 @@ mod tests {
                 &Style::new(Color32::WHITE, Color32::from_gray(27), None),
             );
         });
-        // The Agg marker text is laid out by egui, not rasterised as silx's GL text.
-        let mut texts = Vec::new();
         let mut columns = Vec::new();
         for s in &out.shapes {
-            match &s.shape {
-                egui::epaint::Shape::Text(tx) => texts.push(tx.clone()),
-                egui::epaint::Shape::Mesh(m) => {
-                    for q in m.vertices.chunks(4) {
-                        let x0 = q.iter().map(|v| v.pos.x).fold(f32::MAX, f32::min);
-                        columns.push((x0, q[0].color.a()));
-                    }
+            if let egui::epaint::Shape::Mesh(m) = &s.shape
+                && m.texture_id == egui::TextureId::default()
+            {
+                for q in m.vertices.chunks(4) {
+                    let x0 = q.iter().map(|v| v.pos.x).fold(f32::MAX, f32::min);
+                    columns.push((x0, q[0].color.a()));
                 }
-                _ => {}
             }
         }
         columns.sort_by(|a, b| a.0.total_cmp(&b.0));
-        (texts, columns)
+        (painted_texts(&ctx), columns)
     }
 
     /// A marker of silx's matplotlib backend (the ColormapDialog histogram,
@@ -4055,14 +4088,71 @@ mod tests {
     fn matplotlib_marker_draws_line_and_text_as_the_agg_backend() {
         let (texts, columns) = matplotlib_vline("\n\nMax");
         assert_eq!(texts.len(), 1);
-        let (ink, _) = ink_box(&texts[0]);
         assert_eq!(texts[0].galley.text(), "Max");
-        assert_eq!(ink.left(), 69.0);
+        let pen = texts[0].pos.x + texts[0].galley.rows[0].glyphs[0].pos.x;
+        assert!((pen - 68.7).abs() < 1e-3, "pen {pen}");
         assert!(
             (texts[0].galley.job.sections[0].format.font_id.size - 100.0 / 72.0 * 10.0).abs()
                 < 1e-3
         );
         assert_eq!(columns, [(62.0, 50), (63.0, 255), (64.0, 50)]);
+    }
+
+    /// The red channel silx's matplotlib backend leaves of a blue "\n\nMax" on
+    /// white, from the ColormapDialog histogram: the label's pen is at (284,
+    /// 49.28) on a canvas at (32, 105).
+    #[test]
+    fn matplotlib_marker_text_has_the_agg_pixels() {
+        #[rustfmt::skip]
+        let silx: [(usize, [u8; 26]); 3] = [
+            (146, [255, 255, 255, 95, 69, 30, 181, 255, 255, 201, 16, 83, 71, 255, 255, 146, 71, 71, 90, 146, 250, 255, 255, 234, 77, 183]),
+            (153, [255, 255, 255, 95, 71, 255, 255, 255, 255, 255, 255, 91, 71, 255, 255, 130, 7, 60, 29, 70, 8, 175, 255, 227, 17, 143]),
+            (154, [255, 255, 255, 210, 204, 255, 255, 255, 255, 255, 255, 209, 204, 255, 255, 255, 225, 190, 215, 255, 187, 233, 255, 220, 186, 254]),
+        ];
+        let area = Rect::from_min_max(pos2(32.0, 105.0), pos2(342.0, 305.0));
+        let t = Transform::new(0.0, 310.0, 0.0, 10.0, area);
+        let marker = Marker::vline(279.0).with_text("\n\nMax");
+        let ctx = egui::Context::default();
+        // `run_headless` drops the texture uploads this test reads.
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            draw_matplotlib_vline(ui.painter(), area, t.data_to_pixel(279.0, 0.0).x, &marker);
+        });
+        let (id, quad) = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::epaint::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => {
+                    Some((m.texture_id, m.calc_bounds()))
+                }
+                _ => None,
+            })
+            .expect("the label is a texture");
+        let image = out
+            .textures_delta
+            .set
+            .iter()
+            .filter(|(set, _)| **set == id)
+            .flat_map(|(_, deltas)| deltas.iter())
+            .map(|delta| {
+                let egui::ImageData::Color(image) = &delta.image;
+                image.clone()
+            })
+            .next()
+            .expect("uploaded this pass");
+        out.textures_delta.clear();
+        for (y, want) in silx {
+            for (x, want) in (314..).zip(want) {
+                let (c, r) = (x as f32 - quad.left(), y as f32 - quad.top());
+                let inside = c >= 0.0 && r >= 0.0 && c < quad.width() && r < quad.height();
+                let alpha = if inside {
+                    image[(c as usize, r as usize)].a()
+                } else {
+                    0
+                };
+                let red = 255 - alpha;
+                assert!(red.abs_diff(want) <= 2, "({x}, {y}): {red} vs {want}");
+            }
+        }
     }
 
     /// Left and right edge of silx's text image for a text shape: the ink
