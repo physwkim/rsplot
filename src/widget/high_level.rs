@@ -20471,7 +20471,7 @@ impl StackView {
         inner.set_graph_cursor(true);
         inner.inner.toolbar_kind = ToolbarKind::Stack;
         inner.set_default_colormap(Colormap::viridis(0.0, 1.0));
-        let mut view = Self {
+        Self {
             inner,
             width: 0,
             height: 0,
@@ -20501,9 +20501,7 @@ impl StackView {
             title_stale: false,
             profile_item_stale: true,
             play: crate::widget::image_stack::PlayState::default(),
-        };
-        view.apply_axis_labels();
-        view
+        }
     }
 
     /// Load a stack of frames.  Each frame must have `width * height` elements.
