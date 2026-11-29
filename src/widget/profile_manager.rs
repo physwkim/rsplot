@@ -374,7 +374,12 @@ impl ProfileRoi {
         let Some(ProfileData::Curve(curve)) = self.compute_image_data(img, labels) else {
             return None;
         };
-        let Some(ch) = &img.rgba else {
+        // silx's directed line profiles `getValueData` alone, no channels.
+        let channels = img
+            .rgba
+            .as_ref()
+            .filter(|_| self.kind != ProfileRoiKind::ImageDirectedLine);
+        let Some(ch) = channels else {
             return Some(ProfileData::Curve(curve));
         };
         let channel = |data: &Vec<f32>| {

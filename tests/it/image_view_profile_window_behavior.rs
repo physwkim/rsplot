@@ -196,3 +196,16 @@ fn rgba_profile_shows_the_channels_and_rgb_leaves_alpha_out() {
         assert_eq!(windows.curve_legends(roi), expected, "{channels} channels");
     }
 }
+
+/// silx `ProfileImageDirectedLineROI.computeProfile` reads `getValueData`
+/// alone (plot/tools/profile/rois.py:412-470).
+#[test]
+fn rgba_directed_line_profile_has_the_intensity_only() {
+    let (app, mut h) = rgba_harness(4);
+    app.borrow_mut().set_profile_mode(ProfileMode::DirectedLine);
+    drag_row(&app, &mut h);
+    let v = app.borrow();
+    let windows = v.image_plot().profile_windows();
+    let roi = *windows.rois().first().expect("profile window");
+    assert_eq!(windows.curve_legends(roi).len(), 1);
+}
