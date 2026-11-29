@@ -155,6 +155,19 @@ fn icon_action(
     .inner
 }
 
+/// A submenu entry with its icon.
+fn submenu(
+    ui: &mut egui::Ui,
+    icon: &'static str,
+    title: &str,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    match icons::combo_icon(ui, icon) {
+        Some(image) => ui.menu_image_text_button(image, title, add_contents),
+        None => ui.menu_button(title, add_contents),
+    };
+}
+
 /// silx `ProfileOptionToolButton` (`PlotToolButtons.py:383-458`): a dropdown
 /// choosing how a profile band is reduced, sum or mean (default mean). The menu
 /// lists sum first, as silx does.
@@ -700,7 +713,7 @@ impl ScatterVisualizationToolButton {
             });
         });
         ui.separator();
-        ui.menu_button("Symbol", |ui| {
+        submenu(ui, "plot-symbols", "Symbol", |ui| {
             for symbol in Symbol::MENU {
                 if ui.button(Symbol::menu_name(symbol)).clicked() {
                     change = Some(ScatterToolChange::Symbol(symbol));
@@ -708,7 +721,7 @@ impl ScatterVisualizationToolButton {
                 }
             }
         });
-        ui.menu_button("Symbol Size", |ui| {
+        submenu(ui, "plot-symbols", "Symbol Size", |ui| {
             if let Some(size) = deferred_slider(
                 ui,
                 self.size,
@@ -1362,6 +1375,19 @@ mod tests {
                 b.ui(ui);
             }),
             1
+        );
+    }
+
+    /// silx's "Symbol" and "Symbol Size" submenus carry the plot-symbols icon
+    /// (PlotToolButtons.py:698-701).
+    #[test]
+    fn scatter_symbol_submenus_paint_the_plot_symbols_icon() {
+        let mut b = ScatterVisualizationToolButton::new();
+        assert_eq!(
+            icons::textured_meshes(|ui| {
+                b.menu_ui(ui);
+            }),
+            2
         );
     }
 
