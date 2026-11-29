@@ -1628,7 +1628,13 @@ fn scroll_bar(
     let groove = track.rect;
     ui.painter().rect_filled(groove, 0.0, scaled(bg, 230, 239));
     if max > 0.0 {
-        let handle = span(SCROLL_BAR + handle_at, SCROLL_BAR + handle_at + handle_len);
+        // Fusion strokes `drawRect(slider.adjusted(-1, 0, 0, -1))`
+        // (`qfusionstyle.cpp:2186`): the far outline line is one column past
+        // the slider, under the end button at the largest offset.
+        let handle = span(
+            SCROLL_BAR + handle_at,
+            SCROLL_BAR + handle_at + handle_len + 1.0,
+        );
         ui.painter().add(vertical_gradient_along(
             handle.shrink(1.0),
             horizontal,
@@ -2570,9 +2576,12 @@ mod tests {
                 .next()
                 .unwrap_or(0.0);
         }
-        // Track: 403 px frame less two 14 px buttons.
+        // Track: 403 px frame less two 14 px buttons. Fusion strokes the slider
+        // `drawRect(slider.adjusted(-1, 0, 0, -1))`, whose right line is one
+        // column past the slider (`qfusionstyle.cpp:2186`): silx's outline
+        // spans the slider's length plus one.
         let track = 403.0 - 28.0;
-        assert_eq!(thumb, (track * 4.0 / 7.0_f32).floor(), "{thumb}");
+        assert_eq!(thumb, (track * 4.0 / 7.0_f32).floor() + 1.0, "{thumb}");
     }
 
     /// Qt's `ScrollBarAsNeeded`: no bar for content that fits, and only the
