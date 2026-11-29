@@ -1746,6 +1746,9 @@ pub struct FitWidget {
     /// populates it; the next fit then starts from these (possibly edited)
     /// values. Reset on data or model change.
     initial_params: Option<Vec<f64>>,
+    /// `initial_params` was estimated or entered since the data was set, so
+    /// [`Self::perform_fit_choice`] fits it as it is.
+    seeded: bool,
     /// Row names of the estimation table for choices without a fixed
     /// parameter list (Linear, Gaussian estimate, multi-peak Gaussians);
     /// filled with `initial_params` by [`FitWidget::estimate`].
@@ -1793,6 +1796,7 @@ impl FitWidget {
             quoted_typed: HashMap::new(),
             fit_rows: 0,
             initial_params: None,
+            seeded: false,
             estimation_names: Vec::new(),
             background_config: BackgroundConfig::default(),
             peak_search: PeakSearchConfig::default(),
@@ -1939,6 +1943,7 @@ impl FitWidget {
     /// Set the initial parameters the next single-peak fit starts from. Dropped
     /// if the length stops matching the selected model's parameter count.
     pub fn set_initial_params(&mut self, params: Option<Vec<f64>>) {
+        self.seeded = true;
         self.initial_params = params;
     }
 
@@ -2053,7 +2058,8 @@ impl FitWidget {
         self.popup = popup;
     }
 
-    /// Set the data to fit.
+    /// Set the data to fit. The parameter table and the status line stay
+    /// (silx `setData`); [`Self::fit_curve`] is `None` until the next fit.
     pub fn set_data(&mut self, x: &[f64], y: &[f64]) {
         self.set_data_with_sigma(x, y, None);
     }
@@ -2077,10 +2083,8 @@ impl FitWidget {
         self.y_data = y.to_vec();
         self.sigma_data = sigma.map(<[f64]>::to_vec);
 
-        self.clear_fit();
-        self.initial_params = None;
-        self.estimation_names.clear();
-        self.estimated_constraints.clear();
+        self.fit_points = None;
+        self.seeded = false;
     }
 
     /// Drop the previous fit's results.
@@ -2163,6 +2167,7 @@ impl FitWidget {
                 }
                 self.estimation_names = names;
                 self.initial_params = Some(p0);
+                self.seeded = true;
                 self.constraints = constraints.clone();
                 self.estimated_constraints = constraints;
                 // The new rows have no fit value; the fit curve stays.
@@ -2311,16 +2316,17 @@ impl FitWidget {
         self.status = FIT_FAILED;
     }
 
-    /// Estimate and fit in one step (silx `FitManager.fit`). A table already
-    /// filled (by Estimate or [`Self::set_initial_params`]) is fitted as it
-    /// is; otherwise the function is estimated first.
+    /// Estimate and fit in one step (silx `FitManager.fit`). A table filled
+    /// for the current data (by Estimate, by hand or by
+    /// [`Self::set_initial_params`]) is fitted as it is; otherwise the
+    /// function is estimated first.
     pub fn perform_fit_choice(&mut self) {
         if self.x_data.is_empty() || self.y_data.is_empty() {
             return;
         }
-        if self.initial_params.is_none() {
-            let _ = self.run_estimate(false);
-            if self.initial_params.is_none() {
+        if !self.seeded || self.initial_params.is_none() {
+            let estimate = self.run_estimate(false);
+            if estimate.is_err() || self.initial_params.is_none() {
                 self.fit_points = None;
                 self.fail_fit();
                 return;
@@ -2579,6 +2585,7 @@ impl FitWidget {
                                         });
                                         if let Some(v) = typed.and_then(|t| parse_cell_number(&t)) {
                                             p0[i] = v;
+                                            self.seeded = true;
                                         }
                                     }
                                     _ => {
@@ -2636,6 +2643,7 @@ impl FitWidget {
             );
             if new_estimation.is_some() {
                 self.initial_params = new_estimation;
+                self.seeded = true;
             }
             if add_requested {
                 self.add_peak_group();
@@ -4720,6 +4728,63 @@ mod tests {
         assert_eq!(fit.borrow().fitted_parameters(), None);
         assert_eq!(fit.borrow().parameter_sigmas(), None);
         assert!(fit.borrow().fit_curve().is_some(), "curve stays");
+    }
+
+    /// silx `setData` hands the data to `FitManager.setdata` alone
+    /// (FitWidget.py:352-361): the table and the status line stay, Start Fit
+    /// starts from them, and `FitManager.fit` estimates anew
+    /// (fitmanager.py:518-523).
+    #[test]
+    fn new_data_keeps_the_table_and_start_fit_uses_it() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(gaussian_fit_widget()));
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(430.0, 393.0))
+            .build_ui(move |ui| host.borrow_mut().ui(ui));
+        h.run();
+        h.get_by_label("Estimate").click();
+        h.run();
+        h.get_by_label("Start Fit").click();
+        h.run();
+        let table = |fit: &FitWidget| {
+            (
+                fit.parameter_names(),
+                fit.initial_params().map(<[f64]>::to_vec),
+                fit.param_constraints().to_vec(),
+                fit.fitted_parameters(),
+                fit.parameter_sigmas(),
+                fit.chisq,
+                fit.status,
+            )
+        };
+        let before = table(&fit.borrow());
+        let x = fit.borrow().x_data().unwrap().to_vec();
+        let y: Vec<f64> = fit
+            .borrow()
+            .y_data()
+            .unwrap()
+            .iter()
+            .map(|v| 2.0 * v)
+            .collect();
+        fit.borrow_mut().set_data(&x, &y);
+        h.run();
+        assert_eq!(table(&fit.borrow()), before);
+        assert!(
+            fit.borrow().fit_curve().is_none(),
+            "no curve for the new data"
+        );
+
+        h.get_by_label("Start Fit").click();
+        h.run();
+        assert_eq!(fit.borrow().initial_params().map(<[f64]>::to_vec), before.1);
+        let height = fit.borrow().fitted_parameters().expect("refitted")[0];
+        assert!((height - 20.0).abs() < 0.1, "{height}");
+
+        fit.borrow_mut().set_data(&x, &y);
+        fit.borrow_mut().perform_fit_choice();
+        let estimated = fit.borrow().initial_params().unwrap()[0];
+        assert!((estimated - 20.0).abs() < 0.1, "{estimated}");
     }
 
     /// silx `startFit` on the zeros the table shows before any estimate:
