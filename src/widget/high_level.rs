@@ -20601,20 +20601,16 @@ impl StackView {
             });
         }
         self.volume = Some((data, shape));
-        if let Some(perspective) = perspective
-            && perspective != self.perspective
-        {
-            // silx `setStack(perspective=)` goes through `setPerspective`.
-            self.change_perspective(perspective);
-            self.stack_events
-                .push(StackViewEvent::PlaneSelectionChanged(perspective));
-        }
         // silx `setStack` replaces all three, `None` included
         // (StackView.py:472-475,585).
         self.calibrations = calibrations.unwrap_or_default();
         // The rebuild drops the image item, so the new perspective and
         // calibrations apply when it is re-added.
-        self.rebuild_volume_frames();
+        match perspective.filter(|&p| p != self.perspective) {
+            // silx `setStack(perspective=)` goes through `setPerspective`.
+            Some(perspective) => self.enter_perspective(perspective),
+            None => self.rebuild_volume_frames(),
+        }
         // After the rebuild dropped the image, so the plot default is what
         // the re-added image takes.
         self.apply_colormap(colormap);
@@ -20638,23 +20634,28 @@ impl StackView {
         if perspective == self.perspective {
             return;
         }
+        let Some(&(_, [d0, d1, d2])) = self.volume.as_ref() else {
+            self.change_perspective(perspective);
+            self.stack_events
+                .push(StackViewEvent::PlaneSelectionChanged(perspective));
+            return;
+        };
+        self.enter_perspective(perspective);
+        self.stack_events
+            .push(StackViewEvent::StackChanged(d0 * d1 * d2));
+        self.inner.reset_zoom();
+    }
+
+    /// Re-slice the loaded volume along `perspective`, reporting as silx
+    /// `setPerspective` does up to `sigStackChanged`: the browser reset reports
+    /// frame 0 when it moves, then `__updateFrameNumber` reports it again
+    /// (StackView.py:388-399).
+    fn enter_perspective(&mut self, perspective: StackPerspective) {
         self.change_perspective(perspective);
-        let size = self.volume.as_ref().map(|(_, [d0, d1, d2])| d0 * d1 * d2);
-        if size.is_some() {
-            let on_first_frame = self.current_frame == 0;
-            self.rebuild_volume_frames();
-            // silx `createTransposedView` resets the browser to 0 and reports
-            // that frame even when it was already 0.
-            if on_first_frame {
-                self.stack_events.push(StackViewEvent::FrameChanged(0));
-            }
-        }
+        self.rebuild_volume_frames();
+        self.stack_events.push(StackViewEvent::FrameChanged(0));
         self.stack_events
             .push(StackViewEvent::PlaneSelectionChanged(perspective));
-        if let Some(size) = size {
-            self.stack_events.push(StackViewEvent::StackChanged(size));
-            self.inner.reset_zoom();
-        }
     }
 
     /// Browse another plane (silx `sigPlaneSelectionChanged`, which also

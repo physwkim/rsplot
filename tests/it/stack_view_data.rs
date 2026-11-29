@@ -128,11 +128,13 @@ fn stack_and_frame_changes_are_reported_once_each() {
         v.drain_stack_events(),
         vec![StackViewEvent::FrameChanged(1)]
     );
-    // A perspective change reloads the stack and resets the frame to 0.
+    // A perspective change reloads the stack and resets the frame to 0,
+    // reported by the browser reset and again by silx `setPerspective`.
     v.set_perspective(rsplot::StackPerspective::Axis1);
     assert_eq!(
         v.drain_stack_events(),
         vec![
+            StackViewEvent::FrameChanged(0),
             StackViewEvent::FrameChanged(0),
             StackViewEvent::PlaneSelectionChanged(rsplot::StackPerspective::Axis1),
             StackViewEvent::StackChanged(24)
@@ -173,10 +175,12 @@ fn set_volume_with_applies_perspective_and_calibrations_in_one_load() {
     assert_eq!(v.perspective(), StackPerspective::Axis2);
     assert_eq!(v.calibrations()[2], cal[2]);
     assert_eq!(v.frame_count(), 4);
-    // One load reports one stack change, not one per applied option.
+    // One load reports one stack change, not one per applied option, after the
+    // plane's own signals (silx `setStack` calls `setPerspective` first).
     assert_eq!(
         v.drain_stack_events(),
         vec![
+            StackViewEvent::FrameChanged(0),
             StackViewEvent::PlaneSelectionChanged(StackPerspective::Axis2),
             StackViewEvent::StackChanged(24)
         ]
@@ -252,6 +256,7 @@ fn set_stack_with_applies_perspective_calibrations_and_reset_in_one_load() {
     assert_eq!(
         v.drain_stack_events(),
         vec![
+            StackViewEvent::FrameChanged(0),
             StackViewEvent::PlaneSelectionChanged(StackPerspective::Axis1),
             StackViewEvent::StackChanged(12)
         ]
