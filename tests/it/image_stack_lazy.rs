@@ -477,6 +477,92 @@ fn an_editable_url_row_is_removed_from_its_menu_or_the_delete_key() {
     assert_eq!(app.borrow().sources(), ["alpha"]);
 }
 
+fn thirty_urls(editable: bool) -> (Rc<RefCell<ImageStack>>, Harness<'static>) {
+    let sources = (0..30).map(|i| format!("u{i}")).collect();
+    let (app, mut harness) = harness_lazy(Arc::new(PerSourceLoader::default()), sources);
+    app.borrow_mut().set_urls_editable(editable);
+    harness.run_steps(2);
+    harness.get_by_label("u5").click();
+    harness.run_steps(2);
+    (app, harness)
+}
+
+fn press(harness: &mut Harness<'static>, modifiers: egui::Modifiers, key: egui::Key) {
+    harness.key_press_modifiers(modifiers, key);
+    harness.run_steps(3);
+}
+
+/// silx `UrlList` is a `QListWidget`: the arrow keys move its current item, and
+/// the current item is the url on display.
+#[test]
+fn the_url_table_moves_its_current_row_with_the_keys() {
+    use egui::{Key, Modifiers};
+    let (app, mut harness) = thirty_urls(false);
+    let mut seen = Vec::new();
+    for key in [
+        Key::ArrowDown,
+        Key::ArrowDown,
+        Key::ArrowUp,
+        Key::ArrowLeft,
+        Key::ArrowRight,
+        Key::End,
+        Key::ArrowDown,
+        Key::Home,
+        Key::ArrowUp,
+    ] {
+        press(&mut harness, Modifiers::NONE, key);
+        seen.push(app.borrow().current());
+    }
+    assert_eq!(seen, [6, 7, 6, 6, 6, 29, 29, 0, 0]);
+
+    // A page is the viewport's rows less one; the row it lands on is shown.
+    press(&mut harness, Modifiers::NONE, Key::PageDown);
+    let page = app.borrow().current();
+    assert!(page > 5, "page of {page} rows");
+    press(&mut harness, Modifiers::NONE, Key::PageDown);
+    let end = (2 * page).min(29);
+    assert_eq!(app.borrow().current(), end);
+    let row = harness.get_by_label(&format!("u{end}")).rect();
+    assert!(row.min.y >= 0.0 && row.max.y <= 400.0, "{row:?}");
+    press(&mut harness, Modifiers::NONE, Key::PageUp);
+    assert_eq!(app.borrow().current(), end - page);
+}
+
+/// silx `setUrlsEditable(True)` sets `ExtendedSelection`; Delete removes every
+/// selected url.
+#[test]
+fn an_editable_url_table_selects_several_rows() {
+    use egui::{Key, Modifiers};
+    let (app, mut harness) = thirty_urls(true);
+    harness.get_by_label("u7").click_modifiers(Modifiers::SHIFT);
+    harness.run_steps(3);
+    assert_eq!(app.borrow().current(), 7);
+    harness
+        .get_by_label("u9")
+        .click_modifiers(Modifiers::COMMAND);
+    harness.run_steps(3);
+    press(&mut harness, Modifiers::SHIFT, Key::ArrowDown);
+    assert_eq!(app.borrow().current(), 10);
+    press(&mut harness, Modifiers::NONE, Key::Delete);
+    let left = app.borrow().sources().to_vec();
+    assert_eq!(left.len(), 25, "{left:?}");
+    for gone in ["u5", "u6", "u7", "u9", "u10"] {
+        assert!(!left.iter().any(|s| s == gone), "{gone} in {left:?}");
+    }
+}
+
+#[test]
+fn a_read_only_url_table_selects_one_row() {
+    use egui::{Key, Modifiers};
+    let (app, mut harness) = thirty_urls(false);
+    harness.get_by_label("u7").click_modifiers(Modifiers::SHIFT);
+    harness.run_steps(3);
+    app.borrow_mut().set_urls_editable(true);
+    press(&mut harness, Modifiers::NONE, Key::Delete);
+    assert_eq!(app.borrow().len(), 29);
+    assert_eq!(app.borrow().sources()[5], "u5");
+}
+
 /// silx `ImageStack` docks the URL table on the right and the slider at the
 /// bottom of the plot (central widget).
 #[test]
