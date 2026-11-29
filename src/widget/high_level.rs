@@ -15913,20 +15913,10 @@ fn rgba_luminosity(pixels: &[[u8; 4]]) -> Vec<f32> {
 /// The raw value of an image pixel at data position `(x, y)`, or `None` when
 /// the position is outside the image (silx `CompareImages.getRawPixelData`,
 /// ORIGIN alignment: `value = raw[int(y), int(x)]`, with out-of-range returning
-/// no element). `data` is row-major `width × height`. A negative coordinate is
-/// out of range (silx checks `< 0`); for the non-negative interior `x as usize`
-/// matches Python's `int()` truncation toward zero. Pure and deterministic, so
-/// the lookup is unit-testable without a GPU backend.
+/// no element). `data` is row-major `width × height`. silx truncates with `int()`
+/// before its range test, so a coordinate in `(-1, 0)` is pixel 0.
 pub fn compare_pixel_at(width: u32, height: u32, data: &[f32], x: f64, y: f64) -> Option<f32> {
-    if x < 0.0 || y < 0.0 {
-        return None;
-    }
-    let col = x as usize;
-    let row = y as usize;
-    if col >= width as usize || row >= height as usize {
-        return None;
-    }
-    data.get(row * width as usize + col).copied()
+    data.get(compare_pixel_index(width, height, x, y)?).copied()
 }
 
 /// [`compare_pixel_at`] for RGBA pixels.
@@ -15937,14 +15927,14 @@ fn compare_pixel_at_rgba(
     x: f64,
     y: f64,
 ) -> Option<[u8; 4]> {
-    if x < 0.0 || y < 0.0 {
-        return None;
-    }
-    let (col, row) = (x as usize, y as usize);
-    if col >= width as usize || row >= height as usize {
-        return None;
-    }
-    data.get(row * width as usize + col).copied()
+    data.get(compare_pixel_index(width, height, x, y)?).copied()
+}
+
+/// The row-major index of the pixel under `(x, y)` (Python `int()`).
+fn compare_pixel_index(width: u32, height: u32, x: f64, y: f64) -> Option<usize> {
+    let (col, row) = (x.trunc(), y.trunc());
+    let inside = col >= 0.0 && col < f64::from(width) && row >= 0.0 && row < f64::from(height);
+    inside.then(|| row as usize * width as usize + col as usize)
 }
 
 /// Place a scalar image into a zero-padded `dst_w × dst_h` grid, mirroring silx
@@ -25000,8 +24990,9 @@ mod tests {
         // Out of range (>= width / >= height) -> None.
         assert_eq!(compare_pixel_at(3, 2, &data, 3.0, 0.0), None);
         assert_eq!(compare_pixel_at(3, 2, &data, 0.0, 2.0), None);
-        // Negative coordinate -> None (silx checks `< 0`).
-        assert_eq!(compare_pixel_at(3, 2, &data, -0.1, 0.0), None);
+        // silx `int()` runs before its `< 0` test, so (-1, 0) is pixel 0.
+        assert_eq!(compare_pixel_at(3, 2, &data, -0.9, 0.0), Some(0.0));
+        assert_eq!(compare_pixel_at(3, 2, &data, -1.0, 0.0), None);
         // No data -> None.
         assert_eq!(compare_pixel_at(3, 2, &[], 0.0, 0.0), None);
     }

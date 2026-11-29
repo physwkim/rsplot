@@ -72,6 +72,14 @@ fn status_bar_texts_follow_silx() {
         na("2.000000", "No data")
     );
     assert_eq!(v.status_bar_texts(Some([5.5, 0.5])), na("NA", "No data"));
+    // silx `getRawPixelData` truncates with `int()` before the range test
+    // (CompareImages.py:274-281): the pixel left of and above the image reads
+    // as pixel 0.
+    assert_eq!(
+        v.status_bar_texts(Some([-0.5, -0.5])),
+        na("1.000000", "7.000000")
+    );
+    assert_eq!(v.status_bar_texts(Some([-1.0, 0.5])), na("NA", "No data"));
 }
 
 /// silx places the separator at an integer pixel (`int(pos)`, initially
