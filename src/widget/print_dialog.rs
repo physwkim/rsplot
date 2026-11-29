@@ -239,57 +239,58 @@ impl PrintDialog {
         let id = self.win.id();
         let size = self.win.size();
 
-        let signals = crate::widget::detached::show_detached(ctx, id, "Print", size, pos, |ui| {
-            if escape_rejects(ui) {
-                self.open = false;
-            }
-            let enter = enter_presses_default(ui);
-            ui.horizontal(|ui| {
-                crate::widget::form::label(ui, 60.0, "Printer:");
-                if self.printer_names.is_empty() {
-                    ui.label("No printers found");
-                } else {
-                    let current = self
-                        .printer_names
-                        .get(self.selected)
-                        .cloned()
-                        .unwrap_or_default();
-                    egui::ComboBox::from_id_salt("print_dialog_printer")
-                        .selected_text(current)
-                        .width(ui.available_width())
-                        .show_ui(ui, |ui| {
-                            for (i, name) in self.printer_names.iter().enumerate() {
-                                ui.selectable_value(&mut self.selected, i, name);
-                            }
-                        });
-                }
-            });
-
-            ui.separator();
-
-            ui.horizontal(|ui| {
-                let can_print = !self.printer_names.is_empty();
-                let print = ui.fusion_enabled(can_print, egui::Button::new("Print"));
-                if (print.clicked() || enter)
-                    && let Some(name) = self.printer_names.get(self.selected)
-                {
-                    action = Some(PrintDialogAction::Print {
-                        printer: name.clone(),
-                    });
-                }
-                if ui
-                    .button("Save to file…")
-                    .on_hover_text("Save the figure as PNG / JPEG / TIFF / PDF / … instead")
-                    .clicked()
-                {
-                    action = Some(PrintDialogAction::SaveToFile);
-                }
-                if ui.button("Cancel").clicked() {
-                    action = None;
+        let signals =
+            crate::widget::detached::show_detached(ctx, id, "Print Plot", size, pos, |ui| {
+                if escape_rejects(ui) {
                     self.open = false;
                 }
+                let enter = enter_presses_default(ui);
+                ui.horizontal(|ui| {
+                    crate::widget::form::label(ui, 60.0, "Printer:");
+                    if self.printer_names.is_empty() {
+                        ui.label("No printers found");
+                    } else {
+                        let current = self
+                            .printer_names
+                            .get(self.selected)
+                            .cloned()
+                            .unwrap_or_default();
+                        egui::ComboBox::from_id_salt("print_dialog_printer")
+                            .selected_text(current)
+                            .width(ui.available_width())
+                            .show_ui(ui, |ui| {
+                                for (i, name) in self.printer_names.iter().enumerate() {
+                                    ui.selectable_value(&mut self.selected, i, name);
+                                }
+                            });
+                    }
+                });
+
+                ui.separator();
+
+                ui.horizontal(|ui| {
+                    let can_print = !self.printer_names.is_empty();
+                    let print = ui.fusion_enabled(can_print, egui::Button::new("Print"));
+                    if (print.clicked() || enter)
+                        && let Some(name) = self.printer_names.get(self.selected)
+                    {
+                        action = Some(PrintDialogAction::Print {
+                            printer: name.clone(),
+                        });
+                    }
+                    if ui
+                        .button("Save to file…")
+                        .on_hover_text("Save the figure as PNG / JPEG / TIFF / PDF / … instead")
+                        .clicked()
+                    {
+                        action = Some(PrintDialogAction::SaveToFile);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        action = None;
+                        self.open = false;
+                    }
+                });
             });
-        });
 
         if action.is_some() {
             self.open = false;
@@ -1078,5 +1079,16 @@ mod tests {
         h.key_press(egui::Key::Enter);
         h.run();
         assert_eq!(h.state().warning(), None);
+    }
+
+    #[test]
+    fn the_print_dialog_is_titled_as_silx_print_action() {
+        use egui_kittest::kittest::Queryable;
+        let mut dlg = PrintDialog::new();
+        dlg.open_with(Vec::new(), None);
+        let h = egui_kittest::Harness::new_ui(|ui| {
+            dlg.show(ui.ctx());
+        });
+        h.get_by_label("Print Plot");
     }
 }
