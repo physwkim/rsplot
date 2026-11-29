@@ -20991,7 +20991,23 @@ impl StackView {
         let row = ui.horizontal(|ui| {
             // silx's row layout spacing.
             ui.spacing_mut().item_spacing.x = 6.0;
-            self.plane_selection_ui(ui);
+            // The row is as tall as its tallest widget, the index edit (F + 8)
+            // or the 25 px plane combo, from the first widget on; `horizontal`
+            // would centre the Axes selection label on the shorter row it
+            // starts in.
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let row_height =
+                (crate::widget::qt_font_metrics::height(ui.ctx(), &font) + 8.0).max(25.0);
+            let plane_row = egui::Rect::from_min_size(
+                ui.cursor().min,
+                egui::vec2(ui.available_width(), row_height),
+            );
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(plane_row)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                |ui| self.plane_selection_ui(ui),
+            );
             crate::widget::mask_tools::form_caption(ui, &label);
             ui.fusion_enabled_ui(loaded, |ui| {
                 crate::widget::image_stack::navigation_controls(ui, current, n, &mut play)
