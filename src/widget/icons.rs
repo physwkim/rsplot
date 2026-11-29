@@ -313,6 +313,12 @@ pub(crate) const TOOLBAR_ICON_PX: f32 = 24.0;
 /// Padding Qt Fusion adds around the icon in a `QToolButton` (32x31 for 24 px).
 pub(crate) const BUTTON_PAD: egui::Vec2 = vec2(8.0, 7.0);
 
+/// The size of a Qt `QToolButton` showing an `icon_px` icon: the icon plus
+/// Fusion's padding. The buttons here are drawn at exactly this size.
+pub(crate) fn tool_button_size(icon_px: f32) -> egui::Vec2 {
+    vec2(icon_px, icon_px) + BUTTON_PAD
+}
+
 /// An icon-only button, as a silx toolbar/`QToolButton`: `checked` is a
 /// background highlight, `!enabled` paints the Qt disabled pixmap.
 pub(crate) fn icon_button(
@@ -598,7 +604,7 @@ fn icon_button_core(
     } else {
         egui::Sense::hover()
     };
-    let (rect, response) = ui.allocate_exact_size(vec2(icon_px, icon_px) + BUTTON_PAD, sense);
+    let (rect, response) = ui.allocate_exact_size(tool_button_size(icon_px), sense);
     let response = response
         .on_hover_text(tooltip)
         .on_disabled_hover_text(tooltip);
@@ -1785,6 +1791,22 @@ mod tests {
             bbox(&|x, y| strong(with(x, y), without(x, y))),
             bbox(&|x, y| strong(plain(x, y), [239; 3])),
         );
+    }
+
+    /// The drawn tool button is exactly `tool_button_size` for its icon.
+    #[test]
+    fn a_drawn_tool_button_is_its_size_hint() {
+        use egui_kittest::kittest::Queryable;
+        for icon_px in [FRAMED_ICON_PX, TOOLBAR_ICON_PX] {
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(vec2(200.0, 100.0))
+                .build_ui(move |ui| {
+                    icon_button_sized(ui, "zoom-in", icon_px, false, true, "tip");
+                });
+            h.run();
+            let rect = h.get_by_label("tip").rect();
+            assert_eq!(rect.size(), tool_button_size(icon_px), "{icon_px}");
+        }
     }
 
     /// A combo given a size (a table cell widget) is exactly that size and
