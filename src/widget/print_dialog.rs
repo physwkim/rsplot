@@ -993,8 +993,12 @@ mod tests {
             egui_wgpu::RendererOptions::default(),
         );
         crate::install(&rs);
-        // Never drawn: no GPU data, so the readback fails.
         let plot = crate::widget::high_level::PlotWidget::new(&rs, 0);
+        // Without its GPU resources the readback fails.
+        rs.renderer
+            .write()
+            .callback_resources
+            .remove::<crate::render::backend_wgpu::WgpuResources>();
         let mut b = PrintPreviewToolButton::new();
         b.send_plot(&plot);
         assert!(b.warning().unwrap().starts_with("Unable to grab"));
