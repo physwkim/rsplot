@@ -1336,15 +1336,11 @@ impl<'a> ColumnScroll<'a> {
             .unwrap_or(0)
     }
 
-    /// The offset that puts `column` at the viewport's left edge.
+    /// The offset that puts `column` right after the fixed row header.
     fn offset_of(&self, column: usize) -> f32 {
-        if column == 0 {
-            return 0.0;
-        }
-        self.header
-            + self.widths[..column.min(self.widths.len())]
-                .iter()
-                .sum::<f32>()
+        self.widths[..column.min(self.widths.len())]
+            .iter()
+            .sum::<f32>()
     }
 
     /// `scroll_bar`'s `(offset, max, view, content)` in columns.
@@ -1397,7 +1393,20 @@ pub(crate) fn fusion_scroll_area<R>(
         .id_salt(id_salt)
         .auto_shrink([false, false])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .show(&mut inner, add);
+        .show(&mut inner, |ui| {
+            let out = add(ui);
+            if let Some(columns) = columns {
+                // The last column starts at the viewport's header edge, as in
+                // a `QTableView`: leave the room the last page does not fill.
+                let per_column = ColumnScroll::new(columns, viewport.width());
+                let last: f32 = per_column.widths[per_column.widths.len() - per_column.page..]
+                    .iter()
+                    .sum();
+                let slack = (viewport.width() - per_column.header - last).max(0.0);
+                ui.expand_to_include_x(ui.min_rect().right() + slack);
+            }
+            out
+        });
     let needed = bars_needed(out.content_size, frame.size());
     if needed != (show_h, show_v) {
         ui.data_mut(|d| d.insert_temp(id, needed));
@@ -2383,7 +2392,7 @@ mod tests {
         let scroll = ColumnScroll::new(&widths, 393.0);
         assert_eq!(scroll.bar(0), (0.0, 3.0, 4.0, 7.0));
         assert_eq!(scroll.first_at(scroll.offset_of(2)), 2);
-        assert_eq!(scroll.offset_of(1), 11.0 + 69.0);
+        assert_eq!(scroll.offset_of(1), 69.0);
         assert_eq!(scroll.first_at(0.0), 0);
     }
 

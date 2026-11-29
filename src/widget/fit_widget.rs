@@ -595,6 +595,21 @@ fn table_cell_inset<R>(
 ) -> R {
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(COLUMN_WIDTHS[col], height), egui::Sense::hover());
+    // A `QTableView` keeps its vertical header in place while the columns
+    // scroll under it: a row number follows the viewport's left edge and the
+    // columns are clipped where that header ends.
+    let view = ui.clip_rect();
+    let row_header = col == 0 && !header;
+    let rect = if row_header {
+        rect.translate(egui::vec2((view.min.x - rect.min.x).max(0.0), 0.0))
+    } else {
+        rect
+    };
+    let visible = if col == 0 {
+        view
+    } else {
+        view.with_min_x(view.min.x + COLUMN_WIDTHS[0])
+    };
     let visuals = ui.visuals();
     let line = visuals.widgets.noninteractive.bg_stroke;
     let bg = visuals.panel_fill;
@@ -621,12 +636,13 @@ fn table_cell_inset<R>(
             ),
         ]
     };
-    ui.painter().extend(chrome);
+    ui.painter().with_clip_rect(visible).extend(chrome);
     let mut cell = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(rect.shrink2(egui::vec2(inset, 0.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
+    cell.set_clip_rect(visible);
     add(&mut cell)
 }
 
@@ -694,11 +710,29 @@ fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
     let shapes = icons::header_view_shapes(
         ui.visuals().panel_fill,
         header,
-        &separators,
+        &separators[1..],
         origin.y + HEADER_HEIGHT - 0.5,
         origin.x..origin.x + total,
     );
-    ui.painter().set(strip, egui::Shape::Vec(shapes));
+    ui.painter()
+        .with_clip_rect(
+            ui.clip_rect()
+                .with_min_x(origin.x.max(ui.clip_rect().min.x) + COLUMN_WIDTHS[0]),
+        )
+        .set(strip, egui::Shape::Vec(shapes));
+    // The corner stays at the viewport's left edge with the row numbers.
+    let shift = (ui.clip_rect().min.x - origin.x).max(0.0);
+    let corner = egui::Rect::from_min_size(
+        origin + egui::vec2(shift, 0.0),
+        egui::vec2(COLUMN_WIDTHS[0], HEADER_HEIGHT - 1.0),
+    );
+    ui.painter().extend(icons::header_view_shapes(
+        ui.visuals().panel_fill,
+        corner,
+        &[corner.max.x - 1.0],
+        origin.y + HEADER_HEIGHT - 0.5,
+        corner.min.x..corner.max.x,
+    ));
     ui.end_row();
 }
 
@@ -2803,6 +2837,41 @@ mod tests {
             (number - (section + 2.0)).abs() <= 0.5,
             "{number} vs {section}"
         );
+    }
+
+    /// A `QTableView` keeps its vertical header in place while the columns
+    /// scroll: after a horizontal scroll the row number is where it was and
+    /// the Estimation column starts right after it.
+    #[test]
+    fn row_numbers_stay_put_when_the_table_scrolls_sideways() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(300.0, 393.0))
+            .build_ui(move |ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 393.0));
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        let number = h.get_by_label("1").rect().min.x;
+        let parameter = h.get_by_label("Parameter").rect().center().x;
+        h.hover_at(egui::pos2(150.0, 200.0));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(-200.0, 0.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run();
+        h.run();
+        assert!(
+            (h.get_by_label("Parameter").rect().center().x - parameter).abs() > 30.0,
+            "the columns did not scroll"
+        );
+        assert_eq!(h.get_by_label("1").rect().min.x, number);
     }
 
     /// QHeaderView's default alignment is `Qt::AlignCenter` and silx does not
