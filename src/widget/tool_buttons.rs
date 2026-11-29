@@ -200,7 +200,7 @@ impl ProfileOptionToolButton {
     /// user picked a different one (silx `sigMethodChanged`). GPU/UI — only the
     /// painted icons are tested.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<ProfileMethod> {
-        let face = icons::popup_icon_button(
+        let face = icons::framed_popup_icon_button(
             ui,
             Self::icon_name(self.method),
             false,
@@ -947,6 +947,21 @@ mod tests {
             .iter()
             .filter(|c| matches!(&c.shape, egui::Shape::Path(p) if p.points.len() == 3))
             .count()
+    }
+
+    /// silx puts `ProfileOptionToolButton` in a `QHBoxLayout`, where a
+    /// `QToolButton` is its 16 px icon plus Fusion's padding (24x23), not the
+    /// 24 px icon of a toolbar button.
+    #[test]
+    fn the_profile_option_button_is_a_layout_tool_button() {
+        let ctx = egui::Context::default();
+        let mut size = egui::Vec2::ZERO;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = ProfileOptionToolButton::new().ui(ui);
+            size = ui.min_rect().size();
+        });
+        out.textures_delta.clear();
+        assert_eq!(size, icons::tool_button_size(icons::FRAMED_ICON_PX));
     }
 
     #[test]

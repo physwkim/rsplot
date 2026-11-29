@@ -90,23 +90,34 @@ fn the_index_box_is_a_bordered_edit_field() {
     assert_eq!(fill, [base.r(), base.g(), base.b()], "fill is not Base");
 }
 
-/// A Fusion `QSlider` is an outlined groove (outline, fill and background colours
-/// across its height) with a raised, framed handle that is taller than the groove.
+/// A Fusion `QSlider` without ticks is 15 high with a round white 15x15
+/// handle, and its groove (outline 171, fill 210..224 at window 239) runs
+/// beside it at rows 5..9.
 #[test]
-fn the_slider_has_an_outlined_groove_and_a_raised_handle() {
+fn the_slider_is_fusions_white_handle_on_an_outlined_groove() {
     let mut h = harness();
     let img = h.render().unwrap();
     let r = h.get_by_role(egui::accesskit::Role::Slider).rect();
+    assert_eq!(r.height(), 15.0, "QSlider::sizeHint height: {r:?}");
+    let bg = egui::Visuals::dark().panel_fill;
+    let darker = |v: u32| {
+        let f = |c: u8| ((u32::from(c) * v + 119) / 239) as u8;
+        [f(bg.r()), f(bg.g()), f(bg.b())]
+    };
+    // Frame 0: the handle is at the left end; its interior is white.
+    assert_eq!(
+        pixel!(img, r.min.x + 7.0, r.min.y + 7.0),
+        [251; 3],
+        "handle"
+    );
     let x = r.max.x - 20.0;
-    let mut column: Vec<[u8; 3]> = (-8..=8)
-        .map(|dy| pixel!(img, x, r.center().y + dy as f32))
-        .collect();
-    column.sort_unstable();
-    column.dedup();
-    assert!(column.len() >= 3, "groove has no outline: {column:?}");
-    let handle = pixel!(img, r.min.x + 8.0, r.center().y + 6.0);
-    let bare = pixel!(img, x, r.center().y + 6.0);
-    assert_ne!(handle, bare, "no handle below the groove");
+    assert_eq!(pixel!(img, x, r.min.y + 5.0), darker(171), "groove outline");
+    assert_eq!(pixel!(img, x, r.min.y + 7.0), darker(217), "groove fill");
+    assert_eq!(
+        pixel!(img, x, r.min.y + 4.0),
+        darker(239),
+        "above the groove"
+    );
 }
 
 /// The custom handle still browses: clicking the right end goes to the last frame.
@@ -295,8 +306,8 @@ fn browser_widgets_have_the_sizes_qt_derives_from_the_font_height() {
 
 /// `QHBoxLayout` centres a widget at `(row - height) / 2` in integer
 /// arithmetic, in a row as tall as the index `QLineEdit` (F + 8): the buttons
-/// F + 6 high sit 1 px down, the play button F + 7 high 0, the 18 px slider 3
-/// (F = 17: qtgeom/stack_view.txt rows 495/496/495), and the limits label,
+/// F + 6 high sit 1 px down, the play button F + 7 high 0, the 15 px slider (row - 15) / 2
+/// (F = 17: qtgeom/stack_view.txt rows 495/496/495, the slider 500), and the limits label,
 /// whole pixels wide, is followed by the next button at its rounded-up width.
 #[test]
 fn the_browser_widgets_are_centred_in_the_row_by_integer_division() {
@@ -307,7 +318,9 @@ fn the_browser_widgets_are_centred_in_the_row_by_integer_division() {
     assert_eq!(at(h.get_by_label("first").rect()), 1.0);
     assert_eq!(at(h.get_by_label("last").rect()), 1.0);
     assert_eq!(at(h.get_by_label("Display dataset movie.").rect()), 0.0);
-    assert_eq!(at(h.get_by_role(egui::accesskit::Role::Slider).rect()), 3.0);
+    let slider = h.get_by_role(egui::accesskit::Role::Slider).rect();
+    assert_eq!(slider.height(), 15.0);
+    assert_eq!(at(slider), ((edit.height() - 15.0) / 2.0).floor());
     let limits = h.get_by_label_contains("limits:").rect();
     let next = h.get_by_label("next").rect();
     assert_eq!(
@@ -404,4 +417,58 @@ fn the_row_widgets_sit_6_px_apart_after_whole_pixel_labels() {
     assert_eq!(label.min.x, combo.max.x + 6.0, "{combo:?} {label:?}");
     let first = h.get_by_label("first").rect();
     assert!(first.min.x >= label.min.x + label.width().round() + 6.0 - 0.01);
+}
+
+/// The stack view row under Qt's desktop font (Noto Sans 9 pt, 12 px), which
+/// the qtgeom capture was taken with. `None` without the font installed.
+fn qt_font_harness() -> Option<Harness<'static>> {
+    let Ok(noto) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+        eprintln!("Noto Sans is not installed; skipped");
+        return None;
+    };
+    let mut h = harness();
+    let mut defs = egui::FontDefinitions::default();
+    defs.font_data.insert(
+        "noto".into(),
+        std::sync::Arc::new(egui::FontData::from_owned(noto)),
+    );
+    defs.families
+        .get_mut(&egui::FontFamily::Proportional)
+        .unwrap()
+        .insert(0, "noto".into());
+    h.ctx.set_fonts(defs);
+    h.ctx.global_style_mut(|s| {
+        for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
+            s.text_styles.get_mut(&style).unwrap().size = 12.0;
+        }
+    });
+    h.run();
+    Some(h)
+}
+
+/// `QLabel::sizeHint` is the text's whole-pixel advance, so "Axes selection:"
+/// takes 83 px and the combo starts 6 px after it (qtgeom/stack_view.txt:
+/// x=0, 89).
+#[test]
+fn the_axes_selection_label_takes_its_qt_size_hint() {
+    let Some(h) = qt_font_harness() else { return };
+    let axes = h.get_by_label("Axes selection:").rect();
+    let combo = h.get_by_label("Dim1-Dim2").rect();
+    assert_eq!(combo.min.x - axes.min.x, 83.0 + 6.0, "{axes:?} {combo:?}");
+}
+
+/// "Image index (Dim0):" takes its 114 px size hint: it starts 6 px after the
+/// combo (x=208) and the slider 6 px after it (x=328).
+#[test]
+fn the_browser_label_takes_its_qt_size_hint() {
+    let Some(h) = qt_font_harness() else { return };
+    let axes = h.get_by_label("Axes selection:").rect();
+    let label = h.get_by_label("Image index (Dim0):").rect();
+    let slider = h.get_by_role(egui::accesskit::Role::Slider).rect();
+    assert_eq!(label.min.x - axes.min.x, 208.0, "{axes:?} {label:?}");
+    assert_eq!(
+        slider.min.x - label.min.x,
+        114.0 + 6.0,
+        "{label:?} {slider:?}"
+    );
 }

@@ -41,6 +41,7 @@ use egui_wgpu::RenderState;
 use crate::core::backend::ItemHandle;
 use crate::core::colormap::{Colormap, ColormapName};
 use crate::core::plot::PlotId;
+use crate::widget::fusion_slider::{self, FusionSlider};
 use crate::widget::high_level::Plot2D;
 use crate::widget::icons;
 
@@ -738,65 +739,15 @@ fn play_split_button(ui: &mut egui::Ui, playing: bool) -> (egui::Response, egui:
     (button, arrow)
 }
 
-const SLIDER_HANDLE: egui::Vec2 = egui::vec2(11.0, 18.0);
-
-/// silx `_HorizontalSlider`: a Fusion `QSlider`, an outlined 4px groove with a
-/// raised, framed 11x18 handle, `width` wide. Returns whether the user moved it.
+/// silx `_HorizontalSlider`: a Fusion `QSlider` over the frames, `width` wide.
+/// Returns whether the user moved it.
 fn frame_slider(ui: &mut egui::Ui, value: &mut usize, last: usize, width: f32) -> bool {
-    const HANDLE: egui::Vec2 = SLIDER_HANDLE;
-    let enabled = ui.is_enabled();
-    let size = egui::vec2(width, HANDLE.y);
-    let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
-    let travel = (rect.width() - HANDLE.x).max(1.0);
-    let before = *value;
-    if let Some(p) = response.interact_pointer_pos() {
-        let t = ((p.x - rect.min.x - HANDLE.x / 2.0) / travel).clamp(0.0, 1.0);
-        *value = (t * last as f32).round() as usize;
-    }
-    if response.has_focus() {
-        let (left, right) = ui.input(|i| {
-            (
-                i.key_pressed(egui::Key::ArrowLeft),
-                i.key_pressed(egui::Key::ArrowRight),
-            )
-        });
-        if left {
-            *value = value.saturating_sub(1);
-        }
-        if right {
-            *value = (*value + 1).min(last);
-        }
-    }
-    let changed = *value != before;
-    if changed {
-        response.mark_changed();
-    }
-    response.widget_info(|| egui::WidgetInfo::slider(enabled, *value as f64, "Image index slider"));
-    if ui.is_rect_visible(rect) {
-        let bg = ui.visuals().panel_fill;
-        let groove = egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width(), 4.0));
-        ui.painter().add(egui::epaint::RectShape::new(
-            groove,
-            2.0,
-            scaled(bg, 100, 110),
-            egui::Stroke::new(1.0, scaled(bg, 100, 140)),
-            egui::StrokeKind::Inside,
-        ));
-        let frac = if last == 0 {
-            0.0
-        } else {
-            *value as f32 / last as f32
-        };
-        let x = rect.min.x + frac * travel;
-        let handle = egui::Rect::from_min_size(egui::pos2(x, rect.min.y), HANDLE);
-        paint_push_frame(
-            ui,
-            handle,
-            response.is_pointer_button_down_on(),
-            response.hovered(),
-        );
-    }
-    changed
+    ui.add(
+        FusionSlider::new(value, 0..=last)
+            .length(width)
+            .name("Image index slider"),
+    )
+    .changed()
 }
 
 /// The width of the [`index_edit`] box: `"%05d" % last` (`setFixedWidth(boundingRect(..).width())`).
@@ -881,9 +832,9 @@ fn browser_row(
     let label_top = crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
     let mut action = None;
     let caller_spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, HSLIDER_SPACING);
-    let width = (ui.available_width() - browser_width(ui, len - 1)).max(SLIDER_HANDLE.x);
+    let width = (ui.available_width() - browser_width(ui, len - 1)).max(fusion_slider::HANDLE);
     let mut idx = current;
-    if qt_centred(ui, row, SLIDER_HANDLE.y, |ui| {
+    if qt_centred(ui, row, fusion_slider::cross(false).thickness, |ui| {
         frame_slider(ui, &mut idx, len - 1, width)
     }) {
         action = Some(NavAction::Goto(idx));

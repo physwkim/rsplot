@@ -26,7 +26,6 @@ use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Vec2, pos2};
 
 use crate::core::colormap::{Colormap, Normalization};
 use crate::core::ticklayout::{nice_numbers, number_of_digits};
-use crate::widget::plot_font;
 
 /// Orientation of the gradient bar (silx `ColorBar` is orientation-agnostic;
 /// `ColorScaleBar`/`_TickBar` lay out vertically, the horizontal form mirrors
@@ -101,6 +100,11 @@ fn app_font(ctx: &egui::Context, px: f32) -> FontId {
             .family
             .clone(),
     )
+}
+/// The application font at its own size: what silx's `QLabel`s (the end
+/// labels and `_VerticalLegend`) draw with.
+fn label_font(ctx: &egui::Context) -> FontId {
+    ctx.global_style().text_styles[&egui::TextStyle::Body].clone()
 }
 /// Gap between a tick mark and its label, in points.
 const TICK_LABEL_GAP: f32 = 3.0;
@@ -624,7 +628,7 @@ impl ColorBarWidget {
     /// Draw the formatted `vmin`/`vmax` labels at the bar ends (silx
     /// `ColorScaleBar._updateMinMax`).
     fn paint_end_labels(&self, painter: &egui::Painter, bar_rect: Rect, fg: Color32) {
-        let font = app_font(painter.ctx(), plot_font::text_px());
+        let font = label_font(painter.ctx());
         let Some((min_text, max_text)) = self.end_label_texts() else {
             return;
         };
@@ -668,7 +672,7 @@ impl ColorBarWidget {
     /// Draw the legend text rotated to run along the bar (silx
     /// `_VerticalLegend`: rotated 270° for the vertical layout).
     fn paint_legend(&self, painter: &egui::Painter, area: Rect, fg: Color32) {
-        let font = app_font(painter.ctx(), plot_font::text_px());
+        let font = label_font(painter.ctx());
         let galley = painter.layout_no_wrap(self.legend.clone(), font, fg);
         match self.orientation {
             ColorBarOrientation::Vertical => {
@@ -1017,7 +1021,8 @@ mod tests {
     #[test]
     fn labels_and_marks_are_black_with_silx_font_sizes() {
         // silx: `WindowText` pen (black); tick labels `_FONT_SIZE` = 10 px,
-        // end labels and legend the default 10 pt QLabel font.
+        // end labels and legend the application font of the `QLabel`s (the
+        // Body text style, 9 pt = 12 px in the Fusion capture).
         let w = ColorBarWidget::new(Colormap::viridis(0.0, 1.0)).with_legend("Legend");
         let column = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(COLORBAR_WIDTH, 300.0));
         let ctx = egui::Context::default();
@@ -1036,7 +1041,11 @@ mod tests {
                         assert_eq!(f.font_id.size, TICK_FONT_SIZE, "{text:?}");
                     } else {
                         ends += 1;
-                        assert_eq!(f.font_id.size, plot_font::text_px(), "{text:?}");
+                        assert_eq!(
+                            f.font_id.size,
+                            ctx.global_style().text_styles[&egui::TextStyle::Body].size,
+                            "{text:?}"
+                        );
                     }
                 }
                 egui::Shape::LineSegment { stroke, .. } => {

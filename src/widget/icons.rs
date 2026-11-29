@@ -441,6 +441,22 @@ fn paint_gradient_frame(ui: &Ui, rect: Rect, top: Color32, bottom: Color32, outl
     );
 }
 
+/// A `QLabel` of `text`: its size hint is Qt's `horizontalAdvance` of the
+/// text, which egui's galley width does not reproduce.
+pub(crate) fn qt_label(ui: &mut Ui, text: &str) -> egui::Response {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let width = crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, text);
+    let color = fusion_text_color(ui, ui.is_enabled());
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(width, galley.size().y), egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+    if ui.is_rect_visible(rect) {
+        ui.painter().galley(rect.min, galley, color);
+    }
+    response
+}
+
 /// Width of a Fusion `QPushButton` whose icon and text are `content` wide.
 pub(crate) fn push_button_width(content: f32) -> f32 {
     (content + 14.0).max(80.0).ceil()
@@ -482,7 +498,12 @@ pub(crate) fn push_button_sized(
     } else {
         0.0
     };
-    let content = icon_w + galley.size().x;
+    let advance = crate::widget::qt_font_metrics::horizontal_advance(
+        ui.ctx(),
+        &egui::TextStyle::Button.resolve(ui.style()),
+        text,
+    );
+    let content = icon_w + advance;
     let size = vec2(push_button_width(content).max(min_width.ceil()), 25.0);
     let sense = if enabled {
         egui::Sense::click()
@@ -642,12 +663,33 @@ pub(crate) fn popup_icon_button(
     tooltip: &str,
 ) -> egui::Response {
     let response = icon_button(ui, name, checked, enabled, tooltip);
+    paint_menu_indicator(ui, &response, enabled);
+    response
+}
+
+/// [`popup_icon_button`] in a layout rather than a toolbar (silx's
+/// `ProfileOptionToolButton` in a `QHBoxLayout`): a `QToolButton` there is
+/// its 16 px icon plus Fusion's padding, drawn framed. `PM_MenuButtonIndicator`
+/// only widens a `MenuButtonPopup` button, so an `InstantPopup` one keeps that
+/// size and the arrow sits in its corner.
+pub(crate) fn framed_popup_icon_button(
+    ui: &mut Ui,
+    name: &'static str,
+    checked: bool,
+    enabled: bool,
+    tooltip: &str,
+) -> egui::Response {
+    let response = framed_icon_button(ui, name, checked, enabled, tooltip);
+    paint_menu_indicator(ui, &response, enabled);
+    response
+}
+
+fn paint_menu_indicator(ui: &Ui, response: &egui::Response, enabled: bool) {
     if ui.is_rect_visible(response.rect) {
         let cell = response.rect.max - vec2(8.0, 8.0);
         let color = fusion_text_color(ui, enabled && ui.is_enabled());
         paint_down_arrow(ui, egui::pos2(cell.x + 3.0, cell.y + 1.0), 6.0, color);
     }
-    response
 }
 
 /// The arrow of a Fusion `QComboBox`, `base` being the middle of its top edge.
@@ -780,6 +822,21 @@ pub(crate) fn toolbar_leading_grip(ui: &mut Ui) {
     toolbar_grip(ui, 12.0);
 }
 
+/// Rows between the top of the toolbar area and the buttons (and so the grip).
+const TOOLBAR_AREA_TOP_TO_GRIP: f32 = 4.0;
+
+/// The toolbar area's colour `row` rows below its top: Qt steps the gradient
+/// down by 1 every 4 rows from the panel colour (rows 1-3 are the panel).
+fn toolbar_gradient_at(ui: &Ui, row: f32) -> Color32 {
+    let step = (row / 4.0).floor() as u8;
+    let bg = ui.visuals().panel_fill;
+    Color32::from_rgb(
+        bg.r().saturating_sub(step),
+        bg.g().saturating_sub(step),
+        bg.b().saturating_sub(step),
+    )
+}
+
 /// Fusion's toolbar handle in a `width`-px cell: two columns of six dots, the
 /// columns 8 and 5px before the next button (1px spacing included). Each dot
 /// is a dark pixel with a light L right of and below it. Drawn as unfeathered
@@ -791,18 +848,27 @@ fn toolbar_grip(ui: &mut Ui, width: f32) {
     if !ui.is_rect_visible(rect) {
         return;
     }
-    let bg = ui.visuals().panel_fill;
-    let (dark, light) = (scaled(bg, 100, 130), scaled(bg, 1012, 1000));
     let mut mesh = egui::Mesh::default();
     for dx in [width - 7.0, width - 4.0] {
         for k in 0..6 {
             let at = rect.min + vec2(dx, 7.0 + 3.0 * k as f32);
-            for (off, color) in [
-                (vec2(1.0, 0.0), light),
-                (vec2(0.0, 1.0), light),
-                (vec2(1.0, 1.0), light),
-                (vec2(0.0, 0.0), dark),
+            for (off, dark) in [
+                (vec2(1.0, 0.0), false),
+                (vec2(0.0, 1.0), false),
+                (vec2(1.0, 1.0), false),
+                (vec2(0.0, 0.0), true),
             ] {
+                // Fusion derives the handle from the toolbar colour under
+                // each pixel, which is the area gradient, not the panel.
+                let bg = toolbar_gradient_at(
+                    ui,
+                    TOOLBAR_AREA_TOP_TO_GRIP + 7.0 + 3.0 * k as f32 + off.y,
+                );
+                let color = if dark {
+                    scaled(bg, 100, 130)
+                } else {
+                    scaled(bg, 1012, 1000)
+                };
                 mesh.add_colored_rect(Rect::from_min_size(at + off, vec2(1.0, 1.0)), color);
             }
         }
@@ -1071,7 +1137,12 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
     let font = egui::TextStyle::Body.resolve(ui.style());
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     let height = galley.size().y.max(BOX);
-    let size = vec2(BOX + GAP + galley.size().x, height);
+    let advance = crate::widget::qt_font_metrics::horizontal_advance(
+        ui.ctx(),
+        &egui::TextStyle::Body.resolve(ui.style()),
+        text,
+    );
+    let size = vec2(BOX + GAP + advance, height);
     let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click());
     if response.clicked() {
         *value = !*value;
@@ -1126,7 +1197,10 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
 /// high box outlined at `darker(140)`, white with a 237 row under the top
 /// outline, the text 4 px in from the left edge.
 pub(crate) fn read_only_line_edit(ui: &mut Ui, text: &str, width: f32) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 25.0), egui::Sense::hover());
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+    let height = crate::widget::form::line_edit_height(font_height);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(egui::accesskit::Role::TextInput);
         node.set_read_only();
@@ -1148,10 +1222,11 @@ pub(crate) fn read_only_line_edit(ui: &mut Ui, text: &str, width: f32) -> egui::
             egui::StrokeKind::Inside,
         );
         let color = ui.visuals().text_color();
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let galley = painter.layout_no_wrap(text.to_owned(), font, color);
+        let galley = painter.layout_no_wrap(text.to_owned(), font.clone(), color);
+        let top = crate::widget::form::line_edit_text_top(height, font_height)
+            + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
         painter.with_clip_rect(rect.shrink(1.0)).galley(
-            pos2(rect.min.x + 4.0, rect.center().y - galley.size().y / 2.0),
+            pos2(rect.min.x + 4.0, rect.min.y + top),
             galley,
             color,
         );
@@ -1641,6 +1716,104 @@ mod tests {
             assert_eq!(arrow.min.x, icon.max.x, "scoped={scoped}");
             assert_eq!(next.min.x, arrow.max.x + 1.0, "scoped={scoped}");
         }
+    }
+
+    /// Widths of the widgets `add` draws, in one frame, with Qt's
+    /// `horizontalAdvance` of `text` in the body and button fonts.
+    fn text_widths(
+        text: &str,
+        add: impl FnOnce(&mut Ui, &str) -> egui::Response,
+    ) -> (f32, f32, f32) {
+        let ctx = Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 200.0))),
+            ..Default::default()
+        };
+        let mut add = Some(add);
+        let mut width = 0.0;
+        let mut advances = (0.0, 0.0);
+        let mut out = ctx.run_ui(input, |ui| {
+            if let Some(add) = add.take() {
+                width = add(ui, text).rect.width();
+            }
+            let advance = |style| {
+                let font = egui::TextStyle::resolve(&style, ui.style());
+                crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, text)
+            };
+            advances = (
+                advance(egui::TextStyle::Body),
+                advance(egui::TextStyle::Button),
+            );
+        });
+        out.textures_delta.clear();
+        (width, advances.0, advances.1)
+    }
+
+    const CAPTIONS: [&str; 6] = [
+        "Background",
+        "Reduced chisq:",
+        "Status:",
+        "A rather long caption",
+        "Weighted fit",
+        "Function",
+    ];
+
+    #[test]
+    fn a_qt_label_is_as_wide_as_its_horizontal_advance() {
+        for text in CAPTIONS {
+            let (width, body, _) = text_widths(text, qt_label);
+            assert_eq!(width, body, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_push_button_is_its_horizontal_advance_plus_14_but_at_least_80() {
+        for text in CAPTIONS {
+            let (width, _, button) =
+                text_widths(text, |ui, t| push_button(ui, t, None, false, false));
+            assert_eq!(width, (button + 14.0).max(80.0), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_checkbox_is_box_gap_and_horizontal_advance() {
+        for text in CAPTIONS {
+            let (width, body, _) = text_widths(text, |ui, t| fusion_checkbox(ui, &mut false, t));
+            assert_eq!(width, 14.0 + 6.0 + body, "{text}");
+        }
+    }
+
+    /// A read-only line edit is `QLineEdit::sizeHint` high and starts its text
+    /// line where `QLineEdit::paintEvent` does.
+    #[test]
+    fn a_read_only_line_edit_follows_the_qt_line_edit_rules() {
+        let ctx = Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+            ..Default::default()
+        };
+        let mut rect = Rect::NOTHING;
+        let mut want = (0.0, 0.0);
+        let mut out = ctx.run_ui(input, |ui| {
+            rect = read_only_line_edit(ui, "Status", 100.0).rect;
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+            let height = crate::widget::form::line_edit_height(font_height);
+            let top = crate::widget::form::line_edit_text_top(height, font_height)
+                + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+            want = (height, top);
+        });
+        let text_y = out
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(t.pos.y),
+                _ => None,
+            })
+            .expect("text");
+        out.textures_delta.clear();
+        assert_eq!(rect.height(), want.0);
+        assert_eq!(text_y - rect.min.y, want.1);
     }
 
     #[test]
@@ -2222,7 +2395,7 @@ mod tests {
         out.textures_delta.clear();
         assert_eq!(rects.1.min.x - rects.0.max.x, 17.0);
         let cell_x = rects.0.max.x + 1.0;
-        let dots: Vec<egui::Pos2> = out
+        let dots: Vec<(egui::Pos2, Color32)> = out
             .shapes
             .iter()
             .filter_map(|c| match &c.shape {
@@ -2230,17 +2403,24 @@ mod tests {
                 _ => None,
             })
             .flat_map(|m| m.vertices.chunks(4))
-            .filter(|quad| quad[0].color == Color32::from_gray(189))
-            .map(|quad| quad[0].pos)
+            .filter(|quad| quad[0].color.r() < 200)
+            .map(|quad| (quad[0].pos, quad[0].color))
             .collect();
-        let want: Vec<egui::Pos2> = [8.0, 11.0]
-            .iter()
-            .flat_map(|dx| {
-                (0..6).map(move |k| egui::pos2(cell_x + dx, rects.0.min.y + 7.0 + 3.0 * k as f32))
-            })
-            .collect();
-        for w in &want {
-            assert!(dots.contains(w), "missing dot {w:?} in {dots:?}");
+        // The dark pixel is 100/130 of the gradient under it: panel 246 minus
+        // (4 + 7 + 3k) / 4 rows' worth, as silx measured (189 at the top).
+        for dx in [8.0, 11.0] {
+            for k in 0..6 {
+                let row = 4 + 7 + 3 * k;
+                let bg = 246 - (row / 4) as u8;
+                let want = (
+                    egui::pos2(cell_x + dx, rects.0.min.y + 7.0 + 3.0 * k as f32),
+                    Color32::from_gray((f32::from(bg) * 100.0 / 130.0).round() as u8),
+                );
+                let near = dots.iter().any(|(p, c)| {
+                    *p == want.0 && (i16::from(c.r()) - i16::from(want.1.r())).abs() <= 1
+                });
+                assert!(near, "missing dot {want:?} in {dots:?}");
+            }
         }
     }
 

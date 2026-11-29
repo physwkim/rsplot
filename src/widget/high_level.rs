@@ -8880,6 +8880,8 @@ impl PlotWidget {
                 // only while a profile ROI exists (else `_NoProfileRoiEditor`).
                 if self.tool_checked.profile_editable {
                     ui.scope(|ui| {
+                        // `_DefaultImageProfileRoiEditor`: a `QHBoxLayout` of 6 px spacing.
+                        ui.spacing_mut().item_spacing.x = 6.0;
                         ui.label("W:").on_hover_text("Line width in pixels");
                         let mut width = self.tool_checked.profile_width;
                         if ui
@@ -15905,12 +15907,19 @@ fn sunken_panel(ui: &mut egui::Ui, text: String, tooltip: Option<String>) {
         let f = |v: u8| ((u32::from(v) * num + den / 2) / den).min(255) as u8;
         egui::Color32::from_rgb(f(bg.r()), f(bg.g()), f(bg.b()))
     };
+    // `QLabel::sizeHint`: the text's whole-pixel advance plus the 2 px frame and
+    // the indent of a framed label, half an 'x' on each side.
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let advance =
+        |text: &str| crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, text);
+    let indent = (advance("x") / 2.0).floor();
+    let text_width = advance(&text);
     let inner = egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(6, 0))
+        .inner_margin(egui::Margin::symmetric((2.0 + indent) as i8, 0))
         .show(ui, |ui| {
-            ui.set_min_height(21.0);
+            ui.set_min_size(egui::vec2(text_width, 21.0));
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                let response = ui.label(text);
+                let response = ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
                 match tooltip {
                     Some(tip) => response.on_hover_text(tip),
                     None => response,
@@ -21134,7 +21143,7 @@ mod tests {
                 _ => None,
             })
             .flat_map(|m| m.vertices.chunks(4))
-            .filter(|quad| quad[0].color == egui::Color32::from_gray(189))
+            .filter(|quad| quad[0].color.r() < 200)
             .count();
         // Leading grip, interactive|image, image|compare.
         assert_eq!(dots / 12, 3, "{dots} dots");
