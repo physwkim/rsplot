@@ -1042,7 +1042,10 @@ impl<'a> PlotView<'a> {
         let on_item = |p: Pos2| {
             grabbed
                 || interaction::marker_at(&plot.markers, &transform, p).is_some()
-                || interaction::roi_grab_at(&plot.rois, &transform, p, ROI_GRAB_PX).is_some()
+                || interaction::roi_grab_at(&plot.rois, &transform, p, ROI_GRAB_PX, |r| {
+                    r.editable || r.selectable
+                })
+                .is_some()
                 || item_hit.is_some_and(|f| f(p))
                 || marker_selectable.is_some_and(|f| f(p))
                 || draggable_item.is_some_and(|f| f(p).is_some())
@@ -1723,8 +1726,7 @@ fn apply_interaction(
         // has drifted off the handle.
         // A non-editable ROI has no handles and cannot be dragged (silx
         // `setEditable(False)`).
-        let grabbed = interaction::roi_grab_at(&plot.rois, view, p, ROI_GRAB_PX)
-            .filter(|&(roi, _)| plot.rois[roi].editable)
+        let grabbed = interaction::roi_grab_at(&plot.rois, view, p, ROI_GRAB_PX, |r| r.editable)
             .map(|(roi, grab)| RoiDrag {
                 roi,
                 grab,
@@ -2085,25 +2087,21 @@ fn apply_interaction(
         && let Some(p) = response.hover_pos()
         && area.contains(p)
     {
-        // A range is a set of line markers, so it follows the marker rule
-        // (draggable, else selectable, else none); a hidden one is not picked.
-        let shape = plot
-            .rois
-            .iter()
-            .rev()
-            .find_map(|managed| {
-                let range = is_range(&managed.roi);
-                if range && !managed.visible {
-                    return None;
-                }
-                let edge = managed.edge_at(view, p, ROI_GRAB_PX)?;
-                if !range || managed.editable {
-                    Some(interaction::cursor_for_edge(edge, view))
-                } else {
-                    managed
-                        .selectable
-                        .then_some(interaction::CursorShape::Pointing)
-                }
+        // silx `_getMarkerAt` / `_setCursorForMarker`: a draggable handle,
+        // else a selectable one. A non-editable shape hides its handles; a
+        // non-editable range keeps its line markers.
+        let picked = |condition: fn(&ManagedRoi) -> bool| {
+            plot.rois
+                .iter()
+                .rev()
+                .filter(|&managed| managed.visible && condition(managed))
+                .find_map(|managed| managed.edge_at(view, p, ROI_GRAB_PX))
+        };
+        let shape = picked(|r| r.editable)
+            .map(|edge| interaction::cursor_for_edge(edge, view))
+            .or_else(|| {
+                picked(|r| r.selectable && is_range(&r.roi))
+                    .map(|_| interaction::CursorShape::Pointing)
             })
             .unwrap_or_default();
         if shape != interaction::CursorShape::Default {
@@ -2130,7 +2128,15 @@ fn apply_interaction(
     let clicked_roi = (mode_clicks_roi(mode) && !marker_dragging)
         .then(|| gesture.clicked_by(Btn::Left))
         .flatten()
-        .and_then(|p| interaction::roi_grab_at(&plot.rois, view, p, ROI_GRAB_PX))
+        .and_then(|p| {
+            // silx `_getMarkerAt`: draggable, else selectable, else any.
+            let at = |condition: fn(&ManagedRoi) -> bool| {
+                interaction::roi_grab_at(&plot.rois, view, p, ROI_GRAB_PX, condition)
+            };
+            at(|r| r.editable)
+                .or_else(|| at(|r| r.selectable))
+                .or_else(|| at(|_| true))
+        })
         .map(|(i, _)| i);
     let mut roi_make_current = roi_editing_started
         .or(clicked_roi)
@@ -2153,9 +2159,8 @@ fn apply_interaction(
         && let Some(p) = response.interact_pointer_pos()
     {
         // silx offers the ROI menu only for an editable ROI (tools/roi.py:603).
-        let target = interaction::roi_grab_at(&plot.rois, view, p, ROI_GRAB_PX)
-            .map(|(i, _)| i)
-            .filter(|&i| plot.rois[i].editable);
+        let target = interaction::roi_grab_at(&plot.rois, view, p, ROI_GRAB_PX, |r| r.editable)
+            .map(|(i, _)| i);
         ui.data_mut(|d| d.insert_temp(roi_menu_id, target));
     }
 
@@ -3783,6 +3788,7 @@ mod tests {
             end_angle: std::f64::consts::FRAC_PI_2,
         });
         assert!(arc.set_interaction_mode(crate::core::roi::RoiInteractionMode::ArcTranslation));
+        arc.editable = true;
         plot.add_roi(arc);
         let mode = PlotInteractionMode::Select;
         let screen = egui::vec2(200.0, 200.0);
@@ -5572,7 +5578,7 @@ mod tests {
             assert_range(rig.range(), (2.0, 8.0));
             assert_ne!(rig.plot.limits, limits, "a drag inside the range pans");
             assert_eq!(
-                interaction::roi_grab_at(&rig.plot.rois, &rig.t, body, ROI_GRAB_PX),
+                interaction::roi_grab_at(&rig.plot.rois, &rig.t, body, ROI_GRAB_PX, |_| true),
                 None,
                 "nor is the body clickable"
             );
@@ -5604,6 +5610,66 @@ mod tests {
                 assert_eq!(rig.hover(p), egui::CursorIcon::Default);
             }
         }
+    }
+
+    #[test]
+    fn locked_roi_on_top_does_not_block_the_editable_one_below() {
+        // silx `ItemsInteraction.beginDrag`: `_pickTopMost(x, y, isDraggable)`.
+        for spans_x in [true, false] {
+            let mut rig = RangeRig::new(spans_x, (2.0, 8.0), true);
+            let mut locked = ManagedRoi::new(rig.plot.rois[0].roi.clone());
+            locked.editable = false;
+            rig.plot.add_roi(locked);
+            rig.plot.rois[1].selectable = true;
+            let grab = rig.at(2.0, 0.0);
+            assert_eq!(rig.hover(grab), rig.size_cursor());
+            let _ = rig.drag(grab, rig.at(3.0, 0.0));
+            assert_range(rig.range(), (3.0, 8.0));
+        }
+
+        use crate::core::roi::Roi;
+        let (ctx, mut plot, t) = {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            let rect = Roi::Rect {
+                x: (2.0, 8.0),
+                y: (2.0, 8.0),
+            };
+            let mut below = ManagedRoi::new(rect.clone());
+            below.editable = true;
+            below.selectable = true;
+            plot.add_roi(below);
+            let mut locked = ManagedRoi::new(rect);
+            locked.editable = false;
+            plot.add_roi(locked);
+            let screen = screen_input(egui::vec2(200.0, 200.0));
+            let _ = run_mode_frame(&ctx, &mut plot, PlotInteractionMode::Pan, screen.clone());
+            let (resp, _) = run_mode_frame(&ctx, &mut plot, PlotInteractionMode::Pan, screen);
+            (ctx, plot, resp.transform)
+        };
+        let body = t.data_to_pixel(5.0, 5.0);
+        // silx `_plotSignals` takes `_getMarkerAt`: draggable, else selectable.
+        let resp = click_frames(&ctx, &mut plot, PlotInteractionMode::Pan, body);
+        assert_eq!(resp.roi_make_current, Some(0));
+        let screen = egui::vec2(200.0, 200.0);
+        let to = t.data_to_pixel(6.0, 6.0);
+        for raw in [
+            press_at(screen, body),
+            move_to(screen, body.lerp(to, 0.5)),
+            move_to(screen, to),
+            release_at(screen, to),
+        ] {
+            let _ = run_mode_frame(&ctx, &mut plot, PlotInteractionMode::Pan, raw);
+        }
+        assert_ne!(plot.rois[0].roi, plot.rois[1].roi, "the lower ROI moved");
+        assert_eq!(
+            plot.rois[1].roi,
+            Roi::Rect {
+                x: (2.0, 8.0),
+                y: (2.0, 8.0),
+            }
+        );
     }
 
     #[test]
