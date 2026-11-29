@@ -403,9 +403,10 @@ fn bound_toggle(
     response
 }
 
-/// Left of a bound field's frame to the toggle icon (7) plus the icon (16)
-/// and the gap before the text.
-const BOUND_FIELD_ICON_INSET: i8 = 27;
+/// The text origin in a bound field: past the frame and `horizontalMargin`,
+/// plus the leading action's margin (4) and width (22) (`effectiveTextMargin`,
+/// qlineedit_p.cpp:667-685).
+const BOUND_FIELD_ICON_INSET: i8 = crate::widget::form::LINE_EDIT_TEXT_INSET + 4 + 22;
 
 /// Pixels of a row-major `width`-wide image under the data rectangle
 /// `(xmin, xmax, ymin, ymax)` — silx `setColormapRangeFromDataBounds`
@@ -3253,6 +3254,41 @@ mod tests {
                 ((field.height() - 18.0) / 2.0).floor()
             );
         }
+    }
+
+    /// A text too long for the field, scrolled to its start, begins where silx's
+    /// does: `QLineEdit` offscreen puts it 29 px into the 140 px frame.
+    #[test]
+    fn a_bound_fields_text_starts_after_the_leading_action_as_in_qt() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        dialog.borrow_mut().vmin_auto = false;
+        let mut h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        let field = h
+            .get_all_by_role(egui::accesskit::Role::TextInput)
+            .next()
+            .unwrap();
+        let left = field.rect().left();
+        field.focus();
+        h.run();
+        let long = "1234567890123456789012345";
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(long.to_owned()));
+        h.run();
+        h.key_press(egui::Key::Home);
+        h.run();
+        let x = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == long => {
+                    Some(t.pos.x + t.galley.rows[0].pos.x)
+                }
+                _ => None,
+            })
+            .expect("the typed text");
+        assert_eq!(x - left, 29.0);
     }
 
     #[test]
