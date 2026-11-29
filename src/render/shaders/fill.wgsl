@@ -6,6 +6,12 @@
 // +1]), split into a bow tie where the two cross. Unlike the line, there is no pixel-space expansion: the vertices are the
 // data coordinates themselves, transformed straight to clip space. Drawn before
 // the line so the stroke sits on top of its own fill (silx fill, §13 B1).
+//
+// silx fills those triangles under GL_INVERT, so a pixel covered twice stays
+// empty. Segments of a curve with non-decreasing x cannot cover each other, and
+// `fs_main` draws them straight to the target. Any other curve is first drawn by
+// `fs_parity` into a mask whose blend inverts it per triangle, which
+// `vs_composite`/`fs_composite` then paint in the fill colour.
 
 struct Params {
     ortho: mat4x4<f32>,
@@ -64,4 +70,31 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
 @fragment
 fn fs_main() -> @location(0) vec4<f32> {
     return params.color;
+}
+
+// The source the parity blend `src * (1 - dst) + dst * (1 - src)` inverts with.
+@fragment
+fn fs_parity() -> @location(0) vec4<f32> {
+    return vec4<f32>(1.0);
+}
+
+// The parity mask, one texel per data-area pixel.
+@group(0) @binding(3) var mask: texture_2d<f32>;
+
+struct Composite {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+// One triangle covering the data area.
+@vertex
+fn vs_composite(@builtin(vertex_index) vid: u32) -> Composite {
+    let ndc = vec2<f32>(f32((vid << 1u) & 2u), f32(vid & 2u)) * 2.0 - 1.0;
+    return Composite(vec4<f32>(ndc, 0.0, 1.0), vec2<f32>(0.5 + 0.5 * ndc.x, 0.5 - 0.5 * ndc.y));
+}
+
+@fragment
+fn fs_composite(in: Composite) -> @location(0) vec4<f32> {
+    let texel = vec2<i32>(in.uv * vec2<f32>(textureDimensions(mask)));
+    return params.color * textureLoad(mask, texel, 0).r;
 }
