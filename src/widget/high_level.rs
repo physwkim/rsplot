@@ -20776,7 +20776,7 @@ impl StackView {
             let (y, x) = p.display_axes();
             format!("Dim{}-Dim{}", first + y, first + x)
         };
-        ui.label("Axes selection:");
+        crate::widget::mask_tools::form_caption(ui, "Axes selection:");
         let planes = [
             StackPerspective::Axis0,
             StackPerspective::Axis1,
@@ -20848,8 +20848,10 @@ impl StackView {
         // The row centres its 23 px buttons 1 px down.
         ui.add_space(5.0);
         let row = ui.horizontal(|ui| {
+            // silx's row layout spacing.
+            ui.spacing_mut().item_spacing.x = 6.0;
             self.plane_selection_ui(ui);
-            ui.label(label);
+            crate::widget::mask_tools::form_caption(ui, &label);
             ui.fusion_enabled_ui(loaded, |ui| {
                 crate::widget::image_stack::navigation_controls(ui, current, n, &mut play)
             })
