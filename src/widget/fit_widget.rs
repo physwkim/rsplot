@@ -48,6 +48,9 @@ fn total_curve(bp: BackgroundPeakFit) -> IterativeFitResult {
     peak
 }
 
+/// The row under the pane's outline that [`parameters_tab`] reserves.
+const PANE_SHADOW: f32 = 1.0;
+
 /// Margin around the fit widget's layout, from its client-area edge.
 const LAYOUT_MARGIN: i8 = 11;
 
@@ -226,18 +229,34 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
     );
     let pane = egui::Frame::new()
         .stroke(outline)
-        .inner_margin(egui::Margin::same(1))
+        .inner_margin(egui::Margin {
+            left: 1,
+            right: 1,
+            top: 1,
+            bottom: 0,
+        })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui)
         });
     let (pane_rect, out) = (pane.response.rect, pane.inner);
     let painter = ui.painter();
-    painter.rect_stroke(
-        pane_rect.shrink(1.0),
-        0.0,
+    // The 251 line inside the outline runs along the left, top and right
+    // only; at the bottom the table's frame meets the outline directly.
+    let (l, t, r, b) = (
+        pane_rect.left() + 1.5,
+        pane_rect.top() + 1.5,
+        pane_rect.right() - 1.5,
+        pane_rect.bottom() - 1.0,
+    );
+    painter.line(
+        vec![
+            egui::pos2(l, b),
+            egui::pos2(l, t),
+            egui::pos2(r, t),
+            egui::pos2(r, b),
+        ],
         egui::Stroke::new(1.0, icons::scaled(bg, 251, 239)),
-        egui::StrokeKind::Inside,
     );
     let shadow = pane_rect.bottom() + 0.5;
     painter.line_segment(
@@ -256,6 +275,7 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
         ],
         egui::Stroke::new(1.0, bottom),
     );
+    ui.add_space(PANE_SHADOW);
     out
 }
 
@@ -2353,7 +2373,9 @@ impl FitWidget {
             let errors = self.parameter_sigmas();
             let mut new_estimation: Option<Vec<f64>> = None;
             let mut add_requested = false;
-            let table_height = (ui.available_height() - 84.0).max(120.0);
+            // What the dialog keeps under the tab widget (6 + the 25 px status row
+            // + 6 + the 47 px buttons) and the pane's shadow row.
+            let table_height = (ui.available_height() - 84.0 - PANE_SHADOW).max(120.0);
             icons::fusion_scroll_area(
                 ui,
                 "fit_params_scroll",
@@ -2833,6 +2855,37 @@ mod tests {
     fn status_fields_split_the_free_width_with_the_odd_pixel_first() {
         assert_eq!(status_field_widths(265.0), (133.0, 132.0));
         assert_eq!(status_field_widths(264.0), (132.0, 132.0));
+    }
+
+    /// silx's tab widget is 225 px high from the tab's top: the pane's
+    /// outline is on row 223 directly under the table's frame (no 251 line
+    /// between them) and the 225 shadow on row 224.
+    #[test]
+    fn the_pane_bottom_is_outline_then_shadow_under_the_table_frame() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .wgpu()
+            .build_ui(move |ui| {
+                ui.ctx()
+                    .set_visuals(crate::widget::palette::fusion_visuals());
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        let top = h.get_by_label("Fit").rect().min.y as u32;
+        let img = h.render().expect("headless wgpu render");
+        let w = img.width();
+        let raw = img.into_raw();
+        let x = 150;
+        let gray = |y: u32| raw[((y * w + x) * 4) as usize];
+        assert_eq!(gray(top + 223), 171, "outline");
+        assert_eq!(gray(top + 224), 225, "shadow");
+        assert_eq!(gray(top + 222), 184, "table frame");
     }
 
     /// The table is as wide as its columns (11 + 69 + 69 + 100 + 41 + 100 +
