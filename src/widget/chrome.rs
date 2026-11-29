@@ -25,7 +25,7 @@ use crate::core::transform::Margins;
 use crate::core::transform::{Axis, AxisSide, Scale, Transform, YAxis};
 use crate::core::triangles::Triangles;
 use crate::widget::interaction;
-use crate::widget::plot_font;
+use crate::widget::plot_font::{self, Raster};
 
 /// Colors used to draw the chrome, resolved from the plot's own foreground,
 /// grid and background colours (never from the host egui theme).
@@ -805,6 +805,7 @@ pub fn draw_axes_with_x_tick_mode(
                 galley,
                 pos2(px, area.bottom() + tick_len),
                 (HAlign::Center, VAlign::Top),
+                Raster::Math,
                 style.text,
             );
         }
@@ -850,6 +851,7 @@ pub fn draw_axes_with_x_tick_mode(
                 galley,
                 pos2(area.left() - axis.width - tick_len, py),
                 (HAlign::Right, VAlign::Center),
+                Raster::Math,
                 style.text,
             );
         }
@@ -900,6 +902,7 @@ pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style, y_max_tick
                 galley,
                 pos2(area.right() + tick_len, py),
                 (HAlign::Left, VAlign::Center),
+                Raster::Math,
                 style.text,
             );
         }
@@ -973,6 +976,7 @@ pub fn draw_extra_y_ticks(
                         galley,
                         pos2(baseline_x + tick_len, py),
                         (HAlign::Left, VAlign::Center),
+                        Raster::Math,
                         style.text,
                     );
                 }
@@ -991,6 +995,7 @@ pub fn draw_extra_y_ticks(
                         galley,
                         pos2(baseline_x - tick_len, py),
                         (HAlign::Right, VAlign::Center),
+                        Raster::Math,
                         style.text,
                     );
                 }
@@ -1060,6 +1065,7 @@ pub fn draw_labels(
                 area.top() - 1.0 / painter.ctx().pixels_per_point() - 5.0,
             ),
             (HAlign::Center, VAlign::Bottom),
+            Raster::Plain,
             style.text,
         );
     }
@@ -1076,6 +1082,7 @@ pub fn draw_labels(
             galley,
             pos2(area.center().x, area.bottom() + x_label_offset),
             (HAlign::Center, VAlign::Top),
+            Raster::Plain,
             style.text,
         );
     }
@@ -1154,8 +1161,8 @@ enum VAlign {
 }
 
 /// Draw `galley` as silx's `Text2D` quad does: `rasterMathText` returns the
-/// ink with one blank column either side and one blank row below it, the
-/// baseline `round(0.972 em)` below the image top, and `GLText.render` puts
+/// ink with one blank column either side and the rows cropped one below the
+/// last ink row, the baseline [`plot_font::baseline_rows`] below the top, and `GLText.render` puts
 /// that whole image on `int(anchor)` by `getVertices` (left 0, right `-w`,
 /// centre `-w // 2`; top 0, bottom `-h`, centre `-h // 2`). Every horizontal
 /// plot text (title, tick labels, axis label) goes through here, so the 1 px
@@ -1165,6 +1172,7 @@ fn gl_text(
     galley: std::sync::Arc<egui::Galley>,
     anchor: Pos2,
     align: (HAlign, VAlign),
+    raster: Raster,
     color: Color32,
 ) {
     let ppp = painter.ctx().pixels_per_point();
@@ -1192,9 +1200,16 @@ fn gl_text(
         .first()
         .map_or(0.0, |s| s.format.font_id.size)
         * ppp;
-    let to_baseline = (0.972 * em).floor();
+    let base = plot_font::baseline_rows(
+        raster,
+        galley.text(),
+        em,
+        crate::core::items::dots_per_inch(),
+    );
+    let to_baseline = base.round();
     let width = dev(ink_x1 - ink_x0) + 2.0;
-    let height = to_baseline + (ink_y1 * ppp - 1e-3).ceil().max(0.0) + 1.0;
+    let edge = base.max(to_baseline + ink_y1 * ppp);
+    let height = (edge - 1e-3).ceil() + 1.0;
     let left = match align.0 {
         HAlign::Left => 0.0,
         HAlign::Center => (-width / 2.0).floor(),
