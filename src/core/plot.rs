@@ -445,6 +445,16 @@ impl CurveColorCycle {
     }
 }
 
+/// The silx backend a plot is drawn by. `PlotWidget` defaults to OpenGL;
+/// `ColormapDialog`'s histogram plot takes matplotlib's, the `silx._config`
+/// default, so everything the two draw differently follows this one value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BackendLook {
+    #[default]
+    OpenGl,
+    Matplotlib,
+}
+
 /// One plot.
 pub struct Plot {
     /// Instance identifier.
@@ -563,6 +573,8 @@ pub struct Plot {
     /// `RegionOfInterestManager.getColor`/`setColor`, default red). Changing
     /// it does not recolour ROIs already added.
     pub roi_color: Color32,
+    /// Which silx backend the plot's overlay items are drawn as.
+    pub(crate) look: BackendLook,
     /// Index of the current/highlighted ROI, or `None` (silx
     /// `RegionOfInterestManager.getCurrentRoi`). Private so
     /// [`Self::set_current_roi`] is the sole writer of each ROI's `selected`
@@ -850,6 +862,7 @@ impl Plot {
             decimate_curves: false,
             rois: StackList::new(),
             roi_color: DEFAULT_ROI_COLOR,
+            look: BackendLook::default(),
             current_roi: None,
             markers: StackList::new(),
             marker_handles: Vec::new(),

@@ -12,7 +12,7 @@ use egui::{Color32, FontId, Painter, Pos2, Rect, Stroke, pos2, vec2};
 use crate::core::dtime_ticks::{self, DateTime, TimeZone};
 use crate::core::items::{LineStyle, Symbol, points_to_px};
 use crate::core::marker::{Marker, MarkerFont, MarkerKind, TextAnchor};
-use crate::core::plot::GraphCursor;
+use crate::core::plot::{BackendLook, GraphCursor};
 use crate::core::plot::{GraphGrid, TickMode};
 use crate::core::roi::{
     HandleKind, ManagedRoi, Roi, RoiHandle, RoiInteractionMode, arc_inner_radius, arc_outer_radius,
@@ -2043,6 +2043,67 @@ fn draw_marker_label(painter: &Painter, label: &MarkerLabel<'_>, pixel_padding: 
     );
 }
 
+/// Matplotlib's default dpi: the size of a point in `BackendMatplotlib`.
+const MPL_DPI: f32 = 100.0;
+
+/// Ink-top row of line `k` of a multi-line 10 pt text, in device pixels below
+/// the text top, as Agg lays them out at 100 dpi (a blank line is 17.5 px, the
+/// first row of ink starts at the glyph's own ascent).
+fn mpl_line_offset(k: usize) -> f32 {
+    const MEASURED: [f32; 4] = [0.0, 18.0, 35.0, 51.0];
+    MEASURED
+        .get(k)
+        .copied()
+        .unwrap_or_else(|| MEASURED[3] + 16.8 * (k - 3) as f32)
+}
+
+/// A vertical marker as silx's matplotlib backend draws it
+/// (`BackendMatplotlib.addMarker`): `axvline` of `linewidth` 1 pt (1.39 px at
+/// 100 dpi, antialiased, centred on its pixel), and `_TextWithOffset(x, 1.0,
+/// text, ha="left", va="top")` with pixel offset (5, 3) from 1 % of the half
+/// span below the top (`updateMarkerText`); matplotlib keeps every `\n` as a
+/// line, unlike the OpenGL backend's `strip("\n")`.
+fn draw_matplotlib_vline(painter: &Painter, area: Rect, px: f32, m: &Marker) {
+    let ppp = painter.ctx().pixels_per_point();
+    let centre = (px * ppp + 1e-3).floor() + 0.5;
+    let line_px = m.line_width * MPL_DPI / 72.0;
+    let side = ((line_px - 1.0) / 2.0).clamp(0.0, 1.0);
+    let colour = |alpha: f32| {
+        let [r, g, b, a] = m.color.to_srgba_unmultiplied();
+        Color32::from_rgba_unmultiplied(r, g, b, (f32::from(a) * alpha).round() as u8)
+    };
+    let mut mesh = egui::Mesh::default();
+    for (x, alpha) in [(-1.0, side), (0.0, 1.0), (1.0, side)] {
+        let r = Rect::from_min_max(
+            pos2((centre + x - 0.5) / ppp, area.top()),
+            pos2((centre + x + 0.5) / ppp, area.bottom()),
+        );
+        mesh.add_colored_rect(r, colour(alpha));
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    let Some(text) = &m.text else { return };
+    let size = 10.0 * MPL_DPI / 72.0 / ppp;
+    let top = ((area.top() + 0.005 * area.height()) * ppp + 3.0).round();
+    let left = (centre + 5.0).floor() + 1.0;
+    for (k, line) in text.split('\n').enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let font = plot_font::font_id(painter.ctx(), size);
+        let galley = painter.layout_no_wrap(line.to_owned(), font, m.color);
+        let ink = galley
+            .rows
+            .iter()
+            .flat_map(|r| r.row.glyphs.iter())
+            .filter(|g| !g.uv_rect.is_nothing())
+            .map(|g| Rect::from_min_size(g.pos + g.uv_rect.offset, g.uv_rect.size))
+            .reduce(|a, b| a.union(b));
+        let Some(ink) = ink else { continue };
+        let at = pos2(left, top + mpl_line_offset(k)) / ppp;
+        painter.galley(at - ink.min.to_vec2(), galley, m.color);
+    }
+}
+
 /// silx `GLPlotFrame.dataToPixel` truncates to an integer device pixel
 /// (GLPlotFrame.py:758); markers are placed at that pixel, not at the exact
 /// data position.
@@ -2105,7 +2166,14 @@ pub fn draw_markers(
 ) {
     let mut labels = Vec::new();
     for m in markers {
-        draw_marker(painter, t_left, t_right, m, &mut labels);
+        draw_marker(
+            painter,
+            BackendLook::OpenGl,
+            t_left,
+            t_right,
+            m,
+            &mut labels,
+        );
     }
     draw_marker_labels(painter, &labels);
 }
@@ -2132,6 +2200,7 @@ fn draw_marker_labels(painter: &Painter, labels: &[(Rect, MarkerLabel<'_>)]) {
 /// Draw one marker's symbol or line now and push its label onto `labels`.
 fn draw_marker<'a>(
     painter: &Painter,
+    look: BackendLook,
     t_left: &Transform,
     t_right: Option<&Transform>,
     m: &'a Marker,
@@ -2174,6 +2243,10 @@ fn draw_marker<'a>(
             MarkerKind::VLine { .. } => {
                 let px = m.screen_x(t).expect("vline marker has a screen x");
                 if !(area.left()..=area.right()).contains(&px) {
+                    return;
+                }
+                if look == BackendLook::Matplotlib {
+                    draw_matplotlib_vline(&clipped, area, px, m);
                     return;
                 }
                 draw_styled_line(
@@ -2244,6 +2317,7 @@ pub struct OverlayItems<'a> {
     pub lines: &'a [Line],
     pub markers: &'a [Marker],
     pub rois: &'a [ManagedRoi],
+    pub(crate) look: BackendLook,
 }
 
 /// Draw `items` back to front by z, then insertion order ([`DrawSeq`]), marker labels
@@ -2286,7 +2360,7 @@ pub fn draw_overlay_items(
         match entry {
             Entry::Shape(s) => draw_shapes(painter, t_left, std::slice::from_ref(*s), true),
             Entry::Line(l) => draw_lines(painter, t_left, std::slice::from_ref(*l), true),
-            Entry::Marker(m) => draw_marker(painter, t_left, t_right, m, &mut labels),
+            Entry::Marker(m) => draw_marker(painter, items.look, t_left, t_right, m, &mut labels),
             Entry::Roi(r) => draw_rois(painter, t_left, std::slice::from_ref(*r), roi_color, style),
         }
     }
@@ -3127,6 +3201,7 @@ mod tests {
                         lines: &[],
                         markers: &[],
                         rois: &[],
+                        look: BackendLook::OpenGl,
                     },
                     Color32::WHITE,
                     &Style::new(Color32::WHITE, Color32::from_gray(27), None),
@@ -3267,6 +3342,60 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, ["Max"]);
+    }
+
+    /// A marker of silx's matplotlib backend (the ColormapDialog histogram,
+    /// whose PlotWidget takes the default backend): a 1 pt line at 100 dpi
+    /// (1.39 px, antialiased, centred on its pixel), text at pixel offset
+    /// (5, 3) below `ymax - 1 %` of the half span in 10 pt (13.89 px) with
+    /// every `\n` a line (Agg ink rows 0, 18, 35 for the lines of "\n\nMax").
+    #[test]
+    fn matplotlib_marker_draws_line_and_text_as_the_agg_backend() {
+        let area = Rect::from_min_max(pos2(32.0, 105.0), pos2(342.0, 305.0));
+        let t = Transform::new(0.0, 310.0, 0.0, 10.0, area);
+        let marker = Marker::vline(31.7).with_text("\n\nMax");
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_overlay_items(
+                ui.painter(),
+                &t,
+                None,
+                &OverlayItems {
+                    shapes: &[],
+                    lines: &[],
+                    markers: std::slice::from_ref(&marker),
+                    rois: &[],
+                    look: BackendLook::Matplotlib,
+                },
+                Color32::WHITE,
+                &Style::new(Color32::WHITE, Color32::from_gray(27), None),
+            );
+        });
+        let mut texts = Vec::new();
+        let mut columns = Vec::new();
+        for s in &out.shapes {
+            match &s.shape {
+                egui::epaint::Shape::Text(tx) => texts.push(tx.clone()),
+                egui::epaint::Shape::Mesh(m) => {
+                    for q in m.vertices.chunks(4) {
+                        let x0 = q.iter().map(|v| v.pos.x).fold(f32::MAX, f32::min);
+                        columns.push((x0, q[0].color.a()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(texts.len(), 1);
+        let (ink, _) = ink_box(&texts[0]);
+        assert_eq!(texts[0].galley.text(), "Max");
+        assert_eq!(ink.left(), 69.0);
+        assert_eq!(ink.top(), 105.0 + 1.0 + 3.0 + 35.0);
+        assert!(
+            (texts[0].galley.job.sections[0].format.font_id.size - 100.0 / 72.0 * 10.0).abs()
+                < 1e-3
+        );
+        columns.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(columns, [(62.0, 50), (63.0, 255), (64.0, 50)]);
     }
 
     /// Left and right edge of silx's text image for a text shape: the ink
@@ -3561,6 +3690,7 @@ mod tests {
                     lines: &[],
                     markers: &plot.markers,
                     rois: &[],
+                    look: BackendLook::OpenGl,
                 },
                 Color32::WHITE,
                 &Style::new(Color32::WHITE, Color32::from_gray(27), None),

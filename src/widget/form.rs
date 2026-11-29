@@ -159,6 +159,21 @@ pub(crate) fn float_edit(ui: &mut Ui, salt: &str, value: &mut f32) {
 /// `darker(140)` outline, the text line [`line_edit_text_top`] below its top
 /// and 4 px in from its right edge.
 pub(crate) fn line_edit(ui: &mut Ui, id: egui::Id, text: &mut String) -> egui::Response {
+    line_edit_with(ui, id, text, LINE_EDIT_TEXT_INSET, true)
+}
+
+/// The text's inset from a [`line_edit`]'s left edge.
+pub(crate) const LINE_EDIT_TEXT_INSET: i8 = 3;
+
+/// [`line_edit`] with the text `left_inset` px in from the left edge (room for
+/// a side widget the caller paints) and `editable` off for a read-only field.
+pub(crate) fn line_edit_with(
+    ui: &mut Ui,
+    id: egui::Id,
+    text: &mut String,
+    left_inset: i8,
+    editable: bool,
+) -> egui::Response {
     let font = body_text_font(ui);
     let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
     let height = line_edit_height(font_height);
@@ -171,7 +186,7 @@ pub(crate) fn line_edit(ui: &mut Ui, id: egui::Id, text: &mut String) -> egui::R
         .stroke(egui::Stroke::new(1.0, outline))
         .corner_radius(2.0)
         .inner_margin(egui::Margin {
-            left: 3,
+            left: left_inset,
             right: 3,
             top: text_top as i8 - 1,
             bottom: 0,
@@ -180,6 +195,7 @@ pub(crate) fn line_edit(ui: &mut Ui, id: egui::Id, text: &mut String) -> egui::R
         egui::TextEdit::singleline(text)
             .id(id)
             .font(font)
+            .interactive(editable)
             .frame(frame)
             .horizontal_align(egui::Align::RIGHT)
             .desired_width(f32::INFINITY)
