@@ -13655,7 +13655,7 @@ impl ProfileTool {
                 let painter = ui.painter_at(t.area);
                 draw_profile_roi_overlay(
                     &painter,
-                    t,
+                    OverlayPlot::of(plot_response),
                     &roi,
                     OverlayImage {
                         origin,
@@ -13664,7 +13664,7 @@ impl ProfileTool {
                     },
                     self.host.params.line_width,
                     OverlayStyle {
-                        stroke: egui::Stroke::new(1.5_f32, color),
+                        color,
                         mode: self.mode,
                         name: &name,
                         line_style: profile_line_style(true),
@@ -16414,17 +16414,18 @@ const PROFILE_OVERLAY_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 64, 19
 /// across the data area, or both for a cross.
 fn draw_scatter_profile_overlay(
     painter: &egui::Painter,
-    t: &Transform,
+    plot: OverlayPlot<'_>,
     kind: ManagedKind,
     geometry: ManagedGeometry,
-    stroke: egui::Stroke,
+    color: egui::Color32,
     name: &str,
     item: Option<&ScatterItem>,
 ) {
     use ProfileRoiKind as K;
+    let t = plot.t;
     if let Some(item) = item {
-        let shapes = scatter_slice_area_shapes(item, kind, geometry, stroke.color);
-        crate::widget::chrome::draw_shapes(painter, t, &shapes, true);
+        let shapes = scatter_slice_area_shapes(item, kind, geometry, color);
+        crate::widget::chrome::draw_shapes_from(painter, plot.frame, t, &shapes, true);
     }
     // Only the slice ROIs follow `_DefaultScatterProfileSliceRoiMixIn._updateArea`.
     let slice = matches!(
@@ -16436,24 +16437,22 @@ fn draw_scatter_profile_overlay(
     } else {
         LineStyle::Solid
     };
-    let hline = |y: f64| {
-        let y = t.data_to_pixel(t.x.min, y).y;
-        let (a, b) = (egui::pos2(t.area.left(), y), egui::pos2(t.area.right(), y));
-        draw_profile_line(painter, [a, b], stroke, &line_style);
-    };
-    let vline = |x: f64| {
-        let x = t.data_to_pixel(x, t.y.min).x;
-        let (a, b) = (egui::pos2(x, t.area.top()), egui::pos2(x, t.area.bottom()));
-        draw_profile_line(painter, [a, b], stroke, &line_style);
-    };
+    let cross = matches!(
+        kind,
+        ManagedKind::ScatterCross | ManagedKind::ScatterSliceCross
+    );
+    let width = profile_line_width(cross);
+    let line = |roi: Roi| draw_profile_line(painter, plot, &roi, width, color, &line_style);
+    let hline = |y: f64| line(Roi::HLine { y });
+    let vline = |x: f64| line(Roi::VLine { x });
     match (kind, geometry) {
         (ManagedKind::Roi(K::ScatterHLine | K::ScatterSliceH), ManagedGeometry::Position(y)) => {
             hline(y);
-            draw_profile_roi_name(painter, t, &Roi::HLine { y }, name, stroke.color);
+            draw_profile_roi_name(painter, t, &Roi::HLine { y }, name, color);
         }
         (ManagedKind::Roi(K::ScatterVLine | K::ScatterSliceV), ManagedGeometry::Position(x)) => {
             vline(x);
-            draw_profile_roi_name(painter, t, &Roi::VLine { x }, name, stroke.color);
+            draw_profile_roi_name(painter, t, &Roi::VLine { x }, name, color);
         }
         (
             ManagedKind::ScatterCross | ManagedKind::ScatterSliceCross,
@@ -16462,38 +16461,93 @@ fn draw_scatter_profile_overlay(
             hline(y);
             vline(x);
             let center = (x, y);
-            draw_profile_roi_name(painter, t, &Roi::Cross { center }, name, stroke.color);
+            draw_profile_roi_name(painter, t, &Roi::Cross { center }, name, color);
         }
         _ => {}
     }
 }
 
-/// How a profile ROI is drawn: its line, the handles of its mode and its name.
+/// Where a profile ROI is drawn: the widget `frame`, where silx's full-span
+/// lines and their dashes start, and the data transform.
+#[derive(Clone, Copy)]
+struct OverlayPlot<'a> {
+    frame: egui::Rect,
+    t: &'a Transform,
+}
+
+impl<'a> OverlayPlot<'a> {
+    fn of(response: &'a PlotResponse) -> Self {
+        Self {
+            frame: response.response.rect,
+            t: &response.transform,
+        }
+    }
+}
+
+/// How a profile ROI is drawn: its colour and line, the handles of its mode and
+/// its name.
 struct OverlayStyle<'a> {
-    stroke: egui::Stroke,
+    color: egui::Color32,
     mode: ProfileMode,
     name: &'a str,
     /// silx `__updateArea`: "--" once the ROI has a plot item, "-" without.
     line_style: LineStyle,
 }
 
-/// Stroke one segment of a profile ROI in `line_style`, dashes in units of
-/// the stroke width.
+/// The width of a profile ROI line in points. silx draws the current ROI 2 pt
+/// wide (`_DEFAULT_HIGHLIGHT_STYLE`, items/_roi_base.py:251). The lines of a
+/// cross pass their selection to the cross (`setFocusProxy`,
+/// tools/profile/rois.py:571) and keep the default 1 pt (_roi_base.py:245).
+fn profile_line_width(cross: bool) -> f32 {
+    if cross { 1.0 } else { 2.0 }
+}
+
+/// Draw one line of a profile ROI: a row or column line across the data area,
+/// a segment, or the outline of a rectangle.
 fn draw_profile_line(
     painter: &egui::Painter,
-    path: [egui::Pos2; 2],
-    stroke: egui::Stroke,
+    OverlayPlot { frame, t }: OverlayPlot<'_>,
+    roi: &Roi,
+    width: f32,
+    color: egui::Color32,
     line_style: &LineStyle,
 ) {
-    match line_style.painter_dashes(stroke.width) {
-        None => {
-            painter.line_segment(path, stroke);
+    let stroke = |path| {
+        crate::widget::chrome::draw_styled_line(painter, path, color, width, line_style, None);
+    };
+    let shape = |shape: Shape| {
+        let shape = shape
+            .with_color(color)
+            .with_line_width(width)
+            .with_line_style(line_style.clone());
+        // `Shape` is an overlay item by default.
+        crate::widget::chrome::draw_shapes_from(painter, frame, t, &[shape], true);
+    };
+    match *roi {
+        // silx markers: the path runs from the widget's edge
+        // (BackendOpenGL.py:661, :696).
+        Roi::HLine { y } => {
+            let y = t.data_to_pixel(t.x.min, y).y;
+            stroke(vec![
+                egui::pos2(frame.left(), y),
+                egui::pos2(t.area.right(), y),
+            ]);
         }
-        Some((dashes, gaps, offset)) => {
-            painter.extend(egui::Shape::dashed_line_with_offset(
-                &path, stroke, &dashes, &gaps, offset,
-            ));
+        Roi::VLine { x } => {
+            let x = t.data_to_pixel(x, t.y.min).x;
+            stroke(vec![
+                egui::pos2(x, frame.top()),
+                egui::pos2(x, t.area.bottom()),
+            ]);
         }
+        Roi::Line { start, end } => {
+            shape(Shape::polyline(vec![start.0, end.0], vec![start.1, end.1]))
+        }
+        Roi::Rect { x, y } => shape(Shape::polygon(
+            vec![x.0, x.1, x.1, x.0],
+            vec![y.0, y.0, y.1, y.1],
+        )),
+        _ => {}
     }
 }
 
@@ -16681,26 +16735,21 @@ fn profile_area_shapes(
 /// area (`ui.painter_at(transform.area)`).
 fn draw_profile_roi_overlay(
     painter: &egui::Painter,
-    t: &Transform,
+    plot: OverlayPlot<'_>,
     roi: &Roi,
     geom: OverlayImage,
     line_width: u32,
     style: OverlayStyle<'_>,
 ) {
-    let OverlayStyle {
-        stroke,
-        mode,
-        name,
-        line_style,
-    } = style;
-    crate::widget::chrome::draw_shapes(
+    crate::widget::chrome::draw_shapes_from(
         painter,
-        t,
-        &profile_area_shapes(roi, geom, line_width, stroke.color),
+        plot.frame,
+        plot.t,
+        &profile_area_shapes(roi, geom, line_width, style.color),
         true,
     );
-    draw_profile_roi_marks(painter, t, roi, stroke, mode, &line_style);
-    draw_profile_roi_name(painter, t, roi, name, stroke.color);
+    draw_profile_roi_marks(painter, plot, roi, &style);
+    draw_profile_roi_name(painter, plot.t, roi, style.name, style.color);
 }
 
 /// The name label of a profile ROI where silx hangs it: on the line marker at
@@ -16729,37 +16778,26 @@ fn draw_profile_roi_name(
 /// The lines and handles of a profile ROI, over its area.
 fn draw_profile_roi_marks(
     painter: &egui::Painter,
-    t: &Transform,
+    plot: OverlayPlot<'_>,
     roi: &Roi,
-    stroke: egui::Stroke,
-    mode: ProfileMode,
-    line_style: &LineStyle,
+    style: &OverlayStyle<'_>,
 ) {
-    let line = |a, b| draw_profile_line(painter, [a, b], stroke, line_style);
-    let hline = |y: f32| line(egui::pos2(t.area.left(), y), egui::pos2(t.area.right(), y));
-    let vline = |x: f32| line(egui::pos2(x, t.area.top()), egui::pos2(x, t.area.bottom()));
-    match roi {
-        Roi::HRange { y } => hline(t.data_to_pixel(t.x.min, (y.0 + y.1) * 0.5).y),
-        Roi::VRange { x } => vline(t.data_to_pixel((x.0 + x.1) * 0.5, t.y.min).x),
-        Roi::Line { start, end } => line(
-            t.data_to_pixel(start.0, start.1),
-            t.data_to_pixel(end.0, end.1),
-        ),
+    let width = profile_line_width(matches!(roi, Roi::Cross { .. }));
+    let line = |roi: &Roi| {
+        draw_profile_line(painter, plot, roi, width, style.color, &style.line_style);
+    };
+    match *roi {
+        Roi::HRange { y } => line(&Roi::HLine {
+            y: (y.0 + y.1) * 0.5,
+        }),
+        Roi::VRange { x } => line(&Roi::VLine {
+            x: (x.0 + x.1) * 0.5,
+        }),
         Roi::Cross { center } => {
-            let c = t.data_to_pixel(center.0, center.1);
-            hline(c.y);
-            vline(c.x);
+            line(&Roi::HLine { y: center.1 });
+            line(&Roi::VLine { x: center.0 });
         }
-        Roi::Rect { x, y } => {
-            let r = egui::Rect::from_two_pos(t.data_to_pixel(x.0, y.0), t.data_to_pixel(x.1, y.1));
-            painter.rect_stroke(
-                r,
-                egui::CornerRadius::ZERO,
-                stroke,
-                egui::StrokeKind::Inside,
-            );
-        }
-        _ => {}
+        _ => line(roi),
     }
     // Handles of the silx class behind this profile kind: `LineROI` has start,
     // end and centre handles (the directed line draws its start as "o"); the
@@ -16774,12 +16812,12 @@ fn draw_profile_roi_marks(
         other => other.handles(),
     };
     let overrides: &[(usize, crate::widget::chrome::HandleSymbol)] =
-        if mode == ProfileMode::DirectedLine && matches!(roi, Roi::Line { .. }) {
+        if style.mode == ProfileMode::DirectedLine && matches!(roi, Roi::Line { .. }) {
             &[(0, crate::widget::chrome::HandleSymbol::Circle)]
         } else {
             &[]
         };
-    crate::widget::chrome::draw_handle_glyphs(painter, t, &handles, stroke.color, overrides);
+    crate::widget::chrome::draw_handle_glyphs(painter, plot.t, &handles, style.color, overrides);
 }
 
 /// Build a [`ScalarMask`] from a [`MaskToolsWidget`](crate::widget::mask_tools::MaskToolsWidget)
@@ -18931,12 +18969,12 @@ impl ScatterView {
                 // A free line: no aligned band, so identity dims and unit width.
                 draw_profile_roi_overlay(
                     &ui.painter_at(t.area),
-                    t,
+                    OverlayPlot::of(plot_response),
                     &roi,
                     OverlayImage::PLAIN,
                     1,
                     OverlayStyle {
-                        stroke: egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
+                        color: PROFILE_OVERLAY_COLOR,
                         mode: ProfileMode::Line,
                         name: self.profile.overlay_roi_name(),
                         line_style: LineStyle::Solid,
@@ -18947,10 +18985,10 @@ impl ScatterView {
             {
                 draw_scatter_profile_overlay(
                     &ui.painter_at(t.area),
-                    t,
+                    OverlayPlot::of(plot_response),
                     kind,
                     geometry,
-                    egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
+                    PROFILE_OVERLAY_COLOR,
                     self.profile.overlay_roi_name(),
                     match self.profile.manager.item() {
                         Some(ProfileItem::Scatter(item)) => Some(item),
@@ -20686,7 +20724,7 @@ impl StackView {
             if let Some(roi) = self.profile.overlay_roi() {
                 draw_profile_roi_overlay(
                     &ui.painter_at(t.area),
-                    t,
+                    OverlayPlot::of(plot_response),
                     &roi,
                     OverlayImage {
                         origin,
@@ -20695,7 +20733,7 @@ impl StackView {
                     },
                     self.profile.params.line_width,
                     OverlayStyle {
-                        stroke: egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
+                        color: PROFILE_OVERLAY_COLOR,
                         mode: self.profile_mode,
                         name: self.profile.overlay_roi_name(),
                         line_style: profile_line_style(true),
@@ -21223,30 +21261,44 @@ fn marker_changes(old: &Marker, new: &Marker) -> Vec<ItemChangedType> {
 
 #[cfg(test)]
 mod tests {
-    /// silx's position strip is the window grey (239) with no rule above it.
+    /// silx's position strip is one `QLabel` high, window grey with no rule
+    /// above it (`PositionInfo.py:123`).
     #[test]
     fn the_position_strip_is_window_grey_without_a_top_rule() {
-        use crate::test_util::HeadlessRun;
+        // The strip's rect, and the height of the font in it.
+        let out = std::rc::Rc::new(std::cell::Cell::new((egui::Rect::NOTHING, 0.0)));
+        let seen = out.clone();
         let bar = super::PositionBar::new();
-        let ctx = egui::Context::default();
-        ctx.set_visuals(crate::widget::palette::fusion_visuals());
-        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
-            bar.show(ui, 1, None, true, &[]);
-        });
-        let grey = egui::Color32::from_gray(239);
-        assert!(
-            out.shapes.iter().any(|s| matches!(
-                &s.shape,
-                egui::Shape::Rect(r) if r.fill == grey && r.stroke.width == 0.0
-            )),
-            "no stroke-less 239 strip"
-        );
-        assert!(
-            !out.shapes
-                .iter()
-                .any(|s| matches!(&s.shape, egui::Shape::LineSegment { .. })),
-            "a rule is drawn"
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(300.0, 80.0))
+            .with_pixels_per_point(1.0)
+            .wgpu()
+            .build_ui(move |ui| {
+                let all = ui.max_rect();
+                ui.painter().rect_filled(all, 0.0, egui::Color32::WHITE);
+                bar.show(ui, 1, None, true, &[]);
+                let top = ui.available_rect_before_wrap().max.y;
+                let strip = egui::Rect::from_min_max(egui::pos2(all.min.x, top), all.max);
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                seen.set((
+                    strip,
+                    crate::widget::qt_font_metrics::height(ui.ctx(), &font),
+                ));
+            });
+        h.ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        h.run();
+        let image = h.render().expect("headless wgpu render");
+        let (strip, font_height) = out.get();
+        assert_eq!(strip.height(), font_height);
+        let (top, bottom) = (strip.min.y as u32, strip.max.y as u32);
+        // Right of the labels, down the strip and just above it.
+        let x = strip.max.x as u32 - 4;
+        for y in top..bottom {
+            assert_eq!(image.get_pixel(x, y).0, [239, 239, 239, 255], "row {y}");
+        }
+        for y in top - 2..top {
+            assert_eq!(image.get_pixel(x, y).0, [255; 4], "row {y} above");
+        }
     }
 
     /// A QToolBar's extension menu starts at the first item that did not fit:
@@ -21256,19 +21308,23 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let id = std::rc::Rc::new(std::cell::Cell::new(None));
         let ids = id.clone();
+        // The row's left edge and its buttons, as the row laid them out.
+        let row = std::rc::Rc::new(std::cell::RefCell::new((0.0, Vec::new())));
+        let rows = row.clone();
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(207.0, 100.0))
             .with_pixels_per_point(1.0)
             .build_ui(move |ui| {
                 ids.set(Some(ui.id().with("toolbar_row_overflow")));
                 super::toolbar_row(ui, |ui| {
-                    for _ in 0..5 {
-                        super::icons::icon_button(ui, "remove", false, true, "t");
-                    }
+                    let left = ui.next_widget_position().x;
+                    let button = |ui: &mut egui::Ui| {
+                        super::icons::icon_button(ui, "remove", false, true, "t").rect
+                    };
+                    let mut rects: Vec<egui::Rect> = (0..5).map(|_| button(ui)).collect();
                     super::icons::toolbar_separator(ui);
-                    for _ in 0..5 {
-                        super::icons::icon_button(ui, "remove", false, true, "t");
-                    }
+                    rects.extend((0..5).map(|_| button(ui)));
+                    *rows.borrow_mut() = (left, rects);
                 });
             });
         for _ in 0..4 {
@@ -21277,52 +21333,84 @@ mod tests {
         let key = id.get().unwrap();
         let state: super::ToolbarOverflow =
             h.ctx.data(|d| d.get_temp(key)).expect("the row overflows");
-        // Five buttons of 32px and 1px spacing, then the 15px separator: the
-        // menu starts after the separator, 5 * 33 + 15 from the row's edge.
-        assert_eq!(state.cut, 5.0 * 33.0 - 1.0);
-        assert_eq!(state.menu_from, 5.0 * 33.0 + 15.0);
+        // The row is cut after the fifth button, and the menu starts past the
+        // separator, where the sixth sits less the 1px between items.
+        let (left, rects) = row.borrow().clone();
+        assert_eq!(state.cut, rects[4].max.x - left);
+        assert_eq!(state.menu_from, rects[5].min.x - 1.0 - left);
+        assert!(state.menu_from > state.cut + 1.0, "no separator between");
         let _ = h.query_by_label("»");
     }
 
     /// silx's CompareImages window has three toolbars (interactive mode,
-    /// image, compare), so the row holds a leading grip and two group gaps:
-    /// the image and compare toolbars are one gap apart, not two.
+    /// image, compare): a leading handle and one between each pair, the image
+    /// and compare toolbars one handle apart, not two. A handle is two columns
+    /// of six dots, 3px apart; the positions and the dots' grey are read off
+    /// silx's 700px-wide capture, from the toolbar's top left corner.
     #[test]
     fn compare_images_toolbar_draws_the_grips_silx_draws() {
+        const COLUMNS: [u32; 6] = [5, 8, 87, 90, 268, 271];
+        const ROWS: [u32; 6] = [11, 14, 17, 20, 23, 26];
+        const GREY: [i32; 6] = [190, 190, 190, 189, 189, 189];
         let rs = egui_kittest::wgpu::create_render_state(
             egui_kittest::wgpu::default_wgpu_setup(),
             egui_wgpu::RendererOptions::default(),
         );
         crate::install(&rs);
         let mut cmp = super::CompareImages::new(&rs, 0);
-        let ctx = egui::Context::default();
-        let mut vis = egui::Visuals::light();
-        vis.panel_fill = egui::Color32::from_gray(246);
-        ctx.set_visuals(vis);
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(900.0, 200.0),
-            )),
-            ..Default::default()
-        };
-        let mut out = ctx.run_ui(input, |ui| {
-            cmp.show_toolbar(ui);
-        });
-        out.textures_delta.clear();
-        // Six dark dots per column, two columns per grip.
-        let dots = out
-            .shapes
-            .iter()
-            .filter_map(|c| match &c.shape {
-                egui::Shape::Mesh(m) => Some(m),
-                _ => None,
-            })
-            .flat_map(|m| m.vertices.chunks(4))
-            .filter(|quad| quad[0].color.r() < 200)
-            .count();
-        // Leading grip, interactive|image, image|compare.
-        assert_eq!(dots / 12, 3, "{dots} dots");
+        // The toolbar's corner and the buttons it laid out.
+        let laid = std::rc::Rc::new(std::cell::RefCell::new((egui::Pos2::ZERO, Vec::new())));
+        let seen = laid.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(716.0, 60.0))
+            .with_pixels_per_point(1.0)
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+            .build_ui(move |ui| {
+                let corner = ui.next_widget_position();
+                cmp.show_toolbar(ui);
+                let layer = ui.layer_id();
+                let buttons: Vec<egui::Rect> = ui.ctx().viewport(|v| {
+                    let widgets = v.this_pass.widgets.get_layer(layer);
+                    widgets
+                        // The row's own response spans the toolbar; buttons do not.
+                        .filter(|w| w.sense.senses_click() && w.rect.width() < 100.0)
+                        .map(|w| w.rect)
+                        .collect()
+                });
+                *seen.borrow_mut() = (corner, buttons);
+            });
+        h.ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        h.run();
+        let image = h.render().expect("headless wgpu render");
+        let (corner, buttons) = laid.borrow().clone();
+        assert!(!buttons.is_empty());
+        let (left, top) = (corner.x as u32, corner.y as u32);
+        let luma = |x: u32, y: u32| i32::from(image.get_pixel(left + x, top + y).0[1]);
+        // Every pixel outside the buttons darker than its row's ground (the
+        // median), between the area's top and bottom lines.
+        let width = 700;
+        let mut dots = Vec::new();
+        for y in 2..36 {
+            let mut line: Vec<i32> = (0..width).map(|x| luma(x, y)).collect();
+            line.sort_unstable();
+            let ground = line[line.len() / 2];
+            dots.extend((0..width).filter_map(|x| {
+                let centre = corner + egui::vec2(x as f32 + 0.5, y as f32 + 0.5);
+                (ground - luma(x, y) > 30 && !buttons.iter().any(|b| b.contains(centre)))
+                    .then_some((x, y))
+            }));
+        }
+        let silx: Vec<_> = ROWS.iter().flat_map(|&y| COLUMNS.map(|x| (x, y))).collect();
+        assert_eq!(dots, silx);
+        for (x, y) in dots {
+            let grey = GREY[ROWS.iter().position(|&r| r == y).unwrap()];
+            assert!((luma(x, y) - grey).abs() <= 3, "({x}, {y}) {}", luma(x, y));
+            // The light L right of and below each dot.
+            let ground = luma(x - 1, y);
+            for (dx, dy) in [(1, 0), (0, 1), (1, 1)] {
+                assert!(luma(x + dx, y + dy) > ground, "({x}, {y}) +({dx}, {dy})");
+            }
+        }
     }
 
     /// silx `_setActiveItem` highlights whichever curve becomes active, also
@@ -21611,8 +21699,7 @@ mod tests {
     }
 
     #[test]
-    fn toolbar_button_pitch_is_silx_33() {
-        // silx (Qt Fusion QToolBar): 32px buttons 1px apart.
+    fn toolbar_button_pitch_is_one_px_past_the_button() {
         let xs = std::cell::RefCell::new(Vec::new());
         let _ = icons::textured_meshes(|ui| {
             toolbar_row(ui, |ui| {
@@ -21627,77 +21714,83 @@ mod tests {
             });
         });
         let xs = xs.into_inner();
-        assert_eq!([xs[1] - xs[0], xs[2] - xs[1]], [33.0, 33.0]);
+        // `QToolBar`'s items are 1px apart in Fusion.
+        let pitch = icons::tool_button_size(icons::TOOLBAR_ICON_PX).x + 1.0;
+        assert_eq!([xs[1] - xs[0], xs[2] - xs[1]], [pitch, pitch]);
     }
 
-    /// Shapes a toolbar button paints: (textured meshes, hand-drawn strokes).
-    fn toolbar_button_shapes(icon: ToolbarIcon) -> (usize, usize) {
-        let ctx = egui::Context::default();
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(200.0, 100.0),
-            )),
-            ..Default::default()
-        };
-        let mut out = ctx.run_ui(input, |ui| {
-            toolbar_icon_button(ui, icon, false, "tip");
-        });
-        out.textures_delta.clear();
-        let (mut textured, mut strokes) = (0, 0);
-        for clipped in &out.shapes {
-            match &clipped.shape {
-                egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => textured += 1,
-                egui::Shape::LineSegment { .. } | egui::Shape::Path(_) | egui::Shape::Circle(_) => {
-                    strokes += 1
-                }
-                _ => {}
-            }
-        }
-        (textured, strokes)
+    /// The pixels `add` renders in a small window.
+    fn button_pixels(add: impl Fn(&mut egui::Ui)) -> Vec<u8> {
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(100.0, 60.0))
+            .wgpu()
+            .build_ui(move |ui| add(ui));
+        h.ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        h.run();
+        h.render().expect("headless wgpu render").into_raw()
+    }
+
+    /// The pixels of a toolbar button showing silx's icon `name`.
+    fn icon_pixels(name: &'static str) -> Vec<u8> {
+        button_pixels(move |ui| {
+            icons::icon_button(ui, name, false, true, "tip");
+        })
     }
 
     #[test]
-    fn converted_buttons_paint_silx_icon_textures() {
-        use crate::widget::icons::textured_meshes;
+    fn converted_buttons_show_silx_icons() {
+        let blank = button_pixels(|_| {});
+        // The icons render at all, and differ from one another.
+        assert!(icon_pixels("shape-horizontal") != blank);
+        assert!(icon_pixels("shape-horizontal") != icon_pixels("shape-vertical"));
         // Profile modes: silx has icons for H/V/L, none for the rectangle mode.
-        let mode_button = |this, icon, text| {
-            textured_meshes(|ui| {
-                icons::icon_or_text_button(ui, icon, text, this == ProfileMode::None, "tip");
+        let mode_button = |icon, text| {
+            button_pixels(move |ui| {
+                icons::icon_or_text_button(ui, icon, text, false, "tip");
             })
         };
-        assert_eq!(
-            mode_button(ProfileMode::Horizontal, Some("shape-horizontal"), "H"),
-            1
-        );
-        assert_eq!(
-            mode_button(ProfileMode::Vertical, Some("shape-vertical"), "V"),
-            1
-        );
-        assert_eq!(
-            mode_button(ProfileMode::Line, Some("shape-diagonal"), "L"),
-            1
-        );
-        assert_eq!(mode_button(ProfileMode::Rectangle, None, "R"), 0);
+        for (name, text) in [
+            ("shape-horizontal", "H"),
+            ("shape-vertical", "V"),
+            ("shape-diagonal", "L"),
+        ] {
+            assert!(mode_button(Some(name), text) == icon_pixels(name), "{name}");
+        }
+        assert!(mode_button(None, "R") != blank);
+        assert!(mode_button(None, "R") != mode_button(None, "L"), "no text");
         // Window-opener buttons.
         let opener = |icon| {
-            textured_meshes(|ui| {
+            button_pixels(move |ui| {
                 ImageView::settings_window_button(ui, egui::Id::new("w"), icon, "t", false, "tip");
             })
         };
-        assert_eq!(opener(Some("profile1D")), 1);
-        assert_eq!(opener(Some("aggregation-mode")), 1);
-        assert_eq!(opener(None), 0);
+        for name in ["profile1D", "aggregation-mode"] {
+            assert!(opener(Some(name)) == icon_pixels(name), "{name}");
+        }
+        assert!(opener(None) != blank);
+        assert!(opener(None) != icon_pixels("profile1D"));
     }
 
     #[test]
-    fn toolbar_button_paints_silx_icon_texture_not_strokes() {
-        assert_eq!(toolbar_button_shapes(ToolbarIcon::ZoomIn), (1, 0));
-        assert_eq!(toolbar_button_shapes(ToolbarIcon::Home), (1, 0));
-        // MinorGrid has no silx icon and keeps its hand-painted glyph.
-        let (textured, strokes) = toolbar_button_shapes(ToolbarIcon::MinorGrid);
-        assert_eq!(textured, 0);
-        assert!(strokes > 0);
+    fn toolbar_button_shows_its_silx_icon() {
+        let button = |icon| {
+            button_pixels(move |ui| {
+                toolbar_icon_button(ui, icon, false, "tip");
+            })
+        };
+        assert!(button(ToolbarIcon::ZoomIn) == icon_pixels("zoom-in"));
+        assert!(button(ToolbarIcon::Home) == icon_pixels("zoom-original"));
+        // MinorGrid has no silx icon and keeps its hand-painted glyph, in the
+        // green of silx's `plot-grid`; the bare button has no green.
+        let minor = button(ToolbarIcon::MinorGrid);
+        let green = |p: &[u8]| {
+            p.as_chunks::<4>()
+                .0
+                .iter()
+                .any(|c| c[1] > c[0].saturating_add(60) && c[1] > c[2].saturating_add(30))
+        };
+        assert!(green(&minor), "no glyph");
+        assert!(minor != icon_pixels("plot-grid"));
     }
 
     #[test]
@@ -25015,117 +25108,201 @@ mod tests {
         );
     }
 
-    /// The glyphs a profile overlay draws as (circles, squares, line segments).
-    fn profile_overlay_glyphs(roi: &Roi, mode: ProfileMode) -> (usize, usize, usize) {
-        let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
-        let t = Transform::new(0.0, 10.0, 0.0, 10.0, area);
-        let ctx = egui::Context::default();
-        let mut out = ctx.run_ui(Default::default(), |ui| {
-            draw_profile_roi_marks(
-                ui.painter(),
-                &t,
-                roi,
-                egui::Stroke::new(1.5_f32, egui::Color32::RED),
-                mode,
-                &LineStyle::Solid,
-            );
-        });
-        out.textures_delta.clear();
-        let count = |f: fn(&egui::Shape) -> bool| out.shapes.iter().filter(|s| f(&s.shape)).count();
-        (
-            count(|s| matches!(s, egui::Shape::Circle(_))),
-            count(|s| matches!(s, egui::Shape::Rect(_))),
-            count(|s| matches!(s, egui::Shape::LineSegment { .. })),
-        )
+    /// Side of the square image [`render_overlay`] draws on.
+    const OVERLAY_SIDE: u32 = 200;
+
+    /// The red ink each pixel of a red-on-white rendering holds, 0 to 1, as
+    /// `ink[row][col]`.
+    type Ink = Vec<Vec<f32>>;
+
+    /// `draw` rendered over white, with `x` and `y` spanning the whole image.
+    fn render_overlay(
+        x: (f64, f64),
+        y: (f64, f64),
+        draw: impl Fn(&egui::Painter, &Transform),
+    ) -> Ink {
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::Vec2::splat(OVERLAY_SIDE as f32))
+            .wgpu()
+            .build_ui(move |ui| {
+                let area = ui.ctx().content_rect();
+                let painter = ui.ctx().layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::new("overlay"),
+                ));
+                painter.rect_filled(area, 0.0, egui::Color32::WHITE);
+                draw(&painter, &Transform::new(x.0, x.1, y.0, y.1, area));
+            });
+        harness.run();
+        let image = harness.render().expect("render");
+        let ink = |col, row| f32::from(255 - image.get_pixel(col, row).0[1]) / 255.0;
+        (0..OVERLAY_SIDE)
+            .map(|row| (0..OVERLAY_SIDE).map(|col| ink(col, row)).collect())
+            .collect()
     }
 
-    /// silx profile ROIs show the handles of their own class: a line has start
-    /// and end squares and a centre `+`, the directed line swaps the start for
-    /// a circle, and the horizontal line is a bare marker without handles.
+    /// [`draw_profile_roi_marks`] of `roi` in red.
+    fn render_marks(y: (f64, f64), roi: Roi, mode: ProfileMode, line_style: LineStyle) -> Ink {
+        render_overlay((0.0, 10.0), y, move |painter, t| {
+            let style = OverlayStyle {
+                color: egui::Color32::RED,
+                mode,
+                name: "",
+                line_style: line_style.clone(),
+            };
+            draw_profile_roi_marks(painter, OverlayPlot { frame: t.area, t }, &roi, &style);
+        })
+    }
+
+    /// silx profile ROIs show the handles of their own class: a line has "s"
+    /// handles at its ends (_roi_base.py:753) and a "+" translate handle at its
+    /// centre (_roi_base.py:757), the directed line draws its start as "o"
+    /// (tools/profile/rois.py:410), and the horizontal line is a bare marker.
     #[test]
     fn profile_overlay_draws_the_handles_of_each_silx_roi_class() {
-        let line = Roi::Line {
+        let line = || Roi::Line {
             start: (2.0, 3.0),
             end: (8.0, 7.0),
         };
-        // line + 2 `+` strokes; 1 end square; 1 start circle.
-        assert_eq!(
-            profile_overlay_glyphs(&line, ProfileMode::DirectedLine),
-            (1, 1, 3)
-        );
-        assert_eq!(profile_overlay_glyphs(&line, ProfileMode::Line), (0, 2, 3));
-        let hline = Roi::HRange { y: (4.0, 4.0) };
-        assert_eq!(
-            profile_overlay_glyphs(&hline, ProfileMode::Horizontal),
-            (0, 0, 1)
-        );
-    }
+        let (start, centre, end) = ((40, 140), (100, 100), (160, 60));
+        let inked = |image: &Ink, col: u32, row: u32| image[row as usize][col as usize] > 0.5;
+        // Whether the glyph at `at` fills the corner of its box away from the
+        // line: a square does, a disc of the same height does not.
+        let square = |image: &Ink, at: (u32, u32)| {
+            let half = (1..12)
+                .take_while(|&d| inked(image, at.0, at.1 - d))
+                .count() as u32;
+            assert!(half >= 2, "no glyph at {at:?}");
+            inked(image, at.0 - half, at.1 - half)
+        };
+        let render = |mode| render_marks((0.0, 10.0), line(), mode, LineStyle::Solid);
 
-    /// The overlay is drawn in plot coordinates: a line through an image whose
-    /// origin and scale are not the identity keeps its plot position.
-    #[test]
-    fn overlay_roi_is_in_plot_coordinates() {
-        let roi = overlay_roi_of(
-            ManagedKind::Roi(ProfileRoiKind::ImageLine),
-            ManagedGeometry::Segment {
-                start: (12.0, 23.0),
-                end: (18.0, 41.0),
-            },
+        let plain = render(ProfileMode::Line);
+        assert!(square(&plain, start) && square(&plain, end));
+        let directed = render(ProfileMode::DirectedLine);
+        assert!(!square(&directed, start) && square(&directed, end));
+        let (cx, cy) = centre;
+        assert!(inked(&plain, cx - 3, cy - 1), "no horizontal arm");
+        assert!(inked(&plain, cx - 1, cy - 3), "no vertical arm");
+        assert!(!inked(&plain, cx - 3, cy - 3) && !inked(&plain, cx + 2, cy + 2));
+
+        // y = 4 is the boundary between rows 119 and 120; a 2 pt line reaches
+        // one row past each.
+        let hline = render_marks(
+            (0.0, 10.0),
+            Roi::HRange { y: (4.0, 4.0) },
+            ProfileMode::Horizontal,
+            LineStyle::Solid,
         );
-        assert_eq!(
-            roi,
-            Some(Roi::Line {
-                start: (12.0, 23.0),
-                end: (18.0, 41.0)
-            })
-        );
+        let off_line: Vec<_> = hline
+            .iter()
+            .enumerate()
+            .filter(|(row, _)| !(118..=121).contains(row))
+            .filter(|(_, cols)| cols.iter().any(|&v| v > 0.02))
+            .map(|(row, _)| row)
+            .collect();
+        assert!(off_line.is_empty(), "rows {off_line:?}");
     }
 
     /// silx draws the profile line at the ROI value (`HorizontalLineROI`'s
     /// marker), not at the middle of the pixel row it averages.
     #[test]
     fn overlay_lines_sit_at_the_roi_value() {
-        let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
-        let t = Transform::new(0.0, 10.0, 0.0, 100.0, area);
-        let ctx = egui::Context::default();
-        let mut out = ctx.run_ui(Default::default(), |ui| {
-            for roi in [
-                Roi::HRange { y: (32.5, 32.5) },
-                Roi::VRange { x: (4.2, 4.2) },
-                Roi::Cross {
-                    center: (4.2, 32.5),
-                },
-            ] {
-                draw_profile_roi_marks(
-                    ui.painter(),
-                    &t,
-                    &roi,
-                    egui::Stroke::new(1.5_f32, egui::Color32::RED),
-                    ProfileMode::Horizontal,
-                    &LineStyle::Solid,
-                );
-            }
+        // y = 32 is the boundary between rows 135 and 136, x = 4.2 the one
+        // between columns 83 and 84.
+        let render =
+            |roi| render_marks((0.0, 100.0), roi, ProfileMode::Horizontal, LineStyle::Solid);
+        // The inked rows of column 20 and columns of row 20, clear of crossings.
+        let inked = |image: &Ink| {
+            let side = OVERLAY_SIDE as usize;
+            (
+                (0..side)
+                    .filter(|&r| image[r][20] > 0.25)
+                    .collect::<Vec<_>>(),
+                (0..side)
+                    .filter(|&c| image[20][c] > 0.25)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let (rows, cols) = inked(&render(Roi::HRange { y: (32.0, 32.0) }));
+        assert_eq!(rows, [134, 135, 136, 137]);
+        assert!(cols.is_empty(), "{cols:?}");
+        let (rows, cols) = inked(&render(Roi::VRange { x: (4.2, 4.2) }));
+        assert!(rows.is_empty(), "{rows:?}");
+        assert_eq!(cols, [82, 83, 84, 85]);
+        let cross = render(Roi::Cross {
+            center: (4.2, 32.0),
         });
-        out.textures_delta.clear();
-        // Only the lines are 1.5 wide: one hline, one vline, then the cross's two.
-        let lines: Vec<[egui::Pos2; 2]> = out
-            .shapes
-            .iter()
-            .filter_map(|s| match &s.shape {
-                egui::Shape::LineSegment { points, stroke } if stroke.width == 1.5 => Some(*points),
-                _ => None,
-            })
-            .collect();
-        let (y, x) = (t.data_to_pixel(0.0, 32.5).y, t.data_to_pixel(4.2, 0.0).x);
-        let at_y = |l: &[egui::Pos2; 2]| l[0].y == y && l[1].y == y;
-        let at_x = |l: &[egui::Pos2; 2]| l[0].x == x && l[1].x == x;
-        assert_eq!(lines.len(), 4);
-        assert!(at_y(&lines[0]) && at_x(&lines[1]) && at_y(&lines[2]) && at_x(&lines[3]));
+        assert_eq!(inked(&cross), (vec![135, 136], vec![83, 84]));
+        assert!(cross[135].iter().all(|&v| v > 0.25), "row 135 is broken");
+        assert!(
+            cross.iter().all(|row| row[83] > 0.25),
+            "column 83 is broken"
+        );
     }
 
-    /// silx hangs the ROI name on the line marker at the ROI value for a
-    /// row/column profile, and on the label handle for the others: the centre
-    /// of a line, the bottom-left corner of a rectangle, the position of a cross.
+    /// silx draws the current ROI 2 pt wide (_roi_base.py:251); the two lines
+    /// of a cross are not current (tools/profile/rois.py:571) and stay 1 pt.
+    #[test]
+    fn a_profile_line_is_2_pt_wide_and_a_cross_line_1_pt() {
+        // The coverage across the row line at x = 20 and the column line at
+        // y = 20, in pixels.
+        let widths = |roi, geometry_is_row: bool, geometry_is_column: bool| {
+            let image = render_marks((0.0, 100.0), roi, ProfileMode::Horizontal, LineStyle::Solid);
+            let row: f32 = image.iter().map(|r| r[20]).sum();
+            let column: f32 = image[20].iter().sum();
+            [
+                geometry_is_row.then_some(row),
+                geometry_is_column.then_some(column),
+            ]
+        };
+        let is = |got: Option<f32>, pt: f32| {
+            let want = crate::core::items::points_to_px(pt);
+            let got = got.expect("a line");
+            assert!((got - want).abs() < 0.1, "{got} px, want {want}");
+        };
+        is(widths(Roi::HRange { y: (32.0, 32.0) }, true, false)[0], 2.0);
+        is(widths(Roi::VRange { x: (4.2, 4.2) }, false, true)[1], 2.0);
+        let cross = Roi::Cross {
+            center: (4.2, 32.0),
+        };
+        let [row, column] = widths(cross, true, true);
+        is(row, 1.0);
+        is(column, 1.0);
+        // A free line, level so that the column crosses it squarely.
+        let line = Roi::Line {
+            start: (0.0, 32.0),
+            end: (9.0, 32.0),
+        };
+        is(widths(line, true, false)[0], 2.0);
+    }
+
+    /// silx starts a marker line, and so its dashes, at the widget's edge, not
+    /// the data area's (BackendOpenGL.py:661).
+    #[test]
+    fn profile_line_dashes_start_at_the_widget_edge() {
+        let image = render_overlay((0.0, 10.0), (0.0, 100.0), |painter, t| {
+            let mut area = t.area;
+            area.min.x += 20.0;
+            let inner = Transform::new(0.0, 10.0, 0.0, 100.0, area);
+            draw_profile_line(
+                &painter.with_clip_rect(area),
+                OverlayPlot {
+                    frame: t.area,
+                    t: &inner,
+                },
+                &Roi::HLine { y: 30.0 },
+                profile_line_width(false),
+                egui::Color32::RED,
+                &LineStyle::Dashed,
+            );
+        });
+        // 2 pt dashes from x = 0: 14.13..24.0 and 28.27..38.13.
+        let inked: Vec<usize> = (0..40).filter(|&c| image[139][c] > 0.5).collect();
+        let want: Vec<usize> = (20..24).chain(28..38).collect();
+        assert_eq!(inked, want);
+    }
+
     #[test]
     fn profile_name_hangs_where_silx_puts_the_label() {
         let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
@@ -25245,70 +25422,80 @@ mod tests {
         );
     }
 
+    /// The red ink of the horizontal line on the boundary of rows 139 and 140,
+    /// column by column, in its row 139.
+    fn line_ink(image: &Ink) -> Vec<f32> {
+        image[139].clone()
+    }
+
+    /// silx's "--" is 3.7 on, 1.6 off from the line's start, in units of the
+    /// line width (BackendOpenGL.py:898, GLPlotCurve.py:426): 2 pt here.
+    fn assert_dashed(ink: &[f32]) {
+        let width = crate::core::items::points_to_px(2.0);
+        let (on, off) = (3.7 * width, 1.6 * width);
+        // A dash is cut at pixel centres: under one pixel off per line end.
+        let painted: f32 = ink.iter().sum::<f32>() / ink.len() as f32;
+        assert!(
+            (painted - on / (on + off)).abs() < on / ink.len() as f32,
+            "{painted} painted"
+        );
+        let starts: Vec<usize> = (1..ink.len())
+            .filter(|&c| ink[c - 1] < 0.5 && ink[c] >= 0.5)
+            .collect();
+        assert!(starts.len() > 10, "{starts:?}");
+        let period = (starts[starts.len() - 1] - starts[0]) as f32 / (starts.len() - 1) as f32;
+        assert!((period - (on + off)).abs() < 0.1, "period {period}");
+        assert!(
+            ink[0] > 0.9 && ink[9] > 0.9 && ink[11] < 0.1,
+            "{:?}",
+            &ink[..15]
+        );
+    }
+
+    fn assert_solid(ink: &[f32]) {
+        assert!(ink.iter().all(|&v| v > 0.9), "{ink:?}");
+    }
+
     /// A profile ROI with a plot item is dashed ("--"), one without solid ("-").
     #[test]
     fn profile_line_is_dashed_once_it_has_a_plot_item() {
         assert_eq!(profile_line_style(true), LineStyle::Dashed);
         assert_eq!(profile_line_style(false), LineStyle::Solid);
-        let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
-        let t = Transform::new(0.0, 10.0, 0.0, 100.0, area);
-        let lengths = |style: LineStyle| {
-            let ctx = egui::Context::default();
-            let mut out = ctx.run_ui(Default::default(), |ui| {
-                draw_profile_roi_marks(
-                    ui.painter(),
-                    &t,
-                    &Roi::HRange { y: (30.0, 30.0) },
-                    egui::Stroke::new(1.5_f32, egui::Color32::RED),
-                    ProfileMode::Horizontal,
-                    &style,
-                );
-            });
-            out.textures_delta.clear();
-            out.shapes
-                .iter()
-                .filter_map(|s| match &s.shape {
-                    egui::Shape::LineSegment { points, .. } => {
-                        Some((points[1] - points[0]).length())
-                    }
-                    _ => None,
-                })
-                .collect::<Vec<f32>>()
+        let ink = |style: LineStyle| {
+            line_ink(&render_marks(
+                (0.0, 100.0),
+                Roi::HRange { y: (30.0, 30.0) },
+                ProfileMode::Horizontal,
+                style,
+            ))
         };
-        assert_eq!(lengths(LineStyle::Solid), vec![100.0]);
-        let dashed = lengths(profile_line_style(true));
-        // silx's "--" is 3.7 on, 1.6 off, in units of the line width.
-        assert!(dashed.len() > 10, "{dashed:?}");
-        assert!((dashed[0] - 3.7 * 1.5).abs() < 1e-3, "{dashed:?}");
+        assert_solid(&ink(profile_line_style(false)));
+        assert_dashed(&ink(profile_line_style(true)));
     }
 
     /// silx's slice ROIs are dashed once they have a scatter; the plain scatter
     /// profile ROIs stay solid.
     #[test]
     fn scatter_slice_profile_lines_are_dashed_and_the_others_solid() {
-        let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
-        let t = Transform::new(0.0, 10.0, 0.0, 100.0, area);
-        let segments = |kind| {
-            let ctx = egui::Context::default();
-            let mut out = ctx.run_ui(Default::default(), |ui| {
-                draw_scatter_profile_overlay(
-                    ui.painter(),
-                    &t,
-                    kind,
-                    ManagedGeometry::Position(30.0),
-                    egui::Stroke::new(1.5_f32, egui::Color32::RED),
-                    "Profile",
-                    None,
-                );
-            });
-            out.textures_delta.clear();
-            out.shapes
-                .iter()
-                .filter(|s| matches!(s.shape, egui::Shape::LineSegment { .. }))
-                .count()
+        let ink = |kind| {
+            line_ink(&render_overlay(
+                (0.0, 10.0),
+                (0.0, 100.0),
+                move |painter, t| {
+                    draw_scatter_profile_overlay(
+                        painter,
+                        OverlayPlot { frame: t.area, t },
+                        kind,
+                        ManagedGeometry::Position(30.0),
+                        egui::Color32::RED,
+                        "",
+                        None,
+                    );
+                },
+            ))
         };
-        assert_eq!(segments(ManagedKind::Roi(ProfileRoiKind::ScatterHLine)), 1);
-        assert!(segments(ManagedKind::Roi(ProfileRoiKind::ScatterSliceH)) > 10);
+        assert_solid(&ink(ManagedKind::Roi(ProfileRoiKind::ScatterHLine)));
+        assert_dashed(&ink(ManagedKind::Roi(ProfileRoiKind::ScatterSliceH)));
     }
 
     const AREA_IMAGE: OverlayImage = OverlayImage {
@@ -25475,8 +25662,13 @@ mod tests {
             .with_size(egui::Vec2::splat(SIDE as f32))
             .wgpu()
             .build_ui(|ui| {
-                let area = ui.ctx().content_rect();
-                // Image row 4 spans plot y 32..35: pixel rows 50..150.
+                let frame = ui.ctx().content_rect();
+                // The data area stands off the widget's left and bottom edges,
+                // as silx's margins make it.
+                let mut area = frame;
+                area.min.x += 7.0;
+                area.max.y -= 3.0;
+                // Image row 4 spans plot y 32..35: pixel rows 49..148.
                 let t = Transform::new(0.0, 10.0, 30.5, 36.5, area);
                 let painter = ui.ctx().layer_painter(egui::LayerId::new(
                     egui::Order::Foreground,
@@ -25485,12 +25677,12 @@ mod tests {
                 painter.rect_filled(area, 0.0, egui::Color32::WHITE);
                 draw_profile_roi_overlay(
                     &painter,
-                    &t,
+                    OverlayPlot { frame, t: &t },
                     &Roi::HRange { y: (33.5, 33.5) },
                     AREA_IMAGE,
                     1,
                     OverlayStyle {
-                        stroke: egui::Stroke::new(1.5_f32, egui::Color32::RED),
+                        color: egui::Color32::RED,
                         mode: ProfileMode::Horizontal,
                         name: "",
                         line_style: LineStyle::Solid,

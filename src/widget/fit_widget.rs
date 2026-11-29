@@ -224,11 +224,13 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
     ui.painter().add(egui::Shape::mesh(gradient));
     ui.painter()
         .rect_stroke(rect, top_round, outline, egui::StrokeKind::Inside);
-    ui.painter().galley(
-        rect.center() - galley.size() / 2.0,
-        galley,
-        ui.visuals().text_color(),
+    // `SE_TabBarTabText` is the tab less 6 px above and below.
+    let text_pos = egui::pos2(
+        rect.center().x - galley.size().x / 2.0,
+        rect.top() + 6.0 + qt_font_metrics::galley_shift(ui.ctx(), &font),
     );
+    ui.painter()
+        .galley(text_pos, galley, ui.visuals().text_color());
     let pane = egui::Frame::new()
         .stroke(outline)
         .inner_margin(egui::Margin {
@@ -269,7 +271,7 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
         egui::Stroke::new(1.0, icons::scaled(bg, 225, 239)),
     );
     // The selected tab is open towards the pane: wipe the pane border under it.
-    let y = rect.bottom() + 0.5;
+    let y = pane_rect.top() + 0.5;
     painter.line_segment(
         [
             egui::pos2(rect.left() + 1.0, y),
@@ -621,8 +623,9 @@ fn table_cell_inset<R>(
         visible.with_min_y(view.min.y + HEADER_HEIGHT)
     };
     let visuals = ui.visuals();
-    let line = visuals.widgets.noninteractive.bg_stroke;
     let bg = visuals.panel_fill;
+    // Fusion's `SH_Table_GridLineColor` (`qfusionstyle.cpp:3212`).
+    let line = egui::Stroke::new(1.0, icons::scaled(bg, 100, 120));
     let chrome = if header {
         Vec::new()
     } else if col == 0 {
@@ -3189,6 +3192,85 @@ mod tests {
         let max = x("Max/Factor/Delta") - x("Min/Parame");
         assert!((min - 89.0).abs() <= 1.5, "{min}");
         assert!((max - 93.0).abs() <= 1.5, "{max}");
+    }
+
+    /// `PE_FrameTabWidget` leaves no outline between the selected tab and its
+    /// pane: from inside the tab to the table the column crosses no 171 row.
+    #[test]
+    fn the_selected_fit_tab_opens_into_its_pane() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(300.0, 100.0))
+            .wgpu()
+            .build_ui(|ui| {
+                ui.ctx()
+                    .set_visuals(crate::widget::palette::fusion_visuals());
+                parameters_tab(ui, "Fit", |ui| ui.add_space(20.0));
+            });
+        h.run();
+        let tab = h.get_by_label("Fit").rect();
+        let img = h.render().expect("headless wgpu render");
+        let x = tab.min.x as u32 + 3;
+        let column: Vec<u8> = (tab.min.y as u32 + 20..tab.max.y as u32 + 6)
+            .map(|y| img.get_pixel(x, y)[0])
+            .collect();
+        assert!(!column.contains(&171), "{column:?}");
+    }
+
+    /// Qt centres the tab text between `PM_TabBarTabVSpace`'s 6 px margins
+    /// (`qcommonstyle.cpp:1206`) of a tab its font height plus 12 tall: the
+    /// text line starts 6 px below the tab's top.
+    #[test]
+    fn the_fit_tab_text_line_starts_six_pixels_down() {
+        use egui_kittest::kittest::Queryable;
+        let shift = std::rc::Rc::new(std::cell::Cell::new(0.0));
+        let seen = shift.clone();
+        let h = row_harness(move |ui| {
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            seen.set(qt_font_metrics::galley_shift(ui.ctx(), &font));
+            parameters_tab(ui, "Fit", |ui| ui.add_space(20.0));
+        });
+        let top = h.get_by_label("Fit").rect().min.y;
+        let text_y = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Fit" => Some(t.pos.y),
+                _ => None,
+            })
+            .expect("tab text");
+        assert_eq!(text_y - top, 6.0 + shift.get());
+    }
+
+    /// `SH_Table_GridLineColor` is the window colour `darker(120)`
+    /// (`qfusionstyle.cpp:3212`): 199 over the 239 window, under silx's three
+    /// 30 px parameter rows.
+    #[test]
+    fn the_parameter_table_grid_is_fusions_grid_line_colour() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .wgpu()
+            .build_ui(move |ui| {
+                ui.ctx()
+                    .set_visuals(crate::widget::palette::fusion_visuals());
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        let top = h.get_by_label("Fit").rect().min.y as u32;
+        let img = h.render().expect("headless wgpu render");
+        // Column 180 runs through the "Fit Value" cells, clear of their text.
+        let lines: Vec<u8> = (top + 60..top + 160)
+            .map(|y| img.get_pixel(180, y)[0])
+            .filter(|&v| v != 255)
+            .collect();
+        assert_eq!(lines, [199; 3]);
     }
 
     /// silx's `FitConfigWidget` grid spaces its rows 6 px (Fusion layout

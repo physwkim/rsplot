@@ -933,7 +933,8 @@ impl RulerToolButton {
 mod tests {
     use super::*;
 
-    /// Down-arrow triangles painted by `add` (silx `InstantPopup`).
+    /// Menu-indicator arrows (6 x 4 pixel meshes) painted by `add` (silx
+    /// `InstantPopup`).
     fn arrows(add: impl FnOnce(&mut egui::Ui)) -> usize {
         let ctx = egui::Context::default();
         let mut add = Some(add);
@@ -945,7 +946,13 @@ mod tests {
         out.textures_delta.clear();
         out.shapes
             .iter()
-            .filter(|c| matches!(&c.shape, egui::Shape::Path(p) if p.points.len() == 3))
+            .filter(|c| match &c.shape {
+                egui::Shape::Mesh(m) => {
+                    m.texture_id == egui::TextureId::default()
+                        && m.calc_bounds().size() == egui::vec2(6.0, 4.0)
+                }
+                _ => false,
+            })
             .count()
     }
 
