@@ -125,9 +125,11 @@ pub(crate) fn baseline_rows(raster: Raster, text: &str, em: f32, dpi: f32) -> f3
             lo = lo.min(y0);
             hi = hi.max(y1);
         }
-        let unit = fs / 2048.0;
-        let h = f32::from(hi) * unit;
-        let d = f32::from((-lo).max(0)) * unit;
+        // FreeType scales font units to 26.6 pixels from a 26.6 ppem.
+        let ppem = (fs * 64.0).round();
+        let px = |units: i16| (f32::from(units) * ppem / 2048.0).round() / 64.0;
+        let h = px(hi);
+        let d = px((-lo).max(0));
         h + (1.2 * em - h.ceil() - d.ceil()) / 2.0
     };
     match raster {
@@ -247,6 +249,11 @@ mod tests {
             (144.0, 12.0, 22.910),
             (144.0, 16.0, 30.533),
         ];
+        // 120 dpi / 14 pt: the height is 17.01 px unrounded but 17.0 in
+        // FreeType's 26.6 units, so mathtext rounds it up to 17 rows, not 18.
+        let em = 14.0 / 72.0 * 120.0;
+        let b = baseline_rows(Raster::Math, "1", em, 120.0);
+        assert!((b - 22.5).abs() < 0.02, "{b}");
         for (dpi, pt, edge) in edges {
             let em = pt / 72.0 * dpi;
             let got = baseline_rows(Raster::Math, "1", em, dpi);

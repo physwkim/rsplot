@@ -1160,13 +1160,76 @@ enum VAlign {
     Bottom,
 }
 
-/// Draw `galley` as silx's `Text2D` quad does: `rasterMathText` returns the
+/// The image silx's `rasterMathText` makes of a text, in device pixels: the
 /// ink with one blank column either side and the rows cropped one below the
-/// last ink row, the baseline [`plot_font::baseline_rows`] below the top, and `GLText.render` puts
-/// that whole image on `int(anchor)` by `getVertices` (left 0, right `-w`,
-/// centre `-w // 2`; top 0, bottom `-h`, centre `-h // 2`). Every horizontal
-/// plot text (title, tick labels, axis label) goes through here, so the 1 px
-/// of padding is the one rule rather than a shift per text.
+/// last ink row, the baseline [`plot_font::baseline_rows`] below the top.
+struct TextImage {
+    width: f32,
+    height: f32,
+    to_baseline: f32,
+    /// Ink left edge and glyph baseline in the galley's own logical units.
+    ink_x0: f32,
+    glyph_baseline: f32,
+}
+
+impl TextImage {
+    fn of(painter: &Painter, galley: &egui::Galley, raster: Raster) -> Option<Self> {
+        let ppp = painter.ctx().pixels_per_point();
+        let mut ink: Option<(f32, f32, f32)> = None;
+        let mut glyph_baseline = 0.0;
+        for glyph in galley.rows.iter().flat_map(|r| r.row.glyphs.iter()) {
+            if glyph.uv_rect.is_nothing() {
+                continue;
+            }
+            glyph_baseline = glyph.pos.y;
+            let x0 = glyph.pos.x + glyph.uv_rect.offset.x;
+            let x1 = x0 + glyph.uv_rect.size.x;
+            let y1 = glyph.uv_rect.offset.y + glyph.uv_rect.size.y;
+            ink = Some(match ink {
+                None => (x0, x1, y1),
+                Some((a, b, d)) => (a.min(x0), b.max(x1), d.max(y1)),
+            });
+        }
+        let (ink_x0, ink_x1, ink_y1) = ink?;
+        let em = galley
+            .job
+            .sections
+            .first()
+            .map_or(0.0, |s| s.format.font_id.size)
+            * ppp;
+        let base = plot_font::baseline_rows(
+            raster,
+            galley.text(),
+            em,
+            crate::core::items::dots_per_inch(),
+        );
+        let to_baseline = base.round();
+        let edge = base.max(to_baseline + ink_y1 * ppp);
+        Some(Self {
+            width: ((ink_x1 - ink_x0) * ppp + 1e-3).round() + 2.0,
+            height: (edge - 1e-3).ceil() + 1.0,
+            to_baseline,
+            ink_x0,
+            glyph_baseline,
+        })
+    }
+
+    /// Where the galley is drawn so the image's top-left, inset by `pad`
+    /// device pixels, is `quad_min` (logical).
+    fn galley_origin(&self, quad_min: Pos2, pad: f32, ppp: f32) -> Pos2 {
+        quad_min
+            + vec2(
+                (pad + 1.0) / ppp - self.ink_x0,
+                (pad + self.to_baseline) / ppp - self.glyph_baseline,
+            )
+    }
+}
+
+/// Draw `galley` as silx's `Text2D` quad does: the [`TextImage`] goes on
+/// `int(anchor)` by `getVertices` (left 0, right `-w`, centre `-w // 2`; top 0,
+/// bottom `-h`, centre `-h // 2`). Every horizontal plot text (title, tick
+/// labels, axis label) goes through here, so the 1 px of padding is the one
+/// rule rather than a shift per text.
 fn gl_text(
     painter: &Painter,
     galley: std::sync::Arc<egui::Galley>,
@@ -1176,40 +1239,10 @@ fn gl_text(
     color: Color32,
 ) {
     let ppp = painter.ctx().pixels_per_point();
-    let dev = |v: f32| (v * ppp + 1e-3).round();
-    let mut ink: Option<(f32, f32, f32, f32)> = None;
-    let mut baseline = 0.0;
-    for glyph in galley.rows.iter().flat_map(|r| r.row.glyphs.iter()) {
-        if glyph.uv_rect.is_nothing() {
-            continue;
-        }
-        baseline = glyph.pos.y;
-        let (x0, y0) = (glyph.pos.x + glyph.uv_rect.offset.x, glyph.uv_rect.offset.y);
-        let (x1, y1) = (x0 + glyph.uv_rect.size.x, y0 + glyph.uv_rect.size.y);
-        ink = Some(match ink {
-            None => (x0, x1, y0, y1),
-            Some((a, b, c, d)) => (a.min(x0), b.max(x1), c.min(y0), d.max(y1)),
-        });
-    }
-    let Some((ink_x0, ink_x1, _, ink_y1)) = ink else {
+    let Some(image) = TextImage::of(painter, &galley, raster) else {
         return;
     };
-    let em = galley
-        .job
-        .sections
-        .first()
-        .map_or(0.0, |s| s.format.font_id.size)
-        * ppp;
-    let base = plot_font::baseline_rows(
-        raster,
-        galley.text(),
-        em,
-        crate::core::items::dots_per_inch(),
-    );
-    let to_baseline = base.round();
-    let width = dev(ink_x1 - ink_x0) + 2.0;
-    let edge = base.max(to_baseline + ink_y1 * ppp);
-    let height = (edge - 1e-3).ceil() + 1.0;
+    let (width, height) = (image.width, image.height);
     let left = match align.0 {
         HAlign::Left => 0.0,
         HAlign::Center => (-width / 2.0).floor(),
@@ -1220,13 +1253,11 @@ fn gl_text(
         VAlign::Center => (-height / 2.0).floor(),
         VAlign::Bottom => -height,
     };
-    let quad_left = (anchor.x * ppp).trunc() + left;
-    let quad_top = (anchor.y * ppp).trunc() + top;
-    let origin = pos2(
-        (quad_left + 1.0) / ppp - ink_x0,
-        (quad_top + to_baseline) / ppp - baseline,
+    let quad_min = pos2(
+        ((anchor.x * ppp).trunc() + left) / ppp,
+        ((anchor.y * ppp).trunc() + top) / ppp,
     );
-    painter.galley(origin, galley, color);
+    painter.galley(image.galley_origin(quad_min, 0.0, ppp), galley, color);
 }
 
 /// Lay out `text` on one line, elided with '…' so it never exceeds `max_w` —
@@ -1976,32 +2007,27 @@ fn draw_marker_label(painter: &Painter, label: &MarkerLabel<'_>, pixel_padding: 
         egui::text::LayoutJob::simple_singleline(text.trim_matches('\n').to_owned(), font, color);
     job.sections[0].format.italics = marker_font.is_some_and(|f| f.italic);
     let galley = painter.layout_job(job);
-    let size = galley.size();
     // silx's offsets are device px (BackendOpenGL.py:491). Its `Text2D` quad is
-    // the rasterised image plus `int(4 * dpr)` device px of padding on every
-    // side (GLText.py render, `_TEXT_MARKER_PADDING`), aligned to the anchor as
-    // a whole. The image (`utils/matplotlib.py rasterMathText`) is
-    // `ceil(0.972 em) + 2` high with the baseline `round(0.972 em)` from its
-    // top (`1.2 * ` the 0.81 em height of "lp"), independent of the text.
+    // the rasterised plain-text image plus `int(4 * dpr)` device px of padding
+    // on every side (GLText.py render, `_TEXT_MARKER_PADDING`), aligned to the
+    // anchor as a whole.
     let ppp = painter.ctx().pixels_per_point();
-    let pad = (MARKER_TEXT_PADDING * ppp).trunc() / ppp;
-    let em_dev = text_px * ppp;
-    let image_h = ((0.972 * em_dev).ceil() + 2.0) / ppp;
-    let baseline = (0.972 * em_dev).round() / ppp;
-    let quad = vec2(size.x + 2.0 * pad, image_h + 2.0 * pad);
+    let Some(image) = TextImage::of(painter, &galley, Raster::Plain) else {
+        return;
+    };
+    let pad_dev = (MARKER_TEXT_PADDING * ppp).trunc();
+    let quad = vec2(image.width + 2.0 * pad_dev, image.height + 2.0 * pad_dev) / ppp;
     let (ox, oy) = anchor.pixel_offset((pixel_padding.0 / ppp, pixel_padding.1 / ppp));
     let (rx, ry) = anchor.rect_offset((quad.x, quad.y));
     let quad_rect = Rect::from_min_size(attach + vec2(ox + rx, oy + ry), quad);
     if let Some(bg) = bg {
         painter.rect_filled(quad_rect, egui::CornerRadius::same(2), bg);
     }
-    let ascent = galley
-        .rows
-        .first()
-        .and_then(|r| r.row.glyphs.first())
-        .map_or(size.y * 0.8, |g| g.font_ascent);
-    let origin = quad_rect.min + vec2(pad, pad + baseline - ascent);
-    painter.galley(origin, galley, color);
+    painter.galley(
+        image.galley_origin(quad_rect.min, pad_dev, ppp),
+        galley,
+        color,
+    );
 }
 
 /// silx `GLPlotFrame.dataToPixel` truncates to an integer device pixel
@@ -3117,28 +3143,33 @@ mod tests {
                 draw_markers(ui.painter(), &t, None, std::slice::from_ref(&marker));
             });
             let at = snap_pos(t.data_to_pixel(5.0, 5.0), ppp);
-            // silx rasterises the label into an image `ceil(0.972 em) + 2` high
-            // (`utils/matplotlib.py rasterMathText`) whose baseline is
-            // `round(0.972 em)` from the top, glyphs inset by the quad padding.
+            // silx rasterises the label (plain text) into an image with one
+            // blank column before the ink and the baseline
+            // `baseline_rows` below its top, inset by the quad padding.
             let em = points_to_px(10.0) * ppp;
-            let baseline_from_quad_top = (0.972 * em).round();
-            let want_baseline = at.y + (3.0 + 4.0 * ppp + baseline_from_quad_top) / ppp;
-            let want_x = at.x + (3.0 + 4.0 * ppp) / ppp;
+            let to_baseline = plot_font::baseline_rows(
+                Raster::Plain,
+                "label",
+                em,
+                crate::core::items::dots_per_inch(),
+            )
+            .round();
+            let want_baseline = at.y + (3.0 + 4.0 * ppp + to_baseline) / ppp;
+            let want_x = at.x + (3.0 + 4.0 * ppp + 1.0) / ppp;
             let mut texts = 0;
             for s in &out.shapes {
                 match &s.shape {
                     egui::epaint::Shape::Text(tx) => {
                         texts += 1;
-                        let ascent = tx.galley.rows[0].row.glyphs[0].font_ascent;
+                        let (ink, baseline) = ink_box(tx);
                         assert!(
-                            (tx.pos.x - want_x).abs() < 1e-4,
+                            (ink.left() - want_x).abs() < 1e-3,
                             "ppp {ppp}: x {}",
-                            tx.pos.x
+                            ink.left()
                         );
                         assert!(
-                            (tx.pos.y + ascent - want_baseline).abs() < 1e-3,
-                            "ppp {ppp}: baseline {} vs {want_baseline}",
-                            tx.pos.y + ascent
+                            (baseline - want_baseline).abs() < 1e-3,
+                            "ppp {ppp}: baseline {baseline} vs {want_baseline}"
                         );
                     }
                     other => panic!("non-text shape {other:?}"),
@@ -3191,7 +3222,7 @@ mod tests {
     /// the frame line (`_PlotAxis.getVerticesAndLabels`: `x = xPixel -
     /// xTickLength`): a right-aligned label's ink ends 2 px short of it, a
     /// left-aligned one starts 1 px past it, and a top-aligned label's baseline
-    /// is `floor(0.972 em)` below it. The frame line is the pixel outside the
+    /// is [`plot_font::baseline_rows`] below it. The frame line is the pixel outside the
     /// data area on the left and top, the area's own edge pixel on the right
     /// and bottom.
     #[test]
@@ -3217,7 +3248,9 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let em = plot_font::text_px();
-        let to_baseline = (0.972 * em).floor();
+        let to_baseline =
+            plot_font::baseline_rows(Raster::Math, "0", em, crate::core::items::dots_per_inch())
+                .round();
         let all = texts(&|p, t, s| draw_axes(p, t, s, None, None));
         let (x_labels, y_labels): (Vec<_>, Vec<_>) =
             all.iter().partition(|t| t.pos.y > area.bottom());
