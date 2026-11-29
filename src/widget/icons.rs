@@ -822,6 +822,21 @@ pub(crate) fn toolbar_leading_grip(ui: &mut Ui) {
     toolbar_grip(ui, 12.0);
 }
 
+/// Rows between the top of the toolbar area and the buttons (and so the grip).
+const TOOLBAR_AREA_TOP_TO_GRIP: f32 = 4.0;
+
+/// The toolbar area's colour `row` rows below its top: Qt steps the gradient
+/// down by 1 every 4 rows from the panel colour (rows 1-3 are the panel).
+fn toolbar_gradient_at(ui: &Ui, row: f32) -> Color32 {
+    let step = (row / 4.0).floor() as u8;
+    let bg = ui.visuals().panel_fill;
+    Color32::from_rgb(
+        bg.r().saturating_sub(step),
+        bg.g().saturating_sub(step),
+        bg.b().saturating_sub(step),
+    )
+}
+
 /// Fusion's toolbar handle in a `width`-px cell: two columns of six dots, the
 /// columns 8 and 5px before the next button (1px spacing included). Each dot
 /// is a dark pixel with a light L right of and below it. Drawn as unfeathered
@@ -833,18 +848,27 @@ fn toolbar_grip(ui: &mut Ui, width: f32) {
     if !ui.is_rect_visible(rect) {
         return;
     }
-    let bg = ui.visuals().panel_fill;
-    let (dark, light) = (scaled(bg, 100, 130), scaled(bg, 1012, 1000));
     let mut mesh = egui::Mesh::default();
     for dx in [width - 7.0, width - 4.0] {
         for k in 0..6 {
             let at = rect.min + vec2(dx, 7.0 + 3.0 * k as f32);
-            for (off, color) in [
-                (vec2(1.0, 0.0), light),
-                (vec2(0.0, 1.0), light),
-                (vec2(1.0, 1.0), light),
-                (vec2(0.0, 0.0), dark),
+            for (off, dark) in [
+                (vec2(1.0, 0.0), false),
+                (vec2(0.0, 1.0), false),
+                (vec2(1.0, 1.0), false),
+                (vec2(0.0, 0.0), true),
             ] {
+                // Fusion derives the handle from the toolbar colour under
+                // each pixel, which is the area gradient, not the panel.
+                let bg = toolbar_gradient_at(
+                    ui,
+                    TOOLBAR_AREA_TOP_TO_GRIP + 7.0 + 3.0 * k as f32 + off.y,
+                );
+                let color = if dark {
+                    scaled(bg, 100, 130)
+                } else {
+                    scaled(bg, 1012, 1000)
+                };
                 mesh.add_colored_rect(Rect::from_min_size(at + off, vec2(1.0, 1.0)), color);
             }
         }
@@ -2371,7 +2395,7 @@ mod tests {
         out.textures_delta.clear();
         assert_eq!(rects.1.min.x - rects.0.max.x, 17.0);
         let cell_x = rects.0.max.x + 1.0;
-        let dots: Vec<egui::Pos2> = out
+        let dots: Vec<(egui::Pos2, Color32)> = out
             .shapes
             .iter()
             .filter_map(|c| match &c.shape {
@@ -2379,17 +2403,24 @@ mod tests {
                 _ => None,
             })
             .flat_map(|m| m.vertices.chunks(4))
-            .filter(|quad| quad[0].color == Color32::from_gray(189))
-            .map(|quad| quad[0].pos)
+            .filter(|quad| quad[0].color.r() < 200)
+            .map(|quad| (quad[0].pos, quad[0].color))
             .collect();
-        let want: Vec<egui::Pos2> = [8.0, 11.0]
-            .iter()
-            .flat_map(|dx| {
-                (0..6).map(move |k| egui::pos2(cell_x + dx, rects.0.min.y + 7.0 + 3.0 * k as f32))
-            })
-            .collect();
-        for w in &want {
-            assert!(dots.contains(w), "missing dot {w:?} in {dots:?}");
+        // The dark pixel is 100/130 of the gradient under it: panel 246 minus
+        // (4 + 7 + 3k) / 4 rows' worth, as silx measured (189 at the top).
+        for dx in [8.0, 11.0] {
+            for k in 0..6 {
+                let row = 4 + 7 + 3 * k;
+                let bg = 246 - (row / 4) as u8;
+                let want = (
+                    egui::pos2(cell_x + dx, rects.0.min.y + 7.0 + 3.0 * k as f32),
+                    Color32::from_gray((f32::from(bg) * 100.0 / 130.0).round() as u8),
+                );
+                let near = dots.iter().any(|(p, c)| {
+                    *p == want.0 && (i16::from(c.r()) - i16::from(want.1.r())).abs() <= 1
+                });
+                assert!(near, "missing dot {want:?} in {dots:?}");
+            }
         }
     }
 
