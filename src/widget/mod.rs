@@ -18,6 +18,7 @@ pub mod detached;
 pub mod dock;
 pub mod fit_widget;
 pub mod form;
+pub mod fusion_slider;
 pub mod high_level;
 pub mod histogram_colorbar;
 pub(crate) mod icons;
