@@ -4392,7 +4392,7 @@ impl PlotWidget {
                 .position(|&h| h == handle)
                 .and_then(|index| plot.markers.get(index).cloned());
             if let Some(marker) = moved {
-                self.backend.update_marker(handle, marker);
+                self.edit_marker(handle, |m| *m = marker);
                 let cursor = response.marker_cursor;
                 self.events.push(PlotEvent::MarkerMoved {
                     handle,
@@ -6756,15 +6756,8 @@ impl PlotWidget {
     /// the constrained coordinate exactly as an on-screen drag would. The marker
     /// moves whether or not it is draggable, as in silx.
     pub fn set_marker_position(&mut self, handle: ItemHandle, x: f64, y: f64) -> bool {
-        let Some(mut marker) = self.backend.marker(handle).cloned() else {
+        if !self.edit_marker(handle, |m| m.set_position(x, y)) {
             return false;
-        };
-        let before = marker.position();
-        marker.set_position(x, y);
-        let moved = marker.position() != before;
-        self.backend.update_marker(handle, marker);
-        if moved {
-            self.emit_item_changes(handle, [ItemChangedType::Position]);
         }
         self.events.push(PlotEvent::MarkerMoved {
             handle,
@@ -21353,6 +21346,9 @@ fn curve_changes(old: &CurveData, new: &CurveData) -> Vec<ItemChangedType> {
 /// The properties that differ between two states of a marker.
 fn marker_changes(old: &Marker, new: &Marker) -> Vec<ItemChangedType> {
     let mut out = Vec::new();
+    if old.position() != new.position() {
+        out.push(ItemChangedType::Position);
+    }
     if old.text != new.text {
         out.push(ItemChangedType::Text);
     }
