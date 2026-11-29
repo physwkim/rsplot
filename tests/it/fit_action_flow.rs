@@ -1,8 +1,8 @@
 //! FitAction plot flow (R2-8): the fit target seeds its range from the
 //! plot's visible X window (silx `FitAction` triggered:
 //! `self._setXRange(*plot.getXAxis().getLimits())`, actions/fit.py:249) and
-//! the fit result overlays the SOURCE plot as a `Fit <legend>` curve, hidden
-//! while no result exists (`handle_signal`, actions/fit.py:429-451).
+//! a finished fit overlays the SOURCE plot as a `Fit <legend>` curve, hidden
+//! while one runs or after it fails (`handle_signal`, actions/fit.py:429-451).
 //!
 //! Needs a GPU (real or software); mirrors `tests/it/limits_history_lifecycle.rs`.
 
@@ -46,42 +46,91 @@ fn fit_target_seeds_range_from_visible_x_window() {
 }
 
 #[test]
-fn fit_overlay_appears_updates_in_place_and_hides_without_result() {
+fn fit_overlay_follows_the_fit_events() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let (mut plot, handle) = zoomed_line_plot(&rs);
     let mut fit = FitWidget::new(1);
-    fit.set_selected_choice(rsplot::FitModelChoice::Polynomial2);
 
-    // No fit yet → no overlay is created (silx adds the curve only on
-    // FitFinished).
     assert!(plot.set_fit_target(&mut fit, handle));
-    assert_eq!(plot.sync_fit_overlay(&fit, handle), None);
-
-    // A successful fit adds `Fit <legend>` on the SOURCE plot, visible.
+    assert_eq!(plot.sync_fit_overlay(&mut fit, handle), None);
+    // silx `FitManager.fit` emits no signal, so nothing is drawn.
+    fit.set_selected_choice(rsplot::FitModelChoice::Polynomial2);
     fit.perform_fit_choice();
+    assert_eq!(plot.sync_fit_overlay(&mut fit, handle), None);
+
+    // FitFinished adds `Fit <legend>` on the SOURCE plot, visible.
+    fit.start_fit();
     let overlay = plot
-        .sync_fit_overlay(&fit, handle)
+        .sync_fit_overlay(&mut fit, handle)
         .expect("overlay after FitFinished");
     assert_eq!(plot.item_legend(overlay), Some("Fit <line>"));
     assert!(plot.is_item_visible(overlay));
     assert_ne!(overlay, handle);
 
-    // A re-fit updates the same overlay handle in place (silx
-    // `fit_curve.setData`), no duplicate curve.
-    fit.perform_fit_choice();
-    assert_eq!(plot.sync_fit_overlay(&fit, handle), Some(overlay));
+    // A re-fit updates the same curve (silx `fit_curve.setData`).
+    fit.start_fit();
+    assert_eq!(plot.sync_fit_overlay(&mut fit, handle), Some(overlay));
 
-    // New data clears the fit result → the overlay is HIDDEN, not removed
-    // (silx FitStarted/FitFailed → setVisible(False)).
+    // silx leaves the curve alone on new data and on an estimate.
     assert!(plot.set_fit_target(&mut fit, handle));
-    assert_eq!(plot.sync_fit_overlay(&fit, handle), Some(overlay));
-    assert!(!plot.is_item_visible(overlay), "hidden while no result");
+    assert_eq!(plot.sync_fit_overlay(&mut fit, handle), Some(overlay));
+    assert!(plot.is_item_visible(overlay), "kept through new data");
+    fit.estimate();
+    assert_eq!(plot.sync_fit_overlay(&mut fit, handle), Some(overlay));
+    assert!(plot.is_item_visible(overlay), "kept through an estimate");
+
+    // FitStarted then FitFailed hide it.
+    fit.set_initial_params(None);
+    fit.start_fit();
+    assert!(fit.fit_curve().is_none(), "no table: the fit fails");
+    assert_eq!(plot.sync_fit_overlay(&mut fit, handle), Some(overlay));
+    assert!(!plot.is_item_visible(overlay), "hidden after a failed fit");
 
     // And a following successful fit re-shows the same curve.
-    fit.perform_fit_choice();
-    assert_eq!(plot.sync_fit_overlay(&fit, handle), Some(overlay));
+    fit.estimate();
+    fit.start_fit();
+    assert_eq!(plot.sync_fit_overlay(&mut fit, handle), Some(overlay));
     assert!(plot.is_item_visible(overlay));
+}
+
+/// The `Plot1D` fit window: a run draws the curve, and new data in the window
+/// keeps it until the next fit starts.
+#[test]
+fn plot1d_keeps_the_fit_curve_through_new_data() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let (plot, handle) = zoomed_line_plot(&rs);
+    let plot = std::rc::Rc::new(std::cell::RefCell::new(plot));
+    plot.borrow_mut().set_active_curve(Some(handle));
+    plot.borrow_mut().set_fit_open(true);
+    let ui_plot = plot.clone();
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(rsplot::egui::vec2(900.0, 900.0))
+        .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            ui_plot.borrow_mut().show_with_toolbar(ui);
+        });
+    h.step();
+    {
+        let mut p = plot.borrow_mut();
+        let fit = p.fit_widget_mut();
+        fit.set_selected_choice(rsplot::FitModelChoice::Polynomial2);
+        fit.estimate();
+        fit.start_fit();
+    }
+    h.step();
+    let overlay = plot
+        .borrow()
+        .curve_by_legend("Fit <line>")
+        .expect("fit curve");
+    assert!(plot.borrow().is_item_visible(overlay));
+
+    let x: Vec<f64> = (0..10).map(f64::from).collect();
+    plot.borrow_mut().fit_widget_mut().set_data(&x, &x);
+    h.step();
+    h.step();
+    assert!(plot.borrow().is_item_visible(overlay));
 }
 
 /// The `ref1.py` curve (silx FitManager reference): a Gaussian (height 20,

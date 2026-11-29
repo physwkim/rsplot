@@ -8267,26 +8267,28 @@ impl PlotWidget {
             .is_some_and(|handle| self.set_fit_target(fit, handle))
     }
 
-    /// Mirror the fit result onto this plot as a `Fit <legend>` overlay curve
-    /// — the plot half of silx's FitAction `handle_signal`
-    /// (actions/fit.py:429-451): a successful fit adds or updates a curve
-    /// named after the fitted item (no zoom reset, silx `resetzoom=False`),
-    /// on the source item's Y axis (silx re-applies `setYAxis` on every fit);
-    /// while the widget has no fit result (not run yet, new data, or a failed
-    /// fit) an existing overlay is hidden, matching silx's
-    /// `FitStarted`/`FitFailed` → `setVisible(False)`. Call each frame (or
-    /// after [`FitWidget::perform_fit_choice`]) with the fitted item's handle.
-    /// Returns the overlay's handle when one exists. The overlay is red — the
-    /// fit-curve colour used throughout rsplot's [`FitWidget`] (silx lets the
-    /// default palette pick the next colour; rsplot has no palette cycle).
+    /// Apply the fit window's pending events to this plot's `Fit <legend>`
+    /// curve, taking them from [`FitWidget::drain_events`] — silx
+    /// `FitAction.handle_signal` (actions/fit.py:429-451): `FitStarted` and
+    /// `FitFailed` hide the curve, `FitFinished` adds or updates it (no zoom
+    /// reset) on the source item's Y axis. Nothing else changes it, so it
+    /// stays through new data and an estimate, and
+    /// [`FitWidget::perform_fit_choice`], which emits no event, draws none.
+    /// Call each frame with the fitted item's handle. Returns the curve's
+    /// handle when one exists. The curve is red — the fit-curve colour used
+    /// throughout rsplot's [`FitWidget`] (silx lets the default palette pick
+    /// the next colour; rsplot has no palette cycle).
     ///
     /// [`FitWidget`]: crate::FitWidget
+    /// [`FitWidget::drain_events`]: crate::FitWidget::drain_events
     /// [`FitWidget::perform_fit_choice`]: crate::FitWidget::perform_fit_choice
     pub fn sync_fit_overlay(
         &mut self,
-        fit: &crate::widget::fit_widget::FitWidget,
+        fit: &mut crate::widget::fit_widget::FitWidget,
         source: ItemHandle,
     ) -> Option<ItemHandle> {
+        use crate::widget::fit_widget::FitWidgetEvent as Event;
+        let events = fit.drain_events();
         let record = self.item_record(source)?;
         let legend = format!("Fit <{}>", record.legend.clone());
         // The source's Y axis (silx curveParams["yaxis"], fit.py:369-375).
@@ -8294,40 +8296,47 @@ impl PlotWidget {
             Some(ItemStats::Curve(stats)) => stats.y_axis,
             _ => YAxis::Left,
         };
-        let existing = self.curve_by_legend(&legend);
-        match fit.fit_curve() {
-            Some((x, y)) => {
-                let handle = match existing {
-                    Some(handle) => {
-                        let curve = CurveData::new(x.to_vec(), y.to_vec(), Color32::RED);
-                        self.update_curve_data(handle, &curve);
-                        self.set_item_visible(handle, true);
-                        handle
+        let mut overlay = self.curve_by_legend(&legend);
+        for event in events {
+            match event {
+                Event::FitStarted | Event::FitFailed => {
+                    if let Some(handle) = overlay {
+                        self.set_item_visible(handle, false);
                     }
-                    None => {
-                        let handle = self.add_curve_with_legend(x, y, Color32::RED, legend);
-                        // The overlay carries the plot's axis labels (silx
-                        // curveParams xlabel/ylabel, fit.py:371-375) so
-                        // activating it keeps the source's labels.
-                        let x_label = self.graph_x_label().map(ToOwned::to_owned);
-                        let y_label = self.graph_y_label(y_axis).map(ToOwned::to_owned);
-                        if let Some(rec) = self.item_record_mut(handle) {
-                            rec.x_label = x_label;
-                            rec.y_label = y_label;
-                        }
-                        handle
-                    }
-                };
-                self.set_curve_y_axis(handle, y_axis);
-                Some(handle)
-            }
-            None => {
-                if let Some(handle) = existing {
-                    self.set_item_visible(handle, false);
                 }
-                existing
+                Event::FitFinished => {
+                    let Some((x, y)) = fit.fit_curve() else {
+                        continue;
+                    };
+                    let handle = match overlay {
+                        Some(handle) => {
+                            let curve = CurveData::new(x.to_vec(), y.to_vec(), Color32::RED);
+                            self.update_curve_data(handle, &curve);
+                            self.set_item_visible(handle, true);
+                            handle
+                        }
+                        None => {
+                            let handle =
+                                self.add_curve_with_legend(x, y, Color32::RED, legend.clone());
+                            // The overlay carries the plot's axis labels (silx
+                            // curveParams xlabel/ylabel, fit.py:371-375) so
+                            // activating it keeps the source's labels.
+                            let x_label = self.graph_x_label().map(ToOwned::to_owned);
+                            let y_label = self.graph_y_label(y_axis).map(ToOwned::to_owned);
+                            if let Some(rec) = self.item_record_mut(handle) {
+                                rec.x_label = x_label;
+                                rec.y_label = y_label;
+                            }
+                            handle
+                        }
+                    };
+                    self.set_curve_y_axis(handle, y_axis);
+                    overlay = Some(handle);
+                }
+                Event::EstimateStarted | Event::EstimateFinished | Event::EstimateFailed => {}
             }
         }
+        overlay
     }
 
     /// Feed the active item's retained data into a [`StatsWidget`](crate::StatsWidget) and render
@@ -12785,7 +12794,15 @@ impl Plot1D {
         }
     }
 
-    /// Mirror the fit result on the plot, and keep the open fit on the active
+    /// silx `FitAction.handle_signal`: the fit window's events act on the
+    /// `Fit <legend>` curve of the item fitted when they were emitted.
+    fn apply_fit_events(&mut self) {
+        if let Some(item) = self.fit_item {
+            self.inner.sync_fit_overlay(&mut self.fit, item);
+        }
+    }
+
+    /// Keep the open fit on the active
     /// curve and the visible X window when the silx `FitAction` options
     /// `setFittedItemUpdatedFromActiveCurve` / `setXRangeUpdatedOnZoom` are on.
     fn sync_fit(&mut self) {
@@ -12805,14 +12822,11 @@ impl Plot1D {
             if !self.x_range_updated_on_zoom {
                 self.fit.set_fit_range(range);
             }
-        } else if let Some(item) = self.fit_item {
-            if self.x_range_updated_on_zoom {
-                let limits = self.inner.x_limits();
-                if self.fit.fit_range() != Some(limits) {
-                    self.fit.set_fit_range(Some(limits));
-                }
+        } else if self.fit_item.is_some() && self.x_range_updated_on_zoom {
+            let limits = self.inner.x_limits();
+            if self.fit.fit_range() != Some(limits) {
+                self.fit.set_fit_range(Some(limits));
             }
-            self.inner.sync_fit_overlay(&self.fit, item);
         }
         self.refresh_fit_title();
     }
@@ -12869,9 +12883,12 @@ impl Plot1D {
                 self.legends_open = false;
             }
         }
+        // Events of runs made in code, before the fitted item can change.
+        self.apply_fit_events();
         if self.fit.is_open() {
             self.sync_fit();
             self.fit.show(ui.ctx());
+            self.apply_fit_events();
         }
         if self.fit_picker.is_some() {
             self.show_fit_picker(ui.ctx());

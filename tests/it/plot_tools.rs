@@ -273,7 +273,8 @@ fn plot1d_fit_button_opens_the_fit_on_the_active_curve_and_overlays_the_result()
     p.borrow_mut()
         .fit_widget_mut()
         .set_selected_choice(rsplot::FitModelChoice::Polynomial2);
-    p.borrow_mut().fit_widget_mut().perform_fit_choice();
+    p.borrow_mut().fit_widget_mut().estimate();
+    p.borrow_mut().fit_widget_mut().start_fit();
     h.run();
     assert!(p.borrow().curve_by_legend("Fit <line>").is_some());
 }
