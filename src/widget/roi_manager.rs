@@ -55,6 +55,11 @@ pub const CREATE_ROI_KINDS: [RoiDrawKind; 12] = [
 
 /// Icon size of the creation `QToolBar` (`setIconSize(QSize(16, 16))`).
 const TOOLBAR_ICON_PX: f32 = icons::FRAMED_ICON_PX;
+/// `icons::icon_button_sized`'s `QToolButton` at [`TOOLBAR_ICON_PX`].
+const TOOL_BUTTON_HINT: egui::Vec2 = egui::vec2(
+    TOOLBAR_ICON_PX + icons::BUTTON_PAD.x,
+    TOOLBAR_ICON_PX + icons::BUTTON_PAD.y,
+);
 /// `QToolBarLayout` margins: Fusion `PM_ToolBarItemMargin` plus
 /// `PM_ToolBarFrameWidth`.
 const TOOLBAR_MARGIN: i8 = 2 + 2;
@@ -126,10 +131,8 @@ impl RoiManagerWidget {
     /// toolbar while it is empty, the table) stacked `LAYOUT_SPACING` apart,
     /// as wide as the widest, inside `LAYOUT_MARGIN`.
     pub fn size_hint(&self) -> egui::Vec2 {
-        // `icons::icon_button_sized`'s `QToolButton`.
-        let button = egui::Vec2::splat(TOOLBAR_ICON_PX) + icons::BUTTON_PAD;
         let items = [
-            tool_bar_hint(&vec![button; self.create_actions().len()]),
+            tool_bar_hint(&vec![TOOL_BUTTON_HINT; self.create_actions().len()]),
             tool_bar_hint(&[]),
             RegionOfInterestTableWidget::SIZE_HINT,
         ];
@@ -389,6 +392,8 @@ const HEADER_MARGIN: f32 = 2.0;
 /// `PM_HeaderDefaultSectionSizeVertical`: a row's section, its cell and the
 /// grid line on its last pixel.
 const ROW_SECTION: f32 = 30.0;
+/// The margins of the `QHBoxLayout` in silx's delete cell widget.
+const DELETE_CELL_MARGIN: f32 = 2.0;
 /// `OS/2` `fsSelection` bit: the face's line metrics are its typo metrics.
 const USE_TYPO_METRICS: u16 = 1 << 7;
 
@@ -474,6 +479,23 @@ fn row_cell<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
         },
     )
     .inner
+}
+
+/// Where silx's delete cell widget puts its button for the cell at `cell`
+/// (`gap` the cell gap): the widget fills the section less its grid lines,
+/// and its `QHBoxLayout` centres the button between two stretches, the first
+/// taking the odd pixel, while `QWidgetItem` centres it vertically rounding
+/// down.
+fn delete_button_rect(cell: egui::Pos2, gap: f32) -> egui::Rect {
+    let section = egui::pos2((cell.x - gap / 2.0).floor(), cell.y);
+    let widget = egui::vec2(RegionOfInterestTableWidget::BUTTON_SECTION, ROW_SECTION)
+        - egui::Vec2::splat(GRID_LINE_WIDTH);
+    let free = widget - egui::Vec2::splat(2.0 * DELETE_CELL_MARGIN) - TOOL_BUTTON_HINT;
+    let offset = egui::vec2((free.x / 2.0).round(), (free.y / 2.0).floor());
+    egui::Rect::from_min_size(
+        section + egui::Vec2::splat(DELETE_CELL_MARGIN) + offset,
+        TOOL_BUTTON_HINT,
+    )
 }
 
 /// A header section's text in a cell `width` wide, clipped at the section
@@ -766,13 +788,17 @@ impl RegionOfInterestTableWidget {
                                     });
                                 }
                                 let remove = row_cell(ui, |ui| {
-                                    icons::framed_icon_button(
-                                        ui,
-                                        "remove",
-                                        false,
-                                        true,
-                                        "Remove this ROI",
-                                    )
+                                    let at = delete_button_rect(ui.max_rect().min, gap.x);
+                                    ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
+                                        icons::framed_icon_button(
+                                            ui,
+                                            "remove",
+                                            false,
+                                            true,
+                                            "Remove this ROI",
+                                        )
+                                    })
+                                    .inner
                                 });
                                 if remove.clicked() {
                                     edits.push(RoiTableEdit::Delete { index });
@@ -2117,7 +2143,9 @@ mod tests {
     /// The `QHeaderView` section is the host font's `QFontMetrics` height
     /// between two `PM_HeaderMargin`s, its bottom line on its last pixel; each
     /// row below is a `PM_HeaderDefaultSectionSizeVertical` section with the
-    /// grid line on its last pixel and the delete button centred in its cell.
+    /// grid line on its last pixel and the delete button where silx's cell
+    /// widget puts it, 7 px into its section and 3 px below the row's top
+    /// (Qt's dock: section 277, row 91, button at (284, 94)).
     #[test]
     fn table_header_and_rows_are_qt_sections_in_the_host_font() {
         let mut header_heights = Vec::new();
@@ -2203,12 +2231,38 @@ mod tests {
                 .collect();
             buttons.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
             assert_eq!(buttons.len(), 2, "{font:?}");
-            for (button, start) in buttons.iter().zip([rows_start, ends[0]]) {
-                let cell = ROW_SECTION - GRID_LINE_WIDTH;
-                assert_eq!(button.min.y - start, (cell - button.height()) / 2.0);
+            let delete_section = lines(GRID_COLOR)
+                .filter(|p| p[0].x == p[1].x)
+                .map(|p| p[0].x + GRID_LINE_WIDTH / 2.0)
+                .fold(f32::MIN, f32::max);
+            for (gradient, start) in buttons.iter().zip([rows_start, ends[0]]) {
+                // The gradient fills the button inside its 1 px outline.
+                let button = gradient.expand(1.0);
+                assert_eq!(button.size(), TOOL_BUTTON_HINT, "{font:?}");
+                assert_eq!(
+                    button.min - egui::pos2(delete_section, start),
+                    egui::vec2(7.0, 3.0),
+                    "{font:?}"
+                );
             }
         }
         assert_ne!(header_heights[0], header_heights[1], "{header_heights:?}");
+    }
+
+    #[test]
+    fn delete_button_removes_its_roi() {
+        use egui_kittest::kittest::Queryable;
+        let mut plot = test_plot();
+        plot.add_roi(rect_roi());
+        let app = std::rc::Rc::new(std::cell::RefCell::new(plot));
+        let app_ui = app.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(420.0, 200.0))
+            .build_ui(move |ui| RegionOfInterestTableWidget::ui(ui, &mut app_ui.borrow_mut()));
+        h.run();
+        h.get_by_label("Remove this ROI").click();
+        h.run();
+        assert_eq!(app.borrow().rois().len(), 0);
     }
 
     /// `QTableView` draws its grid in the viewport, under the header: the
