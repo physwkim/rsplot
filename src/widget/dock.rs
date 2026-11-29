@@ -49,12 +49,12 @@ pub struct DockResponse {
 /// margins.
 ///
 /// ```no_run
-/// # use rsplot::{Plot2D, widget::dock::dock_widget, widget::roi_manager::RoiManagerWidget};
-/// # fn host(ui: &mut rsplot::egui::Ui, plot: &mut Plot2D, rois: &mut RoiManagerWidget, open: &mut bool) {
+/// # use rsplot::{Plot2D, widget::dock::dock_widget};
+/// # fn host(ui: &mut rsplot::egui::Ui, plot: &mut Plot2D, open: &mut bool) {
 /// if *open {
 ///     let id = rsplot::egui::Id::new("roi_dock");
-///     let hint = rsplot::egui::vec2(325.0, 289.0);
-///     let response = dock_widget(ui, id, "ROI", None, hint, |ui| rois.ui(ui, plot));
+///     let hint = plot.roi_manager().size_hint();
+///     let response = dock_widget(ui, id, "ROI", None, hint, |ui| plot.show_roi_manager(ui));
 ///     *open = !response.close_clicked;
 /// }
 /// # }

@@ -10777,6 +10777,13 @@ impl PlotWidget {
         self.roi_manager = std::mem::take(&mut self.roi_manager).with_single_shot(single_shot);
     }
 
+    /// The ROI manager this plot owns (what [`Self::show_roi_manager`] draws):
+    /// a host docking it asks its
+    /// [`size_hint`](crate::widget::roi_manager::RoiManagerWidget::size_hint).
+    pub fn roi_manager(&self) -> &crate::widget::roi_manager::RoiManagerWidget {
+        &self.roi_manager
+    }
+
     /// Show a compact ROI manager panel in silx's dock order: the
     /// `CreateRoiModeAction` toolbar, a `RoiModeSelectorAction` for the current
     /// ROI, the
