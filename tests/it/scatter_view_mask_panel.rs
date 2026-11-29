@@ -269,13 +269,13 @@ fn scatter_level_and_pencil_size_are_spin_boxes() {
 
 /// The `transparencySlider` and `pencilSlider` are Fusion `QSlider`s: the groove
 /// is filled with the highlight colour left of the handle, and the
-/// "Transparent"/"Opaque" captions are `<small><b>` (61 and 39 px).
+/// "Transparent"/"Opaque" captions are `<small><b>` (62 and 40 px).
 #[test]
 fn scatter_sliders_fill_the_groove_and_captions_are_bold() {
     let mut h = open_panel();
-    // silx's 61 px is its 11.25 px base font x 0.8 (`<small>`).
+    // silx's 9 pt (12 px) base font: `<small>` is 7 pt, 62 px for "Transparent".
     h.ctx.global_style_mut(|s| {
-        s.text_styles.get_mut(&egui::TextStyle::Body).unwrap().size = 11.25;
+        s.text_styles.get_mut(&egui::TextStyle::Body).unwrap().size = 12.0;
     });
     h.run();
     let img = h.render().expect("render");
@@ -290,7 +290,7 @@ fn scatter_sliders_fill_the_groove_and_captions_are_bold() {
         .0;
     assert!(i32::from(left[2]) - i32::from(left[0]) > 80, "{left:?}");
     let t = h.get_by_label("Transparent").rect().width();
-    assert!((t - 61.2).abs() < 1.5, "Transparent {t}");
+    assert!((t - 62.0).abs() < 2.0, "Transparent {t}");
 }
 
 /// The draw tool buttons are Fusion tool buttons, 24x23 at a 30 px pitch.

@@ -115,6 +115,7 @@ mod plot2d_toolbar_row;
 mod plot_default_data_background;
 mod plot_default_view_state;
 mod plot_position_bar;
+mod plot_roi_manager_hint;
 mod plot_single_colours;
 mod plot_tools;
 mod point_marker_size_render;
