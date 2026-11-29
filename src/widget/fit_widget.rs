@@ -180,8 +180,8 @@ struct ActionClicks {
 }
 
 /// silx `ParametersTab` (a `QTabWidget` under Fusion, measured over window
-/// 239): the selected tab `title` is a 28 px box on the top-left of a pane
-/// that holds `add`'s contents. Both are outlined at `darker(140)` (171); the
+/// 239): the selected tab `title` is a box on the top-left of a pane that
+/// holds `add`'s contents. Both are outlined at `darker(140)` (171); the
 /// tab's fill runs 255 to 251, the pane has a 251 line inside its outline and
 /// a 225 shadow row under it.
 fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
@@ -194,10 +194,14 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
         qt_font_metrics::text_font(ui.ctx(), &font),
         ui.visuals().text_color(),
     );
+    // `QTabBar::tabSizeHint` (`qtabbar.cpp:1640`) is the font height plus
+    // `PM_TabBarTabVSpace` (`qfusionstyle.cpp:2618`); the last of those rows
+    // lies under the pane.
+    let height = qt_font_metrics::height(ui.ctx(), &font) + 11.0;
     let spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 0.0;
     let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(label + 24.0, 28.0), egui::Sense::click());
+        ui.allocate_exact_size(egui::vec2(label + 24.0, height), egui::Sense::click());
     // The pane's outline starts on the tab's base row.
     ui.add_space(-1.0);
     ui.spacing_mut().item_spacing.y = spacing;
@@ -3273,6 +3277,27 @@ mod tests {
         assert_eq!(lines, [199; 3]);
     }
 
+    /// `QTabBar::tabSizeHint` (`qtabbar.cpp:1640`): a tab is its font height
+    /// plus `PM_TabBarTabVSpace` 12 high; the pane takes its last row.
+    #[test]
+    fn the_fit_tab_height_follows_the_font() {
+        use egui_kittest::kittest::Queryable;
+        for px in [9.0_f32, 12.0, 19.0] {
+            let height = std::rc::Rc::new(std::cell::Cell::new(0.0));
+            let seen = height.clone();
+            let h = row_harness(move |ui| {
+                ui.style_mut()
+                    .text_styles
+                    .insert(egui::TextStyle::Button, egui::FontId::proportional(px));
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                seen.set(qt_font_metrics::height(ui.ctx(), &font));
+                parameters_tab(ui, "Fit", |ui| ui.add_space(20.0));
+            });
+            let tab = h.get_by_label("Fit").rect();
+            assert_eq!(tab.height(), height.get() + 11.0, "{px} px");
+        }
+    }
+
     /// silx's `FitConfigWidget` grid spaces its rows 6 px (Fusion layout
     /// spacing): the Function and Background labels are 31 px apart.
     #[test]
@@ -3584,7 +3609,7 @@ mod tests {
         )));
     }
 
-    /// silx's "Fit" tab under Fusion: 28 px high, outlined at `darker(140)`
+    /// silx's "Fit" tab under Fusion is outlined at `darker(140)`
     /// (171 over the 239 window) like the pane under it.
     #[test]
     fn the_fit_tab_and_pane_use_the_fusion_outline() {
@@ -3597,7 +3622,10 @@ mod tests {
             ..Default::default()
         };
         ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        let mut height = 0.0;
         let mut out = ctx.run_ui(input, |ui| {
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            height = qt_font_metrics::height(ui.ctx(), &font) + 11.0;
             parameters_tab(ui, "Fit", |ui| {
                 ui.label("x");
             });
@@ -3612,7 +3640,10 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(outlined.iter().any(|r| r.height() == 28.0), "{outlined:?}");
+        assert!(
+            outlined.iter().any(|r| r.height() == height),
+            "{outlined:?}"
+        );
         assert!(outlined.iter().any(|r| r.width() > 100.0), "{outlined:?}");
     }
 
@@ -3648,7 +3679,10 @@ mod tests {
         };
         let mut width = 0.0;
         for _ in 0..2 {
+            let mut height = 0.0;
             let mut out = ctx.run_ui(input.clone(), |ui| {
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                height = qt_font_metrics::height(ui.ctx(), &font) + 11.0;
                 parameters_tab(ui, "Fit", |ui| {
                     ui.label("x");
                 });
@@ -3660,7 +3694,7 @@ mod tests {
                 .iter()
                 .filter_map(|c| match &c.shape {
                     egui::Shape::Rect(r)
-                        if r.stroke.color == outline && r.rect.height() == 28.0 =>
+                        if r.stroke.color == outline && r.rect.height() == height =>
                     {
                         Some(r.rect.width())
                     }
