@@ -2011,26 +2011,98 @@ fn draw_styled_line(
     let (path, width) =
         gl_line_raster(&path, points_to_px(width), painter.ctx().pixels_per_point());
     let stroke = Stroke::new(width, color);
-    match line_style.painter_dashes(width) {
+    let ppp = painter.ctx().pixels_per_point();
+    match line_style.dash_lengths(width) {
         None => add_segments(painter, &path, stroke),
-        Some((dashes, gaps, offset)) => {
+        Some((offset, pattern)) => {
             if let Some(gc) = gap_color {
                 add_segments(painter, &path, Stroke::new(width, gc));
             }
-            for shape in egui::Shape::dashed_line_with_offset(&path, stroke, &dashes, &gaps, offset)
-            {
-                match shape {
-                    egui::Shape::Path(p) => add_segments(painter, &p.points, stroke),
-                    egui::Shape::LineSegment { points, .. } => {
-                        add_segments(painter, &points, stroke);
-                    }
-                    other => {
-                        painter.add(other);
-                    }
+            for [a, b] in gl_dash_spans(&path, pattern, offset, ppp) {
+                if a.x == b.x || a.y == b.y {
+                    // A filled box: egui feathers the end of a stroked path half a
+                    // pixel outward, the shader's discard leaves it hard.
+                    let h = vec2(
+                        0.5 * width * f32::from(a.x == b.x),
+                        0.5 * width * f32::from(a.y == b.y),
+                    );
+                    let (lo, hi) = (a.min(b) - h, a.max(b) + h);
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![lo, pos2(hi.x, lo.y), hi, pos2(lo.x, hi.y)],
+                        color,
+                        Stroke::NONE,
+                    ));
+                } else {
+                    painter.add(egui::Shape::line(vec![a, b], stroke));
                 }
             }
         }
     }
+}
+
+/// The visible spans of a dashed GL line, as `[start, end]` pairs in logical
+/// px. `pattern` is `[on, off, on, off]` and `offset` the dash offset, both in
+/// logical px. The distance runs on from one edge to the next from the first
+/// vertex (`distancesFromArrays`, GLPlotCurve.py:136) and the fragment shader
+/// discards a fragment whose pixel centre is in a gap (GLPlotCurve.py:337-345),
+/// so on an axis-aligned edge a span covers exactly the pixels whose centre
+/// lies in a dash: its ends sit on pixel boundaries.
+fn gl_dash_spans(path: &[Pos2], pattern: [f32; 4], offset: f32, ppp: f32) -> Vec<[Pos2; 2]> {
+    let period: f32 = pattern.iter().sum();
+    let dashes = [
+        (0.0, pattern[0]),
+        (
+            pattern[0] + pattern[1],
+            pattern[0] + pattern[1] + pattern[2],
+        ),
+    ];
+    let mut spans = Vec::new();
+    let mut dist = offset;
+    for edge in path.windows(2) {
+        let (a, b) = (edge[0], edge[1]);
+        let length = (b - a).length();
+        if length == 0.0 {
+            continue;
+        }
+        let dir = (b - a) / length;
+        let axis_aligned = dir.x == 0.0 || dir.y == 0.0;
+        // Distance along the edge at which the pattern period containing its start begins.
+        let first = -dist.rem_euclid(period);
+        let mut base = first;
+        while base < length {
+            for (on0, on1) in dashes {
+                let (t0, t1) = ((base + on0).max(0.0), (base + on1).min(length));
+                if t1 <= t0 {
+                    continue;
+                }
+                let (mut p, mut q) = (a + dir * t0, a + dir * t1);
+                if axis_aligned {
+                    // Whole pixels along the edge axis: centres in `[t0, t1)`.
+                    let (axis, lo, hi) = if dir.x == 0.0 {
+                        (1, p.y, q.y)
+                    } else {
+                        (0, p.x, q.x)
+                    };
+                    let (lo, hi) = (lo.min(hi) * ppp, lo.max(hi) * ppp);
+                    let (k0, k1) = ((lo - 0.5).ceil() / ppp, (hi - 0.5).ceil() / ppp);
+                    if k1 <= k0 {
+                        continue;
+                    }
+                    let forward = if axis == 0 { dir.x > 0.0 } else { dir.y > 0.0 };
+                    let (s, e) = if forward { (k0, k1) } else { (k1, k0) };
+                    if axis == 0 {
+                        (p.x, q.x) = (s, e);
+                    } else {
+                        (p.y, q.y) = (s, e);
+                    }
+                }
+                spans.push([p, q]);
+            }
+            base += period;
+        }
+        dist += length;
+    }
+    spans
 }
 
 /// Add `path` as one line segment per edge: GL rasterises each segment of a
@@ -2942,13 +3014,52 @@ mod tests {
             });
             assert!(!out.shapes.is_empty());
             for s in &out.shapes {
-                assert!(
-                    matches!(&s.shape, egui::Shape::Path(p) if p.points.len() == 2),
-                    "{style:?}: {:?}",
-                    s.shape
-                );
+                let egui::Shape::Path(p) = &s.shape else {
+                    panic!("{style:?}: {:?}", s.shape);
+                };
+                if p.fill == Color32::TRANSPARENT {
+                    assert_eq!(p.points.len(), 2, "{style:?}");
+                } else {
+                    // An axis-aligned dash: a box on one of the two edges.
+                    let r = Rect::from_points(&p.points);
+                    assert!(r.width().min(r.height()) < 2.0, "{r:?}");
+                }
             }
         }
+    }
+
+    /// The dash shader tests each fragment's pixel centre and discards it, so
+    /// a dash on an axis-aligned edge starts and ends on pixel boundaries
+    /// (GLPlotCurve.py:337-345). A 1 pt "--" line at 101.6 dpi from x = 137:
+    /// dash 5.22 px covers centres 137.5..141.5, the next dash begins at 7.48
+    /// and takes the centre at 144.5.
+    #[test]
+    fn a_dashed_edge_is_cut_at_pixel_centres() {
+        crate::core::items::set_dots_per_inch(101.6);
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_styled_line(
+                ui.painter(),
+                vec![pos2(137.0, 302.0), pos2(200.0, 302.0)],
+                Color32::WHITE,
+                1.0,
+                &LineStyle::Dashed,
+                None,
+            );
+        });
+        crate::core::items::set_dots_per_inch(96.0);
+        let spans: Vec<(f32, f32)> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Path(p) => Some((p.points[0].x, p.points[1].x)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            &spans[..3],
+            &[(137.0, 142.0), (144.0, 150.0), (152.0, 157.0)]
+        );
     }
 
     #[test]
@@ -2979,16 +3090,16 @@ mod tests {
             .shapes
             .iter()
             .filter_map(|s| match &s.shape {
-                egui::Shape::LineSegment { points, stroke } => {
-                    Some((points[1].x - points[0].x, stroke.width))
+                egui::Shape::Path(p) => {
+                    Some((p.points[1].x - p.points[0].x, p.points[2].y - p.points[1].y))
                 }
-                egui::Shape::Path(p) => Some((p.points[1].x - p.points[0].x, p.stroke.width)),
                 _ => None,
             })
             .collect();
-        let w = 101.6 / 72.0;
-        assert!((widths[0].0 - 3.7 * w).abs() < 1e-3, "{widths:?}");
-        assert!((widths[0].1 - w).abs() < 1e-3, "{widths:?}");
+        // 3.7 * 1.411 = 5.22 px, cut at the pixel centres to 5 px; the stroke
+        // keeps the unrounded GL width.
+        assert_eq!(widths[0].0, 5.0, "{widths:?}");
+        assert!((widths[0].1 - 101.6 / 72.0).abs() < 1e-3, "{widths:?}");
     }
 
     /// A highlighted ROI is drawn at 2 pt (silx `_roi_base.py:251`).
