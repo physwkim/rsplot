@@ -585,14 +585,15 @@ pub(crate) fn reset_field(ctx: &egui::Context, id: egui::Id) {
 
 /// What a committed field is in Qt, which decides how its edit ends.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Field {
+pub(crate) enum Field<'a> {
     /// A `QLineEdit`: see [`committed_line_edit`].
     LineEdit,
-    /// An item view's delegate editor: Enter and losing focus commit whenever
-    /// the text or its fixup is Acceptable, edited or not, and close the
-    /// editor, so the cell shows its model again; Escape closes it without a
-    /// commit (qabstractitemdelegate.cpp:488-529).
-    ItemEditor,
+    /// An item view's delegate editor, which opens holding `editor_data`
+    /// (`setEditorData`): Enter and losing focus commit whenever the text or
+    /// its fixup is Acceptable, edited or not, and close the editor, so the
+    /// cell shows its model again; Escape closes it without a commit
+    /// (qabstractitemdelegate.cpp:488-529).
+    ItemEditor { editor_data: &'a str },
 }
 
 /// silx's `FloatEdit` and `FrameBrowser` index field: a [`line_edit_with`]
@@ -626,7 +627,7 @@ fn committed_field<V: LineEditValidator>(
     value: &str,
     validator: &V,
     spec: LineEditSpec,
-    field: Field,
+    field: Field<'_>,
 ) -> (egui::Response, Option<(String, V::Value)>) {
     let ctx = ui.ctx().clone();
     let held = ui.data(|d| d.get_temp::<Editing>(id));
@@ -651,10 +652,17 @@ fn committed_field<V: LineEditValidator>(
     }
     let mut committed = None;
     if response.has_focus() {
+        if held.is_none()
+            && let Field::ItemEditor { editor_data } = field
+            && editing.text != editor_data
+        {
+            editing.text = editor_data.to_owned();
+            ctx.request_discard("the editor opens holding its editor data");
+        }
         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             committed = finished(validator, &editing.text);
         }
-        if committed.is_some() && field == Field::ItemEditor {
+        if committed.is_some() && matches!(field, Field::ItemEditor { .. }) {
             // `_q_commitDataAndCloseEditor`.
             ui.memory_mut(|m| m.surrender_focus(id));
             ui.data_mut(|d| d.remove::<Editing>(id));
@@ -671,7 +679,7 @@ fn committed_field<V: LineEditValidator>(
         ui.data_mut(|d| d.remove::<Editing>(id));
         let commits = match field {
             Field::LineEdit => editing.edited,
-            Field::ItemEditor => !ui.input(|i| i.key_pressed(egui::Key::Escape)),
+            Field::ItemEditor { .. } => !ui.input(|i| i.key_pressed(egui::Key::Escape)),
         };
         if commits {
             committed = finished(validator, &editing.text);
@@ -716,7 +724,7 @@ pub(crate) fn float_edit(
     id: egui::Id,
     value: f64,
     spec: LineEditSpec,
-    field: Field,
+    field: Field<'_>,
 ) -> (egui::Response, Option<f64>) {
     let shown = float_edit_text(value);
     let validator = DoubleValidator::UNBOUNDED;
