@@ -91,6 +91,17 @@ const LINE_WIDTH: f32 = 10.0;
 const BAR_THICKNESS: f32 = 25.0;
 /// Tick label font size in pixels (silx `_TickBar._FONT_SIZE`, a pixel size).
 const TICK_FONT_SIZE: f32 = 10.0;
+/// The host's application font (Qt's default `QFont`, which silx's `QLabel`s
+/// and `_TickBar` use) at `px` pixels; the plot font is DejaVu, the GL
+/// backend's.
+fn app_font(ctx: &egui::Context, px: f32) -> FontId {
+    FontId::new(
+        px,
+        ctx.global_style().text_styles[&egui::TextStyle::Body]
+            .family
+            .clone(),
+    )
+}
 /// Gap between a tick mark and its label, in points.
 const TICK_LABEL_GAP: f32 = 3.0;
 /// Height of each min/max end-label row above and below a vertical bar: silx
@@ -493,7 +504,7 @@ impl ColorBarWidget {
         }
         let length = self.bar_length(bar_rect) as f64;
         let nticks = self.nb_ticks(length);
-        let font = plot_font::font_id(painter.ctx(), TICK_FONT_SIZE);
+        let font = app_font(painter.ctx(), TICK_FONT_SIZE);
         let Some(layout) = self.tick_layout(nticks, &|text: &str| {
             painter
                 .layout_no_wrap(text.to_owned(), font.clone(), fg)
@@ -613,7 +624,7 @@ impl ColorBarWidget {
     /// Draw the formatted `vmin`/`vmax` labels at the bar ends (silx
     /// `ColorScaleBar._updateMinMax`).
     fn paint_end_labels(&self, painter: &egui::Painter, bar_rect: Rect, fg: Color32) {
-        let font = plot_font::font_id(painter.ctx(), plot_font::text_px());
+        let font = app_font(painter.ctx(), plot_font::text_px());
         let Some((min_text, max_text)) = self.end_label_texts() else {
             return;
         };
@@ -657,7 +668,7 @@ impl ColorBarWidget {
     /// Draw the legend text rotated to run along the bar (silx
     /// `_VerticalLegend`: rotated 270° for the vertical layout).
     fn paint_legend(&self, painter: &egui::Painter, area: Rect, fg: Color32) {
-        let font = plot_font::font_id(painter.ctx(), plot_font::text_px());
+        let font = app_font(painter.ctx(), plot_font::text_px());
         let galley = painter.layout_no_wrap(self.legend.clone(), font, fg);
         match self.orientation {
             ColorBarOrientation::Vertical => {
@@ -1038,6 +1049,36 @@ mod tests {
             }
         }
         assert!(ticks > 0 && ends > 0);
+    }
+
+    /// `QLabel` end labels, the `_TickBar` labels (`QFont()` at 10 px) and the
+    /// legend all use the application font, not the plot (DejaVu) font.
+    #[test]
+    fn labels_use_the_application_font() {
+        let w = ColorBarWidget::new(Colormap::viridis(0.0, 1.0)).with_legend("Legend");
+        let column = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(COLORBAR_WIDTH, 300.0));
+        let ctx = egui::Context::default();
+        // The plot font registers on the first pass and is used from the next.
+        let mut out = None;
+        for _ in 0..3 {
+            out = Some(ctx.run_headless(egui::RawInput::default(), |ui| {
+                w.show_column(ui, column);
+            }));
+        }
+        let mut texts = 0;
+        for s in &out.unwrap().shapes {
+            if let egui::Shape::Text(t) = &s.shape {
+                texts += 1;
+                let f = &t.galley.job.sections[0].format.font_id;
+                assert_eq!(
+                    f.family,
+                    egui::FontFamily::Proportional,
+                    "{:?}",
+                    t.galley.text()
+                );
+            }
+        }
+        assert!(texts > 0);
     }
 
     /// Window-relative outline of the gradient when the colorbar fills silx's
