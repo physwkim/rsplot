@@ -1320,19 +1320,10 @@ impl Colormap {
 
     /// Colour every value of `data` (silx `Colormap.applyToData`). Bounds the
     /// colormap leaves open are autoscaled from `reference`, or from `data`
-    /// when there is none. Like silx's CPU `cmap`, a value the normalization
-    /// maps to NaN (negative under Log / Sqrt) takes the NaN colour.
+    /// when there is none.
     pub fn apply_to_data(&self, data: &[f64], reference: Option<&[f64]>) -> Vec<[u8; 4]> {
         let resolved = self.resolve(reference.unwrap_or(data));
-        data.iter()
-            .map(|&v| {
-                if resolved.normalization.transform(v).is_nan() {
-                    resolved.nan_color
-                } else {
-                    resolved.color_at(v)
-                }
-            })
-            .collect()
+        data.iter().map(|&v| resolved.color_at(v)).collect()
     }
 
     /// The autoscale range over `data` under this colormap's own mode,
@@ -1459,13 +1450,15 @@ impl Colormap {
 
     /// Map a data value to its straight-alpha `[r, g, b, a]` color under this
     /// colormap as silx `Colormap.applyToData` does on the CPU, for 2D items
-    /// silx colours before drawing. Only `NaN` yields
-    /// [`nan_color`](Self::nan_color) (silx `_colormap.pyx:362-376`: `nancolor`
-    /// is used solely for `isnan`); `±inf` survive normalization and clamp into
-    /// the LUT ends (`+inf` → top color, `-inf` → bottom). The index is
-    /// `lut_index` (silx's `int(ratio · 256)` binning).
+    /// silx colours before drawing. [`nan_color`](Self::nan_color) is for a
+    /// value whose *normalized* value is NaN (silx `_colormap.pyx:362-376`):
+    /// NaN, and a negative one under Log / Sqrt. The others index the LUT by
+    /// `lut_index`.
     pub fn color_at(&self, v: f64) -> [u8; 4] {
-        if v.is_nan() {
+        // silx `GammaNormalization.apply_double` returns 0 for every value,
+        // NaN included, when vmin == vmax.
+        let flat_gamma = self.normalization == Normalization::Gamma && self.vmin == self.vmax;
+        if !flat_gamma && self.normalization.transform(v).is_nan() {
             return self.nan_color;
         }
         self.lut[self.lut_index(v)]
@@ -3477,6 +3470,35 @@ mod tests {
             g(255),
         ];
         assert_eq!(log.apply_to_data(&d, None), want);
+    }
+
+    /// silx `Colormap("gray", ...).applyToData([nan, -5, -0.0, 0.5, 9, inf, -inf])`,
+    /// red channel, `None` for the NaN colour.
+    #[test]
+    fn color_at_takes_the_nan_color_where_silx_normalizes_to_nan() {
+        let data = [
+            f64::NAN,
+            -5.0,
+            -0.0,
+            0.5,
+            9.0,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        #[rustfmt::skip]
+        let cases = [
+            (Normalization::Log, 1.0, 100.0, [None, None, Some(0), Some(0), Some(122), Some(255), None]),
+            (Normalization::Sqrt, 1.0, 100.0, [None, None, Some(0), Some(0), Some(56), Some(255), None]),
+            (Normalization::Arcsinh, 1.0, 100.0, [None, Some(0), Some(0), Some(0), Some(116), Some(255), Some(0)]),
+            // vmin == vmax: silx's gamma normalization maps NaN to 0 too.
+            (Normalization::Gamma, 5.0, 5.0, [Some(0); 7]),
+        ];
+        for (norm, vmin, vmax, want) in cases {
+            let cm = Colormap::new(ColormapName::Gray, vmin, vmax).with_normalization(norm);
+            let want = want.map(|g| g.map_or([255, 255, 255, 0], |g| [g, g, g, 255]));
+            assert_eq!(data.map(|v| cm.color_at(v)), want, "{norm:?}");
+            assert_eq!(cm.apply_to_data(&data, None), want, "{norm:?}");
+        }
     }
 
     #[test]
