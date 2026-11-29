@@ -18,9 +18,11 @@ use crate::core::backend::{ImageSpec, ItemHandle};
 use crate::core::colormap::{Colormap, ColormapName};
 use crate::core::plot::PlotId;
 use crate::widget::colormap_dialog::ColormapSource;
+use crate::widget::form::{body_line_edit_height, body_text_font};
 use crate::widget::high_level::{Plot2D, PlotDataError, ToolbarResponse};
 use crate::widget::icons;
 use crate::widget::plot_widget::PlotResponse;
+use crate::widget::qt_font_metrics;
 
 // The visualization mode is the shared silx `ComplexMixIn.ComplexMode`; it lives
 // in `core` so the 2D image view and the 3D `ComplexField3D` share one enum
@@ -317,6 +319,14 @@ fn data_amplitude_range(data: &[(f32, f32)]) -> Option<(f32, f32)> {
         });
     }
     Some(range.unwrap_or((f32::NAN, f32::NAN)))
+}
+
+/// `QLineEdit::sizeHint` of a silx `FloatEdit` (qlineedit.cpp:664-669): 17
+/// 'x' advances and the 2 px horizontal margins, inside a 1 px frame.
+pub(crate) fn float_edit_size(ui: &egui::Ui) -> egui::Vec2 {
+    let font = body_text_font(ui);
+    let x = qt_font_metrics::horizontal_advance(ui.ctx(), &font, "x");
+    egui::vec2(17.0 * x + 6.0, body_line_edit_height(ui))
 }
 
 /// A float as silx `FloatEdit.setValue` / `f"{v:g}"` print it.
