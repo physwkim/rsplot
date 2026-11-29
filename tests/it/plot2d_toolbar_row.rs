@@ -38,7 +38,7 @@ fn the_plot2d_toolbar_is_one_row_without_an_options_button() {
 }
 
 /// silx `Plot1D` (`control=True`): the options button is the last item of its
-/// own toolbar, flush with the window's right edge.
+/// own toolbar, ending at its 4 px margin.
 #[test]
 fn the_plot1d_options_button_is_right_aligned() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
@@ -55,8 +55,33 @@ fn the_plot1d_options_button_is_right_aligned() {
         h.step();
     }
     let button = h.get_by_label("Plot options").rect();
-    assert!(button.max.x > 1400.0 - 12.0, "{button:?}");
+    assert!(button.max.x >= 1400.0 - 12.0, "{button:?}");
     assert!(h.query_by_label("…").is_none());
+}
+
+/// The option button's QToolBar keeps Fusion's margins (frame width 2 plus
+/// item margin 2), so the button ends 4 px inside the toolbar's right edge
+/// (silx capture: the menu arrow ends at x634 of 640).
+#[test]
+fn the_plot1d_options_button_ends_4_px_inside_the_toolbar() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let p = Rc::new(RefCell::new(rsplot::Plot1D::new(&rs, 0)));
+    let right = Rc::new(std::cell::Cell::new(0.0_f32));
+    let right_in = right.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(640.0, 200.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            right_in.set(ui.max_rect().right());
+            p.borrow_mut().show_toolbar(ui);
+        });
+    for _ in 0..4 {
+        h.step();
+    }
+    let button = h.get_by_label("Plot options").rect();
+    assert_eq!(button.max.x, right.get() - 4.0, "{button:?}");
 }
 
 fn toolbar_harness(width: f32) -> Harness<'static> {

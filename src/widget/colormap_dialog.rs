@@ -316,7 +316,16 @@ fn bound_field(
     let response = ui
         .scope(|ui| {
             ui.set_max_width(width);
-            crate::widget::form::line_edit_with(ui, id, &mut text, BOUND_FIELD_ICON_INSET, !auto)
+            crate::widget::form::line_edit_with(
+                ui,
+                id,
+                &mut text,
+                crate::widget::form::LineEditSpec {
+                    left_inset: BOUND_FIELD_ICON_INSET,
+                    editable: !auto,
+                    ..crate::widget::form::LineEditSpec::FLOAT_EDIT
+                },
+            )
         })
         .inner;
     let rect = response.rect;
@@ -1021,31 +1030,36 @@ impl ColormapDialog {
                 // 2 px apart (`plotBoxLayout.setSpacing(2)`).
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    ui.vertical(|ui| {
-                        ui.set_min_width(20.0);
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        for (mode, icon, tooltip) in [
-                            (
-                                DisplayMode::Range,
-                                "colormap-range",
-                                "Display the data range within the colormap range. \
+                    // The 16 px buttons sit centred, 2 px in, in the 20 px column.
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(20.0, 0.0),
+                        egui::Layout::top_down(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_width(20.0);
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            for (mode, icon, tooltip) in [
+                                (
+                                    DisplayMode::Range,
+                                    "colormap-range",
+                                    "Display the data range within the colormap range. \
                                      A fast data processing have to be done.",
-                            ),
-                            (
-                                DisplayMode::Histogram,
-                                "colormap-histogram",
-                                "Display the data histogram within the colormap range. \
+                                ),
+                                (
+                                    DisplayMode::Histogram,
+                                    "colormap-histogram",
+                                    "Display the data histogram within the colormap range. \
                                      A slow data processing have to be done. ",
-                            ),
-                        ] {
-                            let checked = self.display_mode == mode;
-                            if icons::icon_button_sized(ui, icon, 8.0, checked, true, tooltip)
-                                .clicked()
-                            {
-                                self.display_mode = mode;
+                                ),
+                            ] {
+                                let checked = self.display_mode == mode;
+                                if icons::icon_button_sized(ui, icon, 8.0, checked, true, tooltip)
+                                    .clicked()
+                                {
+                                    self.display_mode = mode;
+                                }
                             }
-                        }
-                    });
+                        },
+                    );
                     changed |= self.draw_histogram_panel(ui);
                 });
             }
@@ -1080,9 +1094,7 @@ impl ColormapDialog {
                             egui::vec2(FIELD_W, 0.0),
                             egui::Layout::top_down(egui::Align::Center),
                             |ui| {
-                                // silx `miniFont`: `setPixelSize(8)`, in an 11 px
-                                // label whose glyphs sit 2 px below its top.
-                                ui.add_space(2.0);
+                                // silx `miniFont`: `setPixelSize(8)`.
                                 ui.label(egui::RichText::new(caption).size(8.0));
                                 ui.spacing_mut().interact_size.y = 25.0;
                                 let (edited, frame) = bound_field(ui, bound, *auto, value, FIELD_W);
@@ -1244,7 +1256,28 @@ impl ColormapDialog {
             ui.scope(|ui| {
                 ui.spacing_mut().interact_size.y = 17.0;
                 ui.horizontal(|ui| {
-                    ui.label("Fixed scale on:");
+                    // A `QLabel`: its text line starts at the row top, where
+                    // `ui.label` centres the glyphs in the row.
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    let color = ui.visuals().text_color();
+                    let galley = ui.painter().layout_no_wrap(
+                        "Fixed scale on:".to_owned(),
+                        font.clone(),
+                        color,
+                    );
+                    let (rect, response) = ui.allocate_exact_size(
+                        egui::vec2(
+                            galley.size().x,
+                            crate::widget::qt_font_metrics::height(ui.ctx(), &font),
+                        ),
+                        egui::Sense::hover(),
+                    );
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Fixed scale on:")
+                    });
+                    let shift = crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+                    ui.painter()
+                        .galley(egui::pos2(rect.min.x, rect.min.y + shift), galley, color);
                     if scale_to {
                         if icons::push_button(ui, "Visible Area", None, false, false).clicked() {
                             scale_visible = true;

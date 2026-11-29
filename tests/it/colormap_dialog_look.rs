@@ -675,7 +675,9 @@ fn the_gamma_spin_is_242_px_wide_and_the_percentile_spin_48() {
 /// silx); the remaining rows are within 4 px of silx's.
 #[test]
 fn the_content_fills_the_352_by_499_client_area() {
-    let h = open_dialog();
+    let Some(h) = open_noto_dialog() else {
+        return;
+    };
     let close = bounds(&h, "Close");
     let caption = bounds(&h, "Colormap:");
     assert_eq!(caption.x0, 10.0, "{caption:?}");
@@ -687,10 +689,7 @@ fn the_content_fills_the_352_by_499_client_area() {
         .find(|r| r.y1 - r.y0 == 200.0)
         .expect("histogram plot");
     let extra = plot.y0 - 105.0;
-    assert!(
-        (close.y1 - 489.0 - extra).abs() <= 4.0,
-        "{close:?} plot {plot:?}"
-    );
+    assert_eq!(close.y1 - 489.0, extra, "{close:?} plot {plot:?}");
 }
 
 /// silx draws the range with `addHistogram(color="gray")`: opaque #a0a0a4.
@@ -770,7 +769,9 @@ fn the_combo_arrow_is_fusions_small_triangle() {
 /// the caption centred on it, so each px of that over 24 adds half a px.
 #[test]
 fn the_min_and_max_frames_sit_below_the_gamma_row_as_in_silx() {
-    let h = open_dialog();
+    let Some(h) = open_noto_dialog() else {
+        return;
+    };
     let font = rsplot::egui::TextStyle::Body.resolve(&h.ctx.global_style());
     let font_height = rsplot::widget::form::font_height(&h.ctx, &font);
     let spin_box = rsplot::widget::form::spin_box_height(font_height);
@@ -943,7 +944,9 @@ fn histogram_plot_bounds(h: &egui_kittest::Harness<'_>) -> Rect {
 /// the labels (328), so 23 below the histogram.
 #[test]
 fn the_min_max_captions_and_frames_follow_the_histogram_by_qts_spacing() {
-    let mut h = open_dialog();
+    let Some(mut h) = open_noto_dialog() else {
+        return;
+    };
     let plot = histogram_plot_bounds(&h);
     let [min, _] = min_max_fields(&h);
     let img = image(&mut h);
@@ -952,4 +955,35 @@ fn the_min_max_captions_and_frames_follow_the_histogram_by_qts_spacing() {
         .unwrap();
     assert_eq!(ink as f64 - plot.y1, 9.0, "caption ink {ink} {plot:?}");
     assert_eq!(min.y0 - plot.y1, 23.0, "{min:?} {plot:?}");
+}
+
+/// silx's `_plotToolbar` is a 20 px column whose 16 px buttons sit 2 px in
+/// (capture: frames at x = 12 with the plot at x = 32).
+#[test]
+fn the_display_mode_buttons_sit_2_px_into_their_toolbar_column() {
+    let h = open_dialog();
+    let plot = histogram_plot_bounds(&h);
+    let range = h
+        .get_by_label_contains("Display the data range")
+        .accesskit_node()
+        .raw_bounds()
+        .unwrap();
+    assert_eq!(plot.x0 - range.x0, 20.0, "{range:?} {plot:?}");
+}
+
+/// The "Fixed scale on:" label is a `QLabel` whose text line starts at the
+/// row top, so its glyphs' top ink sits 140 px below the histogram's end
+/// (capture: histogram ends at 305, the "F" top at 445).
+#[test]
+fn the_fixed_scale_label_ink_starts_140_px_below_the_histogram() {
+    let Some(mut h) = open_noto_dialog() else {
+        return;
+    };
+    let plot = histogram_plot_bounds(&h);
+    let label = bounds(&h, "Fixed scale on:");
+    let img = image(&mut h);
+    let ink = (label.y0 as usize - 4..)
+        .find(|&y| (7..90).any(|x| img.pixels[y * img.width() + x].r() < 180))
+        .unwrap();
+    assert_eq!(ink as f64 - plot.y1, 140.0, "{label:?} {plot:?}");
 }

@@ -38,7 +38,10 @@ pub mod print_dialog;
 pub mod print_preview;
 pub mod profile_manager;
 pub mod profile_window;
-pub(crate) mod qt_font_metrics;
+#[doc(hidden)]
+pub mod qt_color;
+#[doc(hidden)]
+pub mod qt_font_metrics;
 pub mod radar_view;
 pub mod range_slider;
 pub mod roi_manager;

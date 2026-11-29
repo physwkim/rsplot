@@ -1,7 +1,7 @@
 use crate::widget::palette::FusionEnabled;
 use std::io::{self, Read, Write};
 
-use crate::widget::form::{SpinSpec, float_edit, spin_box, spin_box_by};
+use crate::widget::form::{SpinSpec, float_edit, spin_box, spin_box_by_width};
 use crate::widget::fusion_slider::FusionSlider;
 use crate::widget::icons;
 use egui::Color32;
@@ -502,6 +502,10 @@ const FRAMED_GROUP_GAP: f32 = 7.0;
 /// Layout margins of the mask panel (`QVBoxLayout` m=9), all round.
 const PANEL_MARGIN: f32 = 9.0;
 
+/// Qt's margin, all round, on a child widget's layout that silx leaves unset
+/// (qtgeom: `ColormapPercentilesWidget`'s plain `QHBoxLayout` is m=9).
+const QT_CHILD_MARGIN: f32 = 9.0;
+
 /// Row heights Qt gives the widgets in silx's group boxes (qtgeom hints):
 /// tool-button rows, push buttons and line edits, spin boxes, and the
 /// Display slider with its two caption lines.
@@ -623,13 +627,13 @@ impl MaskPanel<'_> {
         let ui = &mut *self.0;
         let spacing = ui.spacing().item_spacing;
         let frame_top = group_box_frame_top(ui);
-        let font = egui::TextStyle::Body.resolve(ui.style());
+        let font = crate::widget::form::body_text_font(ui);
         let (ascent, _) = crate::widget::qt_font_metrics::font_metrics(ui.ctx(), &font);
         let title = egui::WidgetText::from(title).into_galley(
             ui,
             Some(egui::TextWrapMode::Extend),
             f32::INFINITY,
-            egui::TextStyle::Body,
+            font,
         );
         // Where this galley puts its baseline, not a fresh layout's: egui rounds
         // it differently under each vertical alignment.
@@ -804,34 +808,47 @@ pub(crate) fn level_row(ui: &mut egui::Ui, level: &mut u8) -> bool {
     })
 }
 
-/// silx `_createPencilSettings` (`_BaseMaskToolsWidget.py:825-846`): the
-/// "Pencil size:" spin box (1-1024) over a 1-50 slider, both editing `size`.
+/// silx `_createPencilSettings` (`_BaseMaskToolsWidget.py:827-846`): a
+/// `QGridLayout` silx leaves at Qt's [`QT_CHILD_MARGIN`] and 6 px spacing, with
+/// "Pencil size:" in column 0 and, in column 1, the spin box (1-1024) over a
+/// 1-50 slider, both stretched to the grid's right edge and editing `size`.
 pub(crate) fn pencil_rows(ui: &mut egui::Ui, size: &mut u32) {
     const TIP: &str =
         "Set pencil drawing tool size in pixels of the image on which to make the mask.";
-    let height = crate::widget::form::body_spin_box_height(ui);
-    form_row(ui, height, |ui| {
-        let caption = form_caption(ui, "Pencil size:");
-        let spec = SpinSpec {
-            range: 1..=1024u32,
-            decimals: None,
-            step: |v, up| {
-                if up {
-                    v.saturating_add(1)
-                } else {
-                    v.saturating_sub(1)
-                }
-            },
-            caption: caption.id,
-            tooltip: TIP,
-            up_label: "Increase pencil size",
-            down_label: "Decrease pencil size",
-        };
-        spin_box_by(ui, size, &spec);
-    });
-    let length = ui.spacing().slider_width;
-    ui.add(FusionSlider::new(size, 1..=50).length(length))
-        .on_hover_text(TIP);
+    egui::Frame::NONE
+        .inner_margin(QT_CHILD_MARGIN)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = QT_LAYOUT_SPACING;
+            let height = crate::widget::form::body_spin_box_height(ui);
+            let column = form_row(ui, height, |ui| {
+                let caption = form_caption(ui, "Pencil size:");
+                let spec = SpinSpec {
+                    range: 1..=1024u32,
+                    decimals: None,
+                    step: |v, up| {
+                        if up {
+                            v.saturating_add(1)
+                        } else {
+                            v.saturating_sub(1)
+                        }
+                    },
+                    caption: caption.id,
+                    tooltip: TIP,
+                    up_label: "Increase pencil size",
+                    down_label: "Decrease pencil size",
+                };
+                let width = ui.available_width();
+                spin_box_by_width(ui, size, &spec, width);
+                caption.rect.width().round() + ui.spacing().item_spacing.x
+            });
+            let thickness = crate::widget::fusion_slider::cross(false).thickness;
+            form_row(ui, thickness, |ui| {
+                ui.add_space(column);
+                let length = ui.available_width();
+                ui.add(FusionSlider::new(size, 1..=50).length(length))
+                    .on_hover_text(TIP);
+            });
+        });
 }
 
 /// silx `_initTransparencyWidget` (`_BaseMaskToolsWidget.py:554-579`): the
@@ -5590,6 +5607,42 @@ pub(crate) mod panel_hint_tests {
         assert_eq!(hint, egui::vec2(230.0, 443.0));
     }
 
+    /// Qt draws a group box title at the whole ppem its frame top is measured
+    /// at: an 11 pt (14.67 px) Body draws at
+    /// [`crate::widget::qt_font_metrics::text_font`]'s size.
+    #[test]
+    fn the_group_box_title_draws_at_the_whole_ppem() {
+        use crate::test_util::HeadlessRun;
+        let ctx = egui::Context::default();
+        set_body_pt(&ctx, 11.0);
+        let mut out = egui::FullOutput::default();
+        for _ in 0..2 {
+            out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                MaskPanel::show(ui, |p| p.group_box("Mask", |_| {}));
+            });
+        }
+        let body = egui::TextStyle::Body.resolve(&ctx.style_of(ctx.theme()));
+        let drawn = crate::widget::qt_font_metrics::text_font(&ctx, &body);
+        assert_ne!(drawn.size, body.size, "Body must be a fractional ppem here");
+        let sizes: Vec<(String, f32)> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(
+                    t.galley
+                        .job
+                        .sections
+                        .iter()
+                        .map(|s| (t.galley.text().to_owned(), s.format.font_id.size))
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(sizes, [("Mask".to_owned(), drawn.size)]);
+    }
+
     /// Each rendered group box is its hint, and the panel puts its 6 px after
     /// each whatever the host's item spacing (20 here).
     #[test]
@@ -5678,6 +5731,72 @@ pub(crate) mod panel_hint_tests {
             assert_eq!(filled.len(), 6, "{filled:?}");
             assert_eq!(filled[3], [69, 169, 232], "{filled:?}");
         }
+    }
+
+    /// silx `_createPencilSettings`' `QGridLayout` at Noto 9 pt: Qt's 9 px
+    /// child margins, "Pencil size:" in column 0, and the slider in column 1
+    /// under the 26 px spin box, 6 px below it and out to the grid's right edge.
+    #[test]
+    fn the_pencil_slider_sits_under_the_spin_box_out_to_the_grids_right_edge() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let origin = std::rc::Rc::new(std::cell::Cell::new(egui::Pos2::ZERO));
+        let o = origin.clone();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(260.0, 200.0))
+            .build_ui(move |ui| {
+                ui.set_width(200.0);
+                o.set(ui.cursor().min);
+                let mut size = 25;
+                pencil_rows(ui, &mut size);
+            });
+        if with_noto(&h.ctx).is_none() {
+            return;
+        }
+        set_body_pt(&h.ctx, 9.0);
+        h.run();
+        let origin = origin.get();
+        let caption = h.get_by_role(Role::Label).rect();
+        let slider = h.get_by_role(Role::Slider).rect();
+        assert_eq!(caption.min.x - origin.x, 9.0, "{caption:?}");
+        let column = 9.0 + caption.width().round() + 6.0;
+        assert_eq!(
+            (
+                slider.min.x - origin.x,
+                slider.max.x - origin.x,
+                slider.min.y - origin.y
+            ),
+            (column, 200.0 - 9.0, 9.0 + 26.0 + 6.0),
+            "{slider:?}"
+        );
+    }
+
+    /// silx's pencil `QSpinBox` (Minimum policy, hint 55) fills grid column 1
+    /// as the slider under it does: offscreen at Noto 9 pt both are 59 px wide
+    /// at x=76 in a 144 px grid, and 71 px in a 156 px one. Its step arrows
+    /// sit 1 px inside its right edge, so they end 1 px short of the slider's.
+    #[test]
+    fn the_pencil_spin_box_fills_grid_column_1() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(260.0, 200.0))
+            .build_ui(|ui| {
+                ui.set_width(200.0);
+                pencil_rows(ui, &mut 25);
+            });
+        if with_noto(&h.ctx).is_none() {
+            return;
+        }
+        set_body_pt(&h.ctx, 9.0);
+        h.run();
+        let slider = h.get_by_role(Role::Slider).rect();
+        let up = h.get_by_label("Increase pencil size").rect();
+        assert_eq!(
+            up.max.x,
+            slider.max.x - 1.0,
+            "arrows {up:?} slider {slider:?}"
+        );
     }
 
     /// Fusion's `QGroupBox` (qtgeom: box x=779 w=212, its rows x=791 w=188)
