@@ -664,12 +664,17 @@ fn group_thousands(digits: &str) -> String {
 
 /// silx `FloatEdit` over `value`, keyed by `salt`: a [`committed_line_edit`]
 /// showing `value` as [`float_edit_text`], and the value a commit reads.
-pub(crate) fn float_edit(ui: &mut Ui, salt: &str, value: f64, spec: LineEditSpec) -> Option<f64> {
+pub(crate) fn float_edit(
+    ui: &mut Ui,
+    salt: &str,
+    value: f64,
+    spec: LineEditSpec,
+) -> (egui::Response, Option<f64>) {
     let id = ui.make_persistent_id(salt);
     let shown = float_edit_text(value);
     let validator = DoubleValidator::UNBOUNDED;
-    let (_, committed) = committed_line_edit(ui, id, &shown, &validator, spec);
-    committed.map(|(_, v)| v)
+    let (response, committed) = committed_line_edit(ui, id, &shown, &validator, spec);
+    (response, committed.map(|(_, v)| v))
 }
 
 /// silx `QSpinBox`: a white rounded field holding the value, with a pair of

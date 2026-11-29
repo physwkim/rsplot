@@ -173,7 +173,7 @@ impl LimitsWidget {
 /// `limit` and stores the value committed on `editingFinished`; `true` then.
 fn limit_edit(ui: &mut egui::Ui, salt: &str, limit: &mut f64) -> bool {
     let spec = LineEditSpec::FLOAT_EDIT.at_size_hint(ui);
-    let Some(value) = float_edit(ui, salt, *limit, spec) else {
+    let (_, Some(value)) = float_edit(ui, salt, *limit, spec) else {
         return false;
     };
     *limit = value;

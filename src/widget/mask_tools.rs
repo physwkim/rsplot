@@ -1594,7 +1594,7 @@ impl MaskToolsWidget {
                     form_caption(ui, "Min:");
                     let value = f64::from(self.threshold_min);
                     if let Some(v) =
-                        float_edit(ui, "threshold_min", value, LineEditSpec::FLOAT_EDIT)
+                        float_edit(ui, "threshold_min", value, LineEditSpec::FLOAT_EDIT).1
                     {
                         self.threshold_min = v as f32;
                     }
@@ -1605,7 +1605,7 @@ impl MaskToolsWidget {
                     form_caption(ui, "Max:");
                     let value = f64::from(self.threshold_max);
                     if let Some(v) =
-                        float_edit(ui, "threshold_max", value, LineEditSpec::FLOAT_EDIT)
+                        float_edit(ui, "threshold_max", value, LineEditSpec::FLOAT_EDIT).1
                     {
                         self.threshold_max = v as f32;
                     }
