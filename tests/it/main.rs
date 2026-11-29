@@ -212,6 +212,7 @@ mod stack_view_control_row;
 mod stack_view_data;
 mod stack_view_frame_browser_look;
 mod stack_view_frame_spin;
+mod stack_view_save;
 mod stack_view_signals_parity;
 mod stack_view_toolbar;
 mod stack_view_value_changed;

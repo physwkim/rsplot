@@ -20393,6 +20393,36 @@ pub enum ImageViewEvent {
     AggregationModeChanged,
 }
 
+/// The loaded volume (`flat data`, `[d0, d1, d2]`), shared with the save
+/// dialog's whole-stack filter.
+type SharedVolume = std::rc::Rc<std::cell::RefCell<Option<(Vec<f32>, [usize; 3])>>>;
+
+/// silx `StackView.IMAGE_STACK_FILTER_NXDATA` (StackView.py:168-170).
+const IMAGE_STACK_FILTER_NXDATA: &str =
+    "Stack of images as NXdata (*.h5 *.nx5 *.nxs *.hdf *.hdf5 *.cxi)";
+
+/// silx `StackView._saveImageStack` (StackView.py:318-339): the volume as it
+/// was loaded, as the signal `image_stack` of a new NXdata group.
+fn save_image_stack(volume: &SharedVolume, path: &std::path::Path) -> bool {
+    use crate::widget::actions::io::{NxArray, NxData, save_nxdata};
+
+    let volume = volume.borrow();
+    let Some((data, shape)) = volume.as_ref() else {
+        return false;
+    };
+    let data = NxData {
+        signal_name: "image_stack",
+        signal: NxArray::F32(data),
+        shape,
+        signal_long_name: None,
+        signal_errors: None,
+        axes: &[],
+        title: None,
+        interpretation: None,
+    };
+    save_nxdata(path, "/entry", &data).is_ok()
+}
+
 /// A 3D image stack viewer with a frame-selection slider, mirroring silx
 /// `StackView`.
 ///
@@ -20421,7 +20451,7 @@ pub struct StackView {
     /// The source 3D volume (`flat data`, `[d0, d1, d2]`) when loaded via
     /// [`set_volume`](Self::set_volume) or [`set_stack`](Self::set_stack);
     /// `None` while empty. Re-sliced when the perspective changes.
-    volume: Option<(Vec<f32>, [usize; 3])>,
+    volume: SharedVolume,
     /// Which volume dimension the frame slider browses (silx perspective).
     perspective: StackPerspective,
     /// Per-dimension labels (silx `setLabels`); the plot axis labels are chosen
@@ -20487,6 +20517,15 @@ impl StackView {
         // (StackView.py:259-260, ColorBar.py:130-134).
         let colormap = inner.default_colormap().clone();
         inner.set_default_colormap(colormap);
+        let volume = SharedVolume::default();
+        let saved = volume.clone();
+        inner.file_filters_mut().set_file_filter(
+            crate::widget::actions::io::FilterKind::Image,
+            IMAGE_STACK_FILTER_NXDATA,
+            std::rc::Rc::new(move |path, _| save_image_stack(&saved, path)),
+            None,
+            true,
+        );
         Self {
             inner,
             width: 0,
@@ -20496,7 +20535,7 @@ impl StackView {
             current_frame: 0,
             dirty: false,
             options_visible: true,
-            volume: None,
+            volume,
             perspective: StackPerspective::default(),
             dim_labels: [
                 default_dimension_label(0),
@@ -20600,7 +20639,7 @@ impl StackView {
                 actual: data.len(),
             });
         }
-        self.volume = Some((data, shape));
+        self.volume.replace(Some((data, shape)));
         // silx `setStack` replaces all three, `None` included
         // (StackView.py:472-475,585).
         self.calibrations = calibrations.unwrap_or_default();
@@ -20634,7 +20673,7 @@ impl StackView {
         if perspective == self.perspective {
             return;
         }
-        let Some(&(_, [d0, d1, d2])) = self.volume.as_ref() else {
+        let Some([d0, d1, d2]) = self.volume.borrow().as_ref().map(|v| v.1) else {
             self.change_perspective(perspective);
             self.stack_events
                 .push(StackViewEvent::PlaneSelectionChanged(perspective));
@@ -20669,10 +20708,9 @@ impl StackView {
     /// Re-slice every frame out of the loaded volume for the current
     /// perspective, resetting dimensions, the frame index, and the GPU image.
     fn rebuild_volume_frames(&mut self) {
-        let Some((data, shape)) = self.volume.as_ref() else {
+        let Some((data, shape)) = self.volume.borrow().clone() else {
             return;
         };
-        let (data, shape) = (data.clone(), *shape);
         let n = stack_frame_count(shape, self.perspective);
         let mut frames = Vec::with_capacity(n);
         let (mut width, mut height) = (0u32, 0u32);
@@ -20710,7 +20748,7 @@ impl StackView {
     /// the perspective, and clears the plot. Shadows [`PlotWidget::clear`],
     /// which would leave the stack behind. Labels and calibrations are kept.
     pub fn clear(&mut self) {
-        self.volume = None;
+        self.volume.replace(None);
         self.frames.clear();
         self.width = 0;
         self.height = 0;
@@ -20841,7 +20879,8 @@ impl StackView {
         horizontal: bool,
         method: ProfileMethod,
     ) -> Option<StackProfile> {
-        let (data, shape) = self.volume.as_ref()?;
+        let volume = self.volume.borrow();
+        let (data, shape) = volume.as_ref()?;
         stack_aligned_profile(
             data,
             *shape,
@@ -20864,7 +20903,8 @@ impl StackView {
         line_width: u32,
         method: ProfileMethod,
     ) -> Option<StackProfile> {
-        let (data, shape) = self.volume.as_ref()?;
+        let volume = self.volume.borrow();
+        let (data, shape) = volume.as_ref()?;
         stack_line_profile(
             data,
             *shape,
@@ -20888,8 +20928,8 @@ impl StackView {
         if self.frames.is_empty() {
             return None;
         }
-        let (data, shape) = self.volume.as_ref()?;
-        let (data, shape, perspective) = (data.clone(), *shape, self.perspective);
+        let (data, shape) = self.volume.borrow().clone()?;
+        let perspective = self.perspective;
         let (origin, scale) = calibrated_image_geometry(self.perspective, &self.calibrations);
         Some(StackItem {
             data,
@@ -21163,8 +21203,8 @@ impl StackView {
     /// [`set_stack`](Self::set_stack) come back as `[frames, height, width]`.
     /// `None` before any stack is set.
     pub fn get_data(&self) -> Option<(Vec<f32>, [usize; 3])> {
-        if let Some((data, shape)) = &self.volume {
-            return Some((data.clone(), *shape));
+        if let Some(volume) = self.volume.borrow().clone() {
+            return Some(volume);
         }
         self.current_data()
     }
