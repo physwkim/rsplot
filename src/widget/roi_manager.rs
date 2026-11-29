@@ -2084,8 +2084,9 @@ mod tests {
     /// `USE_TYPO_METRICS`.
     #[test]
     fn font_metrics_round_up_the_faces_line_metrics() {
+        use crate::test_util::HeadlessRun;
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
             for (font, ascent, descent, units_per_em) in [
                 (
                     egui::TextStyle::Body.resolve(ui.style()),
