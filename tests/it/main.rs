@@ -123,6 +123,7 @@ mod point_marker_size_render;
 mod position_bar_silx;
 mod position_info_snap;
 mod profile_editor_layout;
+mod symbol_size_slider;
 mod profile_item_revision;
 mod profile_toolbar_state;
 mod profile_tracking;

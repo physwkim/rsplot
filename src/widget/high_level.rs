@@ -41,6 +41,7 @@ use crate::render::save::{SaveError, SaveFormat};
 use crate::widget::complex_image_view::{
     ComplexDisplayedData, ComplexImageState, ComplexMode, ComplexRender,
 };
+use crate::widget::fusion_slider::FusionSlider;
 use crate::widget::icons;
 use crate::widget::interaction::{DrawEvent, DrawMode, DrawParams, MouseButton, RoiDrawKind};
 use crate::widget::plot_widget::{PlotInteractionMode, PlotResponse, PlotView};
@@ -14368,7 +14369,7 @@ impl Plot2D {
     /// A drop-down tool button that sets the marker symbol and size of *every*
     /// curve-like item in the plot, mirroring silx `SymbolToolButton`
     /// (`PlotToolButtons.py:458-478`, instant-popup menu). The menu carries a
-    /// size [`egui::DragValue`] (silx's 1..20 size slider) followed by one entry
+    /// size [`FusionSlider`] (silx's 1..20 size slider) followed by one entry
     /// per [`Symbol::MENU`] item (silx order, ending with the empty "None"). Picking a size drives
     /// [`PlotWidget::set_all_symbol_sizes`]; picking a symbol drives
     /// [`PlotWidget::set_all_symbols`]. The pending size persists in egui temp
@@ -14383,16 +14384,19 @@ impl Plot2D {
         let mut size = symbol_tool_size(ui.data(|d| d.get_temp::<f32>(size_id)));
 
         ui.menu_button("Symbol", |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Size:");
-                if ui
-                    .add(egui::DragValue::new(&mut size).range(1.0..=20.0).speed(0.5))
-                    .on_hover_text("Marker size for every curve/scatter")
-                    .changed()
-                {
-                    self.set_all_symbol_sizes(size);
-                }
-            });
+            // silx `_addSizeSliderToMenu`: a bare `QSlider` over 1..20.
+            let mut step = size.round() as i32;
+            if ui
+                .add(
+                    FusionSlider::new(&mut step, 1..=20)
+                        .name("Symbol size")
+                        .length(ui.available_width().max(84.0)),
+                )
+                .changed()
+            {
+                size = step as f32;
+                self.set_all_symbol_sizes(size);
+            }
             ui.separator();
             for symbol in Symbol::MENU {
                 if ui.button(Symbol::menu_name(symbol)).clicked() {
