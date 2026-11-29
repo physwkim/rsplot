@@ -495,4 +495,17 @@ fn status_bar_labels_take_their_qt_size_hints() {
     assert_eq!(widths[0], 77.0, "{tops:?}");
     assert_eq!(widths[1], 78.0, "{tops:?}");
     assert_eq!(tops[1].min.x - tops[0].max.x, 6.0);
+    // The 17 px text rect is 2 px inside the 21 px field, so the baseline sits
+    // 2 px plus Qt's 13 px ascent under its top.
+    let baselines: Vec<f32> = out
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::epaint::Shape::Text(t) => {
+                Some(t.pos.y + t.galley.rows[0].pos.y + t.galley.rows[0].glyphs[0].pos.y)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(baselines, [tops[0].min.y + 15.0; 2]);
 }

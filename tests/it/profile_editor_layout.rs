@@ -130,3 +130,43 @@ fn the_w_label_is_15_px_wide() {
         "{label:?} {up:?}"
     );
 }
+
+/// qtgeom/profile_window.txt: in the 31 px toolbar row the `QBoxLayout` puts
+/// the 26 px spin box at y 6 and centres the "W:" text, 17 px high, at y 11,
+/// both the integer `(31 - h) / 2` under the row top at 4, where the 23 px
+/// method button sits at y 8.
+#[test]
+fn the_profile_editor_centres_its_widgets_on_whole_pixels() {
+    let rs = render_state();
+    let p = Rc::new(RefCell::new(Plot2D::new(&rs, 0)));
+    let pc = p.clone();
+    let mut h = builder()
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            pc.borrow_mut().show_with_toolbar(ui);
+        });
+    let Some(()) = qt_fonts(&mut h) else { return };
+    p.borrow_mut()
+        .try_add_default_image(4, 4, &[0.0; 16])
+        .unwrap();
+    p.borrow_mut().set_profile_mode(ProfileMode::Line);
+    p.borrow_mut().profile_manager_mut().add_roi(
+        ManagedKind::Roi(ProfileRoiKind::ImageLine),
+        ManagedGeometry::Segment {
+            start: (0.0, 0.0),
+            end: (3.0, 3.0),
+        },
+    );
+    h.run();
+    let method = h.get_by_label("Compute profile mean").rect();
+    // The step-up arrow is 3 px under the box top (qfusionstyle.cpp:2909-2923).
+    let spin_top = h.get_by_label("Increase value").rect().min.y - 3.0;
+    let label = h
+        .get_by_role_and_label(egui::accesskit::Role::Label, "W:")
+        .rect();
+    assert_eq!(
+        (spin_top - method.min.y, label.min.y - method.min.y),
+        (-2.0, 3.0),
+        "{label:?} {method:?}"
+    );
+}
