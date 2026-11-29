@@ -9,7 +9,9 @@
 use egui::{Color32, Pos2, Rect, Response, Sense, Ui, Vec2, Widget, emath::Numeric};
 
 use crate::widget::palette::QtPalette;
-use crate::widget::qt_color::{Hsv, button_color, gradient, gray, groove_color, over};
+use crate::widget::qt_color::{
+    Hsv, button_color, gradient, gray, groove_color, highlighted_outline, over,
+};
 
 /// `PM_SliderLength` = `PM_SliderThickness`: the handle is 15x15.
 pub(crate) const HANDLE: f32 = 15.0;
@@ -181,6 +183,10 @@ impl Frame {
     }
 }
 
+/// `QAbstractSlider`'s default `pageStep` in single steps
+/// (qabstractslider.cpp:180).
+const PAGE_STEPS: f64 = 10.0;
+
 impl<N: Numeric> Widget for FusionSlider<'_, N> {
     fn ui(self, ui: &mut Ui) -> Response {
         let len = self.length.unwrap_or(HINT_LENGTH);
@@ -203,6 +209,12 @@ impl<N: Numeric> Widget for FusionSlider<'_, N> {
             now = self.value_at(pos, len);
         }
         if response.has_focus() {
+            let arrows = egui::EventFilter {
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                ..Default::default()
+            };
+            ui.memory_mut(|m| m.set_focus_lock_filter(response.id, arrows));
             let (down, up) = ui.input(|i| {
                 (
                     i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowDown),
@@ -215,6 +227,26 @@ impl<N: Numeric> Widget for FusionSlider<'_, N> {
             }
             if up {
                 now = self.snap(now + step);
+            }
+            let (page_down, page_up, home, end) = ui.input(|i| {
+                (
+                    i.key_pressed(egui::Key::PageDown),
+                    i.key_pressed(egui::Key::PageUp),
+                    i.key_pressed(egui::Key::Home),
+                    i.key_pressed(egui::Key::End),
+                )
+            });
+            if page_down {
+                now = self.snap(now - PAGE_STEPS * step);
+            }
+            if page_up {
+                now = self.snap(now + PAGE_STEPS * step);
+            }
+            if home {
+                now = lo;
+            }
+            if end {
+                now = hi;
             }
         }
         if now != before {
@@ -244,6 +276,8 @@ impl<N: Numeric> Widget for FusionSlider<'_, N> {
                 cross,
                 frac,
                 &ticks,
+                // egui focuses a slider only from the keyboard.
+                response.has_focus(),
             );
         }
         response
@@ -483,18 +517,24 @@ fn blend(px: &mut [u8; 3], src: [u8; 3], alpha: i32, cov: u8) {
 /// highlighted groove clipped to the handle, the handle's shadow, outlined
 /// gradient, contrast ring and shadow lines), so anti-aliased edge pixels
 /// blend exactly as Qt's raster engine does. `ticks` are the (column, is the
-/// minimum or maximum) of the marks below the groove.
+/// minimum or maximum) of the marks below the groove. `keyboard_focus` draws
+/// every `outline` pen as `highlightedOutline` (qfusionstyle.cpp:2349-2353).
 pub(crate) fn slider_pixels(
     colors: &QtPalette,
     len: usize,
     cross: Cross,
     hx: usize,
     ticks: &[(usize, bool)],
+    keyboard_focus: bool,
 ) -> Vec<Color32> {
     let rows = cross.thickness as usize;
     let window = [colors.window.r(), colors.window.g(), colors.window.b()];
     let mut px = vec![window; len * rows];
-    let outline = Hsv::of(colors.window).darker(140).rgb8();
+    let outline = if keyboard_focus {
+        highlighted_outline(colors.highlight)
+    } else {
+        Hsv::of(colors.window).darker(140).rgb8()
+    };
     let white = [255; 3];
     let black = [0; 3];
 
@@ -602,13 +642,21 @@ pub(crate) fn slider_pixels(
 
 /// The groove, ticks and handle: the pixels of [`slider_pixels`] painted in
 /// runs, skipping what is the Window colour.
-fn paint(ui: &Ui, f: &Frame, len: f32, cross: Cross, frac: f64, ticks: &[(f32, bool)]) {
+fn paint(
+    ui: &Ui,
+    f: &Frame,
+    len: f32,
+    cross: Cross,
+    frac: f64,
+    ticks: &[(f32, bool)],
+    keyboard_focus: bool,
+) {
     let colors = QtPalette::of(ui.visuals());
     let bg = colors.window;
     let hx = handle_offset(frac, len);
     let (n, rows) = (len as usize, cross.thickness as usize);
     let ticks: Vec<(usize, bool)> = ticks.iter().map(|t| (t.0 as usize, t.1)).collect();
-    let px = slider_pixels(&colors, n, cross, hx as usize, &ticks);
+    let px = slider_pixels(&colors, n, cross, hx as usize, &ticks, keyboard_focus);
     // A mesh, not rect shapes: the tessellator feathers a 1 px rect away.
     let mut mesh = egui::Mesh::default();
     for y in 0..rows {
@@ -635,7 +683,7 @@ mod tests {
 
     /// Column `x` of a 100 px slider with the handle at `hx`, rows `ys`.
     fn column(colors: &QtPalette, hx: usize, x: usize, ys: std::ops::Range<usize>) -> Vec<Color32> {
-        let px = slider_pixels(colors, 100, cross(false), hx, &[]);
+        let px = slider_pixels(colors, 100, cross(false), hx, &[], false);
         ys.map(|y| px[y * 100 + x]).collect()
     }
 
@@ -690,12 +738,144 @@ mod tests {
         h.run();
         let img = h.render().expect("headless wgpu render");
         let colors = QtPalette::of(&h.ctx.global_style().visuals);
-        let want = slider_pixels(&colors, 92, cross(false), 0, &[]);
+        let want = slider_pixels(&colors, 92, cross(false), 0, &[], false);
         let min = rect.get().min;
         for (i, c) in want.iter().enumerate() {
             let (x, y) = (i % 92, i / 92);
             let got = img.get_pixel(min.x as u32 + x as u32, min.y as u32 + y as u32);
             assert_eq!(got.0[..3], [c.r(), c.g(), c.b()], "pixel ({x}, {y})");
+        }
+    }
+
+    /// Tab focus draws Fusion's `outline` as `highlightedOutline`
+    /// (qfusionstyle.cpp:2349-2352): groove, ticks and handle ring, read from a
+    /// focused `QSlider` (100 px, value 37, ticks every 50) for Fusion's
+    /// Highlight and for one light enough to hit the HSL clamp at 160.
+    #[test]
+    fn keyboard_focus_draws_the_highlighted_outline() {
+        use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+        type Pixel = (u32, u32, [u8; 3]);
+        let blue: [Pixel; 9] = [
+            (70, 4, [38, 112, 158]),
+            (70, 8, [38, 112, 158]),
+            (10, 4, [36, 106, 149]),
+            (38, 0, [139, 176, 199]),
+            (38, 12, [146, 179, 201]),
+            (32, 6, [47, 125, 174]),
+            (33, 6, [151, 185, 207]),
+            (7, 15, [38, 112, 158]),
+            (7, 18, [38, 112, 158]),
+        ];
+        let sand: [Pixel; 9] = [
+            (70, 4, [213, 174, 107]),
+            (70, 8, [213, 174, 107]),
+            (10, 4, [193, 156, 92]),
+            (38, 0, [226, 207, 173]),
+            (38, 12, [226, 209, 177]),
+            (32, 6, [210, 176, 113]),
+            (33, 6, [233, 215, 183]),
+            (7, 15, [213, 174, 107]),
+            (7, 18, [213, 174, 107]),
+        ];
+        for (highlight, want) in [([48, 140, 198], blue), ([241, 194, 107], sand)] {
+            let rs = create_render_state(default_wgpu_setup(), Default::default());
+            let rect = std::rc::Rc::new(std::cell::Cell::new(Rect::NOTHING));
+            let shown = rect.clone();
+            let mut value = 37;
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(120.0, 40.0))
+                .with_pixels_per_point(1.0)
+                .renderer(WgpuTestRenderer::from_render_state(rs))
+                .build_ui(move |ui| {
+                    let slider = FusionSlider::new(&mut value, 0..=100)
+                        .ticks_below(50.0)
+                        .length(100.0);
+                    shown.set(ui.add(slider).rect);
+                });
+            let mut visuals = crate::widget::palette::fusion_visuals();
+            let [r, g, b] = highlight;
+            visuals.selection.bg_fill = Color32::from_rgb(r, g, b);
+            h.ctx.set_visuals(visuals);
+            h.run();
+            let min = rect.get().min;
+            let read = |h: &mut egui_kittest::Harness<'_>| {
+                let img = h.render().expect("headless wgpu render");
+                want.map(|(x, y, _)| {
+                    let p = img.get_pixel(min.x as u32 + x, min.y as u32 + y);
+                    (x, y, [p.0[0], p.0[1], p.0[2]])
+                })
+            };
+            let unfocused = read(&mut h);
+            assert_eq!(unfocused[0].2, [171; 3], "{highlight:?} without focus");
+            h.key_press(egui::Key::Tab);
+            h.run();
+            let focused = read(&mut h);
+            for (got, want) in focused.iter().zip(want) {
+                assert!(
+                    got.2.iter().zip(want.2).all(|(a, b)| a.abs_diff(b) <= 1),
+                    "{highlight:?} at ({}, {}): {:?} for {:?}",
+                    want.0,
+                    want.1,
+                    got.2,
+                    want.2
+                );
+            }
+        }
+    }
+
+    /// A focused `QSlider` takes the arrow keys itself: they step the value
+    /// and focus stays (qabstractslider.cpp `keyPressEvent`).
+    #[test]
+    fn arrow_keys_step_a_focused_slider_and_keep_focus() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, value: &mut i32| {
+                ui.horizontal(|ui| {
+                    ui.add(FusionSlider::new(value, 0..=9).name("frame"));
+                    let _ = ui.button("beside");
+                });
+                let _ = ui.button("below");
+            },
+            4,
+        );
+        h.key_press(egui::Key::Tab);
+        h.run();
+        for (key, want) in [
+            (egui::Key::ArrowRight, 5),
+            (egui::Key::ArrowRight, 6),
+            (egui::Key::ArrowDown, 5),
+            (egui::Key::ArrowLeft, 4),
+            (egui::Key::ArrowUp, 5),
+        ] {
+            h.key_press(key);
+            h.run();
+            assert_eq!(*h.state(), want, "{key:?}");
+            assert!(h.get_by_label("frame").is_focused(), "{key:?} moved focus");
+        }
+    }
+
+    /// `QAbstractSlider::keyPressEvent` (qabstractslider.cpp:765-776): the page
+    /// keys step by `pageStep` (10) and Home/End go to the ends.
+    #[test]
+    fn page_and_home_end_keys_move_a_focused_slider() {
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, value: &mut i32| {
+                ui.add(FusionSlider::new(value, 0..=99));
+            },
+            40,
+        );
+        h.key_press(egui::Key::Tab);
+        h.run();
+        for (key, want) in [
+            (egui::Key::PageUp, 50),
+            (egui::Key::PageDown, 40),
+            (egui::Key::End, 99),
+            (egui::Key::Home, 0),
+            (egui::Key::PageDown, 0),
+        ] {
+            h.key_press(key);
+            h.run();
+            assert_eq!(*h.state(), want, "{key:?}");
         }
     }
 
@@ -951,7 +1131,7 @@ mod tests {
                 highlight: rgb(48, 140, 198),
             };
             let ticks = [(7, true), (21, false), (142, true)];
-            let px = slider_pixels(&colors, 150, cross(true), 68, &ticks);
+            let px = slider_pixels(&colors, 150, cross(true), 68, &ticks, false);
             let rows = |x: usize| -> Vec<usize> {
                 (14..20).filter(|y| px[y * 150 + x] == outline).collect()
             };
@@ -993,7 +1173,7 @@ mod tests {
             highlight: Color32::from_gray(145),
         };
         let (len, hx) = (100, 31);
-        let px = slider_pixels(&colors, len, cross(false), hx, &[]);
+        let px = slider_pixels(&colors, len, cross(false), hx, &[], false);
         let at = |x: usize, y: usize| px[y * len + x].r();
         let left: [[u8; 4]; 15] = [
             [239, 239, 239, 239],
@@ -1102,7 +1282,7 @@ mod tests {
             highlight: rgb(241, 194, 107),
         };
         let (len, hx) = (100, 31);
-        let px = slider_pixels(&colors, len, cross(false), hx, &[]);
+        let px = slider_pixels(&colors, len, cross(false), hx, &[], false);
         let at = |x: usize, y: usize| px[y * len + x];
         let corner: [[[u8; 3]; 5]; 4] = [
             [

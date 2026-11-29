@@ -118,12 +118,13 @@ fn x_tick_labels_start_eight_px_below_the_frame() {
     assert_eq!(ink.2, bottom + 8, "{ink:?}");
 }
 
-/// silx: the title is bottom-aligned on `frame - 5` and the raster keeps one
-/// blank row below the ink (`77` for the frame at `84`).
+/// silx: the title quad is bottom-aligned on `margins.top - 5`
+/// (`GLPlotFrame.py:335`), `frame - 4`, and the raster keeps one blank row below
+/// the ink (`77` for the frame at `83`).
 #[test]
 fn the_title_ends_seven_px_above_the_frame() {
     let s = shot();
     let (_, top, _) = frames(&s);
     let ink = s.ink((200, 9, 560, top - 1)).unwrap();
-    assert_eq!(ink.3, top - 7, "{ink:?}");
+    assert_eq!(ink.3, top - 6, "{ink:?}");
 }

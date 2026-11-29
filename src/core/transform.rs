@@ -377,13 +377,16 @@ impl Transform {
     /// (`doc/design.md` §4·§13 A3). Equivalent to pygfx's
     /// `OrthographicCamera::show_rect`. GPU items compose their
     /// [`DataOffset`] into it before the single cast to f32.
+    ///
+    /// The result sits [`GL_TIE_SHIFT`] lower on screen than the exact mapping.
     pub fn ortho_matrix_f64(&self) -> OrthoMatrix {
         let (ex0, ex1) = self.x.effective_range();
         let (ey0, ey1) = self.y.effective_range();
         let sx = 2.0 / (ex1 - ex0);
         let sy = 2.0 / (ey1 - ey0);
         let tx = -(ex1 + ex0) / (ex1 - ex0);
-        let ty = -(ey1 + ey0) / (ey1 - ey0);
+        let shift = 2.0 * GL_TIE_SHIFT / f64::from(self.area.height()).max(1.0);
+        let ty = -(ey1 + ey0) / (ey1 - ey0) - shift;
         [
             [sx, 0.0, 0.0, 0.0],
             [0.0, sy, 0.0, 0.0],
@@ -398,6 +401,13 @@ impl Transform {
         self.ortho_matrix_f64().map(|c| c.map(|v| v as f32))
     }
 }
+
+/// Downward shift, in points, of the GPU data layer. silx rasterizes in GL's
+/// y-up window (`BackendOpenGL.py:505-520` viewport), so an edge exactly through
+/// a pixel centre (a keep-aspect image offset by half a pixel) resolves to the
+/// other row than under wgpu's y-down top-left rule. The shift is above the
+/// rasterizer's 1/256 px snapping and far below a visible offset.
+pub(crate) const GL_TIE_SHIFT: f64 = 1.0 / 128.0;
 
 /// Column-major data→NDC matrix in f64 (see [`Transform::ortho_matrix_f64`]).
 pub type OrthoMatrix = [[f64; 4]; 4];
@@ -626,6 +636,7 @@ mod tests {
         let apply = |x: f32, y: f32| -> (f32, f32) {
             let cx = m[0][0] * x + m[1][0] * y + m[3][0];
             let cy = m[0][1] * x + m[1][1] * y + m[3][1];
+            let cy = cy + (2.0 * GL_TIE_SHIFT) as f32 / t.area.height();
             (cx, cy)
         };
         let approx = |a: f32, b: f32| (a - b).abs() <= 1e-5;
@@ -825,6 +836,27 @@ mod tests {
         // x_min now maps to +1 and x_max to -1 (flipped).
         assert!((ndc_x(0.0) - 1.0).abs() <= 1e-5);
         assert!((ndc_x(10.0) + 1.0).abs() <= 1e-5);
+    }
+
+    /// silx draws in GL's y-up window, where an edge through a pixel centre
+    /// belongs to the other row than under wgpu's y-down top-left rule.
+    #[test]
+    fn ortho_matrix_breaks_pixel_centre_ties_as_gl_does() {
+        let area = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(436.0, 424.0));
+        for inverted in [false, true] {
+            let y = Axis {
+                inverted,
+                ..Axis::linear(0.0, 424.0)
+            };
+            let t = Transform::with_axes(Axis::linear(0.0, 436.0), y, area);
+            let m = t.ortho_matrix_f64();
+            for row in [48.5, 375.5] {
+                let data = if inverted { row } else { 424.0 - row };
+                let screen = (1.0 - (m[1][1] * data + m[3][1])) * 212.0;
+                let below = screen - row;
+                assert!((1.0 / 256.0..1.0 / 64.0).contains(&below), "{below}");
+            }
+        }
     }
 
     #[test]
