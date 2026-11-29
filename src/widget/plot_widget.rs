@@ -19,13 +19,17 @@
 use egui::{Pos2, Rect, Sense, Stroke, Ui};
 
 use crate::core::plot::{EnabledAxes, Plot};
-use crate::core::roi::{ManagedRoi, RoiInteractionMode};
+use crate::core::roi::{ManagedRoi, Roi, RoiInteractionMode};
 use crate::core::transform::{Scale, Transform};
 use crate::widget::colorbar::{COLORBAR_WIDTH, ColorBarWidget};
 use crate::widget::interaction::{RoiDrawKind, RoiGrab};
 
 /// Pixel radius for grabbing an ROI edge handle.
 const ROI_GRAB_PX: f32 = 6.0;
+
+fn is_range(roi: &Roi) -> bool {
+    matches!(roi, Roi::HRange { .. } | Roi::VRange { .. })
+}
 
 /// An in-progress ROI edit drag, stashed in egui temp memory across frames.
 ///
@@ -1785,6 +1789,12 @@ fn apply_interaction(
             if gesture.drag_stopped_by(Btn::Left) {
                 ui.data_mut(|d| d.remove::<RoiDrag>(roi_id));
                 roi_editing_finished = Some(rd.roi);
+            } else if let RoiGrab::Edge(edge) = rd.grab
+                && plot.rois.get(rd.roi).is_some_and(|m| is_range(&m.roi))
+            {
+                // silx keeps the marker's cursor for the length of its drag.
+                ui.ctx()
+                    .set_cursor_icon(interaction::cursor_for_edge(edge, view).to_egui());
             }
         }
     } else if !marker_dragging {
@@ -2075,12 +2085,27 @@ fn apply_interaction(
         && let Some(p) = response.hover_pos()
         && area.contains(p)
     {
-        let grabbed = plot
+        // A range is a set of line markers, so it follows the marker rule
+        // (draggable, else selectable, else none); a hidden one is not picked.
+        let shape = plot
             .rois
             .iter()
             .rev()
-            .find_map(|managed| managed.edge_at(view, p, ROI_GRAB_PX));
-        let shape = interaction::cursor_for_grab(grabbed, view);
+            .find_map(|managed| {
+                let range = is_range(&managed.roi);
+                if range && !managed.visible {
+                    return None;
+                }
+                let edge = managed.edge_at(view, p, ROI_GRAB_PX)?;
+                if !range || managed.editable {
+                    Some(interaction::cursor_for_edge(edge, view))
+                } else {
+                    managed
+                        .selectable
+                        .then_some(interaction::CursorShape::Pointing)
+                }
+            })
+            .unwrap_or_default();
         if shape != interaction::CursorShape::Default {
             ui.ctx().set_cursor_icon(shape.to_egui());
         }
@@ -5393,6 +5418,192 @@ mod tests {
         let outside = t.data_to_pixel(9.5, 9.5);
         let _ = drag(&ctx, &mut plot, outside);
         assert_ne!(plot.limits, limits, "a drag off the ROI still pans");
+    }
+
+    /// A 200x200 pan-mode plot holding one range over data [2, 8] of
+    /// [0, 10], spanning X (`vertical == false` for the Y band).
+    struct RangeRig {
+        ctx: egui::Context,
+        plot: Plot,
+        t: crate::core::transform::Transform,
+        spans_x: bool,
+    }
+
+    impl RangeRig {
+        fn new(spans_x: bool, range: (f64, f64), editable: bool) -> Self {
+            use crate::core::roi::Roi;
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            plot.add_roi(ManagedRoi::new(if spans_x {
+                Roi::VRange { x: range }
+            } else {
+                Roi::HRange { y: range }
+            }));
+            plot.rois[0].editable = editable;
+            let screen = egui::vec2(200.0, 200.0);
+            let mode = PlotInteractionMode::Pan;
+            let _ = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+            let (resp, _) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+            Self {
+                ctx,
+                plot,
+                t: resp.transform,
+                spans_x,
+            }
+        }
+
+        /// The pixel `off` px along the range axis from data `v`, away from
+        /// the middle of the other axis.
+        fn at(&self, v: f64, off: f32) -> Pos2 {
+            if self.spans_x {
+                self.t.data_to_pixel(v, 3.0) + egui::vec2(off, 0.0)
+            } else {
+                self.t.data_to_pixel(3.0, v) + egui::vec2(0.0, off)
+            }
+        }
+
+        fn cursor(&mut self, raw: egui::RawInput) -> egui::CursorIcon {
+            let Self { ctx, plot, .. } = self;
+            ctx.run_headless(raw, |ui| {
+                let _ = PlotView::new().show_with_interaction(ui, plot, PlotInteractionMode::Pan);
+            })
+            .platform_output
+            .cursor_icon
+        }
+
+        fn hover(&mut self, p: Pos2) -> egui::CursorIcon {
+            self.cursor(move_to(egui::vec2(200.0, 200.0), p))
+        }
+
+        /// Drag from `from` to `to`, returning the cursor of the last drag
+        /// frame.
+        fn drag(&mut self, from: Pos2, to: Pos2) -> egui::CursorIcon {
+            let screen = egui::vec2(200.0, 200.0);
+            let _ = self.cursor(press_at(screen, from));
+            let _ = self.cursor(move_to(screen, from.lerp(to, 0.5)));
+            let during = self.cursor(move_to(screen, to));
+            let _ = self.cursor(release_at(screen, to));
+            during
+        }
+
+        fn range(&self) -> (f64, f64) {
+            match self.plot.rois[0].roi {
+                Roi::VRange { x } => x,
+                crate::core::roi::Roi::HRange { y } => y,
+                ref other => panic!("{other:?}"),
+            }
+        }
+
+        fn size_cursor(&self) -> egui::CursorIcon {
+            if self.spans_x {
+                egui::CursorIcon::ResizeHorizontal
+            } else {
+                egui::CursorIcon::ResizeVertical
+            }
+        }
+    }
+
+    #[track_caller]
+    fn assert_range(got: (f64, f64), want: (f64, f64)) {
+        assert!(
+            (got.0 - want.0).abs() < 1e-3 && (got.1 - want.1).abs() < 1e-3,
+            "range {got:?}, want {want:?}"
+        );
+    }
+
+    /// silx picks a range limit within `_PICK_OFFSET` = 3 px of its line.
+    fn range_limit_is_picked_within_three_px(limit: f64, to: f64, want: (f64, f64)) {
+        for spans_x in [true, false] {
+            for side in [-1.0, 1.0] {
+                let mut rig = RangeRig::new(spans_x, (2.0, 8.0), true);
+                let near = rig.at(limit, side * 2.9);
+                assert_eq!(rig.hover(near), rig.size_cursor());
+                let during = rig.drag(near, rig.at(to, 0.0));
+                assert_range(rig.range(), want);
+                assert_eq!(during, rig.size_cursor(), "cursor kept while dragging");
+
+                let mut rig = RangeRig::new(spans_x, (2.0, 8.0), true);
+                let limits = rig.plot.limits;
+                let far = rig.at(limit, side * 4.0);
+                assert_eq!(rig.hover(far), egui::CursorIcon::Default);
+                let _ = rig.drag(far, rig.at(to, 0.0));
+                assert_range(rig.range(), (2.0, 8.0));
+                assert_ne!(rig.plot.limits, limits, "4 px off the line pans");
+            }
+        }
+    }
+
+    #[test]
+    fn range_min_line_is_picked_within_three_px() {
+        range_limit_is_picked_within_three_px(2.0, 3.0, (3.0, 8.0));
+    }
+
+    #[test]
+    fn range_max_line_is_picked_within_three_px() {
+        range_limit_is_picked_within_three_px(8.0, 7.0, (2.0, 7.0));
+    }
+
+    #[test]
+    fn range_centre_line_drag_moves_the_range() {
+        // silx `_cenPositionChanged`: `setCenter(marker position)`.
+        for spans_x in [true, false] {
+            let mut rig = RangeRig::new(spans_x, (2.0, 8.0), true);
+            let limits = rig.plot.limits;
+            let grab = rig.at(5.0, 2.9);
+            assert_eq!(rig.hover(grab), rig.size_cursor());
+            let during = rig.drag(grab, rig.at(6.0, 0.0));
+            assert_range(rig.range(), (3.0, 9.0));
+            assert_eq!(rig.plot.limits, limits);
+            assert_eq!(during, rig.size_cursor());
+        }
+    }
+
+    #[test]
+    fn range_body_is_not_a_grab_target() {
+        // A silx range ROI is three line markers; there is no area to drag.
+        for spans_x in [true, false] {
+            let mut rig = RangeRig::new(spans_x, (2.0, 8.0), true);
+            rig.plot.rois[0].selectable = true;
+            let limits = rig.plot.limits;
+            let body = rig.at(3.5, 0.0);
+            assert_eq!(rig.hover(body), egui::CursorIcon::Default);
+            let _ = rig.drag(body, rig.at(4.5, 0.0));
+            assert_range(rig.range(), (2.0, 8.0));
+            assert_ne!(rig.plot.limits, limits, "a drag inside the range pans");
+            assert_eq!(
+                interaction::roi_grab_at(&rig.plot.rois, &rig.t, body, ROI_GRAB_PX),
+                None,
+                "nor is the body clickable"
+            );
+        }
+    }
+
+    #[test]
+    fn coincident_range_lines_pick_the_max_limit() {
+        // silx adds centre, min, max and picks front to back.
+        for spans_x in [true, false] {
+            let mut rig = RangeRig::new(spans_x, (5.0, 5.0), true);
+            let grab = rig.at(5.0, 0.0);
+            let _ = rig.drag(grab, rig.at(7.0, 0.0));
+            assert_range(rig.range(), (5.0, 7.0));
+        }
+    }
+
+    #[test]
+    fn non_editable_range_line_shows_pointing_only_when_selectable() {
+        // silx `_setCursorForMarker`: draggable, else selectable, else none.
+        for spans_x in [true, false] {
+            for v in [2.0, 5.0, 8.0] {
+                let mut rig = RangeRig::new(spans_x, (2.0, 8.0), false);
+                let p = rig.at(v, 0.0);
+                assert_eq!(rig.hover(p), egui::CursorIcon::Default);
+                rig.plot.rois[0].selectable = true;
+                assert_eq!(rig.hover(p), egui::CursorIcon::PointingHand);
+                rig.plot.rois[0].visible = false;
+                assert_eq!(rig.hover(p), egui::CursorIcon::Default);
+            }
+        }
     }
 
     #[test]

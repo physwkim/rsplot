@@ -1215,8 +1215,8 @@ impl CursorShape {
 pub fn cursor_for_edge(edge: RoiEdge, t: &Transform) -> CursorShape {
     let flip = t.x.inverted ^ t.y.inverted;
     match edge {
-        RoiEdge::Left | RoiEdge::Right => CursorShape::SizeHor,
-        RoiEdge::Top | RoiEdge::Bottom => CursorShape::SizeVer,
+        RoiEdge::Left | RoiEdge::Right | RoiEdge::XCenter => CursorShape::SizeHor,
+        RoiEdge::Top | RoiEdge::Bottom | RoiEdge::YCenter => CursorShape::SizeVer,
         RoiEdge::TopLeft | RoiEdge::BottomRight => {
             if flip {
                 CursorShape::SizeNesw
@@ -1888,7 +1888,7 @@ pub enum RoiGrab {
     /// A specific draggable edge/vertex handle was grabbed.
     Edge(RoiEdge),
     /// The ROI body (no handle under the cursor, but inside the shape) was
-    /// grabbed for a whole-ROI translate.
+    /// grabbed for a whole-ROI translate. The ranges have no body.
     Translate,
 }
 
@@ -1896,7 +1896,8 @@ pub enum RoiGrab {
 /// `rois`, mirroring silx's per-ROI hit priority: a handle wins over the body.
 /// Iterates topmost-first (last drawn = highest z); for each ROI returns
 /// [`RoiGrab::Edge`] when an edge handle is within `grab_px` of the cursor, else
-/// [`RoiGrab::Translate`] when the cursor's data position is inside the shape.
+/// [`RoiGrab::Translate`] when the cursor's data position is inside the shape
+/// (ranges excepted: silx draws them as lines only).
 /// Returns the `(index, grab)` of the first ROI that matches, or `None`. Pure,
 /// so the priority is unit-testable without a `Ui`.
 pub fn roi_grab_at(
@@ -1924,7 +1925,7 @@ pub fn roi_grab_at(
         if let Some(edge) = edge {
             return Some((i, RoiGrab::Edge(edge)));
         }
-        if roi.contains(data) {
+        if !matches!(roi, Roi::HRange { .. } | Roi::VRange { .. }) && roi.contains(data) {
             return Some((i, RoiGrab::Translate));
         }
     }
