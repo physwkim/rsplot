@@ -33,14 +33,9 @@ fn harness_with(setup: impl FnOnce(&mut CompareImages)) -> (App, Harness<'static
 }
 
 fn two_8x8(view: &mut CompareImages) {
-    view.set_images(
-        (8, 8),
-        &[0.2; 64],
-        (8, 8),
-        &[0.8; 64],
-        Colormap::viridis(0.0, 1.0),
-    )
-    .expect("equal-length image data");
+    view.set_images((8, 8), &[0.2; 64], (8, 8), &[0.8; 64])
+        .expect("equal-length image data");
+    *view.colormap_mut() = Colormap::viridis(0.0, 1.0);
 }
 
 fn pixel(app: &App, x: f64, y: f64) -> egui::Pos2 {
@@ -206,13 +201,7 @@ fn new_images_keep_the_separator_pixel() {
     assert_eq!(app.borrow().vline_position(), 4);
     let data = [0.5f32; 256];
     app.borrow_mut()
-        .set_images(
-            (16, 16),
-            &data,
-            (16, 16),
-            &data,
-            Colormap::viridis(0.0, 1.0),
-        )
+        .set_images((16, 16), &data, (16, 16), &data)
         .unwrap();
     harness.step();
     harness.step();

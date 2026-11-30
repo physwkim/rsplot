@@ -71,14 +71,9 @@ fn harness_auto(
     rsplot::install(&rs);
 
     let mut view = CompareImages::new(&rs, 0);
-    view.set_images(
-        (w as u32, h as u32),
-        &a,
-        (w as u32, h as u32),
-        &b,
-        Colormap::viridis(0.0, 1.0),
-    )
-    .expect("equal-length image data");
+    view.set_images((w as u32, h as u32), &a, (w as u32, h as u32), &b)
+        .expect("equal-length image data");
+    *view.colormap_mut() = Colormap::viridis(0.0, 1.0);
     view.set_alignment(CompareAlignment::Auto);
 
     let app = Rc::new(RefCell::new(view));

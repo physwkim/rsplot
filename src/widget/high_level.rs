@@ -14743,9 +14743,10 @@ struct PlacedImages {
 ///
 /// ```ignore
 /// let mut cmp = CompareImages::new(render_state, 0);
-/// // Gray + autoscale (the silx default): the range tracks both images'
-/// // combined data. Pass a pinned `Colormap::viridis(lo, hi)` to fix it.
-/// cmp.set_images((wa, ha), &data_a, (wb, hb), &data_b, Colormap::autoscale(ColormapName::Gray))?;
+/// cmp.set_images((wa, ha), &data_a, (wb, hb), &data_b)?;
+/// // Gray + autoscale until changed (the silx default): the range tracks both
+/// // images' combined data. Pin it through [`Self::colormap_mut`].
+/// *cmp.colormap_mut() = Colormap::viridis(lo, hi);
 ///
 /// // frame loop
 /// cmp.show_toolbar(ui);
@@ -14855,8 +14856,7 @@ impl CompareImages {
             rgba_b: None,
             // silx's CompareImages starts from `Colormap()` = gray with
             // autoscale (vmin/vmax = None); `build_composite` seals that range
-            // over both images' combined data each rebuild. A caller may pass a
-            // pinned colormap to `set_images` to fix the range instead.
+            // over both images' combined data each rebuild.
             colormap: Colormap::autoscale(ColormapName::Gray),
             composite_handle: None,
             vline: None,
@@ -14891,7 +14891,7 @@ impl CompareImages {
     /// different shapes (silx `setData(image1, image2)`), each given as a
     /// `(width, height)` tuple; the [`alignment`] mode decides how they share a
     /// common display grid. Validates `data_a.len() == width_a * height_a` and
-    /// `data_b.len() == width_b * height_b`.
+    /// `data_b.len() == width_b * height_b`. The colormap is kept.
     ///
     /// [`alignment`]: Self::alignment
     pub fn set_images(
@@ -14900,7 +14900,6 @@ impl CompareImages {
         data_a: &[f32],
         shape_b: (u32, u32),
         data_b: &[f32],
-        colormap: Colormap,
     ) -> Result<(), PlotDataError> {
         let (width_a, height_a) = shape_a;
         let (width_b, height_b) = shape_b;
@@ -14926,7 +14925,6 @@ impl CompareImages {
         self.data_b = data_b.to_vec();
         self.rgba_a = None;
         self.rgba_b = None;
-        self.colormap = colormap;
         self.images_changed();
         Ok(())
     }

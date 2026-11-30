@@ -31,14 +31,9 @@ fn harness_for(mode: CompareMode) -> (Rc<RefCell<CompareImages>>, Harness<'stati
     let mut view = CompareImages::new(&rs, 0);
     let data_a = vec![0.2f32; 8 * 8];
     let data_b = vec![0.8f32; 8 * 8];
-    view.set_images(
-        (8, 8),
-        &data_a,
-        (8, 8),
-        &data_b,
-        Colormap::viridis(0.0, 1.0),
-    )
-    .expect("equal-length image data");
+    view.set_images((8, 8), &data_a, (8, 8), &data_b)
+        .expect("equal-length image data");
+    *view.colormap_mut() = Colormap::viridis(0.0, 1.0);
     view.set_mode(mode);
 
     let app = Rc::new(RefCell::new(view));
