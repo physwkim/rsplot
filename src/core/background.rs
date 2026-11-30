@@ -206,14 +206,21 @@ pub fn estimation_strip_bg(y: &[f64], cfg: &EstimationStrip) -> Vec<f64> {
     strip_background(y, cfg.width, cfg.iterations, cfg.threshold_factor, &[])
 }
 
+/// The C sources' `MIN(x, y)`, `(x < y) ? x : y`: a comparison with a NaN is
+/// false, so `y` wins whichever operand is the NaN.
+fn c_min(x: f64, y: f64) -> f64 {
+    if x < y { x } else { y }
+}
+
 /// The SNIP background filter in 1D (silx `filters.snip1d`, C `snip1d.c`).
 ///
 /// For decreasing window `p` from `snip_width` down to `1`, every channel `i`
 /// (away from the `p`-wide borders) is replaced by
 /// `min(y[i], 0.5*(y[i-p] + y[i+p]))`, using a scratch buffer so the whole pass
-/// reads the previous values. Because each step can only lower a channel, the
-/// result never exceeds the input. silx's `snip1d` wrapper applies the filter to
-/// the raw data (no log-log-square transform), so neither is applied here.
+/// reads the previous values. On finite data each step only lowers a channel;
+/// the `min` is the C `MIN` (`c_min`), which decides what a NaN does. silx's
+/// `snip1d` wrapper applies the filter to the raw data (no log-log-square
+/// transform), so neither is applied here.
 pub fn snip_background(y: &[f64], snip_width: usize) -> Vec<f64> {
     let n = y.len();
     let mut data = y.to_vec();
@@ -226,7 +233,7 @@ pub fn snip_background(y: &[f64], snip_width: usize) -> Vec<f64> {
             continue;
         }
         for i in p..(n - p) {
-            w[i] = data[i].min(0.5 * (data[i - p] + data[i + p]));
+            w[i] = c_min(data[i], 0.5 * (data[i - p] + data[i + p]));
         }
         data[p..(n - p)].copy_from_slice(&w[p..(n - p)]);
     }
@@ -877,6 +884,29 @@ mod tests {
         // A single snip over the whole array strips the n-2 peak — the divergence.
         let full = snip_background(&y, 2);
         assert_eq!(full[n - 2], 1.0, "whole-array snip strips the n-2 peak");
+    }
+
+    /// silx `filters.snip1d`: `[5, 9, nan, 5, 7, 5]` at width 1 gives
+    /// `[5, nan, 7, nan, 5, 5]`, `[5, 9, nan, 5, 7, 5, 6, 8]` at width 2
+    /// `[5, 5.5, 6, nan, 5, nan, 6, 8]`.
+    #[test]
+    fn snip_takes_the_c_min_of_a_nan() {
+        let same = |got: Vec<f64>, want: &[f64]| {
+            let eq = |(g, w): (&f64, &f64)| g.to_bits() == w.to_bits() || g.is_nan() && w.is_nan();
+            assert!(
+                got.len() == want.len() && got.iter().zip(want).all(eq),
+                "{got:?} != {want:?}"
+            );
+        };
+        let n = f64::NAN;
+        same(
+            snip_background(&[5.0, 9.0, n, 5.0, 7.0, 5.0], 1),
+            &[5.0, n, 7.0, n, 5.0, 5.0],
+        );
+        same(
+            snip_background(&[5.0, 9.0, n, 5.0, 7.0, 5.0, 6.0, 8.0], 2),
+            &[5.0, 5.5, 6.0, n, 5.0, n, 6.0, 8.0],
+        );
     }
 
     #[test]
