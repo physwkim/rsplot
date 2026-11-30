@@ -98,6 +98,12 @@ const SIZE_GRIP: f32 = 17.0;
 /// `QGraphicsView` not laid out yet (640x480 less its frame and scroll bar
 /// reserve, 624x464), less `fitInView`'s 2 px margin on each side.
 const FIT_AREA: Vec2 = vec2(620.0, 460.0);
+/// 2^24, past which `f32` skips whole pixels: how far a zoom takes the longer
+/// side of the page, and the inverse of the smallest scale. silx sets no limit.
+const ZOOM_REACH: f32 = 16_777_216.0;
+/// The largest font a page text is laid out in; a larger one is scaled up, so
+/// the glyph atlas holds it.
+const TEXT_PX_MAX: f32 = 256.0;
 
 /// Resize `rect` by a bottom-right-handle drag of `delta` (page units), keeping
 /// the top-left corner fixed. Faithful to silx `_GraphicsResizeRectItem`: with
@@ -165,9 +171,9 @@ fn page_outline(page: Rect, scale: f32) -> egui::Shape {
 /// qcosmeticstroker.cpp:710): corners in 26.6 fixed point, each side on the
 /// floor of its own coordinate and between the rounded ends, a corner pixel
 /// never drawn twice and a diagonal step between two sides filled in.
-fn selection_outline(r: Rect, pixels_per_point: f32) -> egui::Shape {
+fn selection_outline(r: Rect, pixels_per_point: f32, clip: Rect) -> egui::Shape {
     let mut mesh = egui::Mesh::default();
-    for ((x, y), color) in selection_pixels(r, pixels_per_point) {
+    for ((x, y), color) in selection_pixels(r, pixels_per_point, clip) {
         let min = pos2(x as f32, y as f32) / pixels_per_point;
         let pixel = Rect::from_min_size(min, Vec2::splat(1.0 / pixels_per_point));
         mesh.add_colored_rect(pixel, color);
@@ -175,44 +181,65 @@ fn selection_outline(r: Rect, pixels_per_point: f32) -> egui::Shape {
     mesh.into()
 }
 
-/// The device pixels of [`selection_outline`] and their colours.
-fn selection_pixels(r: Rect, pixels_per_point: f32) -> Vec<((i32, i32), Color32)> {
-    let fixed = |v: f32| (v * pixels_per_point * 64.0) as i32;
+/// The device pixels of [`selection_outline`] in `clip` and their colours: a
+/// zoomed page's sides run far past it.
+fn selection_pixels(r: Rect, pixels_per_point: f32, clip: Rect) -> Vec<((i64, i64), Color32)> {
+    let fixed = |v: f32| (v * pixels_per_point * 64.0) as i64;
     let (l, t) = (fixed(r.min.x), fixed(r.min.y));
     let (right, bottom) = (fixed(r.max.x), fixed(r.max.y));
-    let floor = |v: i32| v >> 6;
-    let round = |v: i32| (v + 32) >> 6;
-    let (xs, ys) = (round(l)..round(right), round(t)..round(bottom));
-    // Each side's pixels in drawing order, with the step between them.
-    type Side = (Vec<(i32, i32)>, (i32, i32));
-    let sides: [Side; 4] = [
-        (xs.clone().map(|x| (x, floor(t))).collect(), (1, 0)),
-        (ys.clone().map(|y| (floor(right), y)).collect(), (0, 1)),
-        (xs.rev().map(|x| (x, floor(bottom))).collect(), (-1, 0)),
-        (ys.rev().map(|y| (floor(l), y)).collect(), (0, -1)),
+    let floor = |v: i64| v >> 6;
+    let round = |v: i64| (v + 32) >> 6;
+    let (x0, x1) = (round(l), round(right));
+    let (y0, y1) = (round(t), round(bottom));
+    let edge = |v: f32| (v * pixels_per_point).floor() as i64;
+    let seen_x = edge(clip.min.x)..=edge(clip.max.x);
+    let seen_y = edge(clip.min.y)..=edge(clip.max.y);
+    // Each side in drawing order: its first pixel, the step to the next and
+    // how many there are.
+    let sides = [
+        ((x0, floor(t)), (1, 0), x1 - x0),
+        ((floor(right), y0), (0, 1), y1 - y0),
+        ((x1 - 1, floor(bottom)), (-1, 0), x1 - x0),
+        ((floor(l), y1 - 1), (0, -1), y1 - y0),
     ];
     // The path is closed: the first side follows the left side's end.
-    let mut last = (floor(l), round(t));
+    let mut last = (floor(l), y0);
+    let mut drawn = 0;
     let mut pixels = Vec::new();
-    for (mut side, step) in sides {
-        let (Some(&first), Some(&end)) = (side.first(), side.last()) else {
+    for (mut first, step, mut n) in sides {
+        if n <= 0 {
             continue;
-        };
+        }
+        let end: (i64, i64) = (first.0 + (n - 1) * step.0, first.1 + (n - 1) * step.1);
         let (dx, dy) = ((first.0 - last.0).abs(), (first.1 - last.1).abs());
         if first == last {
-            side.remove(0);
+            first = (first.0 + step.0, first.1 + step.1);
+            n -= 1;
         } else if (dx != 0 && dy != 0) || dx > 1 || dy > 1 {
-            side.insert(0, (first.0 - step.0, first.1 - step.1));
+            first = (first.0 - step.0, first.1 - step.1);
+            n += 1;
         }
         last = end;
-        for pixel in side {
-            let color = if pixels.len() % 6 < 4 {
-                Color32::BLACK
-            } else {
-                Color32::WHITE
-            };
-            pixels.push((pixel, color));
+        // The pixels of this side in `clip`, by their place along it.
+        let (from, d, across, along, fixed_axis) = if step.1 == 0 {
+            (first.0, step.0, first.1, &seen_x, &seen_y)
+        } else {
+            (first.1, step.1, first.0, &seen_y, &seen_x)
+        };
+        if fixed_axis.contains(&across) {
+            // An unbounded clip saturates the casts above.
+            let place = |edge: &i64| edge.saturating_sub(from).saturating_mul(d);
+            let (a, b) = (place(along.start()), place(along.end()));
+            for k in a.min(b).max(0)..a.max(b).saturating_add(1).min(n) {
+                let color = if (drawn + k) % 6 < 4 {
+                    Color32::BLACK
+                } else {
+                    Color32::WHITE
+                };
+                pixels.push(((first.0 + k * step.0, first.1 + k * step.1), color));
+            }
         }
+        drawn += n;
     }
     pixels
 }
@@ -601,8 +628,10 @@ impl TextPlace {
         // egui lays out no font below a pixel: a smaller one is shrunk from
         // that.
         let px = TEXT_PX * scale.y * view_scale;
-        let font = text_font(ctx, &egui::FontId::proportional(px.max(1.0)));
-        let shrink = (px / px.max(1.0)).max(0.0);
+        // Not `clamp`: a NaN size is laid out at 1 px.
+        let laid = if px > 1.0 { px.min(TEXT_PX_MAX) } else { 1.0 };
+        let font = text_font(ctx, &egui::FontId::proportional(laid));
+        let stretch = (px / laid).max(0.0);
         // Measured in the font laid out here, whose widths do not scale
         // exactly.
         let width = self.wrap_to.as_deref().map(|placed| {
@@ -625,7 +654,7 @@ impl TextPlace {
             row.pos.x = (width - row.size.x) * self.align;
         }
         edit.rect.max.x = edit.rect.min.x + width;
-        let factor = vec2(scale.x / scale.y, 1.0) * shrink;
+        let factor = vec2(scale.x / scale.y, 1.0) * stretch;
         if (factor - Vec2::splat(1.0)).abs().max_elem() > 1e-3 {
             scale_galley(&mut galley, factor);
         }
@@ -1139,12 +1168,17 @@ impl PrintPreview {
 
     /// Zoom the page view in (silx `_zoomPlus`, ×1.2).
     pub fn zoom_in(&mut self) {
-        self.view_scale = (self.view_scale * 1.2).min(8.0);
+        self.zoom_by(1.2);
     }
 
     /// Zoom the page view out (silx `_zoomMinus`, ×0.8).
     pub fn zoom_out(&mut self) {
-        self.view_scale = (self.view_scale * 0.8).max(0.05);
+        self.zoom_by(0.8);
+    }
+
+    fn zoom_by(&mut self, factor: f32) {
+        let largest = ZOOM_REACH / self.page_size.max_elem();
+        self.view_scale = (self.view_scale * factor).clamp(ZOOM_REACH.recip(), largest);
     }
 
     /// Compose the arranged page to a PNG byte stream — the no-dep substitute for
@@ -1164,8 +1198,9 @@ impl PrintPreview {
         for it in &self.items {
             // Under the item's pixmap, as on the screen.
             if let Some(r) = it.selection_rect().filter(|_| it.selected) {
-                for ((x, y), color) in selection_pixels(r, 1.0) {
-                    if (0..pw as i32).contains(&x) && (0..ph as i32).contains(&y) {
+                let sheet = Rect::from_min_size(Pos2::ZERO, vec2(pw as f32, ph as f32));
+                for ((x, y), color) in selection_pixels(r, 1.0, sheet) {
+                    if (0..i64::from(pw)).contains(&x) && (0..i64::from(ph)).contains(&y) {
                         let d = (y as usize * pw as usize + x as usize) * 4;
                         page[d..d + 4].copy_from_slice(&color.to_array());
                     }
@@ -1517,7 +1552,8 @@ impl PrintPreview {
             let scr = Rect::from_min_max(to_screen(it.rect.min), to_screen(it.rect.max));
             if let Some(r) = it.selection_rect().filter(|_| it.selected) {
                 let outline = Rect::from_min_max(to_screen(r.min), to_screen(r.max));
-                painter.add(selection_outline(outline, ui.ctx().pixels_per_point()));
+                let ppp = ui.ctx().pixels_per_point();
+                painter.add(selection_outline(outline, ppp, painter.clip_rect()));
             }
             if let Some(tex) = &it.texture {
                 painter.image(tex.id(), scr, uv, Color32::WHITE);
@@ -1542,7 +1578,8 @@ impl PrintPreview {
                     let edited = (text, &mut it.controls[k]);
                     let (size, focused) = edit_text(ui, (&place, at, scale), edited, input);
                     let outline = text_box(at, &place, size / scale, scale);
-                    painter.add(selection_outline(outline, ui.ctx().pixels_per_point()));
+                    let ppp = ui.ctx().pixels_per_point();
+                    painter.add(selection_outline(outline, ppp, painter.clip_rect()));
                     if focused || menu {
                         self.editing = Some(editing);
                     }
@@ -3489,7 +3526,7 @@ mod tests {
     fn the_selection_dashes_fall_on_qts_pixels_when_zoomed() {
         let pixels = |r: [f32; 4]| {
             let r = Rect::from_min_max(pos2(r[0], r[1]), pos2(r[2], r[3]));
-            let egui::Shape::Mesh(mesh) = selection_outline(r, 1.0) else {
+            let egui::Shape::Mesh(mesh) = selection_outline(r, 1.0, Rect::EVERYTHING) else {
                 panic!("a mesh");
             };
             mesh.vertices
@@ -3655,17 +3692,53 @@ mod tests {
         assert_eq!(PrintPreview::new().view_scale, 460.0 / 1122.0);
     }
 
+    /// silx `_zoomPlus`/`_zoomMinus` set no limit (PrintPreview.py:495-503):
+    /// offscreen, 100 presses either way take effect.
     #[test]
-    fn zoom_in_out_stay_within_bounds() {
-        let mut pv = PrintPreview::new();
-        for _ in 0..100 {
-            pv.zoom_in();
+    fn zoom_has_no_limit_short_of_f32() {
+        let fit = PrintPreview::new().view_scale;
+        for (step, factor) in [
+            (PrintPreview::zoom_in as fn(&mut PrintPreview), 1.2f32),
+            (PrintPreview::zoom_out, 0.8),
+        ] {
+            let mut pv = PrintPreview::new();
+            for _ in 0..30 {
+                step(&mut pv);
+            }
+            let want = fit * factor.powi(30);
+            assert!((pv.view_scale / want - 1.0).abs() < 1e-4, "{factor}");
+            for _ in 0..1000 {
+                step(&mut pv);
+            }
+            assert!(pv.view_scale.is_normal(), "{factor}: {}", pv.view_scale);
         }
-        assert!(pv.view_scale <= 8.0);
-        for _ in 0..200 {
-            pv.zoom_out();
+    }
+
+    /// A page far larger than the view draws what is in sight: the texts' glyphs
+    /// and the selection dashes do not grow with the zoom.
+    #[test]
+    fn a_far_zoomed_page_draws_only_what_is_in_sight() {
+        for presses in [20, 1000] {
+            let mut pv = PrintPreview::new();
+            let blue = [40, 90, 200, 255].repeat(300 * 200);
+            pv.add_image(blue, 300, 200, "Title", "Comment", CommentPosition::Center);
+            pv.items[0].selected = true;
+            for _ in 0..presses {
+                pv.zoom_in();
+            }
+            let mut h = egui_kittest::Harness::new_ui(|ui| pv.ui(ui));
+            h.run_steps(4);
+            let vertices: usize = h
+                .output()
+                .shapes
+                .iter()
+                .map(|s| match &s.shape {
+                    egui::Shape::Mesh(mesh) => mesh.vertices.len(),
+                    _ => 0,
+                })
+                .sum();
+            assert!(vertices < 20_000, "{presses}: {vertices}");
         }
-        assert!(pv.view_scale >= 0.05);
     }
 
     #[test]
