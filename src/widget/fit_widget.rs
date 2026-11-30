@@ -526,21 +526,38 @@ fn reset_entries(ctx: &egui::Context) {
     }
 }
 
+/// A field's label in a layout column of `width` (its text's width if
+/// narrower), centred on the field's row.
+fn field_label(ui: &mut egui::Ui, label: &str, width: f32) -> egui::Id {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let width = width.max(qt_font_metrics::text_width(ui.ctx(), &font, label));
+    let height = form::body_line_edit_height(ui);
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_size(egui::vec2(width, height));
+            icons::qt_label(ui, label).id
+        },
+    )
+    .inner
+}
+
 /// A labelled `QLineEdit` with a `QDoubleValidator`. A commit returns its text
 /// as silx's `safe_float` reads it (FitConfig.py:491): `1,000` is 1.0.
 fn float_entry(
     ui: &mut egui::Ui,
     label: &str,
+    column: f32,
     text: &mut String,
     validator: &DoubleValidator,
     tooltip: &str,
 ) -> Option<f64> {
-    let caption = icons::qt_label(ui, label).id;
+    let caption = field_label(ui, label, column);
     let spec = LineEditSpec {
         align: egui::Align::LEFT,
         ..LineEditSpec::FLOAT_EDIT
-    }
-    .at_size_hint(ui);
+    };
     let id = entry_id(label);
     let (response, committed) = committed_line_edit(ui, id, text, validator, spec);
     response.labelled_by(caption).on_hover_text(tooltip);
@@ -549,6 +566,10 @@ fn float_entry(
         text.trim().parse().unwrap_or(1.0)
     })
 }
+
+/// `QLayout`'s margins and spacing in the `FitConfig` pages (Fusion).
+const PAGE_MARGIN: i8 = 9;
+const PAGE_SPACING: f32 = 6.0;
 
 /// silx `SearchPage`: the "Define FWHM manually" and "Define scaling manually"
 /// group boxes (checked = manual), "Sensitivity" and "Force peak presence".
@@ -559,9 +580,36 @@ fn peak_search_group(
     yscaling: &mut f64,
     texts: &mut EntryTexts,
 ) {
-    ui.group(|ui| {
+    let margin = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
+        egui::Frame::NONE
+            .inner_margin(egui::Margin::same(PAGE_MARGIN))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                add(ui);
+            });
+    };
+    margin(ui, &mut |ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::splat(PAGE_SPACING);
         let mut manual = !c.auto_fwhm;
-        if icons::fusion_checkbox(ui, &mut manual, "Define FWHM manually")
+        let title = form::checkable_group_box(ui, "Define FWHM manually", &mut manual, |ui| {
+            ui.horizontal(|ui| {
+                // The label and the spin box share the row.
+                let half = ((ui.available_width() - PAGE_SPACING) / 2.0).floor();
+                let caption = field_label(ui, "Fwhm Points", half);
+                let width = ui.available_width();
+                qt_spin_box_sized(
+                    ui,
+                    &mut c.fwhm_points,
+                    0..=999_999,
+                    step_by_one,
+                    caption,
+                    "Typical peak fwhm (number of data points)",
+                    width,
+                );
+            });
+        });
+        if title
+            .response
             .on_hover_text(
                 "If disabled, the FWHM parameter used for peak search is estimated based on \
                  the highest peak in the data",
@@ -570,39 +618,13 @@ fn peak_search_group(
         {
             c.auto_fwhm = !manual;
         }
-        ui.fusion_enabled_ui(manual, |ui| {
-            ui.horizontal(|ui| {
-                let caption = icons::qt_label(ui, "Fwhm Points").id;
-                qt_spin_box(
-                    ui,
-                    &mut c.fwhm_points,
-                    0..=999_999,
-                    step_by_one,
-                    caption,
-                    "Typical peak fwhm (number of data points)",
-                );
-            });
-        });
-    });
-    ui.group(|ui| {
         let mut manual = matches!(flags.yscaling, YScaling::Fixed(_));
-        if icons::fusion_checkbox(ui, &mut manual, "Define scaling manually")
-            .on_hover_text(
-                "If disabled, the Y scaling used for peak search is estimated automatically",
-            )
-            .changed()
-        {
-            flags.yscaling = if manual {
-                YScaling::Fixed(*yscaling)
-            } else {
-                YScaling::Auto
-            };
-        }
-        ui.fusion_enabled_ui(manual, |ui| {
+        let title = form::checkable_group_box(ui, "Define scaling manually", &mut manual, |ui| {
             ui.horizontal(|ui| {
                 let committed = float_entry(
                     ui,
                     Y_SCALING,
+                    0.0,
                     &mut texts.yscaling,
                     &DoubleValidator::UNBOUNDED,
                     "Data values will be multiplied by this value prior to peak search",
@@ -616,57 +638,74 @@ fn peak_search_group(
                 }
             });
         });
-    });
-    ui.horizontal(|ui| {
-        let committed = float_entry(
-            ui,
-            SENSITIVITY,
-            &mut texts.sensitivity,
-            &DoubleValidator { bottom: 1.0 },
-            "Peak search sensitivity threshold, expressed as a multiple of the standard \
-             deviation of the noise.\nMinimum value is 1 (to be detected, peak must be \
-             higher than the estimated noise)",
-        );
-        if let Some(sensitivity) = committed {
-            c.sensitivity = sensitivity;
+        if title
+            .response
+            .on_hover_text(
+                "If disabled, the Y scaling used for peak search is estimated automatically",
+            )
+            .changed()
+        {
+            flags.yscaling = if manual {
+                YScaling::Fixed(*yscaling)
+            } else {
+                YScaling::Auto
+            };
         }
+        // "Sensitivity" sits in a plain widget with its own layout margins.
+        margin(ui, &mut |ui| {
+            ui.horizontal(|ui| {
+                let committed = float_entry(
+                    ui,
+                    SENSITIVITY,
+                    0.0,
+                    &mut texts.sensitivity,
+                    &DoubleValidator { bottom: 1.0 },
+                    "Peak search sensitivity threshold, expressed as a multiple of the \
+                     standard deviation of the noise.\nMinimum value is 1 (to be detected, \
+                     peak must be higher than the estimated noise)",
+                );
+                if let Some(sensitivity) = committed {
+                    c.sensitivity = sensitivity;
+                }
+            });
+        });
+        icons::fusion_checkbox(ui, &mut flags.force_peak_presence, "Force peak presence")
+            .on_hover_text(
+                "If peak search algorithm is unsuccessful, place one peak at the maximum of \
+                 the curve",
+            );
     });
-    icons::fusion_checkbox(ui, &mut flags.force_peak_presence, "Force peak presence")
-        .on_hover_text(
-            "If peak search algorithm is unsuccessful, place one peak at the maximum of the curve",
-        );
 }
 
 /// silx `ConstraintsPage`: the checkable "Set constraints" group box; its
 /// force-checkboxes stay visible but disabled while it is unchecked.
 fn constraints_group(ui: &mut egui::Ui, c: &mut FitConstraintFlags) {
-    ui.group(|ui| {
-        let mut set = !c.no_constraints;
-        if icons::fusion_checkbox(ui, &mut set, "Set constraints")
-            .on_hover_text(
-                "Disable 'Set constraints' to remove all constraints on all fit parameters",
-            )
-            .changed()
-        {
-            c.no_constraints = !set;
-        }
-        ui.fusion_enabled_ui(set, |ui| {
-            icons::fusion_checkbox(
-                ui,
-                &mut c.positive_height_area,
-                "Force positive height/area",
-            )
-            .on_hover_text("Fit must find positive peaks");
-            icons::fusion_checkbox(ui, &mut c.quoted_position, "Force position in interval")
-                .on_hover_text("Fit must position peak within X limits");
-            icons::fusion_checkbox(ui, &mut c.positive_fwhm, "Force positive FWHM")
-                .on_hover_text("Fit must find a positive FWHM");
-            icons::fusion_checkbox(ui, &mut c.same_fwhm, "Force same FWHM for all peaks")
-                .on_hover_text("Fit must find same FWHM for all peaks");
-            icons::fusion_checkbox(ui, &mut c.quoted_eta, "Force Eta between 0 and 1")
-                .on_hover_text("Fit must find Eta between 0 and 1 for pseudo-Voigt function");
-        });
+    let mut set = !c.no_constraints;
+    let title = form::checkable_group_box(ui, "Set constraints", &mut set, |ui| {
+        icons::fusion_checkbox(
+            ui,
+            &mut c.positive_height_area,
+            "Force positive height/area",
+        )
+        .on_hover_text("Fit must find positive peaks");
+        icons::fusion_checkbox(ui, &mut c.quoted_position, "Force position in interval")
+            .on_hover_text("Fit must position peak within X limits");
+        icons::fusion_checkbox(ui, &mut c.positive_fwhm, "Force positive FWHM")
+            .on_hover_text("Fit must find a positive FWHM");
+        icons::fusion_checkbox(ui, &mut c.same_fwhm, "Force same FWHM for all peaks")
+            .on_hover_text("Fit must find same FWHM for all peaks");
+        icons::fusion_checkbox(ui, &mut c.quoted_eta, "Force Eta between 0 and 1")
+            .on_hover_text("Fit must find Eta between 0 and 1 for pseudo-Voigt function");
+        // The group box is the page: it takes its height.
+        ui.set_min_height(ui.available_height());
     });
+    if title
+        .response
+        .on_hover_text("Disable 'Set constraints' to remove all constraints on all fit parameters")
+        .changed()
+    {
+        c.no_constraints = !set;
+    }
 }
 
 /// silx `ParametersTab` column headers and tooltips (`Parameters.py:116-132`).
@@ -1123,7 +1162,7 @@ const CONFIG_TABS: [(ConfigTab, &str); 3] = [
 
 /// The room inside the dialog's page frame at silx's size hint (a 330x326
 /// dialog); a page that needs more widens it.
-const CONFIG_PAGE: egui::Vec2 = egui::vec2(304.0, 245.0);
+const CONFIG_PAGE: egui::Vec2 = egui::vec2(304.0, 242.0);
 
 /// The body of silx `FitConfig`'s dialog. `opened` is what "Undo changes"
 /// restores. Returns `Some(true)` on OK and `Some(false)` on Cancel.
@@ -1191,7 +1230,10 @@ fn config_dialog_layout(
 
 fn config_page(ui: &mut egui::Ui, tab: ConfigTab, draft: &mut FitConfigDraft) {
     match tab {
-        ConfigTab::Constraints => constraints_group(ui, &mut draft.flags),
+        // The page is the group box: it is given the page to fill.
+        ConfigTab::Constraints => {
+            ui.allocate_ui(CONFIG_PAGE, |ui| constraints_group(ui, &mut draft.flags));
+        }
         ConfigTab::PeakSearch => {
             peak_search_group(
                 ui,
@@ -1219,37 +1261,48 @@ fn show_background_config(
     strip: &mut bool,
     threshold_text: &mut String,
 ) {
-    ui.group(|ui| {
-        icons::fusion_checkbox(ui, strip, "Subtract strip background prior to estimation")
-            .on_hover_text(
-                "The strip algorithm strips away peaks to compute the signal background.\n\n\
-                 Use these controls to configure the strip algorithm.",
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let labels = [
+        "Strip width (in samples)",
+        "Number of iterations",
+        STRIP_THRESHOLD,
+    ];
+    // The grid's label column is its widest label.
+    let column = labels
+        .iter()
+        .map(|label| qt_font_metrics::text_width(ui.ctx(), &font, label))
+        .fold(0.0, f32::max);
+    let mut on = *strip;
+    let title = form::checkable_group_box(
+        ui,
+        "Subtract strip background prior to estimation",
+        &mut on,
+        |ui| {
+            ui.spacing_mut().item_spacing.x = PAGE_SPACING;
+            let spin_row = |ui: &mut egui::Ui, label, value: &mut usize, tooltip| {
+                ui.horizontal(|ui| {
+                    let caption = field_label(ui, label, column);
+                    let width = ui.available_width();
+                    qt_spin_box_sized(ui, value, 1..=999_999, step_by_one, caption, tooltip, width);
+                });
+            };
+            spin_row(
+                ui,
+                labels[0],
+                &mut c.strip_width,
+                "Width, in number of samples, of the strip operator",
             );
-        ui.fusion_enabled_ui(*strip, |ui| {
-            egui::Grid::new("fit_background_strip").show(ui, |ui| {
-                let caption = icons::qt_label(ui, "Strip width (in samples)").id;
-                qt_spin_box(
-                    ui,
-                    &mut c.strip_width,
-                    1..=999_999,
-                    step_by_one,
-                    caption,
-                    "Width, in number of samples, of the strip operator",
-                );
-                ui.end_row();
-                let caption = icons::qt_label(ui, "Number of iterations").id;
-                qt_spin_box(
-                    ui,
-                    &mut c.strip_iterations,
-                    1..=999_999,
-                    step_by_one,
-                    caption,
-                    "Number of iterations of the strip algorithm",
-                );
-                ui.end_row();
+            spin_row(
+                ui,
+                labels[1],
+                &mut c.strip_iterations,
+                "Number of iterations of the strip algorithm",
+            );
+            ui.horizontal(|ui| {
                 let committed = float_entry(
                     ui,
                     STRIP_THRESHOLD,
+                    column,
                     threshold_text,
                     &DoubleValidator::UNBOUNDED,
                     "Factor used by the strip algorithm to decide whether a sample value \
@@ -1259,27 +1312,50 @@ fn show_background_config(
                 if let Some(factor) = committed {
                     c.strip_threshold_factor = factor;
                 }
-                ui.end_row();
             });
-            icons::fusion_checkbox(ui, &mut c.smoothing, "Apply smoothing prior to strip")
+            let mut smoothing = c.smoothing;
+            let title = form::checkable_group_box(
+                ui,
+                "Apply smoothing prior to strip",
+                &mut smoothing,
+                |ui| {
+                    ui.horizontal(|ui| {
+                        let caption =
+                            icons::qt_label(ui, "Smoothing width (Savitsky-Golay)").id;
+                        let width = ui.available_width();
+                        qt_spin_box_sized(
+                            ui,
+                            &mut c.smoothing_width,
+                            3..=101,
+                            step_by_two,
+                            caption,
+                            "Width parameter for Savitsky-Golay smoothing (number of samples, must be odd)",
+                            width,
+                        );
+                    });
+                },
+            );
+            if title
+                .response
                 .on_hover_text(
                     "Apply a smoothing before subtracting strip background in fit and estimate processes",
-                );
-            ui.fusion_enabled_ui(c.smoothing, |ui| {
-                ui.horizontal(|ui| {
-                    let caption = icons::qt_label(ui, "Smoothing width (Savitsky-Golay)").id;
-                    qt_spin_box(
-                        ui,
-                        &mut c.smoothing_width,
-                        3..=101,
-                        step_by_two,
-                        caption,
-                        "Width parameter for Savitsky-Golay smoothing (number of samples, must be odd)",
-                    );
-                });
-            });
-        });
-    });
+                )
+                .changed()
+            {
+                c.smoothing = smoothing;
+            }
+        },
+    );
+    if title
+        .response
+        .on_hover_text(
+            "The strip algorithm strips away peaks to compute the signal background.\n\n\
+             Use these controls to configure the strip algorithm.",
+        )
+        .changed()
+    {
+        *strip = on;
+    }
     ui.horizontal(|ui| {
         let caption = icons::qt_label(ui, "Snip Width").id;
         qt_spin_box(
@@ -4779,6 +4855,64 @@ mod tests {
         assert_eq!(window.width(), 332.0);
     }
 
+    /// silx's pages in the dialog's 304 px page: the checkable group boxes
+    /// span it (`SearchPage` inside a 9 px margin), their rows 12 px in, and
+    /// each field fills its row (FitConfig.py:90-300, :382-440).
+    #[test]
+    fn the_fit_config_pages_fill_silx_group_boxes() {
+        use egui_kittest::kittest::Queryable;
+        let page = |tab: ConfigTab| {
+            let mut draft = config_draft();
+            labels_of(move |ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, CONFIG_PAGE);
+                let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                config_page(&mut ui, tab, &mut draft);
+            })
+        };
+        let input = egui::accesskit::Role::TextInput;
+        let spin_ups = |h: &egui_kittest::Harness<'_>| -> Vec<f32> {
+            h.query_all_by_label("Increase value")
+                .map(|n| n.rect().right())
+                .collect()
+        };
+
+        let h = page(ConfigTab::Constraints);
+        let left = |l: &str| h.get_by_label(l).rect().left();
+        assert_eq!(left("Set constraints"), 1.0);
+        assert_eq!(left("Force positive FWHM"), 12.0);
+
+        let h = page(ConfigTab::PeakSearch);
+        let left = |l: &str| {
+            h.get_by_role_and_label(egui::accesskit::Role::CheckBox, l)
+                .rect()
+                .left()
+        };
+        assert_eq!(left("Define FWHM manually"), 10.0);
+        assert_eq!(left("Force peak presence"), 9.0);
+        assert_eq!(spin_ups(&h), [304.0 - 9.0 - 12.0 - 1.0]);
+        let right = |l: &str| h.get_by_role_and_label(input, l).rect().right();
+        assert_eq!(right("Y Scaling"), 304.0 - 9.0 - 12.0);
+        assert_eq!(right("Sensitivity"), 304.0 - 9.0 - 9.0);
+
+        let h = page(ConfigTab::Background);
+        assert_eq!(
+            h.get_by_label("Subtract strip background prior to estimation")
+                .rect()
+                .left(),
+            1.0
+        );
+        assert_eq!(
+            h.get_by_label("Apply smoothing prior to strip")
+                .rect()
+                .left(),
+            13.0
+        );
+        // Strip width, iterations, smoothing width.
+        assert_eq!(spin_ups(&h)[..3], [291.0, 291.0, 279.0]);
+        let threshold = h.get_by_role_and_label(input, STRIP_THRESHOLD).rect();
+        assert_eq!(threshold.right(), 292.0);
+    }
+
     /// silx `TabsDialog` ends in a `QHBoxLayout` of push buttons: "Undo
     /// changes" at the left, then OK and Cancel 6 px apart at the right
     /// (FitConfig.py:37).
@@ -4801,7 +4935,8 @@ mod tests {
         assert_eq!(cancel.size(), egui::vec2(80.0, 25.0));
         assert_eq!(cancel.min.x - ok.max.x, 6.0);
         assert_eq!(cancel.max.x - undo.min.x, 308.0);
-        assert_eq!(undo.min.y - tab.min.y, 279.0);
+        // The 242 px page between them, as silx lays it out below a 28 px tab.
+        assert_eq!(undo.min.y - tab.max.y, 251.0);
     }
 
     /// silx `BackgroundPage`: a checkable group titled "Subtract strip

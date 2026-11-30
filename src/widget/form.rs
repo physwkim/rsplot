@@ -1840,7 +1840,7 @@ pub(crate) fn group_box<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -
 /// (qgroupbox.cpp:706-728, 336-346), and the contents disabled while
 /// unchecked, the box itself staying enabled (`QGroupBox::setChecked`,
 /// qgroupbox.cpp:607-645). The response is the title's, changed on a toggle.
-pub fn checkable_group_box<R>(
+pub(crate) fn checkable_group_box<R>(
     ui: &mut Ui,
     title: &str,
     checked: &mut bool,
