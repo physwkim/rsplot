@@ -5,7 +5,7 @@
 //! aspect to the other linked plots.
 
 use crate::core::plot::Plot;
-use crate::core::transform::Scale;
+use crate::core::transform::{KeepDim, Scale, clamp_axis_limits};
 
 /// `start`/`stop` called in the wrong state (silx raises `RuntimeError`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -468,12 +468,19 @@ impl<'a> SyncPlot<'a> {
         }
     }
 
+    /// silx `Axis.setLimits`: checked against the plot's own scale, bound by
+    /// its constraints, and pinned under its aspect lock.
     fn set_limits(&mut self, axis: SyncAxis, (a, b): (f64, f64)) {
+        let (a, b) = clamp_axis_limits(a, b, self.scale(axis) == Scale::Log10);
+        if self.limits(axis) == (a, b) {
+            return;
+        }
         let l = self.plot.limits;
-        self.plot.limits = match axis {
-            SyncAxis::X => (a, b, l.2, l.3),
-            SyncAxis::Y => (l.0, l.1, a, b),
+        let (limits, keep) = match axis {
+            SyncAxis::X => ((a, b, l.2, l.3), KeepDim::X),
+            SyncAxis::Y => ((l.0, l.1, a, b), KeepDim::Y),
         };
+        self.plot.set_view(limits, self.plot.y2, Some(keep));
     }
 
     fn set_scale(&mut self, axis: SyncAxis, scale: Scale) {
@@ -613,6 +620,7 @@ fn sync_center(
 mod tests {
     use super::*;
     use crate::core::plot::DataRange;
+    use egui::{Rect, pos2, vec2};
 
     fn plot_with_limits(x0: f64, x1: f64, y0: f64, y1: f64) -> Plot {
         let mut p = Plot::new(0);
@@ -981,6 +989,44 @@ mod tests {
             assert_eq!(a.limits, (1.0, 2.0, 0.0, 1.0));
             assert_eq!(b.limits, (0.0, 5.0, 0.0, 1.0));
         }
+    }
+
+    // silx moves a follower through `Axis.setLimits`: its own view constraints
+    // bind it, and what they make of the value stays on the follower.
+    #[test]
+    fn a_follower_keeps_its_view_constraints() {
+        let mut sync = SyncAxes::new();
+        let mut a = plot_with_limits(0.0, 5.0, 0.0, 1.0);
+        let mut b = plot_with_limits(0.0, 5.0, 0.0, 1.0);
+        b.x_constraints.max_pos = Some(10.0);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
+        a.limits = (8.0, 12.0, 0.0, 1.0);
+        for _ in 0..2 {
+            sync.sync(&mut [&mut a, &mut b]).unwrap();
+            assert_eq!(b.limits, (6.0, 10.0, 0.0, 1.0));
+            assert_eq!(a.limits, (8.0, 12.0, 0.0, 1.0));
+        }
+    }
+
+    // `Axis.setLimits` pins the axis it sets under keep-aspect (silx backend
+    // `setGraphXLimits`, keepDim="x").
+    #[test]
+    fn a_keep_aspect_follower_keeps_the_synced_axis() {
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 100.0));
+        let mut sync = SyncAxes::new().with_sync_y(false);
+        let mut a = plot_with_limits(0.0, 10.0, 0.0, 1.0);
+        let mut b = plot_with_limits(0.0, 10.0, 0.0, 10.0);
+        b.keep_aspect = true;
+        b.fit_aspect(area);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
+        // As after the follower's own Y limits were set last.
+        b.refit_aspect_keeping(Some(KeepDim::Y));
+        // As after the follower's own Y limits were set last.
+        b.refit_aspect_keeping(Some(KeepDim::Y));
+        a.limits = (0.0, 2.0, 0.0, 1.0);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
+        b.fit_aspect(area);
+        assert_eq!(b.limits, (0.0, 2.0, 4.0, 6.0));
     }
 
     // silx `__axesToUpdate` filters only the plots to update: a hidden plot
