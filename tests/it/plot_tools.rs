@@ -274,6 +274,24 @@ fn the_toolbar_symbol_size_applies_on_release() {
     assert_eq!(size(), Some(20.0));
 }
 
+/// silx's scale actions are not checkable (PlotToolButtons.py:270-285): the
+/// menu marks none of them, for either axis.
+#[test]
+fn plot1d_scale_menus_mark_no_entry() {
+    for axis in ["X", "Y"] {
+        let (_, mut h) = plot1d_harness();
+        h.run();
+        h.get_by_label(&format!("{axis}-axis scale is linear"))
+            .click();
+        h.run();
+        for name in ["Linear", "Logarithmic", "Arcsinh"] {
+            let label = format!("{name} {axis}-axis");
+            let node = h.get_by_label(&label);
+            assert_eq!(node.accesskit_node().toggled(), None, "{label}");
+        }
+    }
+}
+
 #[test]
 fn plot2d_profile_menu_offers_the_cross() {
     let (p, mut h) = plot2d_harness();

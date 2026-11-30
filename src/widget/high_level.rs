@@ -1156,18 +1156,6 @@ impl ToolbarIcon {
         )
     }
 
-    /// The icon of an X/Y scale button for the axis scale (silx
-    /// `XAxisScaleToolButton` / `YAxisScaleToolButton`), taken from
-    /// [`AxisScaleToolButton`]. `None` for any other variant.
-    fn scale_icon(self, scale: Scale) -> Option<&'static str> {
-        let button = match self {
-            Self::ScaleX => AxisScaleToolButton::x_axis(),
-            Self::ScaleY => AxisScaleToolButton::y_axis(),
-            _ => return None,
-        };
-        Some(button.icon_name(scale))
-    }
-
     /// Tooltip of the silx action this button stands for (`actions/control.py`,
     /// `mode.py`, `io.py`, `histogram.py`, `medfilt.py`); the text of the
     /// rsplot-only buttons where silx has none.
@@ -1207,7 +1195,7 @@ impl ToolbarIcon {
     }
 
     /// The silx icon the matching silx action uses; a scale button's is the
-    /// linear one until [`Self::scale_icon`] picks it.
+    /// linear one, [`AxisScaleToolButton`] swapping it with the scale.
     fn silx_icon(self) -> &'static str {
         match self {
             Self::Home => "zoom-original",
@@ -1716,29 +1704,15 @@ pub(crate) fn toolbar_row<R: Default + PartialEq>(
     }
 }
 
-/// silx `XAxisScaleToolButton` / `YAxisScaleToolButton`: the icon follows
-/// the axis scale and a click opens a menu of the three scales. Returns the
-/// scale picked this frame.
+/// silx `XAxisScaleToolButton` / `YAxisScaleToolButton` showing `current`.
+/// Returns the scale picked this frame.
 fn scale_toolbar_button(ui: &mut egui::Ui, icon: ToolbarIcon, current: Scale) -> Option<Scale> {
-    let helper = match icon {
+    let mut button = match icon {
         ToolbarIcon::ScaleY => AxisScaleToolButton::y_axis(),
         _ => AxisScaleToolButton::x_axis(),
     };
-    let name = icon.scale_icon(current)?;
-    let response = icons::popup_icon_button(ui, name, false, true, &helper.state_tooltip(current));
-    let mut picked = None;
-    egui::Popup::menu(&response).show(|ui| {
-        for scale in [Scale::Linear, Scale::Log10, Scale::Asinh] {
-            if ui
-                .selectable_label(scale == current, helper.action_label(scale))
-                .clicked()
-            {
-                picked = Some(scale);
-                ui.close();
-            }
-        }
-    });
-    picked.filter(|&scale| scale != current)
+    button.set_scale(current);
+    button.ui(ui)
 }
 
 fn toolbar_icon_button(
@@ -22307,18 +22281,7 @@ mod tests {
     }
 
     #[test]
-    fn log_toggles_use_silx_scale_icons_outside_plot_window() {
-        // silx's X/Y scale buttons swap xscale-linear/-log with the scale;
-        // only PlotWindow's own log actions use the plot-xlog/-ylog icons.
-        for (scale, x, y) in [
-            (Scale::Linear, "xscale-linear", "yscale-linear"),
-            (Scale::Log10, "xscale-log", "yscale-log"),
-            (Scale::Asinh, "xscale-asinh", "yscale-asinh"),
-        ] {
-            assert_eq!(ToolbarIcon::ScaleX.scale_icon(scale), Some(x));
-            assert_eq!(ToolbarIcon::ScaleY.scale_icon(scale), Some(y));
-        }
-        assert_eq!(ToolbarIcon::Grid.scale_icon(Scale::Asinh), None);
+    fn log_toggles_use_scale_buttons_outside_plot_window() {
         assert!(!ToolbarIcon::ScaleX.is_checkable());
         // silx control.py: these actions are `checkable=False`.
         for icon in [
