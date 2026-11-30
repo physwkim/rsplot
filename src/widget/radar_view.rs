@@ -559,6 +559,13 @@ impl RadarView {
         )
     }
 
+    /// Whether `p`, with the view in `widget`, is on the visible rect item,
+    /// whose shape takes in its pen.
+    fn on_visible_rect(&self, widget: Rect, p: Pos2) -> bool {
+        let shape = self.viewport.inflate(WIDE_PEN_HALF_WIDTH);
+        point_in_rect(self.mapping(widget).data_rect_to_widget(&shape), p)
+    }
+
     /// Paint the overview into a `desired_size` region of `ui` and handle a
     /// drag of the inner viewport rect.
     ///
@@ -578,7 +585,7 @@ impl RadarView {
 
         // silx `hoverEnterEvent`: an open hand over the visible rect.
         if let Some(p) = response.hover_pos()
-            && point_in_rect(self.mapping(rect).data_rect_to_widget(&self.viewport), p)
+            && self.on_visible_rect(rect, p)
         {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
@@ -586,9 +593,9 @@ impl RadarView {
         // silx moves the visible rect as a movable graphics item: only a press
         // on it grabs it, and it follows the pointer from the grabbed point.
         if response.drag_started_by(egui::PointerButton::Primary) {
-            let on_viewport = ui.input(|i| i.pointer.press_origin()).filter(|&p| {
-                point_in_rect(self.mapping(rect).data_rect_to_widget(&self.viewport), p)
-            });
+            let on_viewport = ui
+                .input(|i| i.pointer.press_origin())
+                .filter(|&p| self.on_visible_rect(rect, p));
             self.grab = on_viewport.map(|p| {
                 let (x, y) = self.mapping(rect).widget_to_data(p);
                 (x - self.viewport.left, y - self.viewport.top)
@@ -1300,6 +1307,17 @@ mod tests {
             let dragged = frame(Some(((40.0, 10.0), None))).1;
             assert_eq!(dragged.is_some(), moves, "{button:?}");
         }
+    }
+
+    /// The shape of silx's rect item includes its 2-wide pen, one data unit
+    /// around the rect.
+    #[test]
+    fn the_visible_rect_is_grabbed_by_its_pen_too() {
+        let mut frame = headless_radar(100.0, 50.0);
+        frame(Some(((50.8, 25.0), None)));
+        assert_eq!(frame(None).0, egui::CursorIcon::Grab);
+        frame(Some(((52.0, 25.0), None)));
+        assert_eq!(frame(None).0, egui::CursorIcon::Default);
     }
 
     /// silx `_TOOLTIP`.
