@@ -24,7 +24,7 @@ use crate::core::colormap::{Colormap, ColormapName, Normalization};
 use crate::core::item_bounds::{AxisExtent, ItemBounds, ItemGeometry, item_bounds};
 use crate::core::items::{Baseline, ErrorBars, LineStyle, ScalarMask, Symbol};
 use crate::core::marker::{Marker, MarkerConstraint, MarkerFilter, MarkerFont, MarkerKind};
-use crate::core::plot::{DataMargins, DataRange, GraphCursor, GraphGrid, Plot, PlotId};
+use crate::core::plot::{DataMargins, DataRange, GraphCursor, GraphGrid, Plot, PlotId, RoiRemoval};
 use crate::core::roi::{ManagedRoi, Roi, RoiInteractionMode, RoiLineStyle};
 use crate::core::scatter_viz::GridImage;
 use crate::core::shape::{Shape, ShapeKind};
@@ -4105,6 +4105,9 @@ impl PlotWidget {
         self.select_item_from_plot_response(&response);
         self.emit_item_pointer_events(&response);
         self.apply_menu_zoom(ui, response.menu_zoom);
+        if let Some(removal) = response.roi_cancelled {
+            self.report_roi_removal(removal);
+        }
         if let Some(index) = response.roi_editing_started {
             self.roi_editing = Some(index);
             self.events.push(PlotEvent::RoiEditingStarted { index });
@@ -4122,7 +4125,13 @@ impl PlotWidget {
             // silx `_createInteractiveRoi`: `addRoi` (`sigRoiAdded`), the current
             // ROI, then `sigInteractiveRoiCreated`; the ROI stays live until the
             // draw finishes.
-            self.events.push(PlotEvent::RoiAdded { index });
+            // Added behind the ROIs it then displaced (silx `__added` runs
+            // inside `sigRoiAdded`).
+            let added = index + response.roi_displaced.len();
+            self.events.push(PlotEvent::RoiAdded { index: added });
+            for &removal in &response.roi_displaced {
+                self.report_roi_removal(removal);
+            }
             if self.backend.plot().rois[index].selectable {
                 self.set_current_roi(Some(index));
             }
@@ -4130,12 +4139,6 @@ impl PlotWidget {
         }
         if let Some(index) = response.roi_created {
             self.events.push(PlotEvent::RoiCreated { index });
-        }
-        // A finished draw past the maximum displaces the oldest ROIs (silx
-        // `__added` "redo last one"); `roi_redo_removals` is newest first, so the
-        // indices stay valid while each goes through the one removal path.
-        for index in response.roi_redo_removals.iter().copied() {
-            self.remove_roi(index);
         }
         // silx `quit()`: the limits end the creation session.
         if response.roi_session_finished {
@@ -4326,10 +4329,9 @@ impl PlotWidget {
             self.previous_default_mode = mode;
         }
         self.select_draw = None;
-        // silx `__roiInteractiveModeEnded`: leaving the draw cancels the ROI
-        // still being drawn.
-        if let Some(index) = self.backend.plot().drawn_roi() {
-            self.remove_roi(index);
+        // Leaving the draw cancels the ROI still being drawn.
+        if let Some(removal) = self.backend.plot_mut().end_roi_draw() {
+            self.report_roi_removal(removal);
         }
         self.end_ruler_if_interaction_left();
         self.push_interactive_mode_changed();
@@ -6802,9 +6804,9 @@ impl PlotWidget {
         self.remove_if_kind(handle, PlotItemKind::is_overlay_item)
     }
 
-    /// Return every backend item handle in draw order.
+    /// Return every backend item handle in order of addition (silx `getItems`).
     pub fn get_items(&self) -> Vec<ItemHandle> {
-        self.backend.items_back_to_front()
+        self.backend.items_in_insertion_order()
     }
 
     /// Return the visible `Curve` handles in draw order (silx `getAllCurves`).
@@ -10493,17 +10495,19 @@ impl PlotWidget {
     /// `sigRoiAboutToBeRemoved`), so a listener can still read the ROI being
     /// dropped; an out-of-range index is ignored (no event).
     pub fn remove_roi(&mut self, index: usize) {
-        if index >= self.backend.plot().rois.len() {
-            return; // out of range: nothing removed, no signal
+        if let Some(removal) = self.backend.plot_mut().remove_roi(index) {
+            self.report_roi_removal(removal);
         }
-        // silx emits sigRoiAboutToBeRemoved before the ROI leaves the list.
+    }
+
+    /// Emit the events of a ROI the [`Plot`] removed.
+    fn report_roi_removal(&mut self, removal: RoiRemoval) {
+        let index = removal.index;
         self.events.push(PlotEvent::RoiAboutToBeRemoved { index });
-        let previous = self.backend.plot().current_roi();
-        self.backend.plot_mut().remove_roi(index);
-        if previous == Some(index) {
+        if removal.was_current {
             // silx `removeRoi`: `setCurrentRoi(None)` emits sigCurrentRoiChanged.
             self.events.push(PlotEvent::CurrentRoiChanged {
-                previous,
+                previous: Some(index),
                 current: None,
             });
         }

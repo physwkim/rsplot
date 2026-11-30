@@ -284,6 +284,16 @@ impl AggregatedImage {
 }
 
 impl BackendItem {
+    /// silx draws and picks markers, and shapes set as overlays, above every
+    /// other item (BackendBase.py:311-332).
+    fn is_overlay(&self) -> bool {
+        match self {
+            BackendItem::Marker { .. } => true,
+            BackendItem::Shape { data, .. } => data.is_overlay,
+            _ => false,
+        }
+    }
+
     fn handle(&self) -> ItemHandle {
         match self {
             BackendItem::Curve { handle, .. }
@@ -539,20 +549,22 @@ impl WgpuBackend {
         self.item_z.get(&handle).copied().unwrap_or(0.0)
     }
 
-    fn visible_items_sorted_by_z(&self) -> Vec<&BackendItem> {
-        let mut items: Vec<(DrawSeq, &BackendItem)> = self
+    /// The one stacking order, hidden items included: the overlay layer above
+    /// the base one, each by [`Self::stack_key`].
+    fn stacked_items(&self) -> Vec<&BackendItem> {
+        let mut items: Vec<(bool, DrawSeq, &BackendItem)> = self
             .items
             .iter()
-            .filter(|item| {
-                self.item_visible
-                    .get(&item.handle())
-                    .copied()
-                    .unwrap_or(true)
-            })
-            .map(|item| (self.stack_key(item.handle()), item))
+            .map(|item| (item.is_overlay(), self.stack_key(item.handle()), item))
             .collect();
-        items.sort_by(|a, b| a.0.cmp_stack(b.0));
-        items.into_iter().map(|(_, item)| item).collect()
+        items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp_stack(b.1)));
+        items.into_iter().map(|(_, _, item)| item).collect()
+    }
+
+    fn visible_items_sorted_by_z(&self) -> Vec<&BackendItem> {
+        let mut items = self.stacked_items();
+        items.retain(|item| self.is_item_visible(item.handle()));
+        items
     }
 
     fn sync_gpu_items(&self) {
@@ -1022,6 +1034,13 @@ impl Backend for WgpuBackend {
     }
 
     fn items_back_to_front(&self) -> Vec<ItemHandle> {
+        self.stacked_items()
+            .into_iter()
+            .map(BackendItem::handle)
+            .collect()
+    }
+
+    fn items_in_insertion_order(&self) -> Vec<ItemHandle> {
         self.items.iter().map(BackendItem::handle).collect()
     }
 

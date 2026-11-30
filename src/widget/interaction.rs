@@ -1323,6 +1323,57 @@ pub fn marker_at(markers: &[Marker], transform: &Transform, cursor: Pos2) -> Opt
         .map(|(i, _)| i)
 }
 
+/// A pointer hit among the markers and the ROIs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OverlayHit {
+    /// A marker, by index in the marker list.
+    Marker(usize),
+    /// A handle of the ROI at this index.
+    Roi(usize, RoiGrab),
+}
+
+/// The topmost marker or ROI handle under `cursor` among those the two
+/// conditions accept. silx ROI handles are markers, so both compete by
+/// stacking order, a marker winning a tie. A right-axis marker is placed by
+/// `right`, everything else by `left`. ROI bodies, which silx cannot pick,
+/// are not looked at: [`roi_grab_at`] finds one when this finds nothing.
+#[must_use]
+pub fn handle_at(
+    markers: &[Marker],
+    rois: &[ManagedRoi],
+    left: &Transform,
+    right: &Transform,
+    cursor: Pos2,
+    marker: impl Fn(&Marker) -> bool,
+    roi: impl Fn(&ManagedRoi) -> bool,
+) -> Option<OverlayHit> {
+    let marker = markers
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| {
+            let t = if m.y_axis == crate::YAxis::Right {
+                right
+            } else {
+                left
+            };
+            marker(m) && m.pick(t, cursor)
+        })
+        .max_by(|a, b| a.1.seq.cmp_stack(b.1.seq));
+    let handle = rois
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.visible && roi(r) && shows_handles(r))
+        .filter_map(|(i, r)| Some((i, r.seq, roi_handle_grab(r, left, cursor)?)))
+        .max_by(|a, b| a.1.cmp_stack(b.1));
+    match (marker, handle) {
+        (Some((_, m)), Some((i, seq, grab))) if seq.cmp_stack(m.seq).is_gt() => {
+            Some(OverlayHit::Roi(i, grab))
+        }
+        (Some((i, _)), _) => Some(OverlayHit::Marker(i)),
+        (None, handle) => handle.map(|(i, _, grab)| OverlayHit::Roi(i, grab)),
+    }
+}
+
 // On-plot ROI creation ########################################################
 
 /// Which of the 11 ROI shapes an on-plot creation interaction produces, mirroring
@@ -1903,16 +1954,38 @@ const ARC_POLAR_WEIGHT: usize = 1;
 /// The weight handle's [`RoiEdge::Vertex`] index in ThreePointMode.
 const ARC_THREE_POINT_WEIGHT: usize = 3;
 
+/// The handles `managed` shows, where it shows them: the one source for both
+/// drawing and picking. A ThreePointMode arc lists
+/// [`arc_three_point_handles`], with the curve handles where a drag holds them;
+/// every other ROI [`ManagedRoi::handles`].
+pub(crate) fn shown_handles(managed: &ManagedRoi) -> Vec<RoiHandle> {
+    if arc_is_three_point(managed)
+        && let Some(mut handles) = arc_three_point_handles(&managed.roi)
+    {
+        if let Some(held) = managed.held_arc_curve() {
+            for (handle, (x, y)) in handles.iter_mut().zip(held) {
+                handle.pos = [x, y];
+            }
+        }
+        return handles.to_vec();
+    }
+    managed.handles()
+}
+
 /// Index of the ThreePointMode vertex handle picked at `cursor` (screen
 /// pixels), as a [`RoiEdge::Vertex`] (`0=start, 1=mid, 2=end, 3=weight`), or
 /// `None`. The closest handle within range wins, mirroring
 /// [`Roi::edge_at`]'s nearest-handle rule. Pure (geometry only).
 #[must_use]
 pub fn arc_three_point_grab(arc: &Roi, transform: &Transform, cursor: Pos2) -> Option<RoiEdge> {
+    nearest_vertex(&arc_three_point_handles(arc)?, transform, cursor)
+}
+
+/// The vertex handle of `handles` closest to `cursor` among those in pick range.
+fn nearest_vertex(handles: &[RoiHandle], transform: &Transform, cursor: Pos2) -> Option<RoiEdge> {
     if !transform.area.contains(cursor) {
         return None;
     }
-    let handles = arc_three_point_handles(arc)?;
     let mut best: Option<(usize, f32)> = None;
     let vertices = handles.iter().filter(|h| h.kind == HandleKind::Vertex);
     for (i, handle) in vertices.enumerate() {
@@ -2006,7 +2079,20 @@ pub fn roi_apply_edge_drag(
             RoiEdge::Vertex(i) => {
                 if let Some(points) = press {
                     let point = arc_control_point_for(i);
-                    let (start, _, end) = points;
+                    let (start, mid, end) = points;
+                    // The dragged handle stays at the pointer, the others where
+                    // the drag found them, except when `withRadius` moves all.
+                    let resizes = point == ArcControlPoint::Mid
+                        && matches!(
+                            managed.roi,
+                            Roi::Arc(ArcGeometry::Circle { start_angle, end_angle, .. })
+                                if arc_is_closed(start_angle, end_angle)
+                        );
+                    let mut held = [start, mid, end];
+                    if let Some(dragged) = held.get_mut(i) {
+                        *dragged = to;
+                    }
+                    managed.hold_arc_curve((!resizes).then_some(held));
                     let to = match point {
                         ArcControlPoint::Start if closes_arc(transform, to, end) => end,
                         ArcControlPoint::End if closes_arc(transform, start, to) => start,
@@ -2030,7 +2116,7 @@ pub fn roi_apply_edge_drag(
 /// on their average, with an inner radius of 0 (silx `_normalizeGeometry`).
 /// Returns whether the shape changed.
 pub fn roi_finish_edge_drag(managed: &mut ManagedRoi, edge: RoiEdge) -> bool {
-    managed.release_center();
+    managed.release_handles();
     if !arc_is_three_point(managed) || edge == RoiEdge::Vertex(ARC_THREE_POINT_WEIGHT) {
         return false;
     }
@@ -2117,29 +2203,46 @@ pub fn roi_grab_at(
         if !managed.visible || !condition(managed) {
             continue;
         }
-        let roi = &managed.roi;
-        // ThreePointMode Arc: only the three control-point handles are grabbable
-        // (not the polar handles). PolarMode and every other ROI use `edge_at`.
-        let edge = if arc_is_three_point(managed) {
-            arc_three_point_grab(roi, transform, cursor)
-        } else {
-            managed.edge_at(transform, cursor)
-        };
-        if let Some(edge) = edge {
-            return Some((i, RoiGrab::Edge(edge)));
+        if let Some(grab) = roi_handle_grab(managed, transform, cursor) {
+            return Some((i, grab));
         }
-        let on_translate_handle = transform.area.contains(cursor)
-            && managed.handles().iter().any(|h| {
-                h.kind == HandleKind::Translate
-                    && picks_point(cursor, transform.data_to_pixel(h.pos[0], h.pos[1]))
-            });
-        if on_translate_handle
-            || (!matches!(roi, Roi::HRange { .. } | Roi::VRange { .. }) && roi.contains(data))
-        {
+        let roi = &managed.roi;
+        if !matches!(roi, Roi::HRange { .. } | Roi::VRange { .. }) && roi.contains(data) {
             return Some((i, RoiGrab::Translate));
         }
     }
     None
+}
+
+/// silx hides the handles of a non-editable shape; the markers a point, cross
+/// or range ROI is drawn with stay.
+fn shows_handles(managed: &ManagedRoi) -> bool {
+    managed.editable
+        || matches!(
+            managed.roi,
+            Roi::Point { .. } | Roi::Cross { .. } | Roi::HRange { .. } | Roi::VRange { .. }
+        )
+}
+
+/// What the handles of one ROI offer at `cursor`.
+fn roi_handle_grab(managed: &ManagedRoi, transform: &Transform, cursor: Pos2) -> Option<RoiGrab> {
+    // ThreePointMode Arc: only the three control-point handles are grabbable
+    // (not the polar handles). PolarMode and every other ROI use `edge_at`.
+    let handles = shown_handles(managed);
+    let edge = if arc_is_three_point(managed) {
+        nearest_vertex(&handles, transform, cursor)
+    } else {
+        managed.edge_at(transform, cursor)
+    };
+    if let Some(edge) = edge {
+        return Some(RoiGrab::Edge(edge));
+    }
+    let on_translate_handle = transform.area.contains(cursor)
+        && handles.iter().any(|h| {
+            h.kind == HandleKind::Translate
+                && picks_point(cursor, transform.data_to_pixel(h.pos[0], h.pos[1]))
+        });
+    on_translate_handle.then_some(RoiGrab::Translate)
 }
 
 /// Which mouse button a [`PlotPointerEvent`] carries, mirroring silx's
@@ -4632,6 +4735,68 @@ mod tests {
             let d = (p.0 - center.0).hypot(p.1 - center.1);
             assert!((d - radius).abs() < 1e-9, "{p:?} at {d}, radius {radius}");
         }
+    }
+
+    /// Whether `m`'s handle at data `at` is drawn and picked there.
+    fn shows_vertex(m: &ManagedRoi, at: (f64, f64), index: usize) -> bool {
+        use crate::test_util::HeadlessRun;
+        let t = pick_transform();
+        let pixel = t.data_to_pixel(at.0, at.1);
+        let picked = roi_grab_at(std::slice::from_ref(m), &t, pixel, |_| true)
+            == Some((0, RoiGrab::Edge(RoiEdge::Vertex(index))));
+        let style =
+            crate::widget::chrome::Style::new(egui::Color32::WHITE, egui::Color32::BLACK, None);
+        let out = egui::Context::default().run_headless(egui::RawInput::default(), |ui| {
+            crate::widget::chrome::draw_rois(
+                ui.painter(),
+                &t,
+                std::slice::from_ref(m),
+                egui::Color32::RED,
+                &style,
+            );
+        });
+        let drawn = out.shapes.iter().any(|s| match &s.shape {
+            egui::epaint::Shape::Mesh(mesh) => {
+                let bounds = mesh.calc_bounds();
+                bounds.size().max_elem() <= 12.0 && bounds.center().distance(pixel) <= 1.0
+            }
+            _ => false,
+        });
+        assert_eq!(drawn, picked, "handle {index} at {at:?}");
+        drawn
+    }
+
+    #[test]
+    fn three_point_arc_drag_holds_the_handles_until_release() {
+        let mut m = managed_arc(RoiInteractionMode::ArcThreePoint);
+        m.editable = true;
+        let t = pick_transform();
+        let press = arc_control_points(&m.roi);
+        let start = RoiEdge::Vertex(0);
+
+        roi_apply_edge_drag(&mut m, press, &t, start, (9.0, 4.0), false);
+        let (_, mid, _) = arc_control_points(&m.roi).unwrap();
+        assert!(shows_vertex(&m, (9.0, 4.0), 0));
+        assert!(shows_vertex(&m, (5.0, 7.0), 1));
+        assert!(shows_vertex(&m, (3.0, 5.0), 2));
+        assert!(!shows_vertex(&m, mid, 1));
+
+        // The arc closes onto the end; the dragged handle stays at the pointer.
+        roi_apply_edge_drag(&mut m, press, &t, start, (3.0, 4.0), false);
+        assert!(shows_vertex(&m, (3.0, 4.0), 0));
+        assert!(shows_vertex(&m, (5.0, 7.0), 1));
+
+        roi_finish_edge_drag(&mut m, start);
+        let (_, mid, _) = arc_control_points(&m.roi).unwrap();
+        assert!(shows_vertex(&m, mid, 1));
+        assert!(!shows_vertex(&m, (3.0, 4.0), 0));
+
+        // silx `withRadius`: a closed arc's mid handle moves every handle.
+        let press = arc_control_points(&m.roi);
+        let mid_edge = RoiEdge::Vertex(1);
+        roi_apply_edge_drag(&mut m, press, &t, mid_edge, (mid.0, mid.1 + 1.0), false);
+        let (_, resized, _) = arc_control_points(&m.roi).unwrap();
+        assert!(shows_vertex(&m, resized, 1));
     }
 
     #[test]

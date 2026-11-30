@@ -23,6 +23,7 @@ mod line_item_setters;
 mod marker_being_dragged;
 mod marker_item_setters;
 mod marker_moving;
+mod pick_order;
 mod public_exports;
 mod reset_interactive_mode_sites;
 mod scene_root_exports;
