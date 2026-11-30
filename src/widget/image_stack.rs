@@ -558,6 +558,15 @@ impl PlayState {
         ((1.0 / f64::from(self.fps.max(1)) * 1e3) as u32) as f32 / 1e3
     }
 
+    /// Change the frame rate, which restarts the interval as
+    /// `QTimer.setInterval` does (silx `_frameRateChanged`).
+    pub fn set_fps(&mut self, fps: u32) {
+        if fps != self.fps {
+            self.fps = fps;
+            self.elapsed = 0.0;
+        }
+    }
+
     /// Start or stop the movie (silx `_playButtonToggled`).
     pub fn set_playing(&mut self, playing: bool) {
         self.playing = playing;
@@ -913,12 +922,14 @@ fn browser_row(
     let menu =
         egui::Popup::menu(&arrow).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
     menu.show(|ui| {
+        let mut fps = play.fps;
         play_option(
             ui,
-            &mut play.fps,
+            &mut fps,
             ("FPS:", "Display speed in frames per second"),
             ("Increase FPS", "Decrease FPS"),
         );
+        play.set_fps(fps);
         play_option(
             ui,
             &mut play.step,
@@ -2854,6 +2865,34 @@ mod tests {
         h.get_by_label("outside").click();
         h.run();
         assert!(h.query_by_label("FPS:").is_none(), "after a click outside");
+    }
+
+    /// silx `_frameRateChanged` sets the timer's interval, which restarts a
+    /// running `QTimer`: the next frame is a whole new interval away
+    /// (FrameBrowser.py:421-423; offscreen probe, 500 ms set to 300 ms at
+    /// 400 ms fires at 700 ms). The step leaves the clock alone.
+    #[test]
+    fn a_new_frame_rate_restarts_the_movie_interval() {
+        use egui_kittest::kittest::Queryable;
+        for (arrow, next) in [("Increase FPS", None), ("Increase step", Some(2))] {
+            let mut h = egui_kittest::Harness::new_ui_state(
+                |ui, play: &mut PlayState| {
+                    let _ = navigation_toolbar_ui(ui, 0, 3, play);
+                    ui.add_space(200.0);
+                },
+                PlayState::default(),
+            );
+            h.run();
+            h.get_by_label("Play options").click();
+            h.run();
+            h.state_mut().set_playing(true);
+            assert_eq!(h.state_mut().tick(0.095, 0, 2), None);
+            h.get_by_label(arrow).click();
+            h.run();
+            let step = h.state().step as usize;
+            let tick = h.state_mut().tick(0.01, 0, 2);
+            assert_eq!(tick, next.map(|_| step), "{arrow}");
+        }
     }
 
     #[test]
