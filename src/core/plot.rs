@@ -443,25 +443,25 @@ impl CurveColorCycle {
 
 /// One ROI taken out of [`Plot::rois`], for the owner to report; later ROIs
 /// have shifted down by one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RoiRemoval {
     /// Where the ROI sat just before this removal.
     pub index: usize,
     /// It was the current ROI, so no ROI is current now.
     pub was_current: bool,
+    /// The ROI taken out.
+    pub roi: ManagedRoi,
 }
 
 impl RoiRemoval {
-    /// Where the ROI at `index` sits after `removals`, applied in order; `None`
-    /// if one of them took it.
-    pub(crate) fn shift(removals: &[Self], index: usize) -> Option<usize> {
-        removals
-            .iter()
-            .try_fold(index, |i, r| match i.cmp(&r.index) {
-                std::cmp::Ordering::Less => Some(i),
-                std::cmp::Ordering::Equal => None,
-                std::cmp::Ordering::Greater => Some(i - 1),
-            })
+    /// Where the ROI at `index` sits after removing the ones at `removed`, in
+    /// order; `None` if one of them took it.
+    pub(crate) fn shift(removed: &[usize], index: usize) -> Option<usize> {
+        removed.iter().try_fold(index, |i, r| match i.cmp(r) {
+            std::cmp::Ordering::Less => Some(i),
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(i - 1),
+        })
     }
 }
 
@@ -1056,7 +1056,8 @@ impl Plot {
             return None;
         }
         let was_current = self.current_roi == Some(index);
-        self.restart_roi_draw |= self.rois.remove(index).is_being_created();
+        let roi = self.rois.remove(index);
+        self.restart_roi_draw |= roi.is_being_created();
         // A proxy whose target is gone is dropped (silx weakref); later targets
         // shift down.
         for r in self.rois.iter_mut() {
@@ -1072,7 +1073,11 @@ impl Plot {
             other => other,
         };
         self.sync_roi_selection();
-        Some(RoiRemoval { index, was_current })
+        Some(RoiRemoval {
+            index,
+            was_current,
+            roi,
+        })
     }
 
     /// End the ROI draw in progress, removing its ROI (silx

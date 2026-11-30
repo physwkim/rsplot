@@ -1788,6 +1788,349 @@ pub fn group<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> egui::I
     })
 }
 
+/// Gap Qt's box layouts leave between widgets on the Fusion style (the Draw
+/// tools and Threshold button rows; the action row's container uses 1 px).
+pub(crate) const QT_LAYOUT_SPACING: f32 = 6.0;
+
+/// silx's group-box layout margin, inside Fusion's `SC_GroupBoxContents`.
+const GROUP_BOX_MARGIN: f32 = 9.0;
+/// How far `SC_GroupBoxContents` sits inside `SC_GroupBoxFrame`: 4 px below
+/// its top and 3 px in from its sides and bottom.
+const GROUP_BOX_CONTENTS_TOP: f32 = 4.0;
+const GROUP_BOX_CONTENTS_SIDE: f32 = 3.0;
+/// Fusion's `PM_IndicatorWidth` and `PM_IndicatorHeight`.
+const CHECK_INDICATOR: f32 = 14.0;
+
+/// Where Fusion's `SC_GroupBoxFrame` starts below its box's top: the title's
+/// height, the font's `QFontMetrics::height` or a checkable box's indicator if
+/// taller, and 2 (qcommonstyle.cpp:4346-4352; 15, 19, 22 and 28 px for Noto
+/// Sans at 7, 9, 11 and 14 pt).
+pub(crate) fn group_box_frame_top(ui: &Ui, checkable: bool) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let text = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+    let indicator = if checkable { CHECK_INDICATOR } else { 0.0 };
+    text.max(indicator) + 2.0
+}
+
+/// A Fusion `QGroupBox`'s `sizeHint` height: its rows with the layout's 6 px
+/// between them, below a frame starting `frame_top` down, inside its contents
+/// and the layout's margin.
+pub(crate) fn group_box_hint_height(frame_top: f32, rows: &[f32]) -> f32 {
+    let gaps = rows.len().saturating_sub(1) as f32 * QT_LAYOUT_SPACING;
+    frame_top
+        + GROUP_BOX_CONTENTS_TOP
+        + rows.iter().sum::<f32>()
+        + gaps
+        + GROUP_BOX_CONTENTS_SIDE
+        + 2.0 * GROUP_BOX_MARGIN
+}
+
+/// A titled Fusion `QGroupBox` (silx's, measured on the mask dock): the
+/// title's baseline one Qt ascent below `SC_GroupBoxLabel`, 1 px below the
+/// box's top; its rows 12 px in from the box on both sides, 13 below
+/// [`group_box_frame_top`] and the layout's 6 px apart; and Fusion's frame
+/// ([`group_box_frame`]) from the frame top to 12 px below the last row, as
+/// [`group_box_hint_height`] counts them.
+pub(crate) fn group_box<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    framed_group_box(ui, title, None, add).1
+}
+
+/// A checkable [`group_box`] (`QGroupBox.setCheckable(True)`): Fusion's check
+/// indicator before the title, which a click on either, or Space, toggles
+/// (qgroupbox.cpp:706-728, 336-346), and the contents disabled while
+/// unchecked, the box itself staying enabled (`QGroupBox::setChecked`,
+/// qgroupbox.cpp:607-645). The response is the title's, changed on a toggle.
+pub fn checkable_group_box<R>(
+    ui: &mut Ui,
+    title: &str,
+    checked: &mut bool,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let (response, inner) = framed_group_box(ui, title, Some(checked), add);
+    egui::InnerResponse::new(inner, response.expect("a checkable title"))
+}
+
+/// [`group_box`], with a check indicator and its title's response when
+/// `checked` is given.
+fn framed_group_box<R>(
+    ui: &mut Ui,
+    title: &str,
+    checked: Option<&mut bool>,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> (Option<egui::Response>, R) {
+    use crate::widget::palette::FusionEnabled;
+    const LABEL_TOP: f32 = 1.0;
+    const ROW_INSET: i8 = (GROUP_BOX_CONTENTS_SIDE + GROUP_BOX_MARGIN) as i8;
+    let spacing = ui.spacing().item_spacing;
+    let frame_top = group_box_frame_top(ui, checked.is_some());
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let (ascent, descent) = crate::widget::qt_font_metrics::font_metrics(ui.ctx(), &font);
+    let galley = egui::WidgetText::from(title).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        font.clone(),
+    );
+    // Where this galley puts its baseline, not a fresh layout's: egui rounds
+    // it differently under each vertical alignment.
+    let baseline = galley
+        .rows
+        .first()
+        .and_then(|row| row.glyphs.first())
+        .map_or(ascent, |g| g.pos.y);
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let top = ui.cursor().min.y;
+        // The title's response and whether the contents are enabled, for a
+        // checkable box.
+        let (title_response, enabled) = match checked {
+            None => {
+                ui.add_space(LABEL_TOP + ascent - baseline);
+                ui.add(egui::Label::new(galley));
+                (None, None)
+            }
+            Some(checked) => {
+                // Fusion's `SC_GroupBoxCheckBox` and `SC_GroupBoxLabel`
+                // (qfusionstyle.cpp:2966-3002): the label's text size is its
+                // bounding rect (the line height for these faces) plus 2.
+                let (strip, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), frame_top),
+                    egui::Sense::hover(),
+                );
+                let text_height = ascent + descent + 2.0;
+                let indicator = Rect::from_min_size(
+                    strip.min
+                        + egui::vec2(
+                            1.0,
+                            ((text_height - CHECK_INDICATOR) / 2.0).floor().max(0.0),
+                        ),
+                    egui::Vec2::splat(CHECK_INDICATOR),
+                );
+                let text_width =
+                    crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, title) + 2.0;
+                let label = Rect::from_min_size(
+                    strip.min + egui::vec2(CHECK_INDICATOR + 5.0, LABEL_TOP),
+                    egui::vec2(text_width, text_height),
+                );
+                let response = group_box_check_title(ui, indicator, label, title, checked);
+                ui.painter().galley(
+                    egui::pos2(label.min.x, label.min.y + ascent - baseline),
+                    galley,
+                    ui.visuals().text_color(),
+                );
+                (Some(response), Some(*checked))
+            }
+        };
+        ui.add_space((top + frame_top - ui.cursor().min.y).max(0.0));
+        let bg = ui.visuals().panel_fill;
+        let background = ui.painter().add(egui::Shape::Noop);
+        let frame = egui::Frame::new()
+            .inner_margin(egui::Margin {
+                left: ROW_INSET,
+                right: ROW_INSET,
+                top: (GROUP_BOX_CONTENTS_TOP + GROUP_BOX_MARGIN) as i8,
+                bottom: ROW_INSET,
+            })
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = spacing;
+                ui.spacing_mut().item_spacing.y = QT_LAYOUT_SPACING;
+                ui.set_width(ui.available_width());
+                match enabled {
+                    None => add(ui),
+                    Some(enabled) => ui.fusion_enabled_ui(enabled, add).inner,
+                }
+            });
+        ui.painter()
+            .set(background, group_box_frame(frame.response.rect, bg));
+        (title_response, frame.inner)
+    })
+    .inner
+}
+
+/// The title of a checkable [`group_box`]: a press on its `indicator` or
+/// `label` released on either toggles `checked`, the indicator sunken while
+/// the press is held over them (qgroupbox.cpp:668-728), as does Space while it
+/// has focus.
+fn group_box_check_title(
+    ui: &mut Ui,
+    indicator: Rect,
+    label: Rect,
+    title: &str,
+    checked: &mut bool,
+) -> egui::Response {
+    let id = ui.auto_id_with("group_box_check");
+    let mut response = ui.interact(indicator.union(label), id, egui::Sense::click());
+    let hit = |p: egui::Pos2| indicator.contains(p) || label.contains(p);
+    let pointer = ui.input(|i| i.pointer.interact_pos());
+    // `hitTestComplexControl` at the press: the gap between the indicator and
+    // the label is the frame's.
+    if ui.input(|i| i.pointer.primary_pressed()) && response.contains_pointer() {
+        let on_title = pointer.is_some_and(hit);
+        ui.data_mut(|d| d.insert_temp(id, on_title));
+    }
+    let pressed_on_title = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let toggle = if response.clicked_by(egui::PointerButton::Primary) {
+        pressed_on_title && pointer.is_some_and(hit)
+    } else {
+        crate::widget::icons::clicked_without_enter(ui, &response)
+    };
+    if toggle {
+        *checked = !*checked;
+        response.mark_changed();
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *checked, title)
+    });
+    let sunken =
+        response.is_pointer_button_down_on() && pressed_on_title && pointer.is_some_and(hit);
+    fusion_check_indicator(ui, indicator, *checked, sunken);
+    response
+}
+
+/// Fusion's `PE_IndicatorCheckBox` on `rect` (qfusionstyle.cpp:568-627): a
+/// square outlined in the window's `darker(140)` `lighter(110)`
+/// (`lighter(240)` on a dark scheme), Base with a darker top line (240 on 255,
+/// measured on a `QCheckBox`), or Base and WindowText merged 85:15 while
+/// sunken, and the check mark's path in Text `darker(120)`.
+fn fusion_check_indicator(ui: &Ui, rect: Rect, checked: bool, sunken: bool) {
+    let visuals = ui.visuals();
+    let window = visuals.panel_fill;
+    let base = visuals.extreme_bg_color;
+    let text = visuals.text_color();
+    let outline = if visuals.dark_mode {
+        crate::widget::icons::scaled(window, 240, 140)
+    } else {
+        crate::widget::icons::scaled(window, 110, 140)
+    };
+    let painter = ui.painter();
+    if sunken {
+        // `mergedColors(base, windowText, 85)`.
+        let merge = |b: u8, t: u8| ((u32::from(b) * 85) / 100 + (u32::from(t) * 15) / 100) as u8;
+        let pressed = egui::Color32::from_rgb(
+            merge(base.r(), text.r()),
+            merge(base.g(), text.g()),
+            merge(base.b(), text.b()),
+        );
+        painter.rect_filled(rect, 0.0, pressed);
+    } else {
+        painter.rect_filled(rect, 0.0, base);
+        painter.rect_filled(
+            Rect::from_min_size(
+                rect.min + egui::vec2(1.0, 1.0),
+                egui::vec2(rect.width() - 2.0, 1.0),
+            ),
+            0.0,
+            crate::widget::icons::scaled(base, 240, 255),
+        );
+    }
+    painter.rect_stroke(
+        rect,
+        0.0,
+        egui::Stroke::new(1.0, outline),
+        egui::StrokeKind::Inside,
+    );
+    if checked {
+        // The path at Qt's 13 px rect: padding `1 + 0.13 * 13`, the pen
+        // `0.13 * 13` wide, shifted by the painter's (0.5, 0.5) and
+        // (-0.8, 0.5).
+        let side = rect.width() - 1.0;
+        let pad = 1.0 + side * 0.13;
+        let shift = egui::vec2(-0.3, 1.0);
+        let at = |x: f32, y: f32| rect.min + egui::vec2(x, y) + shift;
+        painter.add(egui::Shape::line(
+            vec![
+                at(pad + side * 0.11, side * 0.47),
+                at(side * 0.5, side - pad),
+                at(side - pad, pad),
+            ],
+            egui::Stroke::new(side * 0.13, crate::widget::icons::scaled(text, 100, 120)),
+        ));
+    }
+}
+
+/// Fusion's `QGroupBox` frame on `SC_GroupBoxFrame` `rect`, in silx's capture
+/// on a 239 window: its 8 px corners pixel for pixel, its edges' outline (215)
+/// and inner line (232 top and left, 233 right and bottom), and a 236 fill.
+/// Pixels the window shows through are left unpainted.
+fn group_box_frame(rect: egui::Rect, bg: egui::Color32) -> egui::Shape {
+    const WINDOW: u8 = 239;
+    const OUTLINE: u8 = 215;
+    const FILL: u8 = 236;
+    const TOP_LEFT: [[u8; 8]; 8] = [
+        [239, 239, 239, 239, 239, 239, 239, 239],
+        [239, 229, 209, 212, 215, 215, 215, 215],
+        [239, 208, 221, 230, 231, 232, 232, 232],
+        [239, 212, 231, 236, 236, 236, 236, 236],
+        [239, 215, 231, 236, 236, 236, 236, 236],
+        [239, 215, 232, 236, 236, 236, 236, 236],
+        [239, 215, 232, 236, 236, 236, 236, 236],
+        [239, 215, 232, 236, 236, 236, 236, 236],
+    ];
+    const TOP_RIGHT: [[u8; 8]; 8] = [
+        [239, 239, 239, 239, 239, 239, 239, 239],
+        [215, 215, 215, 215, 215, 212, 209, 229],
+        [232, 232, 232, 232, 231, 230, 222, 208],
+        [236, 236, 236, 236, 236, 236, 231, 212],
+        [236, 236, 236, 236, 236, 236, 231, 215],
+        [236, 236, 236, 236, 236, 236, 232, 215],
+        [236, 236, 236, 236, 236, 236, 233, 215],
+        [236, 236, 236, 236, 236, 236, 233, 215],
+    ];
+    const BOTTOM_LEFT: [[u8; 8]; 8] = [
+        [239, 215, 232, 236, 236, 236, 236, 236],
+        [239, 215, 232, 236, 236, 236, 236, 236],
+        [239, 215, 232, 236, 236, 236, 236, 236],
+        [239, 215, 232, 236, 236, 236, 236, 236],
+        [239, 215, 231, 236, 236, 236, 236, 236],
+        [239, 212, 231, 236, 236, 236, 236, 236],
+        [239, 208, 222, 230, 231, 232, 233, 233],
+        [239, 229, 209, 212, 215, 215, 215, 215],
+    ];
+    const BOTTOM_RIGHT: [[u8; 8]; 8] = [
+        [236, 236, 236, 236, 236, 236, 233, 215],
+        [236, 236, 236, 236, 236, 236, 233, 215],
+        [236, 236, 236, 236, 236, 236, 232, 215],
+        [236, 236, 236, 236, 236, 236, 232, 215],
+        [236, 236, 236, 236, 236, 236, 231, 215],
+        [236, 236, 236, 236, 236, 236, 231, 212],
+        [233, 233, 232, 232, 231, 230, 221, 208],
+        [215, 215, 215, 215, 215, 212, 209, 229],
+    ];
+    let color = |v: u8| crate::widget::icons::scaled(bg, u32::from(v), u32::from(WINDOW));
+    let span = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1))
+    };
+    let mut mesh = egui::Mesh::default();
+    let (x0, y0, x1, y1) = (rect.min.x, rect.min.y, rect.max.x, rect.max.y);
+    mesh.add_colored_rect(span(x0 + 3.0, y0 + 3.0, x1 - 2.0, y1 - 2.0), color(FILL));
+    for (line, v) in [
+        (span(x0 + 8.0, y0 + 1.0, x1 - 8.0, y0 + 2.0), OUTLINE),
+        (span(x0 + 8.0, y0 + 2.0, x1 - 8.0, y0 + 3.0), 232),
+        (span(x0 + 1.0, y0 + 8.0, x0 + 2.0, y1 - 8.0), OUTLINE),
+        (span(x0 + 2.0, y0 + 8.0, x0 + 3.0, y1 - 8.0), 232),
+        (span(x1 - 1.0, y0 + 8.0, x1, y1 - 8.0), OUTLINE),
+        (span(x1 - 2.0, y0 + 8.0, x1 - 1.0, y1 - 8.0), 233),
+        (span(x0 + 8.0, y1 - 1.0, x1 - 8.0, y1), OUTLINE),
+        (span(x0 + 8.0, y1 - 2.0, x1 - 8.0, y1 - 1.0), 233),
+    ] {
+        mesh.add_colored_rect(line, color(v));
+    }
+    for (corner, cx, cy) in [
+        (&TOP_LEFT, x0, y0),
+        (&TOP_RIGHT, x1 - 8.0, y0),
+        (&BOTTOM_LEFT, x0, y1 - 8.0),
+        (&BOTTOM_RIGHT, x1 - 8.0, y1 - 8.0),
+    ] {
+        for (dy, row) in corner.iter().enumerate() {
+            for (dx, &v) in row.iter().enumerate().filter(|&(_, &v)| v != WINDOW) {
+                let (x, y) = (cx + dx as f32, cy + dy as f32);
+                mesh.add_colored_rect(span(x, y, x + 1.0, y + 1.0), color(v));
+            }
+        }
+    }
+    egui::Shape::mesh(mesh)
+}
+
 /// Typing into the line edits of a kittest harness.
 #[cfg(test)]
 pub(crate) mod line_edit_keys {
@@ -3322,5 +3665,69 @@ mod tests {
         assert_eq!(shown(&h), "1");
         type_into(&mut h, "x");
         assert_eq!(shown(&h), "1", "select-all and an Invalid character");
+    }
+
+    /// A [`checkable_group_box`] around one `Inner` button, counting the
+    /// title's changed responses.
+    fn checkable_harness(checked: bool) -> egui_kittest::Harness<'static, (bool, usize)> {
+        egui_kittest::Harness::builder()
+            .with_size(egui::vec2(200.0, 120.0))
+            .build_ui_state(
+                |ui, (checked, changes): &mut (bool, usize)| {
+                    let title = checkable_group_box(ui, "Title", checked, |ui| {
+                        let _ = ui.button("Inner");
+                    });
+                    *changes += usize::from(title.response.changed());
+                },
+                (checked, 0),
+            )
+    }
+
+    fn disabled<S>(h: &egui_kittest::Harness<'_, S>, label: &str) -> bool {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        h.get_by_label(label).accesskit_node().is_disabled()
+    }
+
+    /// `QGroupBox::setChecked(false)` disables the children, never the box
+    /// and its title (qgroupbox.cpp:607-645).
+    #[test]
+    fn unchecking_a_group_box_disables_its_contents_only() {
+        let mut h = checkable_harness(true);
+        h.run();
+        assert!(!disabled(&h, "Inner"));
+        assert!(!disabled(&h, "Title"));
+        h.state_mut().0 = false;
+        h.run();
+        assert!(disabled(&h, "Inner"));
+        assert!(!disabled(&h, "Title"));
+    }
+
+    /// A press released on the indicator or the label toggles the box, a
+    /// click in the 4 px between them (the frame's, by
+    /// `hitTestComplexControl`) does not (qgroupbox.cpp:668-728).
+    #[test]
+    fn a_click_on_the_title_toggles_the_group_box() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = checkable_harness(true);
+        h.run();
+        let title = h.get_by_label("Title").rect();
+        let mut click = |x: f32| {
+            let pos = egui::pos2(title.min.x + x, title.center().y);
+            h.hover_at(pos);
+            h.run();
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                h.run();
+            }
+            *h.state()
+        };
+        assert_eq!(click(CHECK_INDICATOR + 12.0), (false, 1), "the label");
+        assert_eq!(click(CHECK_INDICATOR / 2.0), (true, 2), "the indicator");
+        assert_eq!(click(CHECK_INDICATOR + 2.0), (true, 2), "the gap");
     }
 }
