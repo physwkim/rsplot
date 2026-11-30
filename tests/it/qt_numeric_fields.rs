@@ -167,7 +167,9 @@ fn the_profile_width_is_a_1_to_1000_spin_box() {
     );
 }
 
-/// silx `HistogramWidget`: "N. bins:" is an `IntEdit` (`QLineEdit`).
+/// silx `HistogramWidget`: "N. bins:" is an `IntEdit` (`QLineEdit`) whose
+/// maximum width is that of five italic zeros (IntEdit.py:30-34), narrower
+/// than `QLineEdit::sizeHint`, so the maximum is its width.
 #[test]
 fn the_histogram_bins_field_is_a_qt_line_edit() {
     let rs = render_state();
@@ -182,7 +184,12 @@ fn the_histogram_bins_field_is_a_qt_line_edit() {
     let Some(()) = qt_fonts(&mut h) else { return };
     let r = line_edits(&h)[0];
     let height = form::line_edit_height(font_height(&h));
-    assert_eq!(r.size(), egui::vec2(line_edit_width(&h), height), "{r:?}");
+    let maximum = qt_font_metrics::horizontal_advance(&h.ctx, &body_font(&h), "00000");
+    assert_eq!(
+        r.size(),
+        egui::vec2(line_edit_width(&h).min(maximum), height),
+        "{r:?}"
+    );
 }
 
 /// silx `MedianFilterDialog`: "filter width:" is a `QSpinBox`, minimum 1 and

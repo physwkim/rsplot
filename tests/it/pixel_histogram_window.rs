@@ -179,9 +179,8 @@ fn the_controls_row_follows_the_qt_box_layout() {
         .expect("the N. bins edit")
         .rect();
     assert_eq!(edit.min.x - x0, 126.0, "{edit:?}");
-    // silx measures five italic zeros (34 px); only the regular face is loaded here.
-    assert!((34.0..=35.0).contains(&edit.width()), "{edit:?}");
-    assert!((bounds("Range:").min.x - x0 - 166.0).abs() <= 1.0);
+    assert_eq!(edit.width(), 34.0, "{edit:?}");
+    assert_eq!(bounds("Range:").min.x - x0, 166.0);
     // The harness leaves 8 px on each side, so the 200 px slider shrinks and
     // the check box ends inside the window instead of past it.
     let weights = bounds("Use weights");
@@ -221,4 +220,63 @@ fn the_statistics_row_spaces_five_widgets_as_silx() {
         assert!((start - x).abs() <= 1.0, "{starts:?} expected {x}");
         x += w + 6.0 + value + 6.0;
     }
+}
+
+/// silx's `MedianFilterDialog` row is 26 px (the spin box) and its "filter
+/// width:" `QLabel` gets all of it; `drawItemText` puts the 17 px line
+/// `qRound(4.5) = 5` px down, so the glyphs start 9 px under the row (silx
+/// capture: ink from y 20 in a row from y 11). egui's centring gave 4.
+#[test]
+fn the_median_filter_caption_is_drawn_at_qts_text_offset() {
+    use egui_kittest::kittest::Queryable;
+    let read = |name: &str| std::fs::read(format!("/usr/share/fonts/truetype/noto/{name}")).ok();
+    let Some(regular) = read("NotoSans-Regular.ttf") else {
+        return;
+    };
+    rsplot::core::items::set_dots_per_inch(101.6);
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let plot = Rc::new(RefCell::new(Plot2D::new(&rs, 0)));
+    let p = plot.clone();
+    let mut params = rsplot::widget::high_level::MedianFilterParams::default();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(227.0, 48.0))
+        .with_pixels_per_point(1.0)
+        .with_theme(egui::Theme::Light)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            p.borrow_mut().show_median_filter(ui, &mut params);
+        });
+    let mut fonts = egui::FontDefinitions::default();
+    fonts
+        .font_data
+        .insert("noto".into(), egui::FontData::from_owned(regular).into());
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .insert(0, "noto".into());
+    h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
+    h.ctx.set_fonts(fonts);
+    h.ctx.all_styles_mut(|s| {
+        for (ts, f) in s.text_styles.iter_mut() {
+            if matches!(ts, egui::TextStyle::Body | egui::TextStyle::Button) {
+                f.size = 12.0;
+            }
+        }
+    });
+    h.run();
+    let label = h
+        .get_by_role_and_label(egui::accesskit::Role::Label, "filter width:")
+        .rect();
+    let image = h.render().expect("headless wgpu render");
+    let ink_top = (label.min.y as u32..label.max.y as u32)
+        .find(|&y| {
+            (label.min.x as u32 + 2..label.max.x as u32 - 2).any(|x| {
+                let [r, g, b, _] = image.get_pixel(x, y).0;
+                u32::from(r) + u32::from(g) + u32::from(b) < 3 * 120
+            })
+        })
+        .expect("the caption's glyphs");
+    assert_eq!(ink_top as f32 - label.min.y, 9.0, "{label:?}");
 }

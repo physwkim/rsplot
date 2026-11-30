@@ -1392,6 +1392,31 @@ const TOOLBAR_AREA_HEIGHT: f32 = 39.0;
 /// Where the buttons start inside that area (frame rows 4..34 on silx).
 pub(crate) const TOOLBAR_BUTTON_TOP: f32 = 4.0;
 
+/// A `QLabel` in a `QHBoxLayout` row `row` high: the layout gives it the whole
+/// row and `QStyle::drawItemText` centres the text line in it with
+/// `qRound((row - line) / 2)` (qstyle.cpp `drawItemText` -> qpainter.cpp:7424),
+/// which egui's centred layout would split on the half pixel.
+fn qt_row_label(ui: &mut egui::Ui, text: &str, row: f32) -> egui::Response {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let width = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text);
+    let line = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+    let color = ui.visuals().text_color();
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        crate::widget::qt_font_metrics::text_font(ui.ctx(), &font),
+        color,
+    );
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, row), egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+    if ui.is_rect_visible(rect) {
+        let down = crate::widget::qt_font_metrics::drawn_text_offset(row, line)
+            + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+        ui.painter()
+            .galley(rect.min + egui::vec2(0.0, down), galley, color);
+    }
+    response
+}
+
 /// A `QLabel` whose text is bold (silx `<b>...</b>`), as wide as Qt measures it.
 fn qt_bold_label(ui: &mut egui::Ui, text: &str) -> egui::Response {
     let body = egui::TextStyle::Body.resolve(ui.style());
@@ -13203,11 +13228,18 @@ impl HistogramWidget {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.set_min_height(crate::widget::form::body_line_edit_height(ui));
             qt_bold_label(ui, "Histogram:");
-            crate::widget::icons::qt_label(ui, "N. bins:");
-            // silx `IntEdit.__updateSize`: at most five italic "0" wide
-            // (four digits of its 2..9999 range and one more).
+            qt_row_label(
+                ui,
+                "N. bins:",
+                crate::widget::form::body_line_edit_height(ui),
+            );
+            // silx `IntEdit.__updateSize` (IntEdit.py:30-34): at most five italic
+            // "0" wide (four digits of its 2..9999 range and one more). Italic
+            // zeros have no overhang, so the advance, not `text_width`, is the
+            // width Qt measures (34 px at 12 px Noto Sans).
             let font = crate::widget::form::body_text_font(ui);
-            let digits = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, "00000");
+            let digits =
+                crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, "00000");
             let spec = crate::widget::form::LineEditSpec {
                 size: Some(egui::vec2(
                     digits,
@@ -13228,7 +13260,8 @@ impl HistogramWidget {
                 self.n_bins = Some(bins.max(2));
                 changed = true;
             }
-            let range_label = crate::widget::icons::qt_label(ui, "Range:");
+            let range_label =
+                qt_row_label(ui, "Range:", crate::widget::form::body_line_edit_height(ui));
             // The slider takes its 200 px size hint, less what the checkbox
             // after it needs when the row is narrower.
             let body = egui::TextStyle::Body.resolve(ui.style());
@@ -14929,7 +14962,8 @@ impl Plot2D {
                 crate::widget::palette::qwidget_defaults(ui);
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.set_min_height(crate::widget::form::body_spin_box_height(ui));
-                let caption = crate::widget::icons::qt_label(ui, "filter width:").id;
+                let row = crate::widget::form::body_spin_box_height(ui);
+                let caption = qt_row_label(ui, "filter width:", row).id;
                 let mut width = params.kernel_width.max(1);
                 if qt_spin_box(
                     ui,
