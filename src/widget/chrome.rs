@@ -1530,7 +1530,7 @@ fn draw_rois_from(
         let mode = r.interaction_mode();
         // A non-editable ROI draws no handles (silx `__updateEditable`).
         let handles = if r.editable {
-            displayed_handles(&r.roi, mode, r.handles())
+            displayed_handles(&r.roi, interaction::shown_handles(r))
         } else {
             Vec::new()
         };
@@ -1546,23 +1546,13 @@ fn draw_rois_from(
     }
 }
 
-/// The handles to draw: an Arc in ThreePointMode shows its three control points
-/// (silx `ArcROI._interactiveModeUpdated`), a range none (its lines are silx's
-/// handles), every other ROI `managed_handles`.
-fn displayed_handles(
-    roi: &Roi,
-    mode: Option<RoiInteractionMode>,
-    managed_handles: Vec<RoiHandle>,
-) -> Vec<RoiHandle> {
+/// The handles to draw: `shown`, but none for a range (its lines are silx's
+/// handles).
+fn displayed_handles(roi: &Roi, shown: Vec<RoiHandle>) -> Vec<RoiHandle> {
     if matches!(roi, Roi::HRange { .. } | Roi::VRange { .. }) {
         return Vec::new();
     }
-    if mode == Some(RoiInteractionMode::ArcThreePoint)
-        && let Some(h) = interaction::arc_three_point_handles(roi)
-    {
-        return h.to_vec();
-    }
-    managed_handles
+    shown
 }
 
 /// The handles of `roi` that silx gives another symbol than their kind's, as
@@ -1723,7 +1713,13 @@ pub fn draw_roi(
     style: &Style,
     mode: Option<RoiInteractionMode>,
 ) {
-    let handles = displayed_handles(roi, mode, roi.handles());
+    // An Arc in ThreePointMode shows its three control points (silx
+    // `ArcROI._interactiveModeUpdated`).
+    let three_point = (mode == Some(RoiInteractionMode::ArcThreePoint))
+        .then(|| interaction::arc_three_point_handles(roi))
+        .flatten();
+    let shown = three_point.map_or_else(|| roi.handles(), |h| h.to_vec());
+    let handles = displayed_handles(roi, shown);
     let view = View {
         origin: t.area.min,
         t,
@@ -3546,7 +3542,7 @@ mod tests {
                     &t,
                     None,
                     &OverlayItems {
-                        shapes: &shapes,
+                        shapes: &[],
                         lines: &[],
                         markers: &markers,
                         rois: &rois,
@@ -3556,6 +3552,7 @@ mod tests {
                     Color32::WHITE,
                     &Style::new(Color32::WHITE, Color32::from_gray(27), None),
                 );
+                draw_shapes_from(ui.painter(), Rect::ZERO, &t, &shapes, false);
             });
             // The line through the area centre runs along the pixel row or
             // column there; the pixels at the crossing are on both.
@@ -4034,21 +4031,8 @@ mod tests {
         ] {
             let ctx = egui::Context::default();
             let out = ctx.run_headless(egui::RawInput::default(), |ui| {
-                draw_overlay_items(
-                    ui.painter(),
-                    &t,
-                    None,
-                    &OverlayItems {
-                        shapes: std::slice::from_ref(&shape),
-                        lines: &[],
-                        markers: &[],
-                        rois: &[],
-                        look: BackendLook::OpenGl,
-                        frame: Rect::ZERO,
-                    },
-                    Color32::WHITE,
-                    &Style::new(Color32::WHITE, Color32::from_gray(27), None),
-                );
+                let shapes = std::slice::from_ref(&shape);
+                draw_shapes_from(ui.painter(), Rect::ZERO, &t, shapes, false);
             });
             assert_eq!(!out.shapes.is_empty(), want_drawn, "{:?}", shape.kind);
         }
@@ -4563,7 +4547,9 @@ mod tests {
         let green = Color32::from_rgb(0, 255, 0);
         // Built in the reverse of the order they are added below.
         let marker_b = Marker::hline(0.5).with_color(green);
-        let shape = Shape::rectangle(0.1, 0.1, 0.9, 0.9).with_color(blue);
+        let shape = Shape::rectangle(0.1, 0.1, 0.9, 0.9)
+            .with_color(blue)
+            .with_overlay(true);
         let marker_a = Marker::vline(0.5).with_color(red);
         let mut plot = crate::core::plot::Plot::new(0);
         plot.add_marker(marker_a);
