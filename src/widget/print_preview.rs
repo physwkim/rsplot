@@ -4496,7 +4496,8 @@ mod tests {
         h.run();
         dialog_print(&h).click();
         h.run();
-        assert_eq!(top_max(&mut h), Some(9999.9999));
+        // `QDoubleSpinBox::setMaximum` rounds 9999.9999 to its 2 decimals (qspinbox.cpp:839-845).
+        assert_eq!(top_max(&mut h), Some(10000.0));
     }
 
     /// The print dialog's "Print", below the toolbar's.

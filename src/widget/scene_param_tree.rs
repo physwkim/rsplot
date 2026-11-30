@@ -10,7 +10,7 @@
 
 use crate::widget::palette::FusionEnabled;
 use egui::collapsing_header::CollapsingState;
-use egui::{Color32, ComboBox, DragValue, Ui};
+use egui::{Color32, ComboBox, Ui};
 
 use crate::core::colormap::{
     AutoscaleMode, Colormap, ColormapName, Normalization, preferred_colormaps,
@@ -26,7 +26,16 @@ use crate::render::scene3d_items::{
 };
 use crate::render::scene3d_tree::{ItemId, SceneTree};
 use crate::widget::colormap_dialog::{ColormapDialog, ColormapSource};
+use crate::widget::form::{Field, LineEditSpec, float_edit, float_edit_text};
 use crate::widget::scene_widget::{FogMode, LightMode, SceneWidget};
+
+/// An open [`colour_dialog_button`] dialog, kept in the context's data.
+#[derive(Clone)]
+struct ColourDialog {
+    /// The colour it opened with, which Cancel restores.
+    original: Color32,
+    modal: std::sync::Arc<crate::widget::detached::Modal>,
+}
 
 /// silx `ColorEditor`: a swatch that opens a modal `QColorDialog`. The colour
 /// applies while the dialog is open (the caller sees `true` on each change),
@@ -39,7 +48,7 @@ pub(crate) fn colour_dialog_button(
     alpha: egui::color_picker::Alpha,
 ) -> bool {
     let open_id = id.with("colour_dialog");
-    let original: Option<Color32> = ui.data(|d| d.get_temp(open_id));
+    let opened = ui.data(|d| d.get_temp::<ColourDialog>(open_id)).is_some();
     let swatch = ui.add(
         egui::Button::new("")
             .fill(*color)
@@ -52,32 +61,46 @@ pub(crate) fn colour_dialog_button(
             format!("Select {name}"),
         )
     });
-    if swatch.clicked() && original.is_none() {
-        ui.data_mut(|d| d.insert_temp(open_id, *color));
+    if swatch.clicked() && !opened {
+        let dialog = ColourDialog {
+            original: *color,
+            modal: std::sync::Arc::new(crate::widget::detached::Modal::open()),
+        };
+        ui.data_mut(|d| d.insert_temp(open_id, dialog));
     }
-    let Some(original) = ui.data(|d| d.get_temp::<Color32>(open_id)) else {
+    let Some(ColourDialog { original, modal }) = ui.data(|d| d.get_temp(open_id)) else {
         return false;
     };
     let mut changed = false;
     let mut outcome = None;
-    egui::Modal::new(open_id).show(ui.ctx(), |ui| {
-        ui.heading(name);
-        changed = egui::color_picker::color_picker_color32(ui, color, alpha);
-        ui.horizontal(|ui| {
-            if ui.button("OK").clicked() {
-                outcome = Some(true);
-            }
-            if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                outcome = Some(false);
-            }
+    // silx `ColorEditor`'s `QColorDialog.exec()` (ParamTreeView.py:304-313).
+    let window = egui::Window::new(name)
+        .id(open_id)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ui.ctx(), |ui| {
+            crate::widget::palette::qwidget_defaults(ui);
+            let escape = crate::widget::print_dialog::escape_rejects(ui);
+            changed = egui::color_picker::color_picker_color32(ui, color, alpha);
+            ui.horizontal(|ui| {
+                if ui.button("OK").clicked() {
+                    outcome = Some(true);
+                }
+                if ui.button("Cancel").clicked() || escape {
+                    outcome = Some(false);
+                }
+            });
         });
-    });
+    if let Some(window) = window {
+        crate::widget::detached::exec_message_box(ui.ctx(), modal.id(), &window.response);
+    }
     if outcome == Some(false) {
         changed |= *color != original;
         *color = original;
     }
     if outcome.is_some() {
-        ui.data_mut(|d| d.remove::<Color32>(open_id));
+        ui.data_mut(|d| d.remove::<ColourDialog>(open_id));
     }
     changed
 }
@@ -85,12 +108,22 @@ pub(crate) fn colour_dialog_button(
 /// Show every node of `tree` from its root (silx `ParamTreeView` over
 /// `SceneModel`'s scene group). Clicking a label makes the node current.
 pub fn scene_param_tree(ui: &mut Ui, tree: &mut SceneTree) {
-    let root = tree.root();
-    node_ui(ui, tree, root);
+    ui.scope(|ui| {
+        crate::widget::palette::qwidget_defaults(ui);
+        let root = tree.root();
+        node_ui(ui, tree, root);
+    });
 }
 
 /// silx `SceneModel` `Settings`: the scene widget's style rows.
 pub fn scene_settings(ui: &mut Ui, widget: &mut SceneWidget) {
+    ui.scope(|ui| {
+        crate::widget::palette::qwidget_defaults(ui);
+        settings_rows(ui, widget);
+    });
+}
+
+fn settings_rows(ui: &mut Ui, widget: &mut SceneWidget) {
     let rs = widget.render_state().clone();
     let colour_row = |ui: &mut Ui, name: &str, mut c: Color32| -> Option<Color32> {
         ui.horizontal(|ui| {
@@ -212,6 +245,18 @@ const MARKER_NAMES: [(PointMarker, &str); 10] = [
 /// Set colormap, marker, marker size and line width for all items of `group`
 /// (silx `GroupPropertiesWidget`); each "Set" button applies one property.
 pub fn scene_group_properties(
+    ui: &mut Ui,
+    tree: &mut SceneTree,
+    group: ItemId,
+    state: &mut GroupPropertiesState,
+) {
+    ui.scope(|ui| {
+        crate::widget::palette::qwidget_defaults(ui);
+        group_property_rows(ui, tree, group, state);
+    });
+}
+
+fn group_property_rows(
     ui: &mut Ui,
     tree: &mut SceneTree,
     group: ItemId,
@@ -379,9 +424,12 @@ fn transform_ui(ui: &mut Ui, t: &mut Item3DTransform) {
     let mut ax = [axis.x, axis.y, axis.z];
     let mut axis_changed = false;
     ui.collapsing("Rotation", |ui| {
+        let angle_id = ui.id().with("Angle");
         ui.horizontal(|ui| {
             ui.label("Angle");
-            ui.add(DragValue::new(&mut a).suffix("°"));
+            if let Some(v) = float_editor(ui, angle_id, f64::from(a)) {
+                a = v as f32;
+            }
         });
         axis_changed = vec3_row(ui, "Axis", &mut ax);
         ui.collapsing("Center", |ui| {
@@ -431,12 +479,41 @@ fn matrix_row(ui: &mut Ui, index: usize, row: &mut [f32; 3]) {
             ui.data_mut(|d| d.insert_temp(key, !editing));
         }
         if editing {
-            for (name, v) in ["x:", "y:", "z:"].into_iter().zip(row.iter_mut()) {
-                ui.label(name);
-                ui.add(DragValue::new(v).speed(0.01));
-            }
+            vector_editor(ui, key, row);
         }
     });
+}
+
+/// silx `FloatEditor` (ParamTreeView.py:48-63): the delegate's `FloatEdit`,
+/// left-aligned, opening on `setValue(value)`. Returns the value Enter or
+/// losing focus committed.
+fn float_editor(ui: &mut Ui, id: egui::Id, value: f64) -> Option<f64> {
+    let spec = LineEditSpec {
+        align: egui::Align::LEFT,
+        ..LineEditSpec::FLOAT_EDIT
+    }
+    .at_size_hint(ui);
+    let editor_data = float_edit_text(value);
+    let field = Field::ItemEditor {
+        editor_data: &editor_data,
+    };
+    float_edit(ui, id, value, spec, field).1
+}
+
+/// silx `Vector3DEditor` / `Vector4DEditor` (ParamTreeView.py:69-180): a
+/// [`float_editor`] after each `x:`, `y:`, `z:` (and `w:`) label. Returns
+/// whether a component committed.
+fn vector_editor<const N: usize>(ui: &mut Ui, id: egui::Id, v: &mut [f32; N]) -> bool {
+    let mut committed = false;
+    let names = ["x:", "y:", "z:", "w:"];
+    for (i, (name, c)) in names.into_iter().zip(v.iter_mut()).enumerate() {
+        ui.label(name);
+        if let Some(x) = float_editor(ui, id.with(i), f64::from(*c)) {
+            *c = x as f32;
+            committed = true;
+        }
+    }
+    committed
 }
 
 /// silx `DataItem3DTransformRow._setScale`: a scale with a zero component is
@@ -450,18 +527,17 @@ fn apply_scale(t: &mut Item3DTransform, s: [f32; 3]) -> bool {
 }
 
 fn vec3_row(ui: &mut Ui, name: &str, v: &mut [f32; 3]) -> bool {
-    let mut changed = false;
+    let id = ui.id().with(name);
     ui.horizontal(|ui| {
         ui.label(name);
-        for c in v.iter_mut() {
-            changed |= ui.add(DragValue::new(c).speed(0.01)).changed();
-        }
-    });
-    changed
+        vector_editor(ui, id, v)
+    })
+    .inner
 }
 
 /// silx offers Origin / Lower / Center / Upper per axis; "Origin" is the
-/// absolute position `0`, any other absolute value is shown as itself.
+/// absolute position `0`, any other absolute value is shown as itself, which
+/// the delegate's combo lists ahead of the four (ParamTreeView.py:341-349).
 fn center_row(ui: &mut Ui, name: &str, c: &mut RotationCenter) {
     let text = match c {
         RotationCenter::Absolute(v) if *v == 0.0 => "Origin".to_owned(),
@@ -470,16 +546,17 @@ fn center_row(ui: &mut Ui, name: &str, c: &mut RotationCenter) {
         RotationCenter::Center => "Center".to_owned(),
         RotationCenter::Upper => "Upper".to_owned(),
     };
+    let current = *c;
     ui.horizontal(|ui| {
         ui.label(name);
-        // silx's editor also accepts any number: an absolute centre is edited
-        // in place.
-        if let RotationCenter::Absolute(v) = c {
-            ui.add(DragValue::new(v).speed(0.01));
-        }
         ComboBox::from_id_salt(name)
-            .selected_text(text)
+            .selected_text(&text)
             .show_ui(ui, |ui| {
+                if let RotationCenter::Absolute(v) = current
+                    && v != 0.0
+                {
+                    ui.selectable_value(c, current, &text);
+                }
                 ui.selectable_value(c, RotationCenter::Absolute(0.0), "Origin");
                 ui.selectable_value(c, RotationCenter::Lower, "Lower");
                 ui.selectable_value(c, RotationCenter::Center, "Center");
@@ -537,8 +614,10 @@ fn isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) -> IsosurfaceE
     level = level_slider(ui, tree, id, level);
     ui.horizontal(|ui| {
         ui.label("Color");
-        let [_, _, _, a] = color.to_srgba_unmultiplied();
-        let mut picked = Color32::from_rgb(color.r(), color.g(), color.b());
+        // silx `_rgbColor`: the colour at alpha 255 (items.py:1388-1399).
+        // `Color32::r()` is premultiplied, darker by the alpha.
+        let a = color.a();
+        let mut picked = crate::core::color::with_alpha(color, 255);
         let dialog_id = ui.id().with(("iso_colour", id));
         if colour_dialog_button(
             ui,
@@ -547,7 +626,7 @@ fn isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) -> IsosurfaceE
             &mut picked,
             egui::color_picker::Alpha::Opaque,
         ) {
-            color = Color32::from_rgba_unmultiplied(picked.r(), picked.g(), picked.b(), a);
+            color = crate::core::color::with_alpha(picked, a);
         }
     });
     // silx `IsosurfaceRow` "Opacity": a 0-255 row on the colour's alpha.
@@ -715,11 +794,10 @@ fn plane_rows(
                 ui.selectable_value(&mut chosen, name, name);
             }
         });
+    let id = ui.id().with("Equation");
     ui.horizontal(|ui| {
         ui.label("Equation");
-        for c in &mut equation {
-            ui.add(DragValue::new(c).speed(0.01));
-        }
+        vector_editor(ui, id, &mut equation);
     });
     ui.label(equation_text(&parameters));
     (chosen, named, equation, parameters)
@@ -1085,11 +1163,14 @@ fn colormap_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
             let _ = cm.set_normalization(chosen);
         }
 
+        let gamma_id = ui.id().with("Gamma");
         ui.fusion_enabled_ui(cm.normalization == Normalization::Gamma, |ui| {
             let mut gamma = cm.gamma;
             ui.horizontal(|ui| {
                 ui.label("Gamma");
-                ui.add(DragValue::new(&mut gamma).speed(0.01));
+                if let Some(v) = float_editor(ui, gamma_id, f64::from(gamma)) {
+                    gamma = v as f32;
+                }
             });
             if gamma != cm.gamma {
                 let _ = cm.set_gamma(gamma);
@@ -1115,12 +1196,16 @@ fn colormap_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
             ("Min.", &mut lo, &mut lo_set),
             ("Max.", &mut hi, &mut hi_set),
         ] {
+            let id = ui.id().with(name);
             ui.horizontal(|ui| {
                 ui.checkbox(set, name).on_hover_text(format!(
                     "Colormap {} bound:\nCheck to set bound manually, uncheck for autoscale",
                     name.to_lowercase()
                 ));
-                ui.fusion_enabled(*set, DragValue::new(value).speed(0.01));
+                let bound = ui.fusion_enabled_ui(*set, |ui| float_editor(ui, id, *value));
+                if let Some(v) = bound.inner {
+                    *value = v;
+                }
             });
         }
         let bounds = (lo_set.then_some(lo), hi_set.then_some(hi));
@@ -1243,6 +1328,28 @@ mod tests {
         );
     }
 
+    /// silx `IsosurfaceRow._rgbColor` shows the colour without its
+    /// transparency (items.py:1388-1399), not darkened by it.
+    #[test]
+    fn the_isosurface_colour_swatch_shows_its_rgb_at_full_alpha() {
+        let mut t = SceneTree::new();
+        let mut field = ScalarField3D::new();
+        field.set_data(&[0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0], 2, 2, 2);
+        let field = t.add_to_root(field);
+        let blue = Color32::from_rgba_unmultiplied(0, 0, 255, 128);
+        t.add(field, Isosurface::new(0.5, blue));
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(400.0, 900.0))
+            .build_ui(move |ui| scene_param_tree(ui, &mut t));
+        h.run();
+        let at = h.get_by_label("Select Color").rect().center() * h.ctx.pixels_per_point();
+        let image = h.render().expect("headless wgpu render");
+        assert_eq!(
+            image.get_pixel(at.x as u32, at.y as u32).0,
+            [0, 0, 255, 255]
+        );
+    }
+
     #[test]
     fn group_properties_buttons_apply_the_chosen_values_to_the_group() {
         use crate::render::scene3d_items::Scatter3D;
@@ -1357,5 +1464,152 @@ mod tests {
         assert_eq!(t.scale(), Vec3::new(1.0, 1.0, 1.0));
         assert!(apply_scale(&mut t, [2.0, 4.0, 3.0]));
         assert_eq!(t.scale(), Vec3::new(2.0, 4.0, 3.0));
+    }
+
+    fn enter<S>(h: &mut Harness<'_, S>) {
+        h.key_press(egui::Key::Enter);
+        h.run();
+    }
+
+    /// silx `Vector3DEditor`: Translation and Scale read `x:`/`y:`/`z:` in
+    /// `FloatEdit`s showing `%g`, a commit writes the component, and the
+    /// zero scale `_setScale` ignores leaves the field on the model's value.
+    #[test]
+    fn transform_vectors_edit_in_float_edits() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        let mut h = Harness::new_ui_state(transform_ui, Item3DTransform::default());
+        h.run();
+        assert_eq!(h.get_all_by_label("x:").count(), 2, "Translation, Scale");
+        let texts: Vec<_> = (0..6).map(|i| shown(&h, i)).collect();
+        assert_eq!(texts, ["0", "0", "0", "1", "1", "1"]);
+        type_into(&mut h, 1, "2.5");
+        enter(&mut h);
+        assert_eq!(h.state().translation(), Vec3::new(0.0, 2.5, 0.0));
+        type_into(&mut h, 3, "0");
+        enter(&mut h);
+        assert_eq!(h.state().scale(), Vec3::new(1.0, 1.0, 1.0));
+        assert_eq!(shown(&h, 3), "1");
+        type_into(&mut h, 2, "7");
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert_eq!(h.state().translation(), Vec3::new(0.0, 2.5, 0.0));
+        assert_eq!(shown(&h, 2), "0");
+    }
+
+    /// silx `FloatEditor` for the Angle and `Vector3DEditor` for the Axis and
+    /// the opened matrix row.
+    #[test]
+    fn rotation_and_matrix_edit_in_float_edits() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        let mut h = Harness::new_ui_state(transform_ui, Item3DTransform::default());
+        h.run();
+        h.get_by_label("Rotation").click();
+        h.run();
+        // Translation x/y/z, then Angle and Axis x/y/z.
+        assert_eq!(shown(&h, 3), "0");
+        type_into(&mut h, 3, "30");
+        enter(&mut h);
+        assert_eq!(h.state().rotation().0, 30.0);
+        type_into(&mut h, 5, "1");
+        enter(&mut h);
+        let (angle, axis) = h.state().rotation();
+        assert_eq!(angle, 30.0);
+        assert!(
+            axis.x == 0.0 && axis.y > 0.0 && axis.y == axis.z,
+            "{axis:?}"
+        );
+
+        let mut h = Harness::new_ui_state(transform_ui, Item3DTransform::default());
+        h.run();
+        h.get_by_label("Matrix").click();
+        h.run();
+        h.get_by_label("0; 1; 0").click();
+        h.run();
+        // Translation, Scale, then the matrix row's x/y/z.
+        assert_eq!(shown(&h, 7), "1");
+        type_into(&mut h, 8, "0.5");
+        enter(&mut h);
+        assert_eq!(h.state().matrix()[1], [0.0, 1.0, 0.5]);
+    }
+
+    /// silx's rotation centre editor is a non-editable `QComboBox`: an
+    /// absolute centre is one more item, not a number field.
+    #[test]
+    fn an_absolute_rotation_centre_is_a_combo_item() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::By;
+        let mut h = Harness::new_ui_state(
+            |ui, c: &mut RotationCenter| center_row(ui, "X axis", c),
+            RotationCenter::Absolute(0.5),
+        );
+        h.run();
+        let fields = |h: &Harness<'_, RotationCenter>| {
+            let spins = h.query_all(By::new().role(Role::SpinButton)).count();
+            spins + h.query_all(By::new().role(Role::TextInput)).count()
+        };
+        assert_eq!(fields(&h), 0);
+        let items = |h: &Harness<'_, RotationCenter>| h.query_all(By::new().label("0.5")).count();
+        let shown = items(&h);
+        h.get_by_role(Role::ComboBox).click();
+        h.run();
+        assert_eq!(items(&h), shown + 1);
+        h.get_by_label("Upper").click();
+        h.run();
+        assert_eq!(*h.state(), RotationCenter::Upper);
+    }
+
+    /// silx `PlaneEquationRow`: the equation's `Vector4DEditor` has a `w:`.
+    #[test]
+    fn the_plane_equation_edits_in_float_edits() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        let mut h = Harness::new_ui_state(
+            |ui, eq: &mut [f32; 4]| {
+                let normal = Vec3::new(eq[0], eq[1], eq[2]);
+                *eq = plane_rows(ui, &normal, *eq).2;
+            },
+            [0.0, 0.0, 1.0, 0.0],
+        );
+        h.run();
+        h.get_by_label("w:");
+        assert_eq!(shown(&h, 2), "1");
+        type_into(&mut h, 3, "-0.5");
+        enter(&mut h);
+        assert_eq!(*h.state(), [0.0, 0.0, 1.0, -0.5]);
+    }
+
+    /// silx `_ColormapGammaRow` and `_ColormapBoundRow` edit in `FloatEditor`s;
+    /// a bound's field takes input only once its box is checked.
+    #[test]
+    fn colormap_gamma_and_bounds_edit_in_float_edits() {
+        use crate::widget::form::line_edit_keys::type_into;
+        let mut t = SceneTree::new();
+        let id = t.add_to_root(Scatter3D::new().with_data(
+            &[0.0, 1.0],
+            &[0.0, 1.0],
+            &[0.0, 1.0],
+            &[0.0, 1.0],
+        ));
+        let mut cm = colormap_of(&t, id).unwrap();
+        cm.set_normalization(Normalization::Gamma).unwrap();
+        cm.try_set_vrange(None, None).unwrap();
+        set_colormap_of(&mut t, id, cm);
+        let mut h = Harness::new_ui_state(move |ui, t: &mut SceneTree| colormap_rows(ui, t, id), t);
+        h.run();
+        h.get_by_label("Colormap").click();
+        h.run();
+        let cm = |h: &Harness<'_, SceneTree>| colormap_of(h.state(), id).unwrap();
+        // Gamma, Min., Max.
+        type_into(&mut h, 0, "2");
+        enter(&mut h);
+        assert_eq!(cm(&h).gamma, 2.0);
+        type_into(&mut h, 1, "-3");
+        enter(&mut h);
+        assert!(cm(&h).vmin_auto, "an autoscaled bound's field is disabled");
+        h.get_by_label("Min.").click();
+        h.run();
+        type_into(&mut h, 1, "-3");
+        enter(&mut h);
+        assert!(!cm(&h).vmin_auto);
+        assert_eq!(cm(&h).vmin, -3.0);
     }
 }

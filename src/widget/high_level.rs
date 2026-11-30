@@ -9693,16 +9693,17 @@ impl PlotWidget {
                     data,
                     width,
                     height,
+                    colormap,
                     ..
-                } => Some((data, *width as u32, *height as u32)),
+                } => Some((data, *width as u32, *height as u32, &**colormap)),
                 _ => None,
             });
-        let pixels: &[f64] = image.map_or(&[], |(d, _, _)| d);
-        let matches = image.is_some_and(|(_, w, h)| mask.width == w && mask.height == h);
+        let pixels: &[f64] = image.map_or(&[], |(d, _, _, _)| d);
+        let matches = image.is_some_and(|(_, w, h, _)| mask.width == w && mask.height == h);
         // silx `thresholdGroup.setEnabled(data.ndim == 2)`.
         panel.enabled(state.threshold_enabled(), |panel| {
-            let range = self.mask_threshold_range(pixels);
-            mask.show_threshold_group(panel, pixels, matches, range);
+            let colormap = image.map(|(_, _, _, c)| c);
+            mask.show_threshold_group(panel, pixels, matches, colormap);
         });
         // silx "Other tools" group box (_BaseMaskToolsWidget.py:946-956).
         panel.group_box("Other tools", |ui| {
@@ -9716,13 +9717,6 @@ impl PlotWidget {
                 mask.commit();
             }
         });
-    }
-
-    /// The range the mask threshold controls span: the default colormap
-    /// resolved over the image `data` (its autoscale bounds are placeholders).
-    fn mask_threshold_range(&self, data: &[f64]) -> (f64, f64) {
-        let cm = self.default_colormap.resolve(data);
-        (cm.vmin, cm.vmax)
     }
 
     /// The colormap [`Self::add_image_default`] / [`Self::try_add_image_default`]
@@ -20135,14 +20129,14 @@ impl ScatterView {
     /// `ScatterMask.updateRectangle` over the scatter points). Uses the
     /// retained point coordinates from the last [`Self::set_data`].
     pub fn mask_rectangle(&mut self, anchor: (f64, f64), size: (f64, f64), mask: bool) {
-        let (px, py) = self.mask_point_coords();
+        let points = Self::mask_points(&self.points, &self.colormap);
         let level = self.mask.level;
         self.mask.update_rectangle(
             level,
-            (anchor.1 as f32, anchor.0 as f32),
-            (size.1 as f32, size.0 as f32),
-            &px,
-            &py,
+            (anchor.1, anchor.0),
+            (size.1, size.0),
+            points.x,
+            points.y,
             mask,
         );
         self.mask.commit();
@@ -20153,35 +20147,32 @@ impl ScatterView {
     /// to the undo history (silx `ScatterMask.updatePolygon`). Uses the retained
     /// point coordinates from the last [`Self::set_data`].
     pub fn mask_polygon(&mut self, vertices: &[(f64, f64)], mask: bool) {
-        let (px, py) = self.mask_point_coords();
+        let points = Self::mask_points(&self.points, &self.colormap);
         // scatter_mask vertices are (y, x) corners (silx Polygon order).
-        let verts: Vec<(f32, f32)> = vertices
-            .iter()
-            .map(|&(x, y)| (y as f32, x as f32))
-            .collect();
+        let verts: Vec<(f64, f64)> = vertices.iter().map(|&(x, y)| (y, x)).collect();
         let level = self.mask.level;
-        self.mask.update_polygon(level, &verts, &px, &py, mask);
+        self.mask
+            .update_polygon(level, &verts, points.x, points.y, mask);
         self.mask.commit();
     }
 
-    /// The retained scatter point coordinate arrays as `f32` `(x, y)` for the
-    /// geometric mask operations, or empty vectors before any data is uploaded.
-    fn mask_point_coords(&self) -> (Vec<f32>, Vec<f32>) {
-        match &self.points {
-            Some((x, y, _)) => (
-                x.iter().map(|&v| v as f32).collect(),
-                y.iter().map(|&v| v as f32).collect(),
-            ),
-            None => (Vec::new(), Vec::new()),
-        }
-    }
-
-    /// The retained scatter values as `f32` for the threshold mask operations,
-    /// or an empty vector before any data is uploaded.
-    fn mask_values(&self) -> Vec<f32> {
-        match &self.points {
-            Some((_, _, v)) => v.iter().map(|&val| val as f32).collect(),
-            None => Vec::new(),
+    /// The mask widget's view of the retained scatter arrays, empty before any
+    /// data is uploaded (silx masks the item's own arrays,
+    /// ScatterMaskToolsWidget.py:64-75). Takes the fields so the mask stays
+    /// mutably borrowable beside it.
+    fn mask_points<'a>(
+        points: &'a Option<ScatterPoints>,
+        colormap: &'a Option<Colormap>,
+    ) -> crate::widget::scatter_mask::ScatterPoints<'a> {
+        let (x, y, values): (&[f64], &[f64], &[f64]) = match points {
+            Some((x, y, values)) => (x, y, values),
+            None => (&[], &[], &[]),
+        };
+        crate::widget::scatter_mask::ScatterPoints {
+            x,
+            y,
+            values,
+            colormap: colormap.as_ref(),
         }
     }
 
@@ -20191,18 +20182,7 @@ impl ScatterView {
         if !self.mask_open {
             return;
         }
-        let (x, y) = self.mask_point_coords();
-        let values = self.mask_values();
-        let colormap_range = self
-            .colormap
-            .as_ref()
-            .map(|c| (c.vmin as f32, c.vmax as f32));
-        let points = crate::widget::scatter_mask::ScatterPoints {
-            x: &x,
-            y: &y,
-            values: &values,
-            colormap_range,
-        };
+        let points = Self::mask_points(&self.points, &self.colormap);
         let id = egui::Id::new(self.inner.plot().id).with("scatter_mask_dock");
         let response = crate::widget::dock::dock_widget(
             ui,
@@ -20224,18 +20204,7 @@ impl ScatterView {
     /// `ScatterMaskToolsWidget._plotDrawEvent`): call after [`Self::show`]
     /// with its response, which also docks the panel.
     pub fn show_mask_panel(&mut self, ui: &mut egui::Ui, response: &PlotResponse) {
-        let (x, y) = self.mask_point_coords();
-        let values = self.mask_values();
-        let colormap_range = self
-            .colormap
-            .as_ref()
-            .map(|c| (c.vmin as f32, c.vmax as f32));
-        let points = crate::widget::scatter_mask::ScatterPoints {
-            x: &x,
-            y: &y,
-            values: &values,
-            colormap_range,
-        };
+        let points = Self::mask_points(&self.points, &self.colormap);
         if self.mask_open {
             self.mask.handle_draw(ui, response, &points);
         }
@@ -20455,6 +20424,8 @@ impl ScatterView {
         }
         self.selection_draw
             .sync(&mut self.colormap_dialog, &mut self.inner);
+        // `show_mask_panel` draws the mask with this frame's response.
+        self.inner.polygon_draw = self.mask_open && self.mask.draws_polygon();
         let response = self.inner.show(ui);
         SelectionDraw::finish(&mut self.colormap_dialog, &mut self.inner, &response);
         if let Some(cursor) = cursor_from_pointer_event(response.pointer_event.as_ref()) {
@@ -24730,8 +24701,8 @@ mod tests {
         // Item 3: a rectangle selection on the scatter mask flags exactly the
         // points inside the rectangle (silx ScatterMask.updateRectangle).
         // Five points along X; select the box x in [0.5, 2.5], y in [-0.5, 0.5].
-        let px: Vec<f32> = vec![0.0, 1.0, 2.0, 3.0, 4.0];
-        let py: Vec<f32> = vec![0.0, 0.0, 0.0, 0.0, 0.0];
+        let px: Vec<f64> = vec![0.0, 1.0, 2.0, 3.0, 4.0];
+        let py: Vec<f64> = vec![0.0, 0.0, 0.0, 0.0, 0.0];
         let mut mask = crate::widget::scatter_mask::ScatterMaskWidget::new(px.len());
         // update_rectangle takes anchor=(y,x) bottom-left, size=(height,width).
         // Box: x in [0.5, 2.5], y in [-0.5, 0.5].
@@ -26531,7 +26502,6 @@ mod tests {
 
         let image = plot.add_image_default(2, 1, &[10.0, 30.0]);
         assert!(plot.image_colormap(image).unwrap().is_autoscale());
-        assert_eq!(plot.mask_threshold_range(&[10.0, 30.0]), (10.0, 30.0));
     }
 
     type SharedPlot2D = std::rc::Rc<std::cell::RefCell<super::Plot2D>>;
@@ -26576,6 +26546,49 @@ mod tests {
             area.left() + (x / 10.0) as f32 * area.width(),
             area.bottom() - (y / 10.0) as f32 * area.height(),
         )
+    }
+
+    /// The mask panel's Min and Max texts after its load range button is
+    /// clicked over an active `pixels` image coloured by `colormap`.
+    fn mask_loaded_range(pixels: &[f32], colormap: super::Colormap) -> (String, String) {
+        use crate::widget::form::line_edit_keys::shown;
+        use egui_kittest::kittest::Queryable;
+        let rs = histogram_render_state();
+        let mut plot = super::Plot2D::new(&rs, 0);
+        let width = pixels.len() as u32;
+        plot.add_image_spec(super::ImageSpec::scalar(width, 1, pixels, colormap));
+        plot.set_mask_tools_open(true);
+        plot.mask_mut().threshold.mode = crate::widget::mask_tools::ThresholdMode::Between;
+        let app = std::rc::Rc::new(std::cell::RefCell::new(plot));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 1400.0))
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+            .build_ui(move |ui| {
+                app.borrow_mut().show(ui);
+            });
+        h.run();
+        h.get_by_label("Set min and max values from current colormap range")
+            .click();
+        h.run();
+        let max = h.get_all_by_role(egui::accesskit::Role::TextInput).count() - 1;
+        (shown(&h, max - 1), shown(&h, max))
+    }
+
+    /// silx loads the threshold range from the active image's own colormap:
+    /// its `vmin` and `vmax`, None for an autoscaled bound, or the image's
+    /// `numpy.nanmin` and `nanmax` when both autoscale
+    /// (`_loadRangeFromColormapTriggered`, MaskToolsWidget.py:885-900).
+    #[test]
+    fn mask_load_range_reads_the_active_image_colormap() {
+        let texts = |min: &str, max: &str| (min.to_owned(), max.to_owned());
+        let fixed = super::Colormap::new(super::ColormapName::Gray, 2.0, 5.0);
+        assert_eq!(mask_loaded_range(&[1.0, 4.0], fixed), texts("2.0", "5.0"));
+        let mut half = super::Colormap::new(super::ColormapName::Gray, 2.0, 5.0);
+        half.set_vmax(None).unwrap();
+        assert_eq!(mask_loaded_range(&[1.0, 4.0], half), texts("2.0", "None"));
+        let auto = super::Colormap::autoscale(super::ColormapName::Gray);
+        let pixels = [f32::NAN, 7.0, 0.5];
+        assert_eq!(mask_loaded_range(&pixels, auto), texts("0.5", "7.0"));
     }
 
     fn right_click(h: &mut egui_kittest::Harness<'static>, at: egui::Pos2) {

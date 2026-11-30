@@ -6,6 +6,7 @@ use egui::{Color32, Rect, Sense, pos2, vec2};
 use crate::core::items::{LineStyle, Symbol};
 use crate::core::transform::YAxis;
 use crate::widget::curve_legends_widget::{CurveLegendEntry, legend_icon_shapes};
+use crate::widget::detached::Modal;
 
 /// One curve as the list shows it (silx `LegendModel` row).
 #[derive(Clone, Debug)]
@@ -71,6 +72,7 @@ struct RenameState {
     old: String,
     text: String,
     error: Option<String>,
+    modal: Modal,
 }
 
 /// The legend list: a row per curve with icon, name and a visibility check box;
@@ -261,6 +263,7 @@ impl LegendSelector {
                         old: name.clone(),
                         text: name,
                         error: None,
+                        modal: Modal::open(),
                     });
                     ui.close();
                 }
@@ -281,10 +284,11 @@ impl LegendSelector {
         };
         let mut accepted = false;
         let mut cancelled = false;
-        egui::Window::new(format!("Rename Curve {}", state.old))
+        let window = egui::Window::new(format!("Rename Curve {}", state.old))
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
+                crate::widget::palette::qwidget_defaults(ui);
                 ui.text_edit_singleline(&mut state.text);
                 if let Some(e) = &state.error {
                     ui.colored_label(Color32::RED, e);
@@ -301,6 +305,10 @@ impl LegendSelector {
                     }
                 });
             });
+        if let Some(window) = window {
+            // silx `RenameCurveDialog.exec()` (LegendSelector.py:973-974).
+            crate::widget::detached::exec_message_box(ctx, state.modal.id(), &window.response);
+        }
         if accepted {
             actions.push(LegendSelectorAction::Rename {
                 old: state.old.clone(),
@@ -402,6 +410,33 @@ mod tests {
             got,
             vec![LegendSelectorAction::SetVisible("second".into(), false)]
         );
+    }
+
+    /// silx `RenameCurveDialog.exec()` (LegendSelector.py:973-974) is modal:
+    /// while it is up, the window under it is handed no input.
+    #[test]
+    fn the_rename_dialog_is_application_modal() {
+        use crate::test_util::HeadlessRun;
+        let ctx = egui::Context::default();
+        let mut w = LegendSelector::new();
+        let rows = [row("first")];
+        let blocked = |w: &mut LegendSelector| {
+            let mut blocked = false;
+            let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+                w.show(ui, &rows);
+                blocked = crate::widget::detached::blocked_by_modal(ui);
+            });
+            blocked
+        };
+        assert!(!blocked(&mut w));
+        w.rename = Some(RenameState {
+            old: "first".into(),
+            text: "first".into(),
+            error: None,
+            modal: Modal::open(),
+        });
+        blocked(&mut w);
+        assert!(blocked(&mut w));
     }
 
     #[test]

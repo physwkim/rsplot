@@ -1919,6 +1919,7 @@ fn scroll_bar(
             slider: (handle_at as i64, handle_len as i64, slider_state),
             buttons,
         },
+        window,
     );
     ui.painter()
         .add(fusion_paint::pixel_grid_shape(bar.min, width, &pixels));
@@ -4256,8 +4257,12 @@ mod tests {
         let mut out = ctx.run_ui(input, |ui| {
             let rect = read_only_line_edit(ui, "t", 100.0).rect;
             let visuals = ui.visuals();
-            frame =
-                fusion_paint::line_edit_frame(rect, visuals.panel_fill, visuals.extreme_bg_color);
+            frame = fusion_paint::focusable_line_edit_frame(
+                rect,
+                visuals.panel_fill,
+                visuals.extreme_bg_color,
+                false,
+            );
         });
         out.textures_delta.clear();
         let shapes: Vec<&egui::Shape> = out

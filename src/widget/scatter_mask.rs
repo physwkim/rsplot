@@ -14,27 +14,32 @@
 
 use egui::Color32;
 
+use crate::core::colormap::Colormap;
+use crate::core::scatter_viz::min_max_with_inf;
+
 use crate::widget::interaction::{DrawEvent, DrawParams, DrawState, FillMode, SelectionStyle};
 use crate::widget::mask_tools::{
-    MaskAction, MaskEvent, MaskHistory, MaskPanel, MaskTool, MultipleMasks,
-    PENCIL_PREVIEW_SEGMENTS, ThresholdMode, column_push_button, display_rows, draw_tool_rows,
-    level_row, mask_action_row, pencil_preview_circle, pencil_preview_cursor, pencil_rows,
-    pencil_steps, threshold_mode_row,
+    MaskAction, MaskColors, MaskEvent, MaskFilter, MaskHistory, MaskMessage, MaskPanel, MaskTool,
+    MultipleMasks, PENCIL_PREVIEW_SEGMENTS, Threshold, ThresholdMode, ThresholdState,
+    column_push_button, display_rows, draw_tool_rows, level_row, mask_action_row,
+    pencil_preview_circle, pencil_preview_cursor, pencil_rows, pencil_steps, remove_existing,
+    save_name, show_mask_message, strerror, threshold_group, unwritable,
 };
 use crate::widget::plot_widget::{
-    PlotResponse, feed_draw_state, paint_draw_preview, preview_outline_shapes,
+    PlotResponse, feed_draw_state, paint_draw_preview, preview_outline_shapes, take_close_polygon,
 };
 
-/// The scatter data the mask panel works on (silx `_data_scatter`): point
-/// coordinates and values, plus the colormap range the "load range" button
-/// copies (`None` autoscales to the value min/max, silx
-/// `_loadRangeFromColormapTriggered`).
+/// The scatter data the mask panel works on (silx `_data_scatter`): the
+/// item's own point coordinates and values (`getXData(copy=False)`), and its
+/// colormap, which the "load range" button reads (silx
+/// `_loadRangeFromColormapTriggered`) and which is `None` without a data
+/// scatter.
 #[derive(Clone, Copy)]
 pub struct ScatterPoints<'a> {
-    pub x: &'a [f32],
-    pub y: &'a [f32],
-    pub values: &'a [f32],
-    pub colormap_range: Option<(f32, f32)>,
+    pub x: &'a [f64],
+    pub y: &'a [f64],
+    pub values: &'a [f64],
+    pub colormap: Option<&'a Colormap>,
 }
 
 /// Symbol size of the mask scatter: the data scatter's plus 2.0 (silx
@@ -42,25 +47,6 @@ pub struct ScatterPoints<'a> {
 /// the points it marks.
 pub fn mask_symbol_size(data_symbol_size: f32) -> f32 {
     data_symbol_size + 2.0
-}
-
-/// The threshold group box (silx `_initThresholdGroupBox`): Below / Between /
-/// Above and the Min / Max `FloatEdit` texts (empty = unset).
-struct ThresholdState {
-    mode: ThresholdMode,
-    min: String,
-    max: String,
-}
-
-impl Default for ThresholdState {
-    fn default() -> Self {
-        Self {
-            mode: ThresholdMode::Below,
-            // FloatEdit(value=0): the fields start as "0", not empty.
-            min: "0".into(),
-            max: "0".into(),
-        }
-    }
 }
 
 /// Decode a mask file (silx `ScatterMaskToolsWidget.load`): `.npy` is a 1D
@@ -154,7 +140,7 @@ pub struct ScatterMaskWidget {
 
     /// Previous pencil sample `(y, x)` of the stroke in progress (silx
     /// `_lastPencilPos`); `None` between strokes.
-    last_pencil: Option<(f32, f32)>,
+    last_pencil: Option<(f64, f64)>,
 
     // --- panel state (silx `ScatterMaskToolsWidget` controls) ---
     tool: MaskTool,
@@ -162,15 +148,15 @@ pub struct ScatterMaskWidget {
     brush_size: u32,
     alpha: f32,
     color: Color32,
-    overrides: Vec<Option<[u8; 3]>>,
+    colors: MaskColors,
     threshold: ThresholdState,
     mask_file_dir: Option<std::path::PathBuf>,
     shape_draw: Option<DrawState>,
     /// Whether a pencil stroke runs. The direction is re-read from Ctrl on
     /// every event (silx `_isMasking()`, ScatterMaskToolsWidget.py:588).
     stroke_active: bool,
-    /// Last load/save failure, shown under the toolbar (silx `QMessageBox`).
-    status: Option<String>,
+    /// The box Load or Save raised, shown until dismissed.
+    message: Option<MaskMessage>,
     /// Pending `sigMaskChanged` / `sigMaskSaved` / `sigMaskLoaded`.
     events: Vec<MaskEvent>,
     multiple_masks: MultipleMasks,
@@ -183,6 +169,15 @@ fn savetxt_value(v: u8) -> String {
     let (mant, exp) = s.split_once('e').expect("{:e} always has an exponent");
     let exp: i32 = exp.parse().expect("integer exponent");
     format!("{mant}e{}{:02}", if exp < 0 { '-' } else { '+' }, exp.abs())
+}
+
+/// The Save and Load dialog filters, in silx `_saveMask` / `_loadMask` order
+/// (ScatterMaskToolsWidget.py:437-440, 474-477).
+fn scatter_mask_filters() -> Vec<MaskFilter> {
+    vec![
+        ("NumPy binary file", vec!["npy"]),
+        ("CSV text file", vec!["csv"]),
+    ]
 }
 
 /// File formats of [`ScatterMaskWidget::save`] (silx `ScatterMask.save`,
@@ -212,12 +207,12 @@ impl ScatterMaskWidget {
             brush_size: 1,
             alpha: 0.8,
             color: Color32::from_rgb(160, 160, 164),
-            overrides: vec![None; 256],
+            colors: MaskColors::new(),
             threshold: ThresholdState::default(),
             mask_file_dir: None,
             shape_draw: None,
             stroke_active: false,
-            status: None,
+            message: None,
             events: Vec::new(),
             multiple_masks: MultipleMasks::Exclusive,
         }
@@ -328,11 +323,11 @@ impl ScatterMaskWidget {
     pub fn pencil_step(
         &mut self,
         level: u8,
-        pos: (f32, f32),
-        brush_width: f32,
+        pos: (f64, f64),
+        brush_width: f64,
         finished: bool,
-        px: &[f32],
-        py: &[f32],
+        px: &[f64],
+        py: &[f64],
         mask: bool,
     ) {
         let (x, y) = pos;
@@ -380,7 +375,7 @@ impl ScatterMaskWidget {
         path: impl AsRef<std::path::Path>,
         format: ScatterMaskFormat,
     ) -> std::io::Result<()> {
-        std::fs::write(path.as_ref(), self.encode(format))?;
+        std::fs::write(path.as_ref(), self.encode(format)).map_err(unwritable)?;
         self.events
             .push(MaskEvent::Saved(path.as_ref().to_path_buf()));
         Ok(())
@@ -419,55 +414,34 @@ impl ScatterMaskWidget {
         self.color = Color32::from_rgb(r, g, b);
     }
 
-    /// Per-level overlay colour override, or all levels with `None`
+    /// Set the overlay colour of one level, or of all levels with `None`
     /// (silx `setMaskColors`).
     pub fn set_mask_colors(&mut self, rgb: [u8; 3], level: Option<u8>) {
-        match level {
-            None => self.overrides.iter_mut().for_each(|c| *c = Some(rgb)),
-            Some(l) => self.overrides[l as usize] = Some(rgb),
-        }
+        self.colors.set(rgb, level);
     }
 
-    /// Drop the override of a level, or of all (silx `resetMaskColors`).
-    pub fn reset_mask_colors(&mut self, level: Option<u8>) {
-        match level {
-            None => self.overrides.iter_mut().for_each(|c| *c = None),
-            Some(l) => self.overrides[l as usize] = None,
-        }
+    /// Put every level back on the base colour (silx `resetMaskColors`,
+    /// which resets every level for any `level` argument).
+    pub fn reset_mask_colors(&mut self) {
+        self.colors.reset();
     }
 
     /// The per-level overlay colours as RGB floats in `[0, 1]` (silx
-    /// `getMaskColors`): 256 entries, black where no colour was set.
+    /// `getMaskColors`): 256 entries, black where no colour was ever given.
     pub fn mask_colors(&self) -> Vec<[f32; 3]> {
-        self.overrides
-            .iter()
-            .map(|o| o.map_or([0.0; 3], |c| c.map(|v| f32::from(v) / 255.0)))
-            .collect()
+        self.colors.colors()
     }
 
-    /// The colour of the current level (override, else the base colour).
+    /// The colour of the current level (its own, else the base colour).
     pub fn current_mask_color(&self) -> Color32 {
-        match self.overrides[self.level as usize] {
-            Some([r, g, b]) => Color32::from_rgb(r, g, b),
-            None => self.color,
-        }
+        self.colors.color(self.level, self.color)
     }
 
     /// The 256-entry colormap of the mask scatter (silx `_setMaskColors`):
     /// level 0 transparent, the current level at the transparency, other
     /// levels at half. nan colours the mask scatter with it.
     pub fn overlay_lut(&self) -> [[u8; 4]; 256] {
-        let f = |c: [u8; 3]| c.map(|v| f32::from(v) / 255.0);
-        let base = [self.color.r(), self.color.g(), self.color.b()];
-        let overrides: Vec<Option<[f32; 3]>> = self.overrides.iter().map(|o| o.map(f)).collect();
-        crate::core::colormap::mask_overlay_lut(f(base), &overrides, self.level, self.alpha)
-    }
-
-    /// Fill Min / Max from the colormap range (silx
-    /// `_loadRangeFromColormapTriggered`).
-    pub fn load_threshold_range(&mut self, range: (f32, f32)) {
-        self.threshold.min = range.0.to_string();
-        self.threshold.max = range.1.to_string();
+        self.colors.lut(self.color, self.level, self.alpha)
     }
 
     /// The selected threshold mode (silx `thresholdActionGroup`).
@@ -483,30 +457,31 @@ impl ScatterMaskWidget {
     /// "Apply mask" (silx `_maskBtnClicked`): Below needs Min, Above needs
     /// Max, Between both; an empty field does nothing. Returns whether the
     /// mask was updated (and committed).
-    pub fn apply_threshold(&mut self, values: &[f32]) -> bool {
-        let min = self.threshold.min.trim().parse::<f32>().ok();
-        let max = self.threshold.max.trim().parse::<f32>().ok();
+    pub fn apply_threshold(&mut self, values: &[f64]) -> bool {
+        let threshold = self.threshold.threshold();
+        threshold.is_some_and(|threshold| {
+            self.mask_by_threshold(values, threshold);
+            true
+        })
+    }
+
+    /// Mask `values` by `threshold` at the current level and commit.
+    fn mask_by_threshold(&mut self, values: &[f64], threshold: Threshold) {
         let level = self.level;
-        match (self.threshold.mode, min, max) {
-            (ThresholdMode::Below, Some(min), _) => {
-                self.update_below_threshold(level, values, min, true)
-            }
-            (ThresholdMode::Between, Some(min), Some(max)) => {
+        match threshold {
+            Threshold::Below(min) => self.update_below_threshold(level, values, min, true),
+            Threshold::Between(min, max) => {
                 self.update_between_thresholds(level, values, min, max, true)
             }
-            (ThresholdMode::Above, _, Some(max)) => {
-                self.update_above_threshold(level, values, max, true)
-            }
-            _ => return false,
+            Threshold::Above(max) => self.update_above_threshold(level, values, max, true),
         }
         self.commit();
-        true
     }
 
     /// A finished shape (silx `_plotDrawEvent` rectangle / ellipse / polygon
     /// branches): masks or unmasks the points inside at the current level and
     /// commits.
-    pub fn apply_shape(&mut self, params: &DrawParams, px: &[f32], py: &[f32], do_mask: bool) {
+    pub fn apply_shape(&mut self, params: &DrawParams, px: &[f64], py: &[f64], do_mask: bool) {
         let level = self.level;
         match params {
             DrawParams::Rectangle {
@@ -516,27 +491,24 @@ impl ScatterMaskWidget {
                 height,
             } => self.update_rectangle(
                 level,
-                (*y as f32, *x as f32),
-                (height.abs() as f32, width.abs() as f32),
+                (*y, *x),
+                (height.abs(), width.abs()),
                 px,
                 py,
                 do_mask,
             ),
             DrawParams::Ellipse { center, semi_axes } => self.update_ellipse(
                 level,
-                center.1 as f32,
-                center.0 as f32,
-                semi_axes.1 as f32,
-                semi_axes.0 as f32,
+                center.1,
+                center.0,
+                semi_axes.1,
+                semi_axes.0,
                 px,
                 py,
                 do_mask,
             ),
             DrawParams::Polygon { vertices } => {
-                let v: Vec<(f32, f32)> = vertices
-                    .iter()
-                    .map(|&(x, y)| (y as f32, x as f32))
-                    .collect();
+                let v: Vec<(f64, f64)> = vertices.iter().map(|&(x, y)| (y, x)).collect();
                 self.update_polygon(level, &v, px, py, do_mask);
             }
             _ => return,
@@ -558,7 +530,7 @@ impl ScatterMaskWidget {
             "txt" => ScatterMaskFormat::Txt,
             other => return Err(format!("Extension '{other}' is not supported.")),
         };
-        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let bytes = std::fs::read(path).map_err(|e| strerror(&e))?;
         let mask = decode_scatter_mask(&bytes, format)?;
         self.set_selection_mask(Some(&mask), npoints)?;
         self.events.push(MaskEvent::Loaded(path.to_path_buf()));
@@ -584,6 +556,7 @@ impl ScatterMaskWidget {
     /// The panel in its own Qt layout (silx `ScatterMaskToolsWidget`).
     pub(crate) fn show_panel(&mut self, ui: &mut egui::Ui, points: &ScatterPoints<'_>) {
         MaskPanel::show(ui, |panel| self.show_panel_items(panel, points));
+        show_mask_message(ui.ctx(), &mut self.message);
     }
 
     fn show_panel_items(&mut self, panel: &mut MaskPanel<'_>, points: &ScatterPoints<'_>) {
@@ -621,11 +594,6 @@ impl ScatterMaskWidget {
                 }
             });
         });
-        if let Some(msg) = &self.status {
-            panel.add(egui::Label::new(
-                egui::RichText::new(msg).color(egui::Color32::LIGHT_RED),
-            ));
-        }
     }
 
     /// The silx "Mask" group's action row: load, save, undo, redo, invert,
@@ -634,6 +602,7 @@ impl ScatterMaskWidget {
         // silx `clearAction` shortcut `QKeySequence.Delete`; a focused text
         // field keeps its own Delete.
         let clear_key = !ui.ctx().egui_wants_keyboard_input()
+            && !crate::widget::detached::blocked_by_modal(ui)
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete));
         let action = mask_action_row(
             ui,
@@ -668,70 +637,67 @@ impl ScatterMaskWidget {
     }
 
     fn show_threshold(&mut self, panel: &mut MaskPanel<'_>, points: &ScatterPoints<'_>) {
-        panel.group_box("Threshold", |ui| {
-            if threshold_mode_row(ui, &mut self.threshold.mode) {
-                let range = points
-                    .colormap_range
-                    .unwrap_or_else(|| value_min_max(points.values));
-                self.load_threshold_range(range);
-            }
-            let mode = self.threshold.mode;
-            if mode != ThresholdMode::Above {
-                crate::widget::mask_tools::form_row(ui, 25.0, |ui| {
-                    crate::widget::mask_tools::form_caption(ui, "Min:");
-                    let id = ui.make_persistent_id("scatter_threshold_min");
-                    crate::widget::form::line_edit(ui, id, &mut self.threshold.min);
-                });
-            }
-            if mode != ThresholdMode::Below {
-                crate::widget::mask_tools::form_row(ui, 25.0, |ui| {
-                    crate::widget::mask_tools::form_caption(ui, "Max:");
-                    let id = ui.make_persistent_id("scatter_threshold_max");
-                    crate::widget::form::line_edit(ui, id, &mut self.threshold.max);
-                });
-            }
-            if column_push_button(ui, mode.apply_label(), true, mode.tooltip()) {
-                self.apply_threshold(points.values);
-            }
-        });
+        let item = points.colormap.map(|c| (c, points.values));
+        if let Some(threshold) = threshold_group(panel, &mut self.threshold, true, item) {
+            self.mask_by_threshold(points.values, threshold);
+        }
     }
 
     fn file_dialog(&self) -> rfd::FileDialog {
-        rfd::FileDialog::new()
-            .add_filter("NumPy binary file", &["npy"])
-            .add_filter("CSV text file", &["csv"])
-            .set_directory(self.mask_file_directory())
+        scatter_mask_filters().iter().fold(
+            rfd::FileDialog::new().set_directory(self.mask_file_directory()),
+            |dialog, (name, exts)| dialog.add_filter(*name, exts),
+        )
     }
 
     fn load_dialog(&mut self, npoints: usize) {
-        let Some(path) = self.file_dialog().pick_file() else {
-            return;
-        };
+        if let Some(path) = self.file_dialog().pick_file() {
+            self.load_mask_file(&path, npoints);
+        }
+    }
+
+    /// silx `_loadMask` once its dialog returns `path`: load it and raise
+    /// the Critical box for a failure (ScatterMaskToolsWidget.py:450-467).
+    fn load_mask_file(&mut self, path: &std::path::Path, npoints: usize) {
         self.mask_file_dir = path.parent().map(|p| p.to_path_buf());
-        self.status = self
-            .load(&path, npoints)
+        self.message = self
+            .load(path, npoints)
             .err()
-            .map(|e| format!("Cannot load mask from file. {e}"));
+            .map(|e| MaskMessage::load_failed(&e));
     }
 
     fn save_dialog(&mut self) {
-        let Some(mut path) = self.file_dialog().save_file() else {
+        if let Some(path) = self.file_dialog().save_file() {
+            self.save_mask_file(path);
+        }
+    }
+
+    /// silx `_saveMask` once its dialog returns `chosen`: name the file by
+    /// [`save_name`], replace an existing file, write the mask in that
+    /// filter's format and raise the Critical box for a failure
+    /// (ScatterMaskToolsWidget.py:469-526).
+    fn save_mask_file(&mut self, chosen: std::path::PathBuf) {
+        let (path, kind) = save_name(chosen, &scatter_mask_filters());
+        if let Err(message) = remove_existing(&path) {
+            self.message = Some(message);
             return;
-        };
+        }
         self.mask_file_dir = path.parent().map(|p| p.to_path_buf());
-        let format = match path.extension().and_then(|e| e.to_str()) {
-            Some("csv") => ScatterMaskFormat::Csv,
-            Some("txt") => ScatterMaskFormat::Txt,
-            Some("npy") => ScatterMaskFormat::Npy,
-            _ => {
-                path.set_extension("npy");
-                ScatterMaskFormat::Npy
-            }
+        let format = match kind {
+            "csv" => ScatterMaskFormat::Csv,
+            _ => ScatterMaskFormat::Npy,
         };
-        self.status = self
+        self.message = self
             .save(&path, format)
             .err()
-            .map(|e| format!("Cannot save file {}\n{e}", path.display()));
+            .map(|e| MaskMessage::save_failed(&path, &e));
+    }
+
+    /// Whether [`Self::handle_draw`] draws a polygon over the points the mask
+    /// covers, so the plot's menu offers "Close the polygon"
+    /// ([`PlotView::with_polygon_draw`](crate::widget::plot_widget::PlotView::with_polygon_draw)).
+    pub fn draws_polygon(&self) -> bool {
+        self.tool == MaskTool::Polygon && !self.mask.is_empty()
     }
 
     /// Drive the active tool from the plot pointer (silx `_plotDrawEvent`)
@@ -757,8 +723,13 @@ impl ScatterMaskWidget {
                     self.shape_draw = Some(DrawState::new(mode));
                 }
                 let draw = self.shape_draw.as_mut().expect("armed above");
-                let events =
-                    feed_draw_state(draw, &plot_response.response, &plot_response.transform);
+                // The menu's "Close the polygon" (silx `ClosePolygonInteractionAction`
+                // -> `interaction()._validate()`, actions/control.py:653-680).
+                let events = if take_close_polygon(&plot_response.response) {
+                    draw.validate().into_iter().collect()
+                } else {
+                    feed_draw_state(draw, &plot_response.response, &plot_response.transform)
+                };
                 for event in &events {
                     let DrawEvent::Finished { params, .. } = event else {
                         continue;
@@ -794,8 +765,8 @@ impl ScatterMaskWidget {
         }
     }
 
-    fn pencil_width(&self, points: &ScatterPoints<'_>) -> f32 {
-        scatter_pencil_width(self.brush_size as f32, points.x, points.y)
+    fn pencil_width(&self, points: &ScatterPoints<'_>) -> f64 {
+        scatter_pencil_width(f64::from(self.brush_size), points.x, points.y)
     }
 
     fn handle_pencil(&mut self, ui: &egui::Ui, pr: &PlotResponse, points: &ScatterPoints<'_>) {
@@ -814,15 +785,7 @@ impl ScatterMaskWidget {
             let base = self.tool == MaskTool::Pencil && self.mask_state;
             let do_mask = base ^ ctrl;
             let level = self.level;
-            self.pencil_step(
-                level,
-                (x as f32, y as f32),
-                width,
-                finished,
-                points.x,
-                points.y,
-                do_mask,
-            );
+            self.pencil_step(level, (x, y), width, finished, points.x, points.y, do_mask);
         }
         self.stroke_active = active;
     }
@@ -839,7 +802,7 @@ impl ScatterMaskWidget {
             return;
         };
         let center = pr.transform.pixel_to_data(cursor);
-        let radius = f64::from(self.pencil_width(points)) / 2.0;
+        let radius = self.pencil_width(points) / 2.0;
         let mut outline: Vec<egui::Pos2> =
             pencil_preview_circle(center, radius, PENCIL_PREVIEW_SEGMENTS)
                 .iter()
@@ -963,10 +926,10 @@ impl ScatterMaskWidget {
     pub fn update_disk(
         &mut self,
         level: u8,
-        center: (f32, f32),
-        radius: f32,
-        x: &[f32],
-        y: &[f32],
+        center: (f64, f64),
+        radius: f64,
+        x: &[f64],
+        y: &[f64],
     ) {
         self.update_disk_with_mask(level, center, radius, x, y, true);
     }
@@ -977,10 +940,10 @@ impl ScatterMaskWidget {
     pub fn update_disk_with_mask(
         &mut self,
         level: u8,
-        center: (f32, f32),
-        radius: f32,
-        x: &[f32],
-        y: &[f32],
+        center: (f64, f64),
+        radius: f64,
+        x: &[f64],
+        y: &[f64],
         mask: bool,
     ) {
         let (cx, cy) = center;
@@ -1002,18 +965,24 @@ impl ScatterMaskWidget {
     /// Mirrors silx `ScatterMask.updatePolygon` (ScatterMaskToolsWidget.py:107):
     /// a `Polygon.is_inside(y, x)` test per point. `vertices` are `(y, x)`
     /// corners (matching the silx call site, which passes plot `(y, x)`); `x`
-    /// and `y` are the point coordinate arrays.
+    /// and `y` are the point coordinate arrays. `Polygon` stores its vertices
+    /// as float32 and `is_inside` takes C floats (image/shapes.pyx:55-59, 76),
+    /// so only the inside test runs in `f32`.
     pub fn update_polygon(
         &mut self,
         level: u8,
-        vertices: &[(f32, f32)],
-        x: &[f32],
-        y: &[f32],
+        vertices: &[(f64, f64)],
+        x: &[f64],
+        y: &[f64],
         mask: bool,
     ) {
+        let polygon: Vec<(f32, f32)> = vertices
+            .iter()
+            .map(|&(row, col)| (row as f32, col as f32))
+            .collect();
         let n = x.len().min(y.len());
         let indices: Vec<usize> = (0..n)
-            .filter(|&idx| point_in_polygon(vertices, y[idx], x[idx]))
+            .filter(|&idx| point_in_polygon(&polygon, y[idx] as f32, x[idx] as f32))
             .collect();
         self.update_points(level, &indices, mask);
     }
@@ -1028,10 +997,10 @@ impl ScatterMaskWidget {
     pub fn update_rectangle(
         &mut self,
         level: u8,
-        anchor: (f32, f32),
-        size: (f32, f32),
-        px: &[f32],
-        py: &[f32],
+        anchor: (f64, f64),
+        size: (f64, f64),
+        px: &[f64],
+        py: &[f64],
         mask: bool,
     ) {
         let (y, x) = anchor;
@@ -1057,12 +1026,12 @@ impl ScatterMaskWidget {
     pub fn update_ellipse(
         &mut self,
         level: u8,
-        crow: f32,
-        ccol: f32,
-        radius_r: f32,
-        radius_c: f32,
-        x: &[f32],
-        y: &[f32],
+        crow: f64,
+        ccol: f64,
+        radius_r: f64,
+        radius_c: f64,
+        x: &[f64],
+        y: &[f64],
         mask: bool,
     ) {
         let n = x.len().min(y.len());
@@ -1091,13 +1060,13 @@ impl ScatterMaskWidget {
     pub fn update_line(
         &mut self,
         level: u8,
-        y0: f32,
-        x0: f32,
-        y1: f32,
-        x1: f32,
-        width: f32,
-        x: &[f32],
-        y: &[f32],
+        y0: f64,
+        x0: f64,
+        y1: f64,
+        x1: f64,
+        width: f64,
+        x: &[f64],
+        y: &[f64],
         mask: bool,
     ) {
         let theta = if x1 != x0 {
@@ -1125,8 +1094,8 @@ impl ScatterMaskWidget {
     pub fn update_below_threshold(
         &mut self,
         level: u8,
-        values: &[f32],
-        threshold: f32,
+        values: &[f64],
+        threshold: f64,
         mask: bool,
     ) {
         let stencil: Vec<bool> = values.iter().map(|&v| v < threshold).collect();
@@ -1140,9 +1109,9 @@ impl ScatterMaskWidget {
     pub fn update_between_thresholds(
         &mut self,
         level: u8,
-        values: &[f32],
-        min: f32,
-        max: f32,
+        values: &[f64],
+        min: f64,
+        max: f64,
         mask: bool,
     ) {
         let stencil: Vec<bool> = values.iter().map(|&v| min <= v && v <= max).collect();
@@ -1155,8 +1124,8 @@ impl ScatterMaskWidget {
     pub fn update_above_threshold(
         &mut self,
         level: u8,
-        values: &[f32],
-        threshold: f32,
+        values: &[f64],
+        threshold: f64,
         mask: bool,
     ) {
         let stencil: Vec<bool> = values.iter().map(|&v| v > threshold).collect();
@@ -1168,7 +1137,7 @@ impl ScatterMaskWidget {
     ///
     /// Mirrors silx `_BaseMaskToolsWidget.updateNotFinite` over the scatter
     /// value array (`~numpy.isfinite(values)`).
-    pub fn mask_not_finite(&mut self, values: &[f32]) {
+    pub fn mask_not_finite(&mut self, values: &[f64]) {
         let stencil: Vec<bool> = values.iter().map(|&v| !v.is_finite()).collect();
         self.update_stencil(self.level, &stencil, true);
     }
@@ -1208,39 +1177,25 @@ pub fn point_in_polygon(vertices: &[(f32, f32)], row: f32, col: f32) -> bool {
     is_inside
 }
 
-fn value_min_max(values: &[f32]) -> (f32, f32) {
-    values
-        .iter()
-        .filter(|v| !v.is_nan())
-        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &v| {
-            (lo.min(v), hi.max(v))
-        })
-}
-
 /// The scatter pencil width in data coordinates: the widget pencil size scaled
 /// by 1% of the scatter's data extent — silx
 /// `ScatterMaskToolsWidget._getPencilWidth`
 /// (`width *= 0.01 * self._data_extent`, ScatterMaskToolsWidget.py:532-540)
 /// with `_data_extent = max(xMax - xMin, yMax - yMin)` over the scatter's
-/// coordinates (`_adjustColorAndBrushSize`, :318-327; silx `min_max` ignores
-/// NaN). Returns `base_width` unscaled when the data is empty or has no finite
-/// coordinate (silx `_data_extent = None` skips the scaling).
-pub fn scatter_pencil_width(base_width: f32, x: &[f32], y: &[f32]) -> f32 {
-    let finite_extent = |vals: &[f32]| -> Option<f32> {
-        let mut range: Option<(f32, f32)> = None;
-        for &v in vals {
-            if v.is_finite() {
-                let (lo, hi) = range.get_or_insert((v, v));
-                *lo = lo.min(v);
-                *hi = hi.max(v);
-            }
-        }
-        range.map(|(lo, hi)| hi - lo)
-    };
-    match (finite_extent(x), finite_extent(y)) {
-        (Some(dx), Some(dy)) => base_width * 0.01 * dx.max(dy),
-        _ => base_width,
+/// coordinates (`_adjustColorAndBrushSize`, :318-327), whose silx `min_max`
+/// ignores NaN and keeps infinities. Returns `base_width` unscaled when the
+/// data is empty (silx `_data_extent = None` skips the scaling).
+pub fn scatter_pencil_width(base_width: f64, x: &[f64], y: &[f64]) -> f64 {
+    if x.is_empty() || y.is_empty() {
+        return base_width;
     }
+    let extent = |vals: &[f64]| {
+        let (lo, hi) = min_max_with_inf(vals);
+        hi - lo
+    };
+    let (dx, dy) = (extent(x), extent(y));
+    // Python's max(dx, dy) is dy only when dy > dx, so a NaN dx stays.
+    base_width * 0.01 * if dy > dx { dy } else { dx }
 }
 
 #[cfg(test)]
@@ -1253,8 +1208,8 @@ mod tests {
         // (px-ccol)²/rc² + (py-crow)²/rr² <= 1.0 — INCLUSIVE, unlike the
         // disk's strict <. Center (row 0, col 0), radius_r = 1 (y), radius_c
         // = 2 (x): (±2, 0) and (0, ±1) lie exactly on the boundary.
-        let x = [0.0_f32, 2.0, 0.0, 2.0, 2.1, 0.0];
-        let y = [0.0_f32, 0.0, 1.0, 1.0, 0.0, 1.1];
+        let x = [0.0_f64, 2.0, 0.0, 2.0, 2.1, 0.0];
+        let y = [0.0_f64, 0.0, 1.0, 1.0, 0.0, 1.1];
         let mut m = ScatterMaskWidget::new(6);
         m.update_ellipse(1, 0.0, 0.0, 1.0, 2.0, &x, &y, true);
         // (0,0) in; (2,0) on boundary in; (0,1) on boundary in;
@@ -1269,8 +1224,8 @@ mod tests {
     fn line_masks_a_width_band_as_a_rotated_rectangle() {
         // silx updateLine (ScatterMaskToolsWidget.py:170-194): horizontal
         // line row 0, columns 0→4, width 2 → band |row| < 1 over x ∈ (0, 4).
-        let x = [1.0_f32, 3.0, 1.0, 1.0, 5.0];
-        let y = [0.0_f32, 0.5, -0.5, 1.5, 0.0];
+        let x = [1.0_f64, 3.0, 1.0, 1.0, 5.0];
+        let y = [0.0_f64, 0.5, -0.5, 1.5, 0.0];
         let mut m = ScatterMaskWidget::new(5);
         m.update_line(1, 0.0, 0.0, 0.0, 4.0, 2.0, &x, &y, true);
         assert_eq!(m.mask, vec![1, 1, 1, 0, 0], "in-band in, above/past out");
@@ -1281,8 +1236,8 @@ mod tests {
         // silx sets theta = 0 for x1 == x0, so the band polygon has zero
         // width — no point is inside (a vertical pencil stroke masks only
         // through its disks). Kept bug-for-bug.
-        let x = [0.0_f32, 0.5];
-        let y = [1.0_f32, 1.0];
+        let x = [0.0_f64, 0.5];
+        let y = [1.0_f64, 1.0];
         let mut m = ScatterMaskWidget::new(2);
         m.update_line(1, 0.0, 0.0, 2.0, 0.0, 2.0, &x, &y, true);
         assert_eq!(m.mask, vec![0, 0]);
@@ -1290,8 +1245,8 @@ mod tests {
 
     #[test]
     fn pencil_stroke_paints_disks_and_lines_and_commits_once() {
-        let px = [0.0_f32, 1.0, 2.0, 3.0, 1.0];
-        let py = [0.0_f32, 0.0, 0.0, 0.0, 5.0];
+        let px = [0.0_f64, 1.0, 2.0, 3.0, 1.0];
+        let py = [0.0_f64, 0.0, 0.0, 0.0, 5.0];
         let mut m = ScatterMaskWidget::new(5);
         // First sample: disk only.
         m.pencil_step(1, (0.0, 0.0), 1.0, false, &px, &py, true);
@@ -1332,20 +1287,22 @@ mod tests {
     fn pencil_width_scales_by_one_percent_of_data_extent() {
         // silx _getPencilWidth: width *= 0.01 * max(xMax-xMin, yMax-yMin)
         // (ScatterMaskToolsWidget.py:532-540, extent from :318-327).
-        let x = [0.0_f32, 50.0, f32::NAN];
-        let y = [0.0_f32, 10.0, 0.0];
+        let x = [0.0_f64, 50.0, f64::NAN];
+        let y = [0.0_f64, 10.0, 0.0];
         assert_eq!(scatter_pencil_width(4.0, &x, &y), 4.0 * 0.01 * 50.0);
-        // Empty or non-finite data: unscaled (silx _data_extent = None).
+        // Empty data: unscaled (silx _data_extent = None).
         assert_eq!(scatter_pencil_width(4.0, &[], &[]), 4.0);
-        assert_eq!(scatter_pencil_width(4.0, &[f32::NAN], &[f32::NAN]), 4.0);
+        // All-NaN x: min_max gives NaN bounds, and max(nan, dy) keeps nan.
+        assert!(scatter_pencil_width(4.0, &[f64::NAN], &[0.0, 1.0]).is_nan());
+        assert_eq!(scatter_pencil_width(4.0, &[0.0, 1.0], &[f64::NAN]), 0.04);
     }
 
     #[test]
     fn disk_selects_points_within_radius() {
         // silx updateDisk stencil: (y-cy)^2 + (x-cx)^2 < r^2, strict.
         // Center (0,0), radius 2. Points at distance 0, 1, 2 (on boundary), 3.
-        let x = [0.0_f32, 1.0, 2.0, 3.0];
-        let y = [0.0_f32, 0.0, 0.0, 0.0];
+        let x = [0.0_f64, 1.0, 2.0, 3.0];
+        let y = [0.0_f64, 0.0, 0.0, 0.0];
         let mut m = ScatterMaskWidget::new(4);
         m.update_disk(1, (0.0, 0.0), 2.0, &x, &y);
         // dist^2 = 0, 1, 4, 9; r^2 = 4. Strict <: 0 and 1 selected, 2 (==4) not.
@@ -1355,8 +1312,8 @@ mod tests {
     #[test]
     fn disk_radius_boundary_is_strict() {
         // A point exactly on the disk boundary is excluded (strict <).
-        let x = [2.0_f32];
-        let y = [0.0_f32];
+        let x = [2.0_f64];
+        let y = [0.0_f64];
         let mut m = ScatterMaskWidget::new(1);
         m.update_disk(1, (0.0, 0.0), 2.0, &x, &y);
         assert_eq!(m.mask, vec![0]);
@@ -1366,10 +1323,10 @@ mod tests {
     fn polygon_selects_interior_points() {
         // Unit square with corners (y, x): (0,0),(0,4),(4,4),(4,0).
         // Interior point (2,2) inside; (5,5) outside; (0,0) on a corner edge.
-        let square = [(0.0_f32, 0.0), (0.0, 4.0), (4.0, 4.0), (4.0, 0.0)];
+        let square = [(0.0_f64, 0.0), (0.0, 4.0), (4.0, 4.0), (4.0, 0.0)];
         // points: x, y arrays
-        let x = [2.0_f32, 5.0, 1.0];
-        let y = [2.0_f32, 5.0, 3.0];
+        let x = [2.0_f64, 5.0, 1.0];
+        let y = [2.0_f64, 5.0, 3.0];
         let mut m = ScatterMaskWidget::new(3);
         m.update_polygon(1, &square, &x, &y, true);
         // (2,2) inside, (5,5) outside, (3,1) inside.
@@ -1389,8 +1346,8 @@ mod tests {
     fn rectangle_selects_points_inside() {
         // Rectangle anchored at (y=1, x=1) with height=2, width=2 -> covers
         // y in [1,3], x in [1,3]. Build via polygon corners as silx does.
-        let x = [2.0_f32, 0.0, 5.0];
-        let y = [2.0_f32, 0.0, 5.0];
+        let x = [2.0_f64, 0.0, 5.0];
+        let y = [2.0_f64, 0.0, 5.0];
         let mut m = ScatterMaskWidget::new(3);
         m.update_rectangle(1, (1.0, 1.0), (2.0, 2.0), &x, &y, true);
         // (2,2) inside; (0,0) and (5,5) outside.
@@ -1471,7 +1428,7 @@ mod tests {
     #[test]
     fn threshold_below_is_strict() {
         let mut m = ScatterMaskWidget::new(4);
-        let values = [0.0_f32, 1.0, 2.0, 3.0];
+        let values = [0.0_f64, 1.0, 2.0, 3.0];
         m.update_below_threshold(1, &values, 2.0, true);
         assert_eq!(m.mask, vec![1, 1, 0, 0]);
     }
@@ -1479,7 +1436,7 @@ mod tests {
     #[test]
     fn threshold_between_is_inclusive() {
         let mut m = ScatterMaskWidget::new(5);
-        let values = [0.0_f32, 1.0, 2.0, 3.0, 4.0];
+        let values = [0.0_f64, 1.0, 2.0, 3.0, 4.0];
         m.update_between_thresholds(1, &values, 1.0, 3.0, true);
         assert_eq!(m.mask, vec![0, 1, 1, 1, 0]);
     }
@@ -1487,7 +1444,7 @@ mod tests {
     #[test]
     fn threshold_above_is_strict() {
         let mut m = ScatterMaskWidget::new(4);
-        let values = [0.0_f32, 1.0, 2.0, 3.0];
+        let values = [0.0_f64, 1.0, 2.0, 3.0];
         m.update_above_threshold(1, &values, 2.0, true);
         assert_eq!(m.mask, vec![0, 0, 0, 1]);
     }
@@ -1496,7 +1453,7 @@ mod tests {
     fn mask_not_finite_masks_nan_and_infinities_only() {
         let mut m = ScatterMaskWidget::new(5);
         m.level = 1;
-        let values = [0.0_f32, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 7.0];
+        let values = [0.0_f64, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 7.0];
         m.mask_not_finite(&values);
         assert_eq!(m.mask, vec![0, 1, 1, 1, 0]);
     }
@@ -1642,18 +1599,18 @@ mod tests {
         let ctx = egui::Context::default();
         let mut plot = crate::core::plot::Plot::new(0);
         plot.limits = (0.0, 20.0, 0.0, 20.0);
-        let xs: Vec<f32> = (0..20)
-            .flat_map(|r| (0..20).map(move |_| r as f32 + 0.5))
+        let xs: Vec<f64> = (0..20)
+            .flat_map(|r| (0..20).map(move |_| f64::from(r) + 0.5))
             .collect();
-        let ys: Vec<f32> = (0..20)
-            .flat_map(|_| (0..20).map(|c| c as f32 + 0.5))
+        let ys: Vec<f64> = (0..20)
+            .flat_map(|_| (0..20).map(|c| f64::from(c) + 0.5))
             .collect();
-        let vals = vec![1.0_f32; xs.len()];
+        let vals = vec![1.0_f64; xs.len()];
         let points = ScatterPoints {
             x: &xs,
             y: &ys,
             values: &vals,
-            colormap_range: None,
+            colormap: None,
         };
         let mut w = ScatterMaskWidget::new(xs.len());
         w.tool = MaskTool::Pencil;
@@ -1720,18 +1677,18 @@ mod tests {
         let ctx = egui::Context::default();
         let mut plot = crate::core::plot::Plot::new(0);
         plot.limits = (0.0, 20.0, 0.0, 20.0);
-        let xs: Vec<f32> = (0..20)
-            .flat_map(|r| (0..20).map(move |_| r as f32 + 0.5))
+        let xs: Vec<f64> = (0..20)
+            .flat_map(|r| (0..20).map(move |_| f64::from(r) + 0.5))
             .collect();
-        let ys: Vec<f32> = (0..20)
-            .flat_map(|_| (0..20).map(|c| c as f32 + 0.5))
+        let ys: Vec<f64> = (0..20)
+            .flat_map(|_| (0..20).map(|c| f64::from(c) + 0.5))
             .collect();
-        let vals = vec![1.0_f32; xs.len()];
+        let vals = vec![1.0_f64; xs.len()];
         let points = ScatterPoints {
             x: &xs,
             y: &ys,
             values: &vals,
-            colormap_range: None,
+            colormap: None,
         };
         let mut w = ScatterMaskWidget::new(xs.len());
         w.tool = MaskTool::Pencil;
@@ -1770,6 +1727,87 @@ mod tests {
         assert!(w.mask.contains(&0), "the pencil unmasked under the cursor");
     }
 
+    /// The mask after a pencil click of `brush_size` at data `(x, y)` on a
+    /// plot showing `limits`, over the scatter `points`.
+    fn pencil_click(
+        points: &ScatterPoints<'_>,
+        limits: (f64, f64, f64, f64),
+        brush_size: u32,
+        (x, y): (f64, f64),
+    ) -> Vec<u8> {
+        use crate::test_util::HeadlessRun;
+        use crate::widget::plot_widget::PlotView;
+        let ctx = egui::Context::default();
+        let mut plot = crate::core::plot::Plot::new(0);
+        plot.limits = limits;
+        let mut w = ScatterMaskWidget::new(points.x.len());
+        w.tool = MaskTool::Pencil;
+        w.mask_state = true;
+        w.brush_size = brush_size;
+        let screen = egui::vec2(300.0, 300.0);
+        let mut frame = |w: &mut ScatterMaskWidget, events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
+                events,
+                ..Default::default()
+            };
+            let mut transform = None;
+            let _ = ctx.run_headless(raw, |ui| {
+                let resp = PlotView::new().show(ui, &mut plot);
+                transform = Some(resp.transform);
+                w.handle_pencil(ui, &resp, points);
+            });
+            transform.expect("the plot ran")
+        };
+        let at = frame(&mut w, vec![]).data_to_pixel(x, y);
+        frame(
+            &mut w,
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        w.mask
+    }
+
+    /// The pencil disk tests the scatter's float64 coordinates
+    /// (`(y - cy) ** 2 + (x - cx) ** 2 < radius**2`,
+    /// ScatterMaskToolsWidget.py:137-148) with the brush scaled by their
+    /// extent (:318-327, :532-540): points 3 apart at x = 1e8 stay apart.
+    #[test]
+    fn pencil_disk_tests_the_float64_coordinates() {
+        let points = ScatterPoints {
+            x: &[1e8 + 0.5, 1e8 + 3.5],
+            y: &[10.0, 10.0],
+            values: &[1.0, 1.0],
+            colormap: None,
+        };
+        let limits = (1e8, 1e8 + 20.0, 0.0, 20.0);
+        let mask = pencil_click(&points, limits, 60, (1e8 + 0.5, 10.0));
+        assert_eq!(mask, vec![1, 0]);
+    }
+
+    /// silx measures the brush extent with `min_max`, which ignores NaN but
+    /// keeps infinities (ScatterMaskToolsWidget.py:318-327, combo.pyx:289-290):
+    /// an infinite x coordinate makes the pencil infinitely wide, so a click
+    /// masks every point at a finite distance (:137-148, :532-540).
+    #[test]
+    fn pencil_extent_keeps_infinite_coordinates() {
+        let points = ScatterPoints {
+            x: &[0.5, 3.5, f64::INFINITY, f64::NAN],
+            y: &[10.0, 10.0, 10.0, 10.0],
+            values: &[1.0; 4],
+            colormap: None,
+        };
+        let mask = pencil_click(&points, (0.0, 20.0, 0.0, 20.0), 1, (0.5, 10.0));
+        assert_eq!(mask, vec![1, 1, 0, 0]);
+    }
+
     #[test]
     fn mask_file_directory_is_where_the_file_dialog_opens() {
         let cwd = std::env::current_dir().unwrap();
@@ -1798,7 +1836,7 @@ mod tests {
                     x: &[0.0, 1.0],
                     y: &[0.0, 1.0],
                     values: &[0.0, 1.0],
-                    colormap_range: None,
+                    colormap: None,
                 };
                 m.borrow_mut().show(ui, &points, None);
             });
@@ -1826,7 +1864,7 @@ mod tests {
                     x: &[0.0, 1.0],
                     y: &[0.0, 1.0],
                     values: &[0.0, 1.0],
-                    colormap_range: None,
+                    colormap: None,
                 };
                 m.show(ui, &points, None);
             });
@@ -2000,6 +2038,139 @@ mod tests {
     }
 
     #[test]
+    fn undo_and_redo_keys_step_the_mask_history() {
+        // silx `undoAction` / `redoAction` shortcuts `QKeySequence.Undo` /
+        // `.Redo` (`_BaseMaskToolsWidget.py:613-633`).
+        use egui::{Key, Modifiers};
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        m.borrow_mut().invert();
+        m.borrow_mut().commit();
+        let mut h = panel_harness(&m);
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        let mut press = |modifiers, key| {
+            h.key_press_modifiers(modifiers, key);
+            h.run();
+            m.borrow().mask[0]
+        };
+        assert_eq!(press(ctrl, Key::Z), 0);
+        assert_eq!(press(ctrl, Key::Y), 1);
+        assert_eq!(press(ctrl, Key::Z), 0);
+        assert_eq!(press(ctrl | Modifiers::SHIFT, Key::Z), 1);
+    }
+
+    /// silx `clearAction`'s Delete is an action of the plot window, which the
+    /// modal `QMessageBox.exec()` (ScatterMaskToolsWidget.py:462-467) keeps
+    /// from it.
+    #[test]
+    fn the_message_box_stops_the_delete_key() {
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        m.borrow_mut().invert();
+        m.borrow_mut().commit();
+        m.borrow_mut().message = Some(MaskMessage::load_failed("x"));
+        let mut h = panel_harness(&m);
+        h.key_press(egui::Key::Delete);
+        h.run();
+        assert_eq!(m.borrow().mask[0], 1);
+        h.get_by_label("OK").click();
+        h.run();
+        h.run();
+        h.key_press(egui::Key::Delete);
+        h.run();
+        assert_eq!(m.borrow().mask[0], 0);
+    }
+
+    /// silx `_loadMask` / `_saveMask` raise Critical message boxes
+    /// (ScatterMaskToolsWidget.py:462-467, 506-518), not a line in the panel;
+    /// OK closes each.
+    #[test]
+    fn failed_load_and_save_raise_the_critical_box() {
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        let dir = std::path::Path::new("/nonexistent_dir_rsplot");
+        m.borrow_mut().load_mask_file(&dir.join("x.edf"), 2);
+        let mut h = panel_harness(&m);
+        h.get_by_label("Cannot load mask from file. Extension 'edf' is not supported.");
+        h.get_by_label("OK").click();
+        h.run();
+        assert!(m.borrow().message.is_none());
+
+        let npy = dir.join("x.npy");
+        m.borrow_mut().save_mask_file(npy.clone());
+        h.run();
+        h.get_by_label("Saving mask file");
+        h.get_by_label(&format!(
+            "Cannot save file {}\nMask file can't be written",
+            npy.display()
+        ));
+        h.get_by_label("OK").click();
+        h.run();
+        assert!(m.borrow().message.is_none());
+    }
+
+    /// silx `_saveMask`'s naming (ScatterMaskToolsWidget.py:486-492) under
+    /// the filter the name implies: ".npy", the default filter's, is appended
+    /// unless the name ends with ".npy" or ".csv" in any case; ".txt" is not
+    /// a filter's.
+    #[test]
+    fn save_names_the_file_by_the_selected_filter() {
+        let dir = std::env::temp_dir();
+        let tag = format!("rsplot_scatter_save_{}", std::process::id());
+        let mut m = ScatterMaskWidget::new(2);
+        let saved = |m: &mut ScatterMaskWidget, chosen: &str, written: &str| {
+            m.save_mask_file(dir.join(format!("{tag}_{chosen}")));
+            let bytes = std::fs::read(dir.join(format!("{tag}_{written}")));
+            let _ = std::fs::remove_file(dir.join(format!("{tag}_{written}")));
+            assert!(m.message.is_none(), "{chosen}");
+            bytes.unwrap()
+        };
+        assert!(saved(&mut m, "m", "m.npy").starts_with(b"\x93NUMPY"));
+        assert!(saved(&mut m, "m.txt", "m.txt.npy").starts_with(b"\x93NUMPY"));
+        assert!(saved(&mut m, "m.CSV", "m.CSV").starts_with(b"0"));
+        assert!(!dir.join(format!("{tag}_m.CSV.npy")).exists());
+    }
+
+    /// silx `_saveMask` removes an existing file before saving
+    /// (ScatterMaskToolsWidget.py:494-508): a hard link to another file is
+    /// replaced, not written through; a directory in the way raises
+    /// "Removing existing file" and leaves `maskFileDir`.
+    #[test]
+    fn save_replaces_an_existing_file() {
+        use egui_kittest::kittest::Queryable;
+        let dir = std::env::temp_dir();
+        let tag = format!("rsplot_scatter_replace_{}", std::process::id());
+        let other = dir.join(format!("{tag}_other.bin"));
+        let path = dir.join(format!("{tag}_linked.npy"));
+        std::fs::write(&other, b"old").unwrap();
+        std::fs::hard_link(&other, &path).unwrap();
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        m.borrow_mut().save_mask_file(path.clone());
+        let (kept, written) = (std::fs::read(&other), std::fs::read(&path));
+        let _ = (std::fs::remove_file(&other), std::fs::remove_file(&path));
+        assert!(m.borrow().message.is_none());
+        assert_eq!(kept.unwrap(), b"old");
+        assert!(written.unwrap().starts_with(b"\x93NUMPY"));
+
+        let blocked = dir.join(format!("{tag}_dir.npy"));
+        std::fs::create_dir_all(&blocked).unwrap();
+        let err = std::fs::remove_file(&blocked).unwrap_err();
+        m.borrow_mut()
+            .set_mask_file_directory(Some("/elsewhere".into()));
+        m.borrow_mut().save_mask_file(blocked.clone());
+        let _ = std::fs::remove_dir(&blocked);
+        assert_eq!(m.borrow().mask_file_dir, Some("/elsewhere".into()));
+        let mut h = panel_harness(&m);
+        h.get_by_label("Removing existing file");
+        h.get_by_label(&format!(
+            "Cannot save.\nInput Output Error: {}",
+            strerror(&err)
+        ));
+        h.get_by_label("OK").click();
+        h.run();
+        assert!(m.borrow().message.is_none());
+    }
+
+    #[test]
     fn single_mask_mode_hides_the_level_slider_and_clear_all() {
         // silx `setMultipleMasks('single')` hides the level slider and the
         // "Clear all" button; 'exclusive' (default) shows them.
@@ -2047,7 +2218,7 @@ mod tests {
 
     #[test]
     fn threshold_apply_follows_the_silx_empty_field_rules() {
-        let values = [1.0_f32, 2.0, 3.0, 4.0];
+        let values = [1.0_f64, 2.0, 3.0, 4.0];
         let mut m = ScatterMaskWidget::new(4);
         // Below needs Min; empty text -> nothing.
         m.threshold.mode = ThresholdMode::Below;
@@ -2091,6 +2262,12 @@ mod tests {
         m.set_mask_colors([255, 0, 51], Some(2));
         assert_eq!(m.mask_colors()[2], [1.0, 0.0, 0.2]);
         assert_eq!(m.mask_colors()[3], [0.0, 0.0, 0.0]);
+        // silx resetMaskColors resets every level and keeps the given colours.
+        m.set_mask_colors([0, 255, 0], Some(3));
+        m.reset_mask_colors();
+        m.level = 3;
+        assert_eq!(m.current_mask_color(), Color32::from_rgb(160, 160, 164));
+        assert_eq!(m.mask_colors()[2], [1.0, 0.0, 0.2]);
     }
 
     #[test]
@@ -2114,21 +2291,154 @@ mod tests {
         }
     }
 
+    /// A panel over the scatter `values` coloured by `colormap`.
+    fn threshold_panel(
+        m: &std::rc::Rc<std::cell::RefCell<ScatterMaskWidget>>,
+        values: &'static [f64],
+        colormap: Option<Colormap>,
+    ) -> egui_kittest::Harness<'static> {
+        let m = m.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 700.0))
+            .build_ui(move |ui| {
+                let points = ScatterPoints {
+                    x: &[0.0, 1.0],
+                    y: &[0.0, 1.0],
+                    values,
+                    colormap: colormap.as_ref(),
+                };
+                m.borrow_mut().show(ui, &points, None);
+            });
+        h.run();
+        h
+    }
+
+    /// The index of the panel's last line edit, the threshold group's last
+    /// field.
+    fn last_line_edit(h: &egui_kittest::Harness<'_>) -> usize {
+        use egui_kittest::kittest::Queryable;
+        h.get_all_by_role(egui::accesskit::Role::TextInput).count() - 1
+    }
+
+    /// The Min and Max texts after a click on the load range button of a
+    /// panel over `values` coloured by `colormap`.
+    fn loaded_range(values: &'static [f64], colormap: Option<Colormap>) -> (String, String) {
+        use crate::widget::form::line_edit_keys::shown;
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        m.borrow_mut().set_threshold_mode(ThresholdMode::Between);
+        let mut h = threshold_panel(&m, values, colormap);
+        h.get_by_label("Set min and max values from current colormap range")
+            .click();
+        h.run();
+        let max = last_line_edit(&h);
+        (shown(&h, max - 1), shown(&h, max))
+    }
+
+    fn texts(min: &str, max: &str) -> (String, String) {
+        (min.into(), max.into())
+    }
+
+    /// silx `_loadRangeFromColormapTriggered` sets each field's text to the
+    /// `str()` of the colormap's `vmin` and `vmax`, None for an autoscaled
+    /// bound (ScatterMaskToolsWidget.py:617-629).
     #[test]
     fn load_range_fills_min_and_max_texts() {
-        let mut m = ScatterMaskWidget::new(0);
-        m.load_threshold_range((0.5, 7.0));
+        use crate::core::colormap::ColormapName::Gray;
+        let fixed = Colormap::new(Gray, 0.5, 7.0);
+        assert_eq!(loaded_range(&[0.0, 1.0], Some(fixed)), texts("0.5", "7.0"));
+        let mut half = Colormap::new(Gray, 0.5, 7.0);
+        half.set_vmax(None).unwrap();
+        assert_eq!(loaded_range(&[0.0, 1.0], Some(half)), texts("0.5", "None"));
+    }
+
+    /// An autoscale colormap (both bounds None, colors.py:598-600) loads the
+    /// `numpy.nanmin` and `nanmax` of the scatter values, whatever range it
+    /// renders with (ScatterMaskToolsWidget.py:622-624).
+    #[test]
+    fn load_range_of_an_autoscale_colormap_is_the_values_nanmin_and_nanmax() {
+        use crate::core::colormap::ColormapName::Gray;
+        const NAN: f64 = f64::NAN;
+        const NEG_INF: f64 = f64::NEG_INFINITY;
+        let auto = || Some(Colormap::autoscale(Gray));
+        assert_eq!(loaded_range(&[NAN, 7.0, 0.5], auto()), texts("0.5", "7.0"));
         assert_eq!(
-            (m.threshold.min.as_str(), m.threshold.max.as_str()),
-            ("0.5", "7")
+            loaded_range(&[NEG_INF, 1.0, NAN], auto()),
+            texts("-inf", "1.0")
         );
+        assert_eq!(loaded_range(&[NAN, NAN], auto()), texts("nan", "nan"));
+    }
+
+    /// Without a data scatter, or over no values, where `numpy.nanmin`
+    /// raises, the button leaves the fields as they are
+    /// (ScatterMaskToolsWidget.py:619-624).
+    #[test]
+    fn load_range_without_a_colormap_or_values_keeps_the_texts() {
+        use crate::core::colormap::ColormapName::Gray;
+        assert_eq!(loaded_range(&[0.0, 1.0], None), texts("0", "0"));
+        let auto = Some(Colormap::autoscale(Gray));
+        assert_eq!(loaded_range(&[], auto), texts("0", "0"));
+    }
+
+    /// silx's Min and Max are `FloatEdit`s (_BaseMaskToolsWidget.py:917-926):
+    /// the validator turns an Invalid keystroke down, en_US grouping reads,
+    /// and `_maskBtnClicked`'s `value()` reads an unfinished number as 0,
+    /// which the field then shows (FloatEdit.py:62-68).
+    #[test]
+    fn threshold_fields_are_float_edits() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(3)));
+        let mut h = threshold_panel(&m, &[-1.0, 999.0, 1001.0], None);
+        let min = last_line_edit(&h);
+        type_into(&mut h, min, "x");
+        assert_eq!(shown(&h, min), "0");
+        type_into(&mut h, min, "1,000");
+        h.get_by_label("Mask below").click();
+        h.run();
+        assert_eq!(m.borrow().mask, vec![1, 1, 0]);
+        m.borrow_mut().mask.fill(0);
+        type_into(&mut h, min, "1e");
+        h.get_by_label("Mask below").click();
+        h.run();
+        h.run();
+        assert_eq!(shown(&h, min), "0");
+        assert_eq!(m.borrow().mask, vec![1, 0, 0]);
+    }
+
+    /// silx compares the scatter's own float64 values with the threshold
+    /// (`getDataValues() < threshold`, _BaseMaskToolsWidget.py:265-272): a
+    /// value 1e-8 above 1 is not below 1.000000005.
+    #[test]
+    fn threshold_compares_the_float64_values() {
+        use crate::widget::form::line_edit_keys::type_into;
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        let mut h = threshold_panel(&m, &[1.0, 1.00000001], None);
+        let min = last_line_edit(&h);
+        type_into(&mut h, min, "1.000000005");
+        h.get_by_label("Mask below").click();
+        h.run();
+        assert_eq!(m.borrow().mask, vec![1, 0]);
+    }
+
+    /// `updateNotFinite` tests the float64 values with `numpy.isfinite`
+    /// (_BaseMaskToolsWidget.py:296-304): 1e300 is finite.
+    #[test]
+    fn mask_not_finite_tests_the_float64_values() {
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        let mut h = threshold_panel(&m, &[1e300, f64::NAN], None);
+        h.get_by_label("Mask not finite values").click();
+        h.run();
+        assert_eq!(m.borrow().mask, vec![0, 1]);
     }
 
     #[test]
     fn finished_shapes_mask_like_plot_draw_event() {
         use crate::widget::interaction::DrawParams;
-        let px = [0.0_f32, 1.0, 2.0, 5.0];
-        let py = [0.0_f32, 1.0, 0.0, 5.0];
+        let px = [0.0_f64, 1.0, 2.0, 5.0];
+        let py = [0.0_f64, 1.0, 0.0, 5.0];
         // Rectangle: lower-left (x, y) with positive width/height.
         let mut m = ScatterMaskWidget::new(4);
         m.apply_shape(

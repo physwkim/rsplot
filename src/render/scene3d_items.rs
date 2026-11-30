@@ -28,6 +28,51 @@ use crate::render::scene3d_tree::SceneItem;
 /// silx's default plot symbol size in pixels (`_config.DEFAULT_PLOT_SYMBOL_SIZE`).
 pub const DEFAULT_SCATTER3D_SIZE: f32 = 6.0;
 
+/// An item's colormap as set and as drawn, silx `ColormapMixIn`'s Colormap and
+/// scene colormap (`_syncSceneColormap`, mixins.py:128-137). The drawn range
+/// fills from the data every bound the normalization cannot take, a pinned log
+/// `vmin` of 0 included, while the set colormap keeps that bound.
+#[derive(Clone, Debug)]
+struct ItemColormap {
+    set: Colormap,
+    drawn: Colormap,
+}
+
+impl ItemColormap {
+    fn new(colormap: Colormap) -> Self {
+        Self {
+            drawn: colormap.clone(),
+            set: colormap,
+        }
+    }
+
+    fn set(&mut self, colormap: Colormap, data: &[f64]) {
+        self.set = colormap;
+        self.sync(data);
+    }
+
+    /// Re-range to `data`. Only the auto bounds of the set colormap take the
+    /// range in effect, which silx `_getBound` shows (items.py:798-809).
+    fn sync(&mut self, data: &[f64]) {
+        self.drawn = self.set.resolved(data);
+        if self.set.vmin_auto {
+            self.set.vmin = self.drawn.vmin;
+        }
+        if self.set.vmax_auto {
+            self.set.vmax = self.drawn.vmax;
+        }
+    }
+
+    /// Pin the range to the autoscale range of `data`, returned.
+    fn autoscale(&mut self, data: &[f64]) -> (f64, f64) {
+        let (vmin, vmax) = self.set.autoscale_range(data);
+        let mut colormap = self.set.clone();
+        colormap.set_vrange(vmin, vmax);
+        self.set(colormap, data);
+        (vmin, vmax)
+    }
+}
+
 /// Pick half-extent in pixels of a height-map vertex: silx `_HeightMap._pickFull`
 /// adds 1 px to its 0 threshold (`items/image.py:225`).
 const HEIGHT_MAP_PICK_PX: f32 = 1.0;
@@ -96,7 +141,7 @@ pub struct Scatter3D {
     y: Vec<f32>,
     z: Vec<f32>,
     values: Vec<f64>,
-    colormap: Colormap,
+    colormap: ItemColormap,
     marker: PointMarker,
     size: f32,
     sizes: Option<Vec<f32>>,
@@ -149,7 +194,7 @@ impl Scatter3D {
             y: Vec::new(),
             z: Vec::new(),
             values: Vec::new(),
-            colormap: Colormap::autoscale(ColormapName::Gray),
+            colormap: ItemColormap::new(Colormap::autoscale(ColormapName::Gray)),
             marker: PointMarker::Circle,
             size: DEFAULT_SCATTER3D_SIZE,
             sizes: None,
@@ -179,7 +224,7 @@ impl Scatter3D {
         self.y = spread(y, n);
         self.z = spread(z, n);
         self.values = spread(values, n);
-        self.resolve_colormap();
+        self.colormap.sync(&self.values);
         true
     }
 
@@ -193,8 +238,7 @@ impl Scatter3D {
     /// Set the colormap (silx `ColormapMixIn.setColormap`). An autoscale
     /// colormap immediately resolves its range to the current data.
     pub fn set_colormap(&mut self, colormap: Colormap) {
-        self.colormap = colormap;
-        self.resolve_colormap();
+        self.colormap.set(colormap, &self.values);
     }
 
     /// Builder form of [`set_colormap`](Self::set_colormap).
@@ -203,21 +247,9 @@ impl Scatter3D {
         self
     }
 
-    /// Read-only access to the colormap.
+    /// The colormap as set; an auto bound holds the range in effect.
     pub fn colormap(&self) -> &Colormap {
-        &self.colormap
-    }
-
-    /// Mutable access to the colormap (e.g. to set the value range directly).
-    pub fn colormap_mut(&mut self) -> &mut Colormap {
-        &mut self.colormap
-    }
-
-    /// Refresh the autoscale bounds of the colormap from the current values —
-    /// silx `_syncSceneColormap` pushing `getColormapRange(data)` on every data
-    /// or colormap change. A no-op for a fully pinned colormap.
-    fn resolve_colormap(&mut self) {
-        self.colormap = self.colormap.resolve(&self.values);
+        &self.colormap.set
     }
 
     /// Fit the colormap's value range to the current data with `mode` (silx's
@@ -225,9 +257,7 @@ impl Scatter3D {
     /// With no data the range falls back to the autoscale default, matching
     /// [`AutoscaleMode::range`](crate::core::colormap::AutoscaleMode::range).
     pub fn autoscale_colormap(&mut self) -> (f64, f64) {
-        let (vmin, vmax) = self.colormap.autoscale_range(&self.values);
-        self.colormap.set_vrange(vmin, vmax);
-        (vmin, vmax)
+        self.colormap.autoscale(&self.values)
     }
 
     /// Set the marker shape (silx `SymbolMixIn.setSymbol`).
@@ -332,7 +362,7 @@ impl Scatter3D {
     pub fn append_to(&self, geometry: &mut Scene3dGeometry) {
         append_with_transform(&self.transform, self.raw_bounds(), geometry, |g| {
             for i in 0..self.len() {
-                let [r, gr, b, a] = self.colormap.shader_color_at(self.values[i]);
+                let [r, gr, b, a] = self.colormap.drawn.shader_color_at(self.values[i]);
                 let (marker, size) = self.symbol_at(i);
                 g.add_point(
                     [self.x[i], self.y[i], self.z[i]],
@@ -396,7 +426,7 @@ pub struct Scatter2D {
     x: Vec<f64>,
     y: Vec<f64>,
     values: Vec<f64>,
-    colormap: Colormap,
+    colormap: ItemColormap,
     marker: PointMarker,
     size: f32,
     sizes: Option<Vec<f32>>,
@@ -447,7 +477,7 @@ impl Scatter2D {
             x: Vec::new(),
             y: Vec::new(),
             values: Vec::new(),
-            colormap: Colormap::autoscale(ColormapName::Gray),
+            colormap: ItemColormap::new(Colormap::autoscale(ColormapName::Gray)),
             marker: PointMarker::Circle,
             size: DEFAULT_SCATTER3D_SIZE,
             sizes: None,
@@ -475,7 +505,7 @@ impl Scatter2D {
         } else {
             vec![values[0]; n]
         };
-        self.resolve_colormap();
+        self.colormap.sync(&self.values);
         true
     }
 
@@ -489,8 +519,7 @@ impl Scatter2D {
     /// Set the colormap (silx `ColormapMixIn.setColormap`). An autoscale
     /// colormap immediately resolves its range to the current data.
     pub fn set_colormap(&mut self, colormap: Colormap) {
-        self.colormap = colormap;
-        self.resolve_colormap();
+        self.colormap.set(colormap, &self.values);
     }
 
     /// Builder form of [`set_colormap`](Self::set_colormap).
@@ -499,28 +528,15 @@ impl Scatter2D {
         self
     }
 
-    /// Read-only access to the colormap.
+    /// The colormap as set; an auto bound holds the range in effect.
     pub fn colormap(&self) -> &Colormap {
-        &self.colormap
-    }
-
-    /// Mutable access to the colormap (e.g. to set the value range directly).
-    pub fn colormap_mut(&mut self) -> &mut Colormap {
-        &mut self.colormap
-    }
-
-    /// Refresh the colormap's autoscale bounds from the current values (silx
-    /// `_syncSceneColormap`); a no-op for a pinned colormap.
-    fn resolve_colormap(&mut self) {
-        self.colormap = self.colormap.resolve(&self.values);
+        &self.colormap.set
     }
 
     /// Fit the colormap's value range to the current data with `mode`, returning
     /// the new `(vmin, vmax)` (as [`Scatter3D::autoscale_colormap`]).
     pub fn autoscale_colormap(&mut self) -> (f64, f64) {
-        let (vmin, vmax) = self.colormap.autoscale_range(&self.values);
-        self.colormap.set_vrange(vmin, vmax);
-        (vmin, vmax)
+        self.colormap.autoscale(&self.values)
     }
 
     /// Set the visualization mode (silx `ScatterVisualizationMixIn.setVisualization`).
@@ -683,7 +699,7 @@ impl Scatter2D {
 
     /// Linear-premultiplied RGBA of point `i` through the colormap.
     fn color_rgba(&self, i: usize) -> [f32; 4] {
-        let [r, g, b, a] = self.colormap.shader_color_at(self.values[i]);
+        let [r, g, b, a] = self.colormap.drawn.shader_color_at(self.values[i]);
         egui::Rgba::from(Color32::from_rgba_unmultiplied(r, g, b, a)).to_array()
     }
 
@@ -723,7 +739,7 @@ impl Scatter2D {
         match self.visualization {
             Scatter2DVisualization::Points => {
                 for i in 0..self.len() {
-                    let [r, g, b, a] = self.colormap.shader_color_at(self.values[i]);
+                    let [r, g, b, a] = self.colormap.drawn.shader_color_at(self.values[i]);
                     let (marker, size) = self.symbol_at(i);
                     geometry.add_point_2d(
                         self.position(i),
@@ -1065,7 +1081,7 @@ pub struct ColormapMesh3D {
     normals: Option<Vec<[f32; 3]>>,
     mode: MeshDrawMode,
     indices: Option<Vec<u32>>,
-    colormap: Colormap,
+    colormap: ItemColormap,
     transform: Item3DTransform,
 }
 
@@ -1105,7 +1121,7 @@ impl ColormapMesh3D {
             normals: None,
             mode: MeshDrawMode::Triangles,
             indices: None,
-            colormap: Colormap::autoscale(ColormapName::Gray),
+            colormap: ItemColormap::new(Colormap::autoscale(ColormapName::Gray)),
             transform: Item3DTransform::default(),
         }
     }
@@ -1134,7 +1150,7 @@ impl ColormapMesh3D {
         self.normals = normals.map(<[[f32; 3]]>::to_vec);
         self.mode = mode;
         self.indices = indices.map(<[u32]>::to_vec);
-        self.resolve_colormap();
+        self.colormap.sync(&self.values);
         true
     }
 
@@ -1155,8 +1171,7 @@ impl ColormapMesh3D {
     /// Set the colormap (silx `ColormapMixIn.setColormap`). An autoscale
     /// colormap immediately resolves its range to the current data.
     pub fn set_colormap(&mut self, colormap: Colormap) {
-        self.colormap = colormap;
-        self.resolve_colormap();
+        self.colormap.set(colormap, &self.values);
     }
 
     /// Builder form of [`set_colormap`](Self::set_colormap).
@@ -1165,28 +1180,15 @@ impl ColormapMesh3D {
         self
     }
 
-    /// Read-only access to the colormap.
+    /// The colormap as set; an auto bound holds the range in effect.
     pub fn colormap(&self) -> &Colormap {
-        &self.colormap
-    }
-
-    /// Mutable access to the colormap.
-    pub fn colormap_mut(&mut self) -> &mut Colormap {
-        &mut self.colormap
-    }
-
-    /// Refresh the colormap's autoscale bounds from the current values (silx
-    /// `_syncSceneColormap`); a no-op for a pinned colormap.
-    fn resolve_colormap(&mut self) {
-        self.colormap = self.colormap.resolve(&self.values);
+        &self.colormap.set
     }
 
     /// Fit the colormap's value range to the current data with `mode`, returning
     /// the new `(vmin, vmax)` (as [`Scatter3D::autoscale_colormap`]).
     pub fn autoscale_colormap(&mut self) -> (f64, f64) {
-        let (vmin, vmax) = self.colormap.autoscale_range(&self.values);
-        self.colormap.set_vrange(vmin, vmax);
-        (vmin, vmax)
+        self.colormap.autoscale(&self.values)
     }
 
     /// The drawing mode.
@@ -1223,7 +1225,7 @@ impl ColormapMesh3D {
             geometry,
             |g| {
                 let rgba_at = |i: usize| {
-                    let [r, gr, b, a] = self.colormap.shader_color_at(self.values[i]);
+                    let [r, gr, b, a] = self.colormap.drawn.shader_color_at(self.values[i]);
                     egui::Rgba::from(Color32::from_rgba_unmultiplied(r, gr, b, a)).to_array()
                 };
                 for [i0, i1, i2] in
@@ -1809,7 +1811,7 @@ pub struct ImageData3D {
     data: Vec<f64>,
     width: usize,
     height: usize,
-    colormap: Colormap,
+    colormap: ItemColormap,
     origin: [f32; 3],
     scale: [f32; 2],
     interpolation: ImageInterpolation,
@@ -1850,7 +1852,7 @@ impl ImageData3D {
             data: Vec::new(),
             width: 0,
             height: 0,
-            colormap: Colormap::autoscale(ColormapName::Gray),
+            colormap: ItemColormap::new(Colormap::autoscale(ColormapName::Gray)),
             origin: [0.0, 0.0, 0.0],
             scale: [1.0, 1.0],
             interpolation: ImageInterpolation::Nearest,
@@ -1867,7 +1869,7 @@ impl ImageData3D {
         self.data = data.to_vec();
         self.width = width;
         self.height = height;
-        self.resolve_colormap();
+        self.colormap.sync(&self.data);
         true
     }
 
@@ -1880,8 +1882,7 @@ impl ImageData3D {
     /// Set the colormap. An autoscale colormap immediately resolves its range to
     /// the current data.
     pub fn set_colormap(&mut self, colormap: Colormap) {
-        self.colormap = colormap;
-        self.resolve_colormap();
+        self.colormap.set(colormap, &self.data);
     }
 
     /// Builder form of [`set_colormap`](Self::set_colormap).
@@ -1890,28 +1891,15 @@ impl ImageData3D {
         self
     }
 
-    /// Read-only access to the colormap.
+    /// The colormap as set; an auto bound holds the range in effect.
     pub fn colormap(&self) -> &Colormap {
-        &self.colormap
-    }
-
-    /// Mutable access to the colormap.
-    pub fn colormap_mut(&mut self) -> &mut Colormap {
-        &mut self.colormap
-    }
-
-    /// Refresh the colormap's autoscale bounds from the current data (silx
-    /// `_syncSceneColormap`); a no-op for a pinned colormap.
-    fn resolve_colormap(&mut self) {
-        self.colormap = self.colormap.resolve(&self.data);
+        &self.colormap.set
     }
 
     /// Fit the colormap's value range to the current data with `mode`, returning
     /// the new `(vmin, vmax)`.
     pub fn autoscale_colormap(&mut self) -> (f64, f64) {
-        let (vmin, vmax) = self.colormap.autoscale_range(&self.data);
-        self.colormap.set_vrange(vmin, vmax);
-        (vmin, vmax)
+        self.colormap.autoscale(&self.data)
     }
 
     /// Set the world position of pixel-corner `(0, 0)`.
@@ -1978,7 +1966,7 @@ impl ImageData3D {
         append_with_transform(&self.transform, raw_bounds, geometry, |g| {
             let mut pixels = Vec::with_capacity(self.data.len() * 4);
             for &v in &self.data {
-                let [r, gr, b, a] = self.colormap.shader_color_at(v);
+                let [r, gr, b, a] = self.colormap.drawn.shader_color_at(v);
                 pixels.extend_from_slice(&premul_linear_rgba8(Color32::from_rgba_unmultiplied(
                     r, gr, b, a,
                 )));
@@ -2183,7 +2171,7 @@ pub struct HeightMapData {
     values: Vec<f64>,
     v_width: usize,
     v_height: usize,
-    colormap: Colormap,
+    colormap: ItemColormap,
     transform: Item3DTransform,
 }
 
@@ -2213,7 +2201,7 @@ impl HeightMapData {
             values: Vec::new(),
             v_width: 0,
             v_height: 0,
-            colormap: Colormap::autoscale(ColormapName::Gray),
+            colormap: ItemColormap::new(Colormap::autoscale(ColormapName::Gray)),
             transform: Item3DTransform::default(),
         }
     }
@@ -2246,7 +2234,7 @@ impl HeightMapData {
         self.values = data.to_vec();
         self.v_width = width;
         self.v_height = height;
-        self.resolve_colormap();
+        self.colormap.sync(&self.values);
         true
     }
 
@@ -2259,8 +2247,7 @@ impl HeightMapData {
     /// Set the colormap. An autoscale colormap immediately resolves its range to
     /// the current colormapped data.
     pub fn set_colormap(&mut self, colormap: Colormap) {
-        self.colormap = colormap;
-        self.resolve_colormap();
+        self.colormap.set(colormap, &self.values);
     }
 
     /// Builder form of [`set_colormap`](Self::set_colormap).
@@ -2269,27 +2256,14 @@ impl HeightMapData {
         self
     }
 
-    /// Refresh the colormap's autoscale bounds from the current colormapped data
-    /// (silx `_syncSceneColormap`); a no-op for a pinned colormap.
-    fn resolve_colormap(&mut self) {
-        self.colormap = self.colormap.resolve(&self.values);
-    }
-
-    /// Read-only access to the colormap.
+    /// The colormap as set; an auto bound holds the range in effect.
     pub fn colormap(&self) -> &Colormap {
-        &self.colormap
-    }
-
-    /// Mutable access to the colormap.
-    pub fn colormap_mut(&mut self) -> &mut Colormap {
-        &mut self.colormap
+        &self.colormap.set
     }
 
     /// Fit the colormap's value range to the colormapped data with `mode`.
     pub fn autoscale_colormap(&mut self) -> (f64, f64) {
-        let (vmin, vmax) = self.colormap.autoscale_range(&self.values);
-        self.colormap.set_vrange(vmin, vmax);
-        (vmin, vmax)
+        self.colormap.autoscale(&self.values)
     }
 
     /// The colormapped value drawn at height-field pixel `(row, col)`, after
@@ -2340,6 +2314,7 @@ impl HeightMapData {
                     let z = self.heights[row * self.h_width + col];
                     let [r, gr, b, a] = self
                         .colormap
+                        .drawn
                         .shader_color_at(self.values[vr * self.v_width + vc]);
                     g.add_point_picked(
                         [col as f32, row as f32, z],
@@ -2660,7 +2635,7 @@ impl SceneItem for Isosurface {
 #[derive(Clone, Debug)]
 pub struct CutPlane {
     plane: Plane,
-    colormap: Colormap,
+    colormap: ItemColormap,
     interpolation: ImageInterpolation,
     /// Required by [`SceneItem`]; a child is drawn through its parent's
     /// transform stack, so this stays identity.
@@ -2694,7 +2669,7 @@ impl CutPlane {
     pub fn new() -> Self {
         Self {
             plane: Plane::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)),
-            colormap: Colormap::autoscale(ColormapName::Gray),
+            colormap: ItemColormap::new(Colormap::autoscale(ColormapName::Gray)),
             interpolation: ImageInterpolation::Nearest,
             transform: Item3DTransform::default(),
             stroke_color: Color32::WHITE,
@@ -2724,24 +2699,27 @@ impl CutPlane {
         self.plane.set_normal(normal);
     }
 
-    /// Read-only access to the colormap.
+    /// The colormap as set; an auto bound holds the range in effect.
     pub fn colormap(&self) -> &Colormap {
-        &self.colormap
+        &self.colormap.set
     }
 
-    /// Mutable access to the colormap (e.g. to set its value range directly).
-    pub fn colormap_mut(&mut self) -> &mut Colormap {
-        &mut self.colormap
+    /// The colormap drawn, ranged to the volume (silx
+    /// `ScalarFieldView.getColormapEffectiveRange`, ScalarFieldView.py:677-684).
+    pub fn drawn_colormap(&self) -> &Colormap {
+        &self.colormap.drawn
     }
 
-    /// Set the colormap (silx `ColormapMixIn.setColormap`).
+    /// Set the colormap (silx `ColormapMixIn.setColormap`). It is drawn
+    /// unranged until the owning field next syncs its children; prefer
+    /// [`set_colormap_for`](Self::set_colormap_for).
     pub fn set_colormap(&mut self, colormap: Colormap) {
-        self.colormap = colormap;
+        self.colormap = ItemColormap::new(colormap);
     }
 
     /// Builder form of [`set_colormap`](Self::set_colormap).
     pub fn with_colormap(mut self, colormap: Colormap) -> Self {
-        self.colormap = colormap;
+        self.set_colormap(colormap);
         self
     }
 
@@ -2914,20 +2892,21 @@ fn build_cut_plane_mesh(
         tex_coords: vertices.clone(),
         vertices,
         interpolation: cut_plane.interpolation,
-        colormap: slice_colormap(&cut_plane.colormap),
+        colormap: slice_colormap(&cut_plane.colormap.drawn),
         display_values_below_min: cut_plane.display_values_below_min,
         tex_offset,
     })
 }
 
-/// Re-range an autoscale cut-plane colormap to `data` (silx re-autoscales the
-/// cut plane on `_updateData`); a no-op for a pinned colormap or no data.
-fn resolve_cut_plane_colormap(cut_plane: &mut CutPlane, data: &[f32]) {
-    if data.is_empty() || !cut_plane.colormap.is_autoscale() {
-        return;
-    }
-    let values: Vec<f64> = data.iter().map(|&v| f64::from(v)).collect();
-    cut_plane.colormap = cut_plane.colormap.resolve(&values);
+/// The samples of a volume as colormap data.
+fn colormap_values(data: &[f32]) -> Vec<f64> {
+    data.iter().map(|&v| f64::from(v)).collect()
+}
+
+/// Re-range the cut-plane colormap to `data` (silx `_updateSceneColormap` on
+/// every data or colormap change, ScalarFieldView.py:686-700).
+fn sync_cut_plane_colormap(cut_plane: &mut CutPlane, data: &[f32]) {
+    cut_plane.colormap.sync(&colormap_values(data));
 }
 
 /// The samples of a scalar volume, `(depth, height, width)` row-major with
@@ -3335,7 +3314,7 @@ fn append_colormapped_isosurface(
     else {
         return;
     };
-    let (colormap, alpha) = (iso.colormap(), iso.alpha());
+    let (colormap, alpha) = (&iso.colormap.drawn, iso.alpha());
     for tri in indices.as_chunks::<3>().0 {
         let p = iso_triangle_positions(&vertices, tri);
         let n = iso_triangle_normals(&normals, tri);
@@ -3446,8 +3425,8 @@ impl CutPlane {
     /// [`set_colormap`](Self::set_colormap), which cannot see the volume and so
     /// leaves an autoscale colormap at its placeholder range.
     pub fn set_colormap_for(&mut self, field: &ScalarField3D, colormap: Colormap) {
-        self.colormap = colormap;
-        resolve_cut_plane_colormap(self, &field.volume.data);
+        self.colormap
+            .set(colormap, &colormap_values(&field.volume.data));
     }
 
     /// Fit the colormap range to `field` (silx autoscales the
@@ -3455,12 +3434,10 @@ impl CutPlane {
     /// vmax)`; the range is left unchanged when the field is empty.
     pub fn autoscale_colormap(&mut self, field: &ScalarField3D) -> (f64, f64) {
         if field.volume.data.is_empty() {
-            return (self.colormap.vmin, self.colormap.vmax);
+            return (self.colormap.set.vmin, self.colormap.set.vmax);
         }
-        let values: Vec<f64> = field.volume.data.iter().map(|&v| f64::from(v)).collect();
-        let (vmin, vmax) = self.colormap.autoscale_range(&values);
-        self.colormap.set_vrange(vmin, vmax);
-        (vmin, vmax)
+        self.colormap
+            .autoscale(&colormap_values(&field.volume.data))
     }
 
     /// Sample `field` at scene position `world` (inverse-mapped through the
@@ -3521,7 +3498,7 @@ impl SceneItem for CutPlane {
     }
     fn parent_changed(&mut self, parent: &dyn SceneItem) {
         if let Some(field) = parent.as_any().downcast_ref::<ScalarField3D>() {
-            resolve_cut_plane_colormap(self, &field.volume.data);
+            sync_cut_plane_colormap(self, &field.volume.data);
             self.keep_in_bbox(field);
         }
     }
@@ -3597,7 +3574,7 @@ pub struct ComplexIsosurface {
     /// The mode whose values colour the surface (silx `self.getComplexMode()`).
     color_mode: ComplexMode,
     /// The colormap applied to `color_mode`'s values.
-    colormap: Colormap,
+    colormap: ItemColormap,
 }
 
 impl ComplexIsosurface {
@@ -3608,7 +3585,7 @@ impl ComplexIsosurface {
         Self {
             iso: Isosurface::new(level, color),
             color_mode,
-            colormap,
+            colormap: ItemColormap::new(colormap),
         }
     }
 
@@ -3624,7 +3601,7 @@ impl ComplexIsosurface {
         Self {
             iso: Isosurface::new_auto(auto, color),
             color_mode,
-            colormap,
+            colormap: ItemColormap::new(colormap),
         }
     }
 
@@ -3670,35 +3647,29 @@ impl ComplexIsosurface {
 
     /// Set the surface alpha (silx `setColor` alpha channel).
     pub fn set_alpha(&mut self, alpha: u8) {
-        let c = self.iso.color();
-        self.iso
-            .set_color(Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha));
+        let c = crate::core::color::with_alpha(self.iso.color(), alpha);
+        self.iso.set_color(c);
     }
 
-    /// Read-only access to the colormap.
+    /// The colormap as set; an auto bound holds the range in effect.
     pub fn colormap(&self) -> &Colormap {
-        &self.colormap
+        &self.colormap.set
     }
 
-    /// Mutable access to the colormap.
-    pub fn colormap_mut(&mut self) -> &mut Colormap {
-        &mut self.colormap
-    }
-
-    /// Set the colormap (silx `ColormapMixIn.setColormap`).
+    /// Set the colormap (silx `ColormapMixIn.setColormap`). It is drawn
+    /// unranged until the owning field next syncs its children.
     pub fn set_colormap(&mut self, colormap: Colormap) {
-        self.colormap = colormap;
+        self.colormap = ItemColormap::new(colormap);
     }
 
     /// Re-resolve against the parent field: the auto level against `geom_data`
     /// (the field's own-mode projection, which the surface is extracted from) and
-    /// an autoscale colormap against `color_data` (the colour mode's projection,
-    /// silx `_setColormappedData` → `_syncSceneColormap`). Fixed levels and
-    /// pinned colormaps are left unchanged.
+    /// the colormap against `color_data` (the colour mode's projection, silx
+    /// `_setColormappedData` → `_syncSceneColormap`). Fixed levels are left
+    /// unchanged.
     fn resolve(&mut self, geom_data: &[f32], color_data: &[f32]) {
         self.iso.resolve(geom_data);
-        let values: Vec<f64> = color_data.iter().map(|&v| f64::from(v)).collect();
-        self.colormap = self.colormap.resolve(&values);
+        self.colormap.sync(&colormap_values(color_data));
     }
 }
 
@@ -3849,7 +3820,7 @@ impl SceneItem for ComplexCutPlane {
     fn parent_changed(&mut self, parent: &dyn SceneItem) {
         if let Some(field) = parent.as_any().downcast_ref::<ComplexField3D>() {
             let data = self.data_of(field);
-            resolve_cut_plane_colormap(&mut self.cut, &data);
+            sync_cut_plane_colormap(&mut self.cut, &data);
         }
     }
     fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
@@ -4559,6 +4530,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::core::colormap::Normalization;
     use crate::render::scene3d_tree::{ItemId, SceneTree};
 
     /// silx `Geometry.__init__` asserts a non-empty vertex stream has at least
@@ -4801,6 +4773,50 @@ mod tests {
         s.set_colormap(Colormap::new(ColormapName::Viridis, 0.0, 1.0));
         s.set_data(&[0.0, 1.0], &[0.0; 2], &[0.0; 2], &[100.0, 200.0]);
         assert_eq!((s.colormap().vmin, s.colormap().vmax), (0.0, 1.0));
+    }
+
+    fn log_gray(vmin: f64, vmax: f64) -> Colormap {
+        let mut cm = Colormap::new(ColormapName::Gray, vmin, vmax);
+        cm.set_normalization(Normalization::Log).unwrap();
+        cm
+    }
+
+    /// silx draws a pinned bound the normalization rejects from the data
+    /// (`getColormapRange`, colors.py:709-720) but keeps it in the Colormap
+    /// (`_syncSceneColormap`, mixins.py:128-137): new data re-ranges it and
+    /// a later normalization uses it again.
+    #[test]
+    fn a_pinned_bound_the_normalization_rejects_stays_set() {
+        let first_point = |s: &Scatter3D| {
+            let mut g = Scene3dGeometry::new();
+            s.append_to(&mut g);
+            g.points[0].color
+        };
+        let drawn = |cm: &Colormap, v: f64| {
+            let [r, g, b, a] = cm.shader_color_at(v);
+            egui::Rgba::from(Color32::from_rgba_unmultiplied(r, g, b, a)).to_array()
+        };
+        let mut s = Scatter3D::new().with_colormap(log_gray(0.0, 10.0));
+        s.set_data(&[0.0, 1.0], &[0.0; 2], &[0.0; 2], &[2.0, 8.0]);
+        assert_eq!((s.colormap().vmin, s.colormap().vmin_auto), (0.0, false));
+        assert_eq!(first_point(&s), drawn(&log_gray(2.0, 10.0), 2.0));
+        s.set_data(&[0.0, 1.0], &[0.0; 2], &[0.0; 2], &[4.0, 16.0]);
+        assert_eq!(first_point(&s), drawn(&log_gray(4.0, 10.0), 4.0));
+        let mut linear = s.colormap().clone();
+        linear.set_normalization(Normalization::Linear).unwrap();
+        s.set_colormap(linear);
+        let gray = Colormap::new(ColormapName::Gray, 0.0, 10.0);
+        assert_eq!(first_point(&s), drawn(&gray, 4.0));
+
+        // The cut plane ranges such a bound to the volume too.
+        let mut rig = Rig::new(ramp_field());
+        rig.show(true);
+        rig.with_cut(|cut, field| cut.set_colormap_for(field, log_gray(0.0, 2.0)));
+        assert_eq!(rig.cut().colormap().vmin, 0.0);
+        let g = rig.geometry();
+        let slice = &g.slices[0].colormap;
+        let shown = (slice.cmap_min, slice.cmap_one_over_range);
+        assert_eq!(shown, log_gray(1.0, 2.0).norm_bounds());
     }
 
     #[test]
