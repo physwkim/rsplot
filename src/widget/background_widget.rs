@@ -238,13 +238,10 @@ impl BackgroundWidget {
             // rounded up; egui's centring would round it down.
             let cell_rect = label_cell(rows[row]);
             let font = egui::TextStyle::Body.resolve(ui.style());
-            let font = crate::widget::qt_font_metrics::text_font(ui.ctx(), &font);
-            let line = ui
-                .painter()
-                .layout_no_wrap(text.to_owned(), font, egui::Color32::BLACK)
-                .size()
-                .y;
-            let down = crate::widget::qt_font_metrics::drawn_text_offset(cell_rect.height(), line);
+            let down = crate::widget::qt_font_metrics::drawn_text_offset(
+                cell_rect.height(),
+                crate::widget::qt_font_metrics::height(ui.ctx(), &font),
+            ) + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
             let top = cell_rect.with_min_y(cell_rect.top() + down);
             ui.scope_builder(egui::UiBuilder::new().max_rect(top), |ui| {
                 id = icons::qt_label(ui, text).id
@@ -1136,33 +1133,49 @@ pub(crate) mod tests {
         }
     }
 
-    /// Qt draws a `QLabel`'s line centred in its grid cell with the half
-    /// pixel rounded up (the silx capture's "Strip Width" row of 26 px puts a
-    /// 17 px line 5 px down): a 14 px line in the 23 px row sits 5 px down.
+    /// Qt draws a `QLabel`'s `QFontMetrics::height` line centred in its grid
+    /// cell with the half pixel rounded up (silx's 26 px "Strip Width" row puts
+    /// the 17 px line 5 px down, the 25 px "Strip Iterations" row 4).
     #[test]
     fn a_field_name_rounds_its_half_pixel_down_the_row() {
         use egui_kittest::kittest::Queryable;
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, widget: &mut BackgroundWidget| {
-                widget.show(ui);
-            },
-            widget(),
-        );
-        h.ctx.all_styles_mut(|s| {
-            for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
-                s.text_styles.get_mut(&style).expect("style").size = 12.0;
-            }
-        });
-        h.run();
-        let name = h
-            .get_by_role_and_label(egui::accesskit::Role::Label, "Strip Width")
-            .rect();
-        let first = h
-            .get_by_role_and_label(egui::accesskit::Role::Label, "Background algorithm")
-            .rect();
-        // The 22 px first row, 6 px of spacing, then the 23 px second row: its
-        // 14 px line sits round(4.5) = 5 px down, the first row's 4.
-        assert_eq!(name.top() - first.top(), 22.0 + 6.0 + 5.0 - 4.0);
+        let mut parted = 0;
+        for size in 10..=18 {
+            let mut h = egui_kittest::Harness::new_ui_state(
+                |ui, widget: &mut BackgroundWidget| {
+                    widget.show(ui);
+                },
+                widget(),
+            );
+            h.ctx.all_styles_mut(|s| {
+                for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
+                    s.text_styles.get_mut(&style).expect("style").size = size as f32;
+                }
+            });
+            h.run();
+            let top = |label| {
+                h.get_by_role_and_label(egui::accesskit::Role::Label, label)
+                    .rect()
+                    .top()
+            };
+            let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
+            let line = crate::widget::qt_font_metrics::height(&h.ctx, &font);
+            let (combo, spin) = (
+                icons::fusion_combo_height(line, false),
+                form::spin_box_height(line),
+            );
+            let down = |row| crate::widget::qt_font_metrics::drawn_text_offset(row, line);
+            // The first row is the combo's, the second the spin box's; each name
+            // sits `drawn_text_offset` down in its row, so the row whose gap is
+            // odd rounds up.
+            assert_eq!(
+                top("Strip Width") - top("Background algorithm"),
+                combo + 6.0 + down(spin) - down(combo),
+                "{size} px"
+            );
+            parted += usize::from(down(spin) != down(combo));
+        }
+        assert!(parted > 0, "some size must put the two rows on either side");
     }
 
     /// silx's field names are plain `QLabel`s.
