@@ -363,6 +363,29 @@ impl H5DatasetPicker {
     }
 }
 
+/// The HDF5 step of a load or save that waits on the user across frames.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum H5Pending {
+    /// silx `_selectDataset`'s "Select a 2D dataset" dialog.
+    Pick(H5DatasetPicker),
+    /// silx `_saveToHdf5`'s "Confirm overwrite" question for the dataset
+    /// `data_path` that already exists in `path` (MaskToolsWidget.py:158-168).
+    ConfirmOverwrite {
+        path: std::path::PathBuf,
+        data_path: String,
+    },
+}
+
+/// Whether the HDF5 file at `path` holds a dataset at `data_path`, the one
+/// [`write_mask_hdf5`](crate::render::save::write_mask_hdf5) replaces.
+fn h5_dataset_exists(path: &std::path::Path, data_path: &str) -> io::Result<bool> {
+    if !path.exists() {
+        return Ok(false);
+    }
+    let file = rust_hdf5::H5File::open(path).map_err(|e| io::Error::other(e.to_string()))?;
+    Ok(file.dataset_names().iter().any(|name| name == data_path))
+}
+
 /// Multiple-mask mode (silx `setMultipleMasks`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MultipleMasks {
@@ -462,8 +485,9 @@ pub struct MaskToolsWidget {
     /// `DatasetDialog`, opened by `_selectDataset`). The rfd file dialog resolves
     /// first (blocking, native); the dataset choice is then made in the egui
     /// modal rendered by [`show_toolbar`](Self::show_toolbar) across frames, so
-    /// the request is parked here meanwhile. `None` when no HDF5 pick is pending.
-    pending_h5: Option<H5DatasetPicker>,
+    /// the request is parked here meanwhile, then the overwrite question.
+    /// `None` when no HDF5 step is pending.
+    pending_h5: Option<H5Pending>,
     /// The box Load or Save raised, shown until dismissed.
     message: Option<MaskMessage>,
 
@@ -1930,7 +1954,8 @@ impl MaskToolsWidget {
             }
         });
 
-        // The HDF5 "Select a 2D dataset" modal, when a load/save is pending.
+        // The HDF5 "Select a 2D dataset" modal or overwrite question, when a
+        // load/save is pending.
         self.show_h5_picker(panel.ctx());
         show_mask_message(panel.ctx(), &mut self.message);
     }
@@ -2944,7 +2969,7 @@ impl MaskToolsWidget {
     /// directly to open the picker for a known file.
     pub fn begin_h5_load(&mut self, path: std::path::PathBuf) -> io::Result<()> {
         let datasets = crate::render::save::list_mask_datasets_hdf5(&path)?;
-        self.pending_h5 = Some(H5DatasetPicker::for_load(path, datasets));
+        self.pending_h5 = Some(H5Pending::Pick(H5DatasetPicker::for_load(path, datasets)));
         Ok(())
     }
 
@@ -2965,7 +2990,7 @@ impl MaskToolsWidget {
         } else {
             Vec::new()
         };
-        self.pending_h5 = Some(H5DatasetPicker::for_save(path, datasets));
+        self.pending_h5 = Some(H5Pending::Pick(H5DatasetPicker::for_save(path, datasets)));
         Ok(())
     }
 
@@ -2983,10 +3008,66 @@ impl MaskToolsWidget {
                 let loaded = self.load_h5_dataset(&picker.path, &data_path);
                 self.report_load(loaded);
             }
-            H5PickerMode::Save => {
-                let saved = self.save_h5_dataset(&picker.path, &data_path);
-                self.report_save(&picker.path, saved);
+            H5PickerMode::Save => match h5_dataset_exists(&picker.path, &data_path) {
+                Ok(true) => {
+                    self.pending_h5 = Some(H5Pending::ConfirmOverwrite {
+                        path: picker.path.clone(),
+                        data_path,
+                    });
+                }
+                Ok(false) => {
+                    let saved = self.save_h5_dataset(&picker.path, &data_path);
+                    self.report_save(&picker.path, saved);
+                }
+                Err(e) => self.report_save(&picker.path, Err(e)),
+            },
+        }
+    }
+
+    /// silx `_saveToHdf5`'s `QMessageBox.question` (MaskToolsWidget.py:
+    /// 158-168): Yes replaces the dataset; No, Escape or the close button
+    /// saves nothing and raises no box.
+    fn show_confirm_overwrite(
+        &mut self,
+        ctx: &egui::Context,
+        path: std::path::PathBuf,
+        data_path: String,
+    ) {
+        let mut open = true;
+        let mut answer = None;
+        let window = egui::Window::new("Confirm overwrite")
+            .id(egui::Id::new("mask_confirm_overwrite"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                crate::widget::palette::qwidget_defaults(ui);
+                // No is the box's one NoRole button, which Escape presses.
+                if crate::widget::print_dialog::escape_rejects(ui) {
+                    answer = Some(false);
+                }
+                ui.label("Do you want to overwrite an existing dataset?");
+                ui.horizontal(|ui| {
+                    if ui.button("Yes").clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button("No").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        if let Some(window) = window {
+            exec_message_box(ctx, &window.response);
+        }
+        match answer {
+            Some(true) => {
+                let saved = self.save_h5_dataset(&path, &data_path);
+                self.report_save(&path, saved);
             }
+            Some(false) => {}
+            None if open => self.pending_h5 = Some(H5Pending::ConfirmOverwrite { path, data_path }),
+            None => {}
         }
     }
 
@@ -3005,15 +3086,19 @@ impl MaskToolsWidget {
     }
 
     /// Render the HDF5 "Select a 2D dataset" modal when a pick is pending (silx
-    /// `DatasetDialog`); a no-op otherwise.
+    /// `DatasetDialog`), or the overwrite question after it; a no-op otherwise.
     ///
     /// Load lists the existing datasets to choose; save adds a name field
     /// (default `mask`) with the existing datasets as overwrite shortcuts. OK
     /// closes it and applies the pick via [`apply_h5_pick`](Self::apply_h5_pick);
     /// Cancel closes it, which fails a load as silx `load` does.
     fn show_h5_picker(&mut self, ctx: &egui::Context) {
-        let Some(mut picker) = self.pending_h5.take() else {
-            return;
+        let mut picker = match self.pending_h5.take() {
+            Some(H5Pending::Pick(picker)) => picker,
+            Some(H5Pending::ConfirmOverwrite { path, data_path }) => {
+                return self.show_confirm_overwrite(ctx, path, data_path);
+            }
+            None => return,
         };
         // None = still open, Some(true) = OK, Some(false) = Cancel.
         let mut action: Option<bool> = None;
@@ -3070,7 +3155,7 @@ impl MaskToolsWidget {
             }
             Some(false) => {}
             // Still open: keep the (possibly edited) picker for the next frame.
-            None => self.pending_h5 = Some(picker),
+            None => self.pending_h5 = Some(H5Pending::Pick(picker)),
         }
     }
 
@@ -5795,7 +5880,9 @@ mod tests {
 
         let mut w = MaskToolsWidget::new(2, 2);
         w.begin_h5_load(pathbuf.clone()).expect("begin load");
-        let picker = w.pending_h5.clone().expect("a load pick is pending");
+        let Some(H5Pending::Pick(picker)) = w.pending_h5.clone() else {
+            panic!("a load pick is pending");
+        };
         assert_eq!(picker.mode, H5PickerMode::Load);
         assert_eq!(
             picker.datasets,
@@ -5826,7 +5913,9 @@ mod tests {
         let mut w = MaskToolsWidget::new(2, 2);
         w.mask = vec![7, 7, 7, 7];
         w.begin_h5_save(pathbuf.clone()).expect("begin save");
-        let mut picker = w.pending_h5.clone().expect("a save pick is pending");
+        let Some(H5Pending::Pick(mut picker)) = w.pending_h5.clone() else {
+            panic!("a save pick is pending");
+        };
         assert_eq!(picker.mode, H5PickerMode::Save);
         assert!(picker.datasets.is_empty(), "a new file has no datasets yet");
         assert_eq!(picker.name, "mask", "save seeds to silx default 'mask'");
@@ -5839,6 +5928,66 @@ mod tests {
             crate::render::save::read_mask_hdf5(&pathbuf, "custom").expect("read named dataset");
         assert_eq!(data, vec![7, 7, 7, 7], "slash-stripped name written");
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// silx `_saveToHdf5` asks "Confirm overwrite" when the picked dataset
+    /// exists (MaskToolsWidget.py:158-168): No, Escape and the close button
+    /// keep the file's dataset without a box, Yes replaces it; a new name
+    /// saves without asking.
+    #[test]
+    fn an_existing_dataset_is_overwritten_only_on_yes() {
+        use egui_kittest::kittest::Queryable;
+        let path = h5_temp_path("overwrite");
+        let pathbuf = std::path::PathBuf::from(&path);
+        let mut old = MaskToolsWidget::new(2, 2);
+        old.mask = vec![1, 0, 0, 0];
+        old.save_h5(&path).unwrap();
+        let stored = || {
+            crate::render::save::read_mask_hdf5(&pathbuf, "mask")
+                .unwrap()
+                .2
+        };
+        let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 2)));
+        w.borrow_mut().mask = vec![0, 0, 0, 2];
+        let mut h = toolbar_harness(&w);
+        let question = "Do you want to overwrite an existing dataset?";
+        for refuse in ["No", "Escape", "Close window"] {
+            w.borrow_mut().begin_h5_save(pathbuf.clone()).unwrap();
+            h.run();
+            h.get_by_label("OK").click();
+            h.run();
+            h.get_by_label("Confirm overwrite");
+            h.get_by_label(question);
+            if refuse == "Escape" {
+                h.key_press(egui::Key::Escape);
+            } else {
+                h.get_by_label(refuse).click();
+            }
+            h.run();
+            assert!(h.query_by_label(question).is_none(), "{refuse}");
+            assert_eq!(w.borrow().pending_h5, None, "{refuse}");
+            assert_eq!(w.borrow().message, None, "{refuse}");
+            assert_eq!(stored(), vec![1, 0, 0, 0], "{refuse}");
+        }
+        w.borrow_mut().begin_h5_save(pathbuf.clone()).unwrap();
+        h.run();
+        h.get_by_label("OK").click();
+        h.run();
+        h.get_by_label("Yes").click();
+        h.run();
+        assert_eq!(w.borrow().message, None);
+        assert_eq!(stored(), vec![0, 0, 0, 2]);
+
+        w.borrow_mut().begin_h5_save(pathbuf.clone()).unwrap();
+        let Some(H5Pending::Pick(mut picker)) = w.borrow_mut().pending_h5.take() else {
+            panic!("a save pick is pending");
+        };
+        picker.name = "fresh".into();
+        w.borrow_mut().apply_h5_pick(&picker);
+        let fresh = crate::render::save::read_mask_hdf5(&pathbuf, "fresh").map(|m| m.2);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(w.borrow().pending_h5, None);
+        assert_eq!(fresh.unwrap(), vec![0, 0, 0, 2]);
     }
 
     #[test]
