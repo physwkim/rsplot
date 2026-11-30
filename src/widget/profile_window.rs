@@ -835,25 +835,35 @@ impl ProfileWindow {
             }
             crate::widget::palette::qwidget_defaults(ui);
             ui.horizontal(|ui| {
-                ui.label("Width:");
-                ui.add(
-                    egui::DragValue::new(&mut width)
-                        .speed(1.0)
-                        .range(1..=u32::MAX),
-                )
-                .on_hover_text("Profile band width in pixels");
+                ui.spacing_mut().interact_size.y = crate::widget::form::body_spin_box_height(ui);
+                let caption = ui.label("Width:").id;
+                // silx's `QSpinBox` (tools/profile/editors.py:55-57, 66-67).
+                crate::widget::form::spin_box_by(
+                    ui,
+                    &mut width,
+                    &crate::widget::form::SpinSpec {
+                        range: 1..=1000,
+                        decimals: None,
+                        step: |v: u32, up| {
+                            if up {
+                                v.saturating_add(1)
+                            } else {
+                                v.saturating_sub(1)
+                            }
+                        },
+                        caption,
+                        tooltip: "Line width in pixels",
+                        up_label: "Increase value",
+                        down_label: "Decrease value",
+                    },
+                );
             });
             ui.horizontal(|ui| {
                 ui.label("Method:");
-                egui::ComboBox::from_id_salt("profile_method")
-                    .selected_text(match method {
-                        ProfileMethod::Mean => "Mean",
-                        ProfileMethod::Sum => "Sum",
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut method, ProfileMethod::Mean, "Mean");
-                        ui.selectable_value(&mut method, ProfileMethod::Sum, "Sum");
-                    });
+                // Not a combo box: egui holds one popup, so opening one here
+                // would close the menu.
+                ui.radio_value(&mut method, ProfileMethod::Mean, "Mean");
+                ui.radio_value(&mut method, ProfileMethod::Sum, "Sum");
             });
         });
         if width != self.line_width {
@@ -961,6 +971,55 @@ mod tests {
         h.get_by_label("Plot options").click();
         h.run();
         assert!(h.query_by_label("Width:").is_some());
+    }
+
+    /// The options are widget actions: choosing in one leaves the menu open,
+    /// and a plot action closes it.
+    #[test]
+    fn a_click_on_an_option_leaves_the_menu_open() {
+        use egui_kittest::kittest::Queryable;
+        let mut w = window();
+        let method = std::cell::Cell::new(ProfileMethod::Mean);
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            w.ui(ui);
+            method.set(w.method());
+        });
+        h.run();
+        h.get_by_label("Plot options").click();
+        h.run();
+        h.get_by_label("Sum").click();
+        h.run();
+        assert_eq!(method.get(), ProfileMethod::Sum);
+        assert!(h.query_by_label("Method:").is_some());
+        h.get_by_label("Pan with arrow keys").click();
+        h.run();
+        assert!(h.query_by_label("Method:").is_none());
+    }
+
+    /// silx's `QSpinBox` (editors.py:55-57): arrows step it within 1..1000, and
+    /// a click on one leaves the menu open.
+    #[test]
+    fn the_width_spin_box_steps_in_the_open_menu() {
+        use egui_kittest::kittest::Queryable;
+        let mut w = window();
+        w.set_line_width(999);
+        let width = std::cell::Cell::new(0);
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            w.ui(ui);
+            width.set(w.line_width());
+        });
+        h.run();
+        h.get_by_label("Plot options").click();
+        h.run();
+        for (button, expected) in [
+            ("Increase value", 1000),
+            ("Increase value", 1000),
+            ("Decrease value", 999),
+        ] {
+            h.get_by_label(button).click();
+            h.run();
+            assert_eq!(width.get(), expected, "{button}");
+        }
     }
 
     #[test]

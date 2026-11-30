@@ -109,6 +109,7 @@ fn rgba_images_stay_rgba_in_the_plain_and_line_modes() {
     assert_eq!(v.displayed_rgba().0, [[0, 255, 0, 255], [9, 8, 7, 6]]);
     // Vertical line at the middle: column 0 from A, column 1 from B.
     v.set_mode(CompareMode::HalfHalf);
+    v.center_lines();
     assert_eq!(v.displayed_rgba().0, [[255, 0, 0, 255], [9, 8, 7, 6]]);
     // Composite modes work on luminosity: grey-ish, never the raw colour.
     v.set_mode(CompareMode::RedBlueGray);

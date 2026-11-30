@@ -37,6 +37,7 @@ fn two_8x8(view: &mut CompareImages) {
     view.set_images((8, 8), &[0.2; 64], (8, 8), &[0.8; 64])
         .expect("equal-length image data");
     *view.colormap_mut() = Colormap::viridis(0.0, 1.0);
+    view.center_lines();
 }
 
 fn pixel(app: &App, x: f64, y: f64) -> egui::Pos2 {
@@ -155,6 +156,7 @@ fn image_a_alone_leaves_the_b_half_empty() {
     let a: Vec<f32> = (0..64).map(|i| 100.0 + i as f32).collect();
     let (app, mut harness) = harness_with(|v| {
         v.set_image1((8, 8), &a).unwrap();
+        v.set_vline_position(4);
     });
     let (pixels, ..) = app.borrow().displayed_rgba();
     assert_eq!(opaque(&pixels), 32);
@@ -226,6 +228,8 @@ fn one_image(first: bool, mode: CompareMode) -> (App, Harness<'static>) {
         } else {
             view.set_image2((8, 4), &data).expect("image B");
         }
+        view.set_vline_position(4);
+        view.set_hline_position(2);
     })
 }
 

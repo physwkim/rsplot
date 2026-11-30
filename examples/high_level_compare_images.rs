@@ -27,6 +27,7 @@ impl CompareApp {
         let mut cmp = CompareImages::new(rs, 0);
         cmp.set_images((WIDTH, HEIGHT), &data_a, (WIDTH, HEIGHT), &data_b)
             .expect("generated data matches dimensions");
+        cmp.center_lines();
         *cmp.colormap_mut() = Colormap::viridis(0.0, 1.0);
         cmp.set_graph_title("CompareImages — A vs B");
 
