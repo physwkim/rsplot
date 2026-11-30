@@ -1088,6 +1088,8 @@ pub struct PrintPreview {
     view_scale: f32,
     /// The file the page was last saved to (silx `printer.outputFileName()`).
     output_file: Option<std::path::PathBuf>,
+    /// The printer's colour mode, as the print dialog last gave it.
+    grayscale: bool,
     /// What the print dialog's "Options" were left at.
     print_options: PrintOptions,
     /// "Print" opened the print dialog, to print once it is accepted.
@@ -1279,6 +1281,7 @@ impl PrintPreview {
             hovered_handle: None,
             view_scale: fit_scale(DEFAULT_PAGE),
             output_file: None,
+            grayscale: false,
             print_options: PrintOptions::default(),
             print_after_setup: false,
             error: None,
@@ -1319,6 +1322,7 @@ impl PrintPreview {
         self.layout = setup.layout;
         self.layout.set_full_page();
         self.output_file = Some(setup.output);
+        self.grayscale = setup.grayscale;
         if let Some(keep) = setup.keep_ratio {
             for it in self.items.iter_mut().filter(|it| it.selected) {
                 it.keep_ratio = keep;
@@ -1517,7 +1521,14 @@ impl PrintPreview {
     /// filling it from the top left with its aspect ratio kept, as silx
     /// `_print` renders the scene.
     fn page_pdf(&self) -> Vec<u8> {
-        let (page, pw, ph) = self.compose();
+        let (mut page, pw, ph) = self.compose();
+        if self.grayscale {
+            for pixel in page.as_chunks_mut::<4>().0 {
+                let [r, g, b] = [0, 1, 2].map(|c| u16::from(pixel[c]));
+                // `qGray`.
+                pixel[..3].fill(((r * 11 + g * 16 + b * 5) / 32) as u8);
+            }
+        }
         let (w, h) = self.layout.points();
         let (w, h) = (f64::from(w), f64::from(h));
         let scale = (w / f64::from(pw)).min(h / f64::from(ph));
@@ -4439,6 +4450,45 @@ mod tests {
         let text = String::from_utf8_lossy(&pdf);
         assert!(text.contains("/MediaBox [0 0 595 842]"));
         assert!(text.contains("/Width 793 /Height 1122"));
+    }
+
+    /// `setupPrinter` gives a PDF printer the dialog's colour mode on "Print"
+    /// alone, and Qt writes a gray one's page in `qGray` levels.
+    #[test]
+    fn a_grayscale_printer_writes_the_page_in_qgray() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut h = setup_harness();
+        add_plot(h.state_mut(), [255, 0, 0, 255].repeat(4), 2, 2, "", "");
+        for accept in [false, true] {
+            h.get_by_label("Setup").click();
+            h.run();
+            if !accept {
+                h.get_by_label("Options >>").click();
+                h.run();
+                h.get_by_role_and_label(Role::Tab, "Options").click();
+                h.run();
+                h.get_by_label("Grayscale").click();
+                h.run();
+                h.get_by_label("Cancel").click();
+            } else {
+                dialog_print(&h).click();
+            }
+            h.run();
+            let pdf = String::from_utf8(h.state().page_pdf()).expect("an ASCII PDF");
+            let (_, stream) = pdf.split_once("stream\n").expect("the image");
+            let (hex, _) = stream.split_once('>').expect("its end");
+            let hex: Vec<u8> = hex.bytes().filter(u8::is_ascii_hexdigit).collect();
+            let [red, gray] = [b"FF0000", b"575757"].map(|c| hex.chunks(6).any(|p| p == c));
+            assert_eq!((red, gray), (!accept, accept), "accepted: {accept}");
+        }
+        let png = h.state().take_page_png().expect("encode the page");
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .expect("a PNG");
+        let mut page = vec![0; reader.output_buffer_size().expect("a size")];
+        reader.next_frame(&mut page).expect("its pixels");
+        assert!(page.chunks(4).any(|p| p == [255, 0, 0, 255]));
     }
 
     /// silx `_print` renders to the printer, whose format its choice sets:

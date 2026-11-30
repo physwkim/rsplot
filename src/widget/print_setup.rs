@@ -633,15 +633,24 @@ impl OutputCheck {
     }
 }
 
+/// A tab of the "Options" pane (qprintsettingsoutput.ui).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum OptionsTab {
+    Copies,
+    Options,
+}
+
 /// What the "Options" pane's widgets are left at. silx keeps one
-/// `QPrintDialog`, so they are there again at its next opening. None changes
-/// the file: a PDF `QPrinter` leaves copies and pages to the application, and
-/// silx `_print` renders its page once.
+/// `QPrintDialog`, so they are there again at its next opening. Only
+/// "Grayscale" changes the file: a PDF `QPrinter` leaves copies and pages to
+/// the application, and silx `_print` renders its page once.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct PrintOptions {
     shown: bool,
     /// The dialog has shown the pane, and so is as wide.
     widened: bool,
+    tab: OptionsTab,
+    grayscale: bool,
     copies: u32,
     collate: bool,
     reverse: bool,
@@ -655,6 +664,8 @@ impl Default for PrintOptions {
         Self {
             shown: false,
             widened: false,
+            tab: OptionsTab::Copies,
+            grayscale: false,
             copies: 1,
             collate: true,
             reverse: false,
@@ -665,31 +676,50 @@ impl Default for PrintOptions {
 }
 
 impl PrintOptions {
-    /// qprintsettingsoutput.ui's "Copies" tab.
     fn ui(&mut self, ui: &mut egui::Ui) {
-        let tab = ui.selectable_label(true, "Copies");
-        ui.ctx().accesskit_node_builder(tab.id, |node| {
-            node.set_role(egui::accesskit::Role::Tab);
-        });
-        form::group(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                let spacing = ui.spacing().item_spacing.x;
-                let range = (ui.available_width() - spacing) * RANGE_SHARE;
-                ui.allocate_ui_with_layout(
-                    vec2(range, 0.0),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.set_width(range);
-                        ui.label("Print range");
-                        form::group(ui, |ui| self.range_ui(ui));
-                    },
-                );
-                ui.vertical(|ui| {
-                    ui.label("Output Settings");
-                    form::group(ui, |ui| self.output_ui(ui));
+        ui.horizontal(|ui| {
+            for (tab, title) in [
+                (OptionsTab::Copies, "Copies"),
+                (OptionsTab::Options, "Options"),
+            ] {
+                let button = ui.selectable_value(&mut self.tab, tab, title);
+                ui.ctx().accesskit_node_builder(button.id, |node| {
+                    node.set_role(egui::accesskit::Role::Tab);
                 });
-            });
+            }
         });
+        // A `QTabWidget` is as high as its highest page.
+        let page = ui.id().with("print_setup_page");
+        let height = ui.data(|data| data.get_temp::<f32>(page));
+        let shown = form::group(ui, |ui| {
+            ui.set_min_height(height.unwrap_or(0.0));
+            match self.tab {
+                OptionsTab::Copies => two_groups(
+                    ui,
+                    RANGE_SHARE,
+                    ["Print range", "Output Settings"],
+                    |ui, side| match side {
+                        0 => self.range_ui(ui),
+                        _ => self.output_ui(ui),
+                    },
+                ),
+                OptionsTab::Options => two_groups(
+                    ui,
+                    0.5,
+                    ["Double Sided Printing", "Color Mode"],
+                    |ui, side| match side {
+                        0 => duplex_ui(ui),
+                        _ => {
+                            ui.radio_value(&mut self.grayscale, false, "Color");
+                            ui.radio_value(&mut self.grayscale, true, "Grayscale");
+                        }
+                    },
+                ),
+            }
+            ui.min_rect().height()
+        });
+        let shown = shown.inner;
+        ui.data_mut(|data| data.insert_temp(page, shown.max(height.unwrap_or(0.0))));
     }
 
     fn range_ui(&mut self, ui: &mut egui::Ui) {
@@ -738,6 +768,42 @@ impl PrintOptions {
     }
 }
 
+/// A tab's two titled groups, the first `share` of the width; `contents`
+/// fills group 0 and then group 1.
+fn two_groups(
+    ui: &mut egui::Ui,
+    share: f32,
+    [left, right]: [&str; 2],
+    mut contents: impl FnMut(&mut egui::Ui, usize),
+) {
+    ui.horizontal_top(|ui| {
+        let spacing = ui.spacing().item_spacing.x;
+        let width = (ui.available_width() - spacing) * share;
+        ui.allocate_ui_with_layout(
+            vec2(width, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(width);
+                ui.label(left);
+                form::group(ui, |ui| contents(ui, 0));
+            },
+        );
+        ui.vertical(|ui| {
+            ui.label(right);
+            form::group(ui, |ui| contents(ui, 1));
+        });
+    });
+}
+
+/// "Double Sided Printing": `selectPrinter` finds a PDF printer one-sided.
+fn duplex_ui(ui: &mut egui::Ui) {
+    let _ = ui.radio(true, "Off");
+    ui.fusion_enabled_ui(false, |ui| {
+        let _ = ui.radio(false, "Long side binding");
+        let _ = ui.radio(false, "Short side binding");
+    });
+}
+
 /// A `QSpinBox` from 1 to `max`.
 fn page_spin(ui: &mut egui::Ui, value: &mut u32, max: u32, caption: egui::Id) {
     qt_spin_box(ui, value, 1..=max, step_by_one, caption, "").labelled_by(caption);
@@ -749,6 +815,8 @@ pub(crate) struct PrinterSetup {
     pub output: PathBuf,
     /// The "Keep aspect" the selected items are to take, if it was changed.
     pub keep_ratio: Option<bool>,
+    /// "Color Mode" was left at "Grayscale".
+    pub grayscale: bool,
 }
 
 /// What is open over the print dialog.
@@ -882,6 +950,7 @@ impl PrintSetup {
                 layout: self.layout,
                 output: output_path(&self.output, &home_dir()),
                 keep_ratio: self.keep_ratio,
+                grayscale: self.options.grayscale,
             })),
             None if open => None,
             _ => Some(None),
@@ -1344,6 +1413,34 @@ mod tests {
         assert!(h.state().1.is_none(), "the print dialog stays");
     }
 
+    /// qprintsettingsoutput.ui's "Options" tab; `selectPrinter` leaves a PDF
+    /// printer no side to bind.
+    #[test]
+    fn the_options_tab_offers_colour_but_no_second_side() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut h = dialog(&temp("tabs"));
+        press(&mut h, "Options >>");
+        assert!(!shows(&h, "Grayscale"));
+        h.get_by_role_and_label(Role::Tab, "Options").click();
+        h.run();
+        assert!(!shows(&h, "Copies:"));
+        for label in ["Double Sided Printing", "Color Mode", "Color", "Grayscale"] {
+            assert!(shows(&h, label), "{label}");
+        }
+        for (label, disabled) in [
+            ("Off", false),
+            ("Long side binding", true),
+            ("Short side binding", true),
+        ] {
+            let node = h.get_by_role_and_label(Role::RadioButton, label);
+            assert_eq!(node.accesskit_node().is_disabled(), disabled, "{label}");
+        }
+        h.get_by_role_and_label(Role::Tab, "Copies").click();
+        h.run();
+        assert!(shows(&h, "Copies:"));
+    }
+
     /// qprintsettingsoutput.ui's connections, and `selectPrinter`: a PDF
     /// printer takes no page list.
     #[test]
@@ -1370,8 +1467,13 @@ mod tests {
 
     #[test]
     fn the_dialog_is_large_enough_for_its_widgets() {
-        for shown in [false, true] {
+        for (shown, tab) in [
+            (false, OptionsTab::Copies),
+            (true, OptionsTab::Copies),
+            (true, OptionsTab::Options),
+        ] {
             let mut setup = PrintSetup::new(a4(), None, None, PrintOptions::default());
+            setup.options.tab = tab;
             setup.options.shown = shown;
             setup.options.widened = shown;
             let size = setup.size();
