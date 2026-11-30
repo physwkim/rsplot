@@ -43,7 +43,9 @@ use crate::core::backend::ItemHandle;
 use crate::core::colormap::{Colormap, ColormapName};
 use crate::core::plot::PlotId;
 use crate::widget::dock::{DockFeatures, DockSide, dock_widget_with_features};
-use crate::widget::form::{IntValidator, LineEditSpec, SpinSpec, committed_line_edit, spin_box_by};
+use crate::widget::form::{
+    IntValidator, LineEditSpec, SpinSpec, committed_line_edit, reset_field, spin_box_by,
+};
 use crate::widget::fusion_slider::{self, FusionSlider};
 use crate::widget::high_level::Plot2D;
 use crate::widget::icons;
@@ -770,7 +772,7 @@ fn index_edit(ui: &mut egui::Ui, current: usize, last: usize) -> Option<usize> {
         bottom: 0,
         top: i32::try_from(last).unwrap_or(i32::MAX),
     };
-    let id = ui.make_persistent_id("frame_index");
+    let id = frame_index_field(ui, Some((current, last)));
     let (_, committed) = committed_line_edit(ui, id, &current.to_string(), &validator, spec);
     committed
         .and_then(|(_, index)| index)
@@ -790,8 +792,23 @@ fn empty_index_edit(ui: &mut egui::Ui) {
         bottom: -1,
         top: -1,
     };
-    let id = ui.make_persistent_id("frame_index");
+    let id = frame_index_field(ui, None);
     committed_line_edit(ui, id, "-1", &validator, spec);
+}
+
+/// The id of the index edit showing the frame and last index `shown`, `None`
+/// for an empty stack. When either changed since its last draw, the field takes
+/// the new text, focused or not: silx `FrameBrowser.setValue` and `setRange`
+/// call `setText` (FrameBrowser.py:172-221).
+fn frame_index_field(ui: &mut egui::Ui, shown: Option<(usize, usize)>) -> egui::Id {
+    let id = ui.make_persistent_id("frame_index");
+    let key = id.with("shown");
+    let before = ui.data(|d| d.get_temp::<Option<(usize, usize)>>(key));
+    if before.is_some_and(|before| before != shown) {
+        reset_field(ui.ctx(), id);
+    }
+    ui.data_mut(|d| d.insert_temp(key, shown));
+    id
 }
 
 fn navigation_toolbar_ui(
@@ -2712,6 +2729,35 @@ mod tests {
         h.run();
         assert_eq!(shown(&h, 0), "7");
         assert!(h.state().is_empty(), "{:?}", h.state());
+    }
+
+    /// A frame change from elsewhere replaces the edit's text, focused or not
+    /// (`FrameBrowser.setValue` calls `setText`, FrameBrowser.py:205-221), so
+    /// leaving the edit afterwards goes nowhere.
+    #[test]
+    fn a_frame_change_replaces_the_focused_index_text() {
+        use crate::widget::form::line_edit_keys::{focus, shown, type_into};
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 60.0))
+            .build_ui_state(
+                |ui, (current, actions): &mut (usize, Vec<NavAction>)| {
+                    let play = &mut PlayState::default();
+                    actions.extend(navigation_toolbar_ui(ui, *current, 5, play));
+                },
+                (1, Vec::new()),
+            );
+        h.run();
+        focus(&mut h, 0);
+        h.state_mut().0 = 3;
+        h.run();
+        assert_eq!(shown(&h, 0), "3");
+        type_into(&mut h, 0, "4");
+        h.state_mut().0 = 2;
+        h.run();
+        assert_eq!(shown(&h, 0), "2");
+        h.key_press(egui::Key::Tab);
+        h.run();
+        assert!(h.state().1.is_empty(), "{:?}", h.state().1);
     }
 
     /// silx `reset` leaves the browser at the range -1..-1 and the table an
