@@ -1334,13 +1334,15 @@ pub enum OverlayHit {
 
 /// The topmost marker or ROI handle under `cursor` among those the two
 /// conditions accept. silx ROI handles are markers, so both compete by
-/// stacking order, a marker winning a tie. ROI bodies, which silx cannot pick,
+/// stacking order, a marker winning a tie. A right-axis marker is placed by
+/// `right`, everything else by `left`. ROI bodies, which silx cannot pick,
 /// are not looked at: [`roi_grab_at`] finds one when this finds nothing.
 #[must_use]
 pub fn handle_at(
     markers: &[Marker],
     rois: &[ManagedRoi],
-    transform: &Transform,
+    left: &Transform,
+    right: &Transform,
     cursor: Pos2,
     marker: impl Fn(&Marker) -> bool,
     roi: impl Fn(&ManagedRoi) -> bool,
@@ -1348,13 +1350,20 @@ pub fn handle_at(
     let marker = markers
         .iter()
         .enumerate()
-        .filter(|(_, m)| marker(m) && m.pick(transform, cursor))
+        .filter(|(_, m)| {
+            let t = if m.y_axis == crate::YAxis::Right {
+                right
+            } else {
+                left
+            };
+            marker(m) && m.pick(t, cursor)
+        })
         .max_by(|a, b| a.1.seq.cmp_stack(b.1.seq));
     let handle = rois
         .iter()
         .enumerate()
         .filter(|(_, r)| r.visible && roi(r) && shows_handles(r))
-        .filter_map(|(i, r)| Some((i, r.seq, roi_handle_grab(r, transform, cursor)?)))
+        .filter_map(|(i, r)| Some((i, r.seq, roi_handle_grab(r, left, cursor)?)))
         .max_by(|a, b| a.1.cmp_stack(b.1));
     match (marker, handle) {
         (Some((_, m)), Some((i, seq, grab))) if seq.cmp_stack(m.seq).is_gt() => {

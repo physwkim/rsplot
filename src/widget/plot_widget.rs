@@ -1113,7 +1113,16 @@ impl<'a> PlotView<'a> {
             plot_response.marker_drag_started.is_some() || plot_response.roi_changed.is_some();
         let on_item = |p: Pos2| {
             grabbed
-                || interaction::marker_at(&plot.markers, &transform, p).is_some()
+                || interaction::handle_at(
+                    &plot.markers,
+                    &[],
+                    &transform,
+                    &plot.transform_y2(transform.area),
+                    p,
+                    |m| m.is_draggable,
+                    |_| false,
+                )
+                .is_some()
                 || interaction::roi_grab_at(&plot.rois, &transform, p, |r| {
                     r.editable || r.selectable
                 })
@@ -1695,6 +1704,7 @@ fn drag_owner(
                 &plot.markers,
                 &plot.rois,
                 view,
+                &plot.transform_y2(view.area),
                 press,
                 |m| m.is_draggable,
                 |r| r.editable,
@@ -2083,7 +2093,8 @@ fn apply_interaction(
         .and_then(|p| {
             // silx `_getMarkerAt`: draggable, else selectable, else any.
             let at = |marker: fn(&Marker) -> bool, roi: fn(&ManagedRoi) -> bool| {
-                interaction::handle_at(&plot.markers, &plot.rois, view, p, marker, roi)
+                let right = plot.transform_y2(view.area);
+                interaction::handle_at(&plot.markers, &plot.rois, view, &right, p, marker, roi)
             };
             let handle = at(|m| m.is_draggable, |r| r.editable)
                 .or_else(|| at(|m| m.is_selectable, |r| r.selectable))
@@ -2246,7 +2257,8 @@ fn apply_interaction(
             hover.and_then(|p| {
                 let at = |marker: fn(&Marker) -> bool, roi: fn(&ManagedRoi) -> bool| {
                     let roi = |r: &ManagedRoi| idle && roi(r);
-                    interaction::handle_at(&plot.markers, &plot.rois, view, p, marker, roi)
+                    let right = plot.transform_y2(view.area);
+                    interaction::handle_at(&plot.markers, &plot.rois, view, &right, p, marker, roi)
                 };
                 match at(|m| m.is_draggable, |r| r.editable) {
                     Some(OverlayHit::Marker(i)) => {
@@ -7319,6 +7331,22 @@ mod tests {
         assert!(frames.iter().all(|r| r.roi_make_current.is_none()));
         let frames = gesture(&mut plot, (3.0, 3.0), (3.0, 3.0));
         assert!(frames.iter().any(|r| r.roi_make_current == Some(0)));
+    }
+
+    #[test]
+    fn a_right_axis_marker_is_grabbed_where_it_is_drawn() {
+        // silx `pickItem` maps a marker through its own Y axis.
+        use crate::core::marker::Marker;
+        let mut plot = Plot::new(0);
+        plot.y2 = (0.0, 100.0);
+        plot.add_marker(
+            Marker::point(5.0, 70.0)
+                .with_y_axis(crate::YAxis::Right)
+                .with_draggable(true),
+        );
+        plot.marker_handles.push(7);
+        let frames = gesture(&mut plot, (5.0, 7.0), (6.0, 7.0));
+        assert!(frames.iter().any(|r| r.marker_drag_started == Some(7)));
     }
 
     #[test]
