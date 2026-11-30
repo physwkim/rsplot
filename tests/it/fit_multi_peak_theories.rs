@@ -4,6 +4,15 @@
 
 use rsplot::{Constraint, DEFAULT_FIT_SENSITIVITY, FitConstraintFlags, PeakModel, guess_fwhm};
 
+fn new_fit() -> rsplot::FitWidget {
+    let rs = egui_kittest::wgpu::create_render_state(
+        egui_kittest::wgpu::default_wgpu_setup(),
+        rsplot::egui_wgpu::RendererOptions::default(),
+    );
+    rsplot::install(&rs);
+    rsplot::FitWidget::new(&rs, 1)
+}
+
 /// Gaussians (10 @ 30, fwhm 8) + (14 @ 70, fwhm 10) on a 1.0 offset with a
 /// small ripple, sampled at 0..=100.
 fn two_peaks() -> (Vec<f64>, Vec<f64>) {
@@ -223,7 +232,7 @@ fn no_constraints_frees_the_split_gaussian_groups() {
 #[test]
 fn the_fit_widget_estimates_and_fits_two_groups_for_a_peak_theory() {
     let (x, y) = two_peaks();
-    let mut fit = rsplot::FitWidget::new(1);
+    let mut fit = new_fit();
     fit.set_data(&x, &y);
     for choice in [
         rsplot::FitModelChoice::Lorentz,

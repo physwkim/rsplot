@@ -35,10 +35,10 @@ pub enum Handle {
     Max,
 }
 
-/// Fraction of the (transformed) data span added as headroom on each end of the
-/// axis, so the handles can be dragged slightly past the data min/max — the
-/// padding is fixed (data-derived), so it does not jitter while dragging.
-const AXIS_PAD_FRAC: f64 = 0.05;
+/// Margin added on each end of the axis, as a fraction of the (transformed)
+/// span: silx `setDataMargins(0.125, 0.125, ..)` (ColormapDialog.py:518). It is
+/// also how far one drag reaches past the outermost value.
+const AXIS_PAD_FRAC: f64 = 0.125;
 /// Gradient-strip thickness in points (matches silx `_ColorScale`, 25 px).
 const BAR_THICKNESS: f32 = 25.0;
 /// Minimum cross-axis room reserved on the right for value labels, in points.
@@ -58,10 +58,20 @@ const V_INSET: f32 = 6.0;
 
 // ── Pure mapping / hit-test / clamp helpers ─────────────────────────────────
 
+/// The scale of the bar's value axis under `norm`: silx's histogram plot is
+/// logarithmic under log normalization and linear otherwise
+/// (`_updateDisplayMode`, ColormapDialog.py:800-809).
+fn axis_scale(norm: Normalization) -> Normalization {
+    match norm {
+        Normalization::Log => Normalization::Log,
+        _ => Normalization::Linear,
+    }
+}
+
 /// The bar's value axis `(lo, hi)` for a `data_range` under `norm`: the data
-/// range, sanitized (swapped if reversed, expanded if degenerate, floored
-/// positive for log) and padded by `AXIS_PAD_FRAC` of the transformed span on
-/// each end for drag headroom.
+/// range, sanitized (swapped if reversed, floored positive for log, widened by
+/// a tenth of the value when empty) and padded by an eighth of its span on the
+/// axis (in decades under log) at each end.
 pub fn axis_range(data_range: (f64, f64), norm: Normalization) -> (f64, f64) {
     let (mut lo, mut hi) = data_range;
     if hi < lo {
@@ -70,27 +80,27 @@ pub fn axis_range(data_range: (f64, f64), norm: Normalization) -> (f64, f64) {
     // Log requires strictly-positive bounds before transforming.
     if norm == Normalization::Log {
         if hi <= 0.0 || !hi.is_finite() {
-            return (1.0, 10.0);
-        }
-        if lo <= 0.0 || !lo.is_finite() {
+            // silx's limits for a plot with nothing to show.
+            (lo, hi) = (1.0, 100.0);
+        } else if lo <= 0.0 || !lo.is_finite() {
             lo = hi * 1e-6;
         }
     }
-    let tl = norm.transform(lo);
-    let th = norm.transform(hi);
+    // silx `checkAxisLimits` (panzoom.py:48-72), ahead of the margins.
+    if lo == hi {
+        let half = if lo == 0.0 { 0.1 } else { 0.1 * lo.abs() };
+        (lo, hi) = (lo - half, hi + half);
+    }
+    let scale = axis_scale(norm);
+    let tl = scale.transform(lo);
+    let th = scale.transform(hi);
     if !tl.is_finite() || !th.is_finite() {
         return (lo, if hi > lo { hi } else { lo + 1.0 });
     }
-    let span = th - tl;
-    let pad = if span > 0.0 {
-        span * AXIS_PAD_FRAC
-    } else {
-        // Degenerate (all-equal) data: open a small symmetric window.
-        if tl.abs() > 0.0 { tl.abs() * 0.5 } else { 0.5 }
-    };
+    let pad = (th - tl) * AXIS_PAD_FRAC;
     (
-        norm.inverse_transform(tl - pad),
-        norm.inverse_transform(th + pad),
+        scale.inverse_transform(tl - pad),
+        scale.inverse_transform(th + pad),
     )
 }
 
@@ -104,44 +114,40 @@ fn axis_span(data_range: (f64, f64), levels: [f64; 2], norm: Normalization) -> (
     if norm == Normalization::Log && lo <= 0.0 && hi > 0.0 {
         lo = hi * 1e-6;
     }
-    let shown = |v: &f64| {
-        v.is_finite()
-            && match norm {
-                Normalization::Log => *v > 0.0,
-                Normalization::Sqrt => *v >= 0.0,
-                _ => true,
-            }
-    };
+    let shown = |v: &f64| v.is_finite() && (norm != Normalization::Log || *v > 0.0);
     for v in levels.into_iter().filter(shown) {
         (lo, hi) = (lo.min(v), hi.max(v));
     }
     (lo, hi)
 }
 
-/// Map a data value to its `[0, 1]` fraction along the axis `[lo, hi]` under
-/// `norm` (0 at `lo`/bottom, 1 at `hi`/top), clamped. Returns 0 for a degenerate
+/// Map a data value to its `[0, 1]` fraction along the axis `[lo, hi]` (0 at
+/// `lo`/bottom, 1 at `hi`/top; logarithmic under [`Normalization::Log`], linear
+/// otherwise), clamped. Returns 0 for a degenerate
 /// axis. Non-finite transforms (e.g. log of a non-positive value) clamp to the
 /// near end.
 pub fn value_to_frac(v: f64, lo: f64, hi: f64, norm: Normalization) -> f64 {
-    let tl = norm.transform(lo);
-    let th = norm.transform(hi);
+    let scale = axis_scale(norm);
+    let tl = scale.transform(lo);
+    let th = scale.transform(hi);
     if !tl.is_finite() || !th.is_finite() || th <= tl {
         return 0.0;
     }
-    let tv = norm.transform(v);
+    let tv = scale.transform(v);
     ((tv - tl) / (th - tl)).clamp(0.0, 1.0)
 }
 
 /// Inverse of [`value_to_frac`]: map a `[0, 1]` fraction back to a data value on
 /// the axis `[lo, hi]` under `norm`. Returns `lo` for a degenerate axis.
 pub fn frac_to_value(frac: f64, lo: f64, hi: f64, norm: Normalization) -> f64 {
-    let tl = norm.transform(lo);
-    let th = norm.transform(hi);
+    let scale = axis_scale(norm);
+    let tl = scale.transform(lo);
+    let th = scale.transform(hi);
     if !tl.is_finite() || !th.is_finite() || th <= tl {
         return lo;
     }
     let t = tl + frac.clamp(0.0, 1.0) * (th - tl);
-    norm.inverse_transform(t)
+    scale.inverse_transform(t)
 }
 
 /// Index of the first histogram bin drawn under `norm`, `None` when no bin is:
@@ -663,11 +669,33 @@ mod tests {
     // ── axis_range ──────────────────────────────────────────────────────
 
     #[test]
-    fn axis_range_pads_linear_span_symmetrically() {
-        let (lo, hi) = axis_range((0.0, 100.0), Normalization::Linear);
-        // 5% of 100 padded on each end.
-        assert!((lo - (-5.0)).abs() < 1e-9, "{lo}");
-        assert!((hi - 105.0).abs() < 1e-9, "{hi}");
+    fn axis_range_pads_the_span_as_silx_data_margins() {
+        // Limits read off silx's ColormapDialog histogram plot.
+        let n = Normalization::Linear;
+        let log = Normalization::Log;
+        for (range, norm, want) in [
+            ((2.0, 8.0), n, (1.25, 8.75)),
+            ((5.0, 5.0), n, (4.375, 5.625)),
+            ((-5.0, -5.0), n, (-5.625, -4.375)),
+            ((0.0, 0.0), n, (-0.125, 0.125)),
+            ((10.0, 100.0), log, (7.498942093324558, 133.3521432163324)),
+        ] {
+            let (lo, hi) = axis_range(range, norm);
+            assert!(
+                (lo - want.0).abs() < 1e-9 && (hi - want.1).abs() < 1e-9,
+                "{range:?} {norm:?}: ({lo}, {hi}) vs {want:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn axis_range_degenerate_log_widens_before_the_margins() {
+        // silx `checkAxisLimits`: (0.9 v, 1.1 v), then 0.125 of that in log10.
+        let (lo, hi) = axis_range((5.0, 5.0), Normalization::Log);
+        let (a, b) = (4.5_f64.log10(), 5.5_f64.log10());
+        let pad = 0.125 * (b - a);
+        assert!((lo.log10() - (a - pad)).abs() < 1e-12, "{lo}");
+        assert!((hi.log10() - (b + pad)).abs() < 1e-12, "{hi}");
     }
 
     #[test]
@@ -675,12 +703,6 @@ mod tests {
         let (lo, hi) = axis_range((10.0, 2.0), Normalization::Linear);
         assert!(lo < hi);
         assert!(lo < 2.0 && hi > 10.0);
-    }
-
-    #[test]
-    fn axis_range_degenerate_opens_a_window() {
-        let (lo, hi) = axis_range((7.0, 7.0), Normalization::Linear);
-        assert!(lo < 7.0 && hi > 7.0, "({lo}, {hi})");
     }
 
     #[test]
@@ -693,7 +715,21 @@ mod tests {
     #[test]
     fn axis_range_log_all_nonpositive_falls_back() {
         let (lo, hi) = axis_range((-5.0, -1.0), Normalization::Log);
-        assert_eq!((lo, hi), (1.0, 10.0));
+        // silx's default limits 1..100, padded.
+        assert!((lo - 10f64.powf(-0.25)).abs() < 1e-12, "{lo}");
+        assert!((hi - 10f64.powf(2.25)).abs() < 1e-9, "{hi}");
+    }
+
+    #[test]
+    fn the_axis_is_logarithmic_only_under_log() {
+        use Normalization::{Arcsinh, Gamma, Sqrt};
+        for norm in [Sqrt, Arcsinh, Gamma] {
+            assert_eq!(axis_range((2.0, 8.0), norm), (1.25, 8.75), "{norm:?}");
+            assert_eq!(value_to_frac(5.0, 0.0, 10.0, norm), 0.5, "{norm:?}");
+            assert_eq!(frac_to_value(0.25, -2.0, 6.0, norm), 0.0, "{norm:?}");
+        }
+        // A linear axis has a place for a negative level under sqrt too.
+        assert_eq!(axis_span((0.0, 10.0), [-4.0, 8.0], Sqrt), (-4.0, 10.0));
     }
 
     // ── value_to_frac / frac_to_value ───────────────────────────────────
@@ -864,9 +900,9 @@ mod tests {
 
     #[test]
     fn the_axis_covers_levels_outside_the_data_so_both_handles_can_be_grabbed() {
-        // Data 0..10, levels 20..30: the axis is 0..30 padded by 1.5, so Min
+        // Data 0..10, levels 20..30: the axis is 0..30 padded by 3.75, so Min
         // sits at 20 and Max at 30, apart.
-        let y_of = |v: f64| 220.0 - 200.0 * ((v + 1.5) / 33.0) as f32;
+        let y_of = |v: f64| 220.0 - 200.0 * ((v + 3.75) / 37.5) as f32;
         let (vmin, vmax) = drag_levels((20.0, 30.0), y_of(20.0), &[200.0, y_of(5.0)]);
         assert!((vmin - 5.0).abs() < 1e-4, "{vmin}");
         assert_eq!(vmax, 30.0);
@@ -876,8 +912,8 @@ mod tests {
     fn the_axis_holds_while_a_handle_is_dragged() {
         // Held past the top, Max stays at the grabbed axis's end; an axis
         // following the level would creep outward frame after frame.
-        let (_, vmax) = drag_levels((0.0, 10.0), 220.0 - 200.0 * (10.5 / 11.0), &[10.0; 5]);
-        assert!((vmax - 10.5).abs() < 1e-9, "{vmax}");
+        let (_, vmax) = drag_levels((0.0, 10.0), 220.0 - 200.0 * (11.25 / 12.5), &[10.0; 5]);
+        assert!((vmax - 11.25).abs() < 1e-9, "{vmax}");
     }
 
     // ── widget plumbing ─────────────────────────────────────────────────
@@ -1034,7 +1070,8 @@ mod tests {
         use egui::{Event, PointerButton};
         let ctx = egui::Context::default();
         let gutter = Rect::from_min_max(pos2(10.0, 10.0), pos2(70.0, 230.0));
-        let from = pos2(40.0, 170.0);
+        // 0.25 on the axis -0.125..1.125.
+        let from = pos2(40.0, 160.0);
         let to = pos2(40.0, 120.0);
         let mut last = None;
         let frames = [
@@ -1045,7 +1082,7 @@ mod tests {
                 pressed: true,
                 modifiers: Default::default(),
             }],
-            vec![Event::PointerMoved(pos2(40.0, 150.0))],
+            vec![Event::PointerMoved(pos2(40.0, 140.0))],
             vec![Event::PointerMoved(to)],
         ];
         for events in frames {

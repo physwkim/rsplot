@@ -1,3 +1,5 @@
+use egui_wgpu::RenderState;
+
 use crate::core::background::{
     Background, BackgroundAlgorithm, BackgroundConfig, BackgroundParams,
 };
@@ -12,7 +14,7 @@ use crate::widget::background_widget::make_modal;
 use crate::widget::form::{self, DoubleValidator, LineEditSpec, committed_line_edit};
 use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
-use crate::widget::print_dialog::escape_rejects;
+use crate::widget::print_dialog::{enter_presses_default, escape_rejects};
 use crate::widget::qt_font_metrics;
 use crate::widget::stats_widget::python_repr_float;
 use std::collections::HashMap;
@@ -378,7 +380,8 @@ pub(crate) fn step_by_two<T: egui::emath::Numeric>(value: T, up: bool) -> T {
 }
 
 /// A `QSpinBox` over `range` as Fusion sizes it (`form::spin_box_width` over
-/// the range's end texts), captioned by the label `caption` was drawn for.
+/// the range's end texts), captioned by the label `caption` was drawn for and
+/// stepped by its arrows and the wheel.
 pub(crate) fn qt_spin_box<T: egui::emath::Numeric>(
     ui: &mut egui::Ui,
     value: &mut T,
@@ -390,11 +393,11 @@ pub(crate) fn qt_spin_box<T: egui::emath::Numeric>(
     let font = egui::TextStyle::Body.resolve(ui.style());
     let text = |v: T| format!("{}", v.to_f64());
     let width = form::spin_box_width(ui.ctx(), &font, &text(*range.start()), &text(*range.end()));
-    form::spin_box_by_width(
+    let mut spin = form::spin_box_by_width(
         ui,
         value,
         &form::SpinSpec {
-            range,
+            range: range.clone(),
             decimals: None,
             step,
             caption,
@@ -403,7 +406,57 @@ pub(crate) fn qt_spin_box<T: egui::emath::Numeric>(
             down_label: "Decrease value",
         },
         width,
-    )
+    );
+    if ui.is_enabled() && spin.contains_pointer() {
+        let before = value.to_f64();
+        let steps = take_wheel_steps(ui, caption);
+        for _ in 0..steps.unsigned_abs() {
+            let to = step(*value, steps > 0).to_f64();
+            *value = T::from_f64(to.clamp(range.start().to_f64(), range.end().to_f64()));
+        }
+        if value.to_f64() != before {
+            spin.mark_changed();
+        }
+    }
+    spin
+}
+
+/// The steps this pass's wheel events ask of the spin box `caption` names
+/// (`QAbstractSpinBox::wheelEvent`): one per notch, ten with Ctrl, what is left
+/// of a notch kept for the next event. The scroll is spent on the box.
+fn take_wheel_steps(ui: &mut egui::Ui, caption: egui::Id) -> i32 {
+    /// `QWheelEvent::angleDelta` of one notch.
+    const NOTCH: f32 = 120.0;
+    let points_per_line = ui.ctx().options(|o| o.input_options.line_scroll_speed);
+    let id = caption.with("wheel_remainder");
+    let mut rest: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+    let steps = ui.input_mut(|i| {
+        i.smooth_scroll_delta = egui::Vec2::ZERO;
+        let mut steps = 0;
+        // Raw events: egui spreads its own scroll over later passes.
+        for event in &i.events {
+            let egui::Event::MouseWheel {
+                unit,
+                delta,
+                modifiers,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            rest += delta.y
+                * match unit {
+                    egui::MouseWheelUnit::Point => NOTCH / points_per_line,
+                    egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => NOTCH,
+                };
+            let notches = (rest / NOTCH) as i32;
+            rest -= notches as f32 * NOTCH;
+            steps += notches * if modifiers.command { 10 } else { 1 };
+        }
+        steps
+    });
+    ui.data_mut(|d| d.insert_temp(id, rest));
+    steps
 }
 
 /// The texts of the `FitConfig` dialog's float entries.
@@ -1894,10 +1947,14 @@ pub struct FitWidget {
     events: Vec<FitWidgetEvent>,
 }
 
+/// Plot id of the background preview: `plot_id` with a bit no caller's id sets.
+const BACKGROUND_PLOT_ID_BIT: PlotId = 1 << 60;
+
 impl FitWidget {
-    /// Create a new FitWidget. It draws no plot: the fit result is shown on
-    /// the plot that owns it as the `Fit <legend>` curve (silx `FitAction`).
-    pub fn new(plot_id: PlotId) -> Self {
+    /// Create a new FitWidget. The fit result is shown on the plot that owns it
+    /// as the `Fit <legend>` curve (silx `FitAction`); `render_state` and
+    /// `plot_id` serve the preview plot of the background dialog.
+    pub fn new(render_state: &RenderState, plot_id: PlotId) -> Self {
         Self {
             win: crate::widget::detached::DetachedWindow::new(
                 egui::Id::new(plot_id).with("fit_widget"),
@@ -1914,7 +1971,10 @@ impl FitWidget {
             iterative_result: None,
             fit_range: None,
             background: Background::None,
-            background_dialog: Default::default(),
+            background_dialog: crate::widget::background_widget::BackgroundDialog::new(
+                render_state,
+                plot_id | BACKGROUND_PLOT_ID_BIT,
+            ),
             config_dialog: None,
             status: "Ready",
             chisq: None,
@@ -2606,10 +2666,10 @@ impl FitWidget {
             .collapsible(false)
             .show(ctx, |ui| {
                 crate::widget::palette::qwidget_defaults(ui);
-                let escaped = escape_rejects(ui);
+                let key = escape_rejects(ui) || enter_presses_default(ui);
                 ui.label(text);
-                // `QMessageBox`: with one button, Escape presses it.
-                if ui.button("OK").clicked() || escaped {
+                // `QMessageBox`: its one button is both default and escape.
+                if ui.button("OK").clicked() || key {
                     self.message = None;
                 }
             });
@@ -2871,6 +2931,15 @@ mod tests {
     use super::*;
     use crate::core::fitting::{IterativeFit, LeastSqResult, PeakModel};
 
+    fn new_fit(plot_id: PlotId) -> FitWidget {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        FitWidget::new(&rs, plot_id)
+    }
+
     fn row_harness(add: impl FnMut(&mut egui::Ui) + 'static) -> egui_kittest::Harness<'static> {
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(500.0, 200.0))
@@ -2946,7 +3015,7 @@ mod tests {
     #[test]
     fn ui_draws_the_fit_content_without_window_chrome() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         fit.borrow_mut().set_title("Fitting curve");
         let host = fit.clone();
@@ -2975,7 +3044,7 @@ mod tests {
     #[test]
     fn hosted_content_keeps_the_silx_layout_margin() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -2997,7 +3066,7 @@ mod tests {
     #[test]
     fn parameter_table_uses_the_silx_column_and_header_sizes() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -3030,7 +3099,7 @@ mod tests {
     #[test]
     fn parameter_table_origin_follows_the_tab_widget_frame() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -3058,7 +3127,7 @@ mod tests {
     #[test]
     fn row_numbers_start_2px_into_the_row_header() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -3085,7 +3154,7 @@ mod tests {
     #[test]
     fn row_numbers_stay_put_when_the_table_scrolls_sideways() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -3169,7 +3238,7 @@ mod tests {
     #[test]
     fn header_labels_are_centred_in_their_sections() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -3222,7 +3291,7 @@ mod tests {
             (moment / ink) as f32
         }
         for ppp in [1.0_f32, 2.0] {
-            let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+            let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
             fit.borrow_mut().set_open(true);
             let host = fit.clone();
             let mut h = egui_kittest::Harness::builder()
@@ -3293,7 +3362,7 @@ mod tests {
     #[test]
     fn constraint_combo_fills_the_cells_visual_rect() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -3321,7 +3390,7 @@ mod tests {
     #[test]
     fn a_disabled_fit_button_is_drawn_at_full_opacity() {
         use egui_kittest::kittest::{NodeT, Queryable};
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -3357,7 +3426,7 @@ mod tests {
     #[test]
     fn config_row_columns_are_six_pixels_apart() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -3394,7 +3463,7 @@ mod tests {
     #[test]
     fn config_combos_are_as_wide_as_the_widest_item() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let widest = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
@@ -3464,7 +3533,7 @@ mod tests {
     #[test]
     fn the_pane_bottom_is_outline_then_shadow_under_the_table_frame() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -3494,7 +3563,7 @@ mod tests {
     #[test]
     fn value_columns_follow_the_constraints_column_at_silx_offsets() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -3567,7 +3636,7 @@ mod tests {
     #[test]
     fn the_parameter_table_grid_is_fusions_grid_line_colour() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -3617,7 +3686,7 @@ mod tests {
     #[test]
     fn function_and_background_rows_are_31px_apart() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(429.0, 393.0))
@@ -3637,7 +3706,7 @@ mod tests {
     #[test]
     fn status_row_and_buttons_sit_where_silx_puts_them() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(429.0, 393.0))
@@ -4286,6 +4355,86 @@ mod tests {
         assert_eq!(h.state().background_config.strip_threshold_factor, 1.0);
     }
 
+    /// `QAbstractSpinBox::wheelEvent` (qabstractspinbox.cpp:1098-1120): one
+    /// step per 120 eighths of a degree with the rest kept, ten with Ctrl, none
+    /// while disabled, and the event stops at the box.
+    #[test]
+    fn the_wheel_steps_a_spin_box() {
+        use egui_kittest::kittest::Queryable;
+        struct State {
+            value: i32,
+            enabled: bool,
+            offset: f32,
+        }
+        let state = State {
+            value: 50,
+            enabled: true,
+            offset: 0.0,
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(300.0, 100.0))
+            .build_ui_state(
+                |ui, s: &mut State| {
+                    let scroll = egui::ScrollArea::vertical().show(ui, |ui| {
+                        let caption = ui.label("Box").id;
+                        ui.add_enabled_ui(s.enabled, |ui| {
+                            qt_spin_box(ui, &mut s.value, 0..=75, step_by_two, caption, "");
+                        });
+                        ui.add_space(500.0);
+                    });
+                    s.offset = scroll.state.offset.y;
+                },
+                state,
+            );
+        h.run();
+        let at = h
+            .get_by_role_and_label(egui::accesskit::Role::SpinButton, "Box")
+            .rect()
+            .center();
+        h.hover_at(at);
+        let mut wheel = |unit, y, modifiers| {
+            h.event(egui::Event::MouseWheel {
+                unit,
+                phase: egui::TouchPhase::Move,
+                delta: egui::vec2(0.0, y),
+                modifiers,
+            });
+            h.run();
+            (h.state().value, h.state().offset)
+        };
+        let line = egui::MouseWheelUnit::Line;
+        let none = egui::Modifiers::NONE;
+        assert_eq!(wheel(line, -1.0, none), (48, 0.0));
+        assert_eq!(wheel(line, 0.5, none), (48, 0.0));
+        assert_eq!(wheel(line, 0.5, none), (50, 0.0));
+        assert_eq!(wheel(line, 2.0, none), (54, 0.0));
+        assert_eq!(wheel(line, 1.0, egui::Modifiers::COMMAND), (74, 0.0));
+        assert_eq!(wheel(line, 1.0, none), (75, 0.0));
+        let per_line = h.ctx.options(|o| o.input_options.line_scroll_speed);
+        let mut wheel = |y| {
+            h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                phase: egui::TouchPhase::Move,
+                delta: egui::vec2(0.0, y),
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run();
+            h.state().value
+        };
+        assert_eq!(wheel(-per_line), 73);
+        h.state_mut().enabled = false;
+        h.run();
+        h.event(egui::Event::MouseWheel {
+            unit: line,
+            phase: egui::TouchPhase::Move,
+            delta: egui::vec2(0.0, -1.0),
+            modifiers: none,
+        });
+        h.run();
+        assert_eq!(h.state().value, 73);
+        assert!(h.state().offset > 0.0, "a disabled box passes the wheel on");
+    }
+
     /// The dialogs' `QSpinBox`es are `QSpinBox::sizeHint` wide.
     #[test]
     fn dialog_spin_boxes_follow_the_qt_spin_box_rules() {
@@ -4525,7 +4674,7 @@ mod tests {
     /// FitConfigWidget grid plus the 11 px margins, 430 x 393 measured.
     #[test]
     fn the_fit_window_opens_at_the_silx_layout_size() {
-        assert_eq!(FitWidget::new(1).win.size(), egui::vec2(430.0, 393.0));
+        assert_eq!(new_fit(1).win.size(), egui::vec2(430.0, 393.0));
     }
 
     /// silx `ParametersTab` column headers and tooltips.
@@ -4756,10 +4905,7 @@ mod tests {
             ]
         );
         assert_eq!(FitModelChoice::ALL[0], FitModelChoice::Gaussians);
-        assert_eq!(
-            FitWidget::new(0).selected_choice(),
-            FitModelChoice::Gaussians
-        );
+        assert_eq!(new_fit(0).selected_choice(), FitModelChoice::Gaussians);
     }
 
     #[test]
@@ -4882,7 +5028,7 @@ mod tests {
     /// code is unchanged.
     #[test]
     fn add_clones_a_peak_group_with_the_next_number() {
-        let mut fit = FitWidget::new(1);
+        let mut fit = new_fit(1);
         let x: Vec<f64> = (0..50).map(f64::from).collect();
         fit.set_data(&x, &x);
         fit.set_selected_choice(FitModelChoice::Gaussians);
@@ -4922,7 +5068,7 @@ mod tests {
                     + 6.0 * (-((x - 140.0) / 8.0).powi(2) / 2.0).exp()
             })
             .collect();
-        let mut fit = FitWidget::new(1);
+        let mut fit = new_fit(1);
         fit.set_data(&x, &y);
         fit.set_selected_choice(FitModelChoice::Gaussians);
         fit.estimate();
@@ -4946,7 +5092,7 @@ mod tests {
             .iter()
             .map(|&x| 10.123456789 * (-((x - 50.3) / 8.7).powi(2) / 2.0).exp() + 1.0)
             .collect();
-        let mut fit = FitWidget::new(1);
+        let mut fit = new_fit(1);
         fit.set_data(&x, &y);
         fit.set_selected_choice(FitModelChoice::Gaussians);
         fit.estimate();
@@ -4963,7 +5109,7 @@ mod tests {
             .iter()
             .map(|&x| 10.0 * (-((x - 50.0) / 8.0).powi(2) / 2.0).exp() + 0.01 * (x * 7.0).sin())
             .collect();
-        let mut fit = FitWidget::new(1);
+        let mut fit = new_fit(1);
         fit.set_data(&x, &y);
         fit.set_selected_choice(FitModelChoice::Gaussians);
         fit
@@ -5023,7 +5169,7 @@ mod tests {
                     + noise
             })
             .collect();
-        let mut widget = FitWidget::new(1);
+        let mut widget = new_fit(1);
         widget.set_data(&x, &y);
         let fit = std::rc::Rc::new(std::cell::RefCell::new(widget));
         let host = fit.clone();
@@ -5290,7 +5436,7 @@ mod tests {
             .iter()
             .map(|&x| 10.0 * (-((x - 50.0) / 8.0).powi(2) / 2.0).exp())
             .collect();
-        let mut fit = FitWidget::new(1);
+        let mut fit = new_fit(1);
         fit.set_selected_choice(FitModelChoice::Gaussians);
         fit.estimate();
         fit.start_fit();
@@ -5335,6 +5481,28 @@ mod tests {
         h.key_press(egui::Key::Escape);
         h.run();
         assert!(!h.state().config_dialog_is_open() && h.state().message.is_none());
+    }
+
+    /// Enter presses a `QMessageBox`'s only button; silx's `FitConfig` ignores
+    /// it (FitConfig.py:146-153).
+    #[test]
+    fn enter_closes_the_message_box_but_not_the_config_dialog() {
+        for message in [false, true] {
+            let mut fit = gaussian_fit_widget();
+            if message {
+                fit.message = Some(("Fit Error", "Error on Fit: x".to_owned()));
+            } else {
+                fit.open_config_dialog(ConfigTab::Constraints);
+            }
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(900.0, 700.0))
+                .build_ui_state(|ui, w: &mut FitWidget| w.ui(ui), fit);
+            h.run();
+            h.key_press(egui::Key::Enter);
+            h.run();
+            assert!(h.state().message.is_none(), "message {message}");
+            assert_eq!(h.state().config_dialog_is_open(), !message);
+        }
     }
 
     /// silx runs the `FitConfig` dialog and the message boxes with `exec()`
@@ -5422,7 +5590,7 @@ mod tests {
                     + 6.0 * (-((x - 140.0) / 8.0).powi(2) / 2.0).exp()
             })
             .collect();
-        let mut fit = FitWidget::new(1);
+        let mut fit = new_fit(1);
         fit.set_data(&x, &y);
         fit.set_fit_background(Background::Constant);
         fit.set_constraint_flags(FitConstraintFlags {
@@ -5520,7 +5688,7 @@ mod tests {
     #[test]
     fn estimate_with_no_peak_and_no_forced_peak_leaves_an_empty_table() {
         for choice in [FitModelChoice::Gaussians, FitModelChoice::Hypermet] {
-            let mut fit = FitWidget::new(1);
+            let mut fit = new_fit(1);
             let x: Vec<f64> = (0..100).map(f64::from).collect();
             fit.set_data(&x, &[3.0; 100]);
             fit.set_selected_choice(choice);
@@ -5540,7 +5708,7 @@ mod tests {
     /// quick `leastsq` refine raises LinAlgError "Singular matrix".
     #[test]
     fn estimate_on_flat_data_reports_the_singular_matrix() {
-        let mut fit = FitWidget::new(1);
+        let mut fit = new_fit(1);
         let x: Vec<f64> = (0..100).map(f64::from).collect();
         fit.set_data(&x, &[3.0; 100]);
         fit.set_selected_choice(FitModelChoice::Gaussians);
@@ -5571,7 +5739,7 @@ mod tests {
             .iter()
             .map(|&x| 10.0 * (-((x - 50.0) / 8.0).powi(2) / 2.0).exp() + 0.01 * (x * 7.0).sin())
             .collect();
-        let mut fit = FitWidget::new(1);
+        let mut fit = new_fit(1);
         fit.set_data(&x, &y);
         fit.set_selected_choice(FitModelChoice::Gaussians);
         fit.estimate();
@@ -5593,7 +5761,7 @@ mod tests {
     /// Before any estimate the table holds one peak of zeros; ADD makes two.
     #[test]
     fn add_before_any_estimate_adds_a_zero_group() {
-        let mut fit = FitWidget::new(1);
+        let mut fit = new_fit(1);
         let x: Vec<f64> = (0..50).map(f64::from).collect();
         fit.set_data(&x, &x);
         fit.set_selected_choice(FitModelChoice::Gaussians);
@@ -5606,7 +5774,7 @@ mod tests {
     /// group to clone: its fit function cannot take more parameters.
     #[test]
     fn add_is_rejected_for_single_group_models() {
-        let mut fit = FitWidget::new(1);
+        let mut fit = new_fit(1);
         let x: Vec<f64> = (0..50).map(f64::from).collect();
         fit.set_data(&x, &x);
         fit.set_selected_choice(FitModelChoice::Polynomial2);
@@ -5942,7 +6110,7 @@ mod tests {
     #[test]
     fn the_message_box_text_is_not_selectable() {
         use egui_kittest::kittest::Queryable;
-        let mut widget = FitWidget::new(1);
+        let mut widget = new_fit(1);
         widget.set_open(true);
         widget.message = Some(("Estimate Error", "boom".to_owned()));
         let mut h = egui_kittest::Harness::builder()

@@ -1,10 +1,15 @@
 //! Strip/SNIP background configuration (silx `gui/fit/BackgroundWidget.py`).
 
+use egui_wgpu::RenderState;
+
 use crate::core::background::{
     BackgroundAlgorithm, BackgroundCurves, BackgroundParams, compute_backgrounds,
 };
+use crate::core::plot::PlotId;
+use crate::core::transform::YAxis;
 use crate::widget::fit_widget::{qt_spin_box, step_by_one, step_by_two};
 use crate::widget::form::{IntValidator, LineEditSpec, committed_line_edit};
+use crate::widget::high_level::PlotWidget;
 use crate::widget::palette::FusionEnabled;
 use crate::widget::print_dialog::escape_rejects;
 
@@ -13,35 +18,10 @@ const SNIP_WIDTH_RANGE: (usize, usize) = (0, 300);
 /// silx sets only the minimum; 99 is `QSpinBox`'s default maximum.
 const SMOOTHING_WIDTH_RANGE: (usize, usize) = (3, 99);
 const ANCHOR_MAX: u32 = 16384 * 4;
-
-/// A `QSpinBox` of the panel: [`qt_spin_box`], plus one `step` per wheel
-/// notch (`QAbstractSpinBox::wheelEvent`).
-fn wheel_spin_box<T: egui::emath::Numeric>(
-    ui: &mut egui::Ui,
-    value: &mut T,
-    range: std::ops::RangeInclusive<T>,
-    step: fn(T, bool) -> T,
-    caption: egui::Id,
-) {
-    let spin = qt_spin_box(ui, value, range.clone(), step, caption, "");
-    if !ui.is_enabled() || !spin.contains_pointer() {
-        return;
-    }
-    // Raw wheel events: one notch is one step, however egui smooths it.
-    let notches: Vec<bool> = ui.input(|i| {
-        i.events
-            .iter()
-            .filter_map(|e| match e {
-                egui::Event::MouseWheel { delta, .. } if delta.y != 0.0 => Some(delta.y > 0.0),
-                _ => None,
-            })
-            .collect()
-    });
-    for up in notches {
-        let to = step(*value, up).to_f64();
-        *value = T::from_f64(to.clamp(range.start().to_f64(), range.end().to_f64()));
-    }
-}
+/// silx `BackgroundDialog.sizeHint`.
+const DIALOG_SIZE: egui::Vec2 = egui::vec2(960.0, 711.0);
+/// The preview's least height, silx `PlotWidget.minimumSizeHint`.
+const PREVIEW_MIN_HEIGHT: f32 = 10.0;
 
 /// silx's `stripIterValue`: an integer `QLineEdit`, read when the edit ends;
 /// `getParameters` reads an empty text as 0.
@@ -70,19 +50,40 @@ fn strip_iterations_edit(ui: &mut egui::Ui, value: &mut usize, caption: egui::Id
     }
 }
 
-/// Parameter panel plus a live preview of the strip and SNIP backgrounds
+/// Parameter panel plus a plot of the data and its strip and SNIP backgrounds
 /// (silx `BackgroundWidget`).
-#[derive(Default)]
 pub struct BackgroundWidget {
     params: BackgroundParams,
     data: Option<(Vec<f64>, Vec<f64>)>,
     xlimits: Option<(f64, f64)>,
     curves: Option<BackgroundCurves>,
+    plot: PlotWidget,
 }
 
 impl BackgroundWidget {
-    pub fn new() -> Self {
-        Self::default()
+    /// `plot_id` names the preview plot's GPU resources.
+    pub fn new(render_state: &RenderState, plot_id: PlotId) -> Self {
+        let mut plot = PlotWidget::new(render_state, plot_id);
+        plot.set_graph_x_label("X");
+        plot.set_graph_y_label("Y", YAxis::Left);
+        // Only new data resets the zoom (`Self::update`).
+        plot.set_auto_reset_zoom(false);
+        Self {
+            params: BackgroundParams::default(),
+            data: None,
+            xlimits: None,
+            curves: None,
+            plot,
+        }
+    }
+
+    /// The preview plot (silx `graphWidget`).
+    pub fn plot(&self) -> &PlotWidget {
+        &self.plot
+    }
+
+    pub fn plot_mut(&mut self) -> &mut PlotWidget {
+        &mut self.plot
     }
 
     pub fn parameters(&self) -> BackgroundParams {
@@ -104,14 +105,14 @@ impl BackgroundWidget {
             strip_threshold: BackgroundParams::default().strip_threshold,
             ..p
         };
-        self.update();
+        self.update(false);
     }
 
     /// silx `setData(x, y, xmin, xmax)`; `xlimits` is the X range to display.
     pub fn set_data(&mut self, x: Vec<f64>, y: Vec<f64>, xlimits: Option<(f64, f64)>) {
         self.data = Some((x, y));
         self.xlimits = xlimits;
-        self.update();
+        self.update(true);
     }
 
     pub fn curves(&self) -> Option<&BackgroundCurves> {
@@ -123,19 +124,51 @@ impl BackgroundWidget {
         self.xlimits
     }
 
-    fn update(&mut self) {
-        self.curves = self
-            .data
-            .as_ref()
-            .map(|(x, y)| compute_backgrounds(x, y, &self.params));
+    /// silx `_update`: replace the three curves; the zoom reset sees the input
+    /// data alone, and the X range of `set_data` wins over the user's.
+    fn update(&mut self, reset_zoom: bool) {
+        let Some((x, y)) = &self.data else {
+            return;
+        };
+        let curves = compute_backgrounds(x, y, &self.params);
+        self.plot.clear_curves();
+        for (legend, values) in [
+            ("Input Data", y),
+            ("Strip Background", &curves.strip),
+            ("SNIP Background", &curves.snip),
+        ] {
+            let first = self.plot.get_all_curves().is_empty();
+            let handle = self.plot.add_curve_auto(x, values);
+            self.plot.set_item_legend(handle, legend);
+            if first && reset_zoom {
+                self.plot.reset_zoom();
+            }
+        }
+        if let Some((min, max)) = self.xlimits {
+            self.plot.set_graph_x_limits(min, max);
+        }
+        self.curves = Some(curves);
     }
 
-    /// Draw the panel and preview; returns whether a parameter changed.
+    /// Draw the panel over the preview plot, which takes the remaining space;
+    /// returns whether a parameter changed.
     pub fn show(&mut self, ui: &mut egui::Ui) -> bool {
-        ui.scope(|ui| self.content(ui)).inner
+        self.show_above(ui, 0.0)
     }
 
-    fn content(&mut self, ui: &mut egui::Ui) -> bool {
+    /// [`Self::show`], leaving `below` points free under the plot.
+    fn show_above(&mut self, ui: &mut egui::Ui, below: f32) -> bool {
+        ui.scope(|ui| {
+            let changed = self.parameters_ui(ui);
+            let height = (ui.available_height() - below).max(PREVIEW_MIN_HEIGHT);
+            let size = egui::vec2(ui.available_width(), height);
+            ui.allocate_ui(size, |ui| self.plot.show(ui));
+            changed
+        })
+        .inner
+    }
+
+    fn parameters_ui(&mut self, ui: &mut egui::Ui) -> bool {
         crate::widget::palette::qwidget_defaults(ui);
         let mut p = self.params;
         egui::Grid::new("background_params").show(ui, |ui| {
@@ -153,12 +186,13 @@ impl BackgroundWidget {
             let strip = p.algorithm == BackgroundAlgorithm::Strip;
             let caption = ui.label("Strip Width").id;
             ui.fusion_enabled_ui(strip, |ui| {
-                wheel_spin_box(
+                qt_spin_box(
                     ui,
                     &mut p.strip_width,
                     STRIP_WIDTH_RANGE.0..=STRIP_WIDTH_RANGE.1,
                     step_by_one,
                     caption,
+                    "",
                 );
             });
             ui.end_row();
@@ -169,12 +203,13 @@ impl BackgroundWidget {
             ui.end_row();
             let caption = ui.label("Snip Width").id;
             ui.fusion_enabled_ui(!strip, |ui| {
-                wheel_spin_box(
+                qt_spin_box(
                     ui,
                     &mut p.snip_width,
                     SNIP_WIDTH_RANGE.0..=SNIP_WIDTH_RANGE.1,
                     step_by_one,
                     caption,
+                    "",
                 );
             });
             ui.end_row();
@@ -182,12 +217,13 @@ impl BackgroundWidget {
                 .checkbox(&mut p.smoothing, "Smoothing Width (Savitsky-Golay)")
                 .id;
             ui.fusion_enabled_ui(p.smoothing, |ui| {
-                wheel_spin_box(
+                qt_spin_box(
                     ui,
                     &mut p.smoothing_width,
                     SMOOTHING_WIDTH_RANGE.0..=SMOOTHING_WIDTH_RANGE.1,
                     step_by_two,
                     caption,
+                    "",
                 );
             });
             ui.end_row();
@@ -207,7 +243,7 @@ impl BackgroundWidget {
                     egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text)
                 });
                 ui.fusion_enabled_ui(p.anchors_enabled, |ui| {
-                    wheel_spin_box(ui, anchor, 0..=ANCHOR_MAX, step_by_one, name.id);
+                    qt_spin_box(ui, anchor, 0..=ANCHOR_MAX, step_by_one, name.id, "");
                 });
             }
         });
@@ -215,62 +251,7 @@ impl BackgroundWidget {
         if changed {
             self.set_parameters(p);
         }
-        self.preview(ui);
         changed
-    }
-
-    /// Input data, strip and SNIP curves in the plot's default colour order
-    /// (silx `DEFAULT_PLOT_CURVE_COLORS`), on a shared auto range.
-    fn preview(&self, ui: &mut egui::Ui) {
-        let size = egui::vec2(ui.available_width().max(200.0), 220.0);
-        let (resp, painter) = ui.allocate_painter(size, egui::Sense::hover());
-        painter.rect_filled(resp.rect, 0.0, egui::Color32::WHITE);
-        let (Some((x, y)), Some(c)) = (&self.data, &self.curves) else {
-            return;
-        };
-        let (x0, x1) = self.xlimits.unwrap_or_else(|| {
-            (
-                x.iter().copied().fold(f64::INFINITY, f64::min),
-                x.iter().copied().fold(f64::NEG_INFINITY, f64::max),
-            )
-        });
-        let all = y
-            .iter()
-            .chain(&c.strip)
-            .chain(&c.snip)
-            .copied()
-            .filter(|v| v.is_finite());
-        let (y0, y1) = all.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
-            (a.min(v), b.max(v))
-        });
-        if x1.partial_cmp(&x0) != Some(std::cmp::Ordering::Greater)
-            || y1.is_nan()
-            || y0.is_nan()
-            || y1 < y0
-        {
-            return;
-        }
-        let ys = if y1 > y0 { y1 - y0 } else { 1.0 };
-        let r = resp.rect.shrink(4.0);
-        let map = |xv: f64, yv: f64| {
-            egui::pos2(
-                r.left() + ((xv - x0) / (x1 - x0)) as f32 * r.width(),
-                r.bottom() - ((yv - y0) / ys) as f32 * r.height(),
-            )
-        };
-        for (curve, color) in [
-            (y, egui::Color32::from_rgb(31, 119, 180)),
-            (&c.strip, egui::Color32::from_rgb(255, 127, 14)),
-            (&c.snip, egui::Color32::from_rgb(44, 160, 44)),
-        ] {
-            let pts: Vec<egui::Pos2> = x.iter().zip(curve).map(|(&a, &b)| map(a, b)).collect();
-            for run in pts.split(|p| !p.is_finite()) {
-                painter.add(egui::Shape::line(
-                    run.to_vec(),
-                    egui::Stroke::new(1.0, color),
-                ));
-            }
-        }
     }
 }
 
@@ -291,8 +272,13 @@ pub(crate) fn make_modal(ctx: &egui::Context, dialog: &egui::Response) {
     ctx.memory_mut(|memory| memory.set_modal_layer(shield));
 }
 
+/// A `QPushButton` with `setAutoDefault(False)`: Enter on it presses nothing.
+fn clicked_without_enter(ui: &mut egui::Ui, text: &str) -> bool {
+    let button = ui.button(text);
+    button.clicked() && !(button.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+}
+
 /// Modal dialog around [`BackgroundWidget`] (silx `BackgroundDialog`).
-#[derive(Default)]
 pub struct BackgroundDialog {
     widget: BackgroundWidget,
     open: bool,
@@ -307,8 +293,13 @@ pub enum BackgroundDialogResult {
 }
 
 impl BackgroundDialog {
-    pub fn new() -> Self {
-        Self::default()
+    /// `plot_id` names the preview plot's GPU resources.
+    pub fn new(render_state: &RenderState, plot_id: PlotId) -> Self {
+        Self {
+            widget: BackgroundWidget::new(render_state, plot_id),
+            open: false,
+            output: None,
+        }
     }
 
     pub fn widget(&self) -> &BackgroundWidget {
@@ -347,24 +338,30 @@ impl BackgroundDialog {
         }
         let mut result = None;
         let mut open = true;
+        // `QWidget::adjustSize` bounds a window's first size to 2/3 of the
+        // screen.
+        let size = DIALOG_SIZE.min(ctx.content_rect().size() * (2.0 / 3.0));
         let window = egui::Window::new("Strip and Snip Configuration Window")
             .open(&mut open)
             .collapsible(false)
+            .default_size(size)
             .show(ctx, |ui| {
                 // Before the contents, as `escape_rejects` asks.
                 if escape_rejects(ui) {
                     result = Some(false);
                 }
-                self.widget.show(ui);
+                let row = ui.spacing().interact_size.y;
+                self.widget
+                    .show_above(ui, row + ui.spacing().item_spacing.y);
                 // Sized to one row, so the right-to-left layout takes no
                 // height from the window.
-                let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+                let size = egui::vec2(ui.available_width(), row);
                 let layout = egui::Layout::right_to_left(egui::Align::Center);
                 ui.allocate_ui_with_layout(size, layout, |ui| {
-                    if ui.button("Cancel").clicked() {
+                    if clicked_without_enter(ui, "Cancel") {
                         result = Some(false);
                     }
-                    if ui.button("OK").clicked() {
+                    if clicked_without_enter(ui, "OK") {
                         result = Some(true);
                     }
                 });
@@ -395,6 +392,23 @@ mod tests {
     use super::*;
     use crate::test_util::HeadlessRun;
 
+    fn render_state() -> RenderState {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        rs
+    }
+
+    fn widget() -> BackgroundWidget {
+        BackgroundWidget::new(&render_state(), 7)
+    }
+
+    fn dialog() -> BackgroundDialog {
+        BackgroundDialog::new(&render_state(), 7)
+    }
+
     fn curve() -> (Vec<f64>, Vec<f64>) {
         let x: Vec<f64> = (0..60).map(f64::from).collect();
         let y = x
@@ -406,7 +420,7 @@ mod tests {
 
     #[test]
     fn set_data_computes_the_preview_curves() {
-        let mut w = BackgroundWidget::new();
+        let mut w = widget();
         assert!(w.curves().is_none());
         let (x, y) = curve();
         w.set_data(x, y, None);
@@ -415,7 +429,7 @@ mod tests {
 
     #[test]
     fn set_parameters_recomputes_the_preview() {
-        let mut w = BackgroundWidget::new();
+        let mut w = widget();
         let (x, y) = curve();
         w.set_data(x, y.clone(), None);
         let flat = w.curves().unwrap().strip.clone();
@@ -431,7 +445,7 @@ mod tests {
 
     #[test]
     fn set_parameters_clamps_to_the_spin_box_ranges() {
-        let mut w = BackgroundWidget::new();
+        let mut w = widget();
         w.set_parameters(BackgroundParams {
             strip_width: 500,
             snip_width: 1000,
@@ -483,7 +497,7 @@ mod tests {
         std::rc::Rc<std::cell::RefCell<BackgroundWidget>>,
         egui_kittest::Harness<'static>,
     ) {
-        let mut w = BackgroundWidget::new();
+        let mut w = widget();
         w.set_parameters(BackgroundParams {
             smoothing: true,
             smoothing_width: width,
@@ -519,7 +533,7 @@ mod tests {
     #[test]
     fn the_widths_and_anchors_are_spin_boxes() {
         use egui_kittest::kittest::{NodeT, Queryable};
-        let mut w = BackgroundWidget::new();
+        let mut w = widget();
         w.set_parameters(BackgroundParams {
             strip_width: 10,
             anchors_enabled: true,
@@ -631,7 +645,7 @@ mod tests {
 
     #[test]
     fn dialog_output_is_set_only_by_accept() {
-        let mut d = BackgroundDialog::new();
+        let mut d = dialog();
         d.open();
         d.widget_mut().set_parameters(BackgroundParams {
             algorithm: BackgroundAlgorithm::Snip,
@@ -649,7 +663,7 @@ mod tests {
     #[test]
     fn the_title_bar_close_button_rejects_the_dialog() {
         use egui_kittest::kittest::Queryable;
-        let d = std::rc::Rc::new(std::cell::RefCell::new(BackgroundDialog::new()));
+        let d = std::rc::Rc::new(std::cell::RefCell::new(dialog()));
         let result = std::rc::Rc::new(std::cell::Cell::new(None));
         d.borrow_mut().open();
         let (ui_d, ui_r) = (d.clone(), result.clone());
@@ -672,7 +686,7 @@ mod tests {
     #[test]
     fn an_open_dialog_takes_every_click() {
         use egui_kittest::kittest::Queryable;
-        let d = std::rc::Rc::new(std::cell::RefCell::new(BackgroundDialog::new()));
+        let d = std::rc::Rc::new(std::cell::RefCell::new(dialog()));
         let clicks = std::rc::Rc::new(std::cell::Cell::new(0));
         d.borrow_mut().open();
         let (ui_d, ui_clicks) = (d.clone(), clicks.clone());
@@ -701,7 +715,7 @@ mod tests {
     #[test]
     fn show_renders_headless() {
         let ctx = egui::Context::default();
-        let mut d = BackgroundDialog::new();
+        let mut d = dialog();
         let (x, y) = curve();
         d.widget_mut().set_data(x, y, Some((0.0, 59.0)));
         d.open();
@@ -711,43 +725,95 @@ mod tests {
         assert!(d.is_open());
     }
 
-    /// silx adds the three curves with the plot's first three default colours,
-    /// and a curve breaks at a sample that is not finite.
+    /// silx `_update` (BackgroundWidget.py): three curves in the plot's first
+    /// default colours on labelled axes; only `setData` resets the zoom, and its
+    /// X range is applied again after every change.
     #[test]
-    fn the_preview_curves_take_the_plot_colours_and_break_at_gaps() {
-        let mut w = BackgroundWidget::new();
-        let (x, mut y) = curve();
-        y[20] = f64::NAN;
-        w.set_data(x, y, None);
-        let ctx = egui::Context::default();
-        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
-            w.show(ui);
-        });
-        let lines: Vec<(egui::Color32, usize)> = out
-            .shapes
-            .iter()
-            .filter_map(|s| match &s.shape {
-                egui::Shape::Path(p) => match p.stroke.color {
-                    egui::epaint::ColorMode::Solid(c) if p.points.len() > 4 => {
-                        assert!(p.points.iter().all(|q| q.is_finite()), "{c:?}");
-                        Some((c, p.points.len()))
-                    }
-                    _ => None,
-                },
-                _ => None,
+    fn the_preview_is_a_plot_that_keeps_the_zoom() {
+        let mut w = widget();
+        let (x, y) = curve();
+        w.set_data(x.clone(), y.clone(), None);
+        let plot = w.plot();
+        let curves: Vec<_> = plot
+            .get_all_curves()
+            .into_iter()
+            .map(|h| {
+                (
+                    plot.item_legend(h).unwrap(),
+                    plot.curve_data(h).unwrap().color,
+                )
             })
             .collect();
-        let of = |r, g, b| {
-            lines
-                .iter()
-                .filter(|l| l.0 == egui::Color32::from_rgb(r, g, b))
-                .map(|l| l.1)
-                .collect::<Vec<_>>()
+        let rgb = egui::Color32::from_rgb;
+        assert_eq!(
+            curves,
+            [
+                ("Input Data", rgb(31, 119, 180)),
+                ("Strip Background", rgb(255, 127, 14)),
+                ("SNIP Background", rgb(44, 160, 44)),
+            ]
+        );
+        assert_eq!(plot.active_curve(), None);
+        assert_eq!(plot.graph_x_label(), Some("X"));
+        assert_eq!(plot.x_limits(), (0.0, 59.0));
+        let (low, high) = plot.y_limits(YAxis::Left).unwrap();
+        assert!(low == y[0] && high == y[30], "{low} {high}");
+
+        let zoom = |w: &mut BackgroundWidget| w.plot_mut().set_limits(5.0, 6.0, 1.0, 2.0, None);
+        let change = |w: &mut BackgroundWidget, strip_width| {
+            w.set_parameters(BackgroundParams {
+                strip_width,
+                ..w.parameters()
+            });
         };
-        // Zero iterations and width: all three curves are the data.
-        assert_eq!(of(31, 119, 180), [20, 39]);
-        assert_eq!(of(255, 127, 14), [20, 39]);
-        assert_eq!(of(44, 160, 44), [20, 39]);
+        zoom(&mut w);
+        change(&mut w, 5);
+        assert_eq!(w.plot().x_limits(), (5.0, 6.0));
+        assert_eq!(w.plot().y_limits(YAxis::Left), Some((1.0, 2.0)));
+        assert_eq!(w.plot().get_all_curves().len(), 3);
+
+        w.set_data(x, y.clone(), Some((20.0, 40.0)));
+        assert_eq!(w.plot().x_limits(), (20.0, 40.0));
+        assert_eq!(w.plot().y_limits(YAxis::Left), Some((y[0], y[30])));
+        zoom(&mut w);
+        change(&mut w, 6);
+        assert_eq!(w.plot().x_limits(), (20.0, 40.0));
+        assert_eq!(w.plot().y_limits(YAxis::Left), Some((1.0, 2.0)));
+    }
+
+    /// silx `BackgroundDialog.sizeHint`, bounded by the screen.
+    #[test]
+    fn the_dialog_opens_at_silx_size() {
+        use egui_kittest::kittest::Queryable;
+        for (screen, want) in [
+            ((1600.0, 1200.0), DIALOG_SIZE),
+            ((900.0, 900.0), egui::vec2(600.0, 600.0)),
+        ] {
+            let mut d = dialog();
+            d.open();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::Vec2::from(screen))
+                .build_ui(move |ui| {
+                    d.show(ui.ctx());
+                });
+            let window = |h: &egui_kittest::Harness<'_>| {
+                h.get_by_role_and_label(
+                    egui::accesskit::Role::Window,
+                    "Strip and Snip Configuration Window",
+                )
+                .rect()
+            };
+            h.run();
+            let first = window(&h);
+            // Frame and title bar come on top of the content.
+            let extra = first.size() - want;
+            assert!(
+                (0.0..30.0).contains(&extra.x) && (0.0..60.0).contains(&extra.y),
+                "{screen:?} {first:?}"
+            );
+            h.run_steps(5);
+            assert_eq!(window(&h), first);
+        }
     }
 
     /// silx puts a stretching spacer before OK and Cancel
@@ -755,7 +821,7 @@ mod tests {
     #[test]
     fn the_dialog_buttons_sit_at_the_right() {
         use egui_kittest::kittest::Queryable;
-        let mut d = BackgroundDialog::new();
+        let mut d = dialog();
         d.open();
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(900.0, 700.0))
@@ -777,9 +843,39 @@ mod tests {
     }
 
     /// `QDialog::keyPressEvent`: Escape rejects.
+    /// Neither button is auto-default (BackgroundWidget.py:431-434), so Enter
+    /// on a focused one presses nothing; Space still does.
+    #[test]
+    fn enter_does_not_press_a_focused_dialog_button() {
+        use egui_kittest::kittest::Queryable;
+        for button in ["OK", "Cancel"] {
+            let mut d = dialog();
+            d.open();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(900.0, 700.0))
+                .build_ui_state(
+                    |ui, d: &mut BackgroundDialog| {
+                        d.show(ui.ctx());
+                    },
+                    d,
+                );
+            h.run();
+            h.get_by_label(button).focus();
+            h.run();
+            h.key_press(egui::Key::Enter);
+            h.run();
+            assert!(h.state().is_open(), "{button}");
+            h.get_by_label(button).focus();
+            h.run();
+            h.key_press(egui::Key::Space);
+            h.run();
+            assert!(!h.state().is_open(), "{button}");
+        }
+    }
+
     #[test]
     fn escape_rejects_the_dialog() {
-        let d = std::rc::Rc::new(std::cell::RefCell::new(BackgroundDialog::new()));
+        let d = std::rc::Rc::new(std::cell::RefCell::new(dialog()));
         let result = std::rc::Rc::new(std::cell::Cell::new(None));
         d.borrow_mut().open();
         let (ui_d, ui_r) = (d.clone(), result.clone());
@@ -806,7 +902,7 @@ mod tests {
             |ui, widget: &mut BackgroundWidget| {
                 widget.show(ui);
             },
-            BackgroundWidget::new(),
+            widget(),
         );
         h.run();
         let field = |h: &egui_kittest::Harness<'_, BackgroundWidget>| {
@@ -840,7 +936,7 @@ mod tests {
             |ui, widget: &mut BackgroundWidget| {
                 widget.show(ui);
             },
-            BackgroundWidget::new(),
+            widget(),
         );
         h.run();
         // The spin box takes the same name: hover the label itself.
