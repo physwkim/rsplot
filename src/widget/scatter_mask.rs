@@ -19,10 +19,11 @@ use crate::core::scatter_viz::min_max_with_inf;
 
 use crate::widget::interaction::{DrawEvent, DrawParams, DrawState, FillMode, SelectionStyle};
 use crate::widget::mask_tools::{
-    MaskAction, MaskColors, MaskEvent, MaskHistory, MaskPanel, MaskTool, MultipleMasks,
-    PENCIL_PREVIEW_SEGMENTS, Threshold, ThresholdMode, ThresholdState, column_push_button,
-    display_rows, draw_tool_rows, level_row, mask_action_row, pencil_preview_circle,
-    pencil_preview_cursor, pencil_rows, pencil_steps, threshold_group,
+    MaskAction, MaskColors, MaskEvent, MaskHistory, MaskMessage, MaskPanel, MaskTool,
+    MultipleMasks, PENCIL_PREVIEW_SEGMENTS, Threshold, ThresholdMode, ThresholdState,
+    column_push_button, display_rows, draw_tool_rows, level_row, mask_action_row,
+    pencil_preview_circle, pencil_preview_cursor, pencil_rows, pencil_steps, show_mask_message,
+    strerror, threshold_group, unwritable,
 };
 use crate::widget::plot_widget::{
     PlotResponse, feed_draw_state, paint_draw_preview, preview_outline_shapes, take_close_polygon,
@@ -154,8 +155,8 @@ pub struct ScatterMaskWidget {
     /// Whether a pencil stroke runs. The direction is re-read from Ctrl on
     /// every event (silx `_isMasking()`, ScatterMaskToolsWidget.py:588).
     stroke_active: bool,
-    /// Last load/save failure, shown under the toolbar (silx `QMessageBox`).
-    status: Option<String>,
+    /// The box Load or Save raised, shown until dismissed.
+    message: Option<MaskMessage>,
     /// Pending `sigMaskChanged` / `sigMaskSaved` / `sigMaskLoaded`.
     events: Vec<MaskEvent>,
     multiple_masks: MultipleMasks,
@@ -202,7 +203,7 @@ impl ScatterMaskWidget {
             mask_file_dir: None,
             shape_draw: None,
             stroke_active: false,
-            status: None,
+            message: None,
             events: Vec::new(),
             multiple_masks: MultipleMasks::Exclusive,
         }
@@ -365,7 +366,7 @@ impl ScatterMaskWidget {
         path: impl AsRef<std::path::Path>,
         format: ScatterMaskFormat,
     ) -> std::io::Result<()> {
-        std::fs::write(path.as_ref(), self.encode(format))?;
+        std::fs::write(path.as_ref(), self.encode(format)).map_err(unwritable)?;
         self.events
             .push(MaskEvent::Saved(path.as_ref().to_path_buf()));
         Ok(())
@@ -520,7 +521,7 @@ impl ScatterMaskWidget {
             "txt" => ScatterMaskFormat::Txt,
             other => return Err(format!("Extension '{other}' is not supported.")),
         };
-        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let bytes = std::fs::read(path).map_err(|e| strerror(&e))?;
         let mask = decode_scatter_mask(&bytes, format)?;
         self.set_selection_mask(Some(&mask), npoints)?;
         self.events.push(MaskEvent::Loaded(path.to_path_buf()));
@@ -546,6 +547,7 @@ impl ScatterMaskWidget {
     /// The panel in its own Qt layout (silx `ScatterMaskToolsWidget`).
     pub(crate) fn show_panel(&mut self, ui: &mut egui::Ui, points: &ScatterPoints<'_>) {
         MaskPanel::show(ui, |panel| self.show_panel_items(panel, points));
+        show_mask_message(ui.ctx(), &mut self.message);
     }
 
     fn show_panel_items(&mut self, panel: &mut MaskPanel<'_>, points: &ScatterPoints<'_>) {
@@ -583,11 +585,6 @@ impl ScatterMaskWidget {
                 }
             });
         });
-        if let Some(msg) = &self.status {
-            panel.add(egui::Label::new(
-                egui::RichText::new(msg).color(egui::Color32::LIGHT_RED),
-            ));
-        }
     }
 
     /// The silx "Mask" group's action row: load, save, undo, redo, invert,
@@ -644,20 +641,30 @@ impl ScatterMaskWidget {
     }
 
     fn load_dialog(&mut self, npoints: usize) {
-        let Some(path) = self.file_dialog().pick_file() else {
-            return;
-        };
+        if let Some(path) = self.file_dialog().pick_file() {
+            self.load_mask_file(&path, npoints);
+        }
+    }
+
+    /// silx `_loadMask` once its dialog returns `path`: load it and raise
+    /// the Critical box for a failure (ScatterMaskToolsWidget.py:450-467).
+    fn load_mask_file(&mut self, path: &std::path::Path, npoints: usize) {
         self.mask_file_dir = path.parent().map(|p| p.to_path_buf());
-        self.status = self
-            .load(&path, npoints)
+        self.message = self
+            .load(path, npoints)
             .err()
-            .map(|e| format!("Cannot load mask from file. {e}"));
+            .map(|e| MaskMessage::load_failed(&e));
     }
 
     fn save_dialog(&mut self) {
-        let Some(mut path) = self.file_dialog().save_file() else {
-            return;
-        };
+        if let Some(path) = self.file_dialog().save_file() {
+            self.save_mask_file(path);
+        }
+    }
+
+    /// silx `_saveMask` once its dialog returns `path`: write the mask and
+    /// raise the Critical box for a failure (ScatterMaskToolsWidget.py:469-518).
+    fn save_mask_file(&mut self, mut path: std::path::PathBuf) {
         self.mask_file_dir = path.parent().map(|p| p.to_path_buf());
         let format = match path.extension().and_then(|e| e.to_str()) {
             Some("csv") => ScatterMaskFormat::Csv,
@@ -668,10 +675,10 @@ impl ScatterMaskWidget {
                 ScatterMaskFormat::Npy
             }
         };
-        self.status = self
+        self.message = self
             .save(&path, format)
             .err()
-            .map(|e| format!("Cannot save file {}\n{e}", path.display()));
+            .map(|e| MaskMessage::save_failed(&path, &e));
     }
 
     /// Whether [`Self::handle_draw`] draws a polygon over the points the mask
@@ -2038,6 +2045,32 @@ mod tests {
         assert_eq!(press(ctrl, Key::Y), 1);
         assert_eq!(press(ctrl, Key::Z), 0);
         assert_eq!(press(ctrl | Modifiers::SHIFT, Key::Z), 1);
+    }
+
+    /// silx `_loadMask` / `_saveMask` raise Critical message boxes
+    /// (ScatterMaskToolsWidget.py:462-467, 506-518), not a line in the panel;
+    /// OK closes each.
+    #[test]
+    fn failed_load_and_save_raise_the_critical_box() {
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        let dir = std::path::Path::new("/nonexistent_dir_rsplot");
+        m.borrow_mut().load_mask_file(&dir.join("x.edf"), 2);
+        let mut h = panel_harness(&m);
+        h.get_by_label("Cannot load mask from file. Extension 'edf' is not supported.");
+        h.get_by_label("OK").click();
+        h.run();
+        assert_eq!(m.borrow().message, None);
+
+        m.borrow_mut().save_mask_file(dir.join("x.npy"));
+        h.run();
+        h.get_by_label("Saving mask file");
+        h.get_by_label(
+            "Cannot save file /nonexistent_dir_rsplot/x.npy\nMask file can't be written",
+        );
+        h.get_by_label("OK").click();
+        h.run();
+        assert_eq!(m.borrow().message, None);
     }
 
     #[test]

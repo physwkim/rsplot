@@ -320,10 +320,6 @@ pub(crate) struct H5DatasetPicker {
     /// The chosen (load) or typed (save) dataset path. Load seeds it to the
     /// first existing dataset; save seeds it to silx's default `mask`.
     name: String,
-    /// The last load/save error, shown inline so the modal stays open for a
-    /// retry instead of swallowing the failure (the rfd dialogs return
-    /// `io::Result`; the modal completes across frames so it surfaces it here).
-    error: Option<String>,
 }
 
 impl H5DatasetPicker {
@@ -336,7 +332,6 @@ impl H5DatasetPicker {
             datasets,
             mode: H5PickerMode::Load,
             name,
-            error: None,
         }
     }
 
@@ -348,7 +343,6 @@ impl H5DatasetPicker {
             datasets,
             mode: H5PickerMode::Save,
             name: "mask".to_string(),
-            error: None,
         }
     }
 
@@ -469,6 +463,8 @@ pub struct MaskToolsWidget {
     /// modal rendered by [`show_toolbar`](Self::show_toolbar) across frames, so
     /// the request is parked here meanwhile. `None` when no HDF5 pick is pending.
     pending_h5: Option<H5DatasetPicker>,
+    /// The box Load or Save raised, shown until dismissed.
+    message: Option<MaskMessage>,
 
     multiple_masks: MultipleMasks,
     /// False while the active image is missing or hidden (silx `setEnabled`,
@@ -608,11 +604,6 @@ impl MaskPanel<'_> {
 
     pub(crate) fn ctx(&self) -> &egui::Context {
         self.0.ctx()
-    }
-
-    /// A widget between the group boxes.
-    pub(crate) fn add(&mut self, widget: impl egui::Widget) -> egui::Response {
-        self.0.add(widget)
     }
 
     /// A titled group box (silx Fusion `QGroupBox`, measured on its dock): the
@@ -1182,6 +1173,104 @@ impl MaskColors {
     }
 }
 
+/// A loaded mask cropped or padded to the image: silx `load`'s
+/// `RuntimeWarning` (MaskToolsWidget.py:626-630). Shapes are `(rows, columns)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MaskResize {
+    pub from: (u32, u32),
+    pub to: (u32, u32),
+}
+
+impl std::fmt::Display for MaskResize {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ((h, w), (to_h, to_w)) = (self.from, self.to);
+        write!(f, "Mask was resized from ({h}, {w}) to ({to_h}, {to_w})")
+    }
+}
+
+/// silx `save`'s error for a failed npy or msk write
+/// (MaskToolsWidget.py:122-140, ScatterMaskToolsWidget.py:77-87).
+pub(crate) fn unwritable(_: io::Error) -> io::Error {
+    io::Error::other("Mask file can't be written")
+}
+
+/// Python's `OSError.strerror`, which silx's mask boxes show: the text
+/// without Rust's " (os error N)" suffix.
+pub(crate) fn strerror(e: &io::Error) -> String {
+    let text = e.to_string();
+    match e.raw_os_error() {
+        Some(code) => text
+            .strip_suffix(&format!(" (os error {code})"))
+            .map_or_else(|| text.clone(), str::to_owned),
+        None => text,
+    }
+}
+
+/// The `QMessageBox` a silx mask widget raises from Load or Save.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MaskMessage {
+    /// silx sets a window title on the save boxes only.
+    pub(crate) title: &'static str,
+    pub(crate) text: String,
+}
+
+impl MaskMessage {
+    /// `_loadMask`'s Critical box (MaskToolsWidget.py:675-680,
+    /// ScatterMaskToolsWidget.py:462-467).
+    pub(crate) fn load_failed(reason: &str) -> Self {
+        Self {
+            title: "",
+            text: format!("Cannot load mask from file. {reason}"),
+        }
+    }
+
+    /// `_loadMask`'s Warning box (MaskToolsWidget.py:669-674).
+    pub(crate) fn resized(resize: MaskResize) -> Self {
+        Self {
+            title: "",
+            text: format!("Mask loaded but an operation was applied.\n{resize}"),
+        }
+    }
+
+    /// `_saveMask`'s Critical box (MaskToolsWidget.py:778-790,
+    /// ScatterMaskToolsWidget.py:506-518).
+    pub(crate) fn save_failed(path: &std::path::Path, e: &io::Error) -> Self {
+        Self {
+            title: "Saving mask file",
+            text: format!("Cannot save file {}\n{}", path.display(), strerror(e)),
+        }
+    }
+}
+
+/// Draw `message` as the modal `QMessageBox`; OK, Escape or the close button
+/// dismisses it.
+pub(crate) fn show_mask_message(ctx: &egui::Context, message: &mut Option<MaskMessage>) {
+    let Some(shown) = message.as_ref() else {
+        return;
+    };
+    let mut open = true;
+    let mut ok = false;
+    let window = egui::Window::new(shown.title)
+        .id(egui::Id::new("mask_message_box"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            crate::widget::palette::qwidget_defaults(ui);
+            // With one button, Escape presses it.
+            ok = crate::widget::print_dialog::escape_rejects(ui);
+            ui.label(&shown.text);
+            ok |= ui.button("OK").clicked();
+        });
+    if let Some(window) = window {
+        crate::widget::background_widget::make_modal(ctx, &window.response);
+    }
+    if ok || !open {
+        *message = None;
+    }
+}
+
 /// One of the `_BaseMaskToolsWidget` "Mask" group's actions.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum MaskAction {
@@ -1348,6 +1437,7 @@ impl MaskToolsWidget {
             stroke_active: false,
             shape_draw: None,
             pending_h5: None,
+            message: None,
             multiple_masks: MultipleMasks::Exclusive,
             enabled: true,
             mask_file_dir: None,
@@ -1372,8 +1462,8 @@ impl MaskToolsWidget {
 
     /// Signal a completed load. silx `load` raises `RuntimeWarning` for a
     /// resized mask before `sigMaskLoaded.emit`, so a resize signals nothing.
-    fn finish_load(&self, path: &std::path::Path, resized: bool) {
-        if !resized {
+    fn finish_load(&self, path: &std::path::Path, resized: Option<MaskResize>) {
+        if resized.is_none() {
             self.push_event(MaskEvent::Loaded(path.to_path_buf()));
         }
     }
@@ -1828,28 +1918,20 @@ impl MaskToolsWidget {
 
         // The HDF5 "Select a 2D dataset" modal, when a load/save is pending.
         self.show_h5_picker(panel.ctx());
+        show_mask_message(panel.ctx(), &mut self.message);
     }
 
     /// The silx "Mask" group's action row: load, save, undo, redo, invert,
     /// clear, clear all.
     fn show_mask_actions(&mut self, ui: &mut egui::Ui) {
-        // Load.../Save... file actions (silx `loadAction`/`saveAction`,
-        // _BaseMaskToolsWidget.py:631-643). The native rfd picker resolves
-        // the file; for HDF5 the dataset choice then runs through the modal
-        // below. Errors from the native shims are swallowed like silx's
-        // QMessageBox warnings (no in-app caller to surface them to here).
         match mask_action_row(
             ui,
             self.can_undo(),
             self.can_redo(),
             self.multiple_masks == MultipleMasks::Exclusive,
         ) {
-            Some(MaskAction::Load) => {
-                let _ = self.load_mask_dialog();
-            }
-            Some(MaskAction::Save) => {
-                let _ = self.save_mask_dialog();
-            }
+            Some(MaskAction::Load) => self.load_mask_dialog(),
+            Some(MaskAction::Save) => self.save_mask_dialog(),
             Some(MaskAction::Undo) => {
                 self.undo();
             }
@@ -2434,10 +2516,10 @@ impl MaskToolsWidget {
     /// (lines 350-368): if the loaded shape matches the current image it is
     /// used as-is, otherwise it is cropped/padded into a zero buffer of the
     /// current shape (`resizedMask[:h, :w] = mask[:h, :w]`). The mask is
-    /// committed to the undo history. Returns `Ok(true)` when the loaded
-    /// shape differed from the current image (silx raises `RuntimeWarning`),
-    /// `Ok(false)` when it matched.
-    pub fn read_npy(&mut self, r: impl Read) -> io::Result<bool> {
+    /// committed to the undo history. Returns the [`MaskResize`] when the
+    /// loaded shape differed from the current image (silx raises
+    /// `RuntimeWarning`).
+    pub fn read_npy(&mut self, r: impl Read) -> io::Result<Option<MaskResize>> {
         let (height, width, data) = read_npy_u8(r)?;
         Ok(self.apply_loaded_mask(height, width, data))
     }
@@ -2448,12 +2530,12 @@ impl MaskToolsWidget {
     ///
     /// Shared by every file-format loader ([`read_npy`](Self::read_npy),
     /// [`read_edf`](Self::read_edf), [`read_tiff`](Self::read_tiff)). Returns
-    /// `true` when the loaded shape differed from the current image (silx raises
-    /// `RuntimeWarning`).
-    fn apply_loaded_mask(&mut self, height: u32, width: u32, data: Vec<u8>) -> bool {
-        let resized = height != self.height || width != self.width;
-        self.set_selection_mask(Some(&data), height, width);
-        resized
+    /// the [`MaskResize`] when the loaded shape differed from the current image
+    /// (silx raises `RuntimeWarning`).
+    fn apply_loaded_mask(&mut self, height: u32, width: u32, data: Vec<u8>) -> Option<MaskResize> {
+        let to = self.set_selection_mask(Some(&data), height, width)?;
+        let from = (height, width);
+        (to != from).then_some(MaskResize { from, to })
     }
 
     /// Store `data` (`height` x `width`) as the mask, cropping or padding it
@@ -2496,10 +2578,10 @@ impl MaskToolsWidget {
     /// Read a 2D `uint8` EDF mask and apply it, cropping or padding to the
     /// current image geometry (silx `MaskToolsWidget.load`, EDF branch).
     ///
-    /// Returns `Ok(true)` when the loaded shape differed from the current image
-    /// (a resize occurred), `Ok(false)` when it matched. Decoded by the
+    /// Returns the [`MaskResize`] when the loaded shape differed from the
+    /// current image. Decoded by the
     /// single-owner codec [`crate::render::save::decode_mask_edf`].
-    pub fn read_edf(&mut self, mut r: impl Read) -> io::Result<bool> {
+    pub fn read_edf(&mut self, mut r: impl Read) -> io::Result<Option<MaskResize>> {
         let mut bytes = Vec::new();
         r.read_to_end(&mut bytes)?;
         let (height, width, data) = crate::render::save::decode_mask_edf(&bytes)?;
@@ -2519,10 +2601,10 @@ impl MaskToolsWidget {
     /// Read a 2D `uint8` TIFF mask and apply it, cropping or padding to the
     /// current image geometry (silx `MaskToolsWidget.load`, TIFF branch).
     ///
-    /// Returns `Ok(true)` when the loaded shape differed from the current image
-    /// (a resize occurred), `Ok(false)` when it matched. Decoded by the
+    /// Returns the [`MaskResize`] when the loaded shape differed from the
+    /// current image. Decoded by the
     /// single-owner codec [`crate::render::save::decode_mask_tiff`].
-    pub fn read_tiff(&mut self, mut r: impl Read) -> io::Result<bool> {
+    pub fn read_tiff(&mut self, mut r: impl Read) -> io::Result<Option<MaskResize>> {
         let mut bytes = Vec::new();
         r.read_to_end(&mut bytes)?;
         let (height, width, data) = crate::render::save::decode_mask_tiff(&bytes)?;
@@ -2547,11 +2629,11 @@ impl MaskToolsWidget {
     /// Read a fit2d `.msk` mask and apply it, cropping or padding to the current
     /// image geometry (silx `MaskToolsWidget.load`, msk branch via fabio).
     ///
-    /// The loaded mask is binary (`1` where masked). Returns `Ok(true)` when the
-    /// loaded shape differed from the current image (a resize occurred), `Ok(false)`
-    /// when it matched. Decoded by the single-owner codec
+    /// The loaded mask is binary (`1` where masked). Returns the [`MaskResize`]
+    /// when the loaded shape differed from the current image. Decoded by the
+    /// single-owner codec
     /// [`crate::render::save::decode_mask_msk`].
-    pub fn read_msk(&mut self, mut r: impl Read) -> io::Result<bool> {
+    pub fn read_msk(&mut self, mut r: impl Read) -> io::Result<Option<MaskResize>> {
         let mut bytes = Vec::new();
         r.read_to_end(&mut bytes)?;
         let (height, width, data) = crate::render::save::decode_mask_msk(&bytes)?;
@@ -2563,19 +2645,22 @@ impl MaskToolsWidget {
     /// File wrapper over [`write_npy`](Self::write_npy); see it for the format.
     pub fn save_npy(&self, path: impl AsRef<std::path::Path>) -> io::Result<()> {
         let path = path.as_ref();
-        let file = std::fs::File::create(path)?;
+        let file = std::fs::File::create(path).map_err(unwritable)?;
         let mut writer = io::BufWriter::new(file);
-        self.write_npy(&mut writer)?;
-        writer.flush()?;
+        self.write_npy(&mut writer).map_err(unwritable)?;
+        writer.flush().map_err(unwritable)?;
         self.push_event(MaskEvent::Saved(path.to_path_buf()));
         Ok(())
     }
 
     /// Load a mask from a `.npy` file, cropping/padding to the current image.
     ///
-    /// File wrapper over [`read_npy`](Self::read_npy); returns `Ok(true)` when
-    /// the loaded shape differed from the current image (resize occurred).
-    pub fn load_npy(&mut self, path: impl AsRef<std::path::Path>) -> io::Result<bool> {
+    /// File wrapper over [`read_npy`](Self::read_npy); returns the
+    /// [`MaskResize`] when the loaded shape differed from the current image.
+    pub fn load_npy(
+        &mut self,
+        path: impl AsRef<std::path::Path>,
+    ) -> io::Result<Option<MaskResize>> {
         let path = path.as_ref();
         let file = std::fs::File::open(path)?;
         let reader = io::BufReader::new(file);
@@ -2599,10 +2684,10 @@ impl MaskToolsWidget {
     /// `MaskToolsWidget.load(filename)`, npy branch).
     ///
     /// Takes a plain `&str` path entered in-app rather than opening a native
-    /// file dialog. Returns `Ok(true)` when the loaded shape differed from the
-    /// current image (a resize occurred). The bytes are decoded by the
+    /// file dialog. Returns the [`MaskResize`] when the loaded shape differed
+    /// from the current image. The bytes are decoded by the
     /// single-owner codec [`crate::render::save::decode_mask_npy`].
-    pub fn load_mask_npy(&mut self, path: &str) -> io::Result<bool> {
+    pub fn load_mask_npy(&mut self, path: &str) -> io::Result<Option<MaskResize>> {
         self.load_npy(path)
     }
 
@@ -2621,9 +2706,12 @@ impl MaskToolsWidget {
 
     /// Load a mask from an `.edf` file, cropping/padding to the current image.
     ///
-    /// File wrapper over [`read_edf`](Self::read_edf); returns `Ok(true)` when
-    /// the loaded shape differed from the current image (resize occurred).
-    pub fn load_edf(&mut self, path: impl AsRef<std::path::Path>) -> io::Result<bool> {
+    /// File wrapper over [`read_edf`](Self::read_edf); returns the
+    /// [`MaskResize`] when the loaded shape differed from the current image.
+    pub fn load_edf(
+        &mut self,
+        path: impl AsRef<std::path::Path>,
+    ) -> io::Result<Option<MaskResize>> {
         let path = path.as_ref();
         let file = std::fs::File::open(path)?;
         let reader = io::BufReader::new(file);
@@ -2647,10 +2735,10 @@ impl MaskToolsWidget {
     /// `MaskToolsWidget.load(filename)`, EDF branch).
     ///
     /// Takes a plain `&str` path entered in-app rather than opening a native
-    /// file dialog. Returns `Ok(true)` when the loaded shape differed from the
-    /// current image. The bytes are decoded by the single-owner codec
+    /// file dialog. Returns the [`MaskResize`] when the loaded shape differed
+    /// from the current image. The bytes are decoded by the single-owner codec
     /// [`crate::render::save::decode_mask_edf`].
-    pub fn load_mask_edf(&mut self, path: &str) -> io::Result<bool> {
+    pub fn load_mask_edf(&mut self, path: &str) -> io::Result<Option<MaskResize>> {
         self.load_edf(path)
     }
 
@@ -2670,9 +2758,12 @@ impl MaskToolsWidget {
     /// Load a mask from a `.tif`/`.tiff` file, cropping/padding to the current
     /// image.
     ///
-    /// File wrapper over [`read_tiff`](Self::read_tiff); returns `Ok(true)` when
-    /// the loaded shape differed from the current image (resize occurred).
-    pub fn load_tiff(&mut self, path: impl AsRef<std::path::Path>) -> io::Result<bool> {
+    /// File wrapper over [`read_tiff`](Self::read_tiff); returns the
+    /// [`MaskResize`] when the loaded shape differed from the current image.
+    pub fn load_tiff(
+        &mut self,
+        path: impl AsRef<std::path::Path>,
+    ) -> io::Result<Option<MaskResize>> {
         let path = path.as_ref();
         let file = std::fs::File::open(path)?;
         let reader = io::BufReader::new(file);
@@ -2696,10 +2787,10 @@ impl MaskToolsWidget {
     /// branch).
     ///
     /// Takes a plain `&str` path entered in-app rather than opening a native
-    /// file dialog. Returns `Ok(true)` when the loaded shape differed from the
-    /// current image. The bytes are decoded by the single-owner codec
+    /// file dialog. Returns the [`MaskResize`] when the loaded shape differed
+    /// from the current image. The bytes are decoded by the single-owner codec
     /// [`crate::render::save::decode_mask_tiff`].
-    pub fn load_mask_tiff(&mut self, path: &str) -> io::Result<bool> {
+    pub fn load_mask_tiff(&mut self, path: &str) -> io::Result<Option<MaskResize>> {
         self.load_tiff(path)
     }
 
@@ -2709,19 +2800,22 @@ impl MaskToolsWidget {
     /// format.
     pub fn save_msk(&self, path: impl AsRef<std::path::Path>) -> io::Result<()> {
         let path = path.as_ref();
-        let file = std::fs::File::create(path)?;
+        let file = std::fs::File::create(path).map_err(unwritable)?;
         let mut writer = io::BufWriter::new(file);
-        self.write_msk(&mut writer)?;
-        writer.flush()?;
+        self.write_msk(&mut writer).map_err(unwritable)?;
+        writer.flush().map_err(unwritable)?;
         self.push_event(MaskEvent::Saved(path.to_path_buf()));
         Ok(())
     }
 
     /// Load a mask from a fit2d `.msk` file, cropping/padding to the current image.
     ///
-    /// File wrapper over [`read_msk`](Self::read_msk); returns `Ok(true)` when the
-    /// loaded shape differed from the current image (resize occurred).
-    pub fn load_msk(&mut self, path: impl AsRef<std::path::Path>) -> io::Result<bool> {
+    /// File wrapper over [`read_msk`](Self::read_msk); returns the
+    /// [`MaskResize`] when the loaded shape differed from the current image.
+    pub fn load_msk(
+        &mut self,
+        path: impl AsRef<std::path::Path>,
+    ) -> io::Result<Option<MaskResize>> {
         let path = path.as_ref();
         let file = std::fs::File::open(path)?;
         let reader = io::BufReader::new(file);
@@ -2741,7 +2835,7 @@ impl MaskToolsWidget {
     /// cropping or padding to the current image geometry (silx
     /// `MaskToolsWidget.load`, msk branch). Thin shim over
     /// [`load_msk`](Self::load_msk).
-    pub fn load_mask_msk(&mut self, path: &str) -> io::Result<bool> {
+    pub fn load_mask_msk(&mut self, path: &str) -> io::Result<Option<MaskResize>> {
         self.load_msk(path)
     }
 
@@ -2771,9 +2865,9 @@ impl MaskToolsWidget {
     /// When the file holds several 2D datasets, the first by sorted path is used;
     /// enumerate with [`mask_datasets`](Self::mask_datasets) and call
     /// [`load_h5_dataset`](Self::load_h5_dataset) to choose explicitly. Returns
-    /// `Ok(true)` when the loaded shape differed from the current image (resize
-    /// occurred). Backed by the pure-Rust `rust-hdf5` crate.
-    pub fn load_h5(&mut self, path: impl AsRef<std::path::Path>) -> io::Result<bool> {
+    /// the [`MaskResize`] when the loaded shape differed from the current
+    /// image. Backed by the pure-Rust `rust-hdf5` crate.
+    pub fn load_h5(&mut self, path: impl AsRef<std::path::Path>) -> io::Result<Option<MaskResize>> {
         let (height, width, data) = crate::render::save::read_mask_hdf5_auto(path.as_ref())?;
         let resized = self.apply_loaded_mask(height, width, data);
         self.finish_load(path.as_ref(), resized);
@@ -2785,12 +2879,13 @@ impl MaskToolsWidget {
     ///
     /// The explicit-selection counterpart of [`load_h5`](Self::load_h5); pair with
     /// [`mask_datasets`](Self::mask_datasets) to present the available datasets.
-    /// Returns `Ok(true)` when the loaded shape differed from the current image.
+    /// Returns the [`MaskResize`] when the loaded shape differed from the
+    /// current image.
     pub fn load_h5_dataset(
         &mut self,
         path: impl AsRef<std::path::Path>,
         data_path: &str,
-    ) -> io::Result<bool> {
+    ) -> io::Result<Option<MaskResize>> {
         let (height, width, data) = crate::render::save::read_mask_hdf5(path.as_ref(), data_path)?;
         let resized = self.apply_loaded_mask(height, width, data);
         self.finish_load(path.as_ref(), resized);
@@ -2860,24 +2955,39 @@ impl MaskToolsWidget {
         Ok(())
     }
 
-    /// Apply a confirmed HDF5 dataset pick: load from / save to the resolved
-    /// dataset path (the modal's OK action; also the testable seam).
-    ///
-    /// Returns `Ok(Some(resized))` for a load (whether the loaded shape differed
-    /// from the image), `Ok(None)` for a save. An unselectable picker
-    /// ([`resolved_path`](H5DatasetPicker::resolved_path) `None`) is a no-op
-    /// returning `Ok(None)`.
-    pub(crate) fn apply_h5_pick(&mut self, picker: &H5DatasetPicker) -> io::Result<Option<bool>> {
+    /// Apply a confirmed HDF5 dataset pick (the modal's OK action): load from
+    /// or save to the resolved dataset path and raise the outcome's box, as
+    /// silx `_loadMask` / `_saveMask` do once `_selectDataset` returns. An
+    /// unselectable picker ([`resolved_path`](H5DatasetPicker::resolved_path)
+    /// `None`) is a no-op.
+    pub(crate) fn apply_h5_pick(&mut self, picker: &H5DatasetPicker) {
         let Some(data_path) = picker.resolved_path() else {
-            return Ok(None);
+            return;
         };
         match picker.mode {
-            H5PickerMode::Load => Ok(Some(self.load_h5_dataset(&picker.path, &data_path)?)),
+            H5PickerMode::Load => {
+                let loaded = self.load_h5_dataset(&picker.path, &data_path);
+                self.report_load(loaded);
+            }
             H5PickerMode::Save => {
-                self.save_h5_dataset(&picker.path, &data_path)?;
-                Ok(None)
+                let saved = self.save_h5_dataset(&picker.path, &data_path);
+                self.report_save(&picker.path, saved);
             }
         }
+    }
+
+    /// silx `_loadMask`'s boxes for the outcome of `load`: the Warning for a
+    /// resize, the Critical for a failure.
+    fn report_load(&mut self, loaded: io::Result<Option<MaskResize>>) {
+        self.message = match loaded {
+            Ok(resize) => resize.map(MaskMessage::resized),
+            Err(e) => Some(MaskMessage::load_failed(&strerror(&e))),
+        };
+    }
+
+    /// silx `_saveMask`'s Critical box for a failed `save`.
+    fn report_save(&mut self, path: &std::path::Path, saved: io::Result<()>) {
+        self.message = saved.err().map(|e| MaskMessage::save_failed(path, &e));
     }
 
     /// Render the HDF5 "Select a 2D dataset" modal when a pick is pending (silx
@@ -2885,9 +2995,8 @@ impl MaskToolsWidget {
     ///
     /// Load lists the existing datasets to choose; save adds a name field
     /// (default `mask`) with the existing datasets as overwrite shortcuts. OK
-    /// applies the pick via [`apply_h5_pick`](Self::apply_h5_pick) (errors stay
-    /// inline so the modal can be retried); Cancel drops it. UI shim — the
-    /// choice logic and `apply_h5_pick` are headlessly tested.
+    /// closes it and applies the pick via [`apply_h5_pick`](Self::apply_h5_pick);
+    /// Cancel closes it, which fails a load as silx `load` does.
     fn show_h5_picker(&mut self, ctx: &egui::Context) {
         let Some(mut picker) = self.pending_h5.take() else {
             return;
@@ -2921,9 +3030,6 @@ impl MaskToolsWidget {
                         ui.text_edit_singleline(&mut picker.name);
                     });
                 }
-                if let Some(err) = &picker.error {
-                    ui.colored_label(egui::Color32::RED, err);
-                }
                 ui.separator();
                 ui.horizontal(|ui| {
                     let can_ok = picker.resolved_path().is_some();
@@ -2936,15 +3042,14 @@ impl MaskToolsWidget {
                 });
             });
         match action {
-            // OK: apply; on error keep the modal open with the message shown.
-            Some(true) => match self.apply_h5_pick(&picker) {
-                Ok(_) => {}
-                Err(e) => {
-                    picker.error = Some(e.to_string());
-                    self.pending_h5 = Some(picker);
-                }
-            },
-            // Cancel: drop the pending pick.
+            Some(true) => self.apply_h5_pick(&picker),
+            // silx `load` raises when `_loadFromHdf5` returns None
+            // (MaskToolsWidget.py:618-620); `_saveToHdf5` returns quietly.
+            Some(false) if picker.mode == H5PickerMode::Load => {
+                self.message = Some(MaskMessage::load_failed(
+                    "Could not load mask from HDF5 dataset",
+                ));
+            }
             Some(false) => {}
             // Still open: keep the (possibly edited) picker for the next frame.
             None => self.pending_h5 = Some(picker),
@@ -2966,7 +3071,7 @@ impl MaskToolsWidget {
     ///
     /// Takes a plain `&str` path entered in-app rather than opening a native file
     /// dialog. Thin shim over [`load_h5`](Self::load_h5).
-    pub fn load_mask_h5(&mut self, path: &str) -> io::Result<bool> {
+    pub fn load_mask_h5(&mut self, path: &str) -> io::Result<Option<MaskResize>> {
         self.load_h5(path)
     }
 
@@ -2985,64 +3090,58 @@ impl MaskToolsWidget {
         }
     }
 
-    /// Open a native save-file dialog (silx `MaskToolsWidget._saveMask`) and
-    /// write the current mask to the chosen path, dispatching to the `.npy`,
-    /// `.edf`, `.tif`/`.tiff`, `.h5` (HDF5), or `.msk` (fit2d) codec by file
-    /// extension. An extensionless path defaults to `.npy` (silx's default kind);
-    /// an unsupported extension is rejected
-    /// (faithful to silx `save` raising on an unknown kind). Returns `Ok(true)`
-    /// when a file was written, `Ok(false)` on cancel or when an HDF5 dataset
-    /// choice is pending (the modal completes the write later). The picker is a
-    /// native shim; the codecs and the extension dispatch
-    /// (`resolve_mask_save_format`) are unit-tested.
-    pub fn save_mask_dialog(&mut self) -> io::Result<bool> {
-        let Some(path) = self.mask_dialog(&mask_save_filters()).save_file() else {
-            return Ok(false);
-        };
-        self.remember_dir(&path);
-        match resolve_mask_save_format(&path)? {
-            MaskFileFormat::Npy => self.save_npy(&path)?,
-            MaskFileFormat::Edf => self.save_edf(&path)?,
-            MaskFileFormat::Tiff => self.save_tiff(&path)?,
-            // HDF5 defers to the "Select a 2D dataset" modal (silx
-            // `_selectDataset(SaveMode)`); the write runs on confirm.
-            MaskFileFormat::H5 => {
-                self.begin_h5_save(path)?;
-                return Ok(false);
-            }
-            MaskFileFormat::Msk => self.save_msk(&path)?,
+    /// Open the native Save dialog (silx `MaskToolsWidget._saveMask`) and
+    /// save to the chosen path with [`save_mask_file`](Self::save_mask_file).
+    pub fn save_mask_dialog(&mut self) {
+        if let Some(path) = self.mask_dialog(&mask_save_filters()).save_file() {
+            self.save_mask_file(path);
         }
-        Ok(true)
     }
 
-    /// Open a native open-file dialog (silx `MaskToolsWidget._loadMask`) and load
-    /// a mask from the chosen path, dispatching by extension
-    /// (`.npy`/`.edf`/`.tif`/`.tiff`/`.h5`/`.msk`) and cropping/padding to the
-    /// current image.
-    /// Returns `Ok(Some(resized))` — where `resized` is `true` when the loaded
-    /// shape differed from the current image — `Ok(None)` on cancel or when an
-    /// HDF5 dataset choice is pending (the modal completes the read later). An
-    /// unknown extension is rejected (faithful to silx `load` raising on an
-    /// unknown extension). Native shim; the codecs and the extension dispatch
-    /// (`resolve_mask_load_format`) are unit-tested.
-    pub fn load_mask_dialog(&mut self) -> io::Result<Option<bool>> {
-        let Some(path) = self.mask_dialog(&mask_load_filters()).pick_file() else {
-            return Ok(None);
-        };
+    /// silx `_saveMask` once its dialog returns `path`: write the mask in the
+    /// format of the path's extension (an extensionless path writes `.npy`;
+    /// HDF5 defers to the "Select a 2D dataset" modal) and raise the Critical
+    /// box for a failure, an unsupported extension included.
+    pub(crate) fn save_mask_file(&mut self, path: std::path::PathBuf) {
         self.remember_dir(&path);
-        let resized = match resolve_mask_load_format(&path)? {
-            MaskFileFormat::Npy => self.load_npy(&path)?,
-            MaskFileFormat::Edf => self.load_edf(&path)?,
-            MaskFileFormat::Tiff => self.load_tiff(&path)?,
-            // HDF5 defers to the "Select a 2D dataset" modal (silx
-            // `_selectDataset(LoadMode)`); the read runs on confirm.
-            MaskFileFormat::H5 => {
-                self.begin_h5_load(path)?;
-                return Ok(None);
-            }
-            MaskFileFormat::Msk => self.load_msk(&path)?,
+        let saved = match resolve_mask_save_format(&path) {
+            Ok(MaskFileFormat::Npy) => self.save_npy(&path),
+            Ok(MaskFileFormat::Edf) => self.save_edf(&path),
+            Ok(MaskFileFormat::Tiff) => self.save_tiff(&path),
+            Ok(MaskFileFormat::Msk) => self.save_msk(&path),
+            // The write runs when the modal is confirmed (silx
+            // `_selectDataset(SaveMode)`).
+            Ok(MaskFileFormat::H5) => self.begin_h5_save(path.clone()),
+            Err(e) => Err(e),
         };
-        Ok(Some(resized))
+        self.report_save(&path, saved);
+    }
+
+    /// Open the native Load dialog (silx `MaskToolsWidget._loadMask`) and
+    /// load the chosen file with [`load_mask_file`](Self::load_mask_file).
+    pub fn load_mask_dialog(&mut self) {
+        if let Some(path) = self.mask_dialog(&mask_load_filters()).pick_file() {
+            self.load_mask_file(path);
+        }
+    }
+
+    /// silx `_loadMask` once its dialog returns `path`: load the file by
+    /// extension (HDF5 through the "Select a 2D dataset" modal), cropping or
+    /// padding it to the image, and raise the Warning box for a resize or the
+    /// Critical box for a failure, an unsupported extension included.
+    pub(crate) fn load_mask_file(&mut self, path: std::path::PathBuf) {
+        self.remember_dir(&path);
+        let loaded = match resolve_mask_load_format(&path) {
+            Ok(MaskFileFormat::Npy) => self.load_npy(&path),
+            Ok(MaskFileFormat::Edf) => self.load_edf(&path),
+            Ok(MaskFileFormat::Tiff) => self.load_tiff(&path),
+            Ok(MaskFileFormat::Msk) => self.load_msk(&path),
+            // The read runs when the modal is confirmed (silx
+            // `_selectDataset(LoadMode)`).
+            Ok(MaskFileFormat::H5) => self.begin_h5_load(path).map(|()| None),
+            Err(e) => Err(e),
+        };
+        self.report_load(loaded);
     }
 }
 
@@ -3113,10 +3212,11 @@ fn mask_format_for_ext(ext: &str) -> Option<MaskFileFormat> {
 fn resolve_mask_save_format(path: &std::path::Path) -> io::Result<MaskFileFormat> {
     match path.extension().and_then(|e| e.to_str()) {
         None => Ok(MaskFileFormat::Npy),
+        // silx `save`'s ValueError (MaskToolsWidget.py:139-140).
         Some(ext) => mask_format_for_ext(ext).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("unsupported mask format: .{ext} (rsplot writes .npy/.edf/.tif/.h5/.msk)"),
+                format!("Format '{ext}' is not supported"),
             )
         }),
     }
@@ -3126,15 +3226,17 @@ fn resolve_mask_save_format(path: &std::path::Path) -> io::Result<MaskFileFormat
 /// extension is rejected (a file's format cannot be guessed, faithful to silx
 /// `load` raising on an unknown extension).
 fn resolve_mask_load_format(path: &std::path::Path) -> io::Result<MaskFileFormat> {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .and_then(mask_format_for_ext)
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "unsupported mask format (rsplot reads .npy/.edf/.tif/.h5/.msk)",
-            )
-        })
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    // silx `load`'s RuntimeError (MaskToolsWidget.py:621-623).
+    mask_format_for_ext(&ext).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Extension '{ext}' is not supported."),
+        )
+    })
 }
 
 /// Map each mask level through the 256-entry overlay LUT to per-pixel RGBA.
@@ -3897,6 +3999,90 @@ mod tests {
         h.key_press_modifiers(ctrl, Key::Z);
         h.run();
         assert_eq!(w.borrow().mask[0], 1, "the focused field keeps Ctrl+Z");
+    }
+
+    fn temp_mask_path(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("rsplot_mask_box_{}_{name}", std::process::id()))
+    }
+
+    fn toolbar_harness(
+        w: &std::rc::Rc<std::cell::RefCell<MaskToolsWidget>>,
+    ) -> egui_kittest::Harness<'static> {
+        let shown = w.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 400.0))
+            .build_ui(move |ui| shown.borrow_mut().show_toolbar(ui));
+        h.run();
+        h
+    }
+
+    /// silx `_loadMask` (MaskToolsWidget.py:667-674): a load cropped or padded
+    /// to the image raises the Warning box with `load`'s `RuntimeWarning`
+    /// text, as silx shows it for a (2, 2) mask on a (3, 4) image; OK closes it.
+    #[test]
+    fn a_resized_load_raises_the_warning_box() {
+        use egui_kittest::kittest::Queryable;
+        let path = temp_mask_path("small.npy");
+        MaskToolsWidget::new(2, 2).save_npy(&path).unwrap();
+        let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(4, 3)));
+        w.borrow_mut().load_mask_file(path.clone());
+        let _ = std::fs::remove_file(&path);
+        let mut h = toolbar_harness(&w);
+        let text =
+            "Mask loaded but an operation was applied.\nMask was resized from (2, 2) to (3, 4)";
+        h.get_by_label(text);
+        h.get_by_label("OK").click();
+        h.run();
+        assert!(h.query_by_label(text).is_none());
+        assert_eq!(w.borrow().message, None);
+    }
+
+    /// silx `_loadMask`'s Critical box (MaskToolsWidget.py:675-680) for an
+    /// unsupported extension (`load`, 621-623) and for a cancelled HDF5
+    /// dataset choice (618-620); Escape presses its one button.
+    #[test]
+    fn a_failed_load_raises_the_critical_box() {
+        use egui_kittest::kittest::Queryable;
+        let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 2)));
+        w.borrow_mut().load_mask_file(temp_mask_path("mask.TXT"));
+        let mut h = toolbar_harness(&w);
+        h.get_by_label("Cannot load mask from file. Extension 'txt' is not supported.");
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert_eq!(w.borrow().message, None);
+
+        let path = h5_temp_path("cancelled");
+        MaskToolsWidget::new(2, 2).save_h5(&path).unwrap();
+        w.borrow_mut().begin_h5_load(path.clone().into()).unwrap();
+        h.run();
+        h.get_by_label("Cancel").click();
+        h.run();
+        let _ = std::fs::remove_file(&path);
+        h.get_by_label("Cannot load mask from file. Could not load mask from HDF5 dataset");
+    }
+
+    /// silx `_saveMask`'s Critical box (MaskToolsWidget.py:778-790), titled
+    /// "Saving mask file", with the texts silx shows for an unwritable
+    /// directory: `OSError.strerror` for EDF, `save`'s own error for npy
+    /// (122-126). The window's close button dismisses it.
+    #[test]
+    fn a_failed_save_raises_the_critical_box() {
+        use egui_kittest::kittest::Queryable;
+        let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 2)));
+        let dir = std::path::Path::new("/nonexistent_dir_rsplot");
+        w.borrow_mut().save_mask_file(dir.join("x.edf"));
+        let mut h = toolbar_harness(&w);
+        h.get_by_label("Saving mask file");
+        h.get_by_label("Cannot save file /nonexistent_dir_rsplot/x.edf\nNo such file or directory");
+        h.get_by_label("Close window").click();
+        h.run();
+        assert_eq!(w.borrow().message, None);
+
+        w.borrow_mut().save_mask_file(dir.join("x.npy"));
+        h.run();
+        h.get_by_label(
+            "Cannot save file /nonexistent_dir_rsplot/x.npy\nMask file can't be written",
+        );
     }
 
     #[test]
@@ -5119,7 +5305,7 @@ mod tests {
 
         let mut dst = MaskToolsWidget::new(3, 2);
         let resized = dst.read_npy(buf.as_slice()).unwrap();
-        assert!(!resized, "same shape must not report a resize");
+        assert!(resized.is_none(), "same shape must not report a resize");
         assert_eq!(dst.mask, vec![0, 1, 2, 3, 4, 5]);
     }
 
@@ -5138,7 +5324,7 @@ mod tests {
 
         let mut small = MaskToolsWidget::new(2, 2);
         let resized = small.read_npy(buf.as_slice()).unwrap();
-        assert!(resized, "shape mismatch must report a resize");
+        assert!(resized.is_some(), "shape mismatch must report a resize");
         // Top-left 2x2 of the 3x3 source.
         assert_eq!(small.mask, vec![1, 2, 4, 5]);
     }
@@ -5153,7 +5339,7 @@ mod tests {
 
         let mut big = MaskToolsWidget::new(3, 3);
         let resized = big.read_npy(buf.as_slice()).unwrap();
-        assert!(resized);
+        assert!(resized.is_some());
         assert_eq!(
             big.mask,
             vec![
@@ -5210,7 +5396,7 @@ mod tests {
         src.save_mask_npy(&path_str).expect("save");
         let mut dst = MaskToolsWidget::new(3, 2);
         let resized = dst.load_mask_npy(&path_str).expect("load");
-        assert!(!resized, "same shape must not report a resize");
+        assert!(resized.is_none(), "same shape must not report a resize");
         assert_eq!(dst.mask, vec![0, 1, 2, 200, 254, 255]);
 
         // The on-disk bytes are exactly what the single-owner encoder produces.
@@ -5231,7 +5417,7 @@ mod tests {
 
         let mut dst = MaskToolsWidget::new(3, 2);
         let resized = dst.read_edf(buf.as_slice()).unwrap();
-        assert!(!resized, "same shape must not report a resize");
+        assert!(resized.is_none(), "same shape must not report a resize");
         assert_eq!(dst.mask, vec![0, 1, 2, 200, 254, 255]);
         assert!(dst.can_undo(), "load must commit to history");
     }
@@ -5251,7 +5437,7 @@ mod tests {
 
         let mut small = MaskToolsWidget::new(2, 2);
         let resized = small.read_edf(buf.as_slice()).unwrap();
-        assert!(resized, "shape mismatch must report a resize");
+        assert!(resized.is_some(), "shape mismatch must report a resize");
         assert_eq!(small.mask, vec![1, 2, 4, 5]);
     }
 
@@ -5265,7 +5451,7 @@ mod tests {
 
         let mut dst = MaskToolsWidget::new(3, 2);
         let resized = dst.read_tiff(buf.as_slice()).unwrap();
-        assert!(!resized, "same shape must not report a resize");
+        assert!(resized.is_none(), "same shape must not report a resize");
         assert_eq!(dst.mask, vec![0, 1, 2, 200, 254, 255]);
         assert!(dst.can_undo(), "load must commit to history");
     }
@@ -5285,7 +5471,7 @@ mod tests {
 
         let mut small = MaskToolsWidget::new(2, 2);
         let resized = small.read_tiff(buf.as_slice()).unwrap();
-        assert!(resized, "shape mismatch must report a resize");
+        assert!(resized.is_some(), "shape mismatch must report a resize");
         assert_eq!(small.mask, vec![1, 2, 4, 5]);
     }
 
@@ -5300,7 +5486,7 @@ mod tests {
 
         let mut dst = MaskToolsWidget::new(5, 2);
         let resized = dst.read_msk(buf.as_slice()).unwrap();
-        assert!(!resized, "same shape must not report a resize");
+        assert!(resized.is_none(), "same shape must not report a resize");
         assert_eq!(dst.mask, vec![0, 1, 0, 1, 1, /**/ 0, 0, 1, 0, 0]);
         assert!(dst.can_undo(), "load must commit to history");
     }
@@ -5320,7 +5506,7 @@ mod tests {
 
         let mut small = MaskToolsWidget::new(2, 2);
         let resized = small.read_msk(buf.as_slice()).unwrap();
-        assert!(resized, "shape mismatch must report a resize");
+        assert!(resized.is_some(), "shape mismatch must report a resize");
         assert_eq!(small.mask, vec![1, 0, 0, 1]);
     }
 
@@ -5343,7 +5529,7 @@ mod tests {
 
         let mut dst = MaskToolsWidget::new(3, 2);
         let resized = dst.load_h5(&path).expect("load h5");
-        assert!(!resized, "same shape must not report a resize");
+        assert!(resized.is_none(), "same shape must not report a resize");
         assert_eq!(dst.mask, vec![0, 1, 2, 200, 254, 255]);
         assert!(dst.can_undo(), "load must commit to history");
         let _ = std::fs::remove_file(&path);
@@ -5364,7 +5550,7 @@ mod tests {
 
         let mut small = MaskToolsWidget::new(2, 2);
         let resized = small.load_h5(&path).expect("load h5");
-        assert!(resized, "shape mismatch must report a resize");
+        assert!(resized.is_some(), "shape mismatch must report a resize");
         assert_eq!(small.mask, vec![1, 2, 4, 5]);
         let _ = std::fs::remove_file(&path);
     }
@@ -5385,7 +5571,7 @@ mod tests {
         let resized = dst
             .load_h5_dataset(&path, &datasets[0])
             .expect("load named dataset");
-        assert!(!resized);
+        assert!(resized.is_none());
         assert_eq!(dst.mask, vec![10, 20, 30, 40]);
         let _ = std::fs::remove_file(&path);
     }
@@ -5471,7 +5657,8 @@ mod tests {
         // Choose the second dataset and confirm.
         let mut choose = picker;
         choose.name = "other".to_string();
-        w.apply_h5_pick(&choose).expect("apply load");
+        w.apply_h5_pick(&choose);
+        assert_eq!(w.message, None);
         assert_eq!(w.mask, vec![9, 9, 9, 9]);
         let _ = std::fs::remove_file(&path);
     }
@@ -5493,7 +5680,8 @@ mod tests {
         assert_eq!(picker.name, "mask", "save seeds to silx default 'mask'");
 
         picker.name = "/custom".to_string();
-        w.apply_h5_pick(&picker).expect("apply save");
+        w.apply_h5_pick(&picker);
+        assert_eq!(w.message, None);
 
         let (_, _, data) =
             crate::render::save::read_mask_hdf5(&pathbuf, "custom").expect("read named dataset");
@@ -5534,7 +5722,7 @@ mod tests {
         src.save_mask_edf(&path_str).expect("save");
         let mut dst = MaskToolsWidget::new(3, 2);
         let resized = dst.load_mask_edf(&path_str).expect("load");
-        assert!(!resized, "same shape must not report a resize");
+        assert!(resized.is_none(), "same shape must not report a resize");
         assert_eq!(dst.mask, vec![0, 1, 2, 200, 254, 255]);
 
         let on_disk = std::fs::read(&path_str).expect("read back file");
@@ -5773,7 +5961,7 @@ mod tests {
         let resized = w.load_npy(&path).unwrap();
         let events = w.drain_events();
         let _ = std::fs::remove_file(&path);
-        assert!(resized);
+        assert!(resized.is_some());
         assert_eq!(w.selection_mask(), &[1, 1, 0, 0]);
         assert!(!events.contains(&MaskEvent::Loaded(path)));
     }
