@@ -1494,13 +1494,16 @@ impl ImageStack {
     /// Set the prefetch radius: the number of neighbouring slots on *each* side
     /// of the current slot to preload in the background (silx `setNPrefetch`,
     /// `ImageStack.py` :294-304 — "in total 2*n DataUrls"). `0` disables
-    /// prefetch. The current slot and its neighbours load at once.
+    /// prefetch. The current slot and its neighbours load at once, and the
+    /// current frame is shown again. A cache bound under the radius being
+    /// replaced is lifted; one under `n` stays until the next call.
     pub fn set_n_prefetch(&mut self, n: usize) {
-        // silx lifts a cache bound lower than the new radius (setNPrefetch).
-        if self.cache.max.is_some_and(|m| m < n) {
+        // silx tests the bound before it assigns the new radius (setNPrefetch).
+        if self.cache.max.is_some_and(|m| m < self.n_prefetch) {
             self.cache.max = None;
         }
         self.n_prefetch = n;
+        self.nav.dirty = true;
         self.load_current();
     }
 

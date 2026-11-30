@@ -734,3 +734,27 @@ fn a_cache_under_the_prefetch_window_does_not_reload_for_ever() {
     }
     assert_eq!(loader.call_count(), settled, "loads with nothing changed");
 }
+
+/// silx `setNPrefetch` drops a cache bound only under the radius it is
+/// replacing, then shows the current url again (ImageStack.py:300-311).
+#[test]
+fn set_n_prefetch_weighs_the_old_radius_and_shows_the_current_slot_again() {
+    let (app, mut harness) = harness_lazy(Arc::new(CountingLoader::new()), vec!["8x8".to_string()]);
+    assert!(step_until(&mut harness, &app, |s| s.current_is_displayable()));
+    {
+        let mut stack = app.borrow_mut();
+        stack.set_n_prefetch(0);
+        stack.set_data_cache_size(Some(1)).unwrap();
+        stack.set_n_prefetch(3);
+        assert_eq!(stack.data_cache_size(), Some(1));
+        stack.plot_mut().set_limits(2.0, 3.0, 2.0, 3.0, None);
+    }
+    harness.step();
+    let zoomed = app.borrow().plot().x_limits();
+
+    app.borrow_mut().set_n_prefetch(4);
+    assert_eq!(app.borrow().data_cache_size(), None);
+    harness.step();
+    let (lo, hi) = app.borrow().plot().x_limits();
+    assert!(hi - lo >= 8.0, "{zoomed:?} stayed {:?}", (lo, hi));
+}
