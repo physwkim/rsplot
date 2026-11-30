@@ -696,11 +696,11 @@ pub enum PlotEvent {
     /// [`Self::RoiCreated`] is emitted on the same frame (the ROI is built on top
     /// of the finished draw, mirroring silx's `RegionOfInterestManager`).
     DrawingFinished { mode: DrawMode, params: DrawParams },
-    /// A single ROI at `index` is about to be removed, emitted *before* the
-    /// removal so a listener can still read the ROI being dropped (silx
-    /// `RegionOfInterestManager.sigRoiAboutToBeRemoved`). After this the ROI is
-    /// gone and indices past it shift down by one.
-    RoiAboutToBeRemoved { index: usize },
+    /// The ROI at `index` was removed (silx
+    /// `RegionOfInterestManager.sigRoiAboutToBeRemoved`). Events are read after
+    /// the fact, so `roi` hands over the removed ROI itself; indices past
+    /// `index` have shifted down by one.
+    RoiAboutToBeRemoved { index: usize, roi: ManagedRoi },
     /// All ROIs were cleared in one operation via [`PlotWidget::clear_rois`]
     /// (re-read `rois()`). A single-ROI removal emits [`Self::RoiAboutToBeRemoved`]
     /// instead — `RoisCleared` means the whole collection was emptied.
@@ -4107,7 +4107,7 @@ impl PlotWidget {
         self.select_item_from_plot_response(&response);
         self.emit_item_pointer_events(&response);
         self.apply_menu_zoom(ui, response.menu_zoom);
-        if let Some(removal) = response.roi_cancelled {
+        if let Some(removal) = response.roi_cancelled.clone() {
             self.report_roi_removal(removal);
         }
         if let Some(index) = response.roi_editing_started {
@@ -4131,8 +4131,8 @@ impl PlotWidget {
             // inside `sigRoiAdded`).
             let added = index + response.roi_displaced.len();
             self.events.push(PlotEvent::RoiAdded { index: added });
-            for &removal in &response.roi_displaced {
-                self.report_roi_removal(removal);
+            for removal in &response.roi_displaced {
+                self.report_roi_removal(removal.clone());
             }
             if self.backend.plot().rois[index].selectable {
                 self.set_current_roi(Some(index));
@@ -4202,6 +4202,12 @@ impl PlotWidget {
         if let Some(handle) = response.marker_drag_started {
             self.dragged_marker = Some(handle);
             self.events.push(PlotEvent::MarkerDragStarted { handle });
+            let press = response.marker_drag_origin;
+            self.events.push(PlotEvent::MarkerMoved {
+                handle,
+                cursor: press.map(|p| response.transform.pixel_to_data(p)),
+                pixel: press.map(|p| (p.x, p.y)),
+            });
         }
         // Persist an on-screen marker drag: apply_interaction live-mutated the
         // mirror `plot.markers` for this frame's render, but the mirror is
@@ -10510,9 +10516,8 @@ impl PlotWidget {
 
     /// Remove the ROI at `index`, keeping the current-ROI selection consistent
     /// via the [`Plot`] owner (silx `RegionOfInterestManager.removeRoi`). Emits
-    /// [`PlotEvent::RoiAboutToBeRemoved`] *before* the removal (silx
-    /// `sigRoiAboutToBeRemoved`), so a listener can still read the ROI being
-    /// dropped; an out-of-range index is ignored (no event).
+    /// [`PlotEvent::RoiAboutToBeRemoved`] with the removed ROI; an out-of-range
+    /// index is ignored (no event).
     pub fn remove_roi(&mut self, index: usize) {
         if let Some(removal) = self.backend.plot_mut().remove_roi(index) {
             self.report_roi_removal(removal);
@@ -10521,9 +10526,14 @@ impl PlotWidget {
 
     /// Emit the events of a ROI the [`Plot`] removed.
     fn report_roi_removal(&mut self, removal: RoiRemoval) {
-        let index = removal.index;
-        self.events.push(PlotEvent::RoiAboutToBeRemoved { index });
-        if removal.was_current {
+        let RoiRemoval {
+            index,
+            was_current,
+            roi,
+        } = removal;
+        self.events
+            .push(PlotEvent::RoiAboutToBeRemoved { index, roi });
+        if was_current {
             // silx `removeRoi`: `setCurrentRoi(None)` emits sigCurrentRoiChanged.
             self.events.push(PlotEvent::CurrentRoiChanged {
                 previous: Some(index),
