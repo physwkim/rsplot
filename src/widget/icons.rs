@@ -1296,6 +1296,12 @@ pub(crate) fn fusion_combo_sized(
         .show(popup);
 }
 
+/// A click that is not Enter on the focused widget: Qt presses only an
+/// auto-default `QPushButton` with Enter, where egui clicks any focused widget.
+pub(crate) fn clicked_without_enter(ui: &Ui, response: &egui::Response) -> bool {
+    response.clicked() && !(response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+}
+
 /// A `QCheckBox` in Qt Fusion, measured over window 239: a 14 px box outlined
 /// at `darker(140)` (the window colour times 100/127), white with a one pixel
 /// lighter top row, the label 6 px to its right.
@@ -1317,7 +1323,7 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
     let advance = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text);
     let size = vec2(BOX + GAP + advance, height);
     let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click());
-    if response.clicked() {
+    if clicked_without_enter(ui, &response) {
         *value = !*value;
         response.mark_changed();
     }

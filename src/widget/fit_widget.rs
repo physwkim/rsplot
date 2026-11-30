@@ -529,8 +529,7 @@ fn peak_search_group(
 ) {
     ui.group(|ui| {
         let mut manual = !c.auto_fwhm;
-        if ui
-            .checkbox(&mut manual, "Define FWHM manually")
+        if icons::fusion_checkbox(ui, &mut manual, "Define FWHM manually")
             .on_hover_text(
                 "If disabled, the FWHM parameter used for peak search is estimated based on \
                  the highest peak in the data",
@@ -555,8 +554,7 @@ fn peak_search_group(
     });
     ui.group(|ui| {
         let mut manual = matches!(flags.yscaling, YScaling::Fixed(_));
-        if ui
-            .checkbox(&mut manual, "Define scaling manually")
+        if icons::fusion_checkbox(ui, &mut manual, "Define scaling manually")
             .on_hover_text(
                 "If disabled, the Y scaling used for peak search is estimated automatically",
             )
@@ -601,7 +599,7 @@ fn peak_search_group(
             c.sensitivity = sensitivity;
         }
     });
-    ui.checkbox(&mut flags.force_peak_presence, "Force peak presence")
+    icons::fusion_checkbox(ui, &mut flags.force_peak_presence, "Force peak presence")
         .on_hover_text(
             "If peak search algorithm is unsuccessful, place one peak at the maximum of the curve",
         );
@@ -612,8 +610,7 @@ fn peak_search_group(
 fn constraints_group(ui: &mut egui::Ui, c: &mut FitConstraintFlags) {
     ui.group(|ui| {
         let mut set = !c.no_constraints;
-        if ui
-            .checkbox(&mut set, "Set constraints")
+        if icons::fusion_checkbox(ui, &mut set, "Set constraints")
             .on_hover_text(
                 "Disable 'Set constraints' to remove all constraints on all fit parameters",
             )
@@ -622,15 +619,19 @@ fn constraints_group(ui: &mut egui::Ui, c: &mut FitConstraintFlags) {
             c.no_constraints = !set;
         }
         ui.fusion_enabled_ui(set, |ui| {
-            ui.checkbox(&mut c.positive_height_area, "Force positive height/area")
-                .on_hover_text("Fit must find positive peaks");
-            ui.checkbox(&mut c.quoted_position, "Force position in interval")
+            icons::fusion_checkbox(
+                ui,
+                &mut c.positive_height_area,
+                "Force positive height/area",
+            )
+            .on_hover_text("Fit must find positive peaks");
+            icons::fusion_checkbox(ui, &mut c.quoted_position, "Force position in interval")
                 .on_hover_text("Fit must position peak within X limits");
-            ui.checkbox(&mut c.positive_fwhm, "Force positive FWHM")
+            icons::fusion_checkbox(ui, &mut c.positive_fwhm, "Force positive FWHM")
                 .on_hover_text("Fit must find a positive FWHM");
-            ui.checkbox(&mut c.same_fwhm, "Force same FWHM for all peaks")
+            icons::fusion_checkbox(ui, &mut c.same_fwhm, "Force same FWHM for all peaks")
                 .on_hover_text("Fit must find same FWHM for all peaks");
-            ui.checkbox(&mut c.quoted_eta, "Force Eta between 0 and 1")
+            icons::fusion_checkbox(ui, &mut c.quoted_eta, "Force Eta between 0 and 1")
                 .on_hover_text("Fit must find Eta between 0 and 1 for pseudo-Voigt function");
         });
     });
@@ -1109,7 +1110,7 @@ fn show_background_config(
     threshold_text: &mut String,
 ) {
     ui.group(|ui| {
-        ui.checkbox(strip, "Subtract strip background prior to estimation")
+        icons::fusion_checkbox(ui, strip, "Subtract strip background prior to estimation")
             .on_hover_text(
                 "The strip algorithm strips away peaks to compute the signal background.\n\n\
                  Use these controls to configure the strip algorithm.",
@@ -1150,7 +1151,7 @@ fn show_background_config(
                 }
                 ui.end_row();
             });
-            ui.checkbox(&mut c.smoothing, "Apply smoothing prior to strip")
+            icons::fusion_checkbox(ui, &mut c.smoothing, "Apply smoothing prior to strip")
                 .on_hover_text(
                     "Apply a smoothing before subtracting strip background in fit and estimate processes",
                 );
@@ -1180,12 +1181,13 @@ fn show_background_config(
             "",
         );
     });
-    ui.checkbox(
+    icons::fusion_checkbox(
+        ui,
         &mut c.estimate_poly_on_strip,
         "Fit polynomials on the strip background",
     );
     let mut anchors_on = c.anchors.is_some();
-    if ui.checkbox(&mut anchors_on, "Anchors").changed() {
+    if icons::fusion_checkbox(ui, &mut anchors_on, "Anchors").changed() {
         c.anchors = anchors_on.then(Vec::new);
     }
     if let Some(list) = c.anchors.as_mut() {
@@ -4120,6 +4122,29 @@ mod tests {
             .build_ui(add);
         h.run();
         h
+    }
+
+    /// A `QCheckBox` toggles on Space; Enter is the dialog's.
+    #[test]
+    fn enter_does_not_toggle_a_focused_checkbox() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 400.0))
+            .build_ui_state(constraints_group, FitConstraintFlags::default());
+        h.run();
+        for label in ["Set constraints", "Force positive height/area"] {
+            let before = *h.state();
+            h.get_by_label(label).focus();
+            h.run();
+            h.key_press(egui::Key::Enter);
+            h.run();
+            assert_eq!(h.state(), &before, "{label}");
+            h.key_press(egui::Key::Space);
+            h.run();
+            assert_ne!(h.state(), &before, "{label}");
+            h.key_press(egui::Key::Space);
+            h.run();
+        }
     }
 
     /// silx `ConstraintsPage`: a checkable "Set constraints" group box holding

@@ -10,6 +10,7 @@ use crate::core::transform::YAxis;
 use crate::widget::fit_widget::{qt_spin_box, step_by_one, step_by_two};
 use crate::widget::form::{IntValidator, LineEditSpec, committed_line_edit};
 use crate::widget::high_level::PlotWidget;
+use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
 use crate::widget::print_dialog::escape_rejects;
 
@@ -213,9 +214,8 @@ impl BackgroundWidget {
                 );
             });
             ui.end_row();
-            let caption = ui
-                .checkbox(&mut p.smoothing, "Smoothing Width (Savitsky-Golay)")
-                .id;
+            let caption =
+                icons::fusion_checkbox(ui, &mut p.smoothing, "Smoothing Width (Savitsky-Golay)").id;
             ui.fusion_enabled_ui(p.smoothing, |ui| {
                 qt_spin_box(
                     ui,
@@ -231,8 +231,7 @@ impl BackgroundWidget {
         ui.horizontal(|ui| {
             // silx's `anchorsLayout.setSpacing(2)`.
             ui.spacing_mut().item_spacing.x = 2.0;
-            let flag = ui
-                .checkbox(&mut p.anchors_enabled, "Use anchors")
+            let flag = icons::fusion_checkbox(ui, &mut p.anchors_enabled, "Use anchors")
                 .on_hover_text("Define X coordinates of points that must remain fixed");
             for (i, anchor) in p.anchors.iter_mut().enumerate() {
                 // The spin box's ids and accessible name need a node of its own.
@@ -273,9 +272,9 @@ pub(crate) fn make_modal(ctx: &egui::Context, dialog: &egui::Response) {
 }
 
 /// A `QPushButton` with `setAutoDefault(False)`: Enter on it presses nothing.
-fn clicked_without_enter(ui: &mut egui::Ui, text: &str) -> bool {
+fn plain_button(ui: &mut egui::Ui, text: &str) -> bool {
     let button = ui.button(text);
-    button.clicked() && !(button.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+    icons::clicked_without_enter(ui, &button)
 }
 
 /// Modal dialog around [`BackgroundWidget`] (silx `BackgroundDialog`).
@@ -358,10 +357,10 @@ impl BackgroundDialog {
                 let size = egui::vec2(ui.available_width(), row);
                 let layout = egui::Layout::right_to_left(egui::Align::Center);
                 ui.allocate_ui_with_layout(size, layout, |ui| {
-                    if clicked_without_enter(ui, "Cancel") {
+                    if plain_button(ui, "Cancel") {
                         result = Some(false);
                     }
-                    if clicked_without_enter(ui, "OK") {
+                    if plain_button(ui, "OK") {
                         result = Some(true);
                     }
                 });
@@ -840,6 +839,26 @@ mod tests {
         // Filling the row does not feed back into the window's size.
         h.run_steps(5);
         assert_eq!(h.get_by_label("Cancel").rect(), cancel);
+    }
+
+    /// A `QCheckBox` toggles on Space; Enter is the dialog's.
+    #[test]
+    fn enter_does_not_toggle_a_focused_checkbox() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let (w, mut h) = smoothing_harness(5);
+        for label in ["Smoothing Width (Savitsky-Golay)", "Use anchors"] {
+            let before = w.borrow().parameters();
+            // The smoothing box also captions its spin box.
+            h.get_by_role_and_label(Role::CheckBox, label).focus();
+            h.run();
+            h.key_press(egui::Key::Enter);
+            h.run();
+            assert_eq!(w.borrow().parameters(), before, "{label}");
+            h.key_press(egui::Key::Space);
+            h.run();
+            assert_ne!(w.borrow().parameters(), before, "{label}");
+        }
     }
 
     /// `QDialog::keyPressEvent`: Escape rejects.
