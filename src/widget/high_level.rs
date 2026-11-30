@@ -4464,10 +4464,18 @@ impl PlotWidget {
         Ok(())
     }
 
-    /// Set how the ROI creation session ends (silx `setValidationMode`):
-    /// [`Self::show`] leaves the creation mode when the limits end the session.
+    /// Set how the ROI creation session ends (silx `setValidationMode`,
+    /// `tools/roi.py:1050-1068`): in an `Auto` mode a running session already at
+    /// the maximum ends at once.
     pub fn set_validation_mode(&mut self, mode: crate::widget::plot_widget::RoiValidationMode) {
+        use crate::widget::plot_widget::RoiValidationMode as Mode;
         self.roi_limits = self.roi_limits.with_validation_mode(mode);
+        if matches!(self.interaction_mode, PlotInteractionMode::RoiCreate(_))
+            && matches!(mode, Mode::Auto | Mode::AutoEnter)
+            && self.roi_limits.is_max(self.backend.plot().rois.len())
+        {
+            self.reset_interactive_mode();
+        }
     }
 
     /// Queued plot events since the last drain.

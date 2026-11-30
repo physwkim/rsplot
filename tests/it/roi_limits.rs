@@ -146,6 +146,34 @@ fn a_limit_silx_rejects_changes_nothing() {
 }
 
 #[test]
+fn an_auto_validation_mode_ends_a_full_session_at_once() {
+    use RoiValidationMode as Mode;
+    let create = PlotInteractionMode::RoiCreate(RoiDrawKind::Rect);
+    for (mode, ends) in [
+        (Mode::Auto, true),
+        (Mode::AutoEnter, true),
+        (Mode::Enter, false),
+        (Mode::None, false),
+    ] {
+        let (_ctx, mut plot, _) = setup(max(1).with_validation_mode(Mode::Enter));
+        plot.set_validation_mode(mode);
+        assert_eq!(
+            plot.interaction_mode(),
+            create,
+            "below the maximum, {mode:?}"
+        );
+        plot.set_validation_mode(Mode::Enter);
+        plot.add_roi(Roi::Rect {
+            x: (1.0, 2.0),
+            y: (1.0, 2.0),
+        });
+        plot.set_validation_mode(mode);
+        assert_eq!(plot.interaction_mode() != create, ends, "{mode:?}");
+        assert_eq!(plot.roi_limits().validation_mode(), mode);
+    }
+}
+
+#[test]
 fn the_message_counts_down_the_exec_timeout_like_silx() {
     use std::time::Duration;
     let msg = "Select a rectangle";
