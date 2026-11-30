@@ -7722,6 +7722,7 @@ impl PlotWidget {
             .filter(|(_, _, visible)| !visible)
             .map(|(label, _, _)| label.as_str())
             .collect();
+        self.tell_stats_active_items(stats);
         stats.recompute(&inputs, &hidden, viewport);
         !inputs.is_empty()
     }
@@ -7750,8 +7751,25 @@ impl PlotWidget {
             .filter(|(_, _, visible)| !visible)
             .map(|(label, _, _)| label.as_str())
             .collect();
+        self.tell_stats_active_items(stats);
         stats.recompute(&inputs, &hidden, viewport);
         inputs.len() - hidden.len()
+    }
+
+    /// Tell `stats` which items are the active ones, as silx's `StatsWidget`
+    /// hears through `sigActiveCurveChanged` and its image and scatter
+    /// siblings (StatsWidget.py:151-165). Every feed of a [`StatsWidget`]
+    /// goes through here.
+    ///
+    /// [`StatsWidget`]: crate::widget::stats_widget::StatsWidget
+    fn tell_stats_active_items(&self, stats: &mut crate::widget::stats_widget::StatsWidget) {
+        let legends: Vec<&str> = [self.active.curve, self.active.scatter, self.active.image]
+            .into_iter()
+            .flatten()
+            .filter_map(|h| self.item_record(h))
+            .map(|record| record.legend.as_str())
+            .collect();
+        stats.set_active_items(&legends);
     }
 
     /// `(legend, retained data, visible)` of the items a silx `StatsWidget`
@@ -8193,6 +8211,7 @@ impl PlotWidget {
             .filter(|(_, _, visible)| !visible)
             .map(|(label, _, _)| label.as_str())
             .collect();
+        self.tell_stats_active_items(stats);
         stats.ui(ui, &inputs, &hidden, viewport);
     }
 
@@ -8218,6 +8237,7 @@ impl PlotWidget {
             .filter(|(_, _, visible)| !visible)
             .map(|(label, _, _)| label.as_str())
             .collect();
+        self.tell_stats_active_items(stats);
         stats.ui(ui, &inputs, &hidden, viewport);
     }
 
@@ -26617,5 +26637,31 @@ mod tests {
         right_click(&mut h, mask_px(&app, 3.0, 6.0));
         assert!(h.query_by_label("Reset Zoom").is_some(), "the menu is open");
         assert!(h.query_by_label("Close the polygon").is_none());
+    }
+
+    /// silx `_PlotWidgetWrapper` passes the active-item changes on: the
+    /// all-items table selects the item made active, the active-only one lists
+    /// it.
+    #[test]
+    fn a_stats_feed_follows_the_plots_active_item() {
+        let rs = histogram_render_state();
+        let mut p = super::PlotWidget::new(&rs, 0);
+        let red = egui::Color32::RED;
+        let a = p.add_curve_with_legend(&[0.0, 1.0], &[1.0, 2.0], red, "a");
+        let b = p.add_curve_with_legend(&[0.0, 1.0], &[3.0, 4.0], red, "b");
+        let mut s = crate::StatsWidget::default();
+        for (active, legend) in [(Some(a), Some("a")), (Some(b), Some("b")), (None, None)] {
+            p.set_active_curve(active);
+            p.feed_all_stats(&mut s, None);
+            assert_eq!(s.selected(), legend);
+        }
+
+        s.set_display_only_active_item(true);
+        for (active, legend) in [(a, "a"), (b, "b")] {
+            p.set_active_curve(Some(active));
+            p.feed_all_stats(&mut s, None);
+            let rows: Vec<&str> = s.rows().iter().map(|(l, _)| l.as_str()).collect();
+            assert_eq!(rows, [legend]);
+        }
     }
 }
