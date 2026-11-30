@@ -2122,10 +2122,10 @@ pub(crate) fn toolbar_row<R: Default + PartialEq>(
             );
             run.result
         });
-        if let Some(menu_result) = menu_result {
-            if menu_result.inner != R::default() {
-                return menu_result.inner;
-            }
+        if let Some(menu_result) = menu_result
+            && menu_result.inner != R::default()
+        {
+            return menu_result.inner;
         }
     }
     row_result
