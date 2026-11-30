@@ -517,18 +517,28 @@ impl PageLayout {
                 self.margins[k] = value;
             }
         };
-        egui::Grid::new("print_setup_margins").show(ui, |ui| {
-            ui.label("");
-            field(ui, 1, "top margin");
-            ui.end_row();
+        // Top and bottom centred, left and right at the box's two ends.
+        ui.horizontal(|ui| placed(ui, 0.5, |ui| field(ui, 1, "top margin")));
+        ui.horizontal_top(|ui| {
             field(ui, 0, "left margin");
-            ui.label("");
-            field(ui, 2, "right margin");
-            ui.end_row();
-            ui.label("");
-            field(ui, 3, "bottom margin");
-            ui.end_row();
+            placed(ui, 1.0, |ui| field(ui, 2, "right margin"));
         });
+        ui.horizontal(|ui| placed(ui, 0.5, |ui| field(ui, 3, "bottom margin")));
+    }
+}
+
+/// `row`, pushed along the rest of its line by `share` of the room beside it,
+/// by its width of the pass before.
+fn placed(ui: &mut egui::Ui, share: f32, row: impl FnOnce(&mut egui::Ui)) {
+    let id = ui.next_auto_id();
+    let width = ui.data(|data| data.get_temp::<f32>(id)).unwrap_or(0.0);
+    ui.add_space(((ui.available_width() - width) * share).max(0.0));
+    let start = ui.cursor().left();
+    row(ui);
+    let shown = ui.min_rect().right() - start;
+    if shown != width {
+        ui.data_mut(|data| data.insert_temp(id, shown));
+        ui.ctx().request_discard("a margin field's width");
     }
 }
 
@@ -1607,5 +1617,42 @@ mod tests {
         let margins = h.get_by_label_contains("bottom margin").rect();
         assert!(preview.left() > orientation.right() && preview.left() > margins.right());
         assert!(preview.top() <= orientation.top() && preview.bottom() >= margins.bottom());
+    }
+
+    #[test]
+    fn the_properties_dialog_is_large_enough_for_its_widgets() {
+        let used = std::rc::Rc::new(std::cell::Cell::new(egui::Vec2::ZERO));
+        let out = used.clone();
+        let mut layout = a4();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(900.0, 900.0))
+            .build_ui(move |ui| {
+                crate::widget::palette::qwidget_defaults(ui);
+                let inner = PROPERTIES_SIZE - egui::Vec2::splat(16.0);
+                let area = egui::Rect::from_min_size(ui.cursor().min, inner);
+                let child = egui::UiBuilder::new().max_rect(area);
+                ui.scope_builder(child, |ui| {
+                    layout.ui(ui);
+                    // The button row under the page.
+                    ui.add_space(ui.spacing().item_spacing.y);
+                    let _ = push_button(ui, "OK", None, false, true);
+                    out.set(ui.min_rect().size() - inner);
+                });
+            });
+        h.run();
+        let over = used.get();
+        assert!(over.x <= 0.5 && over.y <= 0.5, "over by {over}");
+        // The top and bottom margins stand between the left and right ones.
+        use egui_kittest::kittest::Queryable;
+        let [top, left, right, bottom] =
+            ["top margin", "left margin", "right margin", "bottom margin"].map(|name| {
+                h.get_by_role_and_label(egui::accesskit::Role::SpinButton, name)
+                    .rect()
+            });
+        assert!(left.right() < top.left() && top.right() < right.left());
+        assert_eq!(left.top(), right.top());
+        assert!((top.center().x - bottom.center().x).abs() <= 1.0);
+        let between = (left.left() + right.right()) / 2.0;
+        assert!((top.center().x - between).abs() <= 30.0, "{top} {between}");
     }
 }
