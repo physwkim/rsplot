@@ -1506,6 +1506,17 @@ impl Roi {
     }
 }
 
+/// The handles silx leaves behind the shape during a drag, until release.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HeldHandles {
+    /// A polygon's centre handle (silx `PolygonROI.handleDragFinished` moves
+    /// it).
+    PolygonCenter([f64; 2]),
+    /// A ThreePointMode arc's start, mid and end handles (silx
+    /// `updateCurveHandles=False`).
+    ArcCurve([(f64, f64); 3]),
+}
+
 /// A region of interest plus the metadata silx keeps on its `RegionOfInterest`:
 /// an optional per-ROI color (falls back to the manager default, silx
 /// `useManagerColor`), a display name (silx `getName`/`setName`), whether it is
@@ -1575,9 +1586,8 @@ pub struct ManagedRoi {
     available_modes: Option<Vec<RoiInteractionMode>>,
     /// The ROI is still being drawn (silx `creationStarted` .. `creationFinalized`).
     being_created: bool,
-    /// Where a polygon's centre handle stays while one of its vertices is
-    /// dragged (silx `PolygonROI.handleDragFinished` moves it).
-    held_center: Option<[f64; 2]>,
+    /// Handles a handle drag in progress has not moved with the shape.
+    held: Option<HeldHandles>,
     /// Stacking order among overlay items (see [`DrawSeq`]).
     pub(crate) seq: DrawSeq,
 }
@@ -1608,7 +1618,7 @@ impl ManagedRoi {
             interaction_mode,
             available_modes: None,
             being_created: false,
-            held_center: None,
+            held: None,
             seq: DrawSeq::default(),
         }
     }
@@ -1691,6 +1701,8 @@ impl ManagedRoi {
     pub fn set_interaction_mode(&mut self, mode: RoiInteractionMode) -> bool {
         if self.available_interaction_modes().contains(&mode) {
             self.interaction_mode = Some(mode);
+            // silx `_interactiveModeUpdated` puts the handles back on the shape.
+            self.release_handles();
             true
         } else {
             false
@@ -1715,7 +1727,7 @@ impl ManagedRoi {
             return vec![translate(mid), translate(geometry.move_handle())];
         }
         let mut handles = self.roi.handles();
-        if let Some(held) = self.held_center
+        if let Some(HeldHandles::PolygonCenter(held)) = self.held
             && let Some(center) = handles.last_mut()
         {
             center.pos = held;
@@ -1724,16 +1736,33 @@ impl ManagedRoi {
     }
 
     /// Keep a polygon's centre handle where it is until
-    /// [`Self::release_center`].
+    /// [`Self::release_handles`].
     pub(crate) fn hold_center(&mut self) {
         if matches!(self.roi, Roi::Polygon { .. }) {
-            self.held_center = self.handles().last().map(|h| h.pos);
+            self.held = self
+                .handles()
+                .last()
+                .map(|h| HeldHandles::PolygonCenter(h.pos));
         }
     }
 
-    /// Put the centre handle back on the shape.
-    pub(crate) fn release_center(&mut self) {
-        self.held_center = None;
+    /// Show a ThreePointMode arc's start, mid and end handles at `at` until
+    /// [`Self::release_handles`], or on the shape for `None`.
+    pub(crate) fn hold_arc_curve(&mut self, at: Option<[(f64, f64); 3]>) {
+        self.held = at.map(HeldHandles::ArcCurve);
+    }
+
+    /// Where [`Self::hold_arc_curve`] holds the three handles.
+    pub(crate) fn held_arc_curve(&self) -> Option<[(f64, f64); 3]> {
+        match self.held {
+            Some(HeldHandles::ArcCurve(at)) => Some(at),
+            _ => None,
+        }
+    }
+
+    /// Put every handle back on the shape.
+    pub(crate) fn release_handles(&mut self) {
+        self.held = None;
     }
 
     /// [`Roi::edge_at`] restricted to the handles [`Self::handles`] shows: in
