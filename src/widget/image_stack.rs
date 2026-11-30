@@ -1337,7 +1337,8 @@ impl ImageStack {
         let index = (0..self.nav.len())
             .find(|&i| self.row_label(i) == url)
             .ok_or_else(|| format!("unknown url {url:?}"))?;
-        self.navigate(|nav| nav.set_current(index));
+        self.nav.set_current(index);
+        self.show_current_anew();
         Ok(())
     }
 
@@ -1527,10 +1528,13 @@ impl ImageStack {
         self.nav.current
     }
 
-    /// Show frame `index` (silx `setCurrentUrlIndex`); `Err` when it is past
-    /// the last frame (silx `ValueError`). An empty stack ignores the call.
+    /// Show frame `index` (silx `setCurrentUrlIndex`), anew when it is
+    /// already current; `Err` when it is past the last frame (silx
+    /// `ValueError`). An empty stack ignores the call.
     pub fn set_current(&mut self, index: usize) -> Result<(), String> {
-        self.navigate(|nav| nav.go_to(index))
+        self.nav.go_to(index)?;
+        self.show_current_anew();
+        Ok(())
     }
 
     /// Step to the next frame, clamping at the last. No-op at the last frame.
@@ -1635,6 +1639,14 @@ impl ImageStack {
     /// previous `n_prefetch`).
     fn load_candidates(&self) -> Vec<usize> {
         prefetch_candidates(self.nav.current, self.nav.len(), self.n_prefetch)
+    }
+
+    /// The tail of silx `setCurrentUrl`, which runs for the current url too
+    /// (ImageStack.py:537-551): the image is added again and the slots around
+    /// it load.
+    fn show_current_anew(&mut self) {
+        self.nav.dirty = true;
+        self.load_current();
     }
 
     /// Move the current slot by `step`, loading from where it lands.
@@ -2853,6 +2865,42 @@ mod tests {
         h.get_by_label("Display dataset movie.").click();
         h.run_steps(4);
         assert!(!h.state().play.playing);
+    }
+
+    /// silx `setCurrentUrl` adds the image again even for the current url,
+    /// which resets the zoom under auto reset (ImageStack.py:521-551).
+    #[test]
+    fn setting_the_current_slot_to_itself_shows_it_anew() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        let mut stack = ImageStack::new(&rs, 0);
+        stack.set_frames(vec![frame("a"), frame("b")]);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 400.0))
+            .build_ui_state(
+                |ui, stack: &mut ImageStack| {
+                    stack.ui(ui);
+                },
+                stack,
+            );
+        h.run();
+        let fitted = h.state().plot().x_limits();
+        let by_index: fn(&mut ImageStack) = |s| s.set_current(0).unwrap();
+        let by_url: fn(&mut ImageStack) = |s| {
+            let url = s.current_url().unwrap();
+            s.set_current_url(&url).unwrap();
+        };
+        for (name, set) in [("index", by_index), ("url", by_url)] {
+            h.state_mut().plot_mut().set_graph_x_limits(-50.0, 50.0);
+            h.run();
+            assert_ne!(h.state().plot().x_limits(), fitted, "{name}");
+            set(h.state_mut());
+            h.run();
+            assert_eq!(h.state().plot().x_limits(), fitted, "{name}");
+        }
     }
 
     #[test]
