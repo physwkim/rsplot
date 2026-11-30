@@ -92,7 +92,7 @@ fn grid_refresh_button_updates_a_manual_widget() {
     let mut h = grid_harness(w.clone());
     h.run();
     assert!(w.borrow().values().iter().all(|v| v.is_empty()));
-    h.get_by_label("↻").click();
+    h.get_by_label("update statistics").click();
     h.run();
     assert_eq!(w.borrow().values()[0], "1.000");
 }
@@ -110,10 +110,10 @@ fn line_control_can_be_hidden() {
     let w = Rc::new(RefCell::new(BasicLineStatsWidget::new("curve")));
     let mut h = line_harness(w.clone());
     h.run();
-    assert!(h.query_by_label("↻").is_some());
+    assert!(h.query_by_label("update statistics").is_some());
     w.borrow_mut().show_control(false);
     h.run();
-    assert!(h.query_by_label("↻").is_none());
+    assert!(h.query_by_label("update statistics").is_none());
 }
 
 #[test]

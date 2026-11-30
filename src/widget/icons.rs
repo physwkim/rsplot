@@ -650,10 +650,27 @@ pub(crate) fn push_button(
     push_button_sized(ui, text, icon, checked, default, 0.0)
 }
 
+/// A [`push_button`] showing only `icon`, with `name` as its accessible name.
+pub(crate) fn icon_push_button(ui: &mut Ui, icon: &'static str, name: &str) -> egui::Response {
+    push_button_core(ui, name, "", Some(icon), false, false, 0.0)
+}
+
 /// [`push_button`] at least `min_width` wide (a `QPushButton` stretched by a
 /// `QVBoxLayout` spans its column).
 pub(crate) fn push_button_sized(
     ui: &mut Ui,
+    text: &str,
+    icon: Option<&'static str>,
+    checked: bool,
+    default: bool,
+    min_width: f32,
+) -> egui::Response {
+    push_button_core(ui, text, text, icon, checked, default, min_width)
+}
+
+fn push_button_core(
+    ui: &mut Ui,
+    name: &str,
     text: &str,
     icon: Option<&'static str>,
     checked: bool,
@@ -690,7 +707,7 @@ pub(crate) fn push_button_sized(
     };
     let (rect, response) = ui.allocate_exact_size(size, sense);
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, checked, text)
+        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, checked, name)
     });
     if ui.is_rect_visible(rect) {
         paint_fusion_button(

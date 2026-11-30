@@ -20,7 +20,9 @@
 use std::sync::Arc;
 
 use crate::core::stats::{ComCoord, StatScope, Stats};
-use crate::widget::icons::{ButtonText, icon_button_sized, toolbar_line_separator};
+use crate::widget::icons::{
+    ButtonText, icon_button_sized, icon_push_button, toolbar_line_separator,
+};
 
 /// One tracked input row for the table.
 ///
@@ -760,8 +762,9 @@ impl LineStats {
         }
     }
 
-    /// silx `UpdateModeWidget`: optional auto / manual radio buttons and the
-    /// refresh button, which acts only in manual mode.
+    /// silx `UpdateModeWidget` (StatsWidget.py:986-1008): optional auto /
+    /// manual radio buttons and the refresh button, which acts only in manual
+    /// mode. Laid out from the right of a right-to-left `ui`.
     fn control_ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -772,21 +775,24 @@ impl LineStats {
         if !self.control_visible {
             return;
         }
-        ui.horizontal(|ui| {
-            if self.radio_visible {
-                let mode = self.table.update_mode();
-                if ui.radio(mode == UpdateMode::Auto, "auto").clicked() {
-                    self.table.set_update_mode(UpdateMode::Auto);
+        egui::Frame::NONE.inner_margin(9).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if icon_push_button(ui, "view-refresh", "update statistics").clicked()
+                    && self.table.update_mode() == UpdateMode::Manual
+                {
+                    self.update_all(inputs, active, vp);
                 }
-                if ui.radio(mode == UpdateMode::Manual, "manual").clicked() {
-                    self.table.set_update_mode(UpdateMode::Manual);
+                if self.radio_visible {
+                    let mode = self.table.update_mode();
+                    if ui.radio(mode == UpdateMode::Manual, "manual").clicked() {
+                        self.table.set_update_mode(UpdateMode::Manual);
+                    }
+                    if ui.radio(mode == UpdateMode::Auto, "auto").clicked() {
+                        self.table.set_update_mode(UpdateMode::Auto);
+                    }
                 }
-            }
-            if ui.button("↻").on_hover_text("update statistics").clicked()
-                && self.table.update_mode() == UpdateMode::Manual
-            {
-                self.update_all(inputs, active, vp);
-            }
+            });
         });
     }
 
@@ -952,7 +958,9 @@ impl BasicGridStatsWidget {
     ) {
         crate::widget::palette::qwidget_defaults(ui);
         self.core.observe(inputs, active, viewport);
-        self.core.control_ui(ui, inputs, active, viewport);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            self.core.control_ui(ui, inputs, active, viewport);
+        });
         egui::Grid::new("basic_grid_stats").show(ui, |ui| {
             for (i, label) in self.labels().iter().enumerate() {
                 ui.label(label);
@@ -1067,12 +1075,15 @@ impl BasicLineStatsWidget {
     ) {
         crate::widget::palette::qwidget_defaults(ui);
         self.core.observe(inputs, active, viewport);
-        ui.horizontal_wrapped(|ui| {
-            for (label, value) in self.labels().iter().zip(&self.core.values) {
-                ui.label(label);
-                ui.add(egui::Label::new(value).selectable(true));
-            }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
             self.core.control_ui(ui, inputs, active, viewport);
+            let line = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true);
+            ui.with_layout(line, |ui| {
+                for (label, value) in self.labels().iter().zip(&self.core.values) {
+                    ui.label(label);
+                    ui.add(egui::Label::new(value).selectable(true));
+                }
+            });
         });
     }
 }
@@ -2191,6 +2202,36 @@ mod table_tests {
         }
         let gaps = [1, 2, 3].map(|i| rects[i].left() - rects[i - 1].right());
         assert_eq!(gaps, [1.0, 8.0, 1.0]);
+    }
+
+    /// silx `UpdateModeWidget` (StatsWidget.py:986-1008): an icon-only
+    /// `QPushButton` at the right, inside the layout's 9px margin.
+    #[test]
+    fn the_refresh_button_is_an_icon_push_button_at_the_right() {
+        use egui_kittest::kittest::Queryable;
+        for grid in [true, false] {
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(900.0, 200.0))
+                .build_ui_state(
+                    move |ui, state: &mut (BasicGridStatsWidget, BasicLineStatsWidget, f32)| {
+                        state.2 = ui.max_rect().right();
+                        if grid {
+                            state.0.ui(ui, &[], &[], None);
+                        } else {
+                            state.1.ui(ui, &[], &[], None);
+                        }
+                    },
+                    (
+                        BasicGridStatsWidget::new("curve"),
+                        BasicLineStatsWidget::new("curve"),
+                        0.0,
+                    ),
+                );
+            h.run();
+            let rect = h.get_by_label("update statistics").rect();
+            assert_eq!(rect.size(), egui::vec2(34.0, 24.0), "grid {grid}");
+            assert_eq!(h.state().2 - rect.right(), 9.0, "grid {grid}");
+        }
     }
 
     /// silx names a statistic in a `QLabel` and shows it in a read-only
