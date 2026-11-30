@@ -3670,9 +3670,8 @@ impl ComplexIsosurface {
 
     /// Set the surface alpha (silx `setColor` alpha channel).
     pub fn set_alpha(&mut self, alpha: u8) {
-        let c = self.iso.color();
-        self.iso
-            .set_color(Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha));
+        let c = crate::core::color::with_alpha(self.iso.color(), alpha);
+        self.iso.set_color(c);
     }
 
     /// Read-only access to the colormap.

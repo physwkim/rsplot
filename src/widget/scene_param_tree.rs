@@ -560,8 +560,10 @@ fn isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) -> IsosurfaceE
     level = level_slider(ui, tree, id, level);
     ui.horizontal(|ui| {
         ui.label("Color");
-        let [_, _, _, a] = color.to_srgba_unmultiplied();
-        let mut picked = Color32::from_rgb(color.r(), color.g(), color.b());
+        // silx `_rgbColor`: the colour at alpha 255 (items.py:1388-1399).
+        // `Color32::r()` is premultiplied, darker by the alpha.
+        let a = color.a();
+        let mut picked = crate::core::color::with_alpha(color, 255);
         let dialog_id = ui.id().with(("iso_colour", id));
         if colour_dialog_button(
             ui,
@@ -570,7 +572,7 @@ fn isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) -> IsosurfaceE
             &mut picked,
             egui::color_picker::Alpha::Opaque,
         ) {
-            color = Color32::from_rgba_unmultiplied(picked.r(), picked.g(), picked.b(), a);
+            color = crate::core::color::with_alpha(picked, a);
         }
     });
     // silx `IsosurfaceRow` "Opacity": a 0-255 row on the colour's alpha.
@@ -1263,6 +1265,28 @@ mod tests {
         assert_eq!(
             equation_text(&[1234567.0, 0.0001, 0.00001, -1e10]),
             "1.23457e+06x +0.0001y +1e-05z -1e+10 = 0"
+        );
+    }
+
+    /// silx `IsosurfaceRow._rgbColor` shows the colour without its
+    /// transparency (items.py:1388-1399), not darkened by it.
+    #[test]
+    fn the_isosurface_colour_swatch_shows_its_rgb_at_full_alpha() {
+        let mut t = SceneTree::new();
+        let mut field = ScalarField3D::new();
+        field.set_data(&[0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0], 2, 2, 2);
+        let field = t.add_to_root(field);
+        let blue = Color32::from_rgba_unmultiplied(0, 0, 255, 128);
+        t.add(field, Isosurface::new(0.5, blue));
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(400.0, 900.0))
+            .build_ui(move |ui| scene_param_tree(ui, &mut t));
+        h.run();
+        let at = h.get_by_label("Select Color").rect().center() * h.ctx.pixels_per_point();
+        let image = h.render().expect("headless wgpu render");
+        assert_eq!(
+            image.get_pixel(at.x as u32, at.y as u32).0,
+            [0, 0, 255, 255]
         );
     }
 
