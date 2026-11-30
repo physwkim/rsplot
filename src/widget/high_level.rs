@@ -13100,12 +13100,14 @@ impl HistogramWidget {
         while let Some(old) = plot.histogram_by_legend(HISTOGRAM_LEGEND) {
             plot.remove(old);
         }
-        plot.add_histogram_with_legend(
+        let handle = plot.add_histogram_with_legend(
             edges,
             counts,
             Color32::from_rgb(0x66, 0xaa, 0xd7),
             HISTOGRAM_LEGEND,
         )?;
+        // silx `addHistogram(fill=True)`.
+        plot.set_curve_fill(handle, true);
         Ok(())
     }
 
@@ -13126,11 +13128,39 @@ impl HistogramWidget {
         self.statistics
     }
 
-    /// The controls row, the statistic indicators and the plot, laid out as
-    /// silx `HistogramWidget` (the controls and indicators show even with no
-    /// histogram). Returns whether a control changed, so the caller re-reads
-    /// the item.
+    /// The plot with its toolbar, the controls row and the statistic
+    /// indicators, stacked as silx `HistogramWidget` without spacing, the two
+    /// rows with a 4 px margin (they show even with no histogram). Returns
+    /// whether a control changed, so the caller re-reads the item.
     pub fn show(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        let row = |height: f32| {
+            let fill = ui.visuals().panel_fill;
+            (egui::Frame::NONE.inner_margin(4.0).fill(fill), height + 8.0)
+        };
+        // Panels stack from the bottom: the statistics, the controls, then the
+        // plot over them.
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let stats_row = row(crate::widget::qt_font_metrics::height(ui.ctx(), &font));
+        let controls_row = row(crate::widget::form::body_line_edit_height(ui));
+        egui::Panel::bottom(ui.id().with("histogram_stats"))
+            .frame(stats_row.0)
+            .show_separator_line(false)
+            .exact_size(stats_row.1)
+            .show(ui, |ui| self.show_statistics(ui));
+        egui::Panel::bottom(ui.id().with("histogram_controls"))
+            .frame(controls_row.0)
+            .show_separator_line(false)
+            .exact_size(controls_row.1)
+            .show(ui, |ui| {
+                changed = self.show_controls(ui);
+            });
+        self.plot_mut().show_with_toolbar(ui);
+        changed
+    }
+
+    /// silx `HistogramWidget` controls row.
+    fn show_controls(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
         // Seeded with the resolved count so it shows the silx default.
         let resolved = self.shown.as_ref().map(|(h, _)| h.n_bins);
@@ -13164,6 +13194,11 @@ impl HistogramWidget {
             slider.on_hover_text(tooltip);
             changed |= ui.checkbox(&mut self.use_weights, "Use weights").changed();
         });
+        changed
+    }
+
+    /// silx `HistogramWidget` statistic indicators.
+    fn show_statistics(&self, ui: &mut egui::Ui) {
         // Indicators (silx `_StatWidget.setValue`, `f"{value:.5g}"`; CPython's
         // "inf"/"nan" spellings for the non-finite mean/std/sum).
         use crate::widget::stats_widget::format_g_python;
@@ -13184,10 +13219,6 @@ impl HistogramWidget {
                 ui.add(egui::Label::new(show(value)).selectable(true));
             }
         });
-        if let Some(plot) = &mut self.plot {
-            plot.show(ui);
-        }
-        changed
     }
 }
 
