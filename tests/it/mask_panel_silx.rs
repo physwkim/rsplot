@@ -167,15 +167,20 @@ fn apply_and_not_finite_buttons_span_the_group_width() {
 #[test]
 fn mask_level_has_step_arrows() {
     let (mut h, _) = plot2d();
+    let level = |h: &Harness<'_>| {
+        h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Mask level:")
+            .value()
+    };
     h.get_by_label("Increase mask level").click();
     h.run();
-    assert!(h.query_by_value("2").is_some());
+    assert_eq!(level(&h).as_deref(), Some("2"));
     h.get_by_label("Decrease mask level").click();
     h.run();
     h.get_by_label("Decrease mask level").click();
     h.run();
-    assert!(
-        h.query_by_value("1").is_some(),
+    assert_eq!(
+        level(&h).as_deref(),
+        Some("1"),
         "level stays at the minimum"
     );
 }
