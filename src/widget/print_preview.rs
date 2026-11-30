@@ -290,8 +290,11 @@ fn fit_scale(page: Vec2) -> f32 {
 /// edges. Qt's aliased raster draws a pen thinner than a pixel one pixel wide,
 /// with `int(256 * width)` as its opacity (qcosmeticstroker.cpp:261) applied to
 /// the full coverage as `coverage * opacity >> 8` (qcosmeticstroker.cpp:138).
-fn page_outline(page: Rect, scale: f32) -> egui::Shape {
-    let width = scale.round().max(1.0);
+/// The painter's transform carries the device ratio, so `scale` is in device
+/// pixels (`txscale`, qpaintengine_raster.cpp:483) and the width in whole ones.
+fn page_outline(page: Rect, scale: f32, pixels_per_point: f32) -> egui::Shape {
+    let scale = scale * pixels_per_point;
+    let width = scale.round().max(1.0) / pixels_per_point;
     let opacity = (scale * 256.0).min(256.0) as u32;
     let color = Color32::from_black_alpha(((255 * opacity) >> 8).min(255) as u8);
     let outer = Rect::from_min_size(page.min, page.size() + Vec2::splat(width));
@@ -1819,7 +1822,7 @@ impl PrintPreview {
         painter.rect_filled(resp.rect, egui::CornerRadius::ZERO, Color32::from_gray(192));
         let page = Rect::from_min_size(origin, view);
         painter.rect_filled(page, egui::CornerRadius::ZERO, Color32::WHITE);
-        painter.add(page_outline(page, scale));
+        painter.add(page_outline(page, scale, ui.ctx().pixels_per_point()));
 
         // `QGraphicsScene::focusInEvent`: a view that takes the keyboard focus
         // gives it back to the text that last had it.
@@ -1929,7 +1932,11 @@ impl PrintPreview {
             if let Some(total) = resize {
                 let r = it.resize_preview(total);
                 let preview = Rect::from_two_pos(to_screen(r.min), to_screen(r.max));
-                painter.add(page_outline(preview, it.scale().x.abs() * scale));
+                painter.add(page_outline(
+                    preview,
+                    it.scale().x.abs() * scale,
+                    ui.ctx().pixels_per_point(),
+                ));
             }
             if self.hovered_handle == Some(i) || resize.is_some() {
                 let h = Self::handle_rect(it).translate(resize.unwrap_or_default());
@@ -2405,6 +2412,48 @@ mod tests {
         assert!((page[1] as i32 - 128).abs() <= 2, "g={}", page[1]);
         assert!((page[2] as i32 - 128).abs() <= 2, "b={}", page[2]);
         assert_eq!(page[3], 255);
+    }
+
+    /// On a 2x display Qt's painter transform carries the device ratio, so
+    /// the page pen is `0.8` device pixels: one pixel wide at opacity 208
+    /// (qcosmeticstroker.cpp:261), not the 1x pen doubled. Values from
+    /// silx's 600x700 dialog grab at devicePixelRatio 2.
+    #[test]
+    fn the_page_pen_is_one_device_pixel_on_a_2x_display() {
+        use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+        let rs = create_render_state(default_wgpu_setup(), Default::default());
+        let pv = PrintPreview::new().with_page_size(793, 1122);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(600.0, 700.0))
+            .with_pixels_per_point(2.0)
+            .renderer(WgpuTestRenderer::from_render_state(rs))
+            .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        h.ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        h.run();
+        let img = h.render().expect("render");
+        let at = |x: u32, y: u32| img.get_pixel(x, y).0[0];
+        for (x, want) in [
+            (273, 192),
+            (274, 47),
+            (275, 255),
+            (923, 255),
+            (924, 35),
+            (925, 192),
+        ] {
+            let got = at(x, 1000);
+            assert!(got.abs_diff(want) <= 2, "x {x}: {got} {want}");
+        }
+        for (y, want) in [
+            (241, 192),
+            (242, 47),
+            (243, 255),
+            (1161, 255),
+            (1162, 35),
+            (1163, 192),
+        ] {
+            let got = at(600, y);
+            assert!(got.abs_diff(want) <= 2, "y {y}: {got} {want}");
+        }
     }
 
     fn add_plot(pv: &mut PrintPreview, rgba: Vec<u8>, w: u32, h: u32, title: &str, comment: &str) {
