@@ -66,12 +66,10 @@ pub enum StatScope {
 /// Result of the full silx statistic set for one item.
 ///
 /// Every field is `Option<f64>` (or a coordinate tuple): `None` means the
-/// statistic is undefined for the input — an empty clip, `std` over data
-/// containing a non-finite value (`numpy.ma` `masked`), or (for
-/// [`Self::com`]) data summing to zero — the silx `StatCOM` returns `NaN` in
-/// that case (stats.py:894-895), which we surface as `None`. NaN produced by
-/// the data itself (e.g. the mean of NaN-bearing data) stays `Some(NaN)`,
-/// mirroring silx displaying `nan`.
+/// statistic is undefined for the input — an empty clip, or `std` over data
+/// containing a non-finite value (`numpy.ma` `masked`). A NaN silx computes
+/// (the mean of NaN-bearing data, the COM of data summing to zero) stays
+/// `Some(NaN)`, mirroring silx displaying `nan`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Stats {
     /// Number of input values (before the on-limits/ROI clip).
@@ -442,15 +440,12 @@ impl Accumulator {
             Some(pos) => (coord(pos), coord(pos)),
             None => (coord(self.min_pos), coord(self.max_pos)),
         };
-        // COM: undefined (silx NaN, stats.py:894) when sum == 0; a NaN sum
-        // is NOT the undefined case — it propagates into the components.
-        let com = if self.sum == 0.0 {
-            ComCoord::NONE
-        } else {
-            ComCoord {
-                x: Some(self.com_x_num / self.sum),
-                y: self.two_d.then(|| self.com_y_num / self.sum),
-            }
+        // silx gives NaN on every axis for a zero sum (stats.py:894-895),
+        // whatever the numerators are.
+        let weight = if self.sum == 0.0 { f64::NAN } else { self.sum };
+        let com = ComCoord {
+            x: Some(self.com_x_num / weight),
+            y: self.two_d.then(|| self.com_y_num / weight),
         };
         Stats {
             count,
@@ -657,12 +652,18 @@ mod tests {
     }
 
     #[test]
-    fn curve_com_all_zero_is_none() {
-        // sum(y) == 0 -> silx returns NaN -> we surface None.
-        let s = Stats::for_curve(&[0.0, 1.0, 2.0], &[0.0, 0.0, 0.0], StatScope::All);
-        assert_eq!(s.included_count, 3);
-        approx(s.sum.unwrap(), 0.0);
-        assert_eq!(s.com, ComCoord::NONE);
+    fn com_of_values_summing_to_zero_is_nan_per_axis() {
+        // silx StatCOM: "(nan,)" for the curve x=[1,2] y=[2,-2], "(nan, nan)"
+        // for that scatter and for a 2x2 zero image (stats.py:894-895).
+        let curve = Stats::for_curve(&[1.0, 2.0], &[2.0, -2.0], StatScope::All);
+        assert!(curve.com.x.unwrap().is_nan());
+        assert_eq!(curve.com.y, None);
+        let scatter = Stats::for_scatter(&[1.0, 2.0], &[0.0, 1.0], &[2.0, -2.0], StatScope::All);
+        let image = Stats::for_image(&[0.0; 4], 2, 2, (0.0, 0.0), (1.0, 1.0), StatScope::All);
+        for com in [scatter.com, image.com] {
+            assert!(com.x.unwrap().is_nan());
+            assert!(com.y.unwrap().is_nan());
+        }
     }
 
     #[test]
@@ -885,14 +886,6 @@ mod tests {
         let s = Stats::for_image(&data, 3, 3, (0.0, 0.0), (1.0, 1.0), StatScope::All);
         approx(s.com.x.unwrap(), 1.0);
         approx(s.com.y.unwrap(), 1.0);
-    }
-
-    #[test]
-    fn image_com_all_zero_is_none() {
-        let data = vec![0.0; 4];
-        let s = Stats::for_image(&data, 2, 2, (0.0, 0.0), (1.0, 1.0), StatScope::All);
-        assert_eq!(s.included_count, 4);
-        assert_eq!(s.com, ComCoord::NONE);
     }
 
     #[test]

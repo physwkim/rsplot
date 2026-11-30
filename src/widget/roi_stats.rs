@@ -47,8 +47,8 @@ pub struct RoiStats {
     pub integral: f64,
     /// Center of mass in data coordinates (silx `StatCOM`, stats.py:881),
     /// weighting each in-ROI sample's position by its value. Image: `(x, y)`;
-    /// curve: `(x, None)`. [`ComCoord::NONE`] when `count == 0` or `sum == 0`
-    /// (silx returns NaN for a zero-sum COM).
+    /// curve: `(x, None)`. NaN on each axis when `sum == 0` (as silx);
+    /// [`ComCoord::NONE`] when `count == 0`.
     pub com: ComCoord,
     /// Data coordinates of the first minimum in-ROI sample (silx `StatCoordMin`,
     /// stats.py:841). Image: `(x, y)`; curve: `(x, None)`.
