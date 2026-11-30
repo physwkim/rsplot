@@ -2647,6 +2647,7 @@ mod tests {
 
     use super::*;
     use crate::core::plot::Plot;
+    use crate::core::roi::ArcGeometry;
     use crate::test_util::HeadlessRun;
 
     /// Drive a headless egui frame with the given raw input, run `show`, and
@@ -4390,13 +4391,13 @@ mod tests {
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
-        let mut arc = ManagedRoi::new(crate::core::roi::Roi::Arc {
+        let mut arc = ManagedRoi::new(crate::core::roi::Roi::Arc(ArcGeometry::Circle {
             center: (2.0, 2.0),
             radius: 5.0,
             weight: 1.0,
             start_angle: 0.0,
             end_angle: std::f64::consts::FRAC_PI_2,
-        });
+        }));
         assert!(arc.set_interaction_mode(crate::core::roi::RoiInteractionMode::ArcTranslation));
         arc.editable = true;
         plot.add_roi(arc);
@@ -6819,13 +6820,13 @@ mod tests {
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
         // Thicker than its radius: half the weight 6 against radius 2.
-        plot.add_roi(ManagedRoi::new(Roi::Arc {
+        plot.add_roi(ManagedRoi::new(Roi::Arc(ArcGeometry::Circle {
             center: (5.0, 5.0),
             radius: 2.0,
             weight: 6.0,
             start_angle: 0.0,
             end_angle: std::f64::consts::PI,
-        }));
+        })));
         plot.rois[0].editable = true;
         let screen = egui::vec2(200.0, 200.0);
         let input = screen_input(screen);
@@ -6841,7 +6842,7 @@ mod tests {
         ] {
             let _ = run_mode_frame(&ctx, &mut plot, PlotInteractionMode::Pan, raw);
         }
-        let Roi::Arc { radius, weight, .. } = plot.rois[0].roi else {
+        let Roi::Arc(ArcGeometry::Circle { radius, weight, .. }) = plot.rois[0].roi else {
             panic!("not an arc");
         };
         // silx `_normalizeGeometry`: the inner radius becomes 0.
