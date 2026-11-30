@@ -5902,9 +5902,9 @@ mod tests {
         // [1.0, 4.0] after +0.5, so every coordinate is within [1.0, 4.0].
         let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
         for v in &g.meshes {
-            for k in 0..3 {
-                lo = lo.min(v.pos[k]);
-                hi = hi.max(v.pos[k]);
+            for &p in &v.pos {
+                lo = lo.min(p);
+                hi = hi.max(p);
             }
         }
         assert!(
