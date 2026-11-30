@@ -272,6 +272,12 @@ pub(crate) fn make_modal(ctx: &egui::Context, dialog: &egui::Response) {
     ctx.memory_mut(|memory| memory.set_modal_layer(shield));
 }
 
+/// A `QPushButton` with `setAutoDefault(False)`: Enter on it presses nothing.
+fn clicked_without_enter(ui: &mut egui::Ui, text: &str) -> bool {
+    let button = ui.button(text);
+    button.clicked() && !(button.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+}
+
 /// Modal dialog around [`BackgroundWidget`] (silx `BackgroundDialog`).
 pub struct BackgroundDialog {
     widget: BackgroundWidget,
@@ -352,10 +358,10 @@ impl BackgroundDialog {
                 let size = egui::vec2(ui.available_width(), row);
                 let layout = egui::Layout::right_to_left(egui::Align::Center);
                 ui.allocate_ui_with_layout(size, layout, |ui| {
-                    if ui.button("Cancel").clicked() {
+                    if clicked_without_enter(ui, "Cancel") {
                         result = Some(false);
                     }
-                    if ui.button("OK").clicked() {
+                    if clicked_without_enter(ui, "OK") {
                         result = Some(true);
                     }
                 });
@@ -837,6 +843,36 @@ mod tests {
     }
 
     /// `QDialog::keyPressEvent`: Escape rejects.
+    /// Neither button is auto-default (BackgroundWidget.py:431-434), so Enter
+    /// on a focused one presses nothing; Space still does.
+    #[test]
+    fn enter_does_not_press_a_focused_dialog_button() {
+        use egui_kittest::kittest::Queryable;
+        for button in ["OK", "Cancel"] {
+            let mut d = dialog();
+            d.open();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(900.0, 700.0))
+                .build_ui_state(
+                    |ui, d: &mut BackgroundDialog| {
+                        d.show(ui.ctx());
+                    },
+                    d,
+                );
+            h.run();
+            h.get_by_label(button).focus();
+            h.run();
+            h.key_press(egui::Key::Enter);
+            h.run();
+            assert!(h.state().is_open(), "{button}");
+            h.get_by_label(button).focus();
+            h.run();
+            h.key_press(egui::Key::Space);
+            h.run();
+            assert!(!h.state().is_open(), "{button}");
+        }
+    }
+
     #[test]
     fn escape_rejects_the_dialog() {
         let d = std::rc::Rc::new(std::cell::RefCell::new(dialog()));
