@@ -26,6 +26,7 @@ use crate::render::scene3d_items::{
 };
 use crate::render::scene3d_tree::{ItemId, SceneTree};
 use crate::widget::colormap_dialog::{ColormapDialog, ColormapSource};
+use crate::widget::form::{Field, LineEditSpec, float_edit, float_edit_text};
 use crate::widget::scene_widget::{FogMode, LightMode, SceneWidget};
 
 /// silx `ColorEditor`: a swatch that opens a modal `QColorDialog`. The colour
@@ -411,9 +412,12 @@ fn transform_ui(ui: &mut Ui, t: &mut Item3DTransform) {
     let mut ax = [axis.x, axis.y, axis.z];
     let mut axis_changed = false;
     ui.collapsing("Rotation", |ui| {
+        let angle_id = ui.id().with("Angle");
         ui.horizontal(|ui| {
             ui.label("Angle");
-            ui.add(DragValue::new(&mut a).suffix("°"));
+            if let Some(v) = float_editor(ui, angle_id, f64::from(a)) {
+                a = v as f32;
+            }
         });
         axis_changed = vec3_row(ui, "Axis", &mut ax);
         ui.collapsing("Center", |ui| {
@@ -463,12 +467,41 @@ fn matrix_row(ui: &mut Ui, index: usize, row: &mut [f32; 3]) {
             ui.data_mut(|d| d.insert_temp(key, !editing));
         }
         if editing {
-            for (name, v) in ["x:", "y:", "z:"].into_iter().zip(row.iter_mut()) {
-                ui.label(name);
-                ui.add(DragValue::new(v).speed(0.01));
-            }
+            vector_editor(ui, key, row);
         }
     });
+}
+
+/// silx `FloatEditor` (ParamTreeView.py:48-63): the delegate's `FloatEdit`,
+/// left-aligned, opening on `setValue(value)`. Returns the value Enter or
+/// losing focus committed.
+fn float_editor(ui: &mut Ui, id: egui::Id, value: f64) -> Option<f64> {
+    let spec = LineEditSpec {
+        align: egui::Align::LEFT,
+        ..LineEditSpec::FLOAT_EDIT
+    }
+    .at_size_hint(ui);
+    let editor_data = float_edit_text(value);
+    let field = Field::ItemEditor {
+        editor_data: &editor_data,
+    };
+    float_edit(ui, id, value, spec, field).1
+}
+
+/// silx `Vector3DEditor` / `Vector4DEditor` (ParamTreeView.py:69-180): a
+/// [`float_editor`] after each `x:`, `y:`, `z:` (and `w:`) label. Returns
+/// whether a component committed.
+fn vector_editor<const N: usize>(ui: &mut Ui, id: egui::Id, v: &mut [f32; N]) -> bool {
+    let mut committed = false;
+    let names = ["x:", "y:", "z:", "w:"];
+    for (i, (name, c)) in names.into_iter().zip(v.iter_mut()).enumerate() {
+        ui.label(name);
+        if let Some(x) = float_editor(ui, id.with(i), f64::from(*c)) {
+            *c = x as f32;
+            committed = true;
+        }
+    }
+    committed
 }
 
 /// silx `DataItem3DTransformRow._setScale`: a scale with a zero component is
@@ -482,14 +515,12 @@ fn apply_scale(t: &mut Item3DTransform, s: [f32; 3]) -> bool {
 }
 
 fn vec3_row(ui: &mut Ui, name: &str, v: &mut [f32; 3]) -> bool {
-    let mut changed = false;
+    let id = ui.id().with(name);
     ui.horizontal(|ui| {
         ui.label(name);
-        for c in v.iter_mut() {
-            changed |= ui.add(DragValue::new(c).speed(0.01)).changed();
-        }
-    });
-    changed
+        vector_editor(ui, id, v)
+    })
+    .inner
 }
 
 /// silx offers Origin / Lower / Center / Upper per axis; "Origin" is the
@@ -749,11 +780,10 @@ fn plane_rows(
                 ui.selectable_value(&mut chosen, name, name);
             }
         });
+    let id = ui.id().with("Equation");
     ui.horizontal(|ui| {
         ui.label("Equation");
-        for c in &mut equation {
-            ui.add(DragValue::new(c).speed(0.01));
-        }
+        vector_editor(ui, id, &mut equation);
     });
     ui.label(equation_text(&parameters));
     (chosen, named, equation, parameters)
@@ -1119,11 +1149,14 @@ fn colormap_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
             let _ = cm.set_normalization(chosen);
         }
 
+        let gamma_id = ui.id().with("Gamma");
         ui.fusion_enabled_ui(cm.normalization == Normalization::Gamma, |ui| {
             let mut gamma = cm.gamma;
             ui.horizontal(|ui| {
                 ui.label("Gamma");
-                ui.add(DragValue::new(&mut gamma).speed(0.01));
+                if let Some(v) = float_editor(ui, gamma_id, f64::from(gamma)) {
+                    gamma = v as f32;
+                }
             });
             if gamma != cm.gamma {
                 let _ = cm.set_gamma(gamma);
@@ -1149,12 +1182,16 @@ fn colormap_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
             ("Min.", &mut lo, &mut lo_set),
             ("Max.", &mut hi, &mut hi_set),
         ] {
+            let id = ui.id().with(name);
             ui.horizontal(|ui| {
                 ui.checkbox(set, name).on_hover_text(format!(
                     "Colormap {} bound:\nCheck to set bound manually, uncheck for autoscale",
                     name.to_lowercase()
                 ));
-                ui.fusion_enabled(*set, DragValue::new(value).speed(0.01));
+                let bound = ui.fusion_enabled_ui(*set, |ui| float_editor(ui, id, *value));
+                if let Some(v) = bound.inner {
+                    *value = v;
+                }
             });
         }
         let bounds = (lo_set.then_some(lo), hi_set.then_some(hi));
@@ -1413,5 +1450,126 @@ mod tests {
         assert_eq!(t.scale(), Vec3::new(1.0, 1.0, 1.0));
         assert!(apply_scale(&mut t, [2.0, 4.0, 3.0]));
         assert_eq!(t.scale(), Vec3::new(2.0, 4.0, 3.0));
+    }
+
+    fn enter<S>(h: &mut Harness<'_, S>) {
+        h.key_press(egui::Key::Enter);
+        h.run();
+    }
+
+    /// silx `Vector3DEditor`: Translation and Scale read `x:`/`y:`/`z:` in
+    /// `FloatEdit`s showing `%g`, a commit writes the component, and the
+    /// zero scale `_setScale` ignores leaves the field on the model's value.
+    #[test]
+    fn transform_vectors_edit_in_float_edits() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        let mut h = Harness::new_ui_state(transform_ui, Item3DTransform::default());
+        h.run();
+        assert_eq!(h.get_all_by_label("x:").count(), 2, "Translation, Scale");
+        let texts: Vec<_> = (0..6).map(|i| shown(&h, i)).collect();
+        assert_eq!(texts, ["0", "0", "0", "1", "1", "1"]);
+        type_into(&mut h, 1, "2.5");
+        enter(&mut h);
+        assert_eq!(h.state().translation(), Vec3::new(0.0, 2.5, 0.0));
+        type_into(&mut h, 3, "0");
+        enter(&mut h);
+        assert_eq!(h.state().scale(), Vec3::new(1.0, 1.0, 1.0));
+        assert_eq!(shown(&h, 3), "1");
+        type_into(&mut h, 2, "7");
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert_eq!(h.state().translation(), Vec3::new(0.0, 2.5, 0.0));
+        assert_eq!(shown(&h, 2), "0");
+    }
+
+    /// silx `FloatEditor` for the Angle and `Vector3DEditor` for the Axis and
+    /// the opened matrix row.
+    #[test]
+    fn rotation_and_matrix_edit_in_float_edits() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        let mut h = Harness::new_ui_state(transform_ui, Item3DTransform::default());
+        h.run();
+        h.get_by_label("Rotation").click();
+        h.run();
+        // Translation x/y/z, then Angle and Axis x/y/z.
+        assert_eq!(shown(&h, 3), "0");
+        type_into(&mut h, 3, "30");
+        enter(&mut h);
+        assert_eq!(h.state().rotation().0, 30.0);
+        type_into(&mut h, 5, "1");
+        enter(&mut h);
+        let (angle, axis) = h.state().rotation();
+        assert_eq!(angle, 30.0);
+        assert!(
+            axis.x == 0.0 && axis.y > 0.0 && axis.y == axis.z,
+            "{axis:?}"
+        );
+
+        let mut h = Harness::new_ui_state(transform_ui, Item3DTransform::default());
+        h.run();
+        h.get_by_label("Matrix").click();
+        h.run();
+        h.get_by_label("0; 1; 0").click();
+        h.run();
+        // Translation, Scale, then the matrix row's x/y/z.
+        assert_eq!(shown(&h, 7), "1");
+        type_into(&mut h, 8, "0.5");
+        enter(&mut h);
+        assert_eq!(h.state().matrix()[1], [0.0, 1.0, 0.5]);
+    }
+
+    /// silx `PlaneEquationRow`: the equation's `Vector4DEditor` has a `w:`.
+    #[test]
+    fn the_plane_equation_edits_in_float_edits() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        let mut h = Harness::new_ui_state(
+            |ui, eq: &mut [f32; 4]| {
+                let normal = Vec3::new(eq[0], eq[1], eq[2]);
+                *eq = plane_rows(ui, &normal, *eq).2;
+            },
+            [0.0, 0.0, 1.0, 0.0],
+        );
+        h.run();
+        h.get_by_label("w:");
+        assert_eq!(shown(&h, 2), "1");
+        type_into(&mut h, 3, "-0.5");
+        enter(&mut h);
+        assert_eq!(*h.state(), [0.0, 0.0, 1.0, -0.5]);
+    }
+
+    /// silx `_ColormapGammaRow` and `_ColormapBoundRow` edit in `FloatEditor`s;
+    /// a bound's field takes input only once its box is checked.
+    #[test]
+    fn colormap_gamma_and_bounds_edit_in_float_edits() {
+        use crate::widget::form::line_edit_keys::type_into;
+        let mut t = SceneTree::new();
+        let id = t.add_to_root(Scatter3D::new().with_data(
+            &[0.0, 1.0],
+            &[0.0, 1.0],
+            &[0.0, 1.0],
+            &[0.0, 1.0],
+        ));
+        let mut cm = colormap_of(&t, id).unwrap();
+        cm.set_normalization(Normalization::Gamma).unwrap();
+        cm.try_set_vrange(None, None).unwrap();
+        set_colormap_of(&mut t, id, cm);
+        let mut h = Harness::new_ui_state(move |ui, t: &mut SceneTree| colormap_rows(ui, t, id), t);
+        h.run();
+        h.get_by_label("Colormap").click();
+        h.run();
+        let cm = |h: &Harness<'_, SceneTree>| colormap_of(h.state(), id).unwrap();
+        // Gamma, Min., Max.
+        type_into(&mut h, 0, "2");
+        enter(&mut h);
+        assert_eq!(cm(&h).gamma, 2.0);
+        type_into(&mut h, 1, "-3");
+        enter(&mut h);
+        assert!(cm(&h).vmin_auto, "an autoscaled bound's field is disabled");
+        h.get_by_label("Min.").click();
+        h.run();
+        type_into(&mut h, 1, "-3");
+        enter(&mut h);
+        assert!(!cm(&h).vmin_auto);
+        assert_eq!(cm(&h).vmin, -3.0);
     }
 }
