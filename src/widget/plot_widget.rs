@@ -371,7 +371,8 @@ pub struct PlotResponse {
     pub roi_creation_started: Option<usize>,
     /// The [`PlotInteractionMode::RoiCreate`] session reached its end this frame
     /// per [`RoiLimits`] (silx `quit()`): the maximum was reached in an `Auto`
-    /// mode, or Enter was pressed in an `Enter` mode. The host leaves the mode.
+    /// mode, or Enter was pressed in an `Enter` mode. The host leaves the mode,
+    /// removing [`Plot::drawn_roi`]: Enter abandons the draw in progress.
     pub roi_session_finished: bool,
     /// Indices into `Plot::rois` (valid right after `roi_created`'s ROI was
     /// appended), newest first, of the ROIs a finished draw displaces because
@@ -2087,9 +2088,10 @@ fn apply_interaction(
     // ROI keyboard shortcut for this frame (silx
     // `InteractiveRegionOfInterestManager.eventFilter`): scan the key events,
     // consuming the first one `roi_key_action` recognizes so it does not leak to
-    // other widgets. Enter validates the in-progress polygon; Delete/Backspace/
-    // Ctrl+Z (⌘Z on macOS) undo the last ROI. Active only while an ROI session is
-    // armed (`RoiCreate`), matching silx installing the filter on the manager.
+    // other widgets. Enter ends the session, bound only in the `ENTER` /
+    // `AUTO_ENTER` validation modes; Delete/Backspace/Ctrl+Z (⌘Z on macOS) undo
+    // the last ROI. Active only while an ROI session is armed (`RoiCreate`),
+    // matching silx installing the filter on the manager.
     let roi_keys =
         matches!(mode, PlotInteractionMode::RoiCreate(_)) && !detached::blocked_by_modal(ui);
     let roi_key = if roi_keys {
@@ -2104,6 +2106,7 @@ fn apply_interaction(
                         ..
                     } = e
                     && let Some(a) = interaction::roi_key_action(*key, modifiers.command)
+                    && (a != interaction::RoiKeyAction::Validate || roi_limits.enter_ends())
                 {
                     action = Some(a);
                     return false; // consume this key event
@@ -2123,19 +2126,17 @@ fn apply_interaction(
         let mut draw = ui
             .data_mut(|d| d.get_temp::<interaction::DrawState>(draw_id))
             .unwrap_or_else(|| interaction::DrawState::new(interaction::roi_draw_mode(kind)));
-        // Close-polygon action (silx `ClosePolygonInteractionAction` →
-        // `interaction()._validate()`): Enter finishes the polygon at its
-        // committed vertices without snapping back to the first point.
-        // The context menu's "Close the polygon" entry asks for the same
-        // validation on the next frame (the menu is drawn after this point).
+        // The context menu's "Close the polygon" (silx
+        // `ClosePolygonInteractionAction` → `interaction()._validate()`) asks
+        // on the previous frame, the menu being drawn after this point.
         let close_polygon = take_close_polygon(response);
-        let enter = roi_key == Some(interaction::RoiKeyAction::Validate);
-        let events = if enter || close_polygon {
-            let closed = draw.validate();
-            // Enter with no polygon to close is silx's `quit()` in the
-            // `ENTER` / `AUTO_ENTER` validation modes.
-            roi_session_finished = enter && closed.is_none() && roi_limits.enter_ends();
-            closed.into_iter().collect()
+        let events = if roi_key == Some(interaction::RoiKeyAction::Validate) {
+            // silx `quit()`: the draw in progress is abandoned, not finished.
+            roi_session_finished = true;
+            draw = interaction::DrawState::new(interaction::roi_draw_mode(kind));
+            Vec::new()
+        } else if close_polygon {
+            draw.validate().into_iter().collect()
         } else {
             // The view this frame's pan and wheel zoom left, which is the one
             // drawn (silx pans before the draw handler sees the move).
@@ -5785,6 +5786,74 @@ mod tests {
             });
             let (resp, _) = run_limited_frame(&ctx, &mut plot, limits, raw);
             assert_eq!(resp.roi_session_finished, ends, "{mode:?}");
+        }
+    }
+
+    // silx `eventFilter` binds Return/Enter to `quit()` alone, in the `ENTER` /
+    // `AUTO_ENTER` modes (tools/roi.py:1074-1087): it never closes the polygon.
+    #[test]
+    fn enter_abandons_the_polygon_in_progress() {
+        for (mode, ends) in [
+            (RoiValidationMode::Enter, true),
+            (RoiValidationMode::AutoEnter, true),
+            (RoiValidationMode::Auto, false),
+            (RoiValidationMode::None, false),
+        ] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            let limits = RoiLimits::default().with_validation_mode(mode);
+            let frame = |plot: &mut Plot, events: Vec<egui::Event>| {
+                let raw = egui::RawInput {
+                    events,
+                    ..screen_input(egui::vec2(400.0, 300.0))
+                };
+                let mut out = None;
+                let _ = ctx.run_headless(raw, |ui| {
+                    let resp = PlotView::new()
+                        .with_roi_limits(limits)
+                        .show_with_interaction(
+                            ui,
+                            plot,
+                            PlotInteractionMode::RoiCreate(RoiDrawKind::Polygon),
+                        );
+                    let enter_left = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    out = Some((resp, enter_left));
+                });
+                out.expect("ui ran")
+            };
+            let _ = frame(&mut plot, Vec::new());
+            for pos in [
+                egui::pos2(100.0, 100.0),
+                egui::pos2(250.0, 100.0),
+                egui::pos2(250.0, 200.0),
+            ] {
+                for events in click_events(pos) {
+                    let _ = frame(&mut plot, events);
+                }
+            }
+            let enter = egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let (resp, enter_left) = frame(&mut plot, vec![enter]);
+            let finished = resp
+                .draw_events
+                .iter()
+                .any(|e| matches!(e, interaction::DrawEvent::Finished { .. }));
+            assert!(!finished, "{mode:?}: {:?}", resp.draw_events);
+            assert_eq!(resp.roi_created, None, "{mode:?}");
+            assert_eq!(resp.roi_session_finished, ends, "{mode:?}");
+            assert_eq!(enter_left, !ends, "{mode:?}: only a bound key is consumed");
+
+            // The polygon is still there to close only where Enter is not bound.
+            let id = resp.response.id;
+            ctx.data_mut(|d| d.insert_temp(close_polygon_id(id), true));
+            let (resp, _) = frame(&mut plot, Vec::new());
+            assert_eq!(resp.roi_created.is_some(), !ends, "{mode:?}");
         }
     }
 
