@@ -1668,6 +1668,7 @@ impl egui_wgpu::CallbackTrait for DataCallback {
                             queue,
                             self.ortho_left,
                             self.axis_scale_left,
+                            screen_descriptor.pixels_per_point,
                         );
                     }
                     GpuSlot::Curve(i) => {
