@@ -19,7 +19,7 @@
 //! exactly like silx's `(from <= x) & (x <= to)` mask.
 
 use crate::core::roi::Roi;
-use crate::core::stats::ComCoord;
+use crate::core::stats::{Accumulator, ComCoord};
 
 /// Reduced statistics over the samples selected by a ROI (silx ROI stats).
 ///
@@ -58,113 +58,23 @@ pub struct RoiStats {
     pub coord_max: ComCoord,
 }
 
-/// Accumulate the ROI-selected samples into running count / min / max / sum
-/// plus the center-of-mass moments and first-extremum positions, following
-/// the numpy non-finite rules of the silx stats engine (module docs, R2-11).
-/// Each sample carries its data-space position `(x, y)`; `y` is `None` for a
-/// 1D curve sample (its COM and coords are then x-only) — one meaning, no
-/// NaN sentinel.
-#[derive(Clone, Copy, Debug, Default)]
-struct Accumulator {
-    count: usize,
-    min: f64,
-    max: f64,
-    // Plain sums — NaN/±inf propagate like numpy.sum.
-    sum: f64,
-    com_x_num: f64,
-    com_y_num: f64,
-    // Coordinates of the FIRST NaN sample: numpy argmin/argmax return the
-    // first NaN index when NaN is present.
-    nan_pos: Option<(f64, Option<f64>)>,
-    min_pos: (f64, Option<f64>),
-    max_pos: (f64, Option<f64>),
-    // Whether min/max saw a non-NaN sample yet (combo.min_max scans for a
-    // non-NaN init; ±inf counts as a valid init).
-    inited: bool,
-    // Whether the samples are 2D (image): selects the 2D COM shape even when
-    // no extremum position was recorded (all-NaN selection).
-    two_d: bool,
-}
-
-impl Accumulator {
-    fn push(&mut self, v: f64, x: f64, y: Option<f64>) {
-        self.count += 1;
-        self.two_d |= y.is_some();
-        self.sum += v;
-        self.com_x_num += v * x;
-        if let Some(y) = y {
-            self.com_y_num += v * y;
-        }
-        if v.is_nan() {
-            if self.nan_pos.is_none() {
-                self.nan_pos = Some((x, y));
-            }
-        } else if !self.inited {
-            self.inited = true;
-            self.min = v;
-            self.max = v;
-            self.min_pos = (x, y);
-            self.max_pos = (x, y);
-        } else {
-            // Strictly-less / strictly-greater keeps the *first* extremum,
-            // matching numpy argmin/argmax (silx stats.py:852, 873). NaN was
-            // handled above; ±inf compares normally, like combo.min_max.
-            if v < self.min {
-                self.min = v;
-                self.min_pos = (x, y);
-            }
-            if v > self.max {
-                self.max = v;
-                self.max_pos = (x, y);
-            }
-        }
-    }
-
-    /// Finish into a [`RoiStats`], weighting the integral by `area_per_sample`
-    /// (the pixel area for an image; `1.0` for a curve).
-    fn finish(self, area_per_sample: f64) -> RoiStats {
-        if self.count == 0 {
-            return RoiStats::default();
-        }
-        let mean = self.sum / self.count as f64;
-        let coord = |pos: (f64, Option<f64>)| ComCoord {
-            x: Some(pos.0),
-            y: pos.1,
-        };
-        // min/max: an all-NaN selection surfaces NaN (combo.min_max keeps its
-        // data[0] init) — None is reserved for an empty selection.
-        let (min, max) = if self.inited {
-            (self.min, self.max)
-        } else {
-            (f64::NAN, f64::NAN)
-        };
-        // argmin/argmax: the first NaN wins over the finite extremum.
-        let (coord_min, coord_max) = match self.nan_pos {
-            Some(pos) => (coord(pos), coord(pos)),
-            None => (coord(self.min_pos), coord(self.max_pos)),
-        };
-        // COM is undefined (silx returns NaN, stats.py:894) when the weight sum
-        // is zero; surface that as the empty coordinate. A NaN sum is NOT the
-        // undefined case — it propagates into the components.
-        let com = if self.sum == 0.0 {
-            ComCoord::NONE
-        } else {
-            ComCoord {
-                x: Some(self.com_x_num / self.sum),
-                y: self.two_d.then(|| self.com_y_num / self.sum),
-            }
-        };
-        RoiStats {
-            count: self.count,
-            min: Some(min),
-            max: Some(max),
-            mean: Some(mean),
-            sum: self.sum,
-            integral: self.sum * area_per_sample,
-            com,
-            coord_min,
-            coord_max,
-        }
+/// Reduce the ROI-selected samples by the stats engine's rules, weighting the
+/// integral by `area_per_sample` (the pixel area for an image; `1.0` for a
+/// curve).
+fn reduce(acc: Accumulator, area_per_sample: f64) -> RoiStats {
+    let count = acc.included();
+    let stats = acc.finish(count);
+    let sum = stats.sum.unwrap_or(0.0);
+    RoiStats {
+        count,
+        min: stats.min,
+        max: stats.max,
+        mean: stats.mean,
+        sum,
+        integral: sum * area_per_sample,
+        com: stats.com,
+        coord_min: stats.coord_min,
+        coord_max: stats.coord_max,
     }
 }
 
@@ -206,7 +116,7 @@ pub fn image_roi_stats(
         }
     }
     let pixel_area = (scale[0] * scale[1]).abs();
-    acc.finish(pixel_area)
+    reduce(acc, pixel_area)
 }
 
 /// Statistics over a curve's `y` values inside the `x`-span of `roi`.
@@ -230,7 +140,7 @@ pub fn curve_roi_stats(roi: &Roi, x: &[f64], y: &[f64]) -> RoiStats {
             }
         }
     }
-    acc.finish(1.0)
+    reduce(acc, 1.0)
 }
 
 /// Statistics over a scatter's `values` inside the `x`-span of `roi`. Unlike
@@ -245,7 +155,7 @@ pub fn scatter_roi_stats(roi: &Roi, x: &[f64], y: &[f64], values: &[f64]) -> Roi
             }
         }
     }
-    acc.finish(1.0)
+    reduce(acc, 1.0)
 }
 
 /// Curve-ROI raw/net counts and raw/net area, mirroring silx

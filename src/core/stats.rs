@@ -331,14 +331,14 @@ impl Stats {
     }
 }
 
-/// Single-pass accumulator shared by curve, scatter, and image paths.
+/// Single-pass accumulator shared by curve, scatter, image and ROI paths.
 ///
 /// Every pushed value is inside the on-limits/ROI clip (the only filter,
 /// matching silx's `numpy.ma` mask). Non-finite values participate per the
 /// numpy rules described in the module docs. A push's `y` is `Some` for 2D
 /// data (image/scatter) and `None` for curves — one meaning, no sentinel.
 #[derive(Default)]
-struct Accumulator {
+pub(crate) struct Accumulator {
     included: usize,
     // Plain sum for mean/sum/COM denominator — NaN/±inf propagate like
     // numpy.sum over the unmasked values.
@@ -370,7 +370,12 @@ struct Accumulator {
 }
 
 impl Accumulator {
-    fn push(&mut self, value: f64, x: f64, y: Option<f64>) {
+    /// The number of pushed samples.
+    pub(crate) fn included(&self) -> usize {
+        self.included
+    }
+
+    pub(crate) fn push(&mut self, value: f64, x: f64, y: Option<f64>) {
         self.included += 1;
         self.two_d |= y.is_some();
         self.sum += value;
@@ -411,7 +416,7 @@ impl Accumulator {
         }
     }
 
-    fn finish(self, count: usize) -> Stats {
+    pub(crate) fn finish(self, count: usize) -> Stats {
         if self.included == 0 {
             return Stats {
                 count,
