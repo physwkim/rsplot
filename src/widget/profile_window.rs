@@ -792,7 +792,10 @@ impl ProfileWindow {
     /// the profile at once from the retained source (silx
     /// `setProfileLineWidth`/`setProfileMethod` -> `invalidateProfile`).
     pub fn ui(&mut self, ui: &mut egui::Ui) {
-        let mut width = self.line_width;
+        // silx's `QSpinBox` shows a wider width set from code limited to its
+        // range and leaves it set (tools/profile/editors.py:100-102).
+        let shown = self.line_width.min(1000);
+        let mut width = shown;
         let mut method = self.method;
         let options_shown = self.options_shown;
         self.plot.show_toolbar_menu_with(ui, &mut |ui| {
@@ -832,7 +835,7 @@ impl ProfileWindow {
                 ui.radio_value(&mut method, ProfileMethod::Sum, "Sum");
             });
         });
-        if width != self.line_width {
+        if width != shown {
             self.set_line_width(width);
         }
         if method != self.method {
@@ -966,6 +969,27 @@ mod tests {
             h.run();
             assert_eq!(width.get(), expected, "{button}");
         }
+    }
+
+    #[test]
+    fn a_width_over_1000_from_code_stays_until_the_user_steps_it() {
+        use egui_kittest::kittest::Queryable;
+        let mut w = window();
+        w.set_line_width(5000);
+        let width = std::cell::Cell::new(0);
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            w.ui(ui);
+            width.set(w.line_width());
+        });
+        h.run();
+        h.get_by_label("Plot options").click();
+        h.run();
+        h.get_by_label("Increase value").click();
+        h.run();
+        assert_eq!(width.get(), 5000);
+        h.get_by_label("Decrease value").click();
+        h.run();
+        assert_eq!(width.get(), 999);
     }
 
     #[test]

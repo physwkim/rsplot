@@ -1462,7 +1462,10 @@ fn samples_editor(ui: &mut egui::Ui, mut count: usize) -> Option<usize> {
     .inner
 }
 
-/// A silx `QSpinBox` over `value` of the Qt size for its range.
+/// A silx `QSpinBox` over `value` of the Qt size for its range. As
+/// `QSpinBox.setValue` under `blockSignals` (tools/profile/editors.py:100-102),
+/// a `value` outside the range is only shown limited to it: `value` changes
+/// when the user picks another one.
 fn qt_spin_box<T: egui::emath::Numeric>(
     ui: &mut egui::Ui,
     value: &mut T,
@@ -1478,9 +1481,12 @@ fn qt_spin_box<T: egui::emath::Numeric>(
         &range.start().to_f64().to_string(),
         &range.end().to_f64().to_string(),
     );
-    crate::widget::form::spin_box_by_width(
+    let (lo, hi) = (range.start().to_f64(), range.end().to_f64());
+    let shown = T::from_f64(value.to_f64().clamp(lo, hi));
+    let mut edited = shown;
+    let response = crate::widget::form::spin_box_by_width(
         ui,
-        value,
+        &mut edited,
         &crate::widget::form::SpinSpec {
             range,
             decimals: None,
@@ -1491,7 +1497,11 @@ fn qt_spin_box<T: egui::emath::Numeric>(
             down_label: "Decrease value",
         },
         width,
-    )
+    );
+    if edited != shown {
+        *value = edited;
+    }
+    response
 }
 
 /// Lay `add`, `size.y` high, into a toolbar row where a `QBoxLayout` centres
