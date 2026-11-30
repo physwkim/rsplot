@@ -53,7 +53,9 @@ pub struct ColormapSource<'a> {
     /// `(min, max)` to autoscale to when `pixels` is `None` (the image's
     /// aggregated stats).
     pub stats_range: Option<(f64, f64)>,
-    /// Data rectangle `(x_min, x_max, y_min, y_max)` "Visible Area" scales to.
+    /// Data rectangle `(x_min, x_max, y_min, y_max)` "Visible Area" scales to;
+    /// `None` hides "Visible Area" and "Selection". An empty rectangle shows
+    /// them for an item with no visible area (silx `getVisibleBounds` None).
     pub visible_bounds: Option<(f64, f64, f64, f64)>,
     /// A number that changes when `pixels` do (silx `ItemChangedType.DATA`):
     /// the dialog bins and autoscales the data anew.
@@ -1497,7 +1499,9 @@ impl ColormapDialog {
             ui.memory_mut(|m| m.request_focus(id));
         }
 
-        let visible = source.visible_bounds.filter(|_| scale_visible);
+        let visible = source
+            .visible_bounds
+            .filter(|&(x0, x1, y0, y1)| scale_visible && x0 != x1 && y0 != y1);
         if let Some(bounds) = self.selection.take().or(visible) {
             changed |= self.scale_to_source_bounds(source, bounds);
         }
