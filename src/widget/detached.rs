@@ -194,6 +194,7 @@ fn block_under_modal(ctx: &egui::Context) {
 /// content via [`show_detached`].
 pub struct DetachedWindow {
     id: egui::Id,
+    initial_size: Vec2,
     /// The size the current open session started at.
     size: Vec2,
     /// The current open session; stale once a pass goes by without the window.
@@ -211,6 +212,9 @@ struct Session {
     /// can freely drag it (an unchanged position or size is never re-issued).
     placement: Option<Pos2>,
     last_pass: u64,
+    /// Whether the geometry the window reports is the one to remember: not once
+    /// another has been set for the next open.
+    records: bool,
 }
 
 impl DetachedWindow {
@@ -218,6 +222,7 @@ impl DetachedWindow {
     pub fn new(id: egui::Id, size: Vec2) -> Self {
         Self {
             id,
+            initial_size: size,
             size,
             session: None,
             remembered_pos: None,
@@ -237,6 +242,28 @@ impl DetachedWindow {
         self.size
     }
 
+    /// The geometry the next open takes, as the outer top-left position and the
+    /// inner size, in points: the one set, else the one the window was last seen
+    /// with. `None` while no position is known.
+    pub fn remembered_geometry(&self) -> Option<egui::Rect> {
+        Some(egui::Rect::from_min_size(
+            self.remembered_pos?,
+            self.remembered_size?,
+        ))
+    }
+
+    /// Set the geometry the next open takes, as silx `ProfileManager` hands a
+    /// closed profile window's to the next one (tools/profile/manager.py:773-780,
+    /// :1036-1039). `None` opens it at the initial size beside the main window.
+    /// A window that is open stays where it is.
+    pub fn set_remembered_geometry(&mut self, geometry: Option<egui::Rect>) {
+        self.remembered_pos = geometry.map(|g| g.min);
+        self.remembered_size = geometry.map(|g| g.size());
+        if let Some(session) = &mut self.session {
+            session.records = false;
+        }
+    }
+
     /// Position for this open session, to be asked on every pass the window is
     /// shown. A session starts by restoring the geometry the user left the
     /// window with, else placing it beside the main window. Returns `None` when
@@ -245,17 +272,23 @@ impl DetachedWindow {
     pub fn position(&mut self, ctx: &egui::Context) -> Option<Pos2> {
         let pass = ctx.cumulative_pass_nr();
         let open = self.session.take().filter(|s| pass <= s.last_pass + 1);
-        let placement = match open {
-            Some(s) => s.placement.or_else(|| beside_main_window(ctx, self.size)),
+        let (placement, records) = match open {
+            Some(s) => {
+                let placement = s.placement.or_else(|| beside_main_window(ctx, self.size));
+                (placement, s.records)
+            }
             None => {
-                self.size = self.remembered_size.unwrap_or(self.size);
-                self.remembered_pos
-                    .or_else(|| beside_main_window(ctx, self.size))
+                self.size = self.remembered_size.unwrap_or(self.initial_size);
+                let placement = self
+                    .remembered_pos
+                    .or_else(|| beside_main_window(ctx, self.size));
+                (placement, true)
             }
         };
         self.session = Some(Session {
             placement,
             last_pass: pass,
+            records,
         });
         placement
     }
@@ -264,8 +297,10 @@ impl DetachedWindow {
     /// the owning panel's `open` flag: remember the moved or resized geometry;
     /// on close, clear `open` and end the session.
     pub fn apply_signals(&mut self, signals: &ViewportSignals, open: &mut bool) {
-        self.remembered_pos = signals.live_pos.or(self.remembered_pos);
-        self.remembered_size = signals.live_size.or(self.remembered_size);
+        if self.session.as_ref().is_none_or(|s| s.records) {
+            self.remembered_pos = signals.live_pos.or(self.remembered_pos);
+            self.remembered_size = signals.live_size.or(self.remembered_size);
+        }
         if signals.close_requested {
             *open = false;
             self.session = None;
@@ -466,6 +501,38 @@ mod tests {
             }
             assert_eq!(show(&ctx, &mut win, left, false), restored);
         }
+    }
+
+    /// silx `ProfileManager` hands a closed profile window's geometry to the next
+    /// one (tools/profile/manager.py:773-780, :1036-1039).
+    #[test]
+    fn a_seeded_geometry_is_taken_by_the_next_open() {
+        let initial = (None, vec2(200.0, 100.0));
+        let left = (pos2(40.0, 50.0), vec2(640.0, 480.0));
+        let seed = Rect::from_min_size(pos2(70.0, 80.0), vec2(320.0, 240.0));
+        let seeded = (Some(seed.min), seed.size());
+        let ctx = egui::Context::default();
+
+        let mut win = super::DetachedWindow::new(egui::Id::new("w"), initial.1);
+        assert_eq!(win.remembered_geometry(), None);
+        win.set_remembered_geometry(Some(seed));
+        assert_eq!(win.remembered_geometry(), Some(seed));
+        assert_eq!(show(&ctx, &mut win, left, false), seeded);
+        assert_eq!(
+            win.remembered_geometry(),
+            Some(Rect::from_min_size(left.0, left.1))
+        );
+
+        // Seeded while open: what the open window goes on reporting is not the
+        // next open's geometry.
+        win.set_remembered_geometry(Some(seed));
+        show(&ctx, &mut win, left, true);
+        assert_eq!(win.remembered_geometry(), Some(seed));
+        assert_eq!(show(&ctx, &mut win, left, true), seeded);
+
+        win.set_remembered_geometry(None);
+        assert_eq!(win.remembered_geometry(), None);
+        assert_eq!(show(&ctx, &mut win, left, false), initial);
     }
 
     #[test]
