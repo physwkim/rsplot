@@ -345,12 +345,10 @@ impl Default for PrintGeometryDialog {
     }
 }
 
-/// Python's `"%s" % float(v)`.
+/// Python's `"%s" % float(v)`, from the shortest digits that read back as `v`.
 fn float_text(v: f32) -> String {
-    if v.is_nan() {
-        return "nan".to_owned();
-    }
-    format!("{v:?}")
+    let shortest = v.to_string().parse().expect("a printed float parses");
+    crate::widget::stats_widget::python_repr_float(shortest)
 }
 
 impl PrintGeometryDialog {
@@ -784,6 +782,25 @@ mod tests {
 
     /// silx `FloatEdit.value` (FloatEdit.py:62-68) hands on what `float`
     /// reads, infinite or not a number included.
+    #[test]
+    fn set_print_geometry_shows_python_float_str() {
+        // `"%s" % float(v)` in CPython.
+        for (v, text) in [
+            (0.0, "0.0"),
+            (100.0, "100.0"),
+            (0.1, "0.1"),
+            (1e-4, "0.0001"),
+            (1e-5, "1e-05"),
+            (1.25e-7, "1.25e-07"),
+            (1e15, "1000000000000000.0"),
+            (1e16, "1e+16"),
+            (-1.5e16, "-1.5e+16"),
+            (f32::MAX, "3.4028235e+38"),
+        ] {
+            assert_eq!(float_text(v), text, "{v:?}");
+        }
+    }
+
     #[test]
     fn geometry_fields_read_inf_and_nan() {
         let mut d = PrintGeometryDialog::new();
