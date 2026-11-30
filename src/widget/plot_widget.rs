@@ -661,7 +661,7 @@ impl<'a> PlotView<'a> {
             }
         }
         cancel_on_mode_change(&response, interaction_mode);
-        let middle_pans = !mode_clicks(interaction_mode) || self.select_draw;
+        let middle_pans = !mode_hovers_items(interaction_mode) || self.select_draw;
         ui.data_mut(|d| d.insert_temp(middle_pans_id(response.id), middle_pans));
         plot.pixels_per_point = ui.ctx().pixels_per_point();
         if let Some(shape) = self.graph_cursor
@@ -1623,54 +1623,18 @@ fn feed_draw_state_yielding(
     events
 }
 
-/// Whether `mode` may grab an ROI edge/body on a primary drag (and show the
-/// matching resize cursor on hover). Every mode except
-/// [`PlotInteractionMode::MaskDraw`], [`PlotInteractionMode::RoiCreate`] and
-/// [`PlotInteractionMode::Draw`] does (silx `PanAndSelect` grabs a handle before
-/// it pans): MaskDraw reserves the primary drag for mask painting and RoiCreate
-/// for drawing a new ROI, so neither preempts its own gesture by grabbing an ROI
-/// edge/body. Pure, so the gating is unit-testable without a `Ui`.
-fn mode_grabs_roi_edge(mode: PlotInteractionMode) -> bool {
-    !matches!(
-        mode,
-        PlotInteractionMode::MaskDraw
-            | PlotInteractionMode::RoiCreate(_)
-            | PlotInteractionMode::Draw
-    )
-}
-
-/// Whether `mode` handles clicks: ROI clicks and click events (silx
-/// `ItemsInteraction`, part of the zoom, pan and select interactions; the draw
-/// modes have none).
-fn mode_clicks(mode: PlotInteractionMode) -> bool {
-    !matches!(
-        mode,
-        PlotInteractionMode::MaskDraw
-            | PlotInteractionMode::RoiCreate(_)
-            | PlotInteractionMode::Draw
-    )
-}
-
-/// Whether a bare move in `mode` announces the marker under it: the modes that
-/// click, plus point and cross ROI creation, which silx runs in select mode
+/// Whether `mode` runs silx's `ItemsInteraction`: markers, ROI handles and
+/// items hover, take a click and are dragged by the primary button. The modes
+/// that draw (`MaskDraw`, `Draw`, a `RoiCreate` shape) own that button instead.
+/// Point and cross creation draw nothing: silx runs them in select mode
 /// (`tools/roi.py` `_restart`).
 pub(crate) fn mode_hovers_items(mode: PlotInteractionMode) -> bool {
     use interaction::RoiDrawKind::{Cross, Point};
-    mode_clicks(mode) || matches!(mode, PlotInteractionMode::RoiCreate(Point | Cross))
-}
-
-/// Whether `mode` allows the highest-precedence marker drag (and the marker
-/// hover cursor) to consume the primary drag. Every mode except
-/// [`PlotInteractionMode::MaskDraw`] and [`PlotInteractionMode::RoiCreate`] does;
-/// those two reserve the primary drag for mask painting / ROI drawing. Pure, so
-/// the gating is unit-testable without a `Ui`.
-fn mode_allows_marker_drag(mode: PlotInteractionMode) -> bool {
-    !matches!(
-        mode,
-        PlotInteractionMode::MaskDraw
-            | PlotInteractionMode::RoiCreate(_)
-            | PlotInteractionMode::Draw
-    )
+    match mode {
+        PlotInteractionMode::MaskDraw | PlotInteractionMode::Draw => false,
+        PlotInteractionMode::RoiCreate(kind) => matches!(kind, Point | Cross),
+        PlotInteractionMode::Zoom | PlotInteractionMode::Pan | PlotInteractionMode::Select => true,
+    }
 }
 
 /// The set of primary-drag plot gestures [`apply_interaction`] runs in `mode`,
@@ -1683,7 +1647,7 @@ fn primary_drag_gestures(mode: PlotInteractionMode) -> (bool, bool, bool) {
     (
         mode == PlotInteractionMode::Pan,  // primary-drag pan
         mode == PlotInteractionMode::Zoom, // primary-drag box zoom
-        mode_grabs_roi_edge(mode),         // primary-drag ROI-edge grab
+        mode_hovers_items(mode),           // primary-drag ROI-edge grab
     )
 }
 
@@ -1707,7 +1671,7 @@ fn drag_owner(
     if button != interaction::MouseButton::Left {
         return Some(DragOwner::Pan { last: press });
     }
-    if mode_allows_marker_drag(mode)
+    if mode_hovers_items(mode)
         && let Some(index) = interaction::marker_at(&plot.markers, view, press)
         && let Some(&handle) = plot.marker_handles.get(index)
     {
@@ -1715,7 +1679,7 @@ fn drag_owner(
     }
     // A non-editable ROI has no handles and cannot be dragged (silx
     // `setEditable(False)`).
-    if mode_grabs_roi_edge(mode)
+    if mode_hovers_items(mode)
         && let Some((roi, grab)) = interaction::roi_grab_at(&plot.rois, view, press, |r| r.editable)
     {
         return Some(DragOwner::Roi(RoiDrag {
@@ -1724,7 +1688,7 @@ fn drag_owner(
             last_data: view.pixel_to_data(press),
         }));
     }
-    if mode_allows_marker_drag(mode)
+    if mode_hovers_items(mode)
         && let Some(handle) = draggable_item.and_then(|pick| pick(press))
     {
         return Some(DragOwner::Item {
@@ -2051,6 +2015,22 @@ fn apply_interaction(
     });
     ui.data_mut(|d| d.insert_temp(drag_id, drags));
 
+    // silx connects `_plotSignals` before `_handleInteraction`, so a click that
+    // creates a point is resolved against the ROIs it found, not the new one.
+    let clicked_roi = (mode_hovers_items(mode) && !marker_dragging)
+        .then(|| gesture.clicked_by(Btn::Left))
+        .flatten()
+        .and_then(|p| {
+            // silx `_getMarkerAt`: draggable, else selectable, else any.
+            let at = |condition: fn(&ManagedRoi) -> bool| {
+                interaction::roi_grab_at(&plot.rois, view, p, condition)
+            };
+            at(|r| r.editable)
+                .or_else(|| at(|r| r.selectable))
+                .or_else(|| at(|_| true))
+        })
+        .map(|(i, _)| i);
+
     // On-plot ROI creation (silx RegionOfInterestManager arming a draw shape):
     // when in RoiCreate mode, run a DrawState (kept in egui temp memory across
     // frames) fed by the same press/move/release helper as `show_with_draw`. A
@@ -2178,7 +2158,7 @@ fn apply_interaction(
     // cursor. `marker_cursor_set` suppresses the ROI-edge cursor below so a
     // marker under an ROI handle still shows the marker's cursor.
     let mut marker_cursor_set = false;
-    if mode_allows_marker_drag(mode) {
+    if mode_hovers_items(mode) {
         let cursor_marker = if marker_dragging {
             // While dragging, follow the grabbed marker by its stable handle
             // (re-resolving the mirror index each frame, like the drag-apply).
@@ -2211,7 +2191,7 @@ fn apply_interaction(
     // paints the mask, so the edge is not grabbable), while an edge drag is
     // active, and when a marker cursor already claimed this frame (marker takes
     // precedence over an ROI edge).
-    if mode_grabs_roi_edge(mode)
+    if mode_hovers_items(mode)
         && !marker_cursor_set
         && selection.is_none()
         && !gesture.dragged_by(Btn::Left)
@@ -2256,19 +2236,7 @@ fn apply_interaction(
     };
     // silx `_plotSignals`: grabbing or clicking a selectable ROI makes it
     // current; a click that hits no ROI changes nothing.
-    let clicked_roi = (mode_clicks(mode) && !marker_dragging)
-        .then(|| gesture.clicked_by(Btn::Left))
-        .flatten()
-        .and_then(|p| {
-            // silx `_getMarkerAt`: draggable, else selectable, else any.
-            let at = |condition: fn(&ManagedRoi) -> bool| {
-                interaction::roi_grab_at(&plot.rois, view, p, condition)
-            };
-            at(|r| r.editable)
-                .or_else(|| at(|r| r.selectable))
-                .or_else(|| at(|_| true))
-        })
-        .map(|(i, _)| i);
+    let clicked_roi = clicked_roi.filter(|i| !roi_redo_removals.contains(i));
     let mut roi_make_current = roi_editing_started
         .or(clicked_roi)
         .filter(|&i| plot.rois[i].selectable);
@@ -2488,9 +2456,18 @@ fn detect_pointer_event(
     // Clicks come from silx's ClickOrDrag machine at the release pixel, which is
     // what silx passes to prepareMouseSignal.
     let gesture = pointer_gesture(response, area);
-    let clicked = |button| gesture.clicked_by(button).filter(|_| mode_clicks(mode));
+    let clicked = |button| {
+        gesture
+            .clicked_by(button)
+            .filter(|_| mode_hovers_items(mode))
+    };
     if let Some(p) = clicked(MouseButton::Left) {
-        if mode == PlotInteractionMode::Select {
+        // Of the modes that click, silx's select interaction (point and cross
+        // creation too) has no double click.
+        if matches!(
+            mode,
+            PlotInteractionMode::Select | PlotInteractionMode::RoiCreate(_)
+        ) {
             return Some(PlotPointerEvent::clicked(MouseButton::Left, view, p));
         }
         let last_id = response.id.with("last-left-click");
@@ -4735,6 +4712,81 @@ mod tests {
     }
 
     #[test]
+    fn point_creation_keeps_the_item_interaction() {
+        // silx `_restart` runs point and cross creation in "select" mode: the
+        // ROIs already there are dragged and selected as in any other.
+        let screen = egui::vec2(200.0, 200.0);
+        let mode = PlotInteractionMode::RoiCreate(RoiDrawKind::Point);
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let mut roi = ManagedRoi::new(Roi::Point { x: 5.0, y: 5.0 });
+        roi.selectable = true;
+        roi.editable = true;
+        plot.add_roi(roi);
+        let _ = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let (resp, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let at = resp.transform.data_to_pixel(5.0, 5.0);
+
+        let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, at));
+        let (resp, _) = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, at));
+        assert_eq!(
+            resp.roi_make_current,
+            Some(0),
+            "the ROI clicked, not the new one"
+        );
+        assert_eq!(plot.rois.len(), 2);
+        plot.remove_roi(1);
+
+        let to = at + egui::vec2(25.0, 15.0);
+        let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, at));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, move_to(screen, to));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, to));
+        assert_eq!(plot.rois.len(), 1, "a drag creates nothing");
+        let (x, y) = resp.transform.pixel_to_data(to);
+        let Roi::Point { x: px, y: py } = plot.rois[0].roi else {
+            panic!("a point");
+        };
+        assert!(
+            (px - x).abs() < 1e-9 && (py - y).abs() < 1e-9,
+            "and moves the ROI"
+        );
+
+        // The middle button pans past silx's drag threshold, not from its press.
+        let before = plot.limits;
+        let a = area.center() - egui::vec2(40.0, 40.0);
+        let middle = egui::PointerButton::Middle;
+        let _ = run_mode_frame(&ctx, &mut plot, mode, press_button_at(screen, a, middle));
+        let nudged = a + egui::vec2(2.0, 1.0);
+        let _ = run_mode_frame(&ctx, &mut plot, mode, move_to(screen, nudged));
+        assert_eq!(plot.limits, before, "under the threshold");
+        let _ = run_mode_frame(
+            &ctx,
+            &mut plot,
+            mode,
+            move_to(screen, a + egui::vec2(20.0, 0.0)),
+        );
+        assert_ne!(plot.limits, before);
+        let raw = release_button_at(screen, a + egui::vec2(20.0, 0.0), middle);
+        let _ = run_mode_frame(&ctx, &mut plot, mode, raw);
+
+        // silx select mode has no double click.
+        let c = area.center() + egui::vec2(40.0, 40.0);
+        for _ in 0..2 {
+            let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, c));
+            let (resp, _) = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, c));
+            assert!(
+                matches!(
+                    resp.pointer_event,
+                    Some(interaction::PlotPointerEvent::Clicked { .. })
+                ),
+                "{:?}",
+                resp.pointer_event
+            );
+        }
+    }
+
+    #[test]
     fn back_and_forward_buttons_do_nothing_on_the_plot() {
         // silx `_MOUSE_BTNS` holds left, right and middle only.
         for button in [egui::PointerButton::Extra1, egui::PointerButton::Extra2] {
@@ -5012,11 +5064,11 @@ mod tests {
         );
 
         // The ROI-edge-grab gate (also used for the hover resize cursor) skips
-        // the modes that reserve the primary drag: MaskDraw, RoiCreate, Draw.
-        assert!(!mode_grabs_roi_edge(PlotInteractionMode::MaskDraw));
-        assert!(mode_grabs_roi_edge(PlotInteractionMode::Pan));
-        assert!(mode_grabs_roi_edge(PlotInteractionMode::Zoom));
-        assert!(mode_grabs_roi_edge(PlotInteractionMode::Select));
+        // the modes that reserve the primary drag: those that draw.
+        assert!(!mode_hovers_items(PlotInteractionMode::MaskDraw));
+        assert!(mode_hovers_items(PlotInteractionMode::Pan));
+        assert!(mode_hovers_items(PlotInteractionMode::Zoom));
+        assert!(mode_hovers_items(PlotInteractionMode::Select));
     }
 
     /// Run a headless frame with an explicit interaction mode.
@@ -5255,11 +5307,10 @@ mod tests {
         // ROI-edge/body grab — the primary drag draws a new ROI instead.
         let mode = PlotInteractionMode::RoiCreate(RoiDrawKind::Rect);
         assert_eq!(primary_drag_gestures(mode), (false, false, false));
-        assert!(!mode_grabs_roi_edge(mode));
-        assert!(!mode_allows_marker_drag(mode));
+        assert!(!mode_hovers_items(mode));
         // Other modes still allow marker drag.
-        assert!(mode_allows_marker_drag(PlotInteractionMode::Select));
-        assert!(mode_allows_marker_drag(PlotInteractionMode::Zoom));
+        assert!(mode_hovers_items(PlotInteractionMode::Select));
+        assert!(mode_hovers_items(PlotInteractionMode::Zoom));
     }
 
     #[test]
