@@ -1480,7 +1480,12 @@ pub(crate) fn read_only_line_edit(ui: &mut Ui, text: &str, width: f32) -> egui::
     let visuals = ui.visuals();
     ui.painter().set(
         panel,
-        fusion_paint::line_edit_frame(response.rect, visuals.panel_fill, visuals.extreme_bg_color),
+        fusion_paint::focusable_line_edit_frame(
+            response.rect,
+            visuals.panel_fill,
+            visuals.extreme_bg_color,
+            response.has_focus(),
+        ),
     );
     response
 }
@@ -2547,6 +2552,28 @@ mod tests {
         h.event(egui::Event::Copy);
         h.step();
         assert_eq!(copied(&h).as_deref(), Some("Ready to Fit"));
+    }
+
+    /// A focused line edit's outline is Fusion's `highlightedOutline`.
+    #[test]
+    fn a_focused_read_only_line_edit_has_the_highlight_outline() {
+        let outlined = |h: &egui_kittest::Harness<'_>| {
+            h.output().shapes.iter().any(|c| match &c.shape {
+                egui::Shape::Mesh(m) => m
+                    .vertices
+                    .iter()
+                    .any(|v| v.color == Color32::from_rgb(38, 112, 158)),
+                _ => false,
+            })
+        };
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            read_only_line_edit(ui, "Ready", 200.0);
+        });
+        h.run();
+        assert!(!outlined(&h));
+        h.key_press(egui::Key::Tab);
+        h.run();
+        assert!(outlined(&h));
     }
 
     /// Escape is not a `QLineEdit`'s key, so the field keeps focus.
