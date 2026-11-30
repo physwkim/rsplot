@@ -34,8 +34,8 @@
 //! unit-testable without a GPU; the GPU-backed [`ImageStack`] delegates to it.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use egui_wgpu::RenderState;
 
@@ -1102,6 +1102,10 @@ pub struct ImageStack {
     /// Receives load results, drained each frame in [`Self::ui`].
     load_rx: Receiver<(String, Option<Frame>)>,
     cache: FrameCache,
+    /// The context of the last [`Self::ui`], for a load thread to wake. A
+    /// thread sends its result under this lock, so the result is either there
+    /// for the first frame or the thread sees that frame's context.
+    repaint: Arc<Mutex<Option<egui::Context>>>,
     /// Url last announced through [`StackEvent::CurrentUrlChanged`].
     announced: Option<String>,
     events: Vec<StackEvent>,
@@ -1289,6 +1293,7 @@ impl ImageStack {
             load_tx,
             load_rx,
             cache: FrameCache::default(),
+            repaint: Arc::default(),
             announced: None,
             events: Vec::new(),
             selection: RowSelection::default(),
@@ -1332,7 +1337,7 @@ impl ImageStack {
         let index = (0..self.nav.len())
             .find(|&i| self.row_label(i) == url)
             .ok_or_else(|| format!("unknown url {url:?}"))?;
-        self.nav.set_current(index);
+        self.navigate(|nav| nav.set_current(index));
         Ok(())
     }
 
@@ -1416,6 +1421,7 @@ impl ImageStack {
     /// sources browsed to while no loader is set stay empty (waiting overlay).
     pub fn set_loader(&mut self, loader: Arc<dyn FrameLoader>) {
         self.loader = Some(loader);
+        self.load_current();
     }
 
     /// Switch to lazy loading from `sources` (silx `setUrls`, `ImageStack.py`
@@ -1437,6 +1443,7 @@ impl ImageStack {
         self.image_handle = None;
         self.plot.clear_images();
         self.note_current();
+        self.load_current();
     }
 
     /// The source strings backing the lazy path, in slot order (empty in the
@@ -1471,6 +1478,7 @@ impl ImageStack {
         // the next render rebuilds from the (possibly new) current slot.
         self.image_handle = None;
         self.note_current();
+        self.load_current();
     }
 
     /// The label shown for slot `index` in the table. In lazy mode the row shows
@@ -1486,13 +1494,14 @@ impl ImageStack {
     /// Set the prefetch radius: the number of neighbouring slots on *each* side
     /// of the current slot to preload in the background (silx `setNPrefetch`,
     /// `ImageStack.py` :294-304 — "in total 2*n DataUrls"). `0` disables
-    /// prefetch. The new radius takes effect on the next render.
+    /// prefetch. The current slot and its neighbours load at once.
     pub fn set_n_prefetch(&mut self, n: usize) {
         // silx lifts a cache bound lower than the new radius (setNPrefetch).
         if self.cache.max.is_some_and(|m| m < n) {
             self.cache.max = None;
         }
         self.n_prefetch = n;
+        self.load_current();
     }
 
     /// The prefetch radius (slots preloaded on each side; silx `getNPrefetch`).
@@ -1518,27 +1527,27 @@ impl ImageStack {
     /// Show frame `index` (silx `setCurrentUrlIndex`); `Err` when it is past
     /// the last frame (silx `ValueError`). An empty stack ignores the call.
     pub fn set_current(&mut self, index: usize) -> Result<(), String> {
-        self.nav.go_to(index)
+        self.navigate(|nav| nav.go_to(index))
     }
 
     /// Step to the next frame, clamping at the last. No-op at the last frame.
     pub fn next_frame(&mut self) {
-        self.nav.next_frame();
+        self.navigate(FrameNav::next_frame);
     }
 
     /// Step to the previous frame, clamping at the first. No-op at the first.
     pub fn prev_frame(&mut self) {
-        self.nav.prev_frame();
+        self.navigate(FrameNav::prev_frame);
     }
 
     /// Jump to the first frame (silx `_firstClicked`).
     pub fn first_frame(&mut self) {
-        self.nav.first_frame();
+        self.navigate(FrameNav::first_frame);
     }
 
     /// Jump to the last frame (silx `_lastClicked`). No-op on an empty stack.
     pub fn last_frame(&mut self) {
-        self.nav.last_frame();
+        self.navigate(FrameNav::last_frame);
     }
 
     /// Whether frame `index` is currently visible. Out-of-range is `false`.
@@ -1625,6 +1634,16 @@ impl ImageStack {
         prefetch_candidates(self.nav.current, self.nav.len(), self.n_prefetch)
     }
 
+    /// Move the current slot by `step`, loading from where it lands.
+    fn navigate<R>(&mut self, step: impl FnOnce(&mut FrameNav) -> R) -> R {
+        let from = self.nav.current;
+        let out = step(&mut self.nav);
+        if self.nav.current != from {
+            self.load_current();
+        }
+        out
+    }
+
     /// Move every completed background load into the slots of its source and
     /// update their load state (silx `_urlLoaded`): a `Some` frame becomes
     /// resident and, in the current slot, marks the display dirty; a `None`
@@ -1657,10 +1676,11 @@ impl ImageStack {
     }
 
     /// Spawn a background load for each candidate slot that still needs one
-    /// (silx `_load` / `_preFetch`): clones the loader, source, result sender,
-    /// and `ctx` into a thread that loads off the UI thread and requests a
-    /// repaint when done. A no-op when no loader is set.
-    fn dispatch_loads(&mut self, ctx: &egui::Context) {
+    /// (silx `_load` / `_preFetch`), which requests a repaint when done. To be
+    /// called wherever silx calls `setCurrentUrl` and nowhere else, so that a
+    /// slot the cache drops does not load again until then. A no-op when no
+    /// loader is set.
+    fn load_current(&mut self) {
         let Some(loader) = self.loader.clone() else {
             return;
         };
@@ -1671,15 +1691,18 @@ impl ImageStack {
             self.schedule.mark_in_flight(index);
             let loader = loader.clone();
             let tx = self.load_tx.clone();
-            let ctx = ctx.clone();
-            // Detached: the worker only sends on `tx` and pokes `ctx`, both of
+            let repaint = self.repaint.clone();
+            // Detached: the worker only sends on `tx` and pokes `repaint`, both of
             // which stay valid (Arc-backed) even if the stack is dropped, in
             // which case the send fails harmlessly. Mirrors silx's per-url
             // QThread (`_loadingThreads`), freed implicitly on drop here.
             std::thread::spawn(move || {
                 let frame = loader.load(&source);
+                let repaint = repaint.lock().unwrap_or_else(PoisonError::into_inner);
                 let _ = tx.send((source, frame));
-                ctx.request_repaint();
+                if let Some(ctx) = &*repaint {
+                    ctx.request_repaint();
+                }
             });
         }
     }
@@ -1763,14 +1786,12 @@ impl ImageStack {
         );
         let _ = self.plot.show_toolbar(ui);
 
-        // Lazy path: pull in any finished loads, then dispatch loads for the
-        // (possibly just-changed) current slot and its prefetch neighbours.
-        let ctx = ui.ctx().clone();
+        // Lazy path: pull in any finished loads.
+        *self.repaint.lock().unwrap_or_else(PoisonError::into_inner) = Some(ui.ctx().clone());
         self.drain_loaded();
         if matches!(self.nav.frames.get(self.nav.current), Some(Some(_))) {
             self.cache.touch(self.nav.current);
         }
-        self.dispatch_loads(&ctx);
         self.note_current();
 
         if self.nav.dirty {
@@ -1856,7 +1877,7 @@ impl ImageStack {
                 };
                 let target = target.min(len - 1);
                 self.selection.step(target, modifiers, multi);
-                self.nav.set_current(target);
+                self.navigate(|nav| nav.set_current(target));
                 moved = true;
             }
         }
@@ -1902,7 +1923,7 @@ impl ImageStack {
                             let modifiers = ui.input(|i| i.modifiers);
                             self.selection
                                 .press(index, row.secondary_clicked(), modifiers, multi);
-                            self.nav.set_current(index);
+                            self.navigate(|nav| nav.set_current(index));
                         }
                         if removable {
                             // silx `UrlList._removeAction`.
@@ -1966,13 +1987,13 @@ impl ImageStack {
         if self.play.playing {
             let dt = ui.input(|i| i.unstable_dt);
             if let Some(next) = self.play.tick(dt, current, len.saturating_sub(1)) {
-                self.nav.set_current(next);
+                self.navigate(|nav| nav.set_current(next));
             }
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs_f32(self.play.interval()));
         }
         if let Some(action) = navigation_toolbar_ui(ui, current, len, &mut self.play) {
-            action.apply(&mut self.nav);
+            self.navigate(|nav| action.apply(nav));
         }
     }
 
