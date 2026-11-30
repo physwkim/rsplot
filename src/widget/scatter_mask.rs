@@ -17,9 +17,9 @@ use egui::Color32;
 use crate::widget::interaction::{DrawEvent, DrawParams, DrawState, FillMode, SelectionStyle};
 use crate::widget::mask_tools::{
     MaskAction, MaskEvent, MaskHistory, MaskPanel, MaskTool, MultipleMasks,
-    PENCIL_PREVIEW_SEGMENTS, ThresholdMode, column_push_button, display_rows, draw_tool_rows,
-    level_row, mask_action_row, pencil_preview_circle, pencil_preview_cursor, pencil_rows,
-    pencil_steps, threshold_mode_row,
+    PENCIL_PREVIEW_SEGMENTS, Threshold, ThresholdMode, ThresholdState, column_push_button,
+    display_rows, draw_tool_rows, level_row, mask_action_row, pencil_preview_circle,
+    pencil_preview_cursor, pencil_rows, pencil_steps, threshold_group,
 };
 use crate::widget::plot_widget::{
     PlotResponse, feed_draw_state, paint_draw_preview, preview_outline_shapes, take_close_polygon,
@@ -34,7 +34,7 @@ pub struct ScatterPoints<'a> {
     pub x: &'a [f32],
     pub y: &'a [f32],
     pub values: &'a [f32],
-    pub colormap_range: Option<(f32, f32)>,
+    pub colormap_range: Option<(f64, f64)>,
 }
 
 /// Symbol size of the mask scatter: the data scatter's plus 2.0 (silx
@@ -42,25 +42,6 @@ pub struct ScatterPoints<'a> {
 /// the points it marks.
 pub fn mask_symbol_size(data_symbol_size: f32) -> f32 {
     data_symbol_size + 2.0
-}
-
-/// The threshold group box (silx `_initThresholdGroupBox`): Below / Between /
-/// Above and the Min / Max `FloatEdit` texts (empty = unset).
-struct ThresholdState {
-    mode: ThresholdMode,
-    min: String,
-    max: String,
-}
-
-impl Default for ThresholdState {
-    fn default() -> Self {
-        Self {
-            mode: ThresholdMode::Below,
-            // FloatEdit(value=0): the fields start as "0", not empty.
-            min: "0".into(),
-            max: "0".into(),
-        }
-    }
 }
 
 /// Decode a mask file (silx `ScatterMaskToolsWidget.load`): `.npy` is a 1D
@@ -463,13 +444,6 @@ impl ScatterMaskWidget {
         crate::core::colormap::mask_overlay_lut(f(base), &overrides, self.level, self.alpha)
     }
 
-    /// Fill Min / Max from the colormap range (silx
-    /// `_loadRangeFromColormapTriggered`).
-    pub fn load_threshold_range(&mut self, range: (f32, f32)) {
-        self.threshold.min = range.0.to_string();
-        self.threshold.max = range.1.to_string();
-    }
-
     /// The selected threshold mode (silx `thresholdActionGroup`).
     pub fn threshold_mode(&self) -> ThresholdMode {
         self.threshold.mode
@@ -484,23 +458,24 @@ impl ScatterMaskWidget {
     /// Max, Between both; an empty field does nothing. Returns whether the
     /// mask was updated (and committed).
     pub fn apply_threshold(&mut self, values: &[f32]) -> bool {
-        let min = self.threshold.min.trim().parse::<f32>().ok();
-        let max = self.threshold.max.trim().parse::<f32>().ok();
+        let threshold = self.threshold.threshold();
+        threshold.is_some_and(|threshold| {
+            self.mask_by_threshold(values, threshold);
+            true
+        })
+    }
+
+    /// Mask `values` by `threshold` at the current level and commit.
+    fn mask_by_threshold(&mut self, values: &[f32], threshold: Threshold) {
         let level = self.level;
-        match (self.threshold.mode, min, max) {
-            (ThresholdMode::Below, Some(min), _) => {
-                self.update_below_threshold(level, values, min, true)
+        match threshold {
+            Threshold::Below(min) => self.update_below_threshold(level, values, min as f32, true),
+            Threshold::Between(min, max) => {
+                self.update_between_thresholds(level, values, min as f32, max as f32, true)
             }
-            (ThresholdMode::Between, Some(min), Some(max)) => {
-                self.update_between_thresholds(level, values, min, max, true)
-            }
-            (ThresholdMode::Above, _, Some(max)) => {
-                self.update_above_threshold(level, values, max, true)
-            }
-            _ => return false,
+            Threshold::Above(max) => self.update_above_threshold(level, values, max as f32, true),
         }
         self.commit();
-        true
     }
 
     /// A finished shape (silx `_plotDrawEvent` rectangle / ellipse / polygon
@@ -668,32 +643,15 @@ impl ScatterMaskWidget {
     }
 
     fn show_threshold(&mut self, panel: &mut MaskPanel<'_>, points: &ScatterPoints<'_>) {
-        panel.group_box("Threshold", |ui| {
-            if threshold_mode_row(ui, &mut self.threshold.mode) {
-                let range = points
-                    .colormap_range
-                    .unwrap_or_else(|| value_min_max(points.values));
-                self.load_threshold_range(range);
-            }
-            let mode = self.threshold.mode;
-            if mode != ThresholdMode::Above {
-                crate::widget::mask_tools::form_row(ui, 25.0, |ui| {
-                    crate::widget::mask_tools::form_caption(ui, "Min:");
-                    let id = ui.make_persistent_id("scatter_threshold_min");
-                    crate::widget::form::line_edit(ui, id, &mut self.threshold.min);
-                });
-            }
-            if mode != ThresholdMode::Below {
-                crate::widget::mask_tools::form_row(ui, 25.0, |ui| {
-                    crate::widget::mask_tools::form_caption(ui, "Max:");
-                    let id = ui.make_persistent_id("scatter_threshold_max");
-                    crate::widget::form::line_edit(ui, id, &mut self.threshold.max);
-                });
-            }
-            if column_push_button(ui, mode.apply_label(), true, mode.tooltip()) {
-                self.apply_threshold(points.values);
-            }
-        });
+        let range = || {
+            points.colormap_range.unwrap_or_else(|| {
+                let (min, max) = value_min_max(points.values);
+                (f64::from(min), f64::from(max))
+            })
+        };
+        if let Some(threshold) = threshold_group(panel, &mut self.threshold, true, range) {
+            self.mask_by_threshold(points.values, threshold);
+        }
     }
 
     fn file_dialog(&self) -> rfd::FileDialog {
@@ -2127,14 +2085,79 @@ mod tests {
         }
     }
 
+    /// A panel over the scatter `values` whose colormap range is
+    /// `colormap_range`.
+    fn threshold_panel(
+        m: &std::rc::Rc<std::cell::RefCell<ScatterMaskWidget>>,
+        values: &'static [f32],
+        colormap_range: Option<(f64, f64)>,
+    ) -> egui_kittest::Harness<'static> {
+        let m = m.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 700.0))
+            .build_ui(move |ui| {
+                let points = ScatterPoints {
+                    x: &[0.0, 1.0],
+                    y: &[0.0, 1.0],
+                    values,
+                    colormap_range,
+                };
+                m.borrow_mut().show(ui, &points, None);
+            });
+        h.run();
+        h
+    }
+
+    /// The index of the panel's last line edit, the threshold group's last
+    /// field.
+    fn last_line_edit(h: &egui_kittest::Harness<'_>) -> usize {
+        use egui_kittest::kittest::Queryable;
+        h.get_all_by_role(egui::accesskit::Role::TextInput).count() - 1
+    }
+
+    /// silx `_loadRangeFromColormapTriggered` sets each field's text to the
+    /// bound's `str()` (ScatterMaskToolsWidget.py:617-629).
     #[test]
     fn load_range_fills_min_and_max_texts() {
-        let mut m = ScatterMaskWidget::new(0);
-        m.load_threshold_range((0.5, 7.0));
+        use crate::widget::form::line_edit_keys::shown;
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        m.borrow_mut().set_threshold_mode(ThresholdMode::Between);
+        let mut h = threshold_panel(&m, &[0.0, 1.0], Some((0.5, 7.0)));
+        h.get_by_label("Set min and max values from current colormap range")
+            .click();
+        h.run();
+        let max = last_line_edit(&h);
         assert_eq!(
-            (m.threshold.min.as_str(), m.threshold.max.as_str()),
-            ("0.5", "7")
+            (shown(&h, max - 1), shown(&h, max)),
+            ("0.5".into(), "7.0".into())
         );
+    }
+
+    /// silx's Min and Max are `FloatEdit`s (_BaseMaskToolsWidget.py:917-926):
+    /// the validator turns an Invalid keystroke down, en_US grouping reads,
+    /// and `_maskBtnClicked`'s `value()` reads an unfinished number as 0,
+    /// which the field then shows (FloatEdit.py:62-68).
+    #[test]
+    fn threshold_fields_are_float_edits() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(3)));
+        let mut h = threshold_panel(&m, &[-1.0, 999.0, 1001.0], None);
+        let min = last_line_edit(&h);
+        type_into(&mut h, min, "x");
+        assert_eq!(shown(&h, min), "0");
+        type_into(&mut h, min, "1,000");
+        h.get_by_label("Mask below").click();
+        h.run();
+        assert_eq!(m.borrow().mask, vec![1, 1, 0]);
+        m.borrow_mut().mask.fill(0);
+        type_into(&mut h, min, "1e");
+        h.get_by_label("Mask below").click();
+        h.run();
+        h.run();
+        assert_eq!(shown(&h, min), "0");
+        assert_eq!(m.borrow().mask, vec![1, 0, 0]);
     }
 
     #[test]

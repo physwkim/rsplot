@@ -137,20 +137,13 @@ pub(crate) fn body_spin_box_height(ui: &Ui) -> f32 {
     spin_box_height(body_font_height(ui))
 }
 
-/// [`line_edit_height`] in `ui`'s Body font: the height [`line_edit`] takes.
+/// [`line_edit_height`] in `ui`'s Body font: the height [`line_edit_with`]
+/// takes at [`LineEditSpec::FLOAT_EDIT`].
 pub(crate) fn body_line_edit_height(ui: &Ui) -> f32 {
     line_edit_height(body_font_height(ui))
 }
 
-/// The field of silx's `FloatEdit` and `IntEdit`, a right-aligned Fusion
-/// `QLineEdit` as wide as `ui`: [`body_line_edit_height`] high with a
-/// `darker(140)` outline, the text line [`line_edit_text_top`] below its top
-/// and right-aligned as `QLineEdit` aligns it.
-pub(crate) fn line_edit(ui: &mut Ui, id: egui::Id, text: &mut String) -> egui::Response {
-    line_edit_with(ui, id, text, LineEditSpec::FLOAT_EDIT)
-}
-
-/// The text origin's inset from a framed [`line_edit`]'s left edge: Fusion's
+/// The text origin's inset from a framed [`line_edit_with`]'s left edge: Fusion's
 /// 1 px frame and the 2 px `QLineEditPrivate::horizontalMargin`.
 pub(crate) const LINE_EDIT_TEXT_INSET: i8 = 3;
 
@@ -856,11 +849,6 @@ pub(crate) fn float_field_value(ctx: &egui::Context, id: egui::Id, value: f64) -
         reset_field(ctx, id);
     }
     v
-}
-
-/// silx `FloatEdit.text()` of the [`float_edit`] `id` whose model is `value`.
-pub(crate) fn float_field_text(ctx: &egui::Context, id: egui::Id, value: f64) -> String {
-    held_text(ctx, id).unwrap_or_else(|| float_edit_text(value))
 }
 
 /// The text a [`committed_line_edit`]'s edit ended on, and its value when it
@@ -1783,7 +1771,7 @@ mod tests {
         for _ in 0..2 {
             out = ctx.run_headless(egui::RawInput::default(), |ui| {
                 row(ui, 40.0, "Min:", |ui, id| {
-                    line_edit(ui, id, &mut text);
+                    line_edit_with(ui, id, &mut text, LineEditSpec::FLOAT_EDIT);
                 });
             });
         }
@@ -1824,7 +1812,7 @@ mod tests {
                     ui.set_width(100.0);
                     let mut text = "10".to_owned();
                     let id = egui::Id::new("edit");
-                    o.set(line_edit(ui, id, &mut text).rect);
+                    o.set(line_edit_with(ui, id, &mut text, LineEditSpec::FLOAT_EDIT).rect);
                 });
             if with_noto(&h.ctx).is_none() {
                 return;
@@ -2442,9 +2430,9 @@ mod tests {
                 },
             )
         });
-        assert_eq!(float_field_text(&ctx, id, 3.0), "-");
+        assert_eq!(held_text(&ctx, id).as_deref(), Some("-"));
         assert_eq!(float_field_value(&ctx, id, 3.0), 0.0);
-        assert_eq!(float_field_text(&ctx, id, 0.0), "0");
+        assert_eq!(held_text(&ctx, id), None);
         for (typed, value, shown) in [
             ("1e999", f64::INFINITY, "inf"),
             ("-1e999", f64::NEG_INFINITY, "-inf"),

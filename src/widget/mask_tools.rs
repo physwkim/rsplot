@@ -2,11 +2,12 @@ use crate::widget::palette::FusionEnabled;
 use std::io::{self, Read, Write};
 
 use crate::widget::form::{
-    Field, LineEditSpec, SpinSpec, float_edit, float_field_text, float_field_value, spin_box,
+    DoubleValidator, LineEditSpec, SpinSpec, committed_line_edit, float_edit_value, spin_box,
     spin_box_by_width,
 };
 use crate::widget::fusion_slider::FusionSlider;
 use crate::widget::icons;
+use crate::widget::stats_widget::python_repr_float;
 use egui::Color32;
 
 use crate::core::backend::{ImageSpec, ItemHandle};
@@ -434,15 +435,8 @@ pub struct MaskToolsWidget {
     /// (`_BaseMaskToolsWidget.py:1175-1177`). The pencil follows it too; Ctrl inverts it.
     pub mask_state: bool,
 
-    /// Selected threshold-masking mode for the threshold group box (silx
-    /// `thresholdActionGroup`, `belowThresholdAction` checked by default).
-    pub threshold_mode: ThresholdMode,
-    /// Lower bound for the `Below` / `Between` threshold modes (silx
-    /// `minLineEdit`, default `0`).
-    pub threshold_min: f64,
-    /// Upper bound for the `Between` / `Above` threshold modes (silx
-    /// `maxLineEdit`, default `0`).
-    pub threshold_max: f64,
+    /// The threshold group box's mode and Min / Max texts.
+    pub threshold: ThresholdState,
 
     history: MaskHistory,
     mask_handle: Option<ItemHandle>,
@@ -999,6 +993,106 @@ pub(crate) fn threshold_mode_row(ui: &mut egui::Ui, mode: &mut ThresholdMode) ->
     .inner
 }
 
+/// silx's threshold group (`_initThresholdGroupBox`): the checked mode and
+/// the texts of the Min and Max `FloatEdit`s, which open on
+/// `FloatEdit(value=0)`'s "0" (_BaseMaskToolsWidget.py:917-926).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThresholdState {
+    pub mode: ThresholdMode,
+    pub min: String,
+    pub max: String,
+}
+
+impl Default for ThresholdState {
+    fn default() -> Self {
+        Self {
+            mode: ThresholdMode::Below,
+            min: "0".into(),
+            max: "0".into(),
+        }
+    }
+}
+
+/// The threshold silx's apply button masks with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Threshold {
+    /// Mask where `data < min`.
+    Below(f64),
+    /// Mask where `min <= data <= max`.
+    Between(f64, f64),
+    /// Mask where `data > max`.
+    Above(f64),
+}
+
+impl ThresholdState {
+    /// silx `_loadRangeFromColormapTriggered`'s `setText(str(bound))` on
+    /// both fields.
+    pub(crate) fn load_range(&mut self, (min, max): (f64, f64)) {
+        self.min = python_repr_float(min);
+        self.max = python_repr_float(max);
+    }
+
+    /// silx `_maskBtnClicked` (_BaseMaskToolsWidget.py:1210-1231): nothing
+    /// while a field the mode uses is empty, else the `FloatEdit.value()` of
+    /// each, which rewrites a text it cannot read.
+    pub(crate) fn threshold(&mut self) -> Option<Threshold> {
+        match self.mode {
+            ThresholdMode::Below if !self.min.is_empty() => {
+                Some(Threshold::Below(float_edit_value(&mut self.min)))
+            }
+            ThresholdMode::Between if !self.min.is_empty() && !self.max.is_empty() => {
+                let min = float_edit_value(&mut self.min);
+                Some(Threshold::Between(min, float_edit_value(&mut self.max)))
+            }
+            ThresholdMode::Above if !self.max.is_empty() => {
+                Some(Threshold::Above(float_edit_value(&mut self.max)))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// silx's threshold group box (`_initThresholdGroupBox`): the mode buttons,
+/// `loadColormapRangeBtn`, which loads `range()`, the Min and Max fields the
+/// mode shows, and the apply button, enabled when `applicable`. Returns the
+/// threshold its click masks with.
+pub(crate) fn threshold_group(
+    panel: &mut MaskPanel<'_>,
+    state: &mut ThresholdState,
+    applicable: bool,
+    range: impl FnOnce() -> (f64, f64),
+) -> Option<Threshold> {
+    panel.group_box("Threshold", |ui| {
+        if threshold_mode_row(ui, &mut state.mode) {
+            state.load_range(range());
+        }
+        let mode = state.mode;
+        if mode.shows_min() {
+            threshold_field(ui, "Min:", "threshold_min", &mut state.min);
+        }
+        if mode.shows_max() {
+            threshold_field(ui, "Max:", "threshold_max", &mut state.max);
+        }
+        let clicked = column_push_button(ui, mode.apply_label(), applicable, mode.tooltip());
+        clicked.then(|| state.threshold()).flatten()
+    })
+}
+
+/// A threshold `FloatEdit` row: its text takes every edit's end, so it holds
+/// what the field holds once the field loses focus.
+fn threshold_field(ui: &mut egui::Ui, caption: &str, id_salt: &str, text: &mut String) {
+    let line_edit_height = crate::widget::form::body_line_edit_height(ui);
+    let id = ui.make_persistent_id(id_salt);
+    form_row(ui, line_edit_height, |ui| {
+        form_caption(ui, caption);
+        let validator = DoubleValidator::UNBOUNDED;
+        let spec = LineEditSpec::FLOAT_EDIT;
+        if let Some((end, _)) = committed_line_edit(ui, id, text, &validator, spec).1 {
+            *text = end;
+        }
+    });
+}
+
 /// One of the `_BaseMaskToolsWidget` "Mask" group's actions.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum MaskAction {
@@ -1121,11 +1215,7 @@ impl MaskToolsWidget {
             scale: (1.0, 1.0),
             // silx `maskStateGroup` defaults to the "Mask" radio (checkedId 1).
             mask_state: true,
-            // silx threshold group defaults: below-threshold action checked,
-            // min/max line edits initialised to 0.
-            threshold_mode: ThresholdMode::Below,
-            threshold_min: 0.0,
-            threshold_max: 0.0,
+            threshold: ThresholdState::default(),
             history,
             mask_handle: None,
             is_dirty: true, // Force initial upload
@@ -1581,10 +1671,9 @@ impl MaskToolsWidget {
         plot.update_image_spec(handle, spec)
     }
 
-    /// The "Threshold" group box (silx `_initThresholdGroupBox`): Below /
-    /// Between / Above buttons, the Min / Max fields the mode uses, the apply
-    /// button, and "Set min-max from colormap". `pixels` are the active
-    /// image's values, `applicable` whether they match the mask size.
+    /// [`threshold_group`] over the active image's `pixels`, whose
+    /// `colormap_range` loads into Min and Max; `applicable` whether the
+    /// pixels match the mask size.
     pub(crate) fn show_threshold_group(
         &mut self,
         panel: &mut MaskPanel<'_>,
@@ -1592,56 +1681,11 @@ impl MaskToolsWidget {
         applicable: bool,
         colormap_range: (f64, f64),
     ) {
-        panel.group_box("Threshold", |ui| {
-            if threshold_mode_row(ui, &mut self.threshold_mode) {
-                self.threshold_min = colormap_range.0;
-                self.threshold_max = colormap_range.1;
-            }
-            let mode = self.threshold_mode;
-            let line_edit_height = crate::widget::form::body_line_edit_height(ui);
-            let min_id = ui.make_persistent_id("threshold_min");
-            let max_id = ui.make_persistent_id("threshold_max");
-            if mode.shows_min() {
-                form_row(ui, line_edit_height, |ui| {
-                    form_caption(ui, "Min:");
-                    let value = self.threshold_min;
-                    if let Some(v) =
-                        float_edit(ui, min_id, value, LineEditSpec::FLOAT_EDIT, Field::LineEdit).1
-                    {
-                        self.threshold_min = v;
-                    }
-                });
-            }
-            if mode.shows_max() {
-                form_row(ui, line_edit_height, |ui| {
-                    form_caption(ui, "Max:");
-                    let value = self.threshold_max;
-                    if let Some(v) =
-                        float_edit(ui, max_id, value, LineEditSpec::FLOAT_EDIT, Field::LineEdit).1
-                    {
-                        self.threshold_max = v;
-                    }
-                });
-            }
-            if column_push_button(ui, mode.apply_label(), applicable, mode.tooltip()) {
-                // silx `_maskBtnClicked` reads the fields the mode uses by
-                // `value()`, unless one is empty (_BaseMaskToolsWidget.py:1210-1231).
-                let ctx = ui.ctx();
-                let filled = |id, v| !float_field_text(ctx, id, v).is_empty();
-                if (!mode.shows_min() || filled(min_id, self.threshold_min))
-                    && (!mode.shows_max() || filled(max_id, self.threshold_max))
-                {
-                    if mode.shows_min() {
-                        self.threshold_min = float_field_value(ctx, min_id, self.threshold_min);
-                    }
-                    if mode.shows_max() {
-                        self.threshold_max = float_field_value(ctx, max_id, self.threshold_max);
-                    }
-                    self.update_threshold(pixels, mode, self.threshold_min, self.threshold_max);
-                    self.commit();
-                }
-            }
-        });
+        let range = || colormap_range;
+        if let Some(threshold) = threshold_group(panel, &mut self.threshold, applicable, range) {
+            self.update_threshold(pixels, threshold);
+            self.commit();
+        }
     }
 
     /// Show the mask panel in its own Qt layout: the Mask and Draw tools group
@@ -2266,18 +2310,14 @@ impl MaskToolsWidget {
         self.update_stencil(level, &stencil, mask);
     }
 
-    /// Apply a threshold mask at the current level over `data` for the given
-    /// `mode`.
-    ///
-    /// Mirrors silx `_maskBtnClicked`: `Below` uses `min`, `Above` uses `max`,
-    /// `Between` uses both bounds.
-    pub fn update_threshold(&mut self, data: &[f64], mode: ThresholdMode, min: f64, max: f64) {
-        match mode {
-            ThresholdMode::Below => self.update_below_threshold(self.level, data, min, true),
-            ThresholdMode::Between => {
+    /// Mask `data` by `threshold` at the current level (silx `_maskBtnClicked`).
+    pub fn update_threshold(&mut self, data: &[f64], threshold: Threshold) {
+        match threshold {
+            Threshold::Below(min) => self.update_below_threshold(self.level, data, min, true),
+            Threshold::Between(min, max) => {
                 self.update_between_thresholds(self.level, data, min, max, true)
             }
-            ThresholdMode::Above => self.update_above_threshold(self.level, data, max, true),
+            Threshold::Above(max) => self.update_above_threshold(self.level, data, max, true),
         }
     }
 
@@ -4535,15 +4575,15 @@ mod tests {
         let data = [0.0_f64, 1.0, 2.0, 3.0];
 
         let mut below = MaskToolsWidget::new(4, 1);
-        below.update_threshold(&data, ThresholdMode::Below, 2.0, 99.0);
+        below.update_threshold(&data, Threshold::Below(2.0));
         assert_eq!(below.mask, vec![1, 1, 0, 0]);
 
         let mut above = MaskToolsWidget::new(4, 1);
-        above.update_threshold(&data, ThresholdMode::Above, -99.0, 2.0);
+        above.update_threshold(&data, Threshold::Above(2.0));
         assert_eq!(above.mask, vec![0, 0, 0, 1]);
 
         let mut between = MaskToolsWidget::new(4, 1);
-        between.update_threshold(&data, ThresholdMode::Between, 1.0, 2.0);
+        between.update_threshold(&data, Threshold::Between(1.0, 2.0));
         assert_eq!(between.mask, vec![0, 1, 1, 0]);
     }
 
@@ -4570,7 +4610,7 @@ mod tests {
             (ThresholdMode::Between, "Mask between", true, true),
             (ThresholdMode::Above, "Mask above", false, true),
         ] {
-            m.borrow_mut().threshold_mode = mode;
+            m.borrow_mut().threshold.mode = mode;
             let m2 = m.clone();
             let mut h = egui_kittest::Harness::builder()
                 .with_size(egui::vec2(400.0, 300.0))
@@ -4609,7 +4649,7 @@ mod tests {
         h.run();
         h.get_by_label(ThresholdMode::Above.tooltip()).click();
         h.run();
-        assert_eq!(m.borrow().threshold_mode, ThresholdMode::Above);
+        assert_eq!(m.borrow().threshold.mode, ThresholdMode::Above);
     }
 
     /// A harness over the threshold group of `m` and the pixels `data`.
@@ -4617,17 +4657,49 @@ mod tests {
         m: &std::rc::Rc<std::cell::RefCell<MaskToolsWidget>>,
         data: &'static [f64],
     ) -> egui_kittest::Harness<'static> {
+        ranged_threshold_harness(m, data, (0.0, 1.0))
+    }
+
+    /// [`threshold_harness`] loading `colormap_range`.
+    fn ranged_threshold_harness(
+        m: &std::rc::Rc<std::cell::RefCell<MaskToolsWidget>>,
+        data: &'static [f64],
+        colormap_range: (f64, f64),
+    ) -> egui_kittest::Harness<'static> {
         let m2 = m.clone();
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(400.0, 300.0))
             .build_ui(move |ui| {
                 MaskPanel::show(ui, |p| {
                     m2.borrow_mut()
-                        .show_threshold_group(p, data, true, (0.0, 1.0));
+                        .show_threshold_group(p, data, true, colormap_range);
                 });
             });
         h.run();
         h
+    }
+
+    /// silx `_loadRangeFromColormapTriggered` sets each field's text to the
+    /// bound's `str()` (MaskToolsWidget.py:885-900), which the apply button
+    /// reads back in full.
+    #[test]
+    fn colormap_range_loads_as_python_str_texts() {
+        use crate::widget::form::line_edit_keys::shown;
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(3, 1)));
+        m.borrow_mut().threshold.mode = ThresholdMode::Between;
+        let data = &[0.123_456_7, 0.123_456_789, 7.0];
+        let mut h = ranged_threshold_harness(&m, data, (0.123_456_789, 7.0));
+        h.get_by_label("Set min and max values from current colormap range")
+            .click();
+        h.run();
+        assert_eq!(
+            (shown(&h, 0), shown(&h, 1)),
+            ("0.123456789".into(), "7.0".into())
+        );
+        h.get_by_label("Mask between").click();
+        h.run();
+        assert_eq!(m.borrow().mask, vec![0, 1, 1]);
     }
 
     /// silx `_maskBtnClicked` reads the Min and Max `FloatEdit`s: values typed
@@ -4637,7 +4709,7 @@ mod tests {
         use crate::widget::form::line_edit_keys::type_into;
         use egui_kittest::kittest::Queryable;
         let m = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(5, 1)));
-        m.borrow_mut().threshold_mode = ThresholdMode::Between;
+        m.borrow_mut().threshold.mode = ThresholdMode::Between;
         let mut h = threshold_harness(&m, &[0.0, 1.0, 2.0, 3.0, 4.0]);
         type_into(&mut h, 0, "1");
         type_into(&mut h, 1, "3");
@@ -4646,7 +4718,10 @@ mod tests {
         h.get_by_label("Mask between").click();
         h.run();
         let w = m.borrow();
-        assert_eq!((w.threshold_min, w.threshold_max), (1.0, 3.0));
+        assert_eq!(
+            (w.threshold.min.as_str(), w.threshold.max.as_str()),
+            ("1", "3")
+        );
         assert_eq!(w.mask, vec![0, 1, 1, 1, 0]);
     }
 
@@ -4658,7 +4733,7 @@ mod tests {
         use crate::widget::form::line_edit_keys::{shown, type_into};
         use egui_kittest::kittest::Queryable;
         let m = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 1)));
-        m.borrow_mut().threshold_min = 5.0;
+        m.borrow_mut().threshold.min = "5".into();
         let mut h = threshold_harness(&m, &[-1.0, 1.0]);
         type_into(&mut h, 0, "x");
         assert_eq!(shown(&h, 0), "5");
@@ -4668,7 +4743,7 @@ mod tests {
         h.run();
         assert_eq!(shown(&h, 0), "0");
         let w = m.borrow();
-        assert_eq!(w.threshold_min, 0.0);
+        assert_eq!(w.threshold.min, "0");
         assert_eq!(w.mask, vec![1, 0]);
     }
 
@@ -4679,7 +4754,7 @@ mod tests {
         use crate::widget::form::line_edit_keys::{shown, type_into};
         use egui_kittest::kittest::Queryable;
         let m = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 1)));
-        m.borrow_mut().threshold_min = 5.0;
+        m.borrow_mut().threshold.min = "5".into();
         let mut h = threshold_harness(&m, &[-1.0, 1.0]);
         type_into(&mut h, 0, "");
         h.key_press(egui::Key::Backspace);
@@ -4689,7 +4764,7 @@ mod tests {
         h.run();
         assert_eq!(shown(&h, 0), "");
         let w = m.borrow();
-        assert_eq!(w.threshold_min, 5.0);
+        assert_eq!(w.threshold.min, "");
         assert_eq!(w.mask, vec![0, 0]);
     }
 
@@ -4706,7 +4781,7 @@ mod tests {
         h.get_by_label("Mask below").click();
         h.run();
         let w = m.borrow();
-        assert_eq!(w.threshold_min, 1.000_000_000_5);
+        assert_eq!(w.threshold.min, "1.0000000005");
         assert_eq!(w.mask, vec![1, 0]);
     }
 
@@ -4741,9 +4816,11 @@ mod tests {
         // silx _initThresholdGroupBox: belowThresholdAction is checked by
         // default and both line edits start at 0.
         let w = MaskToolsWidget::new(4, 1);
-        assert_eq!(w.threshold_mode, ThresholdMode::Below);
-        assert_eq!(w.threshold_min, 0.0);
-        assert_eq!(w.threshold_max, 0.0);
+        assert_eq!(w.threshold.mode, ThresholdMode::Below);
+        assert_eq!(
+            (w.threshold.min.as_str(), w.threshold.max.as_str()),
+            ("0", "0")
+        );
     }
 
     #[test]

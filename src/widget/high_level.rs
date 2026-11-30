@@ -19944,10 +19944,7 @@ impl ScatterView {
         }
         let (x, y) = self.mask_point_coords();
         let values = self.mask_values();
-        let colormap_range = self
-            .colormap
-            .as_ref()
-            .map(|c| (c.vmin as f32, c.vmax as f32));
+        let colormap_range = self.colormap.as_ref().map(|c| (c.vmin, c.vmax));
         let points = crate::widget::scatter_mask::ScatterPoints {
             x: &x,
             y: &y,
@@ -19977,10 +19974,7 @@ impl ScatterView {
     pub fn show_mask_panel(&mut self, ui: &mut egui::Ui, response: &PlotResponse) {
         let (x, y) = self.mask_point_coords();
         let values = self.mask_values();
-        let colormap_range = self
-            .colormap
-            .as_ref()
-            .map(|c| (c.vmin as f32, c.vmax as f32));
+        let colormap_range = self.colormap.as_ref().map(|c| (c.vmin, c.vmax));
         let points = crate::widget::scatter_mask::ScatterPoints {
             x: &x,
             y: &y,
