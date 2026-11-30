@@ -15,6 +15,7 @@
 use egui::Color32;
 
 use crate::core::colormap::Colormap;
+use crate::core::scatter_viz::min_max_with_inf;
 
 use crate::widget::interaction::{DrawEvent, DrawParams, DrawState, FillMode, SelectionStyle};
 use crate::widget::mask_tools::{
@@ -1177,25 +1178,20 @@ pub fn point_in_polygon(vertices: &[(f32, f32)], row: f32, col: f32) -> bool {
 /// `ScatterMaskToolsWidget._getPencilWidth`
 /// (`width *= 0.01 * self._data_extent`, ScatterMaskToolsWidget.py:532-540)
 /// with `_data_extent = max(xMax - xMin, yMax - yMin)` over the scatter's
-/// coordinates (`_adjustColorAndBrushSize`, :318-327; silx `min_max` ignores
-/// NaN). Returns `base_width` unscaled when the data is empty or has no finite
-/// coordinate (silx `_data_extent = None` skips the scaling).
+/// coordinates (`_adjustColorAndBrushSize`, :318-327), whose silx `min_max`
+/// ignores NaN and keeps infinities. Returns `base_width` unscaled when the
+/// data is empty (silx `_data_extent = None` skips the scaling).
 pub fn scatter_pencil_width(base_width: f64, x: &[f64], y: &[f64]) -> f64 {
-    let finite_extent = |vals: &[f64]| -> Option<f64> {
-        let mut range: Option<(f64, f64)> = None;
-        for &v in vals {
-            if v.is_finite() {
-                let (lo, hi) = range.get_or_insert((v, v));
-                *lo = lo.min(v);
-                *hi = hi.max(v);
-            }
-        }
-        range.map(|(lo, hi)| hi - lo)
-    };
-    match (finite_extent(x), finite_extent(y)) {
-        (Some(dx), Some(dy)) => base_width * 0.01 * dx.max(dy),
-        _ => base_width,
+    if x.is_empty() || y.is_empty() {
+        return base_width;
     }
+    let extent = |vals: &[f64]| {
+        let (lo, hi) = min_max_with_inf(vals);
+        hi - lo
+    };
+    let (dx, dy) = (extent(x), extent(y));
+    // Python's max(dx, dy) is dy only when dy > dx, so a NaN dx stays.
+    base_width * 0.01 * if dy > dx { dy } else { dx }
 }
 
 #[cfg(test)]
@@ -1290,9 +1286,11 @@ mod tests {
         let x = [0.0_f64, 50.0, f64::NAN];
         let y = [0.0_f64, 10.0, 0.0];
         assert_eq!(scatter_pencil_width(4.0, &x, &y), 4.0 * 0.01 * 50.0);
-        // Empty or non-finite data: unscaled (silx _data_extent = None).
+        // Empty data: unscaled (silx _data_extent = None).
         assert_eq!(scatter_pencil_width(4.0, &[], &[]), 4.0);
-        assert_eq!(scatter_pencil_width(4.0, &[f64::NAN], &[f64::NAN]), 4.0);
+        // All-NaN x: min_max gives NaN bounds, and max(nan, dy) keeps nan.
+        assert!(scatter_pencil_width(4.0, &[f64::NAN], &[0.0, 1.0]).is_nan());
+        assert_eq!(scatter_pencil_width(4.0, &[0.0, 1.0], &[f64::NAN]), 0.04);
     }
 
     #[test]
@@ -1725,27 +1723,23 @@ mod tests {
         assert!(w.mask.contains(&0), "the pencil unmasked under the cursor");
     }
 
-    /// The pencil disk tests the scatter's float64 coordinates
-    /// (`(y - cy) ** 2 + (x - cx) ** 2 < radius**2`,
-    /// ScatterMaskToolsWidget.py:137-148) with the brush scaled by their
-    /// extent (:318-327, :532-540): points 3 apart at x = 1e8 stay apart.
-    #[test]
-    fn pencil_disk_tests_the_float64_coordinates() {
+    /// The mask after a pencil click of `brush_size` at data `(x, y)` on a
+    /// plot showing `limits`, over the scatter `points`.
+    fn pencil_click(
+        points: &ScatterPoints<'_>,
+        limits: (f64, f64, f64, f64),
+        brush_size: u32,
+        (x, y): (f64, f64),
+    ) -> Vec<u8> {
         use crate::test_util::HeadlessRun;
         use crate::widget::plot_widget::PlotView;
         let ctx = egui::Context::default();
         let mut plot = crate::core::plot::Plot::new(0);
-        plot.limits = (1e8, 1e8 + 20.0, 0.0, 20.0);
-        let points = ScatterPoints {
-            x: &[1e8 + 0.5, 1e8 + 3.5],
-            y: &[10.0, 10.0],
-            values: &[1.0, 1.0],
-            colormap: None,
-        };
-        let mut w = ScatterMaskWidget::new(2);
+        plot.limits = limits;
+        let mut w = ScatterMaskWidget::new(points.x.len());
         w.tool = MaskTool::Pencil;
         w.mask_state = true;
-        w.brush_size = 60;
+        w.brush_size = brush_size;
         let screen = egui::vec2(300.0, 300.0);
         let mut frame = |w: &mut ScatterMaskWidget, events: Vec<egui::Event>| {
             let raw = egui::RawInput {
@@ -1757,11 +1751,11 @@ mod tests {
             let _ = ctx.run_headless(raw, |ui| {
                 let resp = PlotView::new().show(ui, &mut plot);
                 transform = Some(resp.transform);
-                w.handle_pencil(ui, &resp, &points);
+                w.handle_pencil(ui, &resp, points);
             });
             transform.expect("the plot ran")
         };
-        let at = frame(&mut w, vec![]).data_to_pixel(1e8 + 0.5, 10.0);
+        let at = frame(&mut w, vec![]).data_to_pixel(x, y);
         frame(
             &mut w,
             vec![
@@ -1774,7 +1768,40 @@ mod tests {
                 },
             ],
         );
-        assert_eq!(w.mask, vec![1, 0]);
+        w.mask
+    }
+
+    /// The pencil disk tests the scatter's float64 coordinates
+    /// (`(y - cy) ** 2 + (x - cx) ** 2 < radius**2`,
+    /// ScatterMaskToolsWidget.py:137-148) with the brush scaled by their
+    /// extent (:318-327, :532-540): points 3 apart at x = 1e8 stay apart.
+    #[test]
+    fn pencil_disk_tests_the_float64_coordinates() {
+        let points = ScatterPoints {
+            x: &[1e8 + 0.5, 1e8 + 3.5],
+            y: &[10.0, 10.0],
+            values: &[1.0, 1.0],
+            colormap: None,
+        };
+        let limits = (1e8, 1e8 + 20.0, 0.0, 20.0);
+        let mask = pencil_click(&points, limits, 60, (1e8 + 0.5, 10.0));
+        assert_eq!(mask, vec![1, 0]);
+    }
+
+    /// silx measures the brush extent with `min_max`, which ignores NaN but
+    /// keeps infinities (ScatterMaskToolsWidget.py:318-327, combo.pyx:289-290):
+    /// an infinite x coordinate makes the pencil infinitely wide, so a click
+    /// masks every point at a finite distance (:137-148, :532-540).
+    #[test]
+    fn pencil_extent_keeps_infinite_coordinates() {
+        let points = ScatterPoints {
+            x: &[0.5, 3.5, f64::INFINITY, f64::NAN],
+            y: &[10.0, 10.0, 10.0, 10.0],
+            values: &[1.0; 4],
+            colormap: None,
+        };
+        let mask = pencil_click(&points, (0.0, 20.0, 0.0, 20.0), 1, (0.5, 10.0));
+        assert_eq!(mask, vec![1, 1, 0, 0]);
     }
 
     #[test]

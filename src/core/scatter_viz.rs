@@ -1202,7 +1202,7 @@ pub fn regular_grid_info(x: &[f64], y: &[f64], params: &GridParameters) -> Optio
 
 /// Min and max of `array`, ignoring NaN but keeping infinities (silx
 /// `min_max(array)`, `finite=False`). `(NaN, NaN)` when no value is a number.
-fn min_max_with_inf(array: &[f64]) -> (f64, f64) {
+pub(crate) fn min_max_with_inf(array: &[f64]) -> (f64, f64) {
     let mut range: Option<(f64, f64)> = None;
     for &v in array.iter().filter(|v| !v.is_nan()) {
         range = Some(range.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v))));

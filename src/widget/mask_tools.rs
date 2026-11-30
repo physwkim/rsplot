@@ -11,6 +11,7 @@ use crate::widget::stats_widget::python_repr_float;
 use egui::Color32;
 
 use crate::core::colormap::Colormap;
+use crate::core::scatter_viz::min_max_with_inf;
 
 use crate::core::backend::{ImageSpec, ItemHandle};
 use crate::widget::high_level::Plot2D;
@@ -1038,8 +1039,7 @@ fn colormap_threshold_range(
 ) -> Option<(Option<f64>, Option<f64>)> {
     match colormap.vrange() {
         (None, None) => {
-            let nan = (f64::NAN, f64::NAN);
-            let (min, max) = data.iter().fold(nan, |(lo, hi), &v| (lo.min(v), hi.max(v)));
+            let (min, max) = min_max_with_inf(data);
             (!data.is_empty()).then_some((Some(min), Some(max)))
         }
         bounds => Some(bounds),
