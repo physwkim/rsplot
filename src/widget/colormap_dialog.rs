@@ -158,6 +158,9 @@ pub struct ColormapDialog {
     /// open transition and refresh the auto histogram from current image data
     /// on (re)open (silx recomputes on `setData`).
     was_open: bool,
+    /// The NaN colour picker's state; `Color32` is premultiplied and would
+    /// drop the RGB of a transparent [`Self::nan_color`].
+    nan_picker: egui::ecolor::Hsva,
     /// The last pointer press was on the dialog: an embedded window's
     /// stand-in for window focus.
     active: bool,
@@ -477,6 +480,7 @@ impl Default for ColormapDialog {
             data_range: None,
             was_open: false,
             active: false,
+            nan_picker: Default::default(),
             win: crate::widget::detached::DetachedWindow::new(
                 egui::Id::new("colormap_dialog"),
                 egui::vec2(352.0, 499.0),
@@ -1121,6 +1125,31 @@ impl ColormapDialog {
                         );
                     });
                     if self.gamma != prev {
+                        changed = true;
+                    }
+                });
+
+                // NaN color picker (silx Colormap.setNaNColor): the RGBA shown
+                // for Not-A-Number samples, unmultiplied as `Colormap::nan_color`.
+                crate::widget::form::row(ui, LABEL_W, "NaN color:", |ui, _| {
+                    if self.nan_picker.to_srgba_unmultiplied() != self.nan_color {
+                        let [r, g, b, a] = self.nan_color;
+                        let linear = egui::ecolor::linear_f32_from_gamma_u8;
+                        self.nan_picker = egui::ecolor::Hsva::from_rgba_unmultiplied(
+                            linear(r),
+                            linear(g),
+                            linear(b),
+                            f32::from(a) / 255.0,
+                        );
+                    }
+                    egui::color_picker::color_edit_button_hsva(
+                        ui,
+                        &mut self.nan_picker,
+                        egui::color_picker::Alpha::OnlyBlend,
+                    );
+                    let picked = self.nan_picker.to_srgba_unmultiplied();
+                    if picked != self.nan_color {
+                        self.nan_color = picked;
                         changed = true;
                     }
                 });
@@ -2183,6 +2212,23 @@ mod tests {
                 .collect();
             assert_eq!(markers, range, "{norm:?}");
         }
+    }
+
+    #[test]
+    fn raising_the_alpha_of_the_default_nan_color_keeps_it_white() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let mut h = dialog_harness(&dialog, &[1.0, 4.0]);
+        h.get_by_role(egui::accesskit::Role::ColorWell).click();
+        h.run();
+        h.get_by_value("A 0").click();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text("128".to_owned()));
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(dialog.borrow().nan_color, [255, 255, 255, 128]);
     }
 
     #[test]
