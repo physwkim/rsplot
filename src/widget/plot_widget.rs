@@ -1296,9 +1296,21 @@ pub(crate) struct GestureFrame {
     pressed: Vec<interaction::MouseButton>,
     /// Where in the data area the pointer moved to this frame.
     moved: Option<Pos2>,
+    /// This frame's raw presses, moves and releases, in order.
+    steps: Vec<PointerStep>,
     /// The latest pointer position, projected onto the data area: where a
     /// gesture is, whether or not the pointer left the area.
     pub(crate) pointer: Option<Pos2>,
+}
+
+/// One raw pointer event as silx's `onMousePress` / `onMouseMove` /
+/// `onMouseRelease` hand it to the interaction: a press in the data area, a move
+/// over it or with a button held, the release of such a press.
+#[derive(Clone, Copy, Debug)]
+enum PointerStep {
+    Press(interaction::MouseButton, Pos2),
+    Move(Pos2),
+    Release(interaction::MouseButton, Pos2),
 }
 
 #[derive(Clone, Default)]
@@ -1407,6 +1419,7 @@ pub(crate) fn pointer_gesture(response: &egui::Response, area: Rect) -> GestureF
                 mem.pressed.push(button);
                 mem.pointer = Some(pos);
                 mem.machine.press(pos, button);
+                frame.steps.push(PointerStep::Press(button, pos));
             }
             egui::Event::PointerButton {
                 pos,
@@ -1415,6 +1428,9 @@ pub(crate) fn pointer_gesture(response: &egui::Response, area: Rect) -> GestureF
                 ..
             } => {
                 let button = MouseButton::from_egui(button);
+                if mem.pressed.contains(&button) {
+                    frame.steps.push(PointerStep::Release(button, in_area(pos)));
+                }
                 mem.pressed.retain(|&b| b != button);
                 mem.pointer = Some(in_area(pos));
                 mem.machine.release(in_area(pos), button, &mut out);
@@ -1422,6 +1438,9 @@ pub(crate) fn pointer_gesture(response: &egui::Response, area: Rect) -> GestureF
             egui::Event::PointerMoved(pos) => {
                 if on_plot(pos) {
                     frame.moved = Some(pos);
+                }
+                if on_plot(pos) || !mem.pressed.is_empty() {
+                    frame.steps.push(PointerStep::Move(in_area(pos)));
                 }
                 mem.pointer = Some(in_area(pos));
                 mem.machine.move_to(in_area(pos), &mut out);
@@ -1505,54 +1524,74 @@ fn feed_draw_state_yielding(
         events.extend(draw.take_preceding());
         events.extend(e);
     };
+    let steps: Vec<PointerStep> = if draw.mode().acts_on_press() {
+        gesture.steps.clone()
+    } else {
+        // silx `ClickOrDrag`: a drag presses where it began, a click presses and
+        // releases in place.
+        let click = gesture.clicked_by(Left);
+        let press = gesture.drag_started_by(Left).or(click);
+        let held = gesture.pointer.filter(|_| gesture.dragged_by(Left));
+        let release = gesture
+            .pointer
+            .filter(|_| gesture.drag_stopped_by(Left))
+            .or(click);
+        [
+            press.map(|p| PointerStep::Press(Left, p)),
+            held.map(PointerStep::Move),
+            release.map(|p| PointerStep::Release(Left, p)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    };
     // silx `ItemsInteractionForCombo.Idle.onPress`: a left press on an item takes
-    // the whole gesture (to its release) away from the draw.
+    // the whole gesture (to its release) away from an idle draw.
     let blocked_id = response.id.with("draw-blocked");
-    let press = gesture
-        .drag_started_by(Left)
-        .or_else(|| gesture.clicked_by(Left));
     let mut blocked = response
         .ctx
         .data_mut(|d| d.get_temp::<bool>(blocked_id))
         .unwrap_or(false);
-    if let Some(p) = press
-        && let Some(on_item) = on_item
-    {
-        blocked = on_item(p);
+    let at = |p: Pos2| interaction::DrawInput::from_pixel(transform, p);
+    for &step in &steps {
+        match step {
+            PointerStep::Press(Left, p) => {
+                if !draw.is_active() {
+                    blocked = on_item.is_some_and(|on_item| on_item(p));
+                }
+                if !blocked {
+                    let e = draw.on_press(at(p));
+                    push(draw, e);
+                }
+            }
+            PointerStep::Move(p) if !blocked => {
+                let e = draw.on_move(at(p));
+                push(draw, e);
+            }
+            PointerStep::Release(Left, p) if !std::mem::take(&mut blocked) => {
+                let e = draw.on_release(at(p));
+                push(draw, e);
+            }
+            _ => {}
+        }
     }
-    let ends = gesture.drag_stopped_by(Left) || gesture.clicked_by(Left).is_some();
     response
         .ctx
-        .data_mut(|d| d.insert_temp(blocked_id, blocked && !ends));
-    if blocked {
-        return Vec::new();
-    }
-    if let Some(p) = gesture.pointer {
-        let input = interaction::DrawInput::from_pixel(transform, p);
-        let click = gesture.clicked_by(Left);
-        if let Some(init) = gesture.drag_started_by(Left) {
-            let e = draw.on_press(interaction::DrawInput::from_pixel(transform, init));
-            push(draw, e);
-        } else if click.is_some() {
-            let e = draw.on_press(input);
-            push(draw, e);
-        }
-        if gesture.dragged_by(Left) {
-            let e = draw.on_move(input);
-            push(draw, e);
-        }
-        if gesture.drag_stopped_by(Left) || click.is_some() {
-            let e = draw.on_release(input);
-            push(draw, e);
-        }
-    }
-    // A bare hover (no button) still drives polygon snap / preview.
-    if !response.is_pointer_button_down_on()
-        && let Some(p) = response.hover_pos().filter(|p| area.contains(*p))
+        .data_mut(|d| d.insert_temp(blocked_id, blocked));
+    // A still pointer over a view that moved under it: a bare hover re-snaps the
+    // preview, and a held one-point draw re-selects (silx
+    // `Select1Point.onWheel`).
+    let still = match draw.mode() {
+        interaction::DrawMode::HLine | interaction::DrawMode::VLine => gesture.pointer,
+        _ if response.is_pointer_button_down_on() => None,
+        _ => response.hover_pos().filter(|p| area.contains(*p)),
+    };
+    if steps.is_empty()
+        && !blocked
         && draw.is_active()
+        && let Some(p) = still
     {
-        let input = interaction::DrawInput::from_pixel(transform, p);
-        let e = draw.on_move(input);
+        let e = draw.on_move(at(p));
         push(draw, e);
     }
     events
@@ -4608,6 +4647,40 @@ mod tests {
     }
 
     #[test]
+    fn two_and_one_point_draws_act_on_the_press_and_polylines_after_5px() {
+        // silx Select2Points / Select1Point start on the press and follow every
+        // move; SelectFreeLine is a ClickOrDrag.
+        use interaction::{DrawEvent, DrawMode};
+        let screen = egui::vec2(200.0, 200.0);
+        for (mode, on_press, on_nudge) in [
+            (DrawMode::Line, 0, 1),
+            (DrawMode::Rectangle, 0, 1),
+            (DrawMode::HLine, 1, 1),
+            (DrawMode::FreeHand, 0, 0),
+        ] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            let mut draw = interaction::DrawState::new(mode);
+            let (_, area) = run_draw_frame(&ctx, &mut plot, &mut draw, screen_input(screen));
+            let c = area.center();
+            let nudged = c + egui::vec2(2.0, 1.0);
+            let (d, _) = run_draw_frame(&ctx, &mut plot, &mut draw, press_at(screen, c));
+            assert_eq!(d.plot.draw_events.len(), on_press, "{mode:?} press");
+            assert_eq!(draw.is_active(), mode != DrawMode::FreeHand, "{mode:?}");
+            let (d, _) = run_draw_frame(&ctx, &mut plot, &mut draw, move_to(screen, nudged));
+            assert_eq!(d.plot.draw_events.len(), on_nudge, "{mode:?} move");
+            let (d, _) = run_draw_frame(&ctx, &mut plot, &mut draw, release_at(screen, nudged));
+            let finished = d
+                .plot
+                .draw_events
+                .iter()
+                .any(|e| matches!(e, DrawEvent::Finished { .. }));
+            assert!(finished, "{mode:?} release");
+        }
+    }
+
+    #[test]
     fn draw_mode_does_not_drag_markers() {
         // silx DrawMode holds only the draw handler (no ItemsInteraction), so a
         // draggable marker under the press is not grabbed.
@@ -5378,9 +5451,9 @@ mod tests {
 
     #[test]
     fn roi_create_surfaces_every_draw_event_of_a_frame() {
-        // A polygon click is one egui gesture carrying press and release, and
-        // the draw state answers each with an event. RoiCreate must surface
-        // both on `draw_events` (it used to keep only the last).
+        // One frame carrying a polygon click and a move: the draw state answers
+        // the release and the move with an event each, and RoiCreate must
+        // surface both on `draw_events`.
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
@@ -5395,6 +5468,8 @@ mod tests {
             pressed: false,
             modifiers: egui::Modifiers::default(),
         });
+        raw.events
+            .push(egui::Event::PointerMoved(a + egui::vec2(20.0, 10.0)));
         let (resp, _) = run_mode_frame(&ctx, &mut plot, mode, raw);
         assert_eq!(resp.draw_events.len(), 2, "{:?}", resp.draw_events);
     }

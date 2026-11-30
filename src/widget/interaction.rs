@@ -424,6 +424,15 @@ pub enum DrawMode {
     Point,
 }
 
+impl DrawMode {
+    /// Whether silx's handler acts on the raw press, move and release
+    /// (`Select2Points`, `Select1Point`, `SelectPolygon`). The others see only
+    /// what `ClickOrDrag` reports (polylines, point).
+    pub(crate) fn acts_on_press(self) -> bool {
+        !matches!(self, Self::FreeHand | Self::Point)
+    }
+}
+
 /// A pointer sample fed to [`DrawState`]: the data-space position plus the
 /// pixel-space position, in the view of the event. The produced shape stores the
 /// data position; the polygon's pixel thresholds (silx `SelectPolygon`) compare
