@@ -511,8 +511,10 @@ impl<'a> SyncPlot<'a> {
         }
     }
 
-    /// silx `Axis.setLimits`: checked against the plot's own scale, bound by
-    /// its constraints, and pinned under its aspect lock.
+    /// silx `Axis.setLimits`: checked against the plot's own scale and pinned
+    /// under its aspect lock. The view constraints also bind it, as every
+    /// [`Plot::set_view`] write; silx applies them in `PlotWidget.setLimits`
+    /// only.
     fn set_limits(&mut self, axis: SyncAxis, (a, b): (f64, f64)) {
         let (a, b) = clamp_axis_limits(a, b, self.scale(axis) == Scale::Log10);
         if self.limits(axis) == (a, b) {
@@ -1083,8 +1085,8 @@ mod tests {
         }
     }
 
-    // silx moves a follower through `Axis.setLimits`: its own view constraints
-    // bind it, and what they make of the value stays on the follower.
+    // A follower's own view constraints bind it, and what they make of the
+    // value stays on the follower. silx's `Axis.setLimits` skips them.
     #[test]
     fn a_follower_keeps_its_view_constraints() {
         let mut sync = SyncAxes::new();
@@ -1111,8 +1113,6 @@ mod tests {
         b.keep_aspect = true;
         b.fit_aspect(area);
         sync.sync(&mut [&mut a, &mut b]).unwrap();
-        // As after the follower's own Y limits were set last.
-        b.refit_aspect_keeping(Some(KeepDim::Y));
         // As after the follower's own Y limits were set last.
         b.refit_aspect_keeping(Some(KeepDim::Y));
         a.limits = (0.0, 2.0, 0.0, 1.0);
