@@ -13284,7 +13284,7 @@ impl HistogramWidget {
                 .sum();
             let fixed = labels + 5.0 * 6.0 + 4.0 * 6.0;
             let value_width = ((ui.available_width() - fixed) / 5.0).max(0.0);
-            let height = crate::widget::form::body_line_edit_height(ui);
+            let height = crate::widget::qt_font_metrics::height(ui.ctx(), &body);
             for (name, value) in stats {
                 qt_bold_label(ui, name);
                 // silx `_StatWidget`'s value is `TextSelectableByMouse`

@@ -202,6 +202,18 @@ fn the_statistics_row_spaces_five_widgets_as_silx() {
         .iter()
         .map(|l| h.get_by_label(l).rect().min.x - x0)
         .collect();
+    // The value shares its label's line (silx `_StatWidget`'s `QHBoxLayout`).
+    let (min, value) = (
+        h.get_by_label("Min:").rect(),
+        h.get_all_by_label_contains("-")
+            .next()
+            .expect("a statistic value")
+            .rect(),
+    );
+    assert!(
+        (min.center().y - value.center().y).abs() <= 1.0,
+        "{min:?} {value:?}"
+    );
     let widths = [27.0, 29.0, 37.0, 23.0, 30.0];
     let value = (504.0 - 8.0 - widths.iter().sum::<f32>() - 5.0 * 6.0 - 4.0 * 6.0) / 5.0;
     let mut x = 4.0;
