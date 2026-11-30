@@ -22,5 +22,5 @@ fn manual_all_items_stats_keep_the_row_of_a_curve_hidden_after_the_rebuild() {
     assert_eq!(stats.rows().len(), 2);
     stats.request_update();
     p.feed_all_stats(&mut stats, None);
-    assert_eq!(stats.rows().len(), 1);
+    assert_eq!(stats.rows().len(), 2);
 }

@@ -541,6 +541,40 @@ impl<'a> SolverOptions<'a> {
 /// FitManager estimation path does not use.
 pub const DEFAULT_FIT_SENSITIVITY: f64 = 2.5;
 
+/// One parameter's row of the numerical Jacobian at `value`: central under
+/// `left_derivative`, else forward against `base`; `eval` is the model with
+/// that parameter replaced.
+///
+/// The step is silx's `(value + (value == 0)) * sqrt(epsfcn)`. When it moves
+/// no sample of the model beyond rounding and `|value| < 1`, the zero
+/// parameter's step is used instead: silx keeps the lost step, and its `inv`
+/// raises on a coefficient that `polyfit` leaves at rounding size.
+fn derivative_row(
+    value: f64,
+    base: &[f64],
+    sqrt_epsfcn: f64,
+    left_derivative: bool,
+    mut eval: impl FnMut(f64) -> Vec<f64>,
+) -> Vec<f64> {
+    let rounding = 8.0 * f64::EPSILON * base.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    let mut probe = |delta: f64| {
+        let f1 = eval(value + delta);
+        let (f2, span) = if left_derivative {
+            (eval(value - delta), 2.0 * delta)
+        } else {
+            (base.to_vec(), delta)
+        };
+        let lost = f1.iter().zip(&f2).all(|(a, b)| (a - b).abs() <= rounding);
+        let row = f1.iter().zip(&f2).map(|(a, b)| (a - b) / span).collect();
+        (lost, row)
+    };
+    let delta = (value + if value == 0.0 { 1.0 } else { 0.0 }) * sqrt_epsfcn;
+    match probe(delta) {
+        (true, _) if value != 0.0 && value.abs() < 1.0 => probe(sqrt_epsfcn).1,
+        (_, row) => row,
+    }
+}
+
 /// Run an iterative Levenberg-Marquardt least-squares fit.
 ///
 /// `model(x, params) -> y_hat` is evaluated over the whole `x` array. `p0` is
@@ -548,9 +582,8 @@ pub const DEFAULT_FIT_SENSITIVITY: f64 = 2.5;
 /// used as weight (`weight = 1/sigma^2`); when `None`, every weight is 1, as in
 /// silx (`sigma = numpy.ones(...)`).
 ///
-/// Faithful to silx `leastsq` (unconstrained path): numerical derivatives with
-/// step `delta[i] = (p[i] + (p[i]==0)) * sqrt(epsfcn)`,
-/// `epsfcn = f64::EPSILON`, accept-if-chi-square-decreases with `flambda`
+/// Faithful to silx `leastsq` (unconstrained path): numerical derivatives
+/// (`derivative_row`) with `epsfcn = f64::EPSILON`, accept-if-chi-square-decreases with `flambda`
 /// damping (start 0.001, `*10` on rejection up to 1000, `/10` on acceptance),
 /// and the two-stop convergence test (`lastdeltachi < deltachi` or
 /// `absdeltachi < sqrt(epsfcn)`), with the silx rule that the first iteration
@@ -642,35 +675,15 @@ where
                 ev
             }
         };
-        // delta[i] = (p[i] + (p[i]==0)) * sqrt(epsfcn)
-        let delta: Vec<f64> = fittedpar
-            .iter()
-            .map(|&p| (p + if p == 0.0 { 1.0 } else { 0.0 }) * sqrt_epsfcn)
-            .collect();
-        // Numerical derivatives: forward (f(p+δ) − f0)/δ, or central
-        // (f(p+δ) − f(p−δ))/(2δ) under `left_derivative` (silx
-        // leastsq.py:725-733).
+        // Numerical derivatives (silx leastsq.py:725-733).
         let mut deriv: Vec<Vec<f64>> = Vec::with_capacity(n_param);
         for i in 0..n_param {
             let mut pwork = fittedpar.clone();
-            pwork[i] = fittedpar[i] + delta[i];
-            let f1 = model(xdata, &pwork);
-            nfev += 1;
-            let di = delta[i];
-            let row: Vec<f64> = if left_derivative {
-                pwork[i] = fittedpar[i] - delta[i];
-                let f2 = model(xdata, &pwork);
+            let row = derivative_row(fittedpar[i], &yfit0, sqrt_epsfcn, left_derivative, |v| {
+                pwork[i] = v;
                 nfev += 1;
-                f1.iter()
-                    .zip(f2.iter())
-                    .map(|(&a, &b)| (a - b) / (2.0 * di))
-                    .collect()
-            } else {
-                f1.iter()
-                    .zip(yfit0.iter())
-                    .map(|(&a, &b)| (a - b) / di)
-                    .collect()
-            };
+                model(xdata, &pwork)
+            });
             deriv.push(row);
         }
         // deltay = y - yfit ; help0 = weight * deltay
@@ -920,12 +933,6 @@ where
     }
     let n_free = fitparam.len();
 
-    // delta[i] = (fitparam[i] + (fitparam[i]==0)) * sqrt(epsfcn).
-    let delta: Vec<f64> = fitparam
-        .iter()
-        .map(|&p| (p + if p == 0.0 { 1.0 } else { 0.0 }) * sqrt_epsfcn)
-        .collect();
-
     // pwork is the full parameter vector with the free values substituted in.
     let mut pwork = parameters.to_vec();
     for (i, &fi) in free_index.iter().enumerate() {
@@ -946,34 +953,20 @@ where
         }
     };
 
-    // Numerical derivatives for each free parameter — forward against the base
-    // evaluation, or central under `left_derivative` (both perturbed vectors
-    // constraint-expanded, silx leastsq.py:726-731) — scaled by derivfactor
+    // Numerical derivatives for each free parameter (both perturbed vectors
+    // constraint-expanded, silx leastsq.py:726-731), scaled by derivfactor
     // (CQUOTED `B·cos`, else 1).
     let mut deriv: Vec<Vec<f64>> = Vec::with_capacity(n_free);
     for i in 0..n_free {
         let fi = free_index[i];
-        pwork[fi] = fitparam[i] + delta[i];
-        let newpar = take(&get_parameters(&pwork, constraints), &noigno);
-        let f1 = model(xdata, &newpar);
-        *nfev += 1;
-        let di = delta[i];
-        let df = derivfactor[i];
-        let row: Vec<f64> = if left_derivative {
-            pwork[fi] = fitparam[i] - delta[i];
-            let newpar = take(&get_parameters(&pwork, constraints), &noigno);
-            let f2 = model(xdata, &newpar);
+        let mut row = derivative_row(fitparam[i], &yfit, sqrt_epsfcn, left_derivative, |v| {
+            pwork[fi] = v;
             *nfev += 1;
-            f1.iter()
-                .zip(f2.iter())
-                .map(|(&a, &b)| (a - b) / (2.0 * di) * df)
-                .collect()
-        } else {
-            f1.iter()
-                .zip(yfit.iter())
-                .map(|(&a, &b)| (a - b) / di * df)
-                .collect()
-        };
+            model(xdata, &take(&get_parameters(&pwork, constraints), &noigno))
+        });
+        for d in &mut row {
+            *d *= derivfactor[i];
+        }
         deriv.push(row);
         pwork[fi] = fitparam[i]; // restore
     }
@@ -2816,8 +2809,8 @@ impl PeakModel {
             }
             _ => unreachable!("multi-peak models estimate through estimate_peaks"),
         };
-        // After the input check, a missing seed is a singular normal matrix
-        // (polyfit's) or a degenerate step: numpy's LinAlgError in silx.
+        // Past the input check, only a zero or non-finite polyfit column, or no
+        // slit sample at half height, leaves no seed.
         seed.ok_or(FitError::SingularMatrix)
     }
 }
@@ -4079,6 +4072,51 @@ mod tests {
         );
         // Noiseless → chisq essentially zero.
         assert!(res.chisq < 1e-12, "chisq {}", res.chisq);
+    }
+
+    #[test]
+    fn polynomial_fit_of_exactly_linear_data_succeeds() {
+        // polyfit leaves a quadratic coefficient of rounding size, whose
+        // relative derivative step the model value cannot resolve.
+        for (n, slope, offset) in [
+            (10, 1.0, 0.0),
+            (100, 2.0, 1.0),
+            (4, 1.0, 0.0),
+            (10, 0.0, 5.0),
+        ] {
+            let x: Vec<f64> = (0..n).map(f64::from).collect();
+            let y: Vec<f64> = x.iter().map(|&v| slope * v + offset).collect();
+            for model in [
+                PeakModel::Polynomial2,
+                PeakModel::Polynomial3,
+                PeakModel::Polynomial4,
+                PeakModel::Polynomial5,
+            ] {
+                if (n as usize) <= model.poly_degree().unwrap() {
+                    continue;
+                }
+                let fit = IterativeFit::new(model).fit_full(&x, &y);
+                let fit = fit.unwrap_or_else(|| panic!("{model:?} n={n} {slope}x+{offset}"));
+                // The parameter-table fit runs the constrained solver.
+                let p = &fit.fit.parameters;
+                let seed = model.estimate(&x, &y, &FitConstraintFlags::default());
+                let free = vec![Constraint::Free; p.len()];
+                let table = fit_peak_from(
+                    model,
+                    &x,
+                    &y,
+                    &seed.unwrap(),
+                    &free,
+                    SolverOptions::default(),
+                )
+                .unwrap_or_else(|e| panic!("{model:?} n={n} {slope}x+{offset}: {e}"));
+                for fitted in [&fit.fit.y_fit, &table.fit.y_fit] {
+                    for (a, b) in fitted.iter().zip(&y) {
+                        assert!((a - b).abs() < 1e-6, "{model:?}: {a} vs {b}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
