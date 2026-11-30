@@ -444,6 +444,8 @@ pub struct DrawInput {
     /// Pixel-space `(x, y)` of the cursor.
     pub pixel: (f32, f32),
     view: Transform,
+    /// Device pixels per pixel of the screen the event came from.
+    pixel_ratio: f32,
 }
 
 impl DrawInput {
@@ -454,7 +456,16 @@ impl DrawInput {
             data: transform.pixel_to_data(pixel),
             pixel: (pixel.x, pixel.y),
             view: *transform,
+            pixel_ratio: 1.0,
         }
+    }
+
+    /// The same sample on a screen of `ratio` device pixels per pixel (silx
+    /// `devicePixelRatio`, 1 unless set), which widens the polygon's vertex
+    /// spacing.
+    pub fn with_pixel_ratio(mut self, ratio: f32) -> Self {
+        self.pixel_ratio = ratio;
+        self
     }
 
     /// Where this event's view shows the data point `data`.
@@ -530,9 +541,10 @@ pub enum DrawEvent {
 /// first-point marker with `insideMarker`, i.e. `BackendOpenGL._PICK_OFFSET`.
 pub const DRAW_CLOSE_THRESHOLD_PX: f32 = 3.0;
 
-/// A release closer than this on both axes to the previous vertex replaces it
-/// instead of appending: silx `SelectPolygon.DRAG_THRESHOLD_DIST`
-/// (`PlotInteraction.py:488`, appended when `dx >= threshold or dy >= threshold`).
+/// A release closer than this (times the pixel ratio) on both axes to the
+/// previous vertex replaces it instead of appending: silx
+/// `SelectPolygon.getDragThreshold` (appended when `dx >= threshold or
+/// dy >= threshold`).
 const DRAW_VERTEX_APPEND_THRESHOLD_PX: f32 = 4.0;
 
 /// Number of preview vertices silx samples for the ellipse/circle rubber band
@@ -994,10 +1006,10 @@ impl DrawState {
         let prev = points
             .get(points.len().wrapping_sub(2))
             .map(|&p| input.pixel_of(p));
+        let threshold = DRAW_VERTEX_APPEND_THRESHOLD_PX * input.pixel_ratio;
         let near_prev = prev
             .map(|pp| {
-                (pp.0 - input.pixel.0).abs() < DRAW_VERTEX_APPEND_THRESHOLD_PX
-                    && (pp.1 - input.pixel.1).abs() < DRAW_VERTEX_APPEND_THRESHOLD_PX
+                (pp.0 - input.pixel.0).abs() < threshold && (pp.1 - input.pixel.1).abs() < threshold
             })
             .unwrap_or(false);
         if let Some(last) = points.last_mut() {
@@ -2817,7 +2829,12 @@ mod tests {
         let area = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0));
         let mut view = Transform::new(0.0, 100.0, 0.0, 100.0, area);
         view.y.inverted = true;
-        DrawInput { data, pixel, view }
+        DrawInput {
+            data,
+            pixel,
+            view,
+            pixel_ratio: 1.0,
+        }
     }
 
     #[test]

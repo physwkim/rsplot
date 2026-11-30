@@ -1573,7 +1573,8 @@ fn feed_draw_state_yielding(
         .ctx
         .data_mut(|d| d.get_temp::<bool>(blocked_id))
         .unwrap_or(false);
-    let at = |p: Pos2| interaction::DrawInput::from_pixel(transform, p);
+    let ratio = response.ctx.pixels_per_point();
+    let at = |p: Pos2| interaction::DrawInput::from_pixel(transform, p).with_pixel_ratio(ratio);
     for &step in &steps {
         match step {
             PointerStep::Press(Left, p) => {
@@ -4791,6 +4792,33 @@ mod tests {
                 "{case:?}: {:?}",
                 d.draw_events
             );
+        }
+    }
+
+    #[test]
+    fn polygon_vertex_spacing_scales_with_the_pixel_ratio() {
+        // silx `getDragThreshold`: 4 * devicePixelRatio.
+        let screen = egui::vec2(200.0, 200.0);
+        for (ratio, vertices) in [(1.0, 3), (2.0, 2)] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            let mut draw = interaction::DrawState::new(interaction::DrawMode::Polygon);
+            let mut frame = |mut raw: egui::RawInput| {
+                raw.viewports
+                    .entry(raw.viewport_id)
+                    .or_default()
+                    .native_pixels_per_point = Some(ratio);
+                run_draw_frame(&ctx, &mut plot, &mut draw, raw).1
+            };
+            frame(screen_input(screen));
+            let c = frame(screen_input(screen)).center();
+            for p in [c, c + egui::vec2(6.0, 0.0)] {
+                frame(press_at(screen, p));
+                frame(release_at(screen, p));
+            }
+            assert_eq!(ctx.pixels_per_point(), ratio);
+            assert_eq!(draw.preview().unwrap().len(), vertices, "ratio {ratio}");
         }
     }
 
