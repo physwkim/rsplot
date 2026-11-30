@@ -204,177 +204,10 @@ struct ActionClicks {
     dismiss: bool,
 }
 
-/// silx `ParametersTab`: a [`tab_widget`] of the one tab `title`.
+/// silx `ParametersTab`: a [`form::tab_widget`] of the one tab `title`.
 fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    tab_widget(ui, &[title], 0, None, add).1
-}
-
-/// A `QTabWidget` under Fusion (measured over window 239): the tabs `titles`
-/// on the top-left of a pane that holds the `current` page's `add`, filled with
-/// `pane_fill`. All are outlined at `darker(140)` (171) but the unselected
-/// tabs (188), which are 2 px lower; the selected tab's fill runs 255 to 251,
-/// the pane has a 251 line inside its outline and a 225 shadow row under it.
-/// Returns the tab clicked.
-fn tab_widget<R>(
-    ui: &mut egui::Ui,
-    titles: &[&str],
-    current: usize,
-    pane_fill: Option<egui::Color32>,
-    add: impl FnOnce(&mut egui::Ui) -> R,
-) -> (Option<usize>, R) {
-    let bg = ui.visuals().panel_fill;
-    let outline = egui::Stroke::new(1.0, icons::scaled(bg, 100, 140));
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    // `QTabBar::tabSizeHint` (`qtabbar.cpp:1640`) is the font height plus
-    // `PM_TabBarTabVSpace` (`qfusionstyle.cpp:2618`); the last of those rows
-    // lies under the pane.
-    let height = qt_font_metrics::height(ui.ctx(), &font) + 11.0;
-    // The label plus `PM_TabBarTabHSpace`; neighbours share a border column.
-    let widths: Vec<f32> = titles
-        .iter()
-        .map(|title| qt_font_metrics::text_width(ui.ctx(), &font, title) + 24.0)
-        .collect();
-    let total = widths.iter().map(|w| w - 1.0).sum::<f32>() + 1.0;
-    let spacing = ui.spacing().item_spacing.y;
-    ui.spacing_mut().item_spacing.y = 0.0;
-    let (bar, _) = ui.allocate_exact_size(egui::vec2(total, height), egui::Sense::hover());
-    // The pane's outline starts on the tab's base row.
-    ui.add_space(-1.0);
-    ui.spacing_mut().item_spacing.y = spacing;
-    let mut x = bar.left();
-    let mut rects = Vec::with_capacity(titles.len());
-    let mut clicked = None;
-    for (i, (title, width)) in titles.iter().zip(widths).enumerate() {
-        let rect = egui::Rect::from_min_size(egui::pos2(x, bar.top()), egui::vec2(width, height));
-        x += width - 1.0;
-        let response = ui.interact(rect, ui.id().with(("tab", title)), egui::Sense::click());
-        ui.ctx().accesskit_node_builder(response.id, |node| {
-            node.set_role(egui::accesskit::Role::Tab);
-            node.set_label(*title);
-            node.set_selected(i == current);
-        });
-        if response.clicked() {
-            clicked = Some(i);
-        }
-        rects.push(rect);
-    }
-    let top_round = egui::CornerRadius {
-        nw: 3,
-        ne: 3,
-        sw: 0,
-        se: 0,
-    };
-    let color = ui.visuals().text_color();
-    // `SE_TabBarTabText` is the tab less 6 px above and below.
-    let caption = |ui: &egui::Ui, rect: egui::Rect, title: &str, top: f32| {
-        let (text_x, galley) = icons::centred_line(ui.ctx(), rect.x_range(), title, &font, color);
-        let y = rect.top() + top + qt_font_metrics::galley_shift(ui.ctx(), &font);
-        ui.painter().galley(egui::pos2(text_x, y), galley, color);
-    };
-    // The selected tab last: its outline covers the columns it shares.
-    for (i, &rect) in rects.iter().enumerate().filter(|&(i, _)| i != current) {
-        let low = rect.with_min_y(rect.top() + 2.0);
-        ui.painter().add(unselected_tab_fill(low, bg));
-        // Its bottom line is the row the pane's outline paints over.
-        ui.painter().rect_stroke(
-            low,
-            top_round,
-            egui::Stroke::new(1.0, icons::scaled(bg, 188, 239)),
-            egui::StrokeKind::Inside,
-        );
-        caption(ui, rect, titles[i], 7.0);
-    }
-    let rect = rects[current];
-    ui.painter().add(tab_fill(rect, bg));
-    ui.painter()
-        .rect_stroke(rect, top_round, outline, egui::StrokeKind::Inside);
-    caption(ui, rect, titles[current], 6.0);
-    let bottom = icons::scaled(bg, 251, 239);
-    let pane = egui::Frame::new()
-        .fill(pane_fill.unwrap_or(egui::Color32::TRANSPARENT))
-        .stroke(outline)
-        .inner_margin(egui::Margin {
-            left: 1,
-            right: 1,
-            top: 1,
-            bottom: 0,
-        })
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui)
-        });
-    let (pane_rect, out) = (pane.response.rect, pane.inner);
-    let painter = ui.painter();
-    // The 251 line inside the outline runs along the left, top and right
-    // only; at the bottom the table's frame meets the outline directly.
-    let (l, t, r, b) = (
-        pane_rect.left() + 1.5,
-        pane_rect.top() + 1.5,
-        pane_rect.right() - 1.5,
-        pane_rect.bottom() - 1.0,
-    );
-    painter.line(
-        vec![
-            egui::pos2(l, b),
-            egui::pos2(l, t),
-            egui::pos2(r, t),
-            egui::pos2(r, b),
-        ],
-        egui::Stroke::new(1.0, icons::scaled(bg, 251, 239)),
-    );
-    let shadow = pane_rect.bottom() + 0.5;
-    painter.line_segment(
-        [
-            egui::pos2(pane_rect.left() + 1.0, shadow),
-            egui::pos2(pane_rect.right() - 1.0, shadow),
-        ],
-        egui::Stroke::new(1.0, icons::scaled(bg, 225, 239)),
-    );
-    // The selected tab is open towards the pane: wipe the pane border under it.
-    let y = pane_rect.top() + 0.5;
-    painter.line_segment(
-        [
-            egui::pos2(rect.left() + 1.0, y),
-            egui::pos2(rect.right() - 1.0, y),
-        ],
-        egui::Stroke::new(1.0, bottom),
-    );
-    ui.add_space(PANE_SHADOW);
-    (clicked, out)
-}
-
-/// An unselected tab's fill inside the outline of `rect`, whose last row lies
-/// under the pane: a 235 line below the outline, then 232 darkening to 224.
-fn unselected_tab_fill(rect: egui::Rect, window: egui::Color32) -> egui::Shape {
-    let inner = egui::Rect::from_min_max(
-        rect.min + egui::vec2(1.0, 1.0),
-        egui::pos2(rect.max.x - 1.0, rect.max.y),
-    );
-    let rows = inner.height().round() as usize;
-    icons::row_gradient(inner, |row| {
-        let value = match (row, rows.saturating_sub(row)) {
-            (0, _) => 235,
-            (_, 1) => 224,
-            (_, 2) => 228,
-            (_, 3) => 231,
-            _ => 232,
-        };
-        icons::scaled(window, value, 239)
-    })
-}
-
-/// The selected tab's fill inside the outline of `rect`: its gradient runs
-/// from the tab's top row to the row above the one under the pane
-/// (`CE_TabBarTabShape`, `qfusionstyle.cpp:1580`).
-fn tab_fill(rect: egui::Rect, window: egui::Color32) -> egui::Shape {
-    let (top, bottom) = (
-        icons::scaled(window, 255, 239),
-        icons::scaled(window, 251, 239),
-    );
-    let span = rect.height() - 2.0;
-    icons::row_gradient(rect.shrink(1.0), |row| {
-        icons::mix(top, bottom, (row + 1) as f32 / span)
-    })
+    let id = ui.id().with(("parameters_tab", title));
+    form::tab_widget(ui, id, &[title], &mut 0, |ui, _| add(ui))
 }
 
 /// silx `FitActionsButtons`: Estimate and Start Fit need data, Dismiss is
@@ -1196,12 +1029,15 @@ fn config_dialog_layout(
     let fill = icons::scaled(ui.visuals().panel_fill, 251, 239);
     // The pane takes the width it is given; a window offers more than silx's.
     ui.set_max_width(CONFIG_PAGE.x + 4.0);
-    let (clicked, ()) = tab_widget(ui, &titles, current, Some(fill), |ui| {
+    let mut selected = current;
+    let id = ui.id().with("fit_config_tabs");
+    form::tab_widget(ui, id, &titles, &mut selected, |ui, shown| {
         ui.set_min_size(CONFIG_PAGE);
-        config_page(ui, *tab, draft);
+        ui.painter().rect_filled(ui.min_rect(), 0.0, fill);
+        config_page(ui, CONFIG_TABS[shown].0, draft);
     });
-    if let Some(i) = clicked {
-        *tab = CONFIG_TABS[i].0;
+    if selected != current {
+        *tab = CONFIG_TABS[selected].0;
         ui.ctx().request_repaint();
     }
     ui.allocate_ui(egui::vec2(CONFIG_PAGE.x + 4.0, 25.0), |ui| {
@@ -3788,26 +3624,6 @@ mod tests {
         assert!(!column.contains(&171), "{column:?}");
     }
 
-    // `QWidget::grab()` of silx's `ParametersTab`, window 239, 28 px tab.
-    #[test]
-    fn the_tab_fill_is_qts_row_for_row() {
-        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(40.0, 28.0));
-        let egui::Shape::Mesh(mesh) = tab_fill(rect, egui::Color32::from_gray(239)) else {
-            panic!("a mesh");
-        };
-        let rows: Vec<u8> = mesh
-            .vertices
-            .chunks(4)
-            .map(|quad| {
-                assert!(quad.iter().all(|v| v.color == quad[0].color), "flat rows");
-                quad[0].color.r()
-            })
-            .collect();
-        let qt = [(255, 3), (254, 6), (253, 7), (252, 6), (251, 4)];
-        let qt: Vec<u8> = qt.iter().flat_map(|&(v, n)| vec![v; n]).collect();
-        assert_eq!(rows, qt);
-    }
-
     /// Qt centres the tab text between `PM_TabBarTabVSpace`'s 6 px margins
     /// (`qcommonstyle.cpp:1206`) of a tab its font height plus 12 tall: the
     /// text line starts 6 px below the tab's top.
@@ -4808,8 +4624,8 @@ mod tests {
     }
 
     /// silx `TabsDialog` is a `QTabWidget` under 11 px margins: tabs of the
-    /// label plus 24, sharing a border column, the unselected ones 2 px lower,
-    /// over a 308 px pane.
+    /// label plus 24, end to end (each outline's right column is the next
+    /// tab's first), the unselected ones 2 px lower, over a 308 px pane.
     #[test]
     fn the_fit_config_pages_are_qt_tabs() {
         use egui_kittest::kittest::{NodeT, Queryable};
@@ -4827,8 +4643,8 @@ mod tests {
         };
         let labels = ["Constraints", "Peak search", "Background"];
         let [a, b, c] = labels.map(|label| tab(&h, label).0);
-        assert_eq!(b.min.x, a.max.x - 1.0);
-        assert_eq!(c.min.x, b.max.x - 1.0);
+        assert_eq!(b.min.x, a.max.x);
+        assert_eq!(c.min.x, b.max.x);
         assert_eq!([a.min.y, b.min.y], [c.min.y; 2]);
         assert_eq!(a.min.x, h.get_by_label("Undo changes").rect().min.x);
         assert_eq!(tab(&h, "Constraints").1, Some(true));
