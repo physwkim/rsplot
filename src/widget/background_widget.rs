@@ -316,16 +316,6 @@ impl BackgroundDialog {
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Option<BackgroundDialogResult> {
-        self.show_covered(ctx, false)
-    }
-
-    /// [`Self::show`] for a caller with another modal dialog `covered`ing this
-    /// one: `exec_message_box` is for the topmost dialog only.
-    pub(crate) fn show_covered(
-        &mut self,
-        ctx: &egui::Context,
-        covered: bool,
-    ) -> Option<BackgroundDialogResult> {
         if !self.open {
             return None;
         }
@@ -359,9 +349,7 @@ impl BackgroundDialog {
                     }
                 });
             });
-        if let Some(window) = window
-            && !covered
-        {
+        if let Some(window) = window {
             exec_message_box(ctx, &window.response);
         }
         // The title-bar close button is QDialog's reject.

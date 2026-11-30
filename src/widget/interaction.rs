@@ -1420,9 +1420,9 @@ pub fn roi_draw_mode(kind: RoiDrawKind) -> DrawMode {
 /// was speculative; the real bindings are validate-on-Enter and undo-last-ROI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoiKeyAction {
-    /// Return/Enter: finish/validate the in-progress drawing (silx `quit()` in
-    /// `ENTER` / `AUTO_ENTER` validation mode; rsplot uses it to close a
-    /// polygon at its committed vertices, the `validate` path).
+    /// Return/Enter: end the ROI session, abandoning the draw in progress
+    /// (silx `quit()`, bound only in the `ENTER` / `AUTO_ENTER` validation
+    /// modes).
     Validate,
     /// Delete / Backspace / Ctrl+Z: remove the most recently added ROI (silx
     /// `removeRoi(rois[-1])`).

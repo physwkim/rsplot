@@ -1909,8 +1909,8 @@ pub struct FitWidget {
     /// Optional fit range `[xmin, xmax]`; `None` fits the whole curve
     /// (silx `FitWidget` xmin/xmax).
     fit_range: Option<(f64, f64)>,
-    /// Background theory subtracted before an iterative peak fit (silx
-    /// `FitWidget` background combo). `None` fits the raw data unchanged.
+    /// Background theory fitted together with the function (silx `FitWidget`
+    /// background combo).
     background: Background,
     /// Strip/Snip parameter dialog opened by the Background "Configure" button.
     background_dialog: crate::widget::background_widget::BackgroundDialog,
@@ -2109,16 +2109,14 @@ impl FitWidget {
         }
     }
 
-    /// The background theory subtracted before an iterative peak fit (silx
+    /// The background theory fitted together with the function (silx
     /// `FitWidget` background combo).
     pub fn fit_background(&self) -> Background {
         self.background
     }
 
-    /// Set the background theory subtracted before an iterative peak fit. The
-    /// analytical Linear / Gaussian-estimate choices ignore it; iterative peak
-    /// models fit the background-subtracted residual and display the
-    /// reconstructed total curve.
+    /// Set the background theory. Its parameters are fitted together with the
+    /// function's and the displayed curve is their sum.
     pub fn set_fit_background(&mut self, background: Background) {
         if background != self.background {
             self.background = background;
@@ -2327,23 +2325,6 @@ impl FitWidget {
         )
     }
 
-    /// The data the selected function is estimated on: the fit-range finite
-    /// samples, minus the background theory for the peak models (silx
-    /// `FitManager.estimate` estimates the function on `y - background`).
-    fn function_data(&self) -> (Vec<f64>, Vec<f64>) {
-        let (xs, mut ys) = self.ranged_data();
-        if self.selected_choice.peak_model().is_some() && self.background != Background::None {
-            let bg = self
-                .background
-                .with(&self.background_config)
-                .compute(&xs, &ys);
-            for (y, b) in ys.iter_mut().zip(bg) {
-                *y -= b;
-            }
-        }
-        (xs, ys)
-    }
-
     /// silx `FitWidget.estimate`: fill the estimation column and the
     /// constraints from the selected function's estimator, without fitting. A
     /// failure opens silx's "Estimate Error" message box.
@@ -2369,7 +2350,9 @@ impl FitWidget {
             return Ok(());
         }
         self.begin_run("Estimate in progress");
-        let (xs, ys) = self.function_data();
+        // silx `FitManager.estimate` hands the background and the function
+        // estimators the same data.
+        let (xs, ys) = self.ranged_data();
         let model = self
             .selected_choice
             .peak_model()
@@ -2383,7 +2366,6 @@ impl FitWidget {
                 &self.estimator_flags(),
             )
             .map(|(p0, constraints)| {
-                let (x, y) = self.ranged_data();
                 FitSeed {
                     names: model.param_names_for(p0.len()),
                     p0,
@@ -2391,8 +2373,8 @@ impl FitWidget {
                 }
                 .over_background(
                     self.background.with(&self.background_config),
-                    &x,
-                    &y,
+                    &xs,
+                    &ys,
                 )
             });
         match seed {
@@ -2530,7 +2512,7 @@ impl FitWidget {
                 self.chisq = self
                     .iterative_result
                     .as_ref()
-                    .and_then(IterativeFitResult::reduced_chisq);
+                    .map(IterativeFitResult::reduced_chisq);
                 self.show_fit(fit);
                 Ok(())
             }
@@ -2648,10 +2630,7 @@ impl FitWidget {
                     outcome = Some(false);
                 }
             });
-        // A message box opens over this dialog.
-        if let Some(window) = window
-            && self.message.is_none()
-        {
+        if let Some(window) = window {
             exec_message_box(ctx, &window.response);
         }
         // The title-bar close button is QDialog's reject.
@@ -2725,8 +2704,7 @@ impl FitWidget {
     /// Draw the dialog and adopt its parameters when accepted.
     fn show_background_dialog(&mut self, ctx: &egui::Context) {
         use crate::widget::background_widget::BackgroundDialogResult;
-        let covered = self.config_dialog.is_some() || self.message.is_some();
-        match self.background_dialog.show_covered(ctx, covered) {
+        match self.background_dialog.show(ctx) {
             Some(BackgroundDialogResult::Accepted(p)) => {
                 self.background = adopt_background_params(p, &mut self.background_config);
                 self.clear_estimate();
@@ -4872,7 +4850,7 @@ mod tests {
             covariance: vec![vec![9.0, 0.0], vec![0.0, 25.0]],
             uncertainties: vec![3.0, 5.0],
             chisq: 0.0,
-            reduced_chisq: Some(0.0),
+            reduced_chisq: 0.0,
             niter: 1,
             nfev: 1,
         };
@@ -4905,7 +4883,7 @@ mod tests {
                 // propagated uncertainty is the parameter value itself.
                 uncertainties: vec![3.0, 2.0],
                 chisq: 0.0,
-                reduced_chisq: Some(0.0),
+                reduced_chisq: 0.0,
                 niter: 1,
                 nfev: 1,
             },
@@ -5228,7 +5206,9 @@ mod tests {
         h.run();
         h.get_by_label("Start Fit").click();
         h.run();
-        let chisq = format_reduced_chisq(fit.borrow().iterative_result().unwrap().reduced_chisq());
+        let chisq = format_reduced_chisq(Some(
+            fit.borrow().iterative_result().unwrap().reduced_chisq(),
+        ));
         assert!(shows(&h, "Ready") && shows(&h, &chisq), "{chisq:?}");
 
         fit.borrow_mut()
@@ -5600,21 +5580,53 @@ mod tests {
         }
     }
 
+    /// Qt's application-modal stack: the dialog opened last takes the input,
+    /// the one under it takes it back, and the rest only once both are closed.
     #[test]
-    fn escape_rejects_the_config_dialog_over_the_background_dialog_first() {
-        let mut fit = gaussian_fit_widget();
-        fit.open_background_dialog();
-        fit.open_config_dialog(ConfigTab::Constraints);
-        let mut h = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(900.0, 700.0))
-            .build_ui_state(|ui, w: &mut FitWidget| w.ui(ui), fit);
-        h.run();
-        h.key_press(egui::Key::Escape);
-        h.run();
-        assert!(!h.state().config_dialog_is_open() && h.state().background_dialog_is_open());
-        h.key_press(egui::Key::Escape);
-        h.run();
-        assert!(!h.state().background_dialog_is_open());
+    fn stacked_dialogs_take_input_from_the_top_down() {
+        use crate::widget::background_widget::tests::other_window_takes_text;
+        use egui_kittest::kittest::Queryable;
+        for background_on_top in [false, true] {
+            let fit = std::rc::Rc::new(std::cell::RefCell::new(gaussian_fit_widget()));
+            let host = fit.clone();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(900.0, 700.0))
+                .build_ui(move |ui| {
+                    // The widget in the corner, clear of the centred dialogs.
+                    let rect = egui::Rect::from_min_size(
+                        egui::pos2(460.0, 290.0),
+                        egui::vec2(430.0, 393.0),
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                        host.borrow_mut().ui(ui)
+                    });
+                });
+            for background in [!background_on_top, background_on_top] {
+                if background {
+                    fit.borrow_mut().open_background_dialog();
+                } else {
+                    fit.borrow_mut().open_config_dialog(ConfigTab::Constraints);
+                }
+                h.run();
+            }
+            let open =
+                |fit: &FitWidget| (fit.background_dialog_is_open(), fit.config_dialog_is_open());
+            h.key_press(egui::Key::Escape);
+            h.run();
+            let under = (!background_on_top, background_on_top);
+            assert_eq!(open(&fit.borrow()), under);
+            assert!(!other_window_takes_text(&h.ctx));
+            h.get_by_label("Estimate").click();
+            h.run();
+            assert_eq!(fit.borrow_mut().drain_events(), []);
+            h.get_by_label("Cancel").click();
+            h.run_steps(2);
+            assert_eq!(open(&fit.borrow()), (false, false));
+            assert!(other_window_takes_text(&h.ctx));
+            h.get_by_label("Estimate").click();
+            h.run();
+            assert!(!fit.borrow_mut().drain_events().is_empty());
+        }
     }
 
     /// Enter presses a `QMessageBox`'s only button; silx's `FitConfig` ignores
@@ -5743,6 +5755,30 @@ mod tests {
             .collect();
         assert_eq!(references.len(), 1);
         assert!(fit.parameter_names()[references[0]].starts_with("FWHM"));
+    }
+
+    /// silx `estimate_fun` hands the function estimator the data itself, not
+    /// the data minus the background (fitmanager.py:993).
+    #[test]
+    fn the_function_is_estimated_on_the_data_under_a_background() {
+        let x: Vec<f64> = (0..101).map(f64::from).collect();
+        let y: Vec<f64> = x
+            .iter()
+            .map(|&x| 100.0 + 2.0 * x + 50.0 * (-0.5 * ((x - 40.0) / 4.0).powi(2)).exp())
+            .collect();
+        let mut fit = new_fit(1);
+        fit.set_data(&x, &y);
+        fit.set_selected_choice(FitModelChoice::StepUp);
+        fit.set_fit_background(Background::Linear);
+        fit.estimate();
+        let p0 = fit.initial_params().expect("estimated");
+        // silx FitManager.estimate, "Step Up" over "Linear".
+        for (p, silx) in p0
+            .iter()
+            .zip([100.0, 2.0, 402.571_672, 34.789_002, 9.773_343])
+        {
+            assert!((p - silx).abs() < 1e-3, "{p0:?}");
+        }
     }
 
     /// silx `addGroup` clones a function group; the background rows (group 0)
