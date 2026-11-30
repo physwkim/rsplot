@@ -561,8 +561,9 @@ fn item_text(
 }
 
 /// silx's Label column item in the cell `cell`: its visibility check, then
-/// the name as plain text, turned into a line edit by a double-click and back
-/// when it loses focus. Returns whether `visible` or `name` changed.
+/// the name as plain text, turned into its delegate's editor by a
+/// double-click, which Enter and losing focus commit and Escape reverts.
+/// Returns whether `visible` or `name` changed.
 fn roi_label_cell(
     ui: &mut egui::Ui,
     cell: egui::Rect,
@@ -583,18 +584,23 @@ fn roi_label_cell(
             left_inset: form::FRAMELESS_LINE_EDIT_TEXT_INSET,
             editable: true,
         };
-        let edit = ui
+        let (edit, committed) = ui
             .scope_builder(egui::UiBuilder::new().max_rect(display), |ui| {
-                form::line_edit_with(ui, id.with("editor"), name, spec)
+                form::item_text_editor(ui, id.with("editor"), name, spec)
             })
             .inner;
-        if !edit.has_focus() && !edit.gained_focus() {
+        if committed.is_some() || edit.lost_focus() {
+            ui.data_mut(|d| d.insert_temp(id, false));
+        } else if !edit.has_focus() {
             edit.request_focus();
         }
-        if edit.lost_focus() {
-            ui.data_mut(|d| d.insert_temp(id, false));
+        // `QTableWidgetItem::setData` drops an equal text, so silx's
+        // `__itemChanged` does not run (qtablewidget.cpp:1403-1411).
+        let renamed = committed.filter(|text| text != name);
+        if let Some(text) = &renamed {
+            name.clone_from(text);
         }
-        checked || edit.changed()
+        checked || renamed.is_some()
     } else {
         let label = item_text(ui, display, name, egui::Sense::click(), false);
         if label.double_clicked() {
@@ -1902,6 +1908,59 @@ mod tests {
         }
         assert_eq!(text, Some((editor.min.x + 2.0, cell.y + 19.0)));
         assert_eq!(panels, [(egui::Color32::WHITE, 0.0)]);
+    }
+
+    /// The Label editor is its delegate's: typing changes no name until
+    /// Enter or losing focus commits it, and Escape reverts it
+    /// (qabstractitemdelegate.cpp:488-529, roi.py:1307-1320).
+    #[test]
+    fn the_label_editor_commits_on_enter_or_focus_out_and_escape_reverts() {
+        use crate::widget::form::line_edit_keys::type_into;
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut plot = test_plot();
+        let i = plot.add_roi(Roi::Rect {
+            x: (1.0, 4.0),
+            y: (2.0, 3.0),
+        });
+        plot.set_roi_name(i, "abc");
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 300.0))
+            .build_ui_state(
+                |ui, plot: &mut PlotWidget| {
+                    RegionOfInterestTableWidget::ui(ui, plot);
+                },
+                plot,
+            );
+        let open = |h: &mut egui_kittest::Harness<'_, PlotWidget>| {
+            h.ctx
+                .data_mut(|d| d.insert_temp(egui::Id::new(("roi_name_edit", 0usize)), true));
+            h.run();
+        };
+        let name = |h: &egui_kittest::Harness<'_, PlotWidget>| h.state().rois()[0].name.clone();
+        let editors = |h: &egui_kittest::Harness<'_, PlotWidget>| {
+            h.query_all_by_role(Role::TextInput).count()
+        };
+
+        open(&mut h);
+        type_into(&mut h, 0, "xyz");
+        assert_eq!(name(&h), "abc", "typing commits nothing");
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert_eq!((name(&h), editors(&h)), ("abc".into(), 0), "Escape");
+
+        open(&mut h);
+        type_into(&mut h, 0, "xyz");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!((name(&h), editors(&h)), ("xyz".into(), 0), "Enter");
+
+        open(&mut h);
+        type_into(&mut h, 0, "uvw");
+        h.ctx.memory_mut(|m| m.stop_text_input());
+        h.run();
+        h.run();
+        assert_eq!((name(&h), editors(&h)), ("uvw".into(), 0), "focus-out");
     }
 
     /// Fusion metrics of silx's table: the header over rows 30 px apart (a

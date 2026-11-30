@@ -678,6 +678,39 @@ pub(crate) fn committed_line_edit<V: LineEditValidator>(
     committed_field(ui, id, value, validator, spec, Field::LineEdit)
 }
 
+/// A line edit without a `QValidator`: every text is Acceptable.
+struct AnyText;
+
+impl LineEditValidator for AnyText {
+    type Value = ();
+
+    fn validate(&self, _: &str) -> ValidatorState {
+        ValidatorState::Acceptable
+    }
+
+    fn fixup(&self, text: &str) -> String {
+        text.to_owned()
+    }
+
+    fn value(&self, _: &str) -> Option<()> {
+        Some(())
+    }
+}
+
+/// `QStyledItemDelegate`'s default editor of a string item, opening on
+/// `editor_data`: a [`Field::ItemEditor`] without a validator. Returns the
+/// text Enter or losing focus committed, equal to `editor_data` or not.
+pub(crate) fn item_text_editor(
+    ui: &mut Ui,
+    id: egui::Id,
+    editor_data: &str,
+    spec: LineEditSpec,
+) -> (egui::Response, Option<String>) {
+    let field = Field::ItemEditor { editor_data };
+    let (response, end) = committed_field(ui, id, editor_data, &AnyText, spec, field);
+    (response, end.map(|(text, _)| text))
+}
+
 /// [`committed_line_edit`] as a `field`.
 fn committed_field<V: LineEditValidator>(
     ui: &mut Ui,
