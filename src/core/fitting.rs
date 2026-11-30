@@ -2816,8 +2816,8 @@ impl PeakModel {
             }
             _ => unreachable!("multi-peak models estimate through estimate_peaks"),
         };
-        // After the input check, a missing seed is a singular normal matrix
-        // (polyfit's) or a degenerate step: numpy's LinAlgError in silx.
+        // Past the input check, only a zero or non-finite polyfit column, or no
+        // slit sample at half height, leaves no seed.
         seed.ok_or(FitError::SingularMatrix)
     }
 }
