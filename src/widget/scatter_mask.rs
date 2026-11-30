@@ -20,12 +20,12 @@ use crate::core::scatter_viz::min_max_with_inf;
 use crate::widget::interaction::{DrawEvent, DrawParams, FillMode, SelectionStyle};
 use crate::widget::mask_tools::{
     MaskAction, MaskColors, MaskEvent, MaskFilter, MaskHistory, MaskMessage, MaskPanel, MaskTool,
-    MultipleMasks, PENCIL_PREVIEW_SEGMENTS, ShapeDraw, Threshold, ThresholdMode, ThresholdState,
-    column_push_button, display_rows, draw_tool_rows, level_row, mask_action_row,
-    pencil_preview_circle, pencil_preview_cursor, pencil_rows, pencil_steps, remove_existing,
-    save_name, show_mask_message, strerror, threshold_group, unwritable,
+    MultipleMasks, ShapeDraw, Threshold, ThresholdMode, ThresholdState, column_push_button,
+    display_rows, draw_tool_rows, level_row, mask_action_row, paint_pencil_preview, pencil_rows,
+    pencil_steps, remove_existing, save_name, show_mask_message, strerror, threshold_group,
+    unwritable,
 };
-use crate::widget::plot_widget::{PlotResponse, paint_draw_preview, preview_outline_shapes};
+use crate::widget::plot_widget::{PlotResponse, paint_draw_preview};
 
 /// The scatter data the mask panel works on (silx `_data_scatter`): the
 /// item's own point coordinates and values (`getXData(copy=False)`), and its
@@ -153,6 +153,10 @@ pub struct ScatterMaskWidget {
     /// Whether a pencil stroke runs. The direction is re-read from Ctrl on
     /// every event (silx `_isMasking()`, ScatterMaskToolsWidget.py:588).
     stroke_active: bool,
+    /// The plot's active image scale the pencil preview is scaled by (silx
+    /// `updatePencilShape` reads `getActiveImage().getScale()`), `(1, 1)`
+    /// without one.
+    image_scale: (f64, f64),
     /// The box Load or Save raised, shown until dismissed.
     message: Option<MaskMessage>,
     /// Pending `sigMaskChanged` / `sigMaskSaved` / `sigMaskLoaded`.
@@ -210,6 +214,7 @@ impl ScatterMaskWidget {
             mask_file_dir: None,
             shape_draw: None,
             stroke_active: false,
+            image_scale: (1.0, 1.0),
             message: None,
             events: Vec::new(),
             multiple_masks: MultipleMasks::Exclusive,
@@ -698,6 +703,14 @@ impl ScatterMaskWidget {
         self.tool == MaskTool::Polygon && !self.mask.is_empty()
     }
 
+    /// The scale of the plot's active image, `None` without one: the pencil
+    /// preview is a circle of the pencil width in that image's pixels, an
+    /// ellipse in data space (silx `DrawFreeHand.updatePencilShape`,
+    /// PlotInteraction.py:1002-1017).
+    pub fn set_active_image_scale(&mut self, scale: Option<(f64, f64)>) {
+        self.image_scale = scale.unwrap_or((1.0, 1.0));
+    }
+
     /// Drive the active tool from the plot pointer (silx `_plotDrawEvent`)
     /// and paint its preview.
     pub fn handle_draw(
@@ -780,36 +793,15 @@ impl ScatterMaskWidget {
     }
 
     fn paint_brush_preview(&self, ui: &egui::Ui, pr: &PlotResponse, points: &ScatterPoints<'_>) {
-        let response = &pr.response;
-        let pointer = response.hover_pos().or_else(|| {
-            self.stroke_active
-                .then(|| response.ctx.input(|i| i.pointer.latest_pos()))
-                .flatten()
-        });
-        let Some(cursor) = pencil_preview_cursor(pointer, pr.transform.area, self.stroke_active)
-        else {
-            return;
-        };
-        let center = pr.transform.pixel_to_data(cursor);
-        let radius = self.pencil_width(points) / 2.0;
-        let mut outline: Vec<egui::Pos2> =
-            pencil_preview_circle(center, radius, PENCIL_PREVIEW_SEGMENTS)
-                .iter()
-                .map(|&(x, y)| pr.transform.data_to_pixel(x, y))
-                .collect();
-        if let Some(&first) = outline.first() {
-            outline.push(first);
-        }
-        let painter = ui
-            .ctx()
-            .layer_painter(egui::LayerId::new(
-                egui::Order::Foreground,
-                egui::Id::new("scatter-mask-brush-preview"),
-            ))
-            .with_clip_rect(pr.transform.area);
-        for shape in preview_outline_shapes(&outline, self.current_mask_color()) {
-            painter.add(shape);
-        }
+        paint_pencil_preview(
+            ui,
+            pr,
+            self.stroke_active,
+            self.pencil_width(points),
+            self.image_scale,
+            self.current_mask_color(),
+            "scatter-mask-brush-preview",
+        );
     }
 
     // --- Undo / redo (silx BaseMask history) ---
@@ -1247,6 +1239,64 @@ mod tests {
                 frame(&mut w, vec![button(b, false)]);
             }
         }
+    }
+
+    /// The scatter pencil preview is scaled by the plot's active image
+    /// scale too, read by silx's `updatePencilShape` whatever the mask
+    /// widget (PlotInteraction.py:1002-1017); `None` keeps the circle.
+    #[test]
+    fn the_pencil_preview_is_scaled_by_the_active_image_scale() {
+        use crate::test_util::HeadlessRun;
+        use crate::widget::mask_tools::tests::pencil_ring_size;
+        use crate::widget::plot_widget::{PlotInteractionMode, PlotView};
+        let points = ScatterPoints {
+            x: &[2.0, 18.0],
+            y: &[2.0, 18.0],
+            values: &[0.0, 1.0],
+            colormap: None,
+        };
+        let ring = |scale: Option<(f64, f64)>| {
+            let ctx = egui::Context::default();
+            let mut plot = crate::core::plot::Plot::new(0);
+            plot.limits = (0.0, 20.0, 0.0, 20.0);
+            let mut w = ScatterMaskWidget::new(2);
+            w.tool = MaskTool::Pencil;
+            w.brush_size = 20;
+            w.color = Color32::from_rgb(20, 20, 120);
+            w.set_active_image_scale(scale);
+            let mut frame = |events: Vec<egui::Event>| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(300.0, 300.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let mut area = egui::Rect::NOTHING;
+                let out = ctx.run_headless(raw, |ui| {
+                    let mode = PlotInteractionMode::MaskDraw;
+                    let resp = PlotView::new().show_with_interaction(ui, &mut plot, mode);
+                    area = resp.transform.area;
+                    w.handle_draw(ui, &resp, &points);
+                });
+                (area, out.shapes)
+            };
+            let (area, _) = frame(vec![]);
+            let (_, shapes) = frame(vec![egui::Event::PointerMoved(area.center())]);
+            pencil_ring_size(&shapes)
+        };
+        let plain = ring(None);
+        assert_eq!(ring(Some((1.0, 1.0))), plain);
+        let scaled = ring(Some((2.0, -0.5)));
+        assert!(
+            (scaled.x / plain.x - 2.0).abs() < 1e-3,
+            "{plain:?} -> {scaled:?}"
+        );
+        assert!(
+            (scaled.y / plain.y - 0.5).abs() < 1e-3,
+            "{plain:?} -> {scaled:?}"
+        );
     }
 
     fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {

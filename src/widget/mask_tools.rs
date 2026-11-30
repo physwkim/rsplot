@@ -55,28 +55,73 @@ impl MaskTool {
     }
 }
 
-/// Number of vertices on the pencil brush preview circle, mirroring silx
-/// `DrawFreeHand._circle` (`PlotInteraction.py:996`, `numpy.arange(13.0)`).
-pub(crate) const PENCIL_PREVIEW_SEGMENTS: usize = 13;
+/// Number of vertices on the pencil preview, silx `DrawFreeHand._circle`
+/// (`numpy.arange(13.0)`, PlotInteraction.py:988).
+const PENCIL_PREVIEW_SEGMENTS: usize = 13;
 
-/// The data-space vertices of the pencil brush footprint preview: `segments`
-/// points on a circle of `radius` around `center`. Mirrors silx
-/// `DrawFreeHand`'s `_circle` (`PlotInteraction.py:996-998`): 13 points on a
-/// circle of radius `pencil width * 0.5`, painted unfilled at the cursor. The
-/// mask brush paints a disk of `brush_size / 2` cells, so a `radius` of
-/// `brush_size / 2` (rsplot masks in data==cell space) matches the
-/// footprint.
-pub(crate) fn pencil_preview_circle(
+/// The data-space pencil preview polygon, silx `DrawFreeHand.updatePencilShape`
+/// (PlotInteraction.py:1002-1017): a circle of `width` image pixels around
+/// `center`, scaled per axis by the active image's `scale`, so an ellipse in
+/// data space when the two scales differ.
+pub(crate) fn pencil_preview_polygon(
     center: (f64, f64),
-    radius: f64,
-    segments: usize,
+    width: f64,
+    scale: (f64, f64),
 ) -> Vec<(f64, f64)> {
-    (0..segments)
+    let (rx, ry) = (0.5 * width * scale.0.abs(), 0.5 * width * scale.1.abs());
+    (0..PENCIL_PREVIEW_SEGMENTS)
         .map(|i| {
-            let a = i as f64 * std::f64::consts::TAU / segments as f64;
-            (center.0 + radius * a.cos(), center.1 + radius * a.sin())
+            let a = i as f64 * std::f64::consts::TAU / PENCIL_PREVIEW_SEGMENTS as f64;
+            (center.0 + rx * a.cos(), center.1 + ry * a.sin())
         })
         .collect()
+}
+
+/// Paint the pencil preview of `width` image pixels at the pointer on the
+/// foreground layer `layer`, clipped to the data area, unfilled in `color`
+/// (silx `setSelectionArea(polygon, fill="none")`); shown while hovering and
+/// while painting (silx `Idle.onMove` and `Select.onMove`). `image_scale` is
+/// the plot's active image scale, `(1, 1)` without one. The one renderer of
+/// the image and scatter mask pencil previews.
+pub(crate) fn paint_pencil_preview(
+    ui: &egui::Ui,
+    pr: &PlotResponse,
+    stroke_active: bool,
+    width: f64,
+    image_scale: (f64, f64),
+    color: Color32,
+    layer: &'static str,
+) {
+    let area = pr.transform.area;
+    // The latest pointer position: egui keeps reporting it while a stroke
+    // holds the button, even outside the plot.
+    let response = &pr.response;
+    let pointer = response.hover_pos().or_else(|| {
+        stroke_active
+            .then(|| response.ctx.input(|i| i.pointer.latest_pos()))
+            .flatten()
+    });
+    let Some(cursor) = pencil_preview_cursor(pointer, area, stroke_active) else {
+        return;
+    };
+    let center = pr.transform.pixel_to_data(cursor);
+    let mut outline: Vec<egui::Pos2> = pencil_preview_polygon(center, width, image_scale)
+        .iter()
+        .map(|&(x, y)| pr.transform.data_to_pixel(x, y))
+        .collect();
+    if let Some(&first) = outline.first() {
+        outline.push(first); // close the ring (silx polygon, fill="none")
+    }
+    let painter = ui
+        .ctx()
+        .layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new(layer),
+        ))
+        .with_clip_rect(area);
+    for shape in preview_outline_shapes(&outline, color) {
+        painter.add(shape);
+    }
 }
 
 /// Threshold masking mode, mirroring the silx threshold action group
@@ -2071,51 +2116,27 @@ impl MaskToolsWidget {
         }
     }
 
-    /// Paint the pencil brush footprint — an unfilled dashed circle of
-    /// radius `brush_size / 2` (data coords) — at the live cursor, mirroring silx
-    /// `DrawFreeHand.updatePencilShape` (`PlotInteraction.py:1011-1017`,
-    /// `fill="none"`), shown both while hovering and while painting (silx draws
-    /// it from `Idle.onMove` and `Select.onMove`), in the current level's colour
-    /// (`_activePencilMode`, _BaseMaskToolsWidget.py:1162). A no-op when the
-    /// active tool is not a brush or the cursor is outside the data area.
-    /// Painted on a foreground layer clipped to the data area.
+    /// Paint the pencil preview of `brush_size` image pixels at the cursor in
+    /// the current level's colour (`_activePencilMode`,
+    /// _BaseMaskToolsWidget.py:1157-1166), through [`paint_pencil_preview`].
+    /// The placement scale is the active image's (silx `_scale`), the one
+    /// `updatePencilShape` reads. A no-op unless the pencil is active.
     ///
-    /// The single owner of the brush-preview render, shared by the standalone
-    /// [`Self::handle_draw`] and [`crate::widget::high_level::ImageView`].
+    /// Shared by the standalone [`Self::handle_draw`] and
+    /// [`crate::widget::high_level::ImageView`].
     pub(crate) fn paint_brush_preview(&self, ui: &egui::Ui, plot_response: &PlotResponse) {
         if self.active_tool != MaskTool::Pencil {
             return;
         }
-        let area = plot_response.transform.area;
-        // The latest pointer position: egui keeps reporting it while a stroke
-        // holds the button, even outside the plot.
-        let response = &plot_response.response;
-        let pointer = response.hover_pos().or_else(|| {
-            self.stroke_active
-                .then(|| response.ctx.input(|i| i.pointer.latest_pos()))
-                .flatten()
-        });
-        let Some(cursor) = pencil_preview_cursor(pointer, area, self.stroke_active) else {
-            return;
-        };
-        let center = plot_response.transform.pixel_to_data(cursor);
-        let radius = self.brush_size as f64 / 2.0;
-        let circle = pencil_preview_circle(center, radius, PENCIL_PREVIEW_SEGMENTS);
-        let mut outline: Vec<egui::Pos2> = circle
-            .iter()
-            .map(|&(x, y)| plot_response.transform.data_to_pixel(x, y))
-            .collect();
-        if let Some(&first) = outline.first() {
-            outline.push(first); // close the ring (silx polygon, fill="none")
-        }
-        let painter = ui.ctx().layer_painter(egui::LayerId::new(
-            egui::Order::Foreground,
-            egui::Id::new("mask-brush-preview"),
-        ));
-        let painter = painter.with_clip_rect(area);
-        for shape in preview_outline_shapes(&outline, self.current_mask_color()) {
-            painter.add(shape);
-        }
+        paint_pencil_preview(
+            ui,
+            plot_response,
+            self.stroke_active,
+            f64::from(self.brush_size),
+            self.scale,
+            self.current_mask_color(),
+            "mask-brush-preview",
+        );
     }
 
     /// Paint the in-progress shape-draw rubber band (rectangle / ellipse /
@@ -4638,20 +4659,93 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn pencil_preview_circle_lies_on_radius_around_center() {
-        // silx DrawFreeHand._circle: `segments` points on a circle of `radius`
-        // around the cursor, first vertex at angle 0 (PlotInteraction.py:996-998).
+    fn pencil_preview_polygon_lies_on_the_scaled_circle_around_center() {
+        // silx updatePencilShape: 13 points at center + width/2 * |scale| *
+        // (cos, sin), first vertex at angle 0 (PlotInteraction.py:988, 1002-1017).
         let c = (3.0, -2.0);
-        let r = 2.5;
-        let pts = pencil_preview_circle(c, r, PENCIL_PREVIEW_SEGMENTS);
-        assert_eq!(pts.len(), PENCIL_PREVIEW_SEGMENTS);
+        let (rx, ry) = (2.5 * 2.0, 2.5 * 0.5);
+        let pts = pencil_preview_polygon(c, 5.0, (2.0, -0.5));
+        assert_eq!(pts.len(), 13);
         for (x, y) in &pts {
-            let d = ((x - c.0).powi(2) + (y - c.1).powi(2)).sqrt();
-            assert!((d - r).abs() < 1e-9, "point ({x},{y}) dist {d}");
+            let d = ((x - c.0) / rx).powi(2) + ((y - c.1) / ry).powi(2);
+            assert!(
+                (d - 1.0).abs() < 1e-9,
+                "point ({x},{y}) off the ellipse: {d}"
+            );
         }
-        // First point at angle 0 is (center.x + r, center.y).
-        assert!((pts[0].0 - (c.0 + r)).abs() < 1e-9, "first.x {}", pts[0].0);
+        assert!((pts[0].0 - (c.0 + rx)).abs() < 1e-9, "first.x {}", pts[0].0);
         assert!((pts[0].1 - c.1).abs() < 1e-9, "first.y {}", pts[0].1);
+    }
+
+    /// The pixel size of the one pencil preview ring in `shapes`: the
+    /// bounding box of its closed 14-point gap line, white under a dark
+    /// pencil colour.
+    pub(crate) fn pencil_ring_size(shapes: &[egui::epaint::ClippedShape]) -> egui::Vec2 {
+        let rings: Vec<egui::Rect> = shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Path(p)
+                    if p.points.len() == 14
+                        && p.points.first() == p.points.last()
+                        && p.stroke.color == egui::epaint::ColorMode::Solid(Color32::WHITE) =>
+                {
+                    Some(egui::Rect::from_points(&p.points))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rings.len(), 1, "one pencil preview ring");
+        rings[0].size()
+    }
+
+    /// silx `updatePencilShape` scales the pencil circle by the active
+    /// image's scale (PlotInteraction.py:1002-1017): `brush_size` image
+    /// pixels wide on each axis, an ellipse in data space.
+    #[test]
+    fn the_pencil_preview_is_scaled_by_the_image_scale() {
+        use crate::test_util::HeadlessRun;
+        use crate::widget::plot_widget::{PlotInteractionMode, PlotView};
+        let ring = |scale: (f64, f64)| {
+            let ctx = egui::Context::default();
+            let mut plot = crate::core::plot::Plot::new(0);
+            plot.limits = (0.0, 20.0, 0.0, 20.0);
+            let mut w = MaskToolsWidget::new(20, 20);
+            w.active_tool = MaskTool::Pencil;
+            w.brush_size = 4;
+            w.color = Color32::from_rgb(20, 20, 120);
+            w.set_placement((0.0, 0.0), scale);
+            let mut frame = |events: Vec<egui::Event>| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(300.0, 300.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let mut area = egui::Rect::NOTHING;
+                let out = ctx.run_headless(raw, |ui| {
+                    let mode = PlotInteractionMode::MaskDraw;
+                    let resp = PlotView::new().show_with_interaction(ui, &mut plot, mode);
+                    area = resp.transform.area;
+                    w.handle_draw(ui, &resp);
+                });
+                (area, out.shapes)
+            };
+            let (area, _) = frame(vec![]);
+            let (_, shapes) = frame(vec![egui::Event::PointerMoved(area.center())]);
+            pencil_ring_size(&shapes)
+        };
+        let plain = ring((1.0, 1.0));
+        let scaled = ring((2.0, -0.5));
+        assert!(
+            (scaled.x / plain.x - 2.0).abs() < 1e-3,
+            "{plain:?} -> {scaled:?}"
+        );
+        assert!(
+            (scaled.y / plain.y - 0.5).abs() < 1e-3,
+            "{plain:?} -> {scaled:?}"
+        );
     }
 
     #[test]

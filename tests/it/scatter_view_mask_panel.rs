@@ -10,19 +10,22 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{Colormap, ScatterView, YAxis};
+use rsplot::{Colormap, ImageSpec, ScatterView, ScatterVisualization, YAxis};
 
 fn harness() -> (Rc<RefCell<ScatterView>>, Harness<'static>) {
+    harness_with(&[0.0, 5.0, 10.0], &[0.0, 5.0, 10.0], &[0.0, 0.5, 1.0])
+}
+
+fn harness_with(
+    x: &[f64],
+    y: &[f64],
+    values: &[f64],
+) -> (Rc<RefCell<ScatterView>>, Harness<'static>) {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let mut v = ScatterView::new(&rs, 0);
-    v.set_data(
-        &[0.0, 5.0, 10.0],
-        &[0.0, 5.0, 10.0],
-        &[0.0, 0.5, 1.0],
-        Colormap::viridis(0.0, 1.0),
-    )
-    .unwrap();
+    v.set_data(x, y, values, Colormap::viridis(0.0, 1.0))
+        .unwrap();
     let app = Rc::new(RefCell::new(v));
     let app_ui = app.clone();
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
@@ -408,4 +411,67 @@ fn the_scatter_mask_rectangle_offers_no_close_the_polygon() {
     right_click(&mut h, at);
     assert!(h.query_by_label("Reset Zoom").is_some(), "the menu is open");
     assert!(h.query_by_label("Close the polygon").is_none());
+}
+
+const PENCIL_TOOL: &str = "Pencil tool: (Un)Mask using a pencil P";
+
+/// The data-space size of the pencil preview ring hovering (5, 5) over a
+/// 3 x 3 regular grid 1 apart in x and 4 apart in y, after `setup`: the
+/// bounding box of the closed 14-point line under the dashes (silx
+/// `DrawFreeHand._circle`, 13 points).
+fn hovered_pencil_ring(setup: impl FnOnce(&mut ScatterView)) -> egui::Vec2 {
+    let x = [0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0];
+    let y = [0.0, 0.0, 0.0, 4.0, 4.0, 4.0, 8.0, 8.0, 8.0];
+    let values: Vec<f64> = (0..9).map(f64::from).collect();
+    let (app, mut h) = harness_with(&x, &y, &values);
+    setup(&mut app.borrow_mut());
+    arm_tool(&app, &mut h, PENCIL_TOOL);
+    {
+        let mut v = app.borrow_mut();
+        v.set_graph_x_limits(0.0, 10.0);
+        v.set_graph_y_limits(0.0, 10.0, YAxis::Left);
+    }
+    h.step();
+    h.step();
+    let px = |x, y| app.borrow().data_to_pixel(x, y, YAxis::Left).unwrap();
+    let (at, unit) = (px(5.0, 5.0), px(6.0, 6.0) - px(5.0, 5.0));
+    h.hover_at(at);
+    h.step();
+    let rings: Vec<egui::Vec2> = h
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Path(p) if p.points.len() == 14 && p.points.first() == p.points.last() => {
+                Some(egui::Rect::from_points(&p.points).size())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rings.len(), 1, "one pencil preview ring");
+    egui::vec2(rings[0].x / unit.x.abs(), rings[0].y / unit.y.abs())
+}
+
+/// silx `updatePencilShape` scales the pencil circle by the plot's active
+/// image scale (PlotInteraction.py:1002-1017); the scatter grid is drawn
+/// inside the Scatter item, never as that image.
+#[test]
+fn the_scatter_pencil_preview_follows_the_active_image_scale_not_the_grid() {
+    let plain = hovered_pencil_ring(|_| {});
+    let grid = hovered_pencil_ring(|v| v.set_visualization(ScatterVisualization::RegularGrid));
+    assert!((grid - plain).length() < 1e-4, "{plain:?} vs grid {grid:?}");
+    let data = [0.0f32; 4];
+    let scaled = hovered_pencil_ring(|v| {
+        let mut spec = ImageSpec::scalar(2, 2, &data, Colormap::viridis(0.0, 1.0));
+        spec.scale = (2.0, 0.5);
+        v.add_image_spec(spec);
+    });
+    assert!(
+        (scaled.x / plain.x - 2.0).abs() < 1e-3,
+        "{plain:?} -> {scaled:?}"
+    );
+    assert!(
+        (scaled.y / plain.y - 0.5).abs() < 1e-3,
+        "{plain:?} -> {scaled:?}"
+    );
 }

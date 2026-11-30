@@ -20238,6 +20238,15 @@ impl ScatterView {
     pub fn show_mask_panel(&mut self, ui: &mut egui::Ui, response: &PlotResponse) {
         let points = Self::mask_points(&self.points, &self.colormap);
         if self.mask_open {
+            // silx renders the scatter grid inside the Scatter item, never as
+            // the plot's active image.
+            let scale = self
+                .inner
+                .active_image_handle()
+                .filter(|&h| Some(h) != self.grid_handle)
+                .and_then(|h| self.inner.image_display_attrs(h))
+                .map(|attrs| attrs.scale);
+            self.mask.set_active_image_scale(scale);
             self.mask.handle_draw(ui, response, &points);
         }
         self.sync_mask_overlay();
