@@ -83,8 +83,6 @@ impl PagePreset {
     }
 }
 
-/// Minimum on-page item size (page units) a resize may shrink an item to.
-const MIN_ITEM_SIZE: f32 = 16.0;
 /// Side length of the bottom-right resize handle on an item as placed (silx
 /// 40px).
 const RESIZE_HANDLE: f32 = 40.0;
@@ -109,11 +107,12 @@ const TEXT_PX_MAX: f32 = 256.0;
 /// the top-left corner fixed. Faithful to silx `_GraphicsResizeRectItem`: with
 /// `keep_ratio` the smaller of the x/y growth ratios drives a uniform scale (so
 /// the item follows whichever axis grew least, preserving the aspect ratio);
-/// otherwise each axis scales independently. Clamped to a `16.0`-unit minimum.
+/// otherwise each axis scales independently. As silx there is no minimum: a
+/// drag past the far side gives a negative size, which mirrors the item.
 pub fn resize_item_rect(rect: Rect, delta: Vec2, keep_ratio: bool) -> Rect {
     let w = rect.width();
     let h = rect.height();
-    let (nw, nh) = if keep_ratio && w > 0.0 && h > 0.0 {
+    let (nw, nh) = if keep_ratio && w != 0.0 && h != 0.0 {
         let ratio = w / h;
         let r1 = (w + delta.x) / w;
         let r2 = (h + delta.y) / h;
@@ -127,7 +126,13 @@ pub fn resize_item_rect(rect: Rect, delta: Vec2, keep_ratio: bool) -> Rect {
     } else {
         (w + delta.x, h + delta.y)
     };
-    Rect::from_min_size(rect.min, vec2(nw.max(MIN_ITEM_SIZE), nh.max(MIN_ITEM_SIZE)))
+    Rect::from_min_size(rect.min, vec2(nw, nh))
+}
+
+/// The area a rectangle of a mirrored item covers, its `min` and `max` in
+/// order.
+fn upright(r: Rect) -> Rect {
+    Rect::from_two_pos(r.min, r.max)
 }
 
 /// silx `fitInView(page, KeepAspectRatio)` in [`FIT_AREA`].
@@ -309,16 +314,18 @@ fn blit_nearest(page: &mut [u8], pw: u32, ph: u32, it: &PagePlacement) {
     let dy = it.dst.min.y;
     let dw = it.dst.width();
     let dh = it.dst.height();
-    if dw <= 0.0 || dh <= 0.0 || it.src_w == 0 || it.src_h == 0 {
+    // A negative size mirrors the source.
+    if dw == 0.0 || dh == 0.0 || it.src_w == 0 || it.src_h == 0 {
         return;
     }
     if it.rgba.len() < (it.src_w as usize) * (it.src_h as usize) * 4 {
         return;
     }
-    let x0 = dx.floor().max(0.0) as i64;
-    let y0 = dy.floor().max(0.0) as i64;
-    let x1 = (dx + dw).ceil().clamp(0.0, pw as f32) as i64;
-    let y1 = (dy + dh).ceil().clamp(0.0, ph as f32) as i64;
+    let area = upright(it.dst);
+    let x0 = area.min.x.floor().max(0.0) as i64;
+    let y0 = area.min.y.floor().max(0.0) as i64;
+    let x1 = area.max.x.ceil().clamp(0.0, pw as f32) as i64;
+    let y1 = area.max.y.ceil().clamp(0.0, ph as f32) as i64;
     for py in y0..y1 {
         for px in x0..x1 {
             let u = (((px as f32 + 0.5 - dx) / dw) * it.src_w as f32).floor() as i64;
@@ -595,6 +602,59 @@ fn scale_galley(galley: &mut Arc<egui::Galley>, factor: Vec2) {
     rect(&mut galley.mesh_bounds);
 }
 
+/// Mirror a galley within its own rectangle along the `flip`ped axes.
+fn mirror_galley(galley: &mut Arc<egui::Galley>, flip: [bool; 2]) {
+    let galley = Arc::make_mut(galley);
+    let span = galley.rect.min.to_vec2() + galley.rect.max.to_vec2();
+    let in_galley = |r: &mut Rect| {
+        let (min, max) = (r.min, r.max);
+        if flip[0] {
+            (r.min.x, r.max.x) = (span.x - max.x, span.x - min.x);
+        }
+        if flip[1] {
+            (r.min.y, r.max.y) = (span.y - max.y, span.y - min.y);
+        }
+    };
+    in_galley(&mut galley.mesh_bounds);
+    for placed in &mut galley.rows {
+        let row = Arc::make_mut(&mut placed.row);
+        let size = row.size;
+        if flip[0] {
+            placed.pos.x = span.x - placed.pos.x - size.x;
+        }
+        if flip[1] {
+            placed.pos.y = span.y - placed.pos.y - size.y;
+        }
+        let point = |p: &mut Pos2| {
+            if flip[0] {
+                p.x = size.x - p.x;
+            }
+            if flip[1] {
+                p.y = size.y - p.y;
+            }
+        };
+        for v in &mut row.visuals.mesh.vertices {
+            point(&mut v.pos);
+        }
+        let bounds = &mut row.visuals.mesh_bounds;
+        let (min, max) = (bounds.min, bounds.max);
+        if flip[0] {
+            (bounds.min.x, bounds.max.x) = (size.x - max.x, size.x - min.x);
+        }
+        if flip[1] {
+            (bounds.min.y, bounds.max.y) = (size.y - max.y, size.y - min.y);
+        }
+        for glyph in &mut row.glyphs {
+            if flip[0] {
+                glyph.pos.x = size.x - glyph.pos.x - glyph.advance_width;
+            }
+            if flip[1] {
+                glyph.pos.y = size.y - glyph.pos.y;
+            }
+        }
+    }
+}
+
 /// `QTextLine::ascent` of the 12 px font, in Qt's 26.6 fixed point. Qt scales
 /// this layout with the view, while egui rounds the ascent at the scaled size.
 fn text_ascent(ctx: &egui::Context) -> f32 {
@@ -629,9 +689,14 @@ impl TextPlace {
         // that.
         let px = TEXT_PX * scale.y * view_scale;
         // Not `clamp`: a NaN size is laid out at 1 px.
-        let laid = if px > 1.0 { px.min(TEXT_PX_MAX) } else { 1.0 };
+        let size = px.abs();
+        let laid = if size > 1.0 {
+            size.min(TEXT_PX_MAX)
+        } else {
+            1.0
+        };
         let font = text_font(ctx, &egui::FontId::proportional(laid));
-        let stretch = (px / laid).max(0.0);
+        let stretch = size / laid;
         // Measured in the font laid out here, whose widths do not scale
         // exactly.
         let width = self.wrap_to.as_deref().map(|placed| {
@@ -654,14 +719,31 @@ impl TextPlace {
             row.pos.x = (width - row.size.x) * self.align;
         }
         edit.rect.max.x = edit.rect.min.x + width;
-        let factor = vec2(scale.x / scale.y, 1.0) * stretch;
+        let factor = vec2((scale.x / scale.y).abs(), 1.0) * stretch;
         if (factor - Vec2::splat(1.0)).abs().max_elem() > 1e-3 {
             scale_galley(&mut galley, factor);
         }
-        let ascent = text_ascent(ctx) * scale.y * view_scale;
+        let ascent = text_ascent(ctx) * scale.y.abs() * view_scale;
         let glyph = galley.rows.iter().find_map(|row| row.glyphs.first());
         let shift = glyph.map_or(0.0, |g| ascent - g.pos.y);
-        (vec2(0.0, shift), galley)
+        let mut offset = vec2(0.0, shift);
+        let mirrored = self.mirrored();
+        if mirrored != [false; 2] {
+            // The text's place mirrored about `at`, and the text within it.
+            if mirrored[0] {
+                offset.x = -galley.rect.max.x;
+            }
+            if mirrored[1] {
+                offset.y = -(offset.y + galley.rect.max.y);
+            }
+            mirror_galley(&mut galley, mirrored);
+        }
+        (offset, galley)
+    }
+
+    /// Which axes of the item the text belongs to are mirrored.
+    fn mirrored(&self) -> [bool; 2] {
+        [self.scale.x < 0.0, self.scale.y < 0.0]
     }
 }
 
@@ -701,7 +783,15 @@ fn blit_text(
                     if !dst.contains(centre) {
                         continue;
                     }
-                    let t = (centre - dst.min) / dst.size();
+                    let mut t = (centre - dst.min) / dst.size();
+                    // A mirrored quad reads the atlas from its far side.
+                    let [flip_x, flip_y] = place.mirrored();
+                    if flip_x {
+                        t.x = 1.0 - t.x;
+                    }
+                    if flip_y {
+                        t.y = 1.0 - t.y;
+                    }
                     let uv = src.min + t * src.size() - Vec2::splat(0.5);
                     let (x, y) = (uv.x.floor() as i64, uv.y.floor() as i64);
                     let (fx, fy) = (uv.x - uv.x.floor(), uv.y - uv.y.floor());
@@ -720,7 +810,9 @@ fn blit_text(
 /// The `boundingRect` of a text item whose text of `size` starts at `at`, in
 /// units `unit` times the page's.
 fn text_box(at: Pos2, place: &TextPlace, size: Vec2, unit: f32) -> Rect {
-    Rect::from_min_size(at, size * unit).expand2(TEXT_MARGIN * place.scale * unit)
+    let [flip_x, flip_y] = place.mirrored().map(|m| if m { -1.0 } else { 1.0 });
+    let far = at + size * unit * vec2(flip_x, flip_y);
+    Rect::from_two_pos(at, far).expand2(TEXT_MARGIN * place.scale.abs() * unit)
 }
 
 /// The focused `QGraphicsTextItem` (silx `TextEditorInteraction`): `text`
@@ -1278,7 +1370,7 @@ impl PrintPreview {
     /// (PrintPreview.py:581, 682).
     fn handle_rect(item: &PageItem) -> Rect {
         let max = item.bounding_rect().max;
-        Rect::from_min_max(max - RESIZE_HANDLE * item.scale(), max)
+        Rect::from_two_pos(max - RESIZE_HANDLE * item.scale(), max)
     }
 
     /// Track the pointer over the page (page-space `p`, `None` when it left).
@@ -1305,7 +1397,7 @@ impl PrintPreview {
                 DragKind::Comment
             } else if Self::handle_rect(it).contains(p) {
                 DragKind::Resize { total: Vec2::ZERO }
-            } else if it.rect.contains(p) {
+            } else if upright(it.rect).contains(p) {
                 DragKind::Move
             } else {
                 return None;
@@ -1549,14 +1641,21 @@ impl PrintPreview {
 
         let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
         for (i, it) in self.items.iter_mut().enumerate() {
-            let scr = Rect::from_min_max(to_screen(it.rect.min), to_screen(it.rect.max));
+            let on_screen = |r: Rect| Rect::from_two_pos(to_screen(r.min), to_screen(r.max));
             if let Some(r) = it.selection_rect().filter(|_| it.selected) {
-                let outline = Rect::from_min_max(to_screen(r.min), to_screen(r.max));
+                let outline = on_screen(r);
                 let ppp = ui.ctx().pixels_per_point();
                 painter.add(selection_outline(outline, ppp, painter.clip_rect()));
             }
             if let Some(tex) = &it.texture {
-                painter.image(tex.id(), scr, uv, Color32::WHITE);
+                let mut uv = uv;
+                if it.rect.width() < 0.0 {
+                    std::mem::swap(&mut uv.min.x, &mut uv.max.x);
+                }
+                if it.rect.height() < 0.0 {
+                    std::mem::swap(&mut uv.min.y, &mut uv.max.y);
+                }
+                painter.image(tex.id(), on_screen(it.rect), uv, Color32::WHITE);
             }
             for (k, place) in it.texts(ui.ctx()).into_iter().enumerate() {
                 let edited = self.editing.take_if(|e| e.item == i && e.which == k);
@@ -1602,12 +1701,12 @@ impl PrintPreview {
             };
             if let Some(total) = resize {
                 let r = it.resize_preview(total);
-                let preview = Rect::from_min_max(to_screen(r.min), to_screen(r.max));
-                painter.add(page_outline(preview, it.scale().x * scale));
+                let preview = Rect::from_two_pos(to_screen(r.min), to_screen(r.max));
+                painter.add(page_outline(preview, it.scale().x.abs() * scale));
             }
             if self.hovered_handle == Some(i) || resize.is_some() {
                 let h = Self::handle_rect(it).translate(resize.unwrap_or_default());
-                let hs = Rect::from_min_max(to_screen(h.min), to_screen(h.max));
+                let hs = Rect::from_two_pos(to_screen(h.min), to_screen(h.max));
                 painter.rect_filled(hs, egui::CornerRadius::ZERO, Color32::YELLOW);
                 ui.ctx().set_cursor_icon(if it.keep_ratio {
                     egui::CursorIcon::ResizeNwSe
@@ -1848,7 +1947,10 @@ impl PrintPreview {
         };
         if let Some(it) = self.items.get_mut(item) {
             let grown = it.resize_preview(total).size() / it.bounding_rect().size();
-            it.rect = Rect::from_min_size(it.rect.min, it.rect.size() * grown);
+            // An item flattened to no width or height has nothing to scale.
+            if grown.is_finite() {
+                it.rect = Rect::from_min_size(it.rect.min, it.rect.size() * grown);
+            }
         }
     }
 }
@@ -1937,15 +2039,78 @@ mod tests {
         }
     }
 
+    /// `_GraphicsResizeRectItem` sets no minimum (PrintPreview.py:620-686):
+    /// offscreen, a handle dragged past the far corner gives the item a
+    /// negative scale.
     #[test]
-    fn resize_clamps_to_minimum_size() {
-        let r = resize_item_rect(
-            Rect::from_min_size(pos2(0.0, 0.0), vec2(20.0, 20.0)),
-            vec2(-100.0, -100.0),
-            false,
+    fn a_resize_shrinks_and_mirrors_an_item_without_a_minimum() {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(101.0, 61.0));
+        let size = |dx, dy, keep| resize_item_rect(rect, vec2(dx, dy), keep).size();
+        assert_eq!(size(-98.0, -58.0, false), vec2(3.0, 3.0));
+        assert_eq!(size(-202.0, -61.0, false), vec2(-101.0, 0.0));
+        // Kept ratio: the smaller growth, here -1 against 0.
+        let kept = size(-202.0, -61.0, true);
+        approx(kept.x, -101.0);
+        approx(kept.y, -61.0);
+    }
+
+    /// An item dragged 100 units wide the wrong way is drawn, saved and hit
+    /// mirrored about its left edge, its texts with it.
+    #[test]
+    fn a_mirrored_item_is_drawn_saved_and_hit_where_it_shows() {
+        let mut pv = PrintPreview::new();
+        let halves = [[200, 0, 0, 255].repeat(150), [0, 0, 200, 255].repeat(150)];
+        let rgba = halves.concat().repeat(200);
+        pv.add_image(rgba, 300, 200, "Title", "", CommentPosition::Center);
+        pv.items[0].keep_ratio = false;
+        pv.items[0].rect = pv.items[0].rect.translate(vec2(400.0, 0.0));
+        pv.view_scale = 1.0;
+        let handle = pv.items[0].bounding_rect().max - vec2(5.0, 5.0);
+        pv.begin_drag(handle, false);
+        // The bounding rect is 301 wide.
+        pv.apply_drag(vec2(-401.0, 0.0));
+        pv.end_drag();
+        let rect = pv.items[0].rect;
+        assert!(
+            (rect.width() + 300.0 * 100.0 / 301.0).abs() < 1e-3,
+            "{rect:?}"
         );
-        approx(r.width(), MIN_ITEM_SIZE);
-        approx(r.height(), MIN_ITEM_SIZE);
+        assert_eq!(rect.min, pos2(420.0, 40.0));
+
+        let png = pv.take_page_png().expect("page PNG");
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .expect("PNG header");
+        let mut buf = vec![0; reader.output_buffer_size().expect("PNG size")];
+        reader.next_frame(&mut buf).expect("PNG frame");
+        let width = pv.page_size().0 as usize;
+        let at = |x: usize, y: usize| &buf[(y * width + x) * 4..][..3];
+        assert_eq!(at(330, 140), [0, 0, 200], "the right half, on the left");
+        assert_eq!(at(410, 140), [200, 0, 0]);
+        assert_eq!(at(430, 140), [255, 255, 255]);
+        // The title, centred on the mirrored item.
+        let dark =
+            |xs: std::ops::Range<usize>| (24..40).any(|y| xs.clone().any(|x| at(x, y)[0] < 64));
+        assert!(dark(340..400));
+        assert!(!dark(430..700));
+
+        pv.click(pos2(370.0, 140.0), false);
+        assert_eq!(selection(&pv), [true]);
+        let handle = PrintPreview::handle_rect(&pv.items[0]);
+        let corner = pos2(handle.max.x, handle.max.y);
+        pv.set_hover(Some(corner.lerp(handle.min, 0.5)));
+        assert_eq!(pv.hovered_handle, Some(0));
+
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(900.0, 700.0))
+            .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        h.run();
+        let title = h.state().items[0].title_rect;
+        assert!(title.is_positive() && title.right() < 420.0, "{title:?}");
+        h.state_mut().click(title.center(), false);
+        h.run();
+        let editing = h.state().editing.as_ref().map(|e| (e.item, e.which));
+        assert_eq!(editing, Some((0, 0)));
     }
 
     #[test]
