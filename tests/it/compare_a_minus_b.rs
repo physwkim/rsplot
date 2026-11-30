@@ -452,6 +452,23 @@ fn status_bar_shows_rgba_pixels_as_channels() {
     );
 }
 
+/// silx `_formatData`: an integer pixel reads `%d`, past what `f32` holds.
+#[test]
+fn status_bar_shows_integer_pixels_whole() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = CompareImages::new(&rs, 0);
+    v.set_image1_int((1, 1), &[16_777_217]).unwrap();
+    v.set_image2_int((1, 1), &[-3]).unwrap();
+    assert_eq!(
+        v.status_bar_texts(Some([0.5, 0.5])),
+        ("ImageA: 16777217".to_owned(), "ImageB: -3".to_owned())
+    );
+    // Setting floats again drops the integers.
+    v.set_image1((1, 1), &[2.0]).unwrap();
+    assert_eq!(v.status_bar_texts(Some([0.5, 0.5])).0, "ImageA: 2.000000");
+}
+
 /// silx `CompareImagesStatusBar` puts `getRawPixelData`'s string (`No image
 /// A`/`No image B`) in the field's tooltip; a position off the image has none.
 #[test]

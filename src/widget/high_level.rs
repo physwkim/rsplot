@@ -14735,6 +14735,28 @@ struct PlacedImages {
     height: u32,
 }
 
+/// The pixels a [`CompareImages`] image was set from, where its `f32`
+/// intensities do not hold them.
+enum CompareRaw {
+    /// The intensities are the pixels.
+    Float,
+    Int(Vec<i64>),
+    Rgba(Vec<[u8; 4]>),
+}
+
+impl CompareRaw {
+    fn rgba(&self) -> Option<&[[u8; 4]]> {
+        match self {
+            Self::Rgba(pixels) => Some(pixels),
+            Self::Float | Self::Int(_) => None,
+        }
+    }
+}
+
+fn int_intensity(data: &[i64]) -> Vec<f32> {
+    data.iter().map(|&v| v as f32).collect()
+}
+
 /// silx `QStatusBar` height around the 21 px fields.
 const COMPARE_STATUS_BAR_HEIGHT: f32 = 26.0;
 
@@ -14763,12 +14785,11 @@ pub struct CompareImages {
     height_b: u32,
     data_a: Vec<f32>,
     data_b: Vec<f32>,
-    /// The RGBA pixels an image was set from ([`Self::set_image1_rgba`]); then
-    /// `data_a`/`data_b` hold their luminosity, which only the composite modes,
-    /// the readout and the colormap range use (silx keeps the RGB(A) array and
-    /// converts it where it needs an intensity).
-    rgba_a: Option<Vec<[u8; 4]>>,
-    rgba_b: Option<Vec<[u8; 4]>>,
+    /// For integer and RGBA images `data_a`/`data_b` hold the values and the
+    /// luminosity, which the composite modes and the colormap range use (silx
+    /// keeps the original array and converts it where it needs an intensity).
+    raw_a: CompareRaw,
+    raw_b: CompareRaw,
     colormap: Colormap,
     composite_handle: Option<ItemHandle>,
     /// Column of the vertical line and row of the horizontal one (silx
@@ -14855,8 +14876,8 @@ impl CompareImages {
             height_b: 0,
             data_a: Vec::new(),
             data_b: Vec::new(),
-            rgba_a: None,
-            rgba_b: None,
+            raw_a: CompareRaw::Float,
+            raw_b: CompareRaw::Float,
             // silx's CompareImages starts from `Colormap()` = gray with
             // autoscale (vmin/vmax = None); `build_composite` seals that range
             // over both images' combined data each rebuild.
@@ -14926,8 +14947,8 @@ impl CompareImages {
         self.height_b = height_b;
         self.data_a = data_a.to_vec();
         self.data_b = data_b.to_vec();
-        self.rgba_a = None;
-        self.rgba_b = None;
+        self.raw_a = CompareRaw::Float;
+        self.raw_b = CompareRaw::Float;
         self.images_changed();
         Ok(())
     }
@@ -14937,7 +14958,7 @@ impl CompareImages {
         validate_image_len(shape.0, shape.1, data.len())?;
         (self.width_a, self.height_a) = shape;
         self.data_a = data.to_vec();
-        self.rgba_a = None;
+        self.raw_a = CompareRaw::Float;
         self.images_changed();
         Ok(())
     }
@@ -14947,8 +14968,23 @@ impl CompareImages {
         validate_image_len(shape.0, shape.1, data.len())?;
         (self.width_b, self.height_b) = shape;
         self.data_b = data.to_vec();
-        self.rgba_b = None;
+        self.raw_b = CompareRaw::Float;
         self.images_changed();
+        Ok(())
+    }
+
+    /// Set image 1 from integers (silx `setImage1` with an integer array):
+    /// shown and composed as `f32`, read back whole in the status bar.
+    pub fn set_image1_int(&mut self, shape: (u32, u32), data: &[i64]) -> Result<(), PlotDataError> {
+        self.set_image1(shape, &int_intensity(data))?;
+        self.raw_a = CompareRaw::Int(data.to_vec());
+        Ok(())
+    }
+
+    /// Set image 2 from integers; see [`Self::set_image1_int`].
+    pub fn set_image2_int(&mut self, shape: (u32, u32), data: &[i64]) -> Result<(), PlotDataError> {
+        self.set_image2(shape, &int_intensity(data))?;
+        self.raw_b = CompareRaw::Int(data.to_vec());
         Ok(())
     }
 
@@ -14962,7 +14998,7 @@ impl CompareImages {
         pixels: &[[u8; 4]],
     ) -> Result<(), PlotDataError> {
         self.set_image1(shape, &rgba_luminosity(pixels))?;
-        self.rgba_a = Some(pixels.to_vec());
+        self.raw_a = CompareRaw::Rgba(pixels.to_vec());
         Ok(())
     }
 
@@ -14973,7 +15009,7 @@ impl CompareImages {
         pixels: &[[u8; 4]],
     ) -> Result<(), PlotDataError> {
         self.set_image2(shape, &rgba_luminosity(pixels))?;
-        self.rgba_b = Some(pixels.to_vec());
+        self.raw_b = CompareRaw::Rgba(pixels.to_vec());
         Ok(())
     }
 
@@ -14982,8 +15018,8 @@ impl CompareImages {
         (self.width_a, self.height_a, self.width_b, self.height_b) = (0, 0, 0, 0);
         self.data_a.clear();
         self.data_b.clear();
-        self.rgba_a = None;
-        self.rgba_b = None;
+        self.raw_a = CompareRaw::Float;
+        self.raw_b = CompareRaw::Float;
         self.images_changed();
     }
 
@@ -15585,7 +15621,7 @@ impl CompareImages {
         };
         let ((xa, ya), (xb, yb)) = self.raw_pixel_coords(x, y);
         let a_text = match self.status_pixel(
-            &self.rgba_a,
+            &self.raw_a,
             (self.width_a, self.height_a),
             &self.data_a,
             xa,
@@ -15600,7 +15636,7 @@ impl CompareImages {
             "NA".to_owned()
         } else {
             self.status_pixel(
-                &self.rgba_b,
+                &self.raw_b,
                 (self.width_b, self.height_b),
                 &self.data_b,
                 xb,
@@ -15630,26 +15666,30 @@ impl CompareImages {
     }
 
     /// One readout value (silx `_formatData`): `R:%d G:%d B:%d A:%d` for an
-    /// RGBA image, `%f` for a scalar one; `None` outside the image.
+    /// RGBA image, `%d` for an integer one, `%f` otherwise; `None` outside the
+    /// image.
     fn status_pixel(
         &self,
-        rgba: &Option<Vec<[u8; 4]>>,
+        raw: &CompareRaw,
         (w, h): (u32, u32),
         data: &[f32],
         x: f64,
         y: f64,
     ) -> Option<String> {
-        if let Some(pixels) = rgba {
-            let [r, g, b, a] = compare_pixel_at_rgba(w, h, pixels, x, y)?;
-            return Some(format!("R:{r} G:{g} B:{b} A:{a}"));
+        let index = compare_pixel_index(w, h, x, y)?;
+        match raw {
+            CompareRaw::Rgba(pixels) => pixels
+                .get(index)
+                .map(|[r, g, b, a]| format!("R:{r} G:{g} B:{b} A:{a}")),
+            CompareRaw::Int(values) => values.get(index).map(i64::to_string),
+            CompareRaw::Float => data.get(index).map(|v| {
+                if v.is_nan() {
+                    "nan".to_owned()
+                } else {
+                    format!("{v:.6}")
+                }
+            }),
         }
-        compare_pixel_at(w, h, data, x, y).map(|v| {
-            if v.is_nan() {
-                "nan".to_owned()
-            } else {
-                format!("{v:.6}")
-            }
-        })
     }
 
     /// Build the composite RGBA pixel array for the current mode and split,
@@ -15666,7 +15706,7 @@ impl CompareImages {
     fn compute_auto_alignment(&self) -> Option<SiftAlignment> {
         // silx's sift cannot take RGB(A) data ("sift implementation do not
         // support RGBA images"): the failure falls back to the default alignment.
-        if self.rgba_a.is_some() || self.rgba_b.is_some() {
+        if self.raw_a.rgba().is_some() || self.raw_b.rgba().is_some() {
             return None;
         }
         sift_auto_align(
@@ -15807,20 +15847,21 @@ impl CompareImages {
         // reduction).
         // RGB(A) images go through the same placement, channel by channel; the
         // zero margin is then transparent (silx `__createMarginImage`).
+        let (own_a, own_b) = (self.raw_a.rgba(), self.raw_b.rgba());
         let (rgba1, rgba2) = if placed_a.is_none() || placed_b.is_none() {
-            (self.rgba_a.clone(), self.rgba_b.clone())
-        } else if self.rgba_a.is_none() && self.rgba_b.is_none() {
+            (own_a.map(<[_]>::to_vec), own_b.map(<[_]>::to_vec))
+        } else if own_a.is_none() && own_b.is_none() {
             (None, None)
         } else {
             let blank = |n: usize| vec![[0u8; 4]; n];
-            let ra = self
-                .rgba_a
-                .clone()
-                .unwrap_or_else(|| blank((self.width_a * self.height_a) as usize));
-            let rb = self
-                .rgba_b
-                .clone()
-                .unwrap_or_else(|| blank((self.width_b * self.height_b) as usize));
+            let ra = own_a.map_or_else(
+                || blank((self.width_a * self.height_a) as usize),
+                <[_]>::to_vec,
+            );
+            let rb = own_b.map_or_else(
+                || blank((self.width_b * self.height_b) as usize),
+                <[_]>::to_vec,
+            );
             let (pa, pb) = align_compare_rgba(
                 self.alignment,
                 &ra,
@@ -15828,10 +15869,7 @@ impl CompareImages {
                 &rb,
                 (self.width_b, self.height_b),
             );
-            (
-                self.rgba_a.is_some().then_some(pa),
-                self.rgba_b.is_some().then_some(pb),
-            )
+            (own_a.is_some().then_some(pa), own_b.is_some().then_some(pb))
         };
         let colormap = seal_compare_colormap(&self.colormap, data1, data2);
         // A missing image draws nothing.
@@ -15936,17 +15974,6 @@ fn rgba_luminosity(pixels: &[[u8; 4]]) -> Vec<f32> {
 /// no element). `data` is row-major `width × height`. silx truncates with `int()`
 /// before its range test, so a coordinate in `(-1, 0)` is pixel 0.
 pub fn compare_pixel_at(width: u32, height: u32, data: &[f32], x: f64, y: f64) -> Option<f32> {
-    data.get(compare_pixel_index(width, height, x, y)?).copied()
-}
-
-/// [`compare_pixel_at`] for RGBA pixels.
-fn compare_pixel_at_rgba(
-    width: u32,
-    height: u32,
-    data: &[[u8; 4]],
-    x: f64,
-    y: f64,
-) -> Option<[u8; 4]> {
     data.get(compare_pixel_index(width, height, x, y)?).copied()
 }
 
