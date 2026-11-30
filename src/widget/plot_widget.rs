@@ -2500,10 +2500,10 @@ fn apply_interaction(
     let roi_cancelled = cancel_roi_draw.then(|| plot.end_roi_draw()).flatten();
     let roi_displaced: Vec<RoiRemoval> =
         displaced.rev().filter_map(|i| plot.remove_roi(i)).collect();
-    let removals: Vec<RoiRemoval> = roi_cancelled
+    let removals: Vec<usize> = roi_cancelled
         .iter()
         .chain(&roi_displaced)
-        .copied()
+        .map(|r| r.index)
         .collect();
     let shift = |i: Option<usize>| i.and_then(|i| RoiRemoval::shift(&removals, i));
 
@@ -3364,11 +3364,8 @@ mod tests {
             assert_eq!(plot.drawn_roi(), Some(0));
             let screen = screen_input(egui::vec2(400.0, 300.0));
             let (resp, _) = run_mode_frame(&ctx, &mut plot, next, screen);
-            let removal = RoiRemoval {
-                index: 0,
-                was_current: false,
-            };
-            assert_eq!(resp.roi_cancelled, Some(removal), "{next:?}");
+            let removal = resp.roi_cancelled.map(|r| (r.index, r.was_current));
+            assert_eq!(removal, Some((0, false)), "{next:?}");
             assert!(plot.rois.is_empty(), "{next:?}");
         }
     }
@@ -5942,11 +5939,12 @@ mod tests {
         let (started, _) = run_limited_frame(&ctx, &mut plot, limits, move_to(screen, b));
         assert_eq!(plot.rois.len(), 1);
         assert_eq!(started.roi_creation_started, Some(0));
-        let removal = RoiRemoval {
-            index: 0,
-            was_current: false,
-        };
-        assert_eq!(started.roi_displaced, [removal]);
+        let displaced: Vec<_> = started
+            .roi_displaced
+            .iter()
+            .map(|r| (r.index, r.was_current))
+            .collect();
+        assert_eq!(displaced, [(0, false)]);
         let (resp, _) = run_limited_frame(&ctx, &mut plot, limits, release_at(screen, b));
         assert_eq!(resp.roi_created, Some(0));
         assert!(!resp.roi_session_finished, "Enter mode waits for the key");

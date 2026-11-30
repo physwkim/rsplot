@@ -40,10 +40,11 @@ fn remove_roi_emits_about_to_be_removed_before_removal() {
 
     // silx `sigRoiAboutToBeRemoved` fires for the removed index...
     assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, PlotEvent::RoiAboutToBeRemoved { index: 0 })),
-        "remove_roi must emit RoiAboutToBeRemoved {{ index: 0 }}, got {events:?}"
+        events.iter().any(
+            |e| matches!(e, PlotEvent::RoiAboutToBeRemoved { index: 0, roi }
+                if roi.roi == rect(0.0))
+        ),
+        "remove_roi must emit RoiAboutToBeRemoved with the removed ROI, got {events:?}"
     );
     // ...and a single removal must NOT masquerade as a clear-all.
     assert!(
@@ -313,7 +314,7 @@ fn removing_the_current_roi_reports_the_selection_change() {
         matches!(
             kinds.as_slice(),
             [
-                PlotEvent::RoiAboutToBeRemoved { index: 1 },
+                PlotEvent::RoiAboutToBeRemoved { index: 1, .. },
                 PlotEvent::CurrentRoiChanged {
                     previous: Some(1),
                     current: None
