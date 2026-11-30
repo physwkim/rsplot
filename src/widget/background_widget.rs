@@ -7,7 +7,7 @@ use crate::core::background::{
 };
 use crate::core::plot::PlotId;
 use crate::core::transform::YAxis;
-use crate::widget::detached::exec_message_box;
+use crate::widget::detached::{Modal, exec_message_box};
 use crate::widget::fit_widget::{qt_spin_box, step_by_one, step_by_two};
 use crate::widget::form::{IntValidator, LineEditSpec, committed_line_edit};
 use crate::widget::high_level::PlotWidget;
@@ -264,7 +264,8 @@ fn plain_button(ui: &mut egui::Ui, text: &str) -> bool {
 /// Modal dialog around [`BackgroundWidget`] (silx `BackgroundDialog`).
 pub struct BackgroundDialog {
     widget: BackgroundWidget,
-    open: bool,
+    /// Held while the dialog is open.
+    modal: Option<Modal>,
     output: Option<BackgroundParams>,
 }
 
@@ -280,7 +281,7 @@ impl BackgroundDialog {
     pub fn new(render_state: &RenderState, plot_id: PlotId) -> Self {
         Self {
             widget: BackgroundWidget::new(render_state, plot_id),
-            open: false,
+            modal: None,
             output: None,
         }
     }
@@ -294,11 +295,11 @@ impl BackgroundDialog {
     }
 
     pub fn open(&mut self) {
-        self.open = true;
+        self.modal.get_or_insert_with(Modal::open);
     }
 
     pub fn is_open(&self) -> bool {
-        self.open
+        self.modal.is_some()
     }
 
     /// Parameters of the last accepted run (silx `output`).
@@ -308,17 +309,15 @@ impl BackgroundDialog {
 
     pub fn accept(&mut self) {
         self.output = Some(self.widget.parameters());
-        self.open = false;
+        self.modal = None;
     }
 
     pub fn reject(&mut self) {
-        self.open = false;
+        self.modal = None;
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Option<BackgroundDialogResult> {
-        if !self.open {
-            return None;
-        }
+        let modal = self.modal.as_ref()?;
         let mut result = None;
         let mut open = true;
         // `QWidget::adjustSize` bounds a window's first size to 2/3 of the
@@ -350,7 +349,7 @@ impl BackgroundDialog {
                 });
             });
         if let Some(window) = window {
-            exec_message_box(ctx, &window.response);
+            exec_message_box(ctx, modal.id(), &window.response);
         }
         // The title-bar close button is QDialog's reject.
         if !open {
