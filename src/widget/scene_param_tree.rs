@@ -10,7 +10,7 @@
 
 use crate::widget::palette::FusionEnabled;
 use egui::collapsing_header::CollapsingState;
-use egui::{Color32, ComboBox, DragValue, Ui};
+use egui::{Color32, ComboBox, Ui};
 
 use crate::core::colormap::{
     AutoscaleMode, Colormap, ColormapName, Normalization, preferred_colormaps,
@@ -524,7 +524,8 @@ fn vec3_row(ui: &mut Ui, name: &str, v: &mut [f32; 3]) -> bool {
 }
 
 /// silx offers Origin / Lower / Center / Upper per axis; "Origin" is the
-/// absolute position `0`, any other absolute value is shown as itself.
+/// absolute position `0`, any other absolute value is shown as itself, which
+/// the delegate's combo lists ahead of the four (ParamTreeView.py:341-349).
 fn center_row(ui: &mut Ui, name: &str, c: &mut RotationCenter) {
     let text = match c {
         RotationCenter::Absolute(v) if *v == 0.0 => "Origin".to_owned(),
@@ -533,16 +534,17 @@ fn center_row(ui: &mut Ui, name: &str, c: &mut RotationCenter) {
         RotationCenter::Center => "Center".to_owned(),
         RotationCenter::Upper => "Upper".to_owned(),
     };
+    let current = *c;
     ui.horizontal(|ui| {
         ui.label(name);
-        // silx's editor also accepts any number: an absolute centre is edited
-        // in place.
-        if let RotationCenter::Absolute(v) = c {
-            ui.add(DragValue::new(v).speed(0.01));
-        }
         ComboBox::from_id_salt(name)
-            .selected_text(text)
+            .selected_text(&text)
             .show_ui(ui, |ui| {
+                if let RotationCenter::Absolute(v) = current
+                    && v != 0.0
+                {
+                    ui.selectable_value(c, current, &text);
+                }
                 ui.selectable_value(c, RotationCenter::Absolute(0.0), "Origin");
                 ui.selectable_value(c, RotationCenter::Lower, "Lower");
                 ui.selectable_value(c, RotationCenter::Center, "Center");
@@ -1516,6 +1518,32 @@ mod tests {
         type_into(&mut h, 8, "0.5");
         enter(&mut h);
         assert_eq!(h.state().matrix()[1], [0.0, 1.0, 0.5]);
+    }
+
+    /// silx's rotation centre editor is a non-editable `QComboBox`: an
+    /// absolute centre is one more item, not a number field.
+    #[test]
+    fn an_absolute_rotation_centre_is_a_combo_item() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::By;
+        let mut h = Harness::new_ui_state(
+            |ui, c: &mut RotationCenter| center_row(ui, "X axis", c),
+            RotationCenter::Absolute(0.5),
+        );
+        h.run();
+        let fields = |h: &Harness<'_, RotationCenter>| {
+            let spins = h.query_all(By::new().role(Role::SpinButton)).count();
+            spins + h.query_all(By::new().role(Role::TextInput)).count()
+        };
+        assert_eq!(fields(&h), 0);
+        let items = |h: &Harness<'_, RotationCenter>| h.query_all(By::new().label("0.5")).count();
+        let shown = items(&h);
+        h.get_by_role(Role::ComboBox).click();
+        h.run();
+        assert_eq!(items(&h), shown + 1);
+        h.get_by_label("Upper").click();
+        h.run();
+        assert_eq!(*h.state(), RotationCenter::Upper);
     }
 
     /// silx `PlaneEquationRow`: the equation's `Vector4DEditor` has a `w:`.
