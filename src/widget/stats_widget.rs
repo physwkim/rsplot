@@ -285,7 +285,10 @@ impl StatsWidget {
 
     /// List only the active item (silx `setDisplayOnlyActiveItem`).
     pub fn set_display_only_active_item(&mut self, only_active: bool) {
-        if only_active && !self.display_only_active {
+        if only_active == self.display_only_active {
+            return;
+        }
+        if only_active {
             self.selected = None;
             self.selection_changed = false;
         }
@@ -1588,6 +1591,23 @@ mod tests {
         w.recompute(&inputs, &["b"], None);
         let labels: Vec<&str> = w.rows().iter().map(|(l, _)| l.as_str()).collect();
         assert_eq!(labels, ["a"]);
+    }
+
+    #[test]
+    fn choosing_the_chosen_item_range_does_not_refresh() {
+        // silx `setDisplayOnlyActiveItem` returns when nothing changes.
+        let mut w = StatsWidget::new();
+        w.set_update_mode(UpdateMode::Manual);
+        let xs = [0.0, 1.0];
+        for only_active in [false, true] {
+            w.set_display_only_active_item(only_active);
+            w.set_active_items(&["a"]);
+            let input = |ys| [("a", StatsInput::Curve { xs: &xs, ys })];
+            w.recompute(&input(&[1.0, 2.0]), &[], None);
+            w.set_display_only_active_item(only_active);
+            w.recompute(&input(&[3.0, 4.0]), &[], None);
+            assert_eq!(w.rows()[0].1.max, Some(2.0));
+        }
     }
 
     #[test]
