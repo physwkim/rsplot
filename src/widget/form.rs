@@ -2483,6 +2483,44 @@ mod tests {
         assert!(got[0] > want[0], "the selected tab is lighter: {got:?}");
     }
 
+    /// `SE_TabWidgetTabContents` is the pane inset by 2 on every side
+    /// (qcommonstyle.cpp:2785-2786), the outline being one of those rows.
+    #[test]
+    fn the_pane_contents_are_inset_by_two() {
+        use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+        let rs = create_render_state(default_wgpu_setup(), Default::default());
+        let seen = std::rc::Rc::new(std::cell::Cell::new([Rect::NOTHING; 2]));
+        let out = seen.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(200.0, 90.0))
+            .with_pixels_per_point(1.0)
+            .renderer(WgpuTestRenderer::from_render_state(rs))
+            .build_ui(move |ui| {
+                let left = ui.min_rect().left();
+                let mut contents = Rect::NOTHING;
+                let mut current = 0;
+                let id = ui.id().with("tabs");
+                tab_widget(ui, id, &["Copies"], &mut current, |ui, _| {
+                    ui.set_width(ui.available_width());
+                    ui.allocate_space(egui::vec2(10.0, 10.0));
+                    contents = ui.min_rect();
+                });
+                let pane = Rect::from_min_max(
+                    egui::pos2(left, 0.0),
+                    egui::pos2(
+                        ui.min_rect().right(),
+                        ui.min_rect().bottom() - ui.spacing().item_spacing.y,
+                    ),
+                );
+                out.set([pane, contents]);
+            });
+        h.run();
+        let [pane, contents] = seen.get();
+        assert_eq!(contents.left() - pane.left(), 2.0);
+        assert_eq!(pane.right() - contents.right(), 2.0);
+        assert_eq!(pane.bottom() - contents.bottom(), 2.0);
+    }
+
     /// `QTabBar::mousePressEvent` selects the tab pressed.
     #[test]
     fn a_pressed_tab_becomes_the_selected_one() {
