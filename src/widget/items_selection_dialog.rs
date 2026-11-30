@@ -171,6 +171,12 @@ pub struct ItemsSelectionDialog {
     mode: SelectionMode,
     /// Tooltip of the item table: "select items" until a mode is set.
     tooltip: &'static str,
+    /// The kinds list's current index, for its focus frame.
+    kind_current: crate::widget::item_view::CurrentIndex<usize>,
+    /// The kind last clicked, where a Shift-click's range starts.
+    kind_anchor: Option<usize>,
+    /// The item last clicked, where a Shift-click's range starts.
+    row_anchor: Option<usize>,
 }
 
 /// Deduplicate `kinds` into [`KIND_ORDER`] order (so the offered/shown kind
@@ -194,6 +200,9 @@ impl ItemsSelectionDialog {
             available_override: None,
             mode: SelectionMode::default(),
             tooltip: "select items",
+            kind_current: Default::default(),
+            kind_anchor: None,
+            row_anchor: None,
         }
     }
 
@@ -430,48 +439,387 @@ impl ItemsSelectionDialog {
         groups
     }
 
-    /// Render the dialog body: a row of per-kind filter checkboxes (silx
-    /// `KindsSelector`) followed by the shown items grouped by kind, each a
-    /// selectable checkbox row (silx `PlotItemsSelector`).
+    /// The dialog's size hint: `QGridLayout`'s 11 px margins and 6 px spacing
+    /// around two 256x192 views (`QAbstractScrollArea::sizeHint`), the
+    /// 17 px labels and the 25 px buttons. The window to give [`Self::show`].
+    pub const SIZE_HINT: egui::Vec2 = egui::vec2(540.0, 268.0);
+
+    /// silx's whole `ItemsSelectionDialog` layout (`ItemsSelectionDialog.py:237-245`)
+    /// without its OK and Cancel row.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        self.layout(ui, false);
+    }
+
+    /// silx's whole `ItemsSelectionDialog` layout, its OK and Cancel row
+    /// included: which one was pressed.
+    pub fn show(&mut self, ui: &mut egui::Ui) -> DialogButtons {
+        self.layout(ui, true)
+    }
+
+    /// A `QGridLayout` of two equal columns: the labels, the kinds list and
+    /// the items table, and (when `buttons`) OK and Cancel filling the last row.
+    fn layout(&mut self, ui: &mut egui::Ui, buttons: bool) -> DialogButtons {
         ui.scope(|ui| {
             crate::widget::palette::qwidget_defaults(ui);
-            self.body(ui);
-        });
+            crate::widget::qt_font_metrics::whole_ppem(ui, |ui| self.grid(ui, buttons))
+        })
+        .inner
     }
 
-    fn body(&mut self, ui: &mut egui::Ui) {
-        ui.label("Filter item kinds:");
-        ui.horizontal_wrapped(|ui| {
-            for kind in self.available_kinds() {
-                let mut shown = self.is_kind_shown(kind);
-                if ui.checkbox(&mut shown, kind_label(kind)).changed() {
-                    self.set_kind_shown(kind, shown);
+    fn grid(&mut self, ui: &mut egui::Ui, buttons: bool) -> DialogButtons {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let label_h = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+        let button_h = if buttons { BUTTON_HEIGHT } else { 0.0 };
+        let spacing_rows = if buttons { 2.0 } else { 1.0 } * LAYOUT_SPACING;
+        let (outer, _) = ui.allocate_exact_size(
+            ui.available_size().max(Self::SIZE_HINT),
+            egui::Sense::hover(),
+        );
+        let inner = outer.shrink(LAYOUT_MARGIN);
+        let column = ((inner.width() - LAYOUT_SPACING) / 2.0).floor().max(0.0);
+        let view_h = (inner.height() - label_h - button_h - spacing_rows).max(0.0);
+        let cell = |col: f32, top: f32, height: f32| {
+            egui::Rect::from_min_size(
+                egui::pos2(
+                    inner.min.x + col * (column + LAYOUT_SPACING),
+                    inner.min.y + top,
+                ),
+                egui::vec2(
+                    if col == 0.0 {
+                        column
+                    } else {
+                        inner.width() - column - LAYOUT_SPACING
+                    },
+                    height,
+                ),
+            )
+        };
+        let views_top = label_h + LAYOUT_SPACING;
+        grid_label(ui, cell(0.0, 0.0, label_h), "Filter item kinds:");
+        grid_label(ui, cell(1.0, 0.0, label_h), "Select items:");
+        self.kinds_view(ui, cell(0.0, views_top, view_h));
+        self.items_view(ui, cell(1.0, views_top, view_h));
+        let mut pressed = DialogButtons::default();
+        if buttons {
+            let top = views_top + view_h + LAYOUT_SPACING;
+            for (col, text, flag) in [(0.0, "OK", true), (1.0, "Cancel", false)] {
+                let rect = cell(col, top, BUTTON_HEIGHT);
+                let clicked = ui
+                    .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                        crate::widget::icons::push_button_sized(
+                            ui,
+                            text,
+                            None,
+                            false,
+                            flag,
+                            rect.width(),
+                        )
+                        .clicked()
+                    })
+                    .inner;
+                if flag {
+                    pressed.ok = clicked;
+                } else {
+                    pressed.cancel = clicked;
                 }
             }
-        });
+        }
+        pressed
+    }
 
-        ui.separator();
-        ui.label("Select items:").on_hover_text(self.tooltip);
+    /// silx `KindsSelector`: a `QListWidget` of the available kinds, those
+    /// shown selected, `ExtendedSelection`.
+    fn kinds_view(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        let kinds = self.available_kinds();
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let row_h = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+        let keys: Vec<usize> = (0..kinds.len()).collect();
+        self.kind_current.retain(&keys, 1);
+        let first = keys.first().map(|&k| (k, 0));
+        self.kind_current
+            .update_focus(ui.input(|i| i.focused), first);
+        let mut click = None;
+        let width = rect.width() - 2.0;
+        let response = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                crate::widget::icons::fusion_scroll_area(ui, "kinds", rect.size(), None, |ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    for (n, &kind) in kinds.iter().enumerate() {
+                        let shown = self.is_kind_shown(kind);
+                        let response = list_item(ui, width, row_h, kind_label(kind), shown);
+                        if response.clicked() {
+                            click = Some(n);
+                            self.kind_current.set_current(n, 0);
+                        }
+                        if self.kind_current.frames(&n, 0) {
+                            crate::widget::item_view::paint_current_cell(
+                                ui.painter(),
+                                response.rect,
+                            );
+                        }
+                    }
+                });
+            })
+            .response;
+        crate::widget::icons::qt_tool_tip(response, KINDS_TOOLTIP);
+        if let Some(n) = click {
+            let modifiers = ui.input(|i| i.modifiers);
+            self.click_kind(&kinds, n, modifiers);
+        }
+    }
 
-        let groups = self.visible_groups();
-        if groups.is_empty() {
-            ui.weak("No items");
+    /// `QAbstractItemView::ExtendedSelection` on the kinds: a click selects
+    /// only that kind, Ctrl toggles it, Shift selects the run from the last
+    /// clicked.
+    fn click_kind(&mut self, kinds: &[PlotItemKind], n: usize, modifiers: egui::Modifiers) {
+        let kind = kinds[n];
+        if modifiers.shift
+            && let Some(anchor) = self.kind_anchor.filter(|&a| a < kinds.len())
+        {
+            let (lo, hi) = (anchor.min(n), anchor.max(n));
+            self.set_shown_kinds(in_kind_order(&kinds[lo..=hi]));
             return;
         }
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for (kind, indices) in groups {
-                ui.strong(kind_label(kind));
-                for index in indices {
-                    let mut selected = self.items[index].selected;
-                    let label = self.items[index].label.clone();
-                    if ui.checkbox(&mut selected, label).changed() {
-                        self.set_selected(index, selected);
-                    }
-                }
-            }
-        });
+        self.kind_anchor = Some(n);
+        if modifiers.command {
+            self.set_kind_shown(kind, !self.is_kind_shown(kind));
+        } else {
+            self.set_shown_kinds(vec![kind]);
+        }
     }
+
+    /// silx `PlotItemsSelector`: a two-column `QTableWidget` (legend, type) of
+    /// the shown items, whole rows selectable.
+    fn items_view(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        use crate::widget::fit_widget::{
+            ROW_HEADER_MARGIN, ROW_HEIGHT, item_table_cell, item_table_header,
+        };
+        let order = self.visible_order();
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let numbers = crate::widget::qt_font_metrics::horizontal_advance(
+            ui.ctx(),
+            &font,
+            &order.len().max(1).to_string(),
+        );
+        let widths = [numbers + 2.0 * ROW_HEADER_MARGIN, SECTION, SECTION];
+        let mut click = None;
+        let response = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                crate::widget::icons::fusion_scroll_area(
+                    ui,
+                    "items",
+                    rect.size(),
+                    Some(&widths),
+                    |ui| {
+                        egui::Grid::new("items_selection_table")
+                            .num_columns(widths.len())
+                            .spacing(egui::Vec2::ZERO)
+                            .min_col_width(0.0)
+                            .show(ui, |ui| {
+                                item_table_header(ui, &widths, &[1, 2], |ui, col| {
+                                    header_text(ui, ["legend", "type"][col - 1]);
+                                });
+                                for (row, &index) in order.iter().enumerate() {
+                                    let item = &self.items[index];
+                                    item_table_cell(
+                                        ui,
+                                        &widths,
+                                        0,
+                                        ROW_HEIGHT,
+                                        false,
+                                        ROW_HEADER_MARGIN,
+                                        |ui| ui.label((row + 1).to_string()),
+                                    );
+                                    for (col, text) in [item.label.as_str(), kind_label(item.kind)]
+                                        .into_iter()
+                                        .enumerate()
+                                    {
+                                        let response = item_table_cell(
+                                            ui,
+                                            &widths,
+                                            col + 1,
+                                            ROW_HEIGHT,
+                                            false,
+                                            0.0,
+                                            |ui| cell_text(ui, text, item.selected),
+                                        );
+                                        if response.clicked() {
+                                            click = Some(index);
+                                        }
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                    },
+                );
+            })
+            .response;
+        crate::widget::icons::qt_tool_tip(response, self.tooltip);
+        if let Some(index) = click {
+            let modifiers = ui.input(|i| i.modifiers);
+            self.click_row(&order, index, modifiers);
+        }
+    }
+
+    /// The selection a click on the row of item `index` makes in the current
+    /// mode (`QAbstractItemView::selectionCommand`): `Single` and `Contiguous`
+    /// select only that row, `Multi` toggles it, `Extended` selects only it,
+    /// or toggles it with Ctrl; Shift extends from the last clicked row where
+    /// the mode allows ranges.
+    fn click_row(&mut self, order: &[usize], index: usize, modifiers: egui::Modifiers) {
+        let ranges = matches!(
+            self.mode,
+            SelectionMode::Extended | SelectionMode::Contiguous
+        );
+        if ranges
+            && modifiers.shift
+            && let Some(anchor) = self.row_anchor
+            && let (Some(a), Some(b)) = (
+                order.iter().position(|&i| i == anchor),
+                order.iter().position(|&i| i == index),
+            )
+        {
+            for item in &mut self.items {
+                item.selected = false;
+            }
+            for &i in &order[a.min(b)..=a.max(b)] {
+                self.items[i].selected = true;
+            }
+            return;
+        }
+        self.row_anchor = Some(index);
+        let toggles = match self.mode {
+            SelectionMode::Multi => true,
+            SelectionMode::Extended | SelectionMode::Single => modifiers.command,
+            SelectionMode::Contiguous => false,
+        };
+        if toggles {
+            self.toggle_selected(index);
+        } else {
+            for item in &mut self.items {
+                item.selected = false;
+            }
+            self.set_selected(index, true);
+        }
+    }
+}
+
+/// `QGridLayout`'s default margin around the dialog.
+const LAYOUT_MARGIN: f32 = 11.0;
+/// `QGridLayout`'s default spacing.
+const LAYOUT_SPACING: f32 = 6.0;
+/// A Fusion `QPushButton`'s height.
+const BUTTON_HEIGHT: f32 = 25.0;
+/// `QHeaderView::defaultSectionSize`, the width of both table columns.
+const SECTION: f32 = 100.0;
+/// silx's tooltip of the kinds list (`ItemsSelectionDialog.py:226-228`).
+const KINDS_TOOLTIP: &str = "select one or more item kinds to show them in the item list";
+
+/// Which of the dialog's buttons was pressed this frame (silx `accept` /
+/// `reject`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DialogButtons {
+    pub ok: bool,
+    pub cancel: bool,
+}
+
+/// A `QLabel` of the dialog's grid in `rect`.
+fn grid_label(ui: &mut egui::Ui, rect: egui::Rect, text: &str) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    let response = ui.allocate_rect(rect, egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        crate::widget::qt_font_metrics::text_font(ui.ctx(), &font),
+        color,
+    );
+    let top = rect.top() + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+    ui.painter()
+        .galley(egui::pos2(rect.left(), top), galley, color);
+}
+
+/// Qt's item-view text: a `QFontMetrics::height` box placed by
+/// `QStyle::alignedRect` in `rect`, from the item's text margin.
+fn item_text_at(ui: &egui::Ui, rect: egui::Rect, text: &str, color: egui::Color32) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        crate::widget::qt_font_metrics::text_font(ui.ctx(), &font),
+        color,
+    );
+    let top = rect.top()
+        + crate::widget::qt_font_metrics::aligned_rect_offset(rect.height(), height)
+        + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+    ui.painter().galley(
+        egui::pos2(rect.left() + ITEM_TEXT_MARGIN, top),
+        galley,
+        color,
+    );
+}
+
+/// Qt's item-view text margin, `PM_FocusFrameHMargin + 1`.
+const ITEM_TEXT_MARGIN: f32 = 3.0;
+
+/// A row of the kinds list, `width` x `height`, filled when selected.
+fn list_item(
+    ui: &mut egui::Ui,
+    width: f32,
+    height: f32,
+    text: &str,
+    selected: bool,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, text)
+    });
+    let visuals = ui.visuals();
+    let mut color = visuals.text_color();
+    if selected {
+        ui.painter()
+            .rect_filled(rect, 0.0, visuals.selection.bg_fill);
+        color = visuals.selection.stroke.color;
+    }
+    item_text_at(ui, rect, text, color);
+    response
+}
+
+/// A body cell of the items table: its text left-aligned, the whole row
+/// highlighted when `selected` (`SelectRows`).
+fn cell_text(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
+    // The cell less its grid line.
+    let mut cell = ui.max_rect();
+    cell.max -= egui::vec2(1.0, 1.0);
+    let response = ui.allocate_rect(cell, egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, text)
+    });
+    let visuals = ui.visuals();
+    let mut color = visuals.text_color();
+    if selected {
+        ui.painter()
+            .rect_filled(cell, 0.0, visuals.selection.bg_fill);
+        color = visuals.selection.stroke.color;
+    }
+    item_text_at(ui, cell, text, color);
+    response
+}
+
+/// A header section's title, centred (`QHeaderView`'s `Qt::AlignCenter`).
+fn header_text(ui: &mut egui::Ui, title: &str) {
+    let cell = ui.max_rect();
+    let response = ui.allocate_rect(cell, egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, title));
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    let (x, galley) =
+        crate::widget::icons::centred_line(ui.ctx(), cell.x_range(), title, &font, color);
+    let line = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+    let top = cell.top()
+        + crate::widget::qt_font_metrics::drawn_text_offset(cell.height(), line)
+        + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+    ui.painter().galley(egui::pos2(x, top), galley, color);
 }
 
 #[cfg(test)]
@@ -825,5 +1173,118 @@ mod tests {
         h.run();
         assert!(h.query_all_by_label("item").count() > 0);
         assert_eq!(h.query_all_by_label("shape").count(), 0);
+    }
+
+    fn two_curves() -> ItemsSelectionDialog {
+        let mut d = ItemsSelectionDialog::new(vec![
+            SelectableItem::new("gauss", PlotItemKind::Curve, false),
+            SelectableItem::new("line", PlotItemKind::Curve, false),
+            SelectableItem::new("hist", PlotItemKind::Histogram, false),
+        ]);
+        d.set_available_kinds(&[PlotItemKind::Curve, PlotItemKind::Histogram]);
+        d.select_all_kinds();
+        d
+    }
+
+    #[test]
+    fn show_reports_the_ok_and_cancel_buttons() {
+        use egui_kittest::kittest::Queryable;
+        for (label, ok, cancel) in [("OK", true, false), ("Cancel", false, true)] {
+            let mut dialog = two_curves();
+            let mut pressed = DialogButtons::default();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(ItemsSelectionDialog::SIZE_HINT)
+                .build_ui(|ui| {
+                    let b = dialog.show(ui);
+                    pressed.ok |= b.ok;
+                    pressed.cancel |= b.cancel;
+                });
+            h.run();
+            h.get_by_label(label).click();
+            h.run();
+            drop(h);
+            assert_eq!((pressed.ok, pressed.cancel), (ok, cancel), "{label}");
+        }
+    }
+
+    #[test]
+    fn clicking_a_kind_shows_only_that_kind_and_ctrl_adds_one() {
+        use egui_kittest::kittest::Queryable;
+        let mut dialog = two_curves();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(ItemsSelectionDialog::SIZE_HINT)
+            .build_ui(|ui| {
+                dialog.show(ui);
+            });
+        h.run();
+        // The list row; the table's "type" cell of the histogram has the same text.
+        h.query_all_by_label("histogram").next().unwrap().click();
+        h.run();
+        drop(h);
+        assert!(!dialog.is_kind_shown(PlotItemKind::Curve));
+        assert!(dialog.is_kind_shown(PlotItemKind::Histogram));
+        dialog.click_kind(
+            &[PlotItemKind::Curve, PlotItemKind::Histogram],
+            0,
+            egui::Modifiers::COMMAND,
+        );
+        assert!(dialog.is_kind_shown(PlotItemKind::Curve));
+        assert!(dialog.is_kind_shown(PlotItemKind::Histogram));
+    }
+
+    #[test]
+    fn clicking_a_table_cell_selects_its_row_alone_in_single_mode() {
+        use egui_kittest::kittest::Queryable;
+        let mut dialog = two_curves();
+        dialog.set_selection_mode(SelectionMode::Single);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(ItemsSelectionDialog::SIZE_HINT)
+            .build_ui(|ui| {
+                dialog.show(ui);
+            });
+        h.run();
+        h.get_by_label("gauss").click();
+        h.run();
+        h.get_by_label("line").click();
+        h.run();
+        drop(h);
+        let chosen: Vec<&str> = dialog.selected_items().map(|i| i.label.as_str()).collect();
+        assert_eq!(chosen, ["line"]);
+    }
+
+    #[test]
+    fn extended_mode_ctrl_toggles_and_shift_extends_a_range() {
+        let mut d = two_curves();
+        d.set_selection_mode(SelectionMode::Extended);
+        let order = d.visible_order();
+        d.click_row(&order, 0, egui::Modifiers::NONE);
+        d.click_row(&order, 2, egui::Modifiers::SHIFT);
+        assert_eq!(d.selected_items().count(), 3);
+        d.click_row(&order, 1, egui::Modifiers::COMMAND);
+        let chosen: Vec<&str> = d.selected_items().map(|i| i.label.as_str()).collect();
+        assert_eq!(chosen, ["gauss", "hist"]);
+    }
+
+    #[test]
+    fn the_table_rows_are_numbered_and_name_their_kind() {
+        use egui_kittest::kittest::Queryable;
+        let mut dialog = two_curves();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(ItemsSelectionDialog::SIZE_HINT)
+            .build_ui(|ui| {
+                dialog.show(ui);
+            });
+        h.run();
+        for text in [
+            "legend",
+            "type",
+            "1",
+            "2",
+            "3",
+            "Filter item kinds:",
+            "Select items:",
+        ] {
+            assert!(h.query_all_by_label(text).count() > 0, "{text}");
+        }
     }
 }

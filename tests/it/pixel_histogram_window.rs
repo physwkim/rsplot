@@ -308,3 +308,78 @@ fn the_statistics_row_is_one_text_line_high() {
     // The harness leaves 8 px under the widget: 480 - 8 - 33 - 25 + 4.
     assert_eq!(edit.min.y, 418.0, "{edit:?}");
 }
+
+/// A widget over a 10 x 10 image, whose guessed bin count is 10.
+fn guessed_bins_widget() -> (Rc<RefCell<rsplot::HistogramWidget>>, Harness<'static>) {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = rsplot::Plot2D::new(&rs, 0);
+    let pixels: Vec<f32> = (0..100).map(|i| i as f32).collect();
+    plot.try_add_default_image(10, 10, &pixels).unwrap();
+    let widget = Rc::new(RefCell::new(rsplot::HistogramWidget::new(&rs, 1)));
+    widget.borrow_mut().set_selected_item(&plot);
+    let w = widget.clone();
+    let h = Harness::builder()
+        .with_size(egui::vec2(520.0, 480.0))
+        .with_pixels_per_point(1.0)
+        .with_theme(egui::Theme::Light)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            if w.borrow_mut().show(ui) {
+                w.borrow_mut().set_selected_item(&plot);
+            }
+        });
+    (widget, h)
+}
+
+fn bin_count(widget: &Rc<RefCell<rsplot::HistogramWidget>>) -> usize {
+    widget.borrow().histogram().expect("a histogram").0.len()
+}
+
+/// silx `IntEdit.setDefaultValue` sets only the placeholder (IntEdit.py:99-107):
+/// the field stays empty and shows the guessed count in the placeholder
+/// colour, and the count used is the default until a value is committed
+/// (`__commitValue`, :54-69), an empty commit going back to it.
+#[test]
+fn the_bins_field_is_empty_and_shows_the_guess_as_a_placeholder() {
+    use egui_kittest::kittest::Queryable;
+    let (widget, mut h) = guessed_bins_widget();
+    h.run();
+    fn edit<'a>(h: &'a Harness<'_>) -> egui_kittest::Node<'a> {
+        h.get_all_by_role(egui::accesskit::Role::TextInput)
+            .next()
+            .unwrap()
+    }
+    assert_eq!(edit(&h).value().unwrap_or_default(), "");
+    assert_eq!(bin_count(&widget), 10);
+    // The guess is drawn at half alpha: no ink is black, some is drawn.
+    let rect = edit(&h).rect();
+    let image = h.render().expect("render");
+    let mut darkest = 255u8;
+    for y in rect.min.y as u32 + 2..rect.max.y as u32 - 2 {
+        for x in rect.min.x as u32 + 2..rect.max.x as u32 - 2 {
+            let p = image.get_pixel(x, y).0[0];
+            darkest = darkest.min(p);
+        }
+    }
+    assert!((100..200).contains(&darkest), "darkest ink {darkest}");
+    // Committing a value uses it.
+    edit(&h).click();
+    h.step();
+    edit(&h).type_text("5");
+    h.step();
+    assert_eq!(bin_count(&widget), 10, "typing alone does not commit");
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!(bin_count(&widget), 5);
+    // An empty commit is the default again.
+    edit(&h).click();
+    h.step();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.step();
+    h.key_press(egui::Key::Backspace);
+    h.step();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!(bin_count(&widget), 10);
+}

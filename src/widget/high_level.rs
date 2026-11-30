@@ -2122,10 +2122,10 @@ pub(crate) fn toolbar_row<R: Default + PartialEq>(
             );
             run.result
         });
-        if let Some(menu_result) = menu_result {
-            if menu_result.inner != R::default() {
-                return menu_result.inner;
-            }
+        if let Some(menu_result) = menu_result
+            && menu_result.inner != R::default()
+        {
+            return menu_result.inner;
         }
     }
     row_result
@@ -12563,6 +12563,7 @@ impl Plot1D {
         let mut dialog = ItemsSelectionDialog::new(rows);
         dialog.set_selection_mode(SelectionMode::Single);
         dialog.set_available_kinds(&kinds);
+        dialog.select_all_kinds();
         self.fit_picker = Some(FitPicker {
             dialog,
             handles,
@@ -13098,16 +13099,14 @@ impl Plot1D {
             picker.modal.id(),
             id,
             "Select item to be fitted",
-            egui::vec2(320.0, 260.0),
+            crate::widget::items_selection_dialog::ItemsSelectionDialog::SIZE_HINT,
             None,
             |ui| {
                 cancel |= escape_rejects(ui);
                 ok |= enter_presses_default(ui);
-                picker.dialog.ui(ui);
-                ui.horizontal(|ui| {
-                    ok |= ui.button("OK").clicked();
-                    cancel |= ui.button("Cancel").clicked();
-                });
+                let b = picker.dialog.show(ui);
+                ok |= b.ok;
+                cancel |= b.cancel;
             },
         );
         if ok {
@@ -13363,6 +13362,8 @@ const PIXEL_HISTOGRAM_PLOT_ID_BIT: PlotId = 1 << 61;
 
 /// Legend of the histogram item (silx `HistogramWidget.setHistogram`).
 const HISTOGRAM_LEGEND: &str = "histogram";
+/// The top of the bin count field's range (histogram.py:135).
+const HISTOGRAM_BINS_TOP: usize = 9999;
 
 /// The statistic indicators of a [`HistogramWidget`] (silx `setStatistics`);
 /// `None` is shown as `-`.
@@ -13388,8 +13389,11 @@ pub struct HistogramWidget {
     /// Built when the widget first has a histogram to show.
     plot: Option<Plot1D>,
     item: Option<ItemHandle>,
-    /// `None` is the silx default bin count, resolved and written back.
+    /// The count the user committed; `None` is the guessed default.
     n_bins: Option<usize>,
+    /// The guessed count shown as the bins field's placeholder: the count of
+    /// the last histogram built without a committed one.
+    default_bins: Option<usize>,
     use_weights: bool,
     /// The histogram range (silx `__rangeSlider`).
     range_slider: crate::widget::range_slider::RangeSlider,
@@ -13406,6 +13410,7 @@ impl HistogramWidget {
             plot: None,
             item: None,
             n_bins: None,
+            default_bins: None,
             use_weights: false,
             range_slider: crate::widget::range_slider::RangeSlider::new(),
             statistics: HistogramStatistics::default(),
@@ -13503,6 +13508,9 @@ impl HistogramWidget {
             self.reset();
             return;
         };
+        if self.n_bins.is_none() {
+            self.default_bins = Some(histo.n_bins);
+        }
         let key = (histo, self.use_weights);
         if self.shown.as_ref() == Some(&key) {
             return;
@@ -13590,12 +13598,73 @@ impl HistogramWidget {
         changed
     }
 
+    /// silx `IntEdit` of the bin count (histogram.py:134-137, IntEdit.py): the
+    /// field is empty until a value is committed, showing the guessed count
+    /// as its placeholder (`setDefaultValue`, :99-107). Enter or losing focus
+    /// commits (`__commitValue`, :54-69): a number in 2..9999 (or up to the
+    /// default, `extend_range`) is the count, an empty field the default.
+    /// Returns the new count when the commit changed it, `None` for the
+    /// default.
+    fn show_bins_edit(
+        &self,
+        ui: &mut egui::Ui,
+        spec: crate::widget::form::LineEditSpec,
+    ) -> Option<Option<usize>> {
+        use crate::widget::form;
+        let id = ui.make_persistent_id("histogram_n_bins");
+        let editing = ui.memory(|m| m.has_focus(id));
+        let mut text = ui
+            .data_mut(|d| d.get_temp::<String>(id))
+            .filter(|_| editing)
+            .unwrap_or_else(|| self.n_bins.map(|n| n.to_string()).unwrap_or_default());
+        let top = self.default_bins.unwrap_or(0).max(HISTOGRAM_BINS_TOP);
+        let response = form::line_edit_with(ui, id, &mut text, spec);
+        // `QIntValidator` takes digits only; `setMaxLength(len(str(top)))`.
+        text.retain(|c| c.is_ascii_digit());
+        text.truncate(top.to_string().len());
+        if text.is_empty()
+            && let Some(default) = self.default_bins
+        {
+            // `QLineEdit::paintEvent` (qlineedit.cpp:1921-1936): the text
+            // colour at alpha 128, aligned as the text, in the line rect 3 px
+            // inside the edge.
+            let font = form::body_text_font(ui);
+            let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+            let top_y = response.rect.top()
+                + form::line_edit_text_top(response.rect.height(), font_height)
+                + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+            let [r, g, b, _] = ui.visuals().text_color().to_array();
+            ui.painter().text(
+                egui::pos2(
+                    response.rect.right() - f32::from(form::LINE_EDIT_TEXT_INSET),
+                    top_y,
+                ),
+                egui::Align2::RIGHT_TOP,
+                default.to_string(),
+                font,
+                Color32::from_rgba_unmultiplied(r, g, b, 128),
+            );
+        }
+        let committed = response.lost_focus();
+        if response.has_focus() {
+            ui.data_mut(|d| d.insert_temp(id, text.clone()));
+        } else {
+            ui.data_mut(|d| d.remove_temp::<String>(id));
+        }
+        if !committed {
+            return None;
+        }
+        let bins = match text.parse::<usize>() {
+            _ if text.is_empty() => None,
+            Ok(n) if (2..=top).contains(&n) => Some(n),
+            _ => return None,
+        };
+        (bins != self.n_bins).then_some(bins)
+    }
+
     /// silx `HistogramWidget` controls row.
     fn show_controls(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
-        // Seeded with the resolved count so it shows the silx default.
-        let resolved = self.shown.as_ref().map(|(h, _)| h.n_bins);
-        let mut bins = self.n_bins.or(resolved).unwrap_or(2).max(2);
         ui.horizontal(|ui| {
             crate::widget::palette::qwidget_defaults(ui);
             // `QHBoxLayout`: 6 px spacing, each widget at its size hint, the
@@ -13622,17 +13691,8 @@ impl HistogramWidget {
                 )),
                 ..crate::widget::form::LineEditSpec::FLOAT_EDIT
             };
-            if qt_line_edit_with(
-                ui,
-                "histogram_n_bins",
-                &mut bins,
-                |v| v.to_string(),
-                |t| t.parse::<usize>().ok(),
-                spec,
-            )
-            .changed()
-            {
-                self.n_bins = Some(bins.max(2));
+            if let Some(bins) = self.show_bins_edit(ui, spec) {
+                self.n_bins = bins;
                 changed = true;
             }
             let range_label =

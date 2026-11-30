@@ -333,7 +333,79 @@ impl Stats {
                 acc.push(v, x, Some(y));
             }
         }
-        acc.finish(count)
+        let mut stats = acc.finish(count);
+        if stats.included_count > 0 {
+            let window = (xmin, xmax, ymin, ymax);
+            stats.com = image_com(data, (width, height), window, origin, scale);
+        }
+        stats
+    }
+}
+
+/// `numpy.sum` over one contiguous run of f64: the pairwise summation of
+/// numpy's `DOUBLE_add` reduce (loops.c.src `pairwise_sum`), 8 interleaved
+/// partial sums up to 128 elements and a halving split above.
+fn numpy_sum(a: &[f64]) -> f64 {
+    const BLOCK: usize = 128;
+    let n = a.len();
+    if n < 8 {
+        return a.iter().fold(-0.0, |sum, v| sum + v);
+    }
+    if n <= BLOCK {
+        let mut r: [f64; 8] = a[..8].try_into().expect("eight values");
+        let end = n - n % 8;
+        for chunk in a[8..end].as_chunks::<8>().0 {
+            for (partial, v) in r.iter_mut().zip(chunk) {
+                *partial += v;
+            }
+        }
+        let head = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
+        return a[end..].iter().fold(head, |sum, v| sum + v);
+    }
+    let half = n / 2;
+    let half = half - half % 8;
+    numpy_sum(&a[..half]) + numpy_sum(&a[half..])
+}
+
+/// silx `StatCOM.calculate` for an image (stats.py:990-1008) over the masked
+/// array `_ImageContext` builds (stats.py:647-691): every sum runs over the
+/// whole image with the pixels outside the window as 0 (`MaskedArray.sum` is
+/// `filled(0).sum`), so a window sums in the same order as the full image. The
+/// values are summed over the other axis first (a row sum is pairwise, the
+/// column sum adds the rows one after another), then `numpy.sum(axis * that)
+/// / numpy.sum(values)`. A pixel missing from `data` counts as masked.
+fn image_com(
+    data: &[f64],
+    (width, height): (usize, usize),
+    (xmin, xmax, ymin, ymax): (usize, usize, usize, usize),
+    origin: (f64, f64),
+    scale: (f64, f64),
+) -> ComCoord {
+    let mut filled = vec![0.0; width * height];
+    for row in ymin..=ymax {
+        let at = row * width;
+        let line = data.get(at + xmin..=at + xmax).unwrap_or_default();
+        filled[at + xmin..at + xmin + line.len()].copy_from_slice(line);
+    }
+    let mut columns = filled[..width].to_vec();
+    for line in filled.chunks(width).skip(1) {
+        columns.iter_mut().zip(line).for_each(|(c, v)| *c += v);
+    }
+    let rows: Vec<f64> = filled.chunks(width).map(numpy_sum).collect();
+    let sum = numpy_sum(&filled);
+    // silx gives NaN on every axis for a zero sum (stats.py:894-895).
+    let weight = if sum == 0.0 { f64::NAN } else { sum };
+    let along = |sums: &[f64], origin: f64, scale: f64| {
+        let weighted: Vec<f64> = sums
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (origin + scale * i as f64) * s)
+            .collect();
+        numpy_sum(&weighted) / weight
+    };
+    ComCoord {
+        x: Some(along(&columns, origin.0, scale.0)),
+        y: Some(along(&rows, origin.1, scale.1)),
     }
 }
 
@@ -515,6 +587,43 @@ fn order(a: f64, b: f64) -> (f64, f64) {
 
 #[cfg(test)]
 mod tests {
+    /// silx's COM of the stats-widget image (a 128x96 float32 Gaussian) is
+    /// `numpy.sum(axis * values.sum(axis=other)) / numpy.sum(values)`, whose
+    /// pairwise summation differs from one running sum in the last digits.
+    #[test]
+    fn image_com_sums_in_numpy_order() {
+        let (w, h) = (128usize, 96usize);
+        let data: Vec<f64> = (0..w * h)
+            .map(|i| {
+                let cx = ((i % w) as f64 - w as f64 / 2.0) / (w as f64 / 4.0);
+                let cy = ((i / w) as f64 - h as f64 / 2.0) / (h as f64 / 4.0);
+                f64::from((-0.5 * (cx * cx + cy * cy)).exp() as f32)
+            })
+            .collect();
+        let s = Stats::for_image(&data, w, h, (0.0, 0.0), (1.0, 1.0), StatScope::All);
+        assert_eq!(s.com.x, Some(63.886868568749684));
+        assert_eq!(s.com.y, Some(47.88686694846232));
+    }
+
+    /// silx sums the whole masked image with the pixels outside the window as
+    /// 0, so an on-limits window groups its additions like the full image.
+    /// Expected values: `StatCOM` on the masked array of window x 10..=100,
+    /// y 5..=80 over values spanning twelve decades, where the grouping shows.
+    #[test]
+    fn image_com_of_a_window_sums_the_whole_image() {
+        let (w, h) = (128usize, 96usize);
+        let data: Vec<f64> = (0..w * h)
+            .map(|i| f64::from(10f64.powf(((i * 7919) % 1000) as f64 / 62.5 - 8.0) as f32))
+            .collect();
+        let scope = StatScope::OnLimits {
+            x_range: (10.0, 100.0),
+            y_range: (5.0, 80.0),
+        };
+        let s = Stats::for_image(&data, w, h, (0.0, 0.0), (1.0, 1.0), scope);
+        assert_eq!(s.com.x, Some(54.97926918394578));
+        assert_eq!(s.com.y, Some(42.613572663824705));
+    }
+
     /// silx `_ScatterContext` ROI mask is `(x < from) | (x > to)`, so a NaN x
     /// stays included (unlike the curve mask). Values from numpy.
     #[test]
