@@ -126,9 +126,9 @@ struct Interaction {
     /// (`high_level.rs`) performs the removal through its owning API so the
     /// `RoiAboutToBeRemoved` event fires; the menu only signals intent.
     roi_removed: Option<usize>,
-    /// Index of the ROI a right-click context-menu "Make current" targeted this
-    /// frame, or `None`. Applied by the caller via `set_current_roi` so the
-    /// `CurrentRoiChanged` event fires.
+    /// Index of the ROI a click or drag made current this frame, or `None`.
+    /// Applied by the caller via `set_current_roi` so the `CurrentRoiChanged`
+    /// event fires.
     roi_make_current: Option<usize>,
     /// `(index, mode)` chosen this frame from a ROI's right-click interaction-mode
     /// submenu (silx `createMenuForInteractionMode`), or `None`. Applied by the
@@ -385,8 +385,8 @@ pub struct PlotResponse {
     /// performs the removal via [`crate::PlotWidget::remove_roi`] (emitting
     /// [`crate::PlotEvent::RoiAboutToBeRemoved`]); the menu only signals intent.
     pub roi_removed: Option<usize>,
-    /// Index of the ROI a right-click context-menu "Make current" targeted this
-    /// frame, or `None`. `PlotWidget::show` applies it via
+    /// Index of the ROI a click or drag made current this frame (silx
+    /// `_plotSignals`), or `None`. `PlotWidget::show` applies it via
     /// [`crate::PlotWidget::set_current_roi`] (emitting
     /// [`crate::PlotEvent::CurrentRoiChanged`]).
     pub roi_make_current: Option<usize>,
@@ -2270,11 +2270,6 @@ fn apply_interaction(
         }
     }
 
-    // ROI under the right-click, captured when the menu opens and held for the
-    // menu's lifetime so a later move/redraw doesn't change the target (silx
-    // `_isMouseHoverRoi`: the ROI submenu is built for the hovered ROI). The
-    // menu only *signals* the choice; `high_level.rs` performs the mutation
-    // through its owning API so the ROI events fire.
     // Undo-last-ROI keyboard shortcut (silx `removeRoi(rois[-1])`): signal the
     // last ROI's index for removal; the high-level owner performs the mutation +
     // event, like the context-menu Remove path, keeping one removal owner.
@@ -2287,7 +2282,7 @@ fn apply_interaction(
     // silx `_plotSignals`: grabbing or clicking a selectable ROI makes it
     // current; a click that hits no ROI changes nothing.
     let clicked_roi = clicked_roi.filter(|i| !roi_redo_removals.contains(i));
-    let mut roi_make_current = roi_editing_started
+    let roi_make_current = roi_editing_started
         .or(clicked_roi)
         .filter(|&i| plot.rois[i].selectable);
     // silx `_plotSignals` / `__updateMode`: a click on the already-current ROI
@@ -2307,8 +2302,17 @@ fn apply_interaction(
     if response.secondary_clicked()
         && let Some(p) = response.interact_pointer_pos()
     {
-        // silx offers the ROI menu only for an editable ROI (tools/roi.py:603).
-        let target = interaction::roi_grab_at(&plot.rois, view, p, |r| r.editable).map(|(i, _)| i);
+        // silx `_feedContextMenu`: only the current ROI, editable and under
+        // the cursor by a handle or by its `contains` (`_isMouseHoverRoi`).
+        // Held by draw order, which a removal under the open menu keeps.
+        let target = plot.current_roi().and_then(|i| {
+            let managed = &plot.rois[i];
+            let hovered = managed.editable
+                && (interaction::roi_grab_at(std::slice::from_ref(managed), view, p, |_| true)
+                    .is_some()
+                    || managed.roi.contains(view.pixel_to_data(p)));
+            hovered.then(|| managed.seq.order())
+        });
         ui.data_mut(|d| d.insert_temp(roi_menu_id, target));
     }
 
@@ -2322,16 +2326,13 @@ fn apply_interaction(
     let mut menu_zoom = None;
     response.context_menu(|ui| {
         crate::widget::palette::qwidget_defaults(ui);
-        // ROI submenu (silx `_createMenuForRoi`): when the right-click landed on a
-        // ROI, offer make-current + remove above the zoom items, plus — for ROI
-        // kinds that mix in silx's `InteractionModeMixIn` (Arc, Band) — a nested
-        // interaction-mode submenu (silx `createMenuForInteractionMode`). The menu
-        // only signals intent; `high_level.rs` applies it through the owning APIs
-        // so the ROI events fire.
-        let target: Option<usize> = ui.data(|d| d.get_temp(roi_menu_id)).flatten();
-        if let Some(index) = target
-            && index < plot.rois.len()
-        {
+        // ROI entries (silx `_createMenuForRoi`): remove above the zoom items,
+        // plus, for the kinds that mix in silx's `InteractionModeMixIn` (Arc,
+        // Band), an interaction-mode submenu (`createMenuForInteractionMode`).
+        // The menu only signals intent; `high_level.rs` applies it through the
+        // owning APIs so the ROI events fire.
+        let target: Option<u64> = ui.data(|d| d.get_temp(roi_menu_id)).flatten();
+        if let Some(index) = target.and_then(|order| plot.roi_index(order)) {
             let name = &plot.rois[index].name;
             let title = if name.is_empty() {
                 format!("ROI #{index}")
@@ -2339,10 +2340,6 @@ fn apply_interaction(
                 name.clone()
             };
             ui.label(title);
-            if ui.button("Make current").clicked() {
-                roi_make_current = Some(index);
-                ui.close();
-            }
             // Interaction-mode submenu for InteractionModeMixIn ROIs (silx
             // `createMenuForInteractionMode`): one exclusive entry per available
             // mode, the current one checked. Hidden for kinds with no modes.
@@ -3339,6 +3336,98 @@ mod tests {
         assert!(finished, "{events:?}");
     }
 
+    /// Right-click `at` data `(x, y)` and return the open menu's frame.
+    fn roi_context_menu(
+        ctx: &egui::Context,
+        plot: &mut Plot,
+        at: (f64, f64),
+        offset: egui::Vec2,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let screen = egui::vec2(400.0, 300.0);
+        let mut transform = None;
+        let mut frame = |plot: &mut Plot, raw| {
+            ctx.run_headless(raw, |ui| {
+                transform = Some(PlotView::new().show(ui, plot).transform);
+            })
+            .shapes
+        };
+        let _ = frame(plot, screen_input(screen));
+        let _ = frame(plot, screen_input(screen));
+        let view = transform.expect("ui ran");
+        let pos = view.data_to_pixel(at.0, at.1) + offset;
+        let right = egui::PointerButton::Secondary;
+        let frame = |plot: &mut Plot, raw| {
+            ctx.run_headless(raw, |ui| {
+                let _ = PlotView::new().show(ui, plot);
+            })
+            .shapes
+        };
+        let _ = frame(plot, press_button_at(screen, pos, right));
+        let _ = frame(plot, release_button_at(screen, pos, right));
+        frame(plot, screen_input(screen))
+    }
+
+    /// silx `_feedContextMenu` (tools/roi.py:598-606): the ROI entries are the
+    /// current ROI's, offered where it is editable and under the cursor, by a
+    /// handle or its `contains`; there is no entry to make a ROI current.
+    #[test]
+    fn the_context_menu_offers_only_the_current_roi_under_the_cursor() {
+        let rect = |x| {
+            let mut roi = ManagedRoi::new(crate::core::roi::Roi::Rect { x, y: (2.0, 8.0) });
+            roi.editable = true;
+            roi.selectable = true;
+            roi
+        };
+        let on_handle = egui::vec2(-3.0, 0.0);
+        for (current, editable, at, offset, offered) in [
+            (Some(0), true, (2.0, 5.0), egui::Vec2::ZERO, true),
+            (Some(0), true, (5.0, 5.0), egui::Vec2::ZERO, false),
+            (Some(0), true, (7.0, 5.0), egui::Vec2::ZERO, false),
+            (Some(0), true, (1.0, 8.0), on_handle, true),
+            (Some(0), false, (2.0, 5.0), egui::Vec2::ZERO, false),
+            (None, true, (2.0, 5.0), egui::Vec2::ZERO, false),
+        ] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            let mut first = rect((1.0, 4.0));
+            first.editable = editable;
+            plot.add_roi(first);
+            plot.add_roi(rect((6.0, 9.0)));
+            plot.set_current_roi(current);
+            let shapes = roi_context_menu(&ctx, &mut plot, at, offset);
+            let case = format!("{current:?} editable={editable} at {at:?}");
+            assert!(text_center(&shapes, "Reset Zoom").is_some(), "{case}");
+            assert_eq!(text_center(&shapes, "Remove").is_some(), offered, "{case}");
+            assert_eq!(text_center(&shapes, "Make current"), None, "{case}");
+        }
+    }
+
+    /// The open menu keeps its ROI when an earlier one is removed under it.
+    #[test]
+    fn the_context_menu_keeps_its_roi_across_a_removal() {
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        for (name, x) in [("first", (1.0, 4.0)), ("second", (6.0, 9.0))] {
+            let mut roi = ManagedRoi::new(crate::core::roi::Roi::Rect { x, y: (2.0, 8.0) });
+            roi.editable = true;
+            roi.name = name.to_owned();
+            plot.add_roi(roi);
+        }
+        plot.set_current_roi(Some(1));
+        let shapes = roi_context_menu(&ctx, &mut plot, (7.0, 5.0), egui::Vec2::ZERO);
+        assert!(text_center(&shapes, "second").is_some());
+        plot.remove_roi(0);
+        let shapes = ctx
+            .run_headless(screen_input(egui::vec2(400.0, 300.0)), |ui| {
+                let _ = PlotView::new().show(ui, &mut plot);
+            })
+            .shapes;
+        assert!(text_center(&shapes, "second").is_some(), "same ROI");
+        assert!(text_center(&shapes, "Remove").is_some());
+    }
+
     /// The ROI title of the context menu is text no pointer can select.
     #[test]
     fn the_context_menu_roi_title_is_not_selectable() {
@@ -3352,6 +3441,7 @@ mod tests {
         roi.editable = true;
         roi.name = "the title".to_owned();
         plot.add_roi(roi);
+        plot.set_current_roi(Some(0));
         let screen = egui::vec2(400.0, 300.0);
         let mut frame = |raw| {
             ctx.run_headless(raw, |ui| {
@@ -3390,6 +3480,7 @@ mod tests {
         roi.editable = true;
         assert!(roi.set_available_interaction_modes(&[RoiInteractionMode::BandUnbounded]));
         plot.add_roi(roi);
+        plot.set_current_roi(Some(0));
         let screen = egui::vec2(400.0, 300.0);
         let mut frame = |raw| {
             ctx.run_headless(raw, |ui| {
