@@ -770,41 +770,29 @@ fn index_width(ui: &egui::Ui) -> f32 {
 }
 
 /// silx `FrameBrowser._lineEdit` (FrameBrowser.py:76-114): a Fusion
-/// `QLineEdit` fixed to [`index_width`], showing `"%d" % current`
-/// under `QIntValidator(0, last)`. `_textChangedSlot` reads it on
-/// `editingFinished` and goes to the index it reads unless that is `current`.
-fn index_edit(ui: &mut egui::Ui, current: usize, last: usize) -> Option<usize> {
+/// `QLineEdit` fixed to [`index_width`], showing `"%d" % current` of the
+/// `(current, last)` it is `shown` under `QIntValidator(0, last)`, and "-1"
+/// under `QIntValidator(-1, -1)` for an empty stack, `None`.
+/// `_textChangedSlot` reads it on `editingFinished` and goes to the index it
+/// reads unless that is `current`.
+fn index_edit(ui: &mut egui::Ui, shown: Option<(usize, usize)>) -> Option<usize> {
     let spec = LineEditSpec {
         size: Some(egui::vec2(index_width(ui), row_height(ui))),
         align: egui::Align::LEFT,
         ..LineEditSpec::FLOAT_EDIT
     };
-    let validator = IntValidator {
-        bottom: 0,
-        top: i32::try_from(last).unwrap_or(i32::MAX),
+    let int = |index: usize| i32::try_from(index).unwrap_or(i32::MAX);
+    let (value, bottom, top) = match shown {
+        Some((current, last)) => (int(current), 0, int(last)),
+        None => (-1, -1, -1),
     };
-    let id = frame_index_field(ui, Some((current, last)));
-    let (_, committed) = committed_line_edit(ui, id, &current.to_string(), &validator, spec);
+    let validator = IntValidator { bottom, top };
+    let id = frame_index_field(ui, shown);
+    let (_, committed) = committed_line_edit(ui, id, &value.to_string(), &validator, spec);
     committed
         .and_then(|(_, index)| index)
+        .filter(|&index| index != value)
         .and_then(|index| usize::try_from(index).ok())
-        .filter(|&index| index != current)
-}
-
-/// The [`index_edit`] box of an empty stack: "-1" under
-/// `QIntValidator(-1, -1)`, with nowhere to go.
-fn empty_index_edit(ui: &mut egui::Ui) {
-    let spec = LineEditSpec {
-        size: Some(egui::vec2(index_width(ui), row_height(ui))),
-        align: egui::Align::LEFT,
-        ..LineEditSpec::FLOAT_EDIT
-    };
-    let validator = IntValidator {
-        bottom: -1,
-        top: -1,
-    };
-    let id = frame_index_field(ui, None);
-    committed_line_edit(ui, id, "-1", &validator, spec);
 }
 
 /// The id of the index edit showing the frame and last index `shown`, `None`
@@ -896,13 +884,8 @@ fn browser_row(
                 action = Some(nav_action);
             }
         }
-        if let Some(index) = qt_centred(ui, row, row, |ui| match last {
-            Some(last) => index_edit(ui, current, last),
-            None => {
-                empty_index_edit(ui);
-                None
-            }
-        }) {
+        let shown = last.map(|last| (current, last));
+        if let Some(index) = qt_centred(ui, row, row, |ui| index_edit(ui, shown)) {
             action = Some(NavAction::Goto(index));
         }
         row_caption(ui, row, &limits_text(last));
