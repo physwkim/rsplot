@@ -1312,6 +1312,7 @@ impl PrintPreview {
     /// page the whole paper (`setFullPage`), whatever the margins.
     fn apply_setup(&mut self, setup: PrinterSetup) {
         self.layout = setup.layout;
+        self.layout.set_full_page();
         self.output_file = Some(setup.output);
         if let Some(keep) = setup.keep_ratio {
             for it in self.items.iter_mut().filter(|it| it.selected) {
@@ -4470,6 +4471,30 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         h.get_by_label("Properties").click();
         h.run();
+    }
+
+    /// silx `setup` calls `setFullPage(True)` on an accepted printer, and
+    /// `QPageSetupWidget::updateWidget` then bounds no margin by the page.
+    #[test]
+    fn an_accepted_setup_leaves_the_margins_unbounded_by_the_page() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let top_max = |h: &mut egui_kittest::Harness<'static, PrintPreview>| {
+            h.get_by_label("Setup").click();
+            h.run();
+            open_properties(h);
+            let spin = h.get_by_role_and_label(Role::SpinButton, "top margin");
+            spin.accesskit_node().max_numeric_value()
+        };
+        let mut h = setup_harness();
+        let path = std::env::temp_dir().join(format!("rsplot-full-{}", std::process::id()));
+        h.state_mut().output_file = Some(path);
+        assert!(top_max(&mut h).is_some_and(|max| max < 1000.0));
+        h.key_press(egui::Key::Escape);
+        h.run();
+        dialog_print(&h).click();
+        h.run();
+        assert_eq!(top_max(&mut h), Some(9999.9999));
     }
 
     /// The print dialog's "Print", below the toolbar's.

@@ -257,6 +257,8 @@ pub(crate) struct PageLayout {
     /// Left, top, right and bottom, in `unit`; so is `max`.
     margins: [f64; 4],
     max: [f64; 4],
+    /// `QPageLayout::FullPageMode`: the page bounds no margin.
+    full_page: bool,
 }
 
 impl PageLayout {
@@ -268,6 +270,7 @@ impl PageLayout {
             unit: PageUnit::Point,
             margins: [DEFAULT_MARGIN; 4],
             max: [0.0; 4],
+            full_page: false,
         };
         layout.set_paper(paper);
         layout
@@ -300,8 +303,23 @@ impl PageLayout {
         self.unit = unit;
     }
 
-    /// `QPageLayout::setPageSize`: the margins are clamped to the new page. A
-    /// size without area is none.
+    /// `QPrinter::setFullPage(true)`: the margins stay as they are.
+    pub(crate) fn set_full_page(&mut self) {
+        self.full_page = true;
+    }
+
+    /// The largest value of margin `k` (`QPageSetupWidget::updateWidget`,
+    /// qpagesetupdialog_unix.cpp:444-450).
+    fn margin_max(&self, k: usize) -> f64 {
+        if self.full_page {
+            9999.9999
+        } else {
+            self.max[k]
+        }
+    }
+
+    /// `QPageLayout::setPageSize`: unless the page is full, the margins are
+    /// clamped to the new one. A size without area is none.
     fn set_paper(&mut self, paper: Paper) {
         let (w, h) = paper.points();
         if w == 0 || h == 0 {
@@ -310,8 +328,10 @@ impl PageLayout {
         self.paper = paper;
         let [w, h] = self.full();
         self.max = [w, h, w, h];
-        for (margin, max) in self.margins.iter_mut().zip(self.max) {
-            *margin = margin.min(max).max(0.0);
+        if !self.full_page {
+            for (margin, max) in self.margins.iter_mut().zip(self.max) {
+                *margin = margin.min(max).max(0.0);
+            }
         }
     }
 
@@ -481,7 +501,7 @@ impl PageLayout {
             ui.interact(at, caption, egui::Sense::hover())
                 .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, name));
             let mut value = self.margins[k];
-            let max = self.max[k];
+            let max = self.margin_max(k);
             let spin = ui.horizontal(|ui| dimension(ui, &mut value, max, unit, (caption, name)));
             if spin.inner.changed() {
                 self.margins[k] = value;
