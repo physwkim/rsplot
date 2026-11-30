@@ -30,6 +30,8 @@ fn native_windows() -> Rc<RefCell<Vec<Asked>>> {
     let log = asked.clone();
     egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
         let builder = &viewport.builder;
+        // silx `ProfileWindow.__init__`.
+        assert_eq!(builder.title.as_deref(), Some("Profile window"));
         log.borrow_mut()
             .push((builder.position, builder.inner_size));
         let info = egui::ViewportInfo {
