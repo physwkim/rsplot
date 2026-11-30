@@ -583,6 +583,12 @@ struct Editing {
 enum Held {
     /// Focused: the text being edited.
     Editing(Editing),
+    /// A focused [`Field::ItemEditor`]: the text being edited, and the editor
+    /// data its last `setEditorData` put in it.
+    ItemEditing {
+        editing: Editing,
+        editor_data: String,
+    },
     /// Unfocused over text its focus-out did not commit, or committed, which
     /// Qt's field keeps until `setText`: until its model shows other text
     /// than `model`.
@@ -593,6 +599,13 @@ enum Held {
     Committed(Editing),
 }
 
+/// What a field's last draw left it editing.
+enum WasEditing {
+    No,
+    LineEdit,
+    Item { editor_data: String },
+}
+
 /// What silx's `setText` on the field `id` does: from its next draw it shows
 /// its model's text, focused or not.
 pub(crate) fn reset_field(ctx: &egui::Context, id: egui::Id) {
@@ -600,13 +613,15 @@ pub(crate) fn reset_field(ctx: &egui::Context, id: egui::Id) {
 }
 
 /// What the field `id` over the model's text `value` holds this draw, and
-/// whether it was being edited.
-fn held_editing(ctx: &egui::Context, id: egui::Id, value: &str) -> (Editing, bool) {
-    let held = ctx.data(|d| d.get_temp::<Held>(id));
-    let was_editing = matches!(held, Some(Held::Editing(_)));
-    let editing = match held {
-        Some(Held::Editing(editing)) => editing,
-        Some(Held::Kept { editing, model }) if model == value => editing,
+/// what it was editing.
+fn held_editing(ctx: &egui::Context, id: egui::Id, value: &str) -> (Editing, WasEditing) {
+    match ctx.data(|d| d.get_temp::<Held>(id)) {
+        Some(Held::Editing(editing)) => (editing, WasEditing::LineEdit),
+        Some(Held::ItemEditing {
+            editing,
+            editor_data,
+        }) => (editing, WasEditing::Item { editor_data }),
+        Some(Held::Kept { editing, model }) if model == value => (editing, WasEditing::No),
         Some(Held::Committed(editing)) => {
             let model = value.to_owned();
             let kept = Held::Kept {
@@ -614,7 +629,7 @@ fn held_editing(ctx: &egui::Context, id: egui::Id, value: &str) -> (Editing, boo
                 model,
             };
             ctx.data_mut(|d| d.insert_temp(id, kept));
-            editing
+            (editing, WasEditing::No)
         }
         kept => {
             if kept.is_some() {
@@ -623,13 +638,13 @@ fn held_editing(ctx: &egui::Context, id: egui::Id, value: &str) -> (Editing, boo
             }
             // The model's text came by `setText`, which marks the field
             // edited (qlineedit_p.cpp:262-266).
-            Editing {
+            let editing = Editing {
                 text: value.to_owned(),
                 edited: true,
-            }
+            };
+            (editing, WasEditing::No)
         }
-    };
-    (editing, was_editing)
+    }
 }
 
 /// The text of the `QTableWidgetItem` `id` over its model's text `model`:
@@ -652,9 +667,10 @@ pub(crate) fn set_item_text(ctx: &egui::Context, id: egui::Id, text: String) {
 /// The text the field `id` holds instead of its model's, if it holds one.
 fn held_text(ctx: &egui::Context, id: egui::Id) -> Option<String> {
     ctx.data(|d| d.get_temp::<Held>(id)).map(|held| match held {
-        Held::Editing(editing) | Held::Kept { editing, .. } | Held::Committed(editing) => {
-            editing.text
-        }
+        Held::Editing(editing)
+        | Held::ItemEditing { editing, .. }
+        | Held::Kept { editing, .. }
+        | Held::Committed(editing) => editing.text,
     })
 }
 
@@ -772,7 +788,8 @@ fn committed_field<V: LineEditValidator>(
     field: Field<'_>,
 ) -> (egui::Response, Option<EditEnd<V::Value>>) {
     let ctx = ui.ctx().clone();
-    let (mut editing, was_editing) = held_editing(&ctx, id, value);
+    let (mut editing, was) = held_editing(&ctx, id, value);
+    let was_editing = !matches!(was, WasEditing::No);
     let (before, cursor) = (editing.text.clone(), egui::TextEdit::load_state(&ctx, id));
     let mut response = text_edit(ui, id, &mut editing.text, spec, None);
     response.flags.remove(egui::response::Flags::CHANGED);
@@ -791,13 +808,35 @@ fn committed_field<V: LineEditValidator>(
     let mut committed = None;
     let mut ended = None;
     if response.has_focus() {
-        if !was_editing
-            && let Field::ItemEditor { editor_data } = field
-            && editing.text != editor_data
-        {
-            editing.text = editor_data.to_owned();
-            ctx.request_discard("the editor opens holding its editor data");
-        }
+        let took = match field {
+            Field::LineEdit => None,
+            Field::ItemEditor { editor_data } => {
+                match was {
+                    WasEditing::Item { editor_data: took } if took == editor_data => {}
+                    WasEditing::Item { .. } => {
+                        // `dataChanged` of the open editor's index calls
+                        // `setEditorData` (qabstractitemview.cpp:3417-3431):
+                        // `QLineEdit::setText`, the caret at the end and the
+                        // history cleared (qwidgetlinecontrol.cpp:734-752).
+                        let mut state = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+                        let end = egui::text::CCursor::new(editor_data.chars().count());
+                        state
+                            .cursor
+                            .set_char_range(Some(egui::text::CCursorRange::one(end)));
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(&ctx, id, state);
+                        editing.text = editor_data.to_owned();
+                        ctx.request_discard("the editor takes its changed editor data");
+                    }
+                    _ if editing.text != editor_data => {
+                        editing.text = editor_data.to_owned();
+                        ctx.request_discard("the editor opens holding its editor data");
+                    }
+                    _ => {}
+                }
+                Some(editor_data)
+            }
+        };
         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             committed = finished(validator, &editing.text);
         }
@@ -812,7 +851,14 @@ fn committed_field<V: LineEditValidator>(
                     edited: false,
                 };
             }
-            ui.data_mut(|d| d.insert_temp(id, Held::Editing(editing)));
+            let held = match took {
+                None => Held::Editing(editing),
+                Some(editor_data) => Held::ItemEditing {
+                    editing,
+                    editor_data: editor_data.to_owned(),
+                },
+            };
+            ui.data_mut(|d| d.insert_temp(id, held));
         }
     } else if was_editing {
         reset_field(&ctx, id);

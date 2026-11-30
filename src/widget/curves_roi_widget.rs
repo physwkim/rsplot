@@ -772,6 +772,44 @@ mod tests {
         assert!(h.query_by_label("2.00").is_none());
     }
 
+    /// silx's `_updateRoiInfo` `setText`s the open editor's item, whose
+    /// `dataChanged` gives the editor the new text (`setEditorData`,
+    /// qabstractitemview.cpp:3417-3431): typed text and its undo history go,
+    /// the caret at the end (qwidgetlinecontrol.cpp:734-752).
+    #[test]
+    fn an_open_editor_takes_its_roi_change() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        use egui_kittest::kittest::Queryable;
+        let mut w = CurvesRoiWidget::new();
+        w.set_rows(vec![row(1, "a", 1.5, 4.0, 0.0)]);
+        w.editing = Some((1, C::From));
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, w: &mut CurvesRoiWidget| {
+                let _ = w.ui(ui);
+            },
+            w,
+        );
+        h.run();
+        type_into(&mut h, 0, "9");
+        assert_eq!(shown(&h, 0), "9");
+
+        h.state_mut().set_rows(vec![row(1, "a", 3.0, 4.0, 0.0)]);
+        h.run();
+        assert_eq!(shown(&h, 0), "3.0");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        h.run();
+        assert_eq!(shown(&h, 0), "3.0", "setText clears the history");
+        h.get_all_by_role(egui::accesskit::Role::TextInput)
+            .next()
+            .expect("editor")
+            .type_text("5");
+        h.run();
+        assert_eq!(shown(&h, 0), "3.05");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state_mut().drain_edits(), [CurveRoiEdit::From(1, 3.05)]);
+    }
+
     /// The widget's labels are `QLabel`s, which select no text, and the host's
     /// label after it keeps the host's selection.
     #[test]
