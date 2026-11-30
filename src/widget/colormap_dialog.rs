@@ -3598,7 +3598,9 @@ mod tests {
 
     #[test]
     fn a_modal_dialog_keeps_escape_from_the_embedded_dialog() {
-        let modal = std::rc::Rc::new(std::cell::Cell::new(true));
+        let modal = std::rc::Rc::new(std::cell::RefCell::new(Some(
+            crate::widget::detached::Modal::open(),
+        )));
         let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
         dialog.borrow_mut().open = true;
         let (d, m) = (dialog.clone(), modal.clone());
@@ -3609,11 +3611,12 @@ mod tests {
                 let mut cmap = Colormap::autoscale(ColormapName::Gray);
                 d.borrow_mut()
                     .show_colormap(ui.ctx(), &mut cmap, &ColormapSource::default());
-                if m.get() {
+                if let Some(modal) = m.borrow().as_ref() {
                     let id = egui::Id::new("modal");
                     let size = egui::vec2(100.0, 80.0);
                     crate::widget::detached::show_modal_detached(
                         ui.ctx(),
+                        modal.id(),
                         id,
                         "Modal",
                         size,
@@ -3627,7 +3630,7 @@ mod tests {
         h.run();
         assert!(dialog.borrow().open);
 
-        modal.set(false);
+        modal.borrow_mut().take();
         h.run();
         h.key_press(egui::Key::Escape);
         h.run();
