@@ -1082,7 +1082,7 @@ impl GpuImage {
             origin: DataOffset::new(ox, oy),
         };
         // Seed each tile's params; the per-frame transform overwrites `ortho`.
-        gpu.write_uniforms(queue, IDENTITY, [Scale::Linear; 2], 1.0);
+        gpu.write_uniforms(queue, IDENTITY, [Scale::Linear; 2]);
         gpu
     }
 
@@ -1163,9 +1163,7 @@ impl GpuImage {
         queue: &wgpu::Queue,
         ortho: OrthoMatrix,
         axis_scale: [Scale; 2],
-        pixels_per_point: f32,
     ) {
-        let tie_shift_px = GL_TIE_SHIFT as f32 * pixels_per_point;
         let offset = self.origin.for_axes(axis_scale);
         let ortho = offset.compose(&ortho);
         for tile in &self.tiles {
@@ -1196,7 +1194,7 @@ impl GpuImage {
                         has_alpha_map,
                         _pad: [0; 3],
                         nan_color,
-                        tie_shift_px,
+                        tie_shift_px: GL_TIE_SHIFT as f32,
                         _tail_pad: [0.0; 3],
                     };
                     queue.write_buffer(&tile.params, 0, bytemuck::bytes_of(&params));
@@ -1207,7 +1205,7 @@ impl GpuImage {
                         rect,
                         axis_scale: scale_codes(axis_scale),
                         alpha: self.alpha,
-                        tie_shift_px,
+                        tie_shift_px: GL_TIE_SHIFT as f32,
                     };
                     queue.write_buffer(&tile.params, 0, bytemuck::bytes_of(&params));
                 }

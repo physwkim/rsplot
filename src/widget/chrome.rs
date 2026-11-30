@@ -2327,7 +2327,7 @@ fn draw_gl_marker_symbol(painter: &Painter, c: Pos2, symbol: Symbol, size: f32, 
     let c = c.to_vec2() * ppp;
     // The sprite's pixels are those of the curve marker quad, which sits the
     // GL tie shift down (device px); the glyph is sampled unshifted.
-    let shift = GL_TIE_SHIFT as f32 * ppp;
+    let shift = GL_TIE_SHIFT as f32;
     let clip = painter.clip_rect();
     let span = |at: f32, lo: f32, hi: f32| {
         let first = (at - half - 0.5).ceil().max((lo * ppp).floor());

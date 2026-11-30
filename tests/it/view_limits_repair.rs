@@ -65,7 +65,7 @@ fn span_narrower_than_a_normal_float32_is_widened() {
         rsplot::egui::Pos2::ZERO,
         rsplot::egui::vec2(400.0, 300.0),
     );
-    let ortho = plot.plot().transform(area).ortho_matrix();
+    let ortho = plot.plot().transform(area).ortho_matrix(1.0);
     assert!(ortho.iter().flatten().all(|v| v.is_finite()), "{ortho:?}");
 }
 

@@ -53,11 +53,11 @@ fn assert_lower_texel(mut spec: ImageSpec<'_>) {
     // In points.
     let area = app.borrow().plot_bounds_in_pixels().unwrap();
     let height = f64::from(area.height() * 2.0);
-    // One data unit per device pixel, with the edge 0.01 px above the centre
+    // One data unit per device pixel, with the edge 0.005 px above the centre
     // of the middle row.
     let row = (height / 2.0).floor();
     app.borrow_mut()
-        .set_graph_y_limits(-(row + 0.51), height - (row + 0.51), YAxis::Left);
+        .set_graph_y_limits(-(row + 0.505), height - (row + 0.505), YAxis::Left);
     harness.step();
     harness.step();
     let image = harness.render().expect("headless wgpu render");

@@ -748,10 +748,11 @@ impl<'a> PlotView<'a> {
         // and the right ticks.
         let transform = plot.transform(area);
         let transform_right = plot.transform_y2(area);
-        let ortho_left = transform.ortho_matrix_f64();
+        let ppp = ui.ctx().pixels_per_point();
+        let ortho_left = transform.ortho_matrix_f64(ppp);
         let axis_scale_left = transform.axis_scales();
         let (ortho_right, axis_scale_right) = (
-            transform_right.ortho_matrix_f64(),
+            transform_right.ortho_matrix_f64(ppp),
             transform_right.axis_scales(),
         );
         // Per-extra-axis transforms (parallel to plot.extra), reused below for
@@ -766,7 +767,7 @@ impl<'a> PlotView<'a> {
         for t in &extra_transforms {
             match t {
                 Some(t) => {
-                    ortho_extra.push(t.ortho_matrix_f64());
+                    ortho_extra.push(t.ortho_matrix_f64(ppp));
                     axis_scale_extra.push(t.axis_scales());
                 }
                 None => {
@@ -778,7 +779,6 @@ impl<'a> PlotView<'a> {
 
         // Data-area size in physical pixels, for the curve's pixel-space line
         // expansion (`area` is in logical points).
-        let ppp = ui.ctx().pixels_per_point();
         let viewport_px = [area.width() * ppp, area.height() * ppp];
 
         let style = chrome::Style::new(plot.foreground, plot.background, plot.grid_color);
