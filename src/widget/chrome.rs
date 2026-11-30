@@ -16,7 +16,7 @@ use crate::core::plot::{BackendLook, GraphCursor};
 use crate::core::plot::{GraphGrid, TickMode};
 use crate::core::roi::{
     ArcGeometry, HandleKind, ManagedRoi, Roi, RoiHandle, RoiInteractionMode, arc_inner_radius,
-    arc_outer_radius,
+    arc_is_closed, arc_outer_radius,
 };
 use crate::core::shape::{DrawSeq, Line, Shape, ShapeKind, triangulate_simple_polygon};
 use crate::core::ticklayout::{
@@ -1565,6 +1565,42 @@ fn displayed_handles(
     managed_handles
 }
 
+/// The handles of `roi` that silx gives another symbol than their kind's, as
+/// `(index into [displayed_handles], symbol)`: a band's width handles are `"d"`
+/// (`_band_roi.py:188-193`); an arc's weight handle is `"d"`, its three arc
+/// handles `"o"` in PolarMode, and the start and end of a closed arc `"x"`
+/// (`ArcROI._interactiveModeUpdated`, `_arc_roi.py:315-350`). Translation mode
+/// shows `"+"` handles only.
+fn handle_symbols(roi: &Roi, mode: Option<RoiInteractionMode>) -> Vec<(usize, Symbol)> {
+    let geometry = match roi {
+        Roi::Band { .. } => return vec![(2, Symbol::Diamond), (3, Symbol::Diamond)],
+        Roi::Arc(geometry) if mode != Some(RoiInteractionMode::ArcTranslation) => geometry,
+        _ => return Vec::new(),
+    };
+    // ThreePointMode lists its handles start, mid, end, weight; the other
+    // layout is `Roi::handles`: mid, weight, start, end.
+    let [start, mid, end, weight] = if mode == Some(RoiInteractionMode::ArcThreePoint) {
+        [0, 1, 2, 3]
+    } else {
+        [2, 0, 3, 1]
+    };
+    let closed = matches!(geometry, ArcGeometry::Circle { start_angle, end_angle, .. }
+        if arc_is_closed(*start_angle, *end_angle));
+    let mut symbols = vec![(weight, Symbol::Diamond)];
+    if mode == Some(RoiInteractionMode::ArcPolar) {
+        symbols.push((mid, Symbol::Circle));
+    }
+    let ends = if closed {
+        Some(Symbol::Cross)
+    } else {
+        (mode == Some(RoiInteractionMode::ArcPolar)).then_some(Symbol::Circle)
+    };
+    if let Some(symbol) = ends {
+        symbols.extend([(start, symbol), (end, symbol)]);
+    }
+    symbols
+}
+
 /// Resolve a [`ManagedRoi`]'s drawing overrides into a [`RoiAppearance`] (silx
 /// `RegionOfInterest` → draw style): the color falls back to `default_color`
 /// when the ROI has no override; an empty name becomes no label; width / style /
@@ -1949,7 +1985,7 @@ fn draw_roi_with_handles(
     // A PointROI's own symbol doubles as its handle (silx `PointROI` is a single
     // marker, not a `HandleBasedROI`), so it is not drawn over again.
     if !matches!(roi, Roi::Point { .. }) {
-        draw_handle_glyphs(painter, t, handles, color, &[]);
+        draw_handle_glyphs(painter, t, handles, color, &handle_symbols(roi, mode));
     }
 
     // silx draws the name as the plain-text label of a marker in the ROI colour
@@ -4803,6 +4839,66 @@ mod tests {
         for (mesh, marker) in wanted.iter().zip(expected) {
             assert!(drawn.contains(mesh), "no marker {marker:?}");
         }
+    }
+
+    /// silx `ArcROI._interactiveModeUpdated`: the weight handle is `"d"`, the
+    /// arc handles `"s"` in ThreePointMode and `"o"` in PolarMode, and the
+    /// start and end of a closed arc `"x"`.
+    #[test]
+    fn draw_rois_draws_the_silx_arc_symbols_of_each_mode() {
+        use crate::core::roi::ManagedRoi;
+        use RoiInteractionMode::{ArcPolar, ArcThreePoint};
+        use Symbol::{Circle, Cross, Diamond, Plus, Square};
+        let arc = |mode, end_angle: f64| {
+            let mut m = ManagedRoi::new(Roi::Arc(ArcGeometry::Circle {
+                center: (0.5, 0.5),
+                radius: 0.3,
+                weight: 0.1,
+                start_angle: 0.0,
+                end_angle,
+            }));
+            assert!(m.set_interaction_mode(mode));
+            m.editable = true;
+            m
+        };
+        let half = std::f64::consts::PI;
+        // start, mid, end, weight, centre
+        let open = [(0.8, 0.5), (0.5, 0.8), (0.2, 0.5), (0.5, 0.85), (0.5, 0.5)];
+        // A closed arc: end on start, mid opposite, weight a quarter turn on.
+        let closed = [(0.8, 0.5), (0.2, 0.5), (0.8, 0.5), (0.5, 0.85), (0.5, 0.5)];
+        for (mode, end_angle, at, symbols) in [
+            (ArcThreePoint, half, open, [Square, Square, Square]),
+            (ArcPolar, half, open, [Circle, Circle, Circle]),
+            (ArcThreePoint, 2.0 * half, closed, [Cross, Square, Cross]),
+            (ArcPolar, 2.0 * half, closed, [Cross, Circle, Cross]),
+        ] {
+            let [start, mid, end] = symbols;
+            let symbols = [start, mid, end, Diamond, Plus];
+            let expected: Vec<_> = at.into_iter().zip(symbols).collect();
+            assert_handle_markers(&arc(mode, end_angle), &expected);
+        }
+    }
+
+    /// silx `BandROI` draws its two width handles as `"d"`.
+    #[test]
+    fn draw_rois_draws_a_bands_width_handles_as_diamonds() {
+        use crate::core::roi::ManagedRoi;
+        let mut m = ManagedRoi::new(Roi::Band {
+            begin: (0.2, 0.5),
+            end: (0.8, 0.5),
+            width: 0.2,
+        });
+        m.editable = true;
+        assert_handle_markers(
+            &m,
+            &[
+                ((0.2, 0.5), Symbol::Square),
+                ((0.8, 0.5), Symbol::Square),
+                ((0.5, 0.6), Symbol::Diamond),
+                ((0.5, 0.4), Symbol::Diamond),
+                ((0.5, 0.5), Symbol::Plus),
+            ],
+        );
     }
 
     /// silx `ArcROI._interactiveModeUpdated`: in translation mode only the mid
