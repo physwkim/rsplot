@@ -116,13 +116,15 @@ fn median_filter_caption() {
 
 #[test]
 fn compare_images_status_bar() {
-    let mut h = harness(egui::vec2(700.0, 100.0), |rs| {
-        let compare = CompareImages::new(&rs, 0);
-        Box::new(move |ui| compare.show_status_bar(ui))
+    let mut h = harness(egui::vec2(700.0, 300.0), |rs| {
+        let mut compare = CompareImages::new(&rs, 0);
+        Box::new(move |ui| {
+            compare.show(ui);
+        })
     });
     let at = h
         .get_all_by_role(egui::accesskit::Role::Label)
-        .next()
+        .find(|n| format!("{n:?}").contains("ImageA: NA"))
         .expect("a status field")
         .rect()
         .center();

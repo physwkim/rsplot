@@ -14735,6 +14735,9 @@ struct PlacedImages {
     height: u32,
 }
 
+/// silx `QStatusBar` height around the 21 px fields.
+const COMPARE_STATUS_BAR_HEIGHT: f32 = 26.0;
+
 /// A retained widget that displays two co-registered images with a draggable
 /// split slider, mirroring silx `CompareImages`.
 ///
@@ -15378,15 +15381,25 @@ impl CompareImages {
         // Place/reposition the on-plot draggable split separator before drawing
         // (silx `__updateSeparators`).
         self.sync_separator();
-        let response = self.inner.show(ui);
+        // silx's `QMainWindow`: the plot takes what the status bar leaves.
+        let response = ui
+            .vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let size = egui::vec2(
+                    ui.available_width(),
+                    (ui.available_height() - COMPARE_STATUS_BAR_HEIGHT).max(0.0),
+                );
+                let response = ui.allocate_ui(size, |ui| self.inner.show(ui)).inner;
+                if let Some(cursor) = cursor_from_pointer_event(response.pointer_event.as_ref()) {
+                    // Kept on frames with no pointer event (silx `self._pos`).
+                    self.cursor = Some(cursor);
+                }
+                self.status_bar(ui);
+                response
+            })
+            .inner;
         // A drag of the separator updates `split` (silx `__separatorMoved`).
         self.read_separator_drag(&response);
-        // Track the cursor data position for the status bar (silx status bar's
-        // `mouseMoved` -> `self._pos`); keep the last position on frames with no
-        // pointer event, matching silx.
-        if let Some(cursor) = cursor_from_pointer_event(response.pointer_event.as_ref()) {
-            self.cursor = Some(cursor);
-        }
         response
     }
 
@@ -15532,17 +15545,12 @@ impl CompareImages {
         }
     }
 
-    /// Show a status bar with the raw A / B pixel values under the cursor (silx `CompareImagesStatusBar`, the `ImageA:`/
-    /// `ImageB:` labels), plus an `Align:` label summarising the SIFT affine when
-    /// one is in effect. silx populates that transform only from its `AUTO`/SIFT
-    /// alignment ([`Self::transformation`] is `None` for ORIGIN/CENTER/STRETCH),
-    /// so the label appears only in `AUTO`, with the per-component breakdown
-    /// (translation px / scale / rotation degrees) on hover. Call after
-    /// [`Self::show`], which updates the tracked cursor. GPU/UI — not covered by
-    /// the tests.
-    pub fn show_status_bar(&self, ui: &mut egui::Ui) {
-        // `QStatusBar::reformat`: 3 px above and 2 px below the 21 px fields, so
-        // the bar is 26 px tall whatever frame the host puts around it.
+    /// silx `CompareImagesStatusBar`: the raw A / B pixel values under the
+    /// cursor, plus an `Align:` field summarising the SIFT affine when one is in
+    /// effect ([`Self::transformation`], `AUTO` only), with the per-component
+    /// breakdown on hover.
+    fn status_bar(&self, ui: &mut egui::Ui) {
+        // `QStatusBar::reformat`: 3 px above and 2 px below the 21 px fields.
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.add_space(3.0);
