@@ -1111,6 +1111,21 @@ struct SpinValidator {
 }
 
 impl SpinValidator {
+    /// `QDoubleSpinBoxPrivate::round` (qspinbox.cpp:1218-1221): `v` at
+    /// `decimals`, as `setValue` and `setRange` take it (665, 866).
+    fn round(&self, v: f64) -> f64 {
+        match self.decimals {
+            Some(d) => format!("{v:.d$}").parse().unwrap_or(v),
+            None => v,
+        }
+    }
+
+    /// `QAbstractSpinBoxPrivate::setValue` (qabstractspinbox.cpp:1714):
+    /// `v` rounded, then bounded to the range.
+    fn set_value(&self, v: f64) -> f64 {
+        self.round(v).clamp(self.min, self.max)
+    }
+
     /// `textFromValue` (qspinbox.cpp:479-497, 962-971): no group separators,
     /// and `decimals` fixed.
     fn text(&self, v: f64) -> String {
@@ -1233,23 +1248,33 @@ impl LineEditValidator for SpinValidator {
 #[derive(Clone)]
 struct SpinLine {
     text: String,
-    /// The value the box last took; another at the next draw came by
-    /// `setValue`.
+    /// The value the box last took, a double as in Qt; the caller's value
+    /// other than it as its type holds it came by `setValue`.
     value: f64,
     /// An edit left the text other than Acceptable, so not the value's.
     pending: bool,
 }
 
 impl SpinLine {
-    /// The line of the spin box `id` over `value`: what it kept, or after
-    /// `setValue` the value's text (`updateEdit`).
-    fn load(ctx: &egui::Context, id: egui::Id, value: f64, validator: &SpinValidator) -> Self {
+    /// The line of the spin box `id` over the caller's `value`: what it
+    /// kept while `held` (its value as the caller's type holds it) is
+    /// `value`, else `setValue(value)` and the value's text (`updateEdit`).
+    fn load(
+        ctx: &egui::Context,
+        id: egui::Id,
+        value: f64,
+        validator: &SpinValidator,
+        held: impl Fn(f64) -> f64,
+    ) -> Self {
         ctx.data(|d| d.get_temp::<Self>(id))
-            .filter(|line| line.value.to_bits() == value.to_bits())
-            .unwrap_or_else(|| Self {
-                text: validator.text(value),
-                value,
-                pending: false,
+            .filter(|line| held(line.value).to_bits() == value.to_bits())
+            .unwrap_or_else(|| {
+                let value = validator.set_value(value);
+                Self {
+                    text: validator.text(value),
+                    value,
+                    pending: false,
+                }
             })
     }
 }
@@ -1440,12 +1465,18 @@ pub(crate) struct SpinSpec<'a, T> {
 }
 
 impl<T: egui::emath::Numeric> SpinSpec<'_, T> {
-    /// The validator of the box's line edit.
+    /// The validator of the box's line edit, over the range `setRange` takes
+    /// (rounded, qspinbox.cpp:866).
     fn validator(&self) -> SpinValidator {
-        SpinValidator {
+        let raw = SpinValidator {
             min: self.range.start().to_f64(),
             max: self.range.end().to_f64(),
             decimals: self.decimals,
+        };
+        SpinValidator {
+            min: raw.round(raw.min),
+            max: raw.round(raw.max),
+            ..raw
         }
     }
 }
@@ -1474,7 +1505,6 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
     width: f32,
 ) -> egui::Response {
     let SpinSpec {
-        range,
         step,
         caption,
         tooltip,
@@ -1482,19 +1512,17 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
         down_label,
         ..
     } = spec;
-    let (min, max) = (range.start().to_f64(), range.end().to_f64());
-    let step_once = |v: f64, up: bool| {
-        let to = step(T::from_f64(v), up).to_f64();
-        T::from_f64(to.clamp(min, max)).to_f64()
-    };
+    let validator = spec.validator();
+    let (min, max) = (validator.min, validator.max);
+    // `stepBy`'s `bound(value + singleStep * steps)`
+    // (qabstractspinbox.cpp:644), the step in the caller's type.
+    let step_once = |v: f64, up: bool| step(T::from_f64(v), up).to_f64().clamp(min, max);
+    let held = |v: f64| T::from_f64(v).to_f64();
     let ctx = ui.ctx().clone();
     let id = caption.with("spin_field");
-    let validator = spec.validator();
     let start = value.to_f64();
     let mut spin = SpinField {
-        // `setValue` bounds the value to the range
-        // (qabstractspinbox.cpp:1714).
-        line: SpinLine::load(&ctx, id, start.clamp(min, max), &validator),
+        line: SpinLine::load(&ctx, id, start, &validator, held),
         ctx: ctx.clone(),
         id,
         validator,
@@ -1633,10 +1661,8 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
     if ui.is_enabled() && response.contains_pointer() {
         spin.step_by(take_wheel_steps(ui, *caption));
     }
-    if spin.line.value.to_bits() != start.to_bits() {
-        // What the box keeps is the value as `T` holds it.
+    if held(spin.line.value).to_bits() != start.to_bits() {
         *value = T::from_f64(spin.line.value);
-        spin.line.value = value.to_f64();
         response.mark_changed();
     }
     // `QAccessibleAbstractSpinBox`: a spin box with its value and range.
@@ -2475,13 +2501,13 @@ mod tests {
             )
     }
 
-    fn spin_node(h: &egui_kittest::Harness<'static, u8>) -> egui::Rect {
+    fn spin_node<S>(h: &egui_kittest::Harness<'_, S>) -> egui::Rect {
         use egui_kittest::kittest::Queryable;
         h.get_by_role(egui::accesskit::Role::SpinButton).rect()
     }
 
     /// The text the spin box's line edit shows.
-    fn spin_shown(h: &egui_kittest::Harness<'static, u8>) -> String {
+    fn spin_shown<S>(h: &egui_kittest::Harness<'_, S>) -> String {
         use egui_kittest::kittest::Queryable;
         h.get_by_role(egui::accesskit::Role::SpinButton)
             .value()
@@ -2490,7 +2516,7 @@ mod tests {
 
     /// Clicks the spin box's line edit, selects all and types `text` a
     /// character at a time.
-    fn spin_type(h: &mut egui_kittest::Harness<'static, u8>, text: &str) {
+    fn spin_type<S>(h: &mut egui_kittest::Harness<'_, S>, text: &str) {
         use egui_kittest::kittest::Queryable;
         h.get_by_role(egui::accesskit::Role::SpinButton).click();
         h.run();
@@ -2539,7 +2565,8 @@ mod tests {
 
     /// Acceptable text is the value as it is typed (`keyboardTracking`,
     /// qabstractspinbox.cpp:1477-1495), an Invalid edit is undone, and
-    /// Intermediate text is the value's again on focus-out (1142-1155).
+    /// Intermediate text, here an empty field (qspinbox.cpp:1097-1101), is
+    /// the value's again on focus-out (1142-1155).
     #[test]
     fn typing_sets_the_spin_value_and_focus_out_restores_its_text() {
         use egui_kittest::kittest::Queryable;
@@ -2551,11 +2578,161 @@ mod tests {
         assert_eq!((*h.state(), spin_shown(&h).as_str()), (25, "25"));
         spin_type(&mut h, "a");
         assert_eq!((*h.state(), spin_shown(&h).as_str()), (25, "25"));
-        spin_type(&mut h, "-");
-        assert_eq!(*h.state(), 25, "`-` is Intermediate over 0..=30");
+        h.key_press(egui::Key::Backspace);
+        h.run();
+        assert_eq!((*h.state(), spin_shown(&h).as_str()), (25, ""));
         h.get_by_label("Elsewhere").click();
         h.run();
         assert_eq!((*h.state(), spin_shown(&h).as_str()), (25, "25"));
+    }
+
+    /// A [`spin_box_by`] over `range` stepping by one from `start`, an
+    /// `Elsewhere` button, and the passes it reported a change on.
+    fn int_spin(
+        range: std::ops::RangeInclusive<i32>,
+        start: i32,
+    ) -> egui_kittest::Harness<'static, (i32, usize)> {
+        egui_kittest::Harness::builder()
+            .with_size(egui::vec2(200.0, 80.0))
+            .build_ui_state(
+                move |ui, (value, changes): &mut (i32, usize)| {
+                    let spec = SpinSpec {
+                        range: range.clone(),
+                        decimals: None,
+                        step: |v: i32, up| if up { v + 1 } else { v - 1 },
+                        caption: ui.label("Value:").id,
+                        tooltip: "",
+                        up_label: "up",
+                        down_label: "down",
+                    };
+                    *changes += usize::from(spin_box_by(ui, value, &spec).changed());
+                    let _ = ui.button("Elsewhere");
+                },
+                (start, 0),
+            )
+    }
+
+    /// `setValue` bounds the caller's value to the range
+    /// (qabstractspinbox.cpp:1714), which the box reports as a change.
+    #[test]
+    fn set_value_bounds_the_value_to_the_range() {
+        for (start, bounded) in [(1000, 300), (-5, 10), (50, 50)] {
+            let mut h = int_spin(10..=300, start);
+            h.run();
+            assert_eq!(h.state().0, bounded);
+            assert_eq!(spin_shown(&h), bounded.to_string());
+            assert_eq!(h.state().1 > 0, start != bounded, "{start}");
+        }
+    }
+
+    /// Text past the range on the side away from zero is Invalid
+    /// (qspinbox.cpp:1134-1136), and so is a `-` without negatives in the
+    /// range (1102-1103): the edit is undone (qwidgetlinecontrol.cpp:693-700).
+    #[test]
+    fn typed_text_past_the_range_away_from_zero_is_undone() {
+        let mut h = int_spin(10..=300, 50);
+        h.run();
+        spin_type(&mut h, "1000");
+        assert_eq!((h.state().0, spin_shown(&h).as_str()), (100, "100"));
+        spin_type(&mut h, "-");
+        assert_eq!((h.state().0, spin_shown(&h).as_str()), (100, "100"));
+        let mut h = int_spin(-300..=-10, -50);
+        h.run();
+        spin_type(&mut h, "-1000");
+        assert_eq!((h.state().0, spin_shown(&h).as_str()), (-100, "-100"));
+    }
+
+    /// Text short of the range on the side of zero is Intermediate
+    /// (qspinbox.cpp:1134-1138): shown but not the value, and focus-out
+    /// keeps the value and shows it (`interpret`,
+    /// qabstractspinbox.cpp:1142-1155, 1859-1866).
+    #[test]
+    fn typed_text_short_of_the_range_waits_for_focus_out() {
+        use egui_kittest::kittest::Queryable;
+        for (range, start, typed) in [(10..=300, 50, "5"), (-300..=-10, -50, "-5")] {
+            let mut h = int_spin(range, start);
+            h.run();
+            spin_type(&mut h, typed);
+            assert_eq!((h.state().0, spin_shown(&h).as_str()), (start, typed));
+            h.get_by_label("Elsewhere").click();
+            h.run();
+            assert_eq!((h.state().0, spin_shown(&h)), (start, start.to_string()));
+        }
+    }
+
+    /// Enter interprets the text as focus-out does and keeps the focus
+    /// (qabstractspinbox.cpp:1015-1024): Intermediate text gives way to the
+    /// value kept, and Acceptable text with group separators
+    /// (qspinbox.cpp:1109-1117) to the value's own text.
+    #[test]
+    fn enter_interprets_the_text_and_keeps_the_focus() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = int_spin(10..=3000, 50);
+        h.run();
+        spin_type(&mut h, "5");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!((h.state().0, spin_shown(&h).as_str()), (50, "50"));
+        assert!(
+            h.get_by_role(egui::accesskit::Role::SpinButton)
+                .is_focused()
+        );
+        spin_type(&mut h, "1,000");
+        assert_eq!((h.state().0, spin_shown(&h).as_str()), (1000, "1,000"));
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!((h.state().0, spin_shown(&h).as_str()), (1000, "1000"));
+    }
+
+    /// A range of one value takes no other text, not even an empty field
+    /// (qspinbox.cpp:1097-1101, 1132-1133).
+    #[test]
+    fn a_one_value_range_takes_no_other_text() {
+        let mut h = int_spin(5..=5, 5);
+        h.run();
+        spin_type(&mut h, "6");
+        assert_eq!((h.state().0, spin_shown(&h).as_str()), (5, "5"));
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run();
+        h.key_press(egui::Key::Backspace);
+        h.run();
+        assert_eq!((h.state().0, spin_shown(&h).as_str()), (5, "5"));
+    }
+
+    /// A `QDoubleSpinBox` rounds its range and the value set to its
+    /// decimals (qspinbox.cpp:665, 866, 1218-1221): an `f32` box over
+    /// 0.1..=20 takes `0.10` and steps no lower, and its caller holds the
+    /// value as `f32`.
+    #[test]
+    fn a_double_spin_box_rounds_its_range_and_value_to_its_decimals() {
+        use egui::Key;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(200.0, 80.0))
+            .build_ui_state(
+                |ui, value: &mut f32| {
+                    let spec = SpinSpec {
+                        range: 0.1f32..=20.0,
+                        decimals: Some(2),
+                        step: |v: f32, up| if up { v + 1.0 } else { v - 1.0 },
+                        caption: ui.label("Value:").id,
+                        tooltip: "",
+                        up_label: "up",
+                        down_label: "down",
+                    };
+                    spin_box_by(ui, value, &spec);
+                },
+                0.123,
+            );
+        h.run();
+        assert_eq!((*h.state(), spin_shown(&h).as_str()), (0.12, "0.12"));
+        spin_type(&mut h, "0.10");
+        assert_eq!((*h.state(), spin_shown(&h).as_str()), (0.1, "0.10"));
+        h.key_press(Key::ArrowDown);
+        h.run();
+        assert_eq!((*h.state(), spin_shown(&h).as_str()), (0.1, "0.10"));
+        h.key_press(Key::ArrowUp);
+        h.run();
+        assert_eq!((*h.state(), spin_shown(&h).as_str()), (1.1, "1.10"));
     }
 
     /// The focused box steps on Up, Down, Page Up and Page Down, ten steps
