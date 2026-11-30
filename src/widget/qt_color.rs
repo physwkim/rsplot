@@ -21,14 +21,7 @@ pub fn div_257(x: i32) -> i32 {
     ((x + 128) - ((x + 128) >> 8)) >> 8
 }
 
-/// `qRound(float)`.
-fn q_round(x: f32) -> i32 {
-    if x >= 0.0 {
-        (x + 0.5) as i32
-    } else {
-        (x - 0.5) as i32
-    }
-}
+use crate::widget::qt_font_metrics::q_round;
 
 pub fn rgb16(c: Color32) -> [i32; 3] {
     [c.r(), c.g(), c.b()].map(|v| i32::from(v) * 257)
@@ -50,7 +43,7 @@ fn to_hsv(c: [i32; 3]) -> Hsv {
         };
     }
     let chroma = (max - min) as f32;
-    let sat = q_round(chroma / max as f32 * 65535.0);
+    let sat = q_round(chroma / max as f32 * 65535.0) as i32;
     let mut hue = if max == r {
         let h = (g - b) as f32 / chroma;
         if h < 0.0 { h + 6.0 } else { h }
@@ -61,7 +54,7 @@ fn to_hsv(c: [i32; 3]) -> Hsv {
     };
     hue *= 6000.0;
     Hsv {
-        hue: q_round(hue),
+        hue: q_round(hue) as i32,
         sat,
         val: max,
     }
@@ -81,7 +74,7 @@ fn to_rgb16(c: Hsv) -> [i32; 3] {
     let i = h as i32;
     let f = h - i as f32;
     let p = v * (1.0 - s);
-    let r = |x: f32| q_round(x * 65535.0);
+    let r = |x: f32| q_round(x * 65535.0) as i32;
     if i & 1 == 1 {
         let q = v * (1.0 - s * f);
         match i {
@@ -347,7 +340,7 @@ fn hsl8_to_rgb16(hue: i32, sat: i32, lightness: i32) -> [i32; 3] {
         } else {
             low
         };
-        let v = q_round(v * 65535.0);
+        let v = q_round(v * 65535.0) as i32;
         if v == 1 { 0 } else { v }
     })
 }

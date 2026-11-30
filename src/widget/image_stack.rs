@@ -983,7 +983,7 @@ fn qt_centred<R>(
 pub(crate) fn row_caption(ui: &mut egui::Ui, row: f32, text: &str) {
     let font = qt_body(ui);
     let width = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text);
-    let top = ((row - font_height(ui)) / 2.0).floor()
+    let top = caption_top(row, font_height(ui))
         + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, row), egui::Sense::hover());
     let enabled = ui.is_enabled();
@@ -992,6 +992,12 @@ pub(crate) fn row_caption(ui: &mut egui::Ui, row: f32, text: &str) {
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     ui.painter()
         .galley(rect.min + egui::vec2(0.0, top), galley, color);
+}
+
+/// A `QLabel`'s text line in a row `row` tall: `drawItemText` rounds the
+/// half-line offset (qpainter.cpp:7424).
+fn caption_top(row: f32, line: f32) -> f32 {
+    crate::widget::qt_font_metrics::drawn_text_offset(row, line)
 }
 
 /// `fontMetrics().height()`: the unit Qt derives the browser's sizes from
@@ -3248,5 +3254,12 @@ mod tests {
             assert_eq!(rows, (top..top + 5).collect(), "{arrow:?}");
         }
         assert!(odd > 0);
+    }
+
+    #[test]
+    fn a_caption_in_a_22_px_row_sits_3_px_down_for_a_17_px_line() {
+        // (22 - 17) / 2 = 2.5: `drawItemText` rounds it up, the floor was 2.
+        assert_eq!(caption_top(22.0, 17.0), 3.0);
+        assert_eq!(caption_top(22.0, 18.0), 2.0);
     }
 }
