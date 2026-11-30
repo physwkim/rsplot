@@ -1949,8 +1949,8 @@ fn framed_group_box<R>(
 
 /// The title of a checkable [`group_box`]: a press on its `indicator` or
 /// `label` released on either toggles `checked`, the indicator sunken while
-/// the press is held over them (qgroupbox.cpp:668-728), as does Space while it
-/// has focus.
+/// the press is held over them (qgroupbox.cpp:668-728); with focus, Space
+/// presses it and its release toggles (qgroupbox.cpp:330-346).
 fn group_box_check_title(
     ui: &mut Ui,
     indicator: Rect,
@@ -1969,11 +1969,30 @@ fn group_box_check_title(
         ui.data_mut(|d| d.insert_temp(id, on_title));
     }
     let pressed_on_title = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    // `shouldHandleKeyEvent`: Space without auto-repeat, only while focused.
+    let space_id = id.with("space");
+    let focused = response.has_focus();
+    let (space_pressed, space_released, enter) = ui.input(|i| {
+        let space = |down: bool| {
+            i.events.iter().any(|e| {
+                matches!(e, egui::Event::Key { key: egui::Key::Space, pressed, repeat: false, .. }
+                    if *pressed == down)
+            })
+        };
+        (space(true), space(false), i.key_pressed(egui::Key::Enter))
+    });
+    let space_held =
+        focused && (space_pressed || ui.data(|d| d.get_temp::<bool>(space_id)).unwrap_or(false));
     let toggle = if response.clicked_by(egui::PointerButton::Primary) {
         pressed_on_title && pointer.is_some_and(hit)
+    } else if focused && (space_released || enter || ui.input(|i| i.key_pressed(egui::Key::Space)))
+    {
+        space_held && space_released
     } else {
-        crate::widget::icons::clicked_without_enter(ui, &response)
+        // An accessibility click.
+        response.clicked()
     };
+    ui.data_mut(|d| d.insert_temp(space_id, space_held && !space_released));
     if toggle {
         *checked = !*checked;
         response.mark_changed();
@@ -1981,8 +2000,10 @@ fn group_box_check_title(
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *checked, title)
     });
-    let sunken =
-        response.is_pointer_button_down_on() && pressed_on_title && pointer.is_some_and(hit);
+    // `d->hover || d->overCheckBox`: a held Space sinks it only under the pointer.
+    let sunken = (response.is_pointer_button_down_on() && pressed_on_title
+        || space_held && !space_released)
+        && pointer.is_some_and(hit);
     fusion_check_indicator(ui, indicator, *checked, sunken);
     response
 }
@@ -3732,5 +3753,45 @@ mod tests {
         assert_eq!(click(CHECK_INDICATOR + 12.0), (false, 1), "the label");
         assert_eq!(click(CHECK_INDICATOR / 2.0), (true, 2), "the indicator");
         assert_eq!(click(CHECK_INDICATOR + 2.0), (true, 2), "the gap");
+    }
+
+    /// With focus, Space presses the title and its release toggles the box;
+    /// a release without the press, an auto-repeat or Enter does not
+    /// (qgroupbox.cpp:330-346, 733-744).
+    #[test]
+    fn space_toggles_the_group_box_on_release() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = checkable_harness(true);
+        h.run();
+        h.get_by_label("Title").focus();
+        h.run();
+        h.key_down(egui::Key::Space);
+        h.run();
+        assert_eq!(*h.state(), (true, 0), "held");
+        h.event(egui::Event::Key {
+            key: egui::Key::Space,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+            repeat: true,
+            physical_key: None,
+        });
+        h.run();
+        assert_eq!(*h.state(), (true, 0), "auto-repeat");
+        h.key_up(egui::Key::Space);
+        h.run();
+        assert_eq!(*h.state(), (false, 1), "released");
+        h.key_up(egui::Key::Space);
+        h.run();
+        assert_eq!(*h.state(), (false, 1), "a release alone");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(*h.state(), (false, 1), "Enter");
+        h.key_press(egui::Key::Space);
+        h.run();
+        assert_eq!(
+            *h.state(),
+            (true, 2),
+            "a press and its release in one frame"
+        );
     }
 }
