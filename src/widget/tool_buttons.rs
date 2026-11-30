@@ -339,7 +339,11 @@ impl SymbolToolButton {
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<SymbolToolChange> {
         let face = icons::popup_icon_button(ui, "plot-symbols", false, true, Self::TOOLTIP);
         let mut change = None;
-        egui::Popup::menu(&face).show(|ui| change = self.menu_ui(ui));
+        // A `QMenu` closes on a triggered action, not on a click in its
+        // slider widget action.
+        egui::Popup::menu(&face)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| change = self.menu_ui(ui));
         change
     }
 
@@ -1188,6 +1192,22 @@ mod tests {
             h.query_by_label(AspectToolButton::state_tooltip(true))
                 .is_none()
         );
+    }
+
+    /// A `QMenu` stays open for a click on its widget action.
+    #[test]
+    fn the_symbol_menu_stays_open_for_a_slider_click() {
+        use egui_kittest::kittest::Queryable;
+        let mut b = SymbolToolButton::new();
+        let mut h = open_menu(SymbolToolButton::TOOLTIP, move |ui| {
+            b.ui(ui);
+        });
+        h.get_by_role(egui::accesskit::Role::Slider).click();
+        h.run();
+        assert!(h.query_by_role(egui::accesskit::Role::Slider).is_some());
+        h.get_by_label(Symbol::menu_name(Symbol::MENU[0])).click();
+        h.run();
+        assert!(h.query_by_role(egui::accesskit::Role::Slider).is_none());
     }
 
     /// silx adds a bare `QSlider` to the menu (PlotToolButtons.py:565-572).
