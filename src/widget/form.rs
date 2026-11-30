@@ -2238,7 +2238,7 @@ pub(crate) fn tab_widget<R>(
             }
         } else {
             let wide = rect.max.x + overlap;
-            let (top, shown) = (rect.top() + 2.0, rect.bottom() - 2.0);
+            let (top, shown) = (rect.top() + 2.0, qt_rect(rect).bottom() - 2.0);
             let fill = Rect::from_x_y_ranges(rect.left() + 1.0..=wide - 1.0, top + 1.0..=shown);
             painter.add(tab_fill(qt_rect(rect), fill, bg, false));
             // The outline and the line inside it stop where the tab is cut.
@@ -2785,6 +2785,27 @@ mod tests {
                 .expect("tab text")
         };
         assert_eq!(y("Options") - y("Copies"), 1.0);
+    }
+
+    /// An unselected tab's clip is `rect.adjusted(-1, -1, 1, -3)` under the
+    /// 0.5 translate (qfusionstyle.cpp:1650-1651): fill rows run 3..=height-3
+    /// of Qt's rect, whose height is one more than the laid-out tab's.
+    #[test]
+    fn an_unselected_tab_is_filled_down_to_qts_third_row_from_the_bottom() {
+        let (mut h, rects) = tabs_harness(0);
+        h.run();
+        let tab = rects.borrow()[1];
+        let rows = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Mesh(m) if m.vertices.len() / 4 > 10 => Some(m.vertices.len() / 4),
+                _ => None,
+            })
+            .expect("tab fill");
+        let qt_height = tab.height() as usize + 1;
+        assert_eq!(rows, qt_height - 2 - 3);
     }
 
     #[test]
