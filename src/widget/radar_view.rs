@@ -585,7 +585,7 @@ impl RadarView {
 
         // silx moves the visible rect as a movable graphics item: only a press
         // on it grabs it, and it follows the pointer from the grabbed point.
-        if response.drag_started() {
+        if response.drag_started_by(egui::PointerButton::Primary) {
             let on_viewport = ui.input(|i| i.pointer.press_origin()).filter(|&p| {
                 point_in_rect(self.mapping(rect).data_rect_to_widget(&self.viewport), p)
             });
@@ -594,7 +594,7 @@ impl RadarView {
                 (x - self.viewport.left, y - self.viewport.top)
             });
         }
-        if !response.dragged() {
+        if !response.dragged_by(egui::PointerButton::Primary) {
             self.grab = None;
         }
         if let (Some((gx, gy)), Some(pointer)) = (self.grab, response.interact_pointer_pos()) {
@@ -1241,6 +1241,65 @@ mod tests {
         assert_eq!(frame(None), egui::CursorIcon::Grab);
         frame(Some(outside));
         assert_eq!(frame(None), egui::CursorIcon::Default);
+    }
+
+    /// A pointer position in data coordinates, with a button going down or up.
+    type RadarInput = Option<((f64, f64), Option<(egui::PointerButton, bool)>)>;
+    /// The cursor and the dragged limits of one frame.
+    type RadarFrame = (egui::CursorIcon, Option<(f64, f64, f64, f64)>);
+
+    /// A 200x200 radar over data `0..100` x `0..height` with the visible rect at
+    /// `0..side` square, run headless: each call is one frame.
+    fn headless_radar(height: f64, side: f64) -> impl FnMut(RadarInput) -> RadarFrame {
+        use crate::test_util::HeadlessRun;
+        let mut view = RadarView::default();
+        view.set_data_bounds(0.0, 100.0, 0.0, height);
+        view.set_viewport(DataRect::new(0.0, 0.0, side, side));
+        let ctx = egui::Context::default();
+        let mut run = move |events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut dragged = None;
+            let cursor = ctx
+                .run_headless(raw, |ui| {
+                    dragged = view.ui(ui, vec2(200.0, 200.0)).dragged_limits;
+                })
+                .platform_output
+                .cursor_icon;
+            (cursor, dragged, view.mapping(view.rect()))
+        };
+        let mut mapping = run(Vec::new()).2;
+        move |input| {
+            let events = input.map_or_else(Vec::new, |((x, y), button)| {
+                let pos = mapping.data_to_widget(x, y);
+                let mut events = vec![egui::Event::PointerMoved(pos)];
+                events.extend(button.map(|(button, pressed)| egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: Default::default(),
+                }));
+                events
+            });
+            let (cursor, dragged, next) = run(events);
+            mapping = next;
+            (cursor, dragged)
+        }
+    }
+
+    /// A movable `QGraphicsItem` moves with the left button only.
+    #[test]
+    fn only_the_primary_button_drags_the_visible_rect() {
+        use egui::PointerButton::{Middle, Primary, Secondary};
+        for (button, moves) in [(Primary, true), (Secondary, false), (Middle, false)] {
+            let mut frame = headless_radar(100.0, 50.0);
+            frame(Some(((10.0, 10.0), None)));
+            frame(Some(((10.0, 10.0), Some((button, true)))));
+            let dragged = frame(Some(((40.0, 10.0), None))).1;
+            assert_eq!(dragged.is_some(), moves, "{button:?}");
+        }
     }
 
     /// silx `_TOOLTIP`.
