@@ -112,14 +112,12 @@ pub struct SyncAxes {
     pub sync_zoom: bool,
     /// Leave hidden plots out of the synchronization (silx
     /// `filterHiddenPlots`); a plot shown again is re-synchronized from the
-    /// last reference plot. Default `false`.
+    /// plot its axis was last changed on. Default `false`.
     pub filter_hidden_plots: bool,
     /// Explicit members (silx's `axes` list, any mix of plots and axis kinds);
     /// `None` links all plots' X and/or Y per [`Self::sync_x`]/[`Self::sync_y`].
     axes: Option<Vec<AxisRef>>,
     synchronizing: bool,
-    prev_visible: Vec<bool>,
-    last_main: Option<usize>,
     /// Last-seen state per group (see [`Self::groups`]).
     state: Vec<GroupState>,
 }
@@ -136,8 +134,6 @@ impl Default for SyncAxes {
             sync_zoom: false,
             filter_hidden_plots: false,
             axes: None,
-            prev_visible: Vec::new(),
-            last_main: None,
             synchronizing: true,
             state: Vec::new(),
         }
@@ -275,7 +271,6 @@ impl SyncAxes {
     /// re-initializes from the first plot. Call this when replacing plots by
     /// others of the same ids.
     pub fn reset(&mut self) {
-        self.prev_visible.clear();
         self.state.clear();
     }
 
@@ -346,22 +341,6 @@ impl SyncAxes {
             return Ok(());
         }
 
-        // silx `__axisVisibilityChanged`: a plot that becomes visible is
-        // brought back in line with the last reference plot.
-        let visible: Vec<bool> = plots.iter().map(|p| p.visible).collect();
-        let shown = self.filter_hidden_plots
-            && main.is_none()
-            && self.prev_visible.len() == visible.len()
-            && visible
-                .iter()
-                .zip(&self.prev_visible)
-                .any(|(&now, &before)| now && !before);
-        self.prev_visible = visible;
-        let main = if shown {
-            Some(self.last_main.unwrap_or(0).min(plots.len() - 1))
-        } else {
-            main
-        };
         // silx `__axesToUpdate`: hidden plots are neither updated nor used as
         // the source.
         let live: Vec<bool> = plots
@@ -385,16 +364,27 @@ impl SyncAxes {
         // All taken before any write: what one group does to a plot (its
         // aspect ratio, say) is not a change to propagate in another.
         let before: Vec<_> = groups.iter().map(|g| observe(plots, g)).collect();
-        let mut source = None;
-        for ((members, state), now) in groups.iter().zip(&self.state).zip(&before) {
-            let seen = state.recall(&keys(plots, members));
+        for ((members, state), now) in groups.iter().zip(&mut self.state).zip(&before) {
+            let keys = keys(plots, members);
+            let seen = state.recall(&keys);
             let frame = (now.as_slice(), seen.as_slice());
             // A forced source counts only inside a group it belongs to.
-            let main = main
-                .and_then(|m| members.iter().position(|r| r.plot == m))
-                // silx `addAxis`: a new member is brought in line with the
-                // first.
-                .or_else(|| seen.iter().any(Option::is_none).then_some(0));
+            let main =
+                main.and_then(|m| members.iter().position(|r| r.plot == m))
+                    // silx `addAxis`: a new member is brought in line with the
+                    // first.
+                    .or_else(|| seen.iter().any(Option::is_none).then_some(0))
+                    // silx `__axisVisibilityChanged`: a plot that becomes visible
+                    // is brought back in line with the last reference one.
+                    .or_else(|| {
+                        let shown = now.iter().zip(&seen).any(|(now, seen)| {
+                            now.visible && seen.is_some_and(|seen| !seen.visible)
+                        });
+                        (self.filter_hidden_plots && shown).then(|| {
+                            let last = keys.iter().position(|&key| Some(key) == state.last_main);
+                            last.unwrap_or(0)
+                        })
+                    });
             let mut found = None;
             if self.sync_center {
                 let zoom = self.sync_zoom;
@@ -436,7 +426,9 @@ impl SyncAxes {
                 )
                 .or(found);
             }
-            source = found.map(|k| members[k].plot).or(source);
+            if let Some(k) = main.or(found) {
+                state.last_main = Some(keys[k]);
+            }
         }
         // Read back after every write, so that what a follower made of a value
         // stays its own.
@@ -445,11 +437,6 @@ impl SyncAxes {
                 .into_iter()
                 .zip(observe(plots, members))
                 .collect();
-        }
-        // silx `__lastMainAxis`: the plot a change came from, kept so a plot
-        // shown later can be re-synchronized from it.
-        if let Some(m) = main.or(source) {
-            self.last_main = Some(m);
         }
         Ok(())
     }
@@ -502,6 +489,7 @@ impl<'a> SyncPlot<'a> {
             limits: self.limits(axis),
             scale: self.scale(axis),
             inverted: self.inverted(axis),
+            visible: self.visible,
         }
     }
 
@@ -563,6 +551,7 @@ struct AxisState {
     limits: (f64, f64),
     scale: Scale,
     inverted: bool,
+    visible: bool,
 }
 
 /// What tells a member apart between calls: the plot's id, not its index,
@@ -575,6 +564,9 @@ type MemberKey = (PlotId, SyncAxis);
 #[derive(Clone, Debug, Default)]
 struct GroupState {
     seen: Vec<(MemberKey, AxisState)>,
+    /// silx `__lastMainAxis`: the member the last change came from, from which
+    /// a plot shown later is re-synchronized.
+    last_main: Option<MemberKey>,
 }
 
 impl GroupState {
@@ -1159,6 +1151,32 @@ mod tests {
             SyncAxes::new().add_axis(x(0)),
             Err(SyncAxesError::NoAxisList)
         );
+    }
+
+    // silx builds one `SyncAxes` per axis kind, each with its own
+    // `__lastMainAxis`.
+    #[test]
+    fn a_plot_shown_again_catches_up_with_each_groups_last_changed_plot() {
+        let mut sync = SyncAxes::new().with_filter_hidden_plots(true);
+        let mut a = plot_with_id(1);
+        let mut b = plot_with_id(2);
+        let mut c = plot_with_id(3);
+        b.x_constraints.max_pos = Some(10.0);
+        let frame = |sync: &mut SyncAxes, a: &mut Plot, b: &mut Plot, c: &mut Plot, shown| {
+            sync.sync_with(&mut [
+                SyncPlot::new(a),
+                SyncPlot::new(b),
+                SyncPlot::new(c).with_visible(shown),
+            ])
+            .unwrap();
+        };
+        frame(&mut sync, &mut a, &mut b, &mut c, true);
+        a.limits = (8.0, 12.0, 0.0, 1.0);
+        frame(&mut sync, &mut a, &mut b, &mut c, false);
+        b.limits = (6.0, 10.0, 2.0, 3.0);
+        frame(&mut sync, &mut a, &mut b, &mut c, false);
+        frame(&mut sync, &mut a, &mut b, &mut c, true);
+        assert_eq!(c.limits, (8.0, 12.0, 2.0, 3.0));
     }
 
     // silx `__axesToUpdate` filters only the plots to update: a hidden plot
