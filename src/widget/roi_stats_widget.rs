@@ -93,7 +93,15 @@ impl Default for RoiStatsWidget {
 /// The rows a feed must recompute ([`RoiStatsWidget::take_refresh`]).
 pub(crate) struct Dirty {
     all: bool,
+    /// Couples without a row yet.
+    added: bool,
     items: Vec<ItemHandle>,
+}
+
+/// Keep the elements whose index is not marked `false`.
+fn retain_at<T>(list: &mut Vec<T>, kept: &[bool]) {
+    let mut kept = kept.iter();
+    list.retain(|_| kept.next() != Some(&false));
 }
 
 impl Dirty {
@@ -102,7 +110,7 @@ impl Dirty {
     }
 
     pub(crate) fn any(&self) -> bool {
-        self.all || !self.items.is_empty()
+        self.all || self.added || !self.items.is_empty()
     }
 }
 
@@ -271,8 +279,8 @@ impl RoiStatsWidget {
         self.update_mode
     }
 
-    /// In [`UpdateMode::Manual`] the rows follow ROI changes and explicit
-    /// [`Self::request_update`] calls, not item data changes (silx
+    /// In [`UpdateMode::Manual`] the rows follow changes of their ROIs and
+    /// explicit [`Self::request_update`] calls, not item data changes (silx
     /// `_updateAllStats`, `_plotItemChanged`).
     pub fn set_update_mode(&mut self, mode: UpdateMode) {
         self.update_mode = mode;
@@ -294,17 +302,26 @@ impl RoiStatsWidget {
 
     /// Which rows the next feed must recompute, given the ROIs and the item
     /// data revisions as they are now (silx `_updateAllStats`,
-    /// `_plotItemChanged`); consumes a pending request. A request, a moved ROI
-    /// or a changed list of couples recomputes every row; a data change
-    /// recomputes the changed item's rows, in [`UpdateMode::Auto`] only.
+    /// `_plotItemChanged`, `_addItem`); consumes a pending request. A request,
+    /// or a change of a ROI a row uses, recomputes every row; a data change
+    /// recomputes the changed item's rows, in [`UpdateMode::Auto`] only. A new
+    /// couple has no row yet, so it is computed in either mode.
     pub(crate) fn take_refresh(
         &mut self,
         rois: Vec<(String, Roi)>,
         revisions: Vec<(ItemHandle, u64)>,
     ) -> Dirty {
-        let moved = std::mem::replace(&mut self.roi_snapshot, rois) != self.roi_snapshot;
+        let old_rois = std::mem::replace(&mut self.roi_snapshot, rois);
+        let moved = self.computed_pairs.iter().any(|pair| {
+            let of = |rois: &[(String, Roi)]| {
+                rois.iter()
+                    .find(|(label, _)| *label == pair.roi)
+                    .map(|(_, roi)| roi.clone())
+            };
+            of(&old_rois) != of(&self.roi_snapshot)
+        });
         let requested = std::mem::take(&mut self.refresh_requested);
-        let regrouped = self.computed_pairs != self.pairs;
+        let added = self.pairs.len() > self.computed_pairs.len();
         self.computed_pairs.clone_from(&self.pairs);
         let old = std::mem::replace(&mut self.item_revisions, revisions);
         let changed: Vec<ItemHandle> = self
@@ -314,7 +331,8 @@ impl RoiStatsWidget {
             .map(|(item, _)| *item)
             .collect();
         Dirty {
-            all: requested || moved || regrouped,
+            all: requested || moved,
+            added,
             items: if self.update_mode == UpdateMode::Auto {
                 changed
             } else {
@@ -329,18 +347,22 @@ impl RoiStatsWidget {
         let Some(i) = self.selected.filter(|&i| i < self.pairs.len()) else {
             return false;
         };
-        self.pairs.remove(i);
-        if i < self.computed_pairs.len() {
-            self.computed_pairs.remove(i);
-        }
-        self.rows.remove(i.min(self.rows.len().saturating_sub(1)));
-        self.selected = None;
+        let mut index = 0..;
+        self.retain_pairs(|_| index.next() != Some(i));
         true
     }
 
-    /// Drop the couples `keep` rejects.
+    /// Drop the couples `keep` rejects, and their rows. The only removal, so
+    /// `computed_pairs` and the rows stay a prefix of `pairs`.
     pub(crate) fn retain_pairs(&mut self, keep: impl FnMut(&RoiStatsPair) -> bool) {
-        self.pairs.retain(keep);
+        let kept: Vec<bool> = self.pairs.iter().map(keep).collect();
+        retain_at(&mut self.pairs, &kept);
+        retain_at(&mut self.computed_pairs, &kept);
+        retain_at(&mut self.rows, &kept);
+        self.selected = self.selected.and_then(|s| match kept.get(s) {
+            Some(false) => None,
+            _ => Some(s - kept.iter().take(s).filter(|k| !**k).count()),
+        });
     }
 
     /// The stat columns, in display order.
@@ -916,6 +938,57 @@ mod tests {
         ]);
         w.sort_by_column(3);
         assert_eq!(w.display_order(), [2, 0, 1], "9, 10, --");
+    }
+
+    #[test]
+    fn a_feed_recomputes_only_what_silx_does() {
+        use crate::{CurveData, PlotWidget};
+        use egui::Color32;
+        use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
+
+        let rs = create_render_state(default_wgpu_setup(), Default::default());
+        crate::install(&rs);
+        let mut p = PlotWidget::new(&rs, 0);
+        let x = [0.0, 1.0, 2.0];
+        let a = p.add_curve(&x, &[1.0; 3], Color32::RED);
+        let b = p.add_curve(&x, &[2.0; 3], Color32::RED);
+        let used = p.add_roi(Roi::VRange { x: (0.0, 2.0) });
+        let unused = p.add_roi(Roi::VRange { x: (0.0, 2.0) });
+        let mut w = RoiStatsWidget::new();
+        w.set_stats(vec![RoiStat::Sum]);
+        w.set_update_mode(UpdateMode::Manual);
+        let sums = |p: &PlotWidget, w: &mut RoiStatsWidget| {
+            p.feed_roi_stats(w);
+            (0..w.rows().len())
+                .map(|i| w.row_texts(i).swap_remove(3))
+                .collect::<Vec<_>>()
+        };
+        assert!(p.add_roi_stats_item(&mut w, a, used));
+        assert_eq!(sums(&p, &mut w), ["3.000"]);
+        p.update_curve_data(a, &CurveData::new(x.to_vec(), vec![5.0; 3], Color32::RED));
+
+        // silx `_addItem` computes the new row only (ROIStatsWidget.py:342).
+        assert!(p.add_roi_stats_item(&mut w, b, used));
+        assert_eq!(sums(&p, &mut w), ["3.000", "6.000"]);
+        // It connects to the ROIs of its rows only (`_registerROI`).
+        p.rois_mut()[unused].roi = Roi::VRange { x: (0.0, 1.0) };
+        p.add_roi(Roi::VRange { x: (0.0, 1.0) });
+        assert_eq!(sums(&p, &mut w), ["3.000", "6.000"]);
+        // `_removeItem` and `removeRow` recompute nothing.
+        w.select_row(1);
+        assert!(w.remove_selected_row());
+        assert_eq!(sums(&p, &mut w), ["3.000"]);
+        assert!(p.add_roi_stats_item(&mut w, b, used));
+        assert_eq!(sums(&p, &mut w), ["3.000", "6.000"]);
+        w.select_row(1);
+        assert!(p.remove_roi_stats_item(&mut w, a, "ROI 0"));
+        assert_eq!(w.selected_row(), Some(0), "the selection stays on its row");
+        assert!(p.add_roi_stats_item(&mut w, a, used));
+        assert_eq!(sums(&p, &mut w), ["6.000", "15.000"]);
+        // A change of a row's ROI recomputes every row.
+        p.update_curve_data(b, &CurveData::new(x.to_vec(), vec![1.0; 3], Color32::RED));
+        p.rois_mut()[used].roi = Roi::VRange { x: (0.0, 1.0) };
+        assert_eq!(sums(&p, &mut w), ["2.000", "10.000"]);
     }
 
     #[test]
