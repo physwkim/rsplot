@@ -4203,6 +4203,26 @@ mod tests {
         assert_eq!(h.state().yscaling, 1.0);
     }
 
+    /// Qt's field keeps a text its validator does not accept across a
+    /// focus-out, and silx's `get` reads it (FitConfig.py:376-378): a
+    /// Sensitivity below the bottom is taken as typed.
+    #[test]
+    fn a_search_page_float_keeps_an_unaccepted_text() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = config_dialog_harness("Peak search");
+        type_entry(&mut h, "Sensitivity", "0.5");
+        type_entry(&mut h, "Y Scaling", "-");
+        h.key_press(egui::Key::Tab);
+        h.run();
+        h.run();
+        assert_eq!(entry_text(&h, "Sensitivity"), "0.5");
+        assert_eq!(entry_text(&h, "Y Scaling"), "-");
+        h.get_by_label("OK").click();
+        h.run();
+        assert_eq!(h.state().peak_search.sensitivity, 0.5);
+        assert_eq!(h.state().yscaling, 1.0);
+    }
+
     /// silx "Undo changes" is a `setDefault` too (FitConfig.py:179-180).
     #[test]
     fn undo_changes_resets_the_entry_texts() {
@@ -4242,6 +4262,21 @@ mod tests {
         h.get_by_label("OK").click();
         h.run();
         assert_eq!(h.state().background_config.strip_threshold_factor, 1.25);
+    }
+
+    #[test]
+    fn the_strip_threshold_keeps_an_unaccepted_text() {
+        use egui_kittest::kittest::Queryable;
+        let label = "Strip threshold factor";
+        let mut h = config_dialog_harness("Background");
+        type_entry(&mut h, label, "2e");
+        h.key_press(egui::Key::Tab);
+        h.run();
+        h.run();
+        assert_eq!(entry_text(&h, label), "2e");
+        h.get_by_label("OK").click();
+        h.run();
+        assert_eq!(h.state().background_config.strip_threshold_factor, 1.0);
     }
 
     /// The dialogs' `QSpinBox`es are `QSpinBox::sizeHint` wide.
