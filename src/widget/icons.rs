@@ -1394,8 +1394,16 @@ fn merged_colors(a: Color32, b: Color32, factor: u32) -> Color32 {
 /// `PE_IndicatorCheckBox` (qfusionstyle.cpp:568-629) on the 14 px `rect`
 /// (Qt's 13 px `option->rect.adjusted(0, 0, -1, -1)`, pen on pixel centres).
 /// The box is filled `pressed` while `sunken`, else with the gradient of
-/// :581-586; the tick is drawn when `checked`.
-pub(crate) fn fusion_check_indicator(ui: &Ui, rect: Rect, checked: bool, sunken: bool) {
+/// :581-586; the tick is drawn when `checked`. `focus` is `State_HasFocus`
+/// with `State_KeyboardFocusChange`, which outlines the box in
+/// `highlightedOutline` (:587-588).
+pub(crate) fn fusion_check_indicator(
+    ui: &Ui,
+    rect: Rect,
+    checked: bool,
+    sunken: bool,
+    focus: bool,
+) {
     use crate::widget::qt_color::{Hsv, gradient, rgb16};
     let visuals = ui.visuals();
     let window = visuals.panel_fill;
@@ -1426,17 +1434,21 @@ pub(crate) fn fusion_check_indicator(ui: &Ui, rect: Rect, checked: bool, sunken:
             }
         }
     }
-    // :591-592, with `outline` = window.darker(140) (qfusionstyle_p_p.h:77).
+    // :587-592, with `outline` = window.darker(140) (qfusionstyle_p_p.h:77).
     let outline = Hsv::of(window).darker(140);
-    let outline = if visuals.dark_mode {
-        outline.lighter(240)
+    let outline = if focus {
+        crate::widget::qt_color::highlighted_outline(
+            crate::widget::palette::QtPalette::of(visuals).highlight,
+        )
+    } else if visuals.dark_mode {
+        outline.lighter(240).rgb8()
     } else {
-        outline.lighter(110)
+        outline.lighter(110).rgb8()
     };
     painter.rect_stroke(
         rect,
         0.0,
-        egui::Stroke::new(1.0, rgb(outline.rgb8())),
+        egui::Stroke::new(1.0, rgb(outline)),
         egui::StrokeKind::Inside,
     );
     if checked {
@@ -1495,7 +1507,7 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
             vec2(BOX, BOX),
         );
         let sunken = response.is_pointer_button_down_on() && response.contains_pointer();
-        fusion_check_indicator(ui, indicator, *value, sunken);
+        fusion_check_indicator(ui, indicator, *value, sunken, false);
         let painter = ui.painter();
         let text_top = rect.min.y
             + crate::widget::qt_font_metrics::drawn_text_offset(height, font_height)
@@ -2526,7 +2538,7 @@ mod tests {
                 ui.visuals_mut().extreme_bg_color = Color32::from_gray(255);
                 ui.visuals_mut().override_text_color = Some(Color32::BLACK);
                 let rect = Rect::from_min_size(egui::pos2(10.0, 10.0), vec2(14.0, 14.0));
-                fusion_check_indicator(ui, rect, false, sunken);
+                fusion_check_indicator(ui, rect, false, sunken, false);
             });
             out.textures_delta.clear();
             out.shapes

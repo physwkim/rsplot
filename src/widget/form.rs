@@ -2080,7 +2080,7 @@ fn group_box_check_title(
     if focus {
         fusion_focus_rect(ui, label.expand2(egui::vec2(2.0, 1.0)));
     }
-    fusion_check_indicator(ui, indicator, *checked, sunken, focus);
+    crate::widget::icons::fusion_check_indicator(ui, indicator, *checked, sunken, focus);
     response
 }
 
@@ -2145,83 +2145,6 @@ fn fusion_focus_rect(ui: &Ui, rect: Rect) {
         }
     }
     ui.painter().add(mesh);
-}
-
-/// Fusion's `PE_IndicatorCheckBox` on `rect` (qfusionstyle.cpp:568-627),
-/// which a `QCheckBox`, an item view's check (`PE_IndicatorItemViewItemCheck`)
-/// and a checkable `QGroupBox` draw: a square outlined in the window's
-/// `darker(140)` `lighter(110)` (`lighter(240)` on a dark scheme), Base with
-/// its gradient's darker top line (240 on 255), or Base and WindowText merged
-/// 85:15 while `sunken`, and the check mark's path in Text `darker(120)`.
-/// With `focus` (`State_HasFocus` and `State_KeyboardFocusChange`) the outline
-/// is `highlightedOutline`.
-pub(crate) fn fusion_check_indicator(
-    ui: &Ui,
-    rect: Rect,
-    checked: bool,
-    sunken: bool,
-    focus: bool,
-) {
-    let visuals = ui.visuals();
-    let window = visuals.panel_fill;
-    let base = visuals.extreme_bg_color;
-    let text = visuals.text_color();
-    let outline = if focus {
-        let [r, g, b] = crate::widget::qt_color::highlighted_outline(
-            crate::widget::palette::QtPalette::of(visuals).highlight,
-        );
-        egui::Color32::from_rgb(r, g, b)
-    } else if visuals.dark_mode {
-        crate::widget::icons::scaled(window, 240, 140)
-    } else {
-        crate::widget::icons::scaled(window, 110, 140)
-    };
-    let fill = if sunken {
-        // `mergedColors(base, windowText, 85)`.
-        let merge = |b: u8, t: u8| ((u32::from(b) * 85) / 100 + (u32::from(t) * 15) / 100) as u8;
-        egui::Color32::from_rgb(
-            merge(base.r(), text.r()),
-            merge(base.g(), text.g()),
-            merge(base.b(), text.b()),
-        )
-    } else {
-        base
-    };
-    let painter = ui.painter();
-    painter.rect(
-        rect,
-        0.0,
-        fill,
-        egui::Stroke::new(1.0, outline),
-        egui::StrokeKind::Inside,
-    );
-    if !sunken {
-        painter.rect_filled(
-            Rect::from_min_size(
-                rect.min + egui::vec2(1.0, 1.0),
-                egui::vec2(rect.width() - 2.0, 1.0),
-            ),
-            0.0,
-            crate::widget::icons::scaled(base, 240, 255),
-        );
-    }
-    if checked {
-        // The path at Qt's 13 px rect: padding `1 + 0.13 * 13`, the pen
-        // `0.13 * 13` wide, shifted by the painter's (0.5, 0.5) and
-        // (-0.8, 0.5).
-        let side = rect.width() - 1.0;
-        let pad = 1.0 + side * 0.13;
-        let shift = egui::vec2(-0.3, 1.0);
-        let at = |x: f32, y: f32| rect.min + egui::vec2(x, y) + shift;
-        painter.add(egui::Shape::line(
-            vec![
-                at(pad + side * 0.11, side * 0.47),
-                at(side * 0.5, side - pad),
-                at(side - pad, pad),
-            ],
-            egui::Stroke::new(side * 0.13, crate::widget::icons::scaled(text, 100, 120)),
-        ));
-    }
 }
 
 /// Fusion's `QGroupBox` frame on `SC_GroupBoxFrame` `rect`, in silx's capture
