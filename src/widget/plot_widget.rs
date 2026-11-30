@@ -1904,6 +1904,7 @@ fn apply_interaction(
                             view,
                             edge,
                             cur_data,
+                            ui.input(|i| i.modifiers.shift),
                         ),
                         // Whole-ROI translate: shift by this frame's delta, then
                         // advance the anchor (silx body drag).
@@ -6846,6 +6847,54 @@ mod tests {
         // silx `_normalizeGeometry`: the inner radius becomes 0.
         assert!((weight - 2.0 * radius).abs() < 1e-9, "{radius} {weight}");
         assert!(radius > 2.2, "{radius}");
+    }
+
+    #[test]
+    fn shift_drag_snaps_a_band_end_to_45_degrees() {
+        use crate::core::roi::Roi;
+        // Dragged end, the other one, and where the drag goes.
+        for (grab, other, to) in [
+            ((6.0, 5.0), (3.0, 5.0), (6.0, 6.0)),
+            ((3.0, 5.0), (6.0, 5.0), (3.0, 6.0)),
+        ] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            plot.add_roi(ManagedRoi::new(Roi::Band {
+                begin: (3.0, 5.0),
+                end: (6.0, 5.0),
+                width: 0.5,
+            }));
+            plot.rois[0].editable = true;
+            let screen = egui::vec2(200.0, 200.0);
+            let input = screen_input(screen);
+            let _ = run_mode_frame(&ctx, &mut plot, PlotInteractionMode::Pan, input.clone());
+            let (resp, _) = run_mode_frame(&ctx, &mut plot, PlotInteractionMode::Pan, input);
+            let from = resp.transform.data_to_pixel(grab.0, grab.1);
+            let at = resp.transform.data_to_pixel(to.0, to.1);
+            let mut shift = screen_input(screen);
+            shift
+                .events
+                .push(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+            for raw in [
+                press_at(screen, from),
+                shift,
+                move_to(screen, from.lerp(at, 0.5)),
+                move_to(screen, at),
+                release_at(screen, at),
+            ] {
+                let _ = run_mode_frame(&ctx, &mut plot, PlotInteractionMode::Pan, raw);
+            }
+            let Roi::Band { begin, end, .. } = plot.rois[0].roi else {
+                panic!("not a band");
+            };
+            let moved = if grab.0 > other.0 { end } else { begin };
+            // 18 degrees off the axis snaps to it, keeping the length.
+            let length = f64::hypot(to.0 - other.0, to.1 - other.1);
+            let x = other.0 + length.copysign(to.0 - other.0 + grab.0 - other.0);
+            assert!((moved.1 - 5.0).abs() < 1e-4, "{grab:?}: {moved:?}");
+            assert!((moved.0 - x).abs() < 1e-4, "{grab:?}: {moved:?} {x}");
+        }
     }
 
     #[test]

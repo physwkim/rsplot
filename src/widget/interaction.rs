@@ -1959,6 +1959,16 @@ fn close_polar_arc(roi: &mut Roi, transform: &Transform, edge: RoiEdge) {
     }
 }
 
+/// `point` turned about `fixed` to the nearest multiple of 45°, keeping its
+/// distance (silx `BandROI.__snap`).
+fn snap_to_45_degrees(point: (f64, f64), fixed: (f64, f64)) -> (f64, f64) {
+    let (dx, dy) = (point.0 - fixed.0, point.1 - fixed.1);
+    let step = std::f64::consts::FRAC_PI_4;
+    let (sin, cos) = (step * (dy.atan2(dx) / step).round_ties_even()).sin_cos();
+    let length = dx.hypot(dy);
+    (fixed.0 + length * cos, fixed.1 + length * sin)
+}
+
 /// Apply a handle drag to a managed ROI, mode-gated (silx
 /// `HandleBasedROI.handleDragUpdated` dispatched by `InteractionModeMixIn`): a
 /// ThreePointMode Arc ([`arc_is_three_point`]) reshapes via
@@ -1971,13 +1981,23 @@ fn close_polar_arc(roi: &mut Roi, transform: &Transform, edge: RoiEdge) {
 /// [`Roi::move_edge`], or the Arc translation-mode move). This
 /// is the single owner of "how a grabbed handle edits the shape", so the live
 /// drag path never has to branch on the mode itself.
+/// With `shift` held, a Band end snaps to 45° about the other end.
 pub fn roi_apply_edge_drag(
     managed: &mut ManagedRoi,
     press: Option<ArcControlPoints>,
     transform: &Transform,
     edge: RoiEdge,
     to: (f64, f64),
+    shift: bool,
 ) {
+    let to = match managed.roi {
+        Roi::Band { begin, end, .. } if shift => match edge {
+            RoiEdge::Vertex(0) => snap_to_45_degrees(to, end),
+            RoiEdge::Vertex(1) => snap_to_45_degrees(to, begin),
+            _ => to,
+        },
+        _ => to,
+    };
     if arc_is_three_point(managed) {
         match edge {
             RoiEdge::Vertex(ARC_THREE_POINT_WEIGHT) => {
@@ -4497,6 +4517,7 @@ mod tests {
             &pick_transform(),
             RoiEdge::Vertex(3),
             (6.0, 8.5),
+            false,
         );
         match m.roi {
             Roi::Arc {
@@ -4543,6 +4564,7 @@ mod tests {
             &pick_transform(),
             RoiEdge::Vertex(0),
             (8.0, 6.0),
+            false,
         );
         roi_apply_edge_drag(
             &mut m,
@@ -4550,6 +4572,7 @@ mod tests {
             &pick_transform(),
             RoiEdge::Vertex(0),
             (7.0, 3.0),
+            false,
         );
         // The arc still passes through the mid and end of the press.
         let Roi::Arc { center, radius, .. } = m.roi else {
@@ -4575,7 +4598,7 @@ mod tests {
                 // Polar angles are accumulated, so travel below the center.
                 for step in [(5.0, 3.0), to] {
                     let press = arc_control_points(&managed_arc(mode).roi);
-                    roi_apply_edge_drag(&mut m, press, &t, RoiEdge::Vertex(edge), step);
+                    roi_apply_edge_drag(&mut m, press, &t, RoiEdge::Vertex(edge), step, false);
                 }
                 let Roi::Arc {
                     center,
@@ -4672,7 +4695,14 @@ mod tests {
         let mut tp = managed_arc(RoiInteractionMode::ArcThreePoint);
         let base = tp.roi.clone();
         let press = arc_control_points(&tp.roi);
-        roi_apply_edge_drag(&mut tp, press, &pick_transform(), RoiEdge::Vertex(1), to);
+        roi_apply_edge_drag(
+            &mut tp,
+            press,
+            &pick_transform(),
+            RoiEdge::Vertex(1),
+            to,
+            false,
+        );
         assert_eq!(
             tp.roi,
             arc_three_point_drag(&base, ArcControlPoint::Mid, to),
@@ -4683,7 +4713,14 @@ mod tests {
         // `move_edge` (changes the band thickness, fixed center).
         let mut polar = managed_arc(RoiInteractionMode::ArcPolar);
         let mut expected = polar.roi.clone();
-        roi_apply_edge_drag(&mut polar, None, &pick_transform(), RoiEdge::Vertex(1), to);
+        roi_apply_edge_drag(
+            &mut polar,
+            None,
+            &pick_transform(),
+            RoiEdge::Vertex(1),
+            to,
+            false,
+        );
         expected.move_edge(RoiEdge::Vertex(1), to);
         assert_eq!(polar.roi, expected, "PolarMode edits via move_edge");
 
