@@ -220,14 +220,25 @@ impl RoiManagerWidget {
                                 if ui.color_edit_button_srgba(&mut color).changed() {
                                     r.color = Some(color);
                                 }
-                                // Line width (silx setLineWidth).
-                                ui.add(
-                                    egui::DragValue::new(&mut r.line_width)
-                                        .speed(0.1)
-                                        .range(0.1..=20.0)
-                                        .prefix("w "),
-                                )
-                                .on_hover_text("Line width");
+                                // Line width (silx setLineWidth), edited as
+                                // silx's profile ROI editor edits its own: a
+                                // `W:` label and a spin box (editors.py:62-74),
+                                // here a `QDoubleSpinBox` of Qt's 2 decimals
+                                // and single step 1.
+                                let caption = icons::qt_tool_tip(ui.label("W:"), "Line width");
+                                form::spin_box_by(
+                                    ui,
+                                    &mut r.line_width,
+                                    &form::SpinSpec {
+                                        range: 0.1..=20.0,
+                                        decimals: Some(2),
+                                        step: |v: f32, up| if up { v + 1.0 } else { v - 1.0 },
+                                        caption: caption.id,
+                                        tooltip: "",
+                                        up_label: "Increase value",
+                                        down_label: "Decrease value",
+                                    },
+                                );
                                 // Line style (silx setLineStyle).
                                 icons::fusion_combo(
                                     ui,
@@ -2115,6 +2126,29 @@ mod tests {
         assert!(harness.query_by_label(&coords).is_some());
         // The appearance controls stay next to the table columns.
         assert!(harness.query_all_by_label("fill").count() >= 2);
+        // Each row's line width is a `QDoubleSpinBox` that takes typed text.
+        let width = |h: &egui_kittest::Harness<'_>| {
+            h.query_all_by_role_and_label(egui::accesskit::Role::SpinButton, "W:")
+                .map(|n| n.value().unwrap_or_default())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(width(&harness), ["1.00", "1.00"]);
+        harness
+            .query_all_by_role_and_label(egui::accesskit::Role::SpinButton, "W:")
+            .next()
+            .expect("width")
+            .click();
+        harness.run();
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run();
+        harness
+            .query_all_by_role_and_label(egui::accesskit::Role::SpinButton, "W:")
+            .next()
+            .expect("width")
+            .type_text("3");
+        harness.run();
+        assert_eq!(app.borrow().1.rois()[0].line_width, 3.0);
+        assert_eq!(width(&harness), ["3", "1.00"]);
 
         harness.get_by_label(&other_coords).click();
         harness.run();
