@@ -201,8 +201,8 @@ pub fn auto_range_levels(data_range: (f64, f64)) -> Option<(f64, f64)> {
 
 /// "Auto range" under `norm`. Under log it never picks a level `<= 0`: silx
 /// `LogarithmicNormalization.autoscale_minmax` (math/colormap.py:421-422) takes
-/// the smallest `positive` value, and data without one falls back to
-/// `DEFAULT_RANGE`'s minimum (math/colormap.py:290-297).
+/// the smallest `positive` value, and without one the minimum is
+/// `DEFAULT_RANGE`'s and the maximum no lower (math/colormap.py:290-297).
 fn auto_levels(
     data_range: (f64, f64),
     positive: Option<f64>,
@@ -213,11 +213,17 @@ fn auto_levels(
     }
     let lo = data_range.0.min(data_range.1);
     let hi = data_range.0.max(data_range.1);
-    if hi <= 0.0 {
-        return Some((1.0, 1.0));
+    if lo > 0.0 {
+        return auto_range_levels((lo, hi));
     }
-    let lo = if lo > 0.0 { lo } else { positive?.min(hi) };
-    auto_range_levels((lo, hi))
+    match positive {
+        Some(positive) => auto_range_levels((positive.min(hi), hi)),
+        None => {
+            let (min, max) = (1.0, 10.0);
+            let hi = if hi.is_finite() { hi } else { max };
+            Some((min, hi.max(min)))
+        }
+    }
 }
 
 /// Apply a dragged `handle` to `value` and return the new `(vmin, vmax)` pair
@@ -1190,6 +1196,7 @@ mod tests {
     /// The levels "Auto range" picked from the context menu sets under Log.
     fn log_auto_range(data: &[f64], data_range: (f64, f64)) -> Option<(f64, f64)> {
         use egui_kittest::{Harness, kittest::Queryable};
+        // No samples: a bar given a data range and no histogram.
         let histogram = crate::core::histogram::compute_histogram(data, None, true);
         let mut cm = Colormap::viridis(10.0, 100.0);
         cm.normalization = Normalization::Log;
@@ -1237,6 +1244,22 @@ mod tests {
             log_auto_range(&[-5.0, -1.0], (-5.0, -1.0)),
             Some((1.0, 1.0))
         );
+    }
+
+    /// silx `Normalization.autoscale` falls back bound by bound
+    /// (math/colormap.py:290-297): with no positive minimum known, the minimum
+    /// is `DEFAULT_RANGE`'s and the maximum the data's, no lower than it.
+    #[test]
+    fn auto_range_on_a_log_axis_without_a_positive_minimum_takes_the_default_one() {
+        for (range, levels) in [
+            ((-5.0, 1000.0), (1.0, 1000.0)),
+            ((0.0, 1000.0), (1.0, 1000.0)),
+            ((-5.0, 0.5), (1.0, 1.0)),
+            ((-5.0, 0.0), (1.0, 1.0)),
+        ] {
+            assert_eq!(log_auto_range(&[], range), Some(levels), "{range:?}");
+        }
+        assert_eq!(log_auto_range(&[], (0.5, 1000.0)), Some((0.5, 1000.0)));
     }
 
     #[test]

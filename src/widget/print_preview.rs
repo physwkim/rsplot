@@ -10,15 +10,15 @@
 //! [`PrintPreview::add_plot_image`] (or [`PrintPreview::add_image`] at its own size). Each item can be dragged to reposition and
 //! resized from its bottom-right handle (keep-aspect by default, silx
 //! `_GraphicsResizeRectItem`); a toolbar offers Clear All, Remove,
-//! Zoom +/- (silx `_zoomPlus`/`_zoomMinus`), Save Page, and Setup, which opens
+//! Zoom +/- (silx `_zoomPlus`/`_zoomMinus`), Print, and Setup, which opens
 //! silx's printer dialog for the page and the output file, plus rsplot's
 //! keep-aspect toggle for the selected items.
 //! A click on an item's title or comment edits it there.
 //!
 //! Deviation: silx's final step renders the scene to a `QPrinter` device.
-//! That OS print path is not portable, so the no-dep analogue is **Save Page** —
-//! compose the arranged page ([`compose_page`]) and write it as a PDF or a PNG,
-//! as silx's print-to-file (`setOutputFileName`) path. System-printer submission stays with the separate
+//! That OS print path is not portable, so rsplot's one printer is Qt's "Print to
+//! File (PDF)": "Print" composes the arranged page ([`compose_page`]) and writes
+//! it to the output file as a PDF. System-printer submission stays with the separate
 //! [`crate::widget::print_dialog::PrintDialog`] (silx `PrintAction`).
 
 use std::sync::Arc;
@@ -26,12 +26,14 @@ use std::sync::Arc;
 use egui::util::undoer::Undoer;
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 
-use crate::widget::detached::{DetachedWindow, blocked_by_modal, exec_message_box, show_detached};
+use crate::widget::detached::{
+    DetachedWindow, Modal, blocked_by_modal, exec_message_box, show_detached,
+};
 use crate::widget::icons::{fusion_scroll_area, push_button, push_button_width};
 use crate::widget::print_dialog::{
     PrintGeometry, enter_presses_default, escape_rejects, print_view_box,
 };
-use crate::widget::print_setup::{PageLayout, Paper, PrintSetup, PrinterSetup, is_pdf};
+use crate::widget::print_setup::{PageLayout, Paper, PrintSetup, PrinterSetup};
 use crate::widget::qt_font_metrics::{text_font, text_width};
 
 /// Comment-text alignment under a page item (silx `commentPosition`). An
@@ -1086,8 +1088,10 @@ pub struct PrintPreview {
     view_scale: f32,
     /// The file the page was last saved to (silx `printer.outputFileName()`).
     output_file: Option<std::path::PathBuf>,
+    /// "Print" opened the print dialog, to print once it is accepted.
+    print_after_setup: bool,
     /// The text of the "ERROR" message box, while it is shown.
-    error: Option<String>,
+    error: Option<(String, Modal)>,
     /// Centre the view on the page on the next draw (`fitInView`).
     recentre: bool,
     /// The page point at the viewport's centre
@@ -1273,6 +1277,7 @@ impl PrintPreview {
             hovered_handle: None,
             view_scale: fit_scale(DEFAULT_PAGE),
             output_file: None,
+            print_after_setup: false,
             error: None,
             recentre: true,
             view_centre: Pos2::ZERO,
@@ -1309,9 +1314,8 @@ impl PrintPreview {
     /// page the whole paper (`setFullPage`), whatever the margins.
     fn apply_setup(&mut self, setup: PrinterSetup) {
         self.layout = setup.layout;
-        if setup.output.is_some() {
-            self.output_file = setup.output;
-        }
+        self.layout.set_full_page();
+        self.output_file = Some(setup.output);
         if let Some(keep) = setup.keep_ratio {
             for it in self.items.iter_mut().filter(|it| it.selected) {
                 it.keep_ratio = keep;
@@ -1326,8 +1330,24 @@ impl PrintPreview {
             return;
         };
         self.setup = None;
+        let print = std::mem::take(&mut self.print_after_setup);
         if let Some(setup) = result {
             self.apply_setup(setup);
+            if print {
+                self.print();
+            }
+        }
+    }
+
+    /// silx `_print`: render to the printer's file. "If the printer is not
+    /// setup, do it first."
+    fn print(&mut self) {
+        match self.output_file.clone() {
+            Some(path) => self.save_page_reporting(&path),
+            None => {
+                self.open_setup();
+                self.print_after_setup = true;
+            }
         }
     }
 
@@ -1535,41 +1555,17 @@ impl PrintPreview {
         (page, pw, ph)
     }
 
-    /// Open a native save dialog and write the composed page (the Save Page
-    /// button), offering the file the print dialog named.
-    fn save_page_dialog(&mut self) {
-        let mut formats = [("PNG page", ["png"]), ("PDF page", ["pdf"])];
-        let mut dialog = rfd::FileDialog::new();
-        if let Some(path) = &self.output_file {
-            if is_pdf(path) {
-                formats.reverse();
-            }
-            if let Some(dir) = path.parent() {
-                dialog = dialog.set_directory(dir);
-            }
-            if let Some(name) = path.file_name() {
-                dialog = dialog.set_file_name(name.to_string_lossy());
-            }
-        }
-        for (name, extensions) in formats {
-            dialog = dialog.add_filter(name, &extensions);
-        }
-        if let Some(path) = dialog.save_file() {
-            self.save_page_reporting(&path);
-        }
-    }
-
     /// [`Self::save_page_to`], keeping a failure for the message box silx
     /// `_print` shows.
     fn save_page_reporting(&mut self, path: &std::path::Path) {
         if let Err(e) = self.save_page_to(path) {
-            self.error = Some(format!("Printing problem:\n {e}"));
+            self.error = Some((format!("Printing problem:\n {e}"), Modal::open()));
         }
     }
 
     /// The "ERROR" message box, while there is a failure to show.
     fn error_box_ui(&mut self, ui: &egui::Ui) {
-        let Some(text) = &self.error else {
+        let Some((text, modal)) = &self.error else {
             return;
         };
         let mut open = true;
@@ -1584,25 +1580,18 @@ impl PrintPreview {
                 accepted = ui.button("OK").clicked() || key;
             });
         if let Some(window) = window {
-            exec_message_box(ui.ctx(), &window.response);
+            exec_message_box(ui.ctx(), modal.id(), &window.response);
         }
         if !open || accepted {
             self.error = None;
         }
     }
 
-    /// Write the composed page to `path`, a PDF for a ".pdf" name and else a
-    /// PNG, then hide the preview and mark it
-    /// to be cleared on next use, as silx `_print` does after rendering to the
+    /// Print the composed page to the PDF file `path`, whatever its name, then
+    /// hide the preview and mark it to be cleared on next use, as silx `_print` does after rendering to the
     /// printer.
     pub fn save_page_to(&mut self, path: &std::path::Path) -> std::io::Result<()> {
-        let page = if is_pdf(path) {
-            self.page_pdf()
-        } else {
-            self.take_page_png()
-                .map_err(|e| std::io::Error::other(e.to_string()))?
-        };
-        std::fs::write(path, page)?;
+        std::fs::write(path, self.page_pdf())?;
         self.output_file = Some(path.to_owned());
         self.open = false;
         self.to_be_cleared = true;
@@ -1732,7 +1721,7 @@ impl PrintPreview {
     }
 
     /// silx `_buildToolbar`: `QPushButton`s without spacing, the zoom pair at
-    /// the right edge. "Save…" (Save Page) stands where silx has "Print".
+    /// the right edge.
     fn toolbar_ui(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.x = 0.0;
         let button = |ui: &mut egui::Ui, text| push_button(ui, text, None, false, false);
@@ -1743,11 +1732,11 @@ impl PrintPreview {
         {
             self.set_open(false);
         }
-        if button(ui, "Save…")
-            .on_hover_text("Save the arranged page as PNG or PDF")
+        if button(ui, "Print")
+            .on_hover_text("Print page and close print preview")
             .clicked()
         {
-            self.save_page_dialog();
+            self.print();
         }
         if button(ui, "Clear All")
             .on_hover_text("Remove all items")
@@ -2237,7 +2226,7 @@ mod tests {
     fn the_error_box_text_is_not_selectable() {
         use egui_kittest::kittest::Queryable;
         let mut preview = PrintPreview::new();
-        preview.error = Some("Printing problem".to_owned());
+        preview.error = Some(("Printing problem".to_owned(), Modal::open()));
         let mut h = egui_kittest::Harness::new_ui_state(
             |ui, preview: &mut PrintPreview| preview.error_box_ui(ui),
             preview,
@@ -4330,7 +4319,7 @@ mod tests {
         let right = area.get().width();
         for (label, x) in [
             ("Hide", 0.0),
-            ("Save…", 80.0),
+            ("Print", 80.0),
             ("Clear All", 160.0),
             ("Remove", 240.0),
             ("Setup", 320.0),
@@ -4378,7 +4367,11 @@ mod tests {
         let mut h = setup_harness();
         h.get_by_label("Setup").click();
         h.run();
-        for label in ["Local file", "Write PDF file", "Page size:", "Margins"] {
+        for label in ["Local file", "Write PDF file"] {
+            h.get_by_role_and_label(Role::Label, label);
+        }
+        open_properties(&mut h);
+        for label in ["Page size:", "Margins"] {
             h.get_by_role_and_label(Role::Label, label);
         }
         for margin in ["top margin", "left margin", "right margin", "bottom margin"] {
@@ -4386,36 +4379,40 @@ mod tests {
         }
         h.get_by_label("Landscape").click();
         h.run();
+        h.get_by_label("OK").click();
+        h.run();
         assert_eq!(h.state().page_size(), (793, 1122), "before Print");
         h.get_by_label("Cancel").click();
         h.run();
-        assert!(h.query_by_label("Landscape").is_none());
+        assert!(h.query_by_label("Local file").is_none());
         assert_eq!(h.state().page_size(), (793, 1122));
         assert!(h.query_by_label_contains("File:").is_none());
         // Reopened, the dialog shows the printer as it was.
         h.get_by_label("Setup").click();
         h.run();
-        h.get_by_role_and_label(Role::Button, "Print").click();
+        dialog_print(&h).click();
         h.run();
         assert_eq!(h.state().page_size(), (793, 1122));
     }
 
     #[test]
     fn the_print_dialog_sets_the_page_and_the_output_file() {
-        use egui::accesskit::Role;
         use egui_kittest::kittest::Queryable;
         let mut h = setup_harness();
         h.state_mut().items[0].selected = true;
         h.get_by_label("Setup").click();
         h.run();
+        open_properties(&mut h);
         h.get_by_label("Landscape").click();
+        h.run();
+        h.get_by_label("OK").click();
         h.run();
         h.get_by_label("Keep aspect").click();
         h.run();
-        h.get_by_role_and_label(Role::Button, "Print").click();
+        dialog_print(&h).click();
         h.run();
         assert!(!h.state().items[0].keep_ratio);
-        assert!(h.query_by_label("Landscape").is_none());
+        assert!(h.query_by_label("Local file").is_none());
         assert_eq!(h.state().page_size(), (1122, 793));
         h.get_by_label_contains("print.pdf");
         assert!(h.state().is_open());
@@ -4434,6 +4431,83 @@ mod tests {
         let text = String::from_utf8_lossy(&pdf);
         assert!(text.contains("/MediaBox [0 0 595 842]"));
         assert!(text.contains("/Width 793 /Height 1122"));
+    }
+
+    /// silx `_print` renders to the printer, whose format its choice sets:
+    /// "Print to File (PDF)" writes a PDF under any name, with no file dialog.
+    #[test]
+    fn print_writes_the_printers_file_as_pdf_whatever_its_name() {
+        use egui_kittest::kittest::Queryable;
+        let path = std::env::temp_dir().join(format!("rsplot-print-{}.v2", std::process::id()));
+        let mut h = setup_harness();
+        h.state_mut().output_file = Some(path.clone());
+        h.run();
+        h.get_by_label("Print").click();
+        h.run();
+        let page = std::fs::read(&path).expect("the printed file");
+        std::fs::remove_file(&path).expect("remove it");
+        assert!(page.starts_with(b"%PDF-1.4\n"));
+        assert!(!h.state().is_open());
+    }
+
+    /// silx `_print`: "If the printer is not setup, do it first."
+    #[test]
+    fn print_without_a_printer_sets_it_up_first() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = setup_harness();
+        h.get_by_label("Print").click();
+        h.run();
+        h.get_by_label("Local file");
+        h.get_by_label("Cancel").click();
+        h.run();
+        assert!(h.state().is_open());
+        // Cancelled, a later Setup does not print.
+        h.get_by_label("Setup").click();
+        h.run();
+        dialog_print(&h).click();
+        h.run();
+        assert!(h.state().is_open());
+    }
+
+    fn open_properties(h: &mut egui_kittest::Harness<'static, PrintPreview>) {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_label("Properties").click();
+        h.run();
+    }
+
+    /// silx `setup` calls `setFullPage(True)` on an accepted printer, and
+    /// `QPageSetupWidget::updateWidget` then bounds no margin by the page.
+    #[test]
+    fn an_accepted_setup_leaves_the_margins_unbounded_by_the_page() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let top_max = |h: &mut egui_kittest::Harness<'static, PrintPreview>| {
+            h.get_by_label("Setup").click();
+            h.run();
+            open_properties(h);
+            let spin = h.get_by_role_and_label(Role::SpinButton, "top margin");
+            spin.accesskit_node().max_numeric_value()
+        };
+        let mut h = setup_harness();
+        let path = std::env::temp_dir().join(format!("rsplot-full-{}", std::process::id()));
+        h.state_mut().output_file = Some(path);
+        assert!(top_max(&mut h).is_some_and(|max| max < 1000.0));
+        h.key_press(egui::Key::Escape);
+        h.run();
+        dialog_print(&h).click();
+        h.run();
+        assert_eq!(top_max(&mut h), Some(9999.9999));
+    }
+
+    /// The print dialog's "Print", below the toolbar's.
+    fn dialog_print<'h>(
+        h: &'h egui_kittest::Harness<'static, PrintPreview>,
+    ) -> egui_kittest::Node<'h> {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        h.get_all_by_role_and_label(Role::Button, "Print")
+            .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+            .expect("a Print button")
     }
 
     /// silx `_buildToolbar`: a "Hide" button (tooltip "Hide print preview
@@ -4460,7 +4534,7 @@ mod tests {
         h.run();
         h.key_press(egui::Key::Escape);
         h.run();
-        assert!(h.query_by_label("Landscape").is_none());
+        assert!(h.query_by_label("Local file").is_none());
         assert!(h.state().is_open());
         h.key_press(egui::Key::Escape);
         h.run();
