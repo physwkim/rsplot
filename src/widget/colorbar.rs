@@ -25,6 +25,7 @@
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Vec2, pos2};
 
 use crate::core::colormap::{Colormap, Normalization};
+use crate::core::plot::ColorBarSettings;
 use crate::core::ticklayout::{nice_numbers, number_of_digits};
 
 /// Orientation of the gradient bar (silx `ColorBar` is orientation-agnostic;
@@ -115,6 +116,11 @@ const END_LABEL_HEIGHT: f32 = 11.0 + 6.0;
 /// Margin kept free at both ends of the bar so edge tick labels fit (silx
 /// `ColorScaleBar._TEXT_MARGIN`, shared by `_ColorScale` and `_TickBar`).
 const TEXT_MARGIN: f32 = 5.0;
+/// silx `ColorBarWidget` layout: Fusion's spacing between the scale bar and
+/// the legend, and the width `_VerticalLegend` fixes itself to (the font
+/// height).
+const LEGEND_GAP: f32 = 6.0;
+const LEGEND_WIDTH: f32 = 17.0;
 /// Gradient control points (silx `ColorScaleBar._NB_CONTROL_POINTS`).
 const NB_CONTROL_POINTS: usize = 256;
 /// silx default tick density (`_TickBar.DEFAULT_TICK_DENSITY`): ticks per pixel.
@@ -141,6 +147,29 @@ impl ColorBarWidget {
             colormap: None,
             ..Self::new(Colormap::viridis(0.0, 1.0))
         }
+    }
+
+    /// Apply what a caller set on a plot's side colorbar.
+    pub(crate) fn with_settings(mut self, settings: &ColorBarSettings) -> Self {
+        self.legend.clone_from(&settings.legend);
+        self.min_max_visible = settings.min_max_visible;
+        self.ticks_number = settings.ticks_number;
+        self
+    }
+
+    /// Width of a vertical bar's side column: [`COLORBAR_WIDTH`], plus the
+    /// legend beside it (silx's `ColorBarWidget` grows from 88 to 111 px).
+    pub(crate) fn column_width(&self) -> f32 {
+        if self.legend.is_empty() {
+            COLORBAR_WIDTH
+        } else {
+            COLORBAR_WIDTH + LEGEND_GAP + LEGEND_WIDTH
+        }
+    }
+
+    /// [`Self::column_width`] inside the contents margins.
+    pub(crate) fn contents_width(&self) -> f32 {
+        self.column_width() - 2.0 * COLORBAR_MARGIN
     }
 
     /// Show or hide the min/max end labels (silx `setMinMaxVisible`).
@@ -354,17 +383,16 @@ impl ColorBarWidget {
         // A single line of text rotated to run along the bar: reserve its line
         // height across the cross axis (silx `_VerticalLegend` fixes its width
         // to the font height).
-        let strip = TICK_FONT_SIZE + 6.0;
         match self.orientation {
             ColorBarOrientation::Vertical => {
-                let split = rect.right() - strip;
+                let split = rect.right() - LEGEND_WIDTH;
                 (
-                    Rect::from_min_max(rect.min, pos2(split, rect.bottom())),
+                    Rect::from_min_max(rect.min, pos2(split - LEGEND_GAP, rect.bottom())),
                     Some(Rect::from_min_max(pos2(split, rect.top()), rect.max)),
                 )
             }
             ColorBarOrientation::Horizontal => {
-                let split = rect.bottom() - strip;
+                let split = rect.bottom() - (TICK_FONT_SIZE + 6.0);
                 (
                     Rect::from_min_max(rect.min, pos2(rect.right(), split)),
                     Some(Rect::from_min_max(pos2(rect.left(), split), rect.max)),

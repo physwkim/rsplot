@@ -360,6 +360,22 @@ fn the_autoscale_ignores_non_finite_values() {
     assert_eq!(px[2], [255, 255, 255, 255]);
 }
 
+const SCREEN: egui::Vec2 = egui::vec2(400.0, 300.0);
+/// The status bar is the widget's bottom 26 px.
+const BAR_TOP: f32 = SCREEN.y - 26.0;
+
+fn show_frame(ctx: &egui::Context, v: &mut CompareImages) -> egui::FullOutput {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(input, |ui| {
+        v.show(ui);
+    });
+    out.textures_delta.clear();
+    out
+}
+
 /// silx `CompareImagesStatusBar` draws each field in a sunken `WinPanel`
 /// `QFrame`: a bevel of four edge lines per panel, with no gap between them.
 #[test]
@@ -369,8 +385,7 @@ fn status_bar_fields_sit_in_sunken_panels() {
     let mut v = CompareImages::new(&rs, 0);
     v.set_image1((2, 2), &[1.0, 2.0, 3.0, 4.0]).unwrap();
     let ctx = egui::Context::default();
-    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| v.show_status_bar(ui));
-    out.textures_delta.clear();
+    let out = show_frame(&ctx, &mut v);
     let rects: Vec<(egui::Rect, egui::Color32)> = out
         .shapes
         .iter()
@@ -378,6 +393,7 @@ fn status_bar_fields_sit_in_sunken_panels() {
             egui::epaint::Shape::Rect(r) => Some((r.rect, r.fill)),
             _ => None,
         })
+        .filter(|(r, _)| r.min.y >= BAR_TOP)
         .collect();
     // Qt `QFrame.WinPanel` + `Sunken` on a 239 panel, measured on silx's
     // render: outer top/left 2/3, inner top/left 100/202, inner
@@ -411,13 +427,8 @@ fn status_bar_fields_sit_in_sunken_panels() {
     let all_bottom = rects.iter().map(|(r, _)| r.max.y).fold(f32::MIN, f32::max);
     assert_eq!(all_bottom - all_top, 21.0);
     // `QStatusBar::reformat`: fields 3 px below the bar's top and 2 px from its
-    // left, the bar 26 px tall.
-    assert_eq!((all_left, all_top), (2.0, 3.0));
-    let bar = ctx.run_ui(egui::RawInput::default(), |ui| {
-        v.show_status_bar(ui);
-        assert_eq!(ui.min_rect().height(), 26.0);
-    });
-    drop(bar);
+    // left, the 26 px bar at the widget's bottom.
+    assert_eq!((all_left, all_top), (2.0, BAR_TOP + 3.0));
     let (first, second) = (tops[0], tops[1]);
     let gap = second.min.x - first.max.x;
     assert_eq!(gap, 6.0, "{first:?} {second:?}");
@@ -439,6 +450,23 @@ fn status_bar_shows_rgba_pixels_as_channels() {
             "ImageB: R:1 G:2 B:3 A:4".to_owned()
         )
     );
+}
+
+/// silx `_formatData`: an integer pixel reads `%d`, past what `f32` holds.
+#[test]
+fn status_bar_shows_integer_pixels_whole() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = CompareImages::new(&rs, 0);
+    v.set_image1_int((1, 1), &[16_777_217]).unwrap();
+    v.set_image2_int((1, 1), &[-3]).unwrap();
+    assert_eq!(
+        v.status_bar_texts(Some([0.5, 0.5])),
+        ("ImageA: 16777217".to_owned(), "ImageB: -3".to_owned())
+    );
+    // Setting floats again drops the integers.
+    v.set_image1((1, 1), &[2.0]).unwrap();
+    assert_eq!(v.status_bar_texts(Some([0.5, 0.5])).0, "ImageA: 2.000000");
 }
 
 /// silx `CompareImagesStatusBar` puts `getRawPixelData`'s string (`No image
@@ -497,7 +525,7 @@ fn status_bar_labels_take_their_qt_size_hints() {
     };
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
-    let v = CompareImages::new(&rs, 0);
+    let mut v = CompareImages::new(&rs, 0);
     let ctx = egui::Context::default();
     let mut defs = egui::FontDefinitions::default();
     defs.font_data.insert(
@@ -514,13 +542,8 @@ fn status_bar_labels_take_their_qt_size_hints() {
             s.text_styles.get_mut(&style).unwrap().size = 12.0;
         }
     });
-    let run = |ctx: &egui::Context| {
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| v.show_status_bar(ui));
-        out.textures_delta.clear();
-        out
-    };
-    run(&ctx);
-    let out = run(&ctx);
+    show_frame(&ctx, &mut v);
+    let out = show_frame(&ctx, &mut v);
     let bg = ctx.global_style().visuals.panel_fill;
     let outer = egui::Color32::from_rgb(
         ((u32::from(bg.r()) * 2 + 1) / 3) as u8,
@@ -531,7 +554,9 @@ fn status_bar_labels_take_their_qt_size_hints() {
         .shapes
         .iter()
         .filter_map(|s| match &s.shape {
-            egui::epaint::Shape::Rect(r) if r.fill == outer && r.rect.height() == 1.0 => {
+            egui::epaint::Shape::Rect(r)
+                if r.fill == outer && r.rect.height() == 1.0 && r.rect.min.y >= BAR_TOP =>
+            {
                 Some(r.rect)
             }
             _ => None,
@@ -550,7 +575,7 @@ fn status_bar_labels_take_their_qt_size_hints() {
         .shapes
         .iter()
         .filter_map(|s| match &s.shape {
-            egui::epaint::Shape::Text(t) => {
+            egui::epaint::Shape::Text(t) if t.pos.y >= BAR_TOP => {
                 Some(t.pos.y + t.galley.rows[0].pos.y + t.galley.rows[0].glyphs[0].pos.y)
             }
             _ => None,

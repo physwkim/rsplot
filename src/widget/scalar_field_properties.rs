@@ -412,7 +412,7 @@ impl ScalarFieldProperties {
 
         // The 3D colorbar: the cut-plane colormap.
         let colorbar = ColorBarWidget::new(view.cut_plane().colormap().clone()).with_legend("Data");
-        colorbar.ui(ui, egui::vec2(64.0, 160.0));
+        colorbar.ui(ui, egui::vec2(colorbar.contents_width(), 160.0));
 
         ui.separator();
         ui.horizontal(|ui| {

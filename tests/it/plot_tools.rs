@@ -87,8 +87,7 @@ fn plot2d_profile_button_and_menu_select_the_mode() {
     assert_eq!(p.borrow().profile_mode(), ProfileMode::None);
     h.get_by_label("Profile modes").click();
     h.run();
-    h.get_by_label("Enables line profile selection mode")
-        .click();
+    h.get_by_label("Define a line profile").click();
     h.run();
     assert_eq!(p.borrow().profile_mode(), ProfileMode::Line);
     // The button toggles the tool off, and back on to the chosen mode.
@@ -107,7 +106,7 @@ fn plot2d_profile_editor_sets_the_profile_method() {
         .try_add_default_image(4, 3, &[0.0; 12])
         .unwrap();
     p.borrow_mut().set_profile_mode(ProfileMode::Line);
-    p.borrow_mut().profile_manager_mut().add_roi(
+    p.borrow_mut().profile_manager_mut().add_interactive_roi(
         ManagedKind::Roi(ProfileRoiKind::ImageLine),
         ManagedGeometry::Segment {
             start: (0.0, 0.0),
@@ -138,8 +137,7 @@ fn plot2d_profile_menu_offers_the_cross() {
     h.run();
     h.get_by_label("Profile modes").click();
     h.run();
-    h.get_by_label("Enables cross profile selection mode")
-        .click();
+    h.get_by_label("Define a cross profile").click();
     h.run();
     assert_eq!(p.borrow().profile_mode(), ProfileMode::Cross);
 }
@@ -152,8 +150,7 @@ fn plot2d_directed_line_profile_keeps_the_drawn_direction() {
     h.run();
     h.get_by_label("Profile modes").click();
     h.run();
-    h.get_by_label("Enables directed line profile selection mode")
-        .click();
+    h.get_by_label("Define a directed line profile").click();
     h.run();
     assert_eq!(p.borrow().profile_mode(), ProfileMode::DirectedLine);
     let first_profile = |h: &mut Harness<'static>, kind: ProfileRoiKind| -> Vec<f64> {
@@ -276,7 +273,8 @@ fn plot1d_fit_button_opens_the_fit_on_the_active_curve_and_overlays_the_result()
     p.borrow_mut()
         .fit_widget_mut()
         .set_selected_choice(rsplot::FitModelChoice::Polynomial2);
-    p.borrow_mut().fit_widget_mut().perform_fit_choice();
+    p.borrow_mut().fit_widget_mut().estimate();
+    p.borrow_mut().fit_widget_mut().start_fit();
     h.run();
     assert!(p.borrow().curve_by_legend("Fit <line>").is_some());
 }
@@ -447,7 +445,7 @@ fn plot1d_fit_ignores_hidden_curves_when_choosing_the_item() {
 }
 
 #[test]
-fn plot2d_profile_drag_adds_one_roi_and_moves_it_on_the_next_drag() {
+fn plot2d_profile_drag_adds_one_roi_and_replaces_it_when_drawn_again() {
     use rsplot::YAxis;
     let (p, mut h) = plot2d_harness();
     let ramp: Vec<f32> = (0..16).map(|i| (i % 4) as f32).collect();
@@ -475,8 +473,14 @@ fn plot2d_profile_drag_adds_one_roi_and_moves_it_on_the_next_drag() {
     assert_eq!(rois.len(), 1);
     assert_eq!(p.borrow().profile_windows().rois(), rois);
     // The popup window opened by the first drag covers the left of the plot.
+    p.borrow_mut().set_profile_mode(ProfileMode::Horizontal);
+    h.step();
     drag(&mut h, 3.0, 2.5);
-    assert_eq!(p.borrow().profile_manager().rois(), rois);
+    // silx single-profile mode (tools/profile/manager.py:764-766).
+    let first = rois;
+    let rois = p.borrow().profile_manager().rois();
+    assert_eq!(rois.len(), 1);
+    assert_ne!(rois, first);
     let Some(rsplot::widget::profile_manager::ManagedGeometry::Position(y)) =
         p.borrow().profile_manager().geometry(rois[0])
     else {

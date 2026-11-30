@@ -52,7 +52,7 @@ fn the_profile_editor_shows_only_while_a_profile_roi_exists() {
             .is_none(),
         "a mode alone is no ROI"
     );
-    p.borrow_mut().profile_manager_mut().add_roi(
+    p.borrow_mut().profile_manager_mut().add_interactive_roi(
         ManagedKind::Roi(ProfileRoiKind::ImageLine),
         ManagedGeometry::Segment {
             start: (0.0, 0.0),

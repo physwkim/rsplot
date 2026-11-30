@@ -1,8 +1,8 @@
 //! silx `CompareImages.setImage1` / `setImage2` / `clear` / `setAutoResetZoom`.
 
 use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
-use rsplot::CompareImages;
 use rsplot::egui_wgpu::RendererOptions;
+use rsplot::{Colormap, CompareImages};
 
 fn view() -> CompareImages {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
@@ -27,6 +27,16 @@ fn a_wrong_length_leaves_the_image_unchanged() {
     v.set_image1((2, 2), &[1.0, 2.0, 3.0, 4.0]).unwrap();
     assert!(v.set_image1((2, 2), &[1.0]).is_err());
     assert_eq!(v.raw_pixel_data(0.5, 0.5).0, Some(1.0));
+}
+
+/// silx `setData` keeps the colormap (CompareImages.py:454-473).
+#[test]
+fn set_images_keeps_the_colormap() {
+    let mut v = view();
+    *v.colormap_mut() = Colormap::viridis(0.0, 8.0);
+    v.set_images((1, 1), &[1.0], (1, 1), &[2.0]).unwrap();
+    let c = v.colormap();
+    assert_eq!((c.vmin, c.vmax, c.vmin_auto), (0.0, 8.0, false));
 }
 
 #[test]

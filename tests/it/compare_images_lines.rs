@@ -17,29 +17,34 @@ fn view() -> CompareImages {
 #[test]
 fn the_two_lines_hold_their_own_positions() {
     let mut v = view();
-    v.set_vline_split(0.25);
-    v.set_hline_split(0.75);
+    v.set_vline_position(2);
+    v.set_hline_position(3);
     v.set_mode(CompareMode::HalfHalf);
-    assert_eq!(v.vline_split(), 0.25);
+    assert_eq!(v.vline_position(), 2);
     v.set_mode(CompareMode::SplitHorizontal);
-    assert_eq!(v.hline_split(), 0.75);
+    assert_eq!(v.hline_position(), 3);
     v.set_mode(CompareMode::HalfHalf);
-    assert_eq!(v.vline_split(), 0.25);
+    assert_eq!(v.vline_position(), 2);
 }
 
 #[test]
 fn center_lines_recentres_both() {
     let mut v = view();
-    v.set_vline_split(0.1);
-    v.set_hline_split(0.9);
+    v.set_vline_position(1);
+    v.set_hline_position(3);
+    v.set_mode(CompareMode::HalfHalf);
     v.center_lines();
-    assert_eq!((v.vline_split(), v.hline_split()), (0.5, 0.5));
+    // Column 4 of 8: the left half is image A (black), the right one B.
+    let (pixels, ..) = v.displayed_rgba();
+    assert_eq!(pixels[3], [0, 0, 0, 255]);
+    assert_eq!(pixels[4], [255, 255, 255, 255]);
 }
 
 #[test]
-fn positions_are_clamped_to_the_image() {
+fn a_line_past_the_image_shows_all_of_a() {
     let mut v = view();
-    v.set_vline_split(-1.0);
-    v.set_hline_split(2.0);
-    assert_eq!((v.vline_split(), v.hline_split()), (0.0, 1.0));
+    v.set_vline_position(100);
+    v.set_mode(CompareMode::HalfHalf);
+    let (pixels, ..) = v.displayed_rgba();
+    assert!(pixels.iter().all(|&p| p == [0, 0, 0, 255]));
 }

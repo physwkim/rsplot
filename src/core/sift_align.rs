@@ -49,13 +49,15 @@ const AFFINE_MIN_MATCHES: usize = 3 * 6;
 /// `CompareImages.AffineTransformation` (built by `__toAffineTransformation`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AffineTransformation {
-    /// Translation along x (silx `offset[0]`).
+    /// silx `offset[0]`. silx's arrays are in (row, column) order, so what it
+    /// names x is the shift along image rows.
     pub tx: f64,
-    /// Translation along y (silx `offset[1]`).
+    /// silx `offset[1]`: the shift along image columns.
     pub ty: f64,
-    /// Scale along x: `sign(a)·sqrt(a² + b²)` of the 2×2 matrix `[[a, b], [c, d]]`.
+    /// `sign(a)·sqrt(a² + b²)` of silx's 2×2 matrix `[[a, b], [c, d]]`: the
+    /// row scale.
     pub sx: f64,
-    /// Scale along y: `sign(d)·sqrt(c² + d²)`.
+    /// `sign(d)·sqrt(c² + d²)`: the column scale.
     pub sy: f64,
     /// Rotation in radians: `atan2(-b, a)`.
     pub rotation: f64,
@@ -153,6 +155,14 @@ pub fn decompose_affine(matrix: [[f64; 2]; 2], offset: (f64, f64)) -> AffineTran
         sy: sign(d) * (c * c + d * d).sqrt(),
         rotation: (-b).atan2(a),
     }
+}
+
+/// silx's `getTransformation` for the `(x, y)` mapping of [`SiftAlignment`]:
+/// `LinearAlign` returns `matrix` and `offset` with the axes swapped
+/// (`opencl/sift/alignment.py:321-331`), and silx decomposes them as they are.
+fn silx_transformation(matrix: [[f64; 2]; 2], offset: (f64, f64)) -> AffineTransformation {
+    let [[a, b], [c, d]] = matrix;
+    decompose_affine([[d, c], [b, a]], (offset.1, offset.0))
 }
 
 /// Bilinearly sample row-major `w × h` `data` at continuous `(x, y)`, returning
@@ -358,7 +368,7 @@ pub fn sift_auto_align(
         aligned,
         matrix,
         offset,
-        transformation: decompose_affine(matrix, offset),
+        transformation: silx_transformation(matrix, offset),
         matches,
     })
 }
@@ -546,6 +556,16 @@ mod tests {
     }
 
     #[test]
+    fn silx_transformation_is_in_row_column_order() {
+        // x_b = 2x + 5, y_b = -x + 3y + 7.
+        let t = silx_transformation([[2.0, 0.0], [-1.0, 3.0]], (5.0, 7.0));
+        assert_eq!((t.tx, t.ty), (7.0, 5.0));
+        assert!((t.sx - 10f64.sqrt()).abs() < 1e-12, "sx={}", t.sx);
+        assert_eq!(t.sy, 2.0);
+        assert!((t.rotation - 1f64.atan2(3.0)).abs() < 1e-12);
+    }
+
+    #[test]
     fn warp_affine_identity_keeps_interior_and_fills_last_row_column() {
         let b = [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]; // 3×3
         let out = warp_affine(&b, 3, 3, [[1.0, 0.0], [0.0, 1.0]], (0.0, 0.0));
@@ -619,8 +639,8 @@ mod tests {
 
         let t = result.transformation;
         // A → B affine recovers the translation, near-identity linear part.
-        assert!((t.tx - 3.0).abs() < 1.0, "tx={}", t.tx);
-        assert!((t.ty - 2.0).abs() < 1.0, "ty={}", t.ty);
+        assert!((t.tx - 2.0).abs() < 0.5, "tx={}", t.tx);
+        assert!((t.ty - 3.0).abs() < 0.5, "ty={}", t.ty);
         assert!((t.sx - 1.0).abs() < 0.1, "sx={}", t.sx);
         assert!((t.sy - 1.0).abs() < 0.1, "sy={}", t.sy);
         assert!(t.rotation.abs() < 0.1, "rot={}", t.rotation);

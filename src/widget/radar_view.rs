@@ -487,6 +487,8 @@ impl RadarView {
         ] {
             let bounds = handle
                 .and_then(|h| plot.item_bounds(h))
+                // An axis the item sets no end of has no rect to outline.
+                .filter(|&(x0, x1, y0, y1)| [x0, x1, y0, y1].iter().all(|v| v.is_finite()))
                 .map(|(x0, x1, y0, y1)| DataRect::from_bounds(x0, x1, y0, y1));
             self.set_active_item_bounds(item, bounds);
         }

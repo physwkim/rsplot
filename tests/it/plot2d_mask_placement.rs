@@ -181,3 +181,23 @@ fn another_interaction_mode_ends_the_selection_draw() {
     assert!(!p.colormap_dialog().selecting);
     assert_eq!(p.interaction_mode(), PlotInteractionMode::Pan);
 }
+
+/// silx `RegionOfInterestManager.stop` resets the plot's interactive mode:
+/// toggling "Selection" off goes to the default mode, not the one it replaced.
+#[test]
+fn toggling_selection_off_goes_back_to_the_default_mode() {
+    let (app, mut h) = shown_by(1600.0, |p, ui| {
+        p.show_with_toolbar(ui);
+    });
+    let default = app.borrow().interaction_mode();
+    app.borrow_mut()
+        .set_interaction_mode(PlotInteractionMode::Select);
+    app.borrow_mut().set_colormap_dialog_open(true);
+    h.step();
+    app.borrow_mut().colormap_dialog_mut().selecting = true;
+    h.step();
+    assert_ne!(app.borrow().interaction_mode(), default);
+    app.borrow_mut().colormap_dialog_mut().selecting = false;
+    h.step();
+    assert_eq!(app.borrow().interaction_mode(), default);
+}

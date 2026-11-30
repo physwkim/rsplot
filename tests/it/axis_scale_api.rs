@@ -18,10 +18,10 @@ fn axis_scales_round_trip_through_the_backend() {
 
     for s in [Scale::Asinh, Scale::Log10, Scale::Linear, Scale::Asinh] {
         plot.set_y_scale(s);
-        assert_eq!(plot.plot().y_scale, s);
+        assert_eq!(plot.plot().y_scale(), s);
         assert_eq!(plot.y_scale(), s);
         plot.set_x_scale(s);
-        assert_eq!(plot.plot().x_scale, s);
+        assert_eq!(plot.plot().x_scale(), s);
         assert_eq!(plot.x_scale(), s);
     }
     // Asinh is not logarithmic: silx `_isLogarithmic` is `scale == "log"`.
