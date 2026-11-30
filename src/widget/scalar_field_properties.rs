@@ -547,8 +547,10 @@ impl ScalarFieldProperties {
                 .resizable(false)
                 .show(ui.ctx(), |ui| {
                     crate::widget::palette::qwidget_defaults(ui);
+                    // Its one button takes Escape (qmessagebox.cpp detectEscapeButton).
+                    let escape = crate::widget::print_dialog::escape_rejects(ui);
                     ui.label("Select an iso-surface to remove it");
-                    if ui.button("OK").clicked() {
+                    if ui.button("OK").clicked() || escape {
                         self.select_notice = None;
                     }
                 });
@@ -581,6 +583,10 @@ impl ScalarFieldProperties {
                 .resizable(false)
                 .show(ui.ctx(), |ui| {
                     crate::widget::palette::qwidget_defaults(ui);
+                    // Escape presses Cancel, the RejectRole button.
+                    if crate::widget::print_dialog::escape_rejects(ui) {
+                        answer = Some(false);
+                    }
                     ui.label("Remove the selected iso-surface?");
                     ui.horizontal(|ui| {
                         if ui.button("OK").clicked() {
@@ -937,6 +943,29 @@ mod tests {
         h.key_press(egui::Key::Delete);
         h.run();
         assert!(asked(&h));
+    }
+
+    /// Escape presses the `QMessageBox`'s escape button (qmessagebox.cpp
+    /// detectEscapeButton): OK, the one button of the select notice
+    /// (SFViewParamTree.py:1822-1825), and Cancel in `queryRemove`'s Ok/Cancel
+    /// question (740-747), which keeps the iso-surface.
+    #[test]
+    fn escape_answers_the_remove_boxes() {
+        let mut h = panel_harness();
+        h.key_press(egui::Key::Delete);
+        h.run();
+        assert!(h.state().0.select_notice.is_some());
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(h.state().0.select_notice.is_none());
+        h.state_mut().0.selected = Some(0);
+        h.key_press(egui::Key::Delete);
+        h.run();
+        assert!(h.state().0.confirm_remove.is_some());
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(h.state().0.confirm_remove.is_none());
+        assert_eq!(h.state().1.isosurfaces().len(), 1);
     }
 
     #[test]

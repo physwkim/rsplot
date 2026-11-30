@@ -289,6 +289,8 @@ impl LegendSelector {
             .resizable(false)
             .show(ctx, |ui| {
                 crate::widget::palette::qwidget_defaults(ui);
+                // `QDialog::keyPressEvent`: Escape rejects.
+                cancelled = crate::widget::print_dialog::escape_rejects(ui);
                 ui.text_edit_singleline(&mut state.text);
                 if let Some(e) = &state.error {
                     ui.colored_label(Color32::RED, e);
@@ -437,6 +439,37 @@ mod tests {
         });
         blocked(&mut w);
         assert!(blocked(&mut w));
+    }
+
+    /// `RenameCurveDialog` is a `QDialog` (LegendSelector.py:848): Escape
+    /// rejects it, also with a name typed in its focused line edit.
+    #[test]
+    fn escape_cancels_the_rename_dialog() {
+        use egui_kittest::kittest::Queryable;
+        let mut w = LegendSelector::new();
+        w.rename = Some(RenameState {
+            old: "first".into(),
+            text: "first".into(),
+            error: None,
+            modal: Modal::open(),
+        });
+        let rows = [row("first")];
+        let mut got = Vec::new();
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, w: &mut LegendSelector| got.extend(w.show(ui, &rows)),
+            w,
+        );
+        h.run();
+        h.get_by_role(egui::accesskit::Role::TextInput).click();
+        h.run();
+        h.get_by_role(egui::accesskit::Role::TextInput)
+            .type_text("2");
+        h.run();
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(h.state().rename.is_none());
+        drop(h);
+        assert!(got.is_empty());
     }
 
     #[test]

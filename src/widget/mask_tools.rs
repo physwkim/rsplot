@@ -2966,6 +2966,10 @@ impl MaskToolsWidget {
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 crate::widget::palette::qwidget_defaults(ui);
+                // `QDialog::keyPressEvent`: Escape rejects.
+                if crate::widget::print_dialog::escape_rejects(ui) {
+                    action = Some(false);
+                }
                 ui.label(match picker.mode {
                     H5PickerMode::Load => "Select a dataset",
                     H5PickerMode::Save => "Select a dataset or type a new dataset name",
@@ -4190,6 +4194,29 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         h.get_by_label("Select a 2D dataset");
         assert_eq!(shortcuts_through(&mut h, &w), Vec::<&str>::new());
+    }
+
+    /// `DatasetDialog.exec()` (MaskToolsWidget.py:76) is a `QDialog`, which
+    /// Escape rejects: a load then fails (618-620) and a save stops quietly.
+    #[test]
+    fn escape_rejects_the_dataset_dialog() {
+        let w = masked_corner();
+        let path = h5_temp_path("escape");
+        MaskToolsWidget::new(2, 2).save_h5(&path).unwrap();
+        let mut h = toolbar_harness(&w);
+        for load in [true, false] {
+            if load {
+                w.borrow_mut().begin_h5_load(path.clone().into()).unwrap();
+            } else {
+                w.borrow_mut().begin_h5_save(path.clone().into()).unwrap();
+            }
+            h.run();
+            h.key_press(egui::Key::Escape);
+            h.run();
+            assert!(w.borrow().pending_h5.is_none(), "load {load}");
+            assert_eq!(w.borrow_mut().message.take().is_some(), load);
+        }
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
