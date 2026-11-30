@@ -476,6 +476,17 @@ impl Default for ColorBarSettings {
     }
 }
 
+/// Whether an axis' limits are a change to tell listeners of (silx
+/// `sigLimitsChanged`).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct AxisSignal {
+    /// Counts the limit writes that were signalled.
+    pub(crate) revision: u64,
+    /// Where the aspect lock last left the axis while another one was set,
+    /// which silx signals for the set axis only (items/axis.py:123-142).
+    pub(crate) unsignalled: Option<(f64, f64)>,
+}
+
 /// One plot.
 #[derive(Clone)]
 pub struct Plot {
@@ -565,6 +576,8 @@ pub struct Plot {
     aspect_area: Option<Rect>,
     /// The dimension the last limits write kept; see [`Plot::fit_aspect`].
     aspect_keep: Option<KeepDim>,
+    /// The signalling state of X, Y and y2.
+    pub(crate) signals: [AxisSignal; 3],
     /// Right Y axis limits `(y2_min, y2_max)`. They always exist, starting at
     /// 0..100 (silx `PlotWidget.__init__`); whether the axis is drawn is
     /// [`Self::has_right_axis`]. Curves bound to [`crate::YAxis::Right`] are
@@ -886,6 +899,7 @@ impl Plot {
             keep_aspect: false,
             aspect_area: None,
             aspect_keep: None,
+            signals: Default::default(),
             y2: (0.0, 100.0),
             right_axis: false,
             extra: Vec::new(),
@@ -1630,6 +1644,9 @@ impl Plot {
         self.limits = (x_min, x_max, y_min, y_max);
         self.y2 = y2;
         self.refit_aspect_keeping(None);
+        for signal in &mut self.signals {
+            signal.revision += 1;
+        }
     }
 
     /// Display checked limits of one axis, `keep`, as silx `Axis.setLimits`
@@ -1641,9 +1658,28 @@ impl Plot {
         y2: (f64, f64),
         keep: KeepDim,
     ) {
+        let old = self.axis_ranges();
         self.limits = limits;
         self.y2 = y2;
+        let set = self.axis_ranges();
         self.refit_aspect_keeping(Some(keep));
+        let kept = match keep {
+            KeepDim::X => [true, false, false],
+            KeepDim::Y => [false, true, true],
+        };
+        for (k, now) in self.axis_ranges().into_iter().enumerate() {
+            if !kept[k] && now != set[k] {
+                self.signals[k].unsignalled = Some(now);
+            } else if set[k] != old[k] {
+                self.signals[k].revision += 1;
+            }
+        }
+    }
+
+    /// The limits of X, Y and y2.
+    fn axis_ranges(&self) -> [(f64, f64); 3] {
+        let (x0, x1, y0, y1) = self.limits;
+        [(x0, x1), (y0, y1), self.y2]
     }
 
     /// Which axes `reset_zoom` refits: `(x, y, y2)` autoscale flags, each

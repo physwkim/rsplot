@@ -4,7 +4,7 @@
 //! changed an axis aspect since the previous frame, then propagate that
 //! aspect to the other linked plots.
 
-use crate::core::plot::{Plot, PlotId};
+use crate::core::plot::{AxisSignal, Plot, PlotId};
 use crate::core::transform::{KeepDim, Scale, clamp_axis_limits};
 
 /// `start`/`stop` called in the wrong state (silx raises `RuntimeError`).
@@ -378,7 +378,12 @@ impl SyncAxes {
         let before: Vec<_> = groups.iter().map(|g| observe(plots, g)).collect();
         for ((members, state), now) in groups.iter().zip(&mut self.state).zip(&before) {
             let keys = keys(plots, members);
-            let seen = state.recall(&keys);
+            let seen: Vec<_> = state
+                .recall(&keys)
+                .into_iter()
+                .zip(now)
+                .map(|(seen, now)| seen.map(|seen| now.without_unsignalled(seen)))
+                .collect();
             let frame = (now.as_slice(), seen.as_slice());
             // A forced source counts only inside a group it belongs to.
             let main =
@@ -515,6 +520,11 @@ impl<'a> SyncPlot<'a> {
             scale: self.scale(axis),
             inverted: self.inverted(axis),
             visible: self.visible,
+            signal: self.plot.signals[match axis {
+                SyncAxis::X => 0,
+                SyncAxis::Y => 1,
+                SyncAxis::Y2 => 2,
+            }],
         }
     }
 
@@ -579,6 +589,19 @@ struct AxisState {
     scale: Scale,
     inverted: bool,
     visible: bool,
+    signal: AxisSignal,
+}
+
+impl AxisState {
+    /// `seen` brought up to date with a change silx does not signal.
+    fn without_unsignalled(&self, mut seen: Self) -> Self {
+        if seen.signal.revision == self.signal.revision
+            && self.signal.unsignalled == Some(self.limits)
+        {
+            seen.limits = self.limits;
+        }
+        seen
+    }
 }
 
 /// What tells a member apart between calls: the plot's id, not its index,
@@ -1174,6 +1197,48 @@ mod tests {
         sync.sync(&mut [&mut a, &mut b]).unwrap();
         b.fit_aspect(area);
         assert_eq!(b.limits, (0.0, 2.0, 4.0, 6.0));
+    }
+
+    // silx emits only the set axis' signal (items/axis.py:123-142), so the
+    // other one a keep-aspect follower adjusts reaches no plot, whether one
+    // object links both axes or two do.
+    #[test]
+    fn a_followers_aspect_adjustment_is_not_a_change() {
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 100.0));
+        let mut sx = SyncAxes::new().with_sync_y(false);
+        let mut sy = SyncAxes::new().with_sync_x(false);
+        let mut a = plot_with_limits(0.0, 20.0, 0.0, 10.0);
+        let mut b = plot_with_limits(0.0, 20.0, 0.0, 10.0);
+        b.keep_aspect = true;
+        b.fit_aspect(area);
+        sx.sync(&mut [&mut a, &mut b]).unwrap();
+        sy.sync(&mut [&mut a, &mut b]).unwrap();
+        a.limits = (0.0, 40.0, 0.0, 10.0);
+        for _ in 0..2 {
+            sx.sync(&mut [&mut a, &mut b]).unwrap();
+            sy.sync(&mut [&mut a, &mut b]).unwrap();
+        }
+        assert_eq!(b.limits, (0.0, 40.0, -5.0, 15.0));
+        assert_eq!(a.limits, (0.0, 40.0, 0.0, 10.0));
+    }
+
+    // A resize signals the axes it adjusts (silx `resizeGL`,
+    // BackendOpenGL.py:845-875), also after a single-axis write did not.
+    #[test]
+    fn a_limit_set_after_an_unsignalled_adjustment_is_a_change() {
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 100.0));
+        let mut sy = SyncAxes::new().with_sync_x(false);
+        let mut a = plot_with_limits(0.0, 20.0, 0.0, 10.0);
+        let mut b = plot_with_limits(0.0, 20.0, 0.0, 10.0);
+        b.keep_aspect = true;
+        b.fit_aspect(area);
+        sy.sync(&mut [&mut a, &mut b]).unwrap();
+        b.set_axis_limits((0.0, 40.0, 0.0, 10.0), b.y2, KeepDim::X);
+        sy.sync(&mut [&mut a, &mut b]).unwrap();
+        assert_eq!(a.limits.2, 0.0);
+        b.set_limits((0.0, 40.0, 100.0, 120.0), b.y2);
+        sy.sync(&mut [&mut a, &mut b]).unwrap();
+        assert_eq!((a.limits.2, a.limits.3), (100.0, 120.0));
     }
 
     // silx `addAxis` synchronizes from the first axis: the added one is not

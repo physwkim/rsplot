@@ -1748,7 +1748,7 @@ fn arc_shape_points(
 
 /// silx `_ArcGeometry.isClosed`: the sweep is `numpy.isclose` to a full turn
 /// (`|Δ − 2π| <= 1e-8 + 1e-5·2π`).
-fn arc_is_closed(start: f64, end: f64) -> bool {
+pub(crate) fn arc_is_closed(start: f64, end: f64) -> bool {
     let turn = std::f64::consts::TAU;
     ((end - start).abs() - turn).abs() <= 1e-8 + 1e-5 * turn
 }
