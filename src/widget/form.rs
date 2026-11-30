@@ -2226,7 +2226,7 @@ pub(crate) fn tab_widget<R>(
         let rect = rects[i];
         let overlap = if i == last { 0.0 } else { 1.0 };
         if i == current {
-            painter.add(tab_fill(rect, bg));
+            painter.add(tab_fill(rect, rect.shrink(1.0), bg, true));
             let full = Rect::from_min_max(rect.min, rect.max + egui::vec2(overlap, 0.0));
             painter.rect_stroke(full, round, outline, egui::StrokeKind::Inside);
             if exact {
@@ -2239,12 +2239,8 @@ pub(crate) fn tab_widget<R>(
         } else {
             let wide = rect.max.x + overlap;
             let (top, shown) = (rect.top() + 2.0, rect.bottom() - 2.0);
-            let (base, end) = (
-                icons::scaled(tab_frame, 100, 108),
-                icons::scaled(tab_frame, 100, 116),
-            );
             let fill = Rect::from_x_y_ranges(rect.left() + 1.0..=wide - 1.0, top + 1.0..=shown);
-            painter.add(other_tab_fill(rect, fill, base, end));
+            painter.add(tab_fill(rect, fill, bg, false));
             // The outline and the line inside it stop where the tab is cut.
             let cut = painter.with_clip_rect(Rect::from_x_y_ranges(
                 rect.left() - 1.0..=wide + 1.0,
@@ -2430,35 +2426,12 @@ fn pixels(list: &[(egui::Pos2, egui::Color32)]) -> egui::Shape {
     egui::Shape::mesh(mesh)
 }
 
-/// The selected tab's fill inside the outline of `rect`: its gradient runs
-/// from the tab's top row to the row above the one under the pane. The span
-/// (`height - 3`) is the one that reproduces Qt's measured rows; the unselected
-/// fill below has the same fit.
-fn tab_fill(rect: Rect, window: egui::Color32) -> egui::Shape {
-    use crate::widget::icons;
-    let (top, bottom) = (
-        icons::scaled(window, 255, 239),
-        icons::scaled(window, 251, 239),
-    );
-    let span = rect.height() - 3.0;
-    icons::row_gradient(rect.shrink(1.0), |row| {
-        icons::mix(top, bottom, (row + 1) as f32 / span)
-    })
-}
-
-/// The unselected tab's fill: `base` down to 0.85 of the tab, then to `end`.
-/// `fill` is the part of `tab` that shows.
-fn other_tab_fill(tab: Rect, fill: Rect, base: egui::Color32, end: egui::Color32) -> egui::Shape {
-    let first = fill.top() - tab.top() - 0.25;
-    let span = tab.height() - 1.25;
-    crate::widget::icons::row_gradient(fill, |row| {
-        let t = (first + row as f32) / span;
-        if t <= 0.85 {
-            base
-        } else {
-            crate::widget::icons::mix(base, end, (t - 0.85) / 0.15)
-        }
-    })
+/// The part `fill` of the Fusion tab `tab`, shaded as `CE_TabBarTabShape`
+/// shades it (`qt_color::tab_fill_rows`).
+fn tab_fill(tab: Rect, fill: Rect, window: egui::Color32, selected: bool) -> egui::Shape {
+    let rows = crate::widget::qt_color::tab_fill_rows(window, selected, tab.height() as u32);
+    let first = (fill.top() - tab.top()) as usize;
+    crate::widget::icons::row_gradient(fill, |row| rows(first + row))
 }
 
 /// Typing into the line edits of a kittest harness.
@@ -2506,7 +2479,6 @@ pub(crate) mod line_edit_keys {
 mod tests {
     use super::*;
     use crate::test_util::HeadlessRun;
-    use crate::widget::icons;
 
     /// Undo is available once the text differs from the recorded one, and
     /// Redo once an undo has left the later text behind.
@@ -2713,35 +2685,47 @@ mod tests {
             .collect()
     }
 
-    /// Qt 6.12 Fusion, a 29 px tab (`QTabWidget` probe, `grab()` at dpr 1):
-    /// the red channel down a column of the selected tab, rows 1..=27.
-    const QT_SELECTED_TAB: [u8; 27] = [
-        0xff, 0xff, 0xff, 0xfe, 0xfe, 0xfe, 0xfe, 0xfe, 0xfe, 0xfd, 0xfd, 0xfd, 0xfd, 0xfd, 0xfd,
-        0xfd, 0xfc, 0xfc, 0xfc, 0xfc, 0xfc, 0xfc, 0xfb, 0xfb, 0xfb, 0xfb, 0xfb,
-    ];
-
-    /// The same for an unselected tab, rows 4..=26 (below its outline and the
-    /// inner line), `darker(108)` flat, then towards `darker(116)`.
-    const QT_OTHER_TAB: [u8; 23] = [
-        0xe8, 0xe8, 0xe8, 0xe8, 0xe8, 0xe8, 0xe8, 0xe8, 0xe8, 0xe8, 0xe8, 0xe8, 0xe8, 0xe8, 0xe8,
-        0xe8, 0xe8, 0xe8, 0xe8, 0xe8, 0xe7, 0xe4, 0xe0,
+    /// Qt 6.12 Fusion `QTabWidget`, `grab()` at dpr 1, the red channel down a
+    /// column of a tab `height` px high: the selected tab's rows 1..=height-2
+    /// and an unselected tab's rows 4..=height-3 (below its outline and inner
+    /// line). A 9 pt font gives 29 px tabs, a 14 pt font 38 px.
+    const QT_TABS: [(u32, &str, &str); 2] = [
+        (
+            29,
+            "ff ff ff fe fe fe fe fe fe fd fd fd fd fd fd fd fc fc fc fc fc fc fb fb fb fb fb",
+            "e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e7 e4 e0",
+        ),
+        (
+            38,
+            "ff ff ff ff fe fe fe fe fe fe fe fe fd fd fd fd fd fd fd fd fd fc fc fc fc fc fc fc fc fb fb fb fb fb fb fb",
+            "e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e8 e7 e4 e1 de",
+        ),
     ];
 
     #[test]
     fn the_tab_fills_run_through_the_rows_qt_paints() {
         let bg = egui::Color32::from_gray(239);
-        let tab = Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(62.0, 29.0));
-        let rows = mesh_rows(&tab_fill(tab, bg));
-        assert_eq!(rows[..27], QT_SELECTED_TAB, "selected tab, rows 1..=27");
-        let frame = icons::scaled(bg, 251, 239);
-        let (base, end) = (
-            icons::scaled(frame, 100, 108),
-            icons::scaled(frame, 100, 116),
-        );
-        assert_eq!((base.r(), end.r()), (0xe8, 0xd8));
-        let fill = Rect::from_x_y_ranges(11.0..=71.0, tab.top() + 3.0..=tab.top() + 27.0);
-        let rows = mesh_rows(&other_tab_fill(tab, fill, base, end));
-        assert_eq!(rows[1..], QT_OTHER_TAB, "unselected tab, rows 4..=26");
+        let column = |text: &str| -> Vec<u8> {
+            text.split(' ')
+                .map(|v| u8::from_str_radix(v, 16).unwrap())
+                .collect()
+        };
+        for (height, selected, other) in QT_TABS {
+            let tab = Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(62.0, height as f32));
+            let (top, bottom) = (tab.top(), tab.bottom());
+            let fill = Rect::from_x_y_ranges(11.0..=71.0, top + 1.0..=bottom - 1.0);
+            assert_eq!(
+                mesh_rows(&tab_fill(tab, fill, bg, true)),
+                column(selected),
+                "selected tab, {height} px"
+            );
+            let fill = Rect::from_x_y_ranges(11.0..=71.0, top + 4.0..=bottom - 2.0);
+            assert_eq!(
+                mesh_rows(&tab_fill(tab, fill, bg, false)),
+                column(other),
+                "unselected tab, {height} px"
+            );
+        }
     }
 
     #[test]

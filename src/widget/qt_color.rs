@@ -164,6 +164,114 @@ pub fn gradient(first: [i32; 3], second: [i32; 3], t: f64) -> [u8; 3] {
     ]
 }
 
+/// `QFusionStyle`'s `tabFrameColor(palette)` (qfusionstyle_p_p.h:87-91).
+pub fn tab_frame_color(window: Color32) -> Hsv {
+    button_color(window).lighter(104)
+}
+
+/// `QGradientCache::generateGradientColorTable` (qpaintengine_raster.cpp:
+/// 4269-4457) for opaque stops of 16 bit channels at `0 <= position <= 1`:
+/// the 1024 entry table (`GRADIENT_STOPTABLE_SIZE`, qdrawhelper_p.h:268).
+fn gradient_table(stops: &[(f64, [i32; 3])]) -> Vec<[i32; 3]> {
+    const SIZE: usize = 1024;
+    let mut table = vec![stops[0].1; SIZE];
+    let round = |x: f64| x.round() as i64;
+    if let [(first_stop, first), (second_stop, second)] = *stops {
+        let first_index = round(first_stop * (SIZE - 1) as f64) as usize;
+        let second_index = round(second_stop * (SIZE - 1) as f64) as usize;
+        for c in 0..3 {
+            let (a, b) = (i64::from(first[c]) << 16, i64::from(second[c]) << 16);
+            let delta = round((b - a) as f64 / (second_index - first_index) as f64);
+            let mut value = a + (1 << 15);
+            for (i, entry) in table.iter_mut().enumerate() {
+                entry[c] = if i <= first_index {
+                    first[c]
+                } else if i < second_index {
+                    value += delta;
+                    (value >> 16) as i32
+                } else {
+                    second[c]
+                };
+            }
+        }
+        return table;
+    }
+    let (begin, end) = (stops[0].0, stops[stops.len() - 1].0);
+    let incr = 1.0 / SIZE as f64;
+    let mut dpos = 1.5 * incr;
+    let mut pos = 1;
+    while dpos <= begin {
+        table[pos] = table[pos - 1];
+        pos += 1;
+        dpos += incr;
+    }
+    let mut stop = 0;
+    if dpos < end {
+        while dpos > stops[stop + 1].0 {
+            stop += 1;
+        }
+        let scale = |stop: usize| {
+            let diff = stops[stop + 1].0 - stops[stop].0;
+            if diff == 0.0 { 0.0 } else { 256.0 / diff }
+        };
+        let mut c = scale(stop);
+        let mut t = (dpos - stops[stop].0) * c;
+        loop {
+            let dist = round(t) as i32;
+            let (current, next) = (stops[stop].1, stops[stop + 1].1);
+            // `interpolate256`: each term is truncated by `multiplyAlpha256`.
+            table[pos] =
+                [0, 1, 2].map(|k| ((current[k] * (256 - dist)) >> 8) + ((next[k] * dist) >> 8));
+            pos += 1;
+            dpos += incr;
+            if dpos >= end {
+                break;
+            }
+            t += incr * c;
+            let mut skip = 0;
+            while dpos > stops[stop + skip + 1].0 {
+                skip += 1;
+            }
+            if skip != 0 {
+                stop += skip;
+                c = scale(stop);
+                t = (dpos - stops[stop].0) * c;
+            }
+        }
+    }
+    let last = stops[stops.len() - 1].1;
+    table[pos..].fill(last);
+    table
+}
+
+/// Row `y` (from the top of the gradient rectangle) of a vertical linear
+/// gradient from the rectangle's top to `y = span`, as
+/// `blend_vertical_gradient_argb` fetches it at the pixel centre
+/// (qdrawhelper.cpp:5160-5222, `qt_gradient_pixel_fixed` 3389). The brush is
+/// painted under `translate(0.5, 0.5)`, so the centre falls on `y`.
+fn vertical_row(table: &[[i32; 3]], y: usize, span: u32) -> Color32 {
+    let step = (1.0 / f64::from(span) * 1023.0 * 256.0) as i64;
+    let index = (((step * y as i64) + 128) >> 8).clamp(0, 1023) as usize;
+    let [r, g, b] = rgb8(table[index]);
+    Color32::from_rgb(r, g, b)
+}
+
+/// The colour of row `y` of a Fusion tab `height` px high
+/// (`CE_TabBarTabShape`, qfusionstyle.cpp:1636-1646): selected, the tab
+/// frame colour `lighter(104)` to itself; otherwise `darker(108)` down to 0.85
+/// and then `darker(116)`. The gradient runs from `rect.topLeft()` to
+/// `rect.bottomLeft()`, `height - 1` rows.
+pub fn tab_fill_rows(window: Color32, selected: bool, height: u32) -> impl Fn(usize) -> Color32 {
+    let frame = tab_frame_color(window);
+    let table = if selected {
+        gradient_table(&[(0.0, frame.lighter(104).rgb16()), (1.0, frame.rgb16())])
+    } else {
+        let flat = frame.darker(108).rgb16();
+        gradient_table(&[(0.0, flat), (0.85, flat), (1.0, frame.darker(116).rgb16())])
+    };
+    move |y| vertical_row(&table, y, height - 1)
+}
+
 /// `BYTE_MUL`.
 fn byte_mul(x: i32, a: i32) -> i32 {
     let t = x * a;
