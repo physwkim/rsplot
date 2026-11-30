@@ -1327,7 +1327,11 @@ pub(crate) fn fusion_combo_sized(
             },
         );
         let color = ui.visuals().text_color();
-        let edit_left = rect.min.x + EDIT_LEFT;
+        // A sunken combo moves its edit field 1 px down and right
+        // (`qfusionstyle.cpp:3024-3026`).
+        let sunk = if open { 1.0 } else { 0.0 };
+        let edit_left = rect.min.x + EDIT_LEFT + sunk;
+        let edit_top = rect.min.y + EDIT_TOP + sunk;
         let edit_height = rect.height() - 2.0 * EDIT_TOP;
         if let Some(image) = icon.and_then(|icon| icon.image(ui)) {
             let pad = |slot: f32| {
@@ -1336,7 +1340,7 @@ pub(crate) fn fusion_combo_sized(
             let icon_rect = Rect::from_min_size(
                 egui::pos2(
                     edit_left + pad(COMBO_ICON_PX + ICON_SLOT_PAD),
-                    rect.min.y + EDIT_TOP + pad(edit_height),
+                    edit_top + pad(edit_height),
                 ),
                 vec2(COMBO_ICON_PX, COMBO_ICON_PX),
             );
@@ -1346,8 +1350,7 @@ pub(crate) fn fusion_combo_sized(
         ui.painter().galley(
             egui::pos2(
                 x,
-                rect.min.y
-                    + EDIT_TOP
+                edit_top
                     + crate::widget::qt_font_metrics::drawn_text_offset(
                         edit_height,
                         galley.size().y,
@@ -2378,6 +2381,36 @@ mod tests {
             );
         }
         assert!(odd_button && odd_combo, "no size leaves an odd gap");
+    }
+
+    /// A sunken combo (popup open) draws its edit field 1 px down and right
+    /// (qfusionstyle.cpp:3024-3026).
+    #[test]
+    fn an_open_combo_draws_its_text_one_pixel_down_and_right() {
+        let ctx = Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 200.0))),
+            ..Default::default()
+        };
+        let mut at = |open: bool| {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                if open {
+                    egui::Popup::open_id(ui.ctx(), egui::Id::new("combo"));
+                }
+                fusion_combo_sized(ui, "combo", vec2(100.0, 25.0), None, "Text", |_| {});
+            });
+            out.textures_delta.clear();
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.pos),
+                    _ => None,
+                })
+                .expect("text")
+        };
+        let released = at(false);
+        let pressed = at(true);
+        assert_eq!(pressed - released, vec2(1.0, 1.0));
     }
 
     /// `drawItemText` centres a text-only label by its line's fractional
