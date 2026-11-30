@@ -373,13 +373,13 @@ fn step_by_one<T: egui::emath::Numeric>(value: T, up: bool) -> T {
 }
 
 /// One arrow press of a `QSpinBox` with `setSingleStep(2)`.
-fn step_by_two<T: egui::emath::Numeric>(value: T, up: bool) -> T {
+pub(crate) fn step_by_two<T: egui::emath::Numeric>(value: T, up: bool) -> T {
     T::from_f64(value.to_f64() + if up { 2.0 } else { -2.0 })
 }
 
 /// A `QSpinBox` over `range` as Fusion sizes it (`form::spin_box_width` over
 /// the range's end texts), captioned by the label `caption` was drawn for.
-fn qt_spin_box<T: egui::emath::Numeric>(
+pub(crate) fn qt_spin_box<T: egui::emath::Numeric>(
     ui: &mut egui::Ui,
     value: &mut T,
     range: std::ops::RangeInclusive<T>,
