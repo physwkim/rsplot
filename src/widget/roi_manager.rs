@@ -559,10 +559,12 @@ fn item_text(
         ui.painter()
             .rect_filled(display, 0.0, ui.visuals().selection.bg_fill);
     }
-    // `QStyle::alignedRect` centres the line in the rect by integer division.
+    // `calculateElidedText` places the line with `QStyle::alignedRect`
+    // (qcommonstyle.cpp:871-872).
     let (ascent, _) = font_metrics(ui.ctx(), &font_id);
-    let free = display.height() - qt_font_metrics::height(ui.ctx(), &font_id);
-    let top = display.min.y + (free / 2.0).trunc() + ascent - galley_baseline(&galley, ascent);
+    let line = qt_font_metrics::height(ui.ctx(), &font_id);
+    let top = display.min.y + qt_font_metrics::aligned_rect_offset(display.height(), line) + ascent
+        - galley_baseline(&galley, ascent);
     ui.painter().galley(
         egui::pos2(display.min.x + ITEM_TEXT_MARGIN, top),
         galley,
@@ -2889,6 +2891,47 @@ mod tests {
         );
     }
 
+    /// `QStyle::alignedRect` halves the cell and the line apart, so a cell
+    /// one pixel taller than its line puts the spare pixel above an odd line
+    /// (an even cell) and below an even one.
+    #[test]
+    fn item_text_puts_an_even_cells_spare_pixel_above_an_odd_line() {
+        let mut parities = [false; 2];
+        for px in [10.0_f32, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0] {
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|s| {
+                s.text_styles
+                    .insert(egui::TextStyle::Body, egui::FontId::proportional(px));
+            });
+            let mut want = 0.0;
+            let mut display = egui::Rect::NOTHING;
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let line = qt_font_metrics::height(ui.ctx(), &font);
+                let odd = line % 2.0 == 1.0;
+                parities[usize::from(odd)] = true;
+                let (ascent, _) = font_metrics(ui.ctx(), &font);
+                want = if odd { 1.0 } else { 0.0 } + ascent;
+                display =
+                    egui::Rect::from_min_size(egui::pos2(5.0, 7.0), egui::vec2(200.0, line + 1.0));
+                item_text(ui, display, "Rectangle", egui::Sense::hover(), false);
+            });
+            let baseline = out
+                .shapes
+                .iter()
+                .find_map(|c| match &c.shape {
+                    egui::Shape::Text(t) => {
+                        let row = t.galley.rows.first()?;
+                        Some(t.pos.y + row.pos.y + row.row.glyphs.first()?.pos.y)
+                    }
+                    _ => None,
+                })
+                .expect("item text");
+            assert_eq!(baseline - display.min.y, want, "{px} px");
+        }
+        assert_eq!(parities, [true, true], "both line parities");
+    }
+
     /// Qt centres an item's text line, `QFontMetrics::height` high, in its
     /// cell by integer division and draws it with its baseline the ascent
     /// below the line's top (silx: baselines 19 px into the 29 px cells).
@@ -2924,7 +2967,8 @@ mod tests {
                 })
                 .expect("header section");
             let cell = ROW_SECTION - GRID_LINE_WIDTH;
-            let expected = header.max.y + ((cell - height) / 2.0).trunc() + ascent;
+            let expected =
+                header.max.y + qt_font_metrics::aligned_rect_offset(cell, height) + ascent;
             for needle in ["roi", "Rectangle", "Origin"] {
                 let baseline = shapes
                     .iter()

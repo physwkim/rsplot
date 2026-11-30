@@ -536,8 +536,10 @@ fn video_progress_bar(ui: &mut Ui, value: usize, maximum: usize) -> Response {
     let total = maximum.max(1);
     let text = format!("{}%", (value as f64 * 100.0 / total as f64) as i64);
     let split = rect.min.x + (value * rect.width() as i64 / total) as f32;
+    // `painter->drawText(rect, text, QTextOption)` (qfusionstyle.cpp:1299,
+    // 1302) lays the label out through `qt_format_text` (qpainter.cpp:5985).
     let top = rect.top()
-        + ((rect.height() - font_height) / 2.0).round()
+        + crate::widget::qt_font_metrics::drawn_text_offset(rect.height(), font_height)
         + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
     for (clip, color) in [
         (rect.with_min_x(split), colors[0]),
