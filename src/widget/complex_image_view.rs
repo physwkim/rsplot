@@ -18,7 +18,7 @@ use crate::core::backend::{ImageSpec, ItemHandle};
 use crate::core::colormap::{Colormap, ColormapName};
 use crate::core::plot::PlotId;
 use crate::widget::colormap_dialog::ColormapSource;
-use crate::widget::detached::exec_message_box;
+use crate::widget::detached::{Modal, exec_message_box};
 use crate::widget::form::{
     DoubleValidator, LineEditSpec, committed_line_edit, float_edit_text, float_edit_value,
 };
@@ -356,8 +356,9 @@ fn entered(ui: &egui::Ui, field: &egui::Response) -> bool {
 /// a modal egui window: the amplitude range to display for
 /// [`ComplexMode::Log10AmplitudePhase`]. The line edits hold text like silx's
 /// `FloatEdit`, and a value is applied only when its editing finishes.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct AmplitudeRangeDialog {
+    modal: Modal,
     amplitude_range: Option<(f32, f32)>,
     default_range: (Option<f32>, f32),
     autoscale: bool,
@@ -379,6 +380,7 @@ impl AmplitudeRangeDialog {
         displayed_range: (Option<f32>, f32),
     ) -> Self {
         let mut dialog = Self {
+            modal: Modal::open(),
             amplitude_range,
             default_range: displayed_range,
             autoscale: true,
@@ -504,7 +506,7 @@ impl AmplitudeRangeDialog {
             });
         if let Some(window) = window {
             // silx runs it with `QDialog.exec` (ComplexImageView.py:250).
-            exec_message_box(ctx, &window.response);
+            exec_message_box(ctx, self.modal.id(), &window.response);
         }
         if !open {
             cancelled = true;
@@ -949,10 +951,15 @@ impl ComplexImageView {
     /// seeded with the data's amplitude range and the displayed range. Draw it
     /// with [`Self::show_amplitude_range_dialog`].
     pub fn open_amplitude_range_dialog(&mut self) {
-        self.range_dialog = Some(AmplitudeRangeDialog::new(
+        let mut dialog = AmplitudeRangeDialog::new(
             data_amplitude_range(&self.state.data),
             (self.state.max_amplitude, self.state.delta),
-        ));
+        );
+        // Opening the open dialog again keeps its place in the modal stack.
+        if let Some(open) = self.range_dialog.take() {
+            dialog.modal = open.modal;
+        }
+        self.range_dialog = Some(dialog);
     }
 
     /// Whether the amplitude range dialog is open.
