@@ -4294,6 +4294,13 @@ impl PlotWidget {
     /// item. Progress and completion arrive as [`PlotEvent::DrawingProgress`] and
     /// [`PlotEvent::DrawingFinished`]. [`Self::set_interaction_mode`] leaves it.
     pub fn set_select_draw_mode(&mut self, mode: Option<DrawMode>) {
+        // Leaving the draw enters the mode under it again.
+        if mode.is_none()
+            && self.select_draw.is_some()
+            && self.interaction_mode == PlotInteractionMode::Zoom
+        {
+            self.backend.plot_mut().clear_limits_history();
+        }
         self.select_draw = mode.map(crate::widget::interaction::DrawState::new);
         self.end_ruler_if_interaction_left();
         self.push_interactive_mode_changed();
