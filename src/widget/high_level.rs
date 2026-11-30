@@ -14850,6 +14850,7 @@ pub struct CompareImages {
     /// The dialog the toolbar's colormap button opens; it edits `colormap`
     /// (silx `ColormapAction` on the shared `CompareImages.getColormap()`).
     colormap_dialog: crate::widget::colormap_dialog::ColormapDialog,
+    selection_draw: SelectionDraw,
 }
 
 impl CompareImages {
@@ -14868,6 +14869,7 @@ impl CompareImages {
         let dialog = crate::widget::colormap_dialog::ColormapDialog::for_plot(inner.plot().id);
         Self {
             colormap_dialog: dialog,
+            selection_draw: SelectionDraw::default(),
             inner,
             width_a: 0,
             height_a: 0,
@@ -15316,13 +15318,20 @@ impl CompareImages {
             self.colormap_dialog.set_colormap(&self.colormap);
         }
         let pixels = self.colormapped_data();
-        let cw = self.placed_data().width;
+        // The data is one image, which "Selection" can cut, only as `A - B`;
+        // otherwise it is both images end to end.
+        let difference = self.mode == CompareMode::Subtract;
         let source = crate::widget::colormap_dialog::ColormapSource {
             pixels: Some(&pixels),
-            image_width: cw as usize,
+            image_width: if difference {
+                self.placed_data().width as usize
+            } else {
+                0
+            },
             points: None,
             stats_range: None,
-            visible_bounds: None,
+            // silx's item has no visible bounds.
+            visible_bounds: Some((0.0, 0.0, 0.0, 0.0)),
             revision: self
                 .composite_handle
                 .and_then(|h| self.inner.item_data_revision(h))
@@ -15409,6 +15418,8 @@ impl CompareImages {
         // Place/reposition the on-plot draggable split separator before drawing
         // (silx `__updateSeparators`).
         self.sync_separator();
+        self.selection_draw
+            .sync(&mut self.colormap_dialog, &mut self.inner);
         // silx's `QMainWindow`: the plot takes what the status bar leaves.
         let response = ui
             .vertical(|ui| {
@@ -15426,6 +15437,7 @@ impl CompareImages {
                 response
             })
             .inner;
+        SelectionDraw::finish(&mut self.colormap_dialog, &mut self.inner, &response);
         // A drag of the separator updates `split` (silx `__separatorMoved`).
         self.read_separator_drag(&response);
         response
