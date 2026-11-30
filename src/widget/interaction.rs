@@ -13,7 +13,9 @@ use egui::{Pos2, Rect, Vec2};
 
 use crate::core::marker::{Marker, MarkerKind, picks_point};
 use crate::core::plot::EnabledAxes;
-use crate::core::roi::{HandleKind, ManagedRoi, Roi, RoiEdge, RoiHandle, RoiInteractionMode};
+use crate::core::roi::{
+    HandleKind, ManagedRoi, Roi, RoiEdge, RoiHandle, RoiInteractionMode, arc_is_closed,
+};
 use crate::core::transform::{Axis, Scale, Transform};
 // The float32-safe window and the silx `checkAxisLimits` repair live in the
 // core transform module (they are shared by the core reset-zoom refit and the
@@ -1801,14 +1803,29 @@ pub fn arc_control_points(arc: &Roi) -> Option<ArcControlPoints> {
 /// `_createGeometryFromControlPoints`). Unlike PolarMode editing
 /// ([`Roi::move_edge`](crate::core::roi::Roi::move_edge), which fixes the
 /// center), moving a control point re-fits both the center/radius and the sweep
-/// angles. The band thickness (`weight`) is preserved directly, so it survives
-/// even when a prior drag drove the reported inner radius to 0 (R2-15). Returns
-/// the input unchanged for a non-arc.
+/// angles; the mid point of a closed arc only sets the radius about its center
+/// (silx `_ArcGeometry.withRadius`). The band thickness (`weight`) is preserved
+/// directly, so it survives even when a prior drag drove the reported inner
+/// radius to 0 (R2-15). Returns the input unchanged for a non-arc.
 pub fn arc_three_point_drag(arc: &Roi, point: ArcControlPoint, to: (f64, f64)) -> Roi {
-    let (Some((start, mid, end)), Roi::Arc { weight, .. }) = (arc_control_points(arc), arc) else {
+    let (
+        Some((start, mid, end)),
+        Roi::Arc {
+            weight,
+            start_angle,
+            end_angle,
+            ..
+        },
+    ) = (arc_control_points(arc), arc)
+    else {
         return arc.clone();
     };
     let weight = *weight;
+    if point == ArcControlPoint::Mid && arc_is_closed(*start_angle, *end_angle) {
+        let mut resized = arc.clone();
+        resized.move_edge(RoiEdge::Vertex(ARC_POLAR_MID), to);
+        return resized;
+    }
     let (start, mid, end) = match point {
         ArcControlPoint::Start => (to, mid, end),
         ArcControlPoint::Mid => (start, to, end),
@@ -1863,6 +1880,9 @@ pub fn arc_three_point_handles(arc: &Roi) -> Option<[RoiHandle; 5]> {
         h(*center, HandleKind::Translate),
     ])
 }
+
+/// The mid handle's [`RoiEdge::Vertex`] index in the polar layout.
+const ARC_POLAR_MID: usize = 0;
 
 /// The weight handle's [`RoiEdge::Vertex`] index (and place in [`Roi::handles`])
 /// in the polar layout.
@@ -4399,6 +4419,27 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn arc_three_point_drag_mid_of_a_closed_arc_keeps_the_center() {
+        let closed = Roi::Arc {
+            center: (5.0, 5.0),
+            radius: 2.0,
+            weight: 1.0,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::TAU,
+        };
+        assert_eq!(
+            arc_three_point_drag(&closed, ArcControlPoint::Mid, (2.0, 9.0)),
+            Roi::Arc {
+                center: (5.0, 5.0),
+                radius: 5.0,
+                weight: 1.0,
+                start_angle: 0.0,
+                end_angle: std::f64::consts::TAU,
+            }
+        );
     }
 
     #[test]
