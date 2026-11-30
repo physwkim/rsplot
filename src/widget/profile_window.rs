@@ -835,13 +835,28 @@ impl ProfileWindow {
             }
             crate::widget::palette::qwidget_defaults(ui);
             ui.horizontal(|ui| {
-                ui.label("Width:");
-                ui.add(
-                    egui::DragValue::new(&mut width)
-                        .speed(1.0)
-                        .range(1..=u32::MAX),
-                )
-                .on_hover_text("Profile band width in pixels");
+                ui.spacing_mut().interact_size.y = crate::widget::form::body_spin_box_height(ui);
+                let caption = ui.label("Width:").id;
+                // silx's `QSpinBox` (tools/profile/editors.py:55-57, 66-67).
+                crate::widget::form::spin_box_by(
+                    ui,
+                    &mut width,
+                    &crate::widget::form::SpinSpec {
+                        range: 1..=1000,
+                        decimals: None,
+                        step: |v: u32, up| {
+                            if up {
+                                v.saturating_add(1)
+                            } else {
+                                v.saturating_sub(1)
+                            }
+                        },
+                        caption,
+                        tooltip: "Line width in pixels",
+                        up_label: "Increase value",
+                        down_label: "Decrease value",
+                    },
+                );
             });
             ui.horizontal(|ui| {
                 ui.label("Method:");
@@ -979,6 +994,32 @@ mod tests {
         h.get_by_label("Pan with arrow keys").click();
         h.run();
         assert!(h.query_by_label("Method:").is_none());
+    }
+
+    /// silx's `QSpinBox` (editors.py:55-57): arrows step it within 1..1000, and
+    /// a click on one leaves the menu open.
+    #[test]
+    fn the_width_spin_box_steps_in_the_open_menu() {
+        use egui_kittest::kittest::Queryable;
+        let mut w = window();
+        w.set_line_width(999);
+        let width = std::cell::Cell::new(0);
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            w.ui(ui);
+            width.set(w.line_width());
+        });
+        h.run();
+        h.get_by_label("Plot options").click();
+        h.run();
+        for (button, expected) in [
+            ("Increase value", 1000),
+            ("Increase value", 1000),
+            ("Decrease value", 999),
+        ] {
+            h.get_by_label(button).click();
+            h.run();
+            assert_eq!(width.get(), expected, "{button}");
+        }
     }
 
     #[test]
