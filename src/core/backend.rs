@@ -296,8 +296,10 @@ pub trait Backend {
     fn add_marker(&mut self, marker: MarkerSpec<'_>) -> ItemHandle;
     fn remove(&mut self, item: ItemHandle) -> bool;
 
-    /// `keep` is the dimension a keep-aspect fit leaves alone (silx
-    /// `_setPlotBounds(keepDim)`); `None` picks it from the data range. A
+    /// `keep` `None` is silx `setLimits`: the view constraints apply, and a
+    /// keep-aspect fit picks its dimension from the data range. `Some` is silx
+    /// `setGraphXLimits` / `setGraphYLimits`: the limits are set as given, and
+    /// the fit leaves that dimension alone (silx `_setPlotBounds(keepDim)`). A
     /// `None` `y2` keeps the right-axis limits (silx `setLimits`). Adopts each
     /// range repaired by `clamp_axis_limits` (silx GL `setDataRanges` →
     /// `checkAxisLimits`); the getters return the repair.

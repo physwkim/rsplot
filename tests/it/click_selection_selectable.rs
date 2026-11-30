@@ -10,9 +10,19 @@ use egui_kittest::Harness;
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui::{self, Color32};
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{ItemHandle, PlotWidget, YAxis};
+use rsplot::{ItemHandle, PlotEvent, PlotWidget, YAxis};
 
 fn shown() -> (Rc<RefCell<PlotWidget>>, ItemHandle, ItemHandle) {
+    let (app, rect, curve, _) = shown_with_harness();
+    (app, rect, curve)
+}
+
+fn shown_with_harness() -> (
+    Rc<RefCell<PlotWidget>>,
+    ItemHandle,
+    ItemHandle,
+    Harness<'static>,
+) {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
@@ -35,7 +45,7 @@ fn shown() -> (Rc<RefCell<PlotWidget>>, ItemHandle, ItemHandle) {
         });
     harness.step();
     harness.step();
-    (app, rect, curve)
+    (app, rect, curve, harness)
 }
 
 fn px(plot: &PlotWidget, x: f32, y: f32) -> (f32, f32) {
@@ -72,4 +82,43 @@ fn click_skips_unselectable_items_and_setter_enables_them() {
     assert_eq!(p.select_item_at(x, y), Some(rect));
     // A shape is picked but never becomes active: the curve stays current.
     assert_eq!(p.active_item(), Some(curve));
+}
+
+/// silx `_handleClick` reports markers, `Curve` and `ImageBase` only.
+#[test]
+fn a_click_on_a_selectable_histogram_reports_nothing() {
+    let (app, _, _, mut harness) = shown_with_harness();
+    let histogram = {
+        let mut p = app.borrow_mut();
+        p.clear();
+        let h = p
+            .add_histogram(&[0.0, 10.0, 20.0], &[15.0, 15.0], Color32::GREEN)
+            .expect("histogram");
+        p.set_item_selectable(h, true);
+        p.set_graph_x_limits(0.0, 20.0);
+        p.set_graph_y_limits(0.0, 20.0, YAxis::Left);
+        h
+    };
+    harness.step();
+    harness.step();
+    let at = {
+        let p = app.borrow();
+        let (x, y) = px(&p, 5.0, 15.0);
+        assert_eq!(p.pick_items(x, y).first().map(|i| i.0), Some(histogram));
+        egui::pos2(x, y)
+    };
+    app.borrow_mut().drain_events();
+    harness.hover_at(at);
+    harness.step();
+    harness.drag_at(at);
+    harness.step();
+    harness.drop_at(at);
+    harness.step();
+    let events = app.borrow_mut().drain_events();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, PlotEvent::CurveClicked { .. })),
+        "{events:?}"
+    );
 }

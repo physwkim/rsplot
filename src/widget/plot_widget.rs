@@ -28,7 +28,7 @@ fn is_range(roi: &Roi) -> bool {
     matches!(roi, Roi::HRange { .. } | Roi::VRange { .. })
 }
 
-/// An in-progress ROI edit drag, stashed in egui temp memory across frames.
+/// An ROI edit drag.
 ///
 /// `grab` is what the drag grabbed on the ROI at `roi`: a specific
 /// [`RoiEdge`](crate::core::roi::RoiEdge) handle ([`RoiGrab::Edge`]), applied via
@@ -51,22 +51,32 @@ struct RoiDrag {
     last_data: (f64, f64),
 }
 
-/// An in-progress draggable-marker drag, stashed in egui temp memory across
-/// frames. `handle` is the stable identity of the grabbed marker; the index into
-/// `plot.markers` (the per-frame, z-sorted mirror that `sync_plot_items`
-/// rebuilds) is re-resolved from `handle` each frame, so the drag keeps tracking
-/// the same marker even if the mirror is rebuilt or reordered mid-drag.
+/// The one drag in progress on a plot, stashed in egui temp memory from the
+/// frame it starts to the release of `button`.
 #[derive(Clone, Copy)]
-struct MarkerDrag {
-    handle: crate::core::backend::ItemHandle,
+struct PointerDrag {
+    button: interaction::MouseButton,
+    owner: DragOwner,
 }
 
-/// A draggable non-marker item (silx `DraggableMixIn`, e.g. `ImageBase`) being
-/// dragged: its handle and the previous pointer position in data coordinates.
+/// What a drag moves; only [`drag_owner`] chooses it.
 #[derive(Clone, Copy)]
-struct ItemDrag {
-    handle: crate::core::backend::ItemHandle,
-    last: (f64, f64),
+enum DragOwner {
+    /// A draggable marker, by its stable handle: the index into `plot.markers`
+    /// (the z-sorted mirror rebuilt each frame) is re-resolved every step.
+    Marker(crate::core::backend::ItemHandle),
+    Roi(RoiDrag),
+    /// A draggable non-marker item (silx `DraggableMixIn`, e.g. `ImageBase`)
+    /// and the previous pointer position in data coordinates.
+    Item {
+        handle: crate::core::backend::ItemHandle,
+        last: (f64, f64),
+    },
+    /// The zoom rectangle from its press position.
+    BoxZoom {
+        start: Pos2,
+    },
+    Pan,
 }
 
 /// One drag step of a draggable item (silx `item.drag(from_, to)`): the item
@@ -95,8 +105,7 @@ struct Interaction {
     roi_changed: Option<usize>,
     /// Index of the ROI whose edit drag started this frame.
     roi_editing_started: Option<usize>,
-    /// Index of the ROI whose edit drag ended this frame (release, or a mode
-    /// switch that cancels it).
+    /// Index of the ROI whose edit drag ended this frame (its release).
     roi_editing_finished: Option<usize>,
     /// Index in `plot.rois` of an ROI just created this frame by a finished
     /// on-plot draw (silx `RegionOfInterestManager` shape-finished), or `None`.
@@ -542,7 +551,7 @@ impl<'a> PlotView<'a> {
     /// Tell the view which draggable item (not a marker) lies under a pixel, so a
     /// left drag starting on it moves it (silx `ItemsInteraction.beginDrag` with
     /// `DraggableMixIn`, e.g. `ImageBase`). The drag steps come back in
-    /// [`PlotResponse::item_drag`]; a marker under the press still wins.
+    /// [`PlotResponse::item_drag`]; a marker or ROI handle under the press wins.
     pub fn with_draggable_item(
         mut self,
         pick: &'a dyn Fn(Pos2) -> Option<crate::core::backend::ItemHandle>,
@@ -1315,6 +1324,14 @@ impl GestureFrame {
         })
     }
 
+    /// The button and press position of a drag that began this frame.
+    fn drag_started(&self) -> Option<(interaction::MouseButton, Pos2)> {
+        self.find(|e| match *e {
+            interaction::GestureEvent::BeginDrag { button, init } => Some((button, init)),
+            _ => None,
+        })
+    }
+
     /// The press position when a drag with `b` began this frame.
     pub(crate) fn drag_started_by(&self, b: interaction::MouseButton) -> Option<Pos2> {
         self.find(|e| match *e {
@@ -1345,10 +1362,7 @@ fn cancel_on_mode_change(response: &egui::Response, mode: PlotInteractionMode) {
         let previous = d.get_temp::<PlotInteractionMode>(mode_key);
         d.insert_temp(mode_key, mode);
         if previous.is_some_and(|p| p != mode) {
-            d.remove::<MarkerDrag>(id.with("marker-drag"));
-            d.remove::<ItemDrag>(id.with("item-drag"));
-            d.remove::<RoiDrag>(id.with("roi-drag"));
-            d.remove::<Pos2>(id);
+            d.remove::<PointerDrag>(id.with("drag"));
             d.remove::<interaction::DrawState>(id.with("roi-draw"));
             d.remove::<GestureMemory>(id.with("gesture"));
             d.remove::<interaction::LastClick>(id.with("last-left-click"));
@@ -1608,6 +1622,58 @@ fn primary_drag_gestures(mode: PlotInteractionMode) -> (bool, bool, bool) {
     )
 }
 
+/// Who takes a drag begun with `button` at `press`. silx asks for a draggable
+/// item under the press first and zooms or pans only when there is none
+/// (`ItemsInteraction.beginDrag`, then `ZoomAndSelect` / `PanAndSelect`
+/// `beginDrag`, PlotInteraction.py:1310-1338,1541-1550,1612-1621); its markers
+/// and ROI handles are drawn above the other items, so they are picked first.
+///
+/// A middle drag pans in every mode (silx `ItemsInteraction`,
+/// `_FocusManagerWithMiddlePan`). A secondary drag pans too, an rsplot
+/// deviation: silx reserves the right button for clicks.
+fn drag_owner(
+    plot: &Plot,
+    view: &Transform,
+    mode: PlotInteractionMode,
+    draggable_item: Option<&dyn Fn(Pos2) -> Option<crate::core::backend::ItemHandle>>,
+    button: interaction::MouseButton,
+    press: Pos2,
+) -> Option<DragOwner> {
+    if button != interaction::MouseButton::Left {
+        return Some(DragOwner::Pan);
+    }
+    if mode_allows_marker_drag(mode)
+        && let Some(index) = interaction::marker_at(&plot.markers, view, press)
+        && let Some(&handle) = plot.marker_handles.get(index)
+    {
+        return Some(DragOwner::Marker(handle));
+    }
+    // A non-editable ROI has no handles and cannot be dragged (silx
+    // `setEditable(False)`).
+    if mode_grabs_roi_edge(mode)
+        && let Some((roi, grab)) = interaction::roi_grab_at(&plot.rois, view, press, |r| r.editable)
+    {
+        return Some(DragOwner::Roi(RoiDrag {
+            roi,
+            grab,
+            last_data: view.pixel_to_data(press),
+        }));
+    }
+    if mode_allows_marker_drag(mode)
+        && let Some(handle) = draggable_item.and_then(|pick| pick(press))
+    {
+        return Some(DragOwner::Item {
+            handle,
+            last: view.pixel_to_data(press),
+        });
+    }
+    match mode {
+        PlotInteractionMode::Zoom => Some(DragOwner::BoxZoom { start: press }),
+        PlotInteractionMode::Pan => Some(DragOwner::Pan),
+        _ => None,
+    }
+}
+
 /// Apply the active pointer interaction to `plot.limits` (and, for an ROI edge
 /// drag, to `plot.rois`). `view` is the transform matching what is currently on
 /// screen, used to convert pointer pixels to data coordinates. Returns the
@@ -1668,101 +1734,26 @@ fn apply_interaction(
     let gesture = pointer_gesture(response, area);
     use interaction::MouseButton as Btn;
 
-    // Marker drag (silx item-drag branch of the default interaction): the
-    // highest-precedence primary-drag consumer in every mode except MaskDraw
-    // and RoiCreate (which reserve the primary drag for mask painting / ROI
-    // drawing). It pre-empts pan/zoom/ROI so a draggable marker under the cursor
-    // wins the gesture.
+    // Every drag has one owner, chosen when it starts and kept to its release.
     let id = response.id;
-
-    // Anchor for every primary-drag *grab* hit-test (marker grab, ROI
-    // edge/body grab): the press position. By the drag's first frame the
-    // pointer has left a point handle's grab zone.
-    let press_anchor = gesture.drag_started_by(Btn::Left);
-
-    let marker_id = id.with("marker-drag");
-    let mut marker_moved = None;
-    let mut marker_cursor = None;
+    let drag_id = id.with("drag");
+    let mut drag = ui.data_mut(|d| d.get_temp::<PointerDrag>(drag_id));
     let mut marker_drag_started = None;
-    let mut marker_drag_finished = None;
-    // Grab on drag-start: hit-test the topmost draggable marker at the press.
-    if mode_allows_marker_drag(mode)
-        && gesture.drag_started_by(Btn::Left).is_some()
-        && let Some(p) = press_anchor
-        && let Some(index) = interaction::marker_at(&plot.markers, view, p)
-        && let Some(&handle) = plot.marker_handles.get(index)
-    {
-        ui.data_mut(|d| d.insert_temp(marker_id, MarkerDrag { handle }));
-        marker_drag_started = Some(handle);
-    }
-    // Whether a marker drag is active this frame; gates pan/zoom/ROI below so
-    // the marker drag is the sole primary-drag consumer while it runs.
-    let marker_dragging = ui
-        .data_mut(|d| d.get_temp::<MarkerDrag>(marker_id))
-        .is_some();
-    // Apply / finish the active marker drag.
-    if let Some(md) = ui.data_mut(|d| d.get_temp::<MarkerDrag>(marker_id)) {
-        if gesture.dragged_by(Btn::Left)
-            && let Some(cur) = gesture.pointer
-            // Re-resolve the mirror index from the stable handle each frame, so a
-            // mid-drag rebuild/reorder of `plot.markers` can never move the wrong
-            // marker; if the marker was removed mid-drag this simply no-ops.
-            && let Some(index) = plot.marker_handles.iter().position(|&h| h == md.handle)
-            && let Some(marker) = plot.markers.get_mut(index)
-        {
-            // Live-render this frame via the mirror; persistence to the backend
-            // item happens in PlotWidget::show via the returned handle.
-            let (x, y) = view.pixel_to_data(cur);
-            marker.set_position(x, y);
-            marker_moved = Some(md.handle);
-            marker_cursor = Some(cur);
-        }
-        if gesture.drag_stopped_by(Btn::Left) {
-            ui.data_mut(|d| d.remove::<MarkerDrag>(marker_id));
-            marker_drag_finished = Some(md.handle);
+    let mut roi_editing_started = None;
+    if let Some((button, press)) = gesture.drag_started() {
+        drag = drag_owner(plot, view, mode, draggable_item, button, press)
+            .map(|owner| PointerDrag { button, owner });
+        match drag.map(|d| d.owner) {
+            Some(DragOwner::Marker(handle)) => marker_drag_started = Some(handle),
+            Some(DragOwner::Roi(rd)) => roi_editing_started = Some(rd.roi),
+            _ => {}
         }
     }
-
-    // Draggable non-marker item (silx `DraggableMixIn`): grabbed by the topmost
-    // pick at the press when no marker took the drag; each step reports
-    // `(from, to)` in data coordinates, the first from the press position.
-    let item_id = id.with("item-drag");
-    let mut item_drag_step = None;
-    if mode_allows_marker_drag(mode)
-        && !marker_dragging
-        && gesture.drag_started_by(Btn::Left).is_some()
-        && let Some(p) = press_anchor
-        && let Some(pick) = draggable_item
-        && let Some(handle) = pick(p)
-    {
-        ui.data_mut(|d| {
-            d.insert_temp(
-                item_id,
-                ItemDrag {
-                    handle,
-                    last: view.pixel_to_data(p),
-                },
-            )
-        });
-    }
-    if let Some(mut drag) = ui.data_mut(|d| d.get_temp::<ItemDrag>(item_id)) {
-        if gesture.dragged_by(Btn::Left)
-            && let Some(cur) = gesture.pointer
-        {
-            let to = view.pixel_to_data(cur);
-            item_drag_step = Some(ItemDragStep {
-                handle: drag.handle,
-                from: drag.last,
-                to,
-            });
-            drag.last = to;
-            ui.data_mut(|d| d.insert_temp(item_id, drag));
-        }
-        if gesture.drag_stopped_by(Btn::Left) {
-            ui.data_mut(|d| d.remove::<ItemDrag>(item_id));
-        }
-    }
-    let item_dragging = ui.data_mut(|d| d.get_temp::<ItemDrag>(item_id)).is_some();
+    let dragged_marker = match drag.map(|d| d.owner) {
+        Some(DragOwner::Marker(handle)) => Some(handle),
+        _ => None,
+    };
+    let marker_dragging = dragged_marker.is_some();
 
     // Zoom: wheel over the data area scales about the data point under the cursor.
     // Skipped in full when wheel zoom is disabled for this plot — no scroll read,
@@ -1818,220 +1809,180 @@ fn apply_interaction(
         }
     }
 
-    // Left-drag start: select/zoom modes prefer grabbing an ROI edge handle or
-    // body under the cursor. Zoom mode falls back to a box-zoom selection; select
-    // mode does not, so item/handle interactions are not preempted by zoom.
-    // MaskDraw / RoiCreate reserve the primary drag (mask painting / ROI
-    // drawing), so they grab no ROI. A marker drag (grabbed above) pre-empts
-    // both, so neither runs while it is active.
-    let roi_id = id.with("roi-drag");
+    let mut marker_moved = None;
+    let mut marker_cursor = None;
+    let mut marker_drag_finished = None;
+    let mut item_drag_step = None;
     let mut roi_changed = None;
-    let mut roi_editing_started = None;
     let mut roi_editing_finished = None;
-    if mode_grabs_roi_edge(mode)
-        && !marker_dragging
-        && gesture.drag_started_by(Btn::Left).is_some()
-        && let Some(p) = press_anchor
-    {
-        // Topmost ROI wins; within an ROI a handle wins over the body (the
-        // priority lives in `roi_grab_at`). `p` is the press origin (see
-        // `press_anchor`), so a precise click on a point handle anchors the
-        // edge grab even though egui only recognizes the drag after the cursor
-        // has drifted off the handle.
-        // A non-editable ROI has no handles and cannot be dragged (silx
-        // `setEditable(False)`).
-        let grabbed =
-            interaction::roi_grab_at(&plot.rois, view, p, |r| r.editable).map(|(roi, grab)| {
-                RoiDrag {
-                    roi,
-                    grab,
-                    last_data: view.pixel_to_data(p),
-                }
-            });
-        match grabbed {
-            Some(rd) => {
-                roi_editing_started = Some(rd.roi);
-                ui.data_mut(|d| {
-                    d.insert_temp(roi_id, rd);
-                })
-            }
-            None if mode == PlotInteractionMode::Zoom => ui.data_mut(|d| {
-                d.insert_temp(id, p);
-            }),
-            None => {}
-        }
-    }
-
-    // An active ROI edit drag (edge resize or whole-ROI translate) takes
-    // precedence over box zoom.
     let mut selection = None;
     let mut zoomed_area = None;
-    if let Some(mut rd) = ui.data_mut(|d| d.get_temp::<RoiDrag>(roi_id)) {
-        // A stored ROI drag is only valid while the mode still grabs ROI edges.
-        // The start gate above already requires `mode_grabs_roi_edge`; mirror it
-        // here so the apply path is symmetric. A mid-drag switch to a non-ROI
-        // mode (silx `setInteractiveMode` resets the in-progress interaction)
-        // cancels the drag: drop the temp entry and apply no edit, so it can
-        // neither leak edits into the new mode nor resume if the mode switches
-        // back. The drag-stopped removal stays inside the still-grabbing branch
-        // for the normal end-of-gesture path.
-        if !mode_grabs_roi_edge(mode) {
-            ui.data_mut(|d| d.remove::<RoiDrag>(roi_id));
-            roi_editing_finished = Some(rd.roi);
-        } else {
-            if gesture.dragged_by(Btn::Left)
-                && let Some(cur) = gesture.pointer
-                && let Some(managed) = plot.rois.get_mut(rd.roi)
-            {
-                let cur_data = view.pixel_to_data(cur);
-                match rd.grab {
-                    // Edge resize: move the grabbed handle to the absolute
-                    // cursor, mode-gated (ThreePointMode Arc reshapes via the
-                    // circumcircle; everything else uses the polar `move_edge`).
-                    RoiGrab::Edge(edge) => {
-                        interaction::roi_apply_edge_drag(managed, edge, cur_data)
-                    }
-                    // Whole-ROI translate: shift by this frame's delta, then
-                    // advance the carried anchor so deltas accumulate (silx body
-                    // drag).
-                    RoiGrab::Translate => {
-                        managed
-                            .roi
-                            .translate(cur_data.0 - rd.last_data.0, cur_data.1 - rd.last_data.1);
-                        rd.last_data = cur_data;
-                        ui.data_mut(|d| d.insert_temp(roi_id, rd));
-                    }
+    if let Some(PointerDrag { button, mut owner }) = drag {
+        // Where this frame's drag step ends; `None` on the release frame.
+        let step = gesture.pointer.filter(|_| gesture.dragged_by(button));
+        let ended = gesture.drag_stopped_by(button);
+        match &mut owner {
+            DragOwner::Marker(handle) => {
+                // Re-resolve the mirror index from the stable handle each frame,
+                // so a mid-drag rebuild of `plot.markers` can never move the
+                // wrong marker; a marker removed mid-drag no-ops.
+                if let Some(cur) = step
+                    && let Some(index) = plot.marker_handles.iter().position(|h| h == handle)
+                    && let Some(marker) = plot.markers.get_mut(index)
+                {
+                    // Live-render this frame via the mirror; PlotWidget::show
+                    // persists it to the backend item via the returned handle.
+                    let (x, y) = view.pixel_to_data(cur);
+                    marker.set_position(x, y);
+                    marker_moved = Some(*handle);
+                    marker_cursor = Some(cur);
                 }
-                roi_changed = Some(rd.roi);
-            }
-            if gesture.drag_stopped_by(Btn::Left) {
-                ui.data_mut(|d| d.remove::<RoiDrag>(roi_id));
-                roi_editing_finished = Some(rd.roi);
-            } else if let RoiGrab::Edge(edge) = rd.grab
-                && plot.rois.get(rd.roi).is_some_and(|m| is_range(&m.roi))
-            {
-                // silx keeps the marker's cursor for the length of its drag.
-                ui.ctx()
-                    .set_cursor_icon(interaction::cursor_for_edge(edge, view).to_egui());
-            }
-        }
-    } else if !marker_dragging {
-        // Box zoom: left-drag selects a rectangle; release zooms to it. A marker
-        // drag pre-empts box zoom (no box-zoom start was stored above when a
-        // marker was grabbed), so this is skipped while a marker drag is active.
-        if mode == PlotInteractionMode::Zoom && gesture.dragged_by(Btn::Left) {
-            let start = ui.data_mut(|d| d.get_temp::<Pos2>(id));
-            if let (Some(start), Some(cur)) = (start, gesture.pointer) {
-                selection = Some(Rect::from_two_pos(start, cur));
-                // silx `Zoom.drag`: the left-axes area is drawn too when it
-                // differs from the raw box. The right axis being visible with
-                // y2 disabled also disables the area's Y (the area lives on
-                // the left axis).
-                let axes = plot.zoom_enabled_axes();
-                if plot.keeps_data_aspect() || axes != EnabledAxes::default() {
-                    zoomed_area = Some(interaction::zoomed_area(
-                        start,
-                        cur,
-                        area,
-                        plot.keeps_data_aspect(),
-                        axes,
-                        plot.has_right_axis(),
-                    ));
+                if ended {
+                    marker_drag_finished = Some(*handle);
                 }
             }
-        }
-        if mode == PlotInteractionMode::Zoom && gesture.drag_stopped_by(Btn::Left) {
-            let start = ui.data_mut(|d| {
-                let s = d.get_temp::<Pos2>(id);
-                d.remove::<Pos2>(id);
-                s
-            });
-            if let (Some(start), Some(end)) = (start, gesture.pointer) {
-                // silx `Zoom.endDrag` accepts the gesture only when the
-                // dragged rectangle's pixel AREA reaches SURFACE_THRESHOLD = 5
-                // (PlotInteraction.py:363, :490-498): a zero-height or
-                // zero-width drag is rejected outright, never repaired into a
-                // collapsed-axis zoom.
-                let (dx, dy) = ((start.x - end.x).abs(), (start.y - end.y).abs());
-                if dx * dy >= 5.0 {
-                    // Push the pre-zoom view before applying the box zoom (silx
-                    // `Zoom._zoom` pushes to the limits history here).
-                    plot.push_limits();
-                    // silx `_getAxesExtent` widens the pixel box to the plot's
-                    // aspect first under keep-aspect (PlotInteraction.py:359-372).
-                    let (box_a, box_b) = if plot.keeps_data_aspect() {
-                        interaction::extend_box_to_aspect(start, end, area.width(), area.height())
-                    } else {
-                        (start, end)
-                    };
-                    let (ax, ay) = view.pixel_to_data(box_a);
-                    let (bx, by) = view.pixel_to_data(box_b);
-                    // Constrain to the axes enabled for zoom (silx
-                    // `ZoomEnabledAxesMenu`): a disabled axis keeps its current
-                    // displayed range. silx `_getAxesExtent` applies this
-                    // substitution only when keep-aspect is OFF
-                    // (PlotInteraction.py:390-397) — with keep-aspect on the
-                    // flags are ignored so the aspect ratio stays intact.
-                    let boxed = interaction::box_zoom(ax, ay, bx, by);
-                    let current = (view.x.min, view.x.max, view.y.min, view.y.max);
-                    let next = if plot.keeps_data_aspect() {
-                        boxed
-                    } else {
-                        interaction::constrain_zoom_axes(
-                            boxed,
-                            current,
-                            plot.zoom_enabled_axes().x,
-                            plot.zoom_enabled_axes().y,
-                        )
-                    };
-                    // silx `Zoom._zoom` also sets the right axis from the same
-                    // pixel span (y2_0/y2_1, PlotInteraction.py:410-433); the y2
-                    // flag governs it and applies only when keep-aspect is off.
-                    let next_y2 = if plot.keeps_data_aspect() || plot.zoom_enabled_axes().y2 {
-                        let t = plot.transform_y2(area);
-                        let (_, ya) = t.pixel_to_data(start);
-                        let (_, yb) = t.pixel_to_data(end);
-                        (ya.min(yb), ya.max(yb))
-                    } else {
-                        plot.y2
-                    };
+            DragOwner::Item { handle, last } => {
+                if let Some(cur) = step {
+                    let to = view.pixel_to_data(cur);
+                    item_drag_step = Some(ItemDragStep {
+                        handle: *handle,
+                        from: *last,
+                        to,
+                    });
+                    *last = to;
+                }
+            }
+            DragOwner::Roi(rd) => {
+                if let Some(cur) = step
+                    && let Some(managed) = plot.rois.get_mut(rd.roi)
+                {
+                    let cur_data = view.pixel_to_data(cur);
+                    match rd.grab {
+                        // Edge resize: move the grabbed handle to the absolute
+                        // cursor, mode-gated (ThreePointMode Arc reshapes via
+                        // the circumcircle; everything else uses `move_edge`).
+                        RoiGrab::Edge(edge) => {
+                            interaction::roi_apply_edge_drag(managed, edge, cur_data)
+                        }
+                        // Whole-ROI translate: shift by this frame's delta, then
+                        // advance the anchor (silx body drag).
+                        RoiGrab::Translate => {
+                            managed.roi.translate(
+                                cur_data.0 - rd.last_data.0,
+                                cur_data.1 - rd.last_data.1,
+                            );
+                            rd.last_data = cur_data;
+                        }
+                    }
+                    roi_changed = Some(rd.roi);
+                }
+                if ended {
+                    roi_editing_finished = Some(rd.roi);
+                } else if let RoiGrab::Edge(edge) = rd.grab
+                    && plot.rois.get(rd.roi).is_some_and(|m| is_range(&m.roi))
+                {
+                    // silx keeps the marker's cursor for the length of its drag.
+                    ui.ctx()
+                        .set_cursor_icon(interaction::cursor_for_edge(edge, view).to_egui());
+                }
+            }
+            // Box zoom: the drag selects a rectangle; release zooms to it.
+            DragOwner::BoxZoom { start } => {
+                let start = *start;
+                if let Some(cur) = step {
+                    selection = Some(Rect::from_two_pos(start, cur));
+                    // silx `Zoom.drag`: the left-axes area is drawn too when it
+                    // differs from the raw box. The right axis being visible
+                    // with y2 disabled also disables the area's Y (the area
+                    // lives on the left axis).
+                    let axes = plot.zoom_enabled_axes();
+                    if plot.keeps_data_aspect() || axes != EnabledAxes::default() {
+                        zoomed_area = Some(interaction::zoomed_area(
+                            start,
+                            cur,
+                            area,
+                            plot.keeps_data_aspect(),
+                            axes,
+                            plot.has_right_axis(),
+                        ));
+                    }
+                }
+                if ended && let Some(end) = gesture.pointer {
+                    // silx `Zoom.endDrag` accepts the gesture only when the
+                    // dragged rectangle's pixel AREA reaches SURFACE_THRESHOLD = 5
+                    // (PlotInteraction.py:363, :490-498): a zero-height or
+                    // zero-width drag is rejected outright, never repaired into a
+                    // collapsed-axis zoom.
+                    let (dx, dy) = ((start.x - end.x).abs(), (start.y - end.y).abs());
+                    if dx * dy >= 5.0 {
+                        // Push the pre-zoom view before applying the box zoom (silx
+                        // `Zoom._zoom` pushes to the limits history here).
+                        plot.push_limits();
+                        // silx `_getAxesExtent` widens the pixel box to the plot's
+                        // aspect first under keep-aspect (PlotInteraction.py:359-372).
+                        let (box_a, box_b) = if plot.keeps_data_aspect() {
+                            interaction::extend_box_to_aspect(
+                                start,
+                                end,
+                                area.width(),
+                                area.height(),
+                            )
+                        } else {
+                            (start, end)
+                        };
+                        let (ax, ay) = view.pixel_to_data(box_a);
+                        let (bx, by) = view.pixel_to_data(box_b);
+                        // Constrain to the axes enabled for zoom (silx
+                        // `ZoomEnabledAxesMenu`): a disabled axis keeps its current
+                        // displayed range. silx `_getAxesExtent` applies this
+                        // substitution only when keep-aspect is OFF
+                        // (PlotInteraction.py:390-397) — with keep-aspect on the
+                        // flags are ignored so the aspect ratio stays intact.
+                        let boxed = interaction::box_zoom(ax, ay, bx, by);
+                        let current = (view.x.min, view.x.max, view.y.min, view.y.max);
+                        let next = if plot.keeps_data_aspect() {
+                            boxed
+                        } else {
+                            interaction::constrain_zoom_axes(
+                                boxed,
+                                current,
+                                plot.zoom_enabled_axes().x,
+                                plot.zoom_enabled_axes().y,
+                            )
+                        };
+                        // silx `Zoom._zoom` also sets the right axis from the same
+                        // pixel span (y2_0/y2_1, PlotInteraction.py:410-433); the y2
+                        // flag governs it and applies only when keep-aspect is off.
+                        let next_y2 = if plot.keeps_data_aspect() || plot.zoom_enabled_axes().y2 {
+                            let t = plot.transform_y2(area);
+                            let (_, ya) = t.pixel_to_data(start);
+                            let (_, yb) = t.pixel_to_data(end);
+                            (ya.min(yb), ya.max(yb))
+                        } else {
+                            plot.y2
+                        };
+                        limits_set |= commit(plot, next, next_y2);
+                    }
+                }
+            }
+            DragOwner::Pan => {
+                if step.is_some() && gesture.drag_delta != egui::Vec2::ZERO {
+                    // Pan the whole view: silx `Pan.drag` shifts x, left-y, AND
+                    // y2 in the same gesture (`PlotInteraction.py:260-335`).
+                    let (next, next_y2) =
+                        interaction::pan_view((base, plot.y2), view, gesture.drag_delta);
                     limits_set |= commit(plot, next, next_y2);
                 }
             }
         }
+        drag = (!ended).then_some(PointerDrag { button, owner });
     }
-
-    // Pan: middle-drag always pans, in every interaction mode — silx's
-    // `ItemsInteraction` sets `dragButtons=(LEFT_BTN, MIDDLE_BTN)` and routes
-    // MIDDLE to `Pan.beginDrag` (`PlotInteraction.py:1190-1192,1365-1367`), and
-    // `ZoomAndSelect`/`PanAndSelect`/`DrawSelectMode` all inherit it. Pan mode
-    // also binds primary-drag to pan.
-    //
-    // Secondary-drag pans too. That is a recorded rsplot deviation — silx
-    // reserves the right button for click/context (`clickButtons=(LEFT_BTN,
-    // RIGHT_BTN)`) — kept because the ROI gating contract depends on it
-    // (`doc/parity-roadmap.md:1175`) and the context menu opens on release
-    // regardless (see the `context_menu` registration below).
-    //
-    // A marker drag pre-empts the primary-drag pan only; middle and secondary
-    // pans are unaffected, matching silx — only the item-drag branch competes
-    // with the primary pan.
-    let roi_dragging =
-        roi_editing_started.is_some() || roi_changed.is_some() || roi_editing_finished.is_some();
-    let primary_pan = mode == PlotInteractionMode::Pan
-        && !marker_dragging
-        && !item_dragging
-        && !roi_dragging
-        && gesture.dragged_by(Btn::Left);
-    if gesture.dragged_by(Btn::Middle) || gesture.dragged_by(Btn::Right) || primary_pan {
-        let delta = gesture.drag_delta;
-        if delta != egui::Vec2::ZERO {
-            // Pan the whole view: silx `Pan.drag` shifts x, left-y, AND y2 in
-            // the same gesture (`PlotInteraction.py:260-335`).
-            let (next, next_y2) = interaction::pan_view((base, plot.y2), view, delta);
-            limits_set |= commit(plot, next, next_y2);
+    ui.data_mut(|d| match drag {
+        Some(drag) => {
+            d.insert_temp(drag_id, drag);
         }
-    }
+        None => d.remove::<PointerDrag>(drag_id),
+    });
 
     // On-plot ROI creation (silx RegionOfInterestManager arming a draw shape):
     // when in RoiCreate mode, run a DrawState (kept in egui temp memory across
@@ -2164,8 +2115,8 @@ fn apply_interaction(
         let cursor_marker = if marker_dragging {
             // While dragging, follow the grabbed marker by its stable handle
             // (re-resolving the mirror index each frame, like the drag-apply).
-            ui.data_mut(|d| d.get_temp::<MarkerDrag>(marker_id))
-                .and_then(|md| plot.marker_handles.iter().position(|&h| h == md.handle))
+            dragged_marker
+                .and_then(|handle| plot.marker_handles.iter().position(|&h| h == handle))
                 .and_then(|i| plot.markers.get(i))
         } else if let Some(p) = response.hover_pos().filter(|p| area.contains(*p)) {
             interaction::marker_at(&plot.markers, view, p).and_then(|i| plot.markers.get(i))
@@ -2564,7 +2515,7 @@ fn arrow_pan(plot: &mut Plot, dir: interaction::PanDirection) -> bool {
 /// range `next_y2` — only if it is non-degenerate, otherwise keep the current
 /// one (guards against a collapsed/inverted view). Clamps into the
 /// float32-safe range (silx `checkAxisLimits` after pan/zoom) and hands the
-/// result to [`Plot::set_view`].
+/// result to [`Plot::set_limits`].
 ///
 /// The single owner through which every gesture (drag-pan, wheel zoom, box
 /// zoom, arrow-key pan) writes the view, so the left, right, and X axes can
@@ -2588,7 +2539,7 @@ fn commit(plot: &mut Plot, next: interaction::Limits, next_y2: (f64, f64)) -> bo
     // the left-Y log flag drives its log lower bound as in silx.
     let next_y2 =
         interaction::clamp_axis_limits(next_y2.0, next_y2.1, plot.y_scale() == Scale::Log10);
-    plot.set_view(next, next_y2, None);
+    plot.set_limits(next, next_y2);
     true
 }
 
@@ -4456,6 +4407,71 @@ mod tests {
             egui::CursorIcon::Move
         );
         assert_eq!(cursor(None), egui::CursorIcon::Default);
+    }
+
+    /// Drag over a draggable item with `rois` on a (0, 10) plot in `mode`,
+    /// release, and return each frame's response.
+    fn drag_over_item(
+        plot: &mut Plot,
+        mode: PlotInteractionMode,
+        from: (f64, f64),
+        by: egui::Vec2,
+    ) -> [PlotResponse; 2] {
+        let ctx = egui::Context::default();
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let screen = egui::vec2(200.0, 200.0);
+        let (r0, _) = run_mode_frame(&ctx, plot, mode, screen_input(screen));
+        let a = r0.transform.data_to_pixel(from.0, from.1);
+        let pick = |_p: Pos2| Some(9u64);
+        let mut frame = |raw| {
+            let mut out = None;
+            let _ = ctx.run_headless(raw, |ui| {
+                out = Some(
+                    PlotView::new()
+                        .with_draggable_item(&pick)
+                        .show_with_interaction(ui, plot, mode),
+                );
+            });
+            out.unwrap()
+        };
+        let _ = frame(press_at(screen, a));
+        let moved = frame(move_to(screen, a + by));
+        let released = frame(release_at(screen, a + by));
+        [moved, released]
+    }
+
+    #[test]
+    fn draggable_item_drag_runs_no_box_zoom() {
+        // silx ZoomAndSelect.beginDrag: zoom only when no item takes the drag.
+        let mut plot = Plot::new(0);
+        let [moved, _] = drag_over_item(
+            &mut plot,
+            PlotInteractionMode::Zoom,
+            (5.0, 5.0),
+            egui::vec2(30.0, 20.0),
+        );
+        assert!(moved.item_drag.is_some());
+        assert_eq!(plot.limits, (0.0, 10.0, 0.0, 10.0), "no box zoom");
+    }
+
+    #[test]
+    fn roi_over_a_draggable_item_takes_the_drag_alone() {
+        // silx picks the topmost draggable: ROI handles are markers, above images.
+        let mut plot = Plot::new(0);
+        plot.add_roi(ManagedRoi::new(crate::core::roi::Roi::Rect {
+            x: (1.0, 9.0),
+            y: (1.0, 9.0),
+        }));
+        plot.rois[0].editable = true;
+        let [moved, released] = drag_over_item(
+            &mut plot,
+            PlotInteractionMode::Select,
+            (5.0, 5.0),
+            egui::vec2(30.0, 20.0),
+        );
+        assert_eq!(moved.roi_changed, Some(0));
+        assert_eq!(moved.item_drag, None);
+        assert_eq!(released.roi_editing_finished, Some(0));
     }
 
     #[test]

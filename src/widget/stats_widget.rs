@@ -285,7 +285,10 @@ impl StatsWidget {
 
     /// List only the active item (silx `setDisplayOnlyActiveItem`).
     pub fn set_display_only_active_item(&mut self, only_active: bool) {
-        if only_active && !self.display_only_active {
+        if only_active == self.display_only_active {
+            return;
+        }
+        if only_active {
             self.selected = None;
             self.selection_changed = false;
         }
@@ -435,7 +438,8 @@ impl StatsWidget {
     /// Sort the rows by column `col` (`(col, ascending)`), or restore item
     /// order with `None`. The order is kept across [`Self::recompute`], like
     /// Qt's sorting-enabled table. Formatted stat columns (Min, Max, Mean,
-    /// Std) compare by float value, others by text (silx `_FloatItem`).
+    /// Std and custom ones with decimals) compare by float value, others by
+    /// text (silx `_FloatItem`).
     pub fn sort_by_column(&mut self, sort: Option<(usize, bool)>) {
         self.sort = sort;
         self.apply_sort();
@@ -450,16 +454,16 @@ impl StatsWidget {
             .collect();
         let numeric = col
             .checked_sub(2)
-            .and_then(|n| STAT_COLUMNS.get(n))
-            .is_some_and(|name| ["min", "max", "mean", "std"].contains(name));
+            .is_some_and(|n| match n.checked_sub(STAT_COLUMNS.len()) {
+                None => ["min", "max", "mean", "std"].contains(&STAT_COLUMNS[n]),
+                Some(k) => self
+                    .custom_stats
+                    .get(k)
+                    .is_some_and(|s| s.decimals.is_some()),
+            });
         let mut order: Vec<usize> = (0..texts.len()).collect();
         order.sort_by(|&a, &b| {
-            let ord = if numeric {
-                let f = |i: usize| texts[i].parse::<f64>().unwrap_or(f64::NAN);
-                f(a).partial_cmp(&f(b)).unwrap_or(std::cmp::Ordering::Equal)
-            } else {
-                texts[a].cmp(&texts[b])
-            };
+            let ord = cmp_cells(&texts[a], &texts[b], numeric);
             if ascending { ord } else { ord.reverse() }
         });
         self.rows = order.iter().map(|&i| self.rows[i].clone()).collect();
@@ -562,6 +566,17 @@ impl StatsWidget {
         hidden: &[&str],
         viewport: Option<((f64, f64), (f64, f64))>,
     ) {
+        ui.scope(|ui| self.content(ui, inputs, hidden, viewport));
+    }
+
+    fn content(
+        &mut self,
+        ui: &mut egui::Ui,
+        inputs: &[(&str, StatsInput<'_>)],
+        hidden: &[&str],
+        viewport: Option<((f64, f64), (f64, f64))>,
+    ) {
+        crate::widget::palette::qwidget_defaults(ui);
         ui.horizontal(|ui| {
             // silx `_OptionsWidget`: two exclusive pairs of choices, the
             // update action only in manual mode.
@@ -634,7 +649,7 @@ impl StatsWidget {
                                 self.sort_by_column(Some((n, ascending)));
                             }
                             if let Some(d) = self.header_tooltip(n) {
-                                response.on_hover_text(d);
+                                crate::widget::icons::qt_tool_tip(response, d);
                             }
                         }
                         ui.end_row();
@@ -897,12 +912,23 @@ impl BasicGridStatsWidget {
         active: &[&str],
         viewport: Option<((f64, f64), (f64, f64))>,
     ) {
+        ui.scope(|ui| self.content(ui, inputs, active, viewport));
+    }
+
+    fn content(
+        &mut self,
+        ui: &mut egui::Ui,
+        inputs: &[(&str, StatsInput<'_>)],
+        active: &[&str],
+        viewport: Option<((f64, f64), (f64, f64))>,
+    ) {
+        crate::widget::palette::qwidget_defaults(ui);
         self.core.observe(inputs, active, viewport);
         self.core.control_ui(ui, inputs, active, viewport);
         egui::Grid::new("basic_grid_stats").show(ui, |ui| {
             for (i, label) in self.labels().iter().enumerate() {
                 ui.label(label);
-                ui.label(&self.core.values[i]);
+                ui.add(egui::Label::new(&self.core.values[i]).selectable(true));
                 if (i + 1) % self.stats_per_line == 0 {
                     ui.end_row();
                 }
@@ -1001,11 +1027,22 @@ impl BasicLineStatsWidget {
         active: &[&str],
         viewport: Option<((f64, f64), (f64, f64))>,
     ) {
+        ui.scope(|ui| self.content(ui, inputs, active, viewport));
+    }
+
+    fn content(
+        &mut self,
+        ui: &mut egui::Ui,
+        inputs: &[(&str, StatsInput<'_>)],
+        active: &[&str],
+        viewport: Option<((f64, f64), (f64, f64))>,
+    ) {
+        crate::widget::palette::qwidget_defaults(ui);
         self.core.observe(inputs, active, viewport);
         ui.horizontal_wrapped(|ui| {
             for (label, value) in self.labels().iter().zip(&self.core.values) {
                 ui.label(label);
-                ui.label(value);
+                ui.add(egui::Label::new(value).selectable(true));
             }
             self.core.control_ui(ui, inputs, active, viewport);
         });
@@ -1036,6 +1073,19 @@ fn py_capitalize(name: &str) -> String {
     })
 }
 
+/// Order two cells of a table column. A numeric column compares values, the
+/// cells that are no number after all of them: silx's `_FloatItem` raises on
+/// those, so this order is ours, and it must be total for `sort_by`.
+pub(crate) fn cmp_cells(a: &str, b: &str, numeric: bool) -> std::cmp::Ordering {
+    if numeric {
+        // `+ 0.0` makes "-0.000" equal "0.000".
+        let value = |s: &str| s.parse::<f64>().map_or(f64::NAN, |v| v + 0.0);
+        value(a).total_cmp(&value(b))
+    } else {
+        a.cmp(b)
+    }
+}
+
 /// Format one table row's cells in [`STAT_COLUMNS`] order.
 fn row_cells(stats: &Stats) -> [String; 7] {
     [
@@ -1056,13 +1106,14 @@ fn row_cells(stats: &Stats) -> [String; 7] {
 /// coordinate (two axes) as a 2-tuple `(x, y)`, each element via Python
 /// `repr(float)`. Both this table and `ROIStatsWidget` share this formatter.
 ///
-/// `(None, _)` -> `"--"` (silx `None` / `numpy.ma.masked`, statshandler.py:79).
+/// `(None, _)` -> `"None"`: silx returns `None` without values
+/// (stats.py:816-910) and these stats have no formatter, so `str(None)`.
 /// Non-finite components print as `repr` does (`"nan"`, `"inf"`, `"-inf"`) — a
 /// NaN COM or a NaN-positioned extremum is visible data, not an undefined stat
 /// (R2-11).
 pub fn format_coord(coord: ComCoord) -> String {
     match (coord.x, coord.y) {
-        (None, _) => "--".to_owned(),
+        (None, _) => "None".to_owned(),
         (Some(x), None) => format!("({},)", python_repr_float(x)),
         (Some(x), Some(y)) => {
             format!("({}, {})", python_repr_float(x), python_repr_float(y))
@@ -1371,8 +1422,21 @@ mod tests {
     }
 
     #[test]
-    fn format_coord_none_is_dashes() {
-        assert_eq!(format_coord(ComCoord::NONE), "--");
+    fn rows_without_values_show_none_coordinates() {
+        // silx table for an empty curve, an empty image and an image limits
+        // window collapsed to nothing: "-- | None | -- | None | None | -- | --".
+        let expected = ["--", "None", "--", "None", "None", "--", "--"];
+        let limits = StatScope::OnLimits {
+            x_range: (50.0, 60.0),
+            y_range: (50.0, 60.0),
+        };
+        for stats in [
+            Stats::for_curve(&[], &[], StatScope::All),
+            Stats::for_image(&[], 0, 0, (0.0, 0.0), (1.0, 1.0), StatScope::All),
+            Stats::for_image(&[1.0; 4], 2, 2, (0.0, 0.0), (1.0, 1.0), limits),
+        ] {
+            assert_eq!(row_cells(&stats), expected);
+        }
     }
 
     #[test]
@@ -1527,6 +1591,23 @@ mod tests {
         w.recompute(&inputs, &["b"], None);
         let labels: Vec<&str> = w.rows().iter().map(|(l, _)| l.as_str()).collect();
         assert_eq!(labels, ["a"]);
+    }
+
+    #[test]
+    fn choosing_the_chosen_item_range_does_not_refresh() {
+        // silx `setDisplayOnlyActiveItem` returns when nothing changes.
+        let mut w = StatsWidget::new();
+        w.set_update_mode(UpdateMode::Manual);
+        let xs = [0.0, 1.0];
+        for only_active in [false, true] {
+            w.set_display_only_active_item(only_active);
+            w.set_active_items(&["a"]);
+            let input = |ys| [("a", StatsInput::Curve { xs: &xs, ys })];
+            w.recompute(&input(&[1.0, 2.0]), &[], None);
+            w.set_display_only_active_item(only_active);
+            w.recompute(&input(&[3.0, 4.0]), &[], None);
+            assert_eq!(w.rows()[0].1.max, Some(2.0));
+        }
     }
 
     #[test]
@@ -1896,6 +1977,31 @@ mod table_tests {
     }
 
     #[test]
+    fn an_empty_description_shows_no_header_tooltip() {
+        use egui_kittest::kittest::Queryable;
+        for (description, shown) in [("what", true), ("", false)] {
+            let mut widget = StatsWidget::new();
+            widget
+                .add_custom_stat(CustomStat::new("own", |_, _| None).with_description(description));
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(1600.0, 400.0))
+                .build_ui(move |ui| widget.ui(ui, &items(), &[], None));
+            h.get_by_label("Own").hover();
+            // Past egui's tooltip delay.
+            for _ in 0..8 {
+                h.step();
+            }
+            let tooltip = h.ctx.memory(|m| {
+                m.areas()
+                    .visible_layer_ids()
+                    .iter()
+                    .any(|layer| layer.order == egui::Order::Tooltip)
+            });
+            assert_eq!(tooltip, shown, "{description:?}");
+        }
+    }
+
+    #[test]
     fn custom_stat_is_not_computed_for_incompatible_kinds() {
         // Stats.calculate stores None for a kind outside
         // `stat.compatibleKinds` (stats.py:92-96) without calling it.
@@ -1909,6 +2015,32 @@ mod table_tests {
         w.recompute(&items(), &[], None);
         assert_eq!(w.row_texts(0).last().unwrap(), "--", "curve");
         assert_eq!(w.row_texts(1).last().unwrap(), "1.000", "image");
+    }
+
+    #[test]
+    fn a_formatted_custom_stat_sorts_by_value() {
+        // silx puts `_FloatItem` in every column that has a formatter
+        // (StatsWidget.py:806-808, statshandler.py:44-60).
+        let ys = |v: &'static [f64]| StatsInput::Curve { xs: &[0.0], ys: v };
+        let mut w = StatsWidget::new();
+        w.add_custom_stat(
+            CustomStat::new("first", |input, _| match input {
+                StatsInput::Curve { ys, .. } => ys.first().copied(),
+                _ => None,
+            })
+            .with_fixed_decimals(3),
+        );
+        let inputs = [
+            ("ten", ys(&[10.0])),
+            ("none", ys(&[])),
+            ("nine", ys(&[9.0])),
+        ];
+        w.sort_by_column(Some((9, true)));
+        w.recompute(&inputs, &[], None);
+        let legends = |w: &StatsWidget| [0, 1, 2].map(|i| w.row_texts(i).swap_remove(0));
+        assert_eq!(legends(&w), ["nine", "ten", "none"]);
+        w.sort_by_column(Some((9, false)));
+        assert_eq!(legends(&w), ["none", "ten", "nine"]);
     }
 
     #[test]
@@ -2004,5 +2136,29 @@ mod table_tests {
         let vp = Some(((100.0, 101.0), (100.0, 101.0)));
         w.update(&items, &["c"], vp);
         assert_ne!(w.values(), before, "refreshed without a request");
+    }
+
+    /// silx names a statistic in a `QLabel` and shows it in a read-only
+    /// `QLineEdit` (StatsWidget.py:1380-1382); the host's labels keep egui's
+    /// selection.
+    #[test]
+    fn only_the_statistic_values_are_selectable() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, widget: &mut BasicLineStatsWidget| {
+                widget.ui(ui, &[], &[], None);
+                ui.label("host");
+            },
+            BasicLineStatsWidget::new("curve"),
+        );
+        h.run();
+        let name = h.state().labels()[0].clone();
+        let mut cursor_over = |label: &str| {
+            h.get_by_label(label).hover();
+            h.run();
+            h.output().platform_output.cursor_icon
+        };
+        assert_eq!(cursor_over(&name), egui::CursorIcon::Default);
+        assert_eq!(cursor_over("host"), egui::CursorIcon::Text);
     }
 }

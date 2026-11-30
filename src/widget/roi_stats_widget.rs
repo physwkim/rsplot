@@ -19,10 +19,10 @@ use crate::core::roi::Roi;
 use crate::widget::roi_stats::RoiStats;
 // silx's `ROIStatsWidget` renders coordinate stats through the same
 // `StatFormatter` -> `str(tuple)` path as the main stats table, so both share
-// one coordinate formatter (`(x,)` / `(x, y)`, Python `repr` components, `--`
-// for undefined) rather than the divergent `{:.3}`/bare-1-tuple copy this crate
+// one coordinate formatter (`(x,)` / `(x, y)`, Python `repr` components,
+// `None` without values) rather than the divergent `{:.3}`/bare-1-tuple copy this crate
 // used to carry.
-use crate::widget::stats_widget::{UpdateMode, format_coord, format_stat};
+use crate::widget::stats_widget::{UpdateMode, cmp_cells, format_coord, format_stat};
 
 /// One ROI's row in the ROI-stats table: a display label plus the statistics
 /// reduced over the item inside that ROI.
@@ -93,7 +93,15 @@ impl Default for RoiStatsWidget {
 /// The rows a feed must recompute ([`RoiStatsWidget::take_refresh`]).
 pub(crate) struct Dirty {
     all: bool,
+    /// Couples without a row yet.
+    added: bool,
     items: Vec<ItemHandle>,
+}
+
+/// Keep the elements whose index is not marked `false`.
+fn retain_at<T>(list: &mut Vec<T>, kept: &[bool]) {
+    let mut kept = kept.iter();
+    list.retain(|_| kept.next() != Some(&false));
 }
 
 impl Dirty {
@@ -102,7 +110,7 @@ impl Dirty {
     }
 
     pub(crate) fn any(&self) -> bool {
-        self.all || !self.items.is_empty()
+        self.all || self.added || !self.items.is_empty()
     }
 }
 
@@ -188,14 +196,21 @@ impl RoiStat {
         }
     }
 
+    /// Whether silx's cell has a formatter, hence sorts by value.
+    fn is_numeric(self) -> bool {
+        !matches!(self, RoiStat::Com | RoiStat::CoordMin | RoiStat::CoordMax)
+    }
+
     fn cell(self, stats: &RoiStats) -> String {
+        // silx's sum of a fully masked selection is `masked`, not zero.
+        let summed = |v: f64| format_stat((stats.count > 0).then_some(v));
         match self {
             RoiStat::N => stats.count.to_string(),
             RoiStat::Min => format_stat(stats.min),
             RoiStat::Max => format_stat(stats.max),
             RoiStat::Mean => format_stat(stats.mean),
-            RoiStat::Sum => format_stat(Some(stats.sum)),
-            RoiStat::Integral => format_stat(Some(stats.integral)),
+            RoiStat::Sum => summed(stats.sum),
+            RoiStat::Integral => summed(stats.integral),
             RoiStat::Com => format_coord(stats.com),
             RoiStat::CoordMin => format_coord(stats.coord_min),
             RoiStat::CoordMax => format_coord(stats.coord_max),
@@ -264,8 +279,8 @@ impl RoiStatsWidget {
         self.update_mode
     }
 
-    /// In [`UpdateMode::Manual`] the rows follow ROI changes and explicit
-    /// [`Self::request_update`] calls, not item data changes (silx
+    /// In [`UpdateMode::Manual`] the rows follow changes of their ROIs and
+    /// explicit [`Self::request_update`] calls, not item data changes (silx
     /// `_updateAllStats`, `_plotItemChanged`).
     pub fn set_update_mode(&mut self, mode: UpdateMode) {
         self.update_mode = mode;
@@ -287,17 +302,26 @@ impl RoiStatsWidget {
 
     /// Which rows the next feed must recompute, given the ROIs and the item
     /// data revisions as they are now (silx `_updateAllStats`,
-    /// `_plotItemChanged`); consumes a pending request. A request, a moved ROI
-    /// or a changed list of couples recomputes every row; a data change
-    /// recomputes the changed item's rows, in [`UpdateMode::Auto`] only.
+    /// `_plotItemChanged`, `_addItem`); consumes a pending request. A request,
+    /// or a change of a ROI a row uses, recomputes every row; a data change
+    /// recomputes the changed item's rows, in [`UpdateMode::Auto`] only. A new
+    /// couple has no row yet, so it is computed in either mode.
     pub(crate) fn take_refresh(
         &mut self,
         rois: Vec<(String, Roi)>,
         revisions: Vec<(ItemHandle, u64)>,
     ) -> Dirty {
-        let moved = std::mem::replace(&mut self.roi_snapshot, rois) != self.roi_snapshot;
+        let old_rois = std::mem::replace(&mut self.roi_snapshot, rois);
+        let moved = self.computed_pairs.iter().any(|pair| {
+            let of = |rois: &[(String, Roi)]| {
+                rois.iter()
+                    .find(|(label, _)| *label == pair.roi)
+                    .map(|(_, roi)| roi.clone())
+            };
+            of(&old_rois) != of(&self.roi_snapshot)
+        });
         let requested = std::mem::take(&mut self.refresh_requested);
-        let regrouped = self.computed_pairs != self.pairs;
+        let added = self.pairs.len() > self.computed_pairs.len();
         self.computed_pairs.clone_from(&self.pairs);
         let old = std::mem::replace(&mut self.item_revisions, revisions);
         let changed: Vec<ItemHandle> = self
@@ -307,7 +331,8 @@ impl RoiStatsWidget {
             .map(|(item, _)| *item)
             .collect();
         Dirty {
-            all: requested || moved || regrouped,
+            all: requested || moved,
+            added,
             items: if self.update_mode == UpdateMode::Auto {
                 changed
             } else {
@@ -322,18 +347,22 @@ impl RoiStatsWidget {
         let Some(i) = self.selected.filter(|&i| i < self.pairs.len()) else {
             return false;
         };
-        self.pairs.remove(i);
-        if i < self.computed_pairs.len() {
-            self.computed_pairs.remove(i);
-        }
-        self.rows.remove(i.min(self.rows.len().saturating_sub(1)));
-        self.selected = None;
+        let mut index = 0..;
+        self.retain_pairs(|_| index.next() != Some(i));
         true
     }
 
-    /// Drop the couples `keep` rejects.
+    /// Drop the couples `keep` rejects, and their rows. The only removal, so
+    /// `computed_pairs` and the rows stay a prefix of `pairs`.
     pub(crate) fn retain_pairs(&mut self, keep: impl FnMut(&RoiStatsPair) -> bool) {
-        self.pairs.retain(keep);
+        let kept: Vec<bool> = self.pairs.iter().map(keep).collect();
+        retain_at(&mut self.pairs, &kept);
+        retain_at(&mut self.computed_pairs, &kept);
+        retain_at(&mut self.rows, &kept);
+        self.selected = self.selected.and_then(|s| match kept.get(s) {
+            Some(false) => None,
+            _ => Some(s - kept.iter().take(s).filter(|k| !**k).count()),
+        });
     }
 
     /// The stat columns, in display order.
@@ -376,17 +405,21 @@ impl RoiStatsWidget {
             .collect()
     }
 
-    /// Data-row indices in display order: sorted by the header's column cell text,
-    /// column 0 descending until a header is clicked (silx
-    /// `QTableWidgetItem` comparison; stable).
+    /// Data-row indices in display order, column 0 descending until a header is
+    /// clicked (stable): numeric stat columns by value (silx `_FloatItem`),
+    /// the others by cell text (`QTableWidgetItem`).
     pub fn display_order(&self) -> Vec<usize> {
         let mut order: Vec<usize> = (0..self.rows.len()).collect();
         if let Some((col, ascending)) = self.sort {
+            let numeric = col
+                .checked_sub(3)
+                .and_then(|i| self.stats.get(i))
+                .is_some_and(|s| s.is_numeric());
             let texts: Vec<String> = (0..self.rows.len())
                 .map(|i| self.row_texts(i).swap_remove(col))
                 .collect();
             order.sort_by(|&a, &b| {
-                let ord = texts[a].cmp(&texts[b]);
+                let ord = cmp_cells(&texts[a], &texts[b], numeric);
                 if ascending { ord } else { ord.reverse() }
             });
         }
@@ -412,6 +445,11 @@ impl RoiStatsWidget {
     /// the shared [`format_stat`] formatting (silx-style significant digits, `-`
     /// for an empty selection), coordinate cells use `format_coord`.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.scope(|ui| self.content(ui));
+    }
+
+    fn content(&mut self, ui: &mut egui::Ui) {
+        crate::widget::palette::qwidget_defaults(ui);
         let mut clicked = None;
         let mut sort_clicked = None;
         let order = self.display_order();
@@ -579,6 +617,11 @@ impl RoiItemCoupleDialog {
 
     /// Draw the three combo boxes and the OK / Cancel buttons.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<CoupleDialogResult> {
+        ui.scope(|ui| self.content(ui)).inner
+    }
+
+    fn content(&mut self, ui: &mut egui::Ui) -> Option<CoupleDialogResult> {
+        crate::widget::palette::qwidget_defaults(ui);
         let mut kind = self.kind;
         let (mut item, mut roi) = (self.item, self.roi);
         ui.horizontal(|ui| {
@@ -853,7 +896,99 @@ mod tests {
                 coord_max: ComCoord::NONE,
             },
         }]);
-        assert_eq!(w.row_texts(0), ["", "", "r", "4.000", "2", "--"]);
+        assert_eq!(w.row_texts(0), ["", "", "r", "4.000", "2", "None"]);
+    }
+
+    #[test]
+    fn an_empty_selection_has_no_sum() {
+        // silx ROIStatsWidget, ROI outside the data: the sum column is "--"
+        // (`numpy.ma.masked`), with and without a formatter.
+        let mut w = RoiStatsWidget::new();
+        w.set_stats(vec![RoiStat::N, RoiStat::Sum, RoiStat::Integral]);
+        let outside = Roi::VRange { x: (10.0, 20.0) };
+        w.set_rows(vec![RoiStatsRow {
+            legend: String::new(),
+            kind: String::new(),
+            label: "r".to_owned(),
+            stats: crate::widget::roi_stats::curve_roi_stats(&outside, &[1.0], &[2.0]),
+        }]);
+        assert_eq!(w.row_texts(0), ["", "", "r", "0", "--", "--"]);
+    }
+
+    #[test]
+    fn a_numeric_column_sorts_by_value() {
+        // silx puts `_FloatItem` in every column that has a formatter
+        // (ROIStatsWidget.py:323-327, statshandler.py:44-60).
+        let row = |label: &str, ys: &[f64]| RoiStatsRow {
+            legend: String::new(),
+            kind: String::new(),
+            label: label.to_owned(),
+            stats: crate::widget::roi_stats::curve_roi_stats(
+                &Roi::VRange { x: (0.0, 1.0) },
+                &[0.0],
+                ys,
+            ),
+        };
+        let mut w = RoiStatsWidget::new();
+        w.set_stats(vec![RoiStat::Max]);
+        w.set_rows(vec![
+            row("ten", &[10.0]),
+            row("none", &[]),
+            row("nine", &[9.0]),
+        ]);
+        w.sort_by_column(3);
+        assert_eq!(w.display_order(), [2, 0, 1], "9, 10, --");
+    }
+
+    #[test]
+    fn a_feed_recomputes_only_what_silx_does() {
+        use crate::{CurveData, PlotWidget};
+        use egui::Color32;
+        use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
+
+        let rs = create_render_state(default_wgpu_setup(), Default::default());
+        crate::install(&rs);
+        let mut p = PlotWidget::new(&rs, 0);
+        let x = [0.0, 1.0, 2.0];
+        let a = p.add_curve(&x, &[1.0; 3], Color32::RED);
+        let b = p.add_curve(&x, &[2.0; 3], Color32::RED);
+        let used = p.add_roi(Roi::VRange { x: (0.0, 2.0) });
+        let unused = p.add_roi(Roi::VRange { x: (0.0, 2.0) });
+        let mut w = RoiStatsWidget::new();
+        w.set_stats(vec![RoiStat::Sum]);
+        w.set_update_mode(UpdateMode::Manual);
+        let sums = |p: &PlotWidget, w: &mut RoiStatsWidget| {
+            p.feed_roi_stats(w);
+            (0..w.rows().len())
+                .map(|i| w.row_texts(i).swap_remove(3))
+                .collect::<Vec<_>>()
+        };
+        assert!(p.add_roi_stats_item(&mut w, a, used));
+        assert_eq!(sums(&p, &mut w), ["3.000"]);
+        p.update_curve_data(a, &CurveData::new(x.to_vec(), vec![5.0; 3], Color32::RED));
+
+        // silx `_addItem` computes the new row only (ROIStatsWidget.py:342).
+        assert!(p.add_roi_stats_item(&mut w, b, used));
+        assert_eq!(sums(&p, &mut w), ["3.000", "6.000"]);
+        // It connects to the ROIs of its rows only (`_registerROI`).
+        p.rois_mut()[unused].roi = Roi::VRange { x: (0.0, 1.0) };
+        p.add_roi(Roi::VRange { x: (0.0, 1.0) });
+        assert_eq!(sums(&p, &mut w), ["3.000", "6.000"]);
+        // `_removeItem` and `removeRow` recompute nothing.
+        w.select_row(1);
+        assert!(w.remove_selected_row());
+        assert_eq!(sums(&p, &mut w), ["3.000"]);
+        assert!(p.add_roi_stats_item(&mut w, b, used));
+        assert_eq!(sums(&p, &mut w), ["3.000", "6.000"]);
+        w.select_row(1);
+        assert!(p.remove_roi_stats_item(&mut w, a, "ROI 0"));
+        assert_eq!(w.selected_row(), Some(0), "the selection stays on its row");
+        assert!(p.add_roi_stats_item(&mut w, a, used));
+        assert_eq!(sums(&p, &mut w), ["6.000", "15.000"]);
+        // A change of a row's ROI recomputes every row.
+        p.update_curve_data(b, &CurveData::new(x.to_vec(), vec![1.0; 3], Color32::RED));
+        p.rois_mut()[used].roi = Roi::VRange { x: (0.0, 1.0) };
+        assert_eq!(sums(&p, &mut w), ["2.000", "10.000"]);
     }
 
     #[test]
@@ -884,8 +1019,25 @@ mod tests {
             cells,
             [
                 "img", "image", "r", "2", "1.000", "3.000", "2.000", "4.000", "4.000", "(0.5,)",
-                "--", "--"
+                "None", "None"
             ]
+        );
+    }
+
+    /// silx's headers are `QTableWidgetItem`s, whose text cannot be selected.
+    #[test]
+    fn the_header_text_is_not_selectable() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, widget: &mut RoiStatsWidget| widget.ui(ui),
+            RoiStatsWidget::new(),
+        );
+        h.run();
+        h.get_by_label("Legend").hover();
+        h.run();
+        assert_eq!(
+            h.output().platform_output.cursor_icon,
+            egui::CursorIcon::Default
         );
     }
 }
