@@ -156,6 +156,8 @@ struct Interaction {
     /// Handle of the marker whose drag began this frame (silx `beginDrag` on a
     /// draggable marker), or `None`. Set on the frame the grab is anchored.
     marker_drag_started: Option<crate::core::backend::ItemHandle>,
+    /// See [`PlotResponse::marker_drag_origin`].
+    marker_drag_origin: Option<Pos2>,
     /// Handle of the marker whose drag ended this frame (silx `endDrag`
     /// `markerMoved`), or `None`. Set on the frame the primary button is
     /// released while a marker drag was active.
@@ -415,9 +417,13 @@ pub struct PlotResponse {
     /// Handle of the marker whose drag *began* this frame (silx `beginDrag` on a
     /// draggable marker), or `None`. `PlotWidget::show` emits
     /// [`crate::PlotEvent::MarkerDragStarted`]. The first
-    /// [`Self::marker_moved`] fires on the same frame (the grab is also a move),
-    /// matching silx emitting the first `markerMoving` at drag begin.
+    /// [`Self::marker_moved`] fires on the same frame (the grab is also a move).
     pub marker_drag_started: Option<crate::core::backend::ItemHandle>,
+    /// Where the pointer was pressed to start this frame's marker drag; set
+    /// exactly when [`Self::marker_drag_started`] is. silx `beginDrag` reports a
+    /// first `markerMoving` there (`PlotInteraction.py:1332`), before the marker
+    /// moves, and `PlotWidget::show` does the same.
+    pub marker_drag_origin: Option<Pos2>,
     /// Handle of the marker whose drag *ended* this frame (silx `endDrag`
     /// `markerMoved`), or `None`. `PlotWidget::show` emits
     /// [`crate::PlotEvent::MarkerDragFinished`]; the marker's final position is
@@ -730,6 +736,7 @@ impl<'a> PlotView<'a> {
             marker_moved,
             marker_cursor,
             marker_drag_started,
+            marker_drag_origin,
             marker_drag_finished,
             draw_events,
             pointer_event,
@@ -1070,6 +1077,7 @@ impl<'a> PlotView<'a> {
             marker_moved,
             marker_cursor,
             marker_drag_started,
+            marker_drag_origin,
             marker_drag_finished,
             item_drag,
             pointer_event,
@@ -1821,6 +1829,7 @@ fn apply_interaction(
         .data_mut(|d| d.get_temp::<Vec<PointerDrag>>(drag_id))
         .unwrap_or_default();
     let mut marker_drag_started = None;
+    let mut marker_drag_origin = None;
     let mut roi_editing_started = None;
     for (button, press) in gesture.drags_started() {
         drags.retain(|d| {
@@ -1834,7 +1843,10 @@ fn apply_interaction(
             continue;
         };
         match owner {
-            DragOwner::Marker(handle) => marker_drag_started = Some(handle),
+            DragOwner::Marker(handle) => {
+                marker_drag_started = Some(handle);
+                marker_drag_origin = Some(press);
+            }
             DragOwner::Roi(rd) => roi_editing_started = plot.roi_index(rd.roi),
             _ => {}
         }
@@ -2516,6 +2528,7 @@ fn apply_interaction(
         marker_moved,
         marker_cursor,
         marker_drag_started,
+        marker_drag_origin,
         marker_drag_finished,
         draw_events,
         pointer_event,

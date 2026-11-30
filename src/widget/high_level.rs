@@ -4202,6 +4202,12 @@ impl PlotWidget {
         if let Some(handle) = response.marker_drag_started {
             self.dragged_marker = Some(handle);
             self.events.push(PlotEvent::MarkerDragStarted { handle });
+            let press = response.marker_drag_origin;
+            self.events.push(PlotEvent::MarkerMoved {
+                handle,
+                cursor: press.map(|p| response.transform.pixel_to_data(p)),
+                pixel: press.map(|p| (p.x, p.y)),
+            });
         }
         // Persist an on-screen marker drag: apply_interaction live-mutated the
         // mirror `plot.markers` for this frame's render, but the mirror is
