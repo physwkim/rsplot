@@ -7,7 +7,7 @@
 //! flag chooses between the data layer and a separate overlay layer
 //! (items/shape.py:54-73); [`Shape::is_overlay`] models it and the widget runs
 //! two `draw_shapes` passes: non-overlay shapes in the base data layer (under
-//! the overlay items), overlay shapes (the default) on top of the chrome like an
+//! the overlay items; the default), overlay shapes on top of the chrome like an
 //! ROI (`doc/design.md` §8).
 
 use egui::{Color32, Pos2};
@@ -114,12 +114,9 @@ pub struct Shape {
     /// `_OverlayItem.isOverlay` / `setOverlay`, `shape.py:54-73`).
     ///
     /// Honored by the renderer's two-pass split: `true` draws in the overlay
-    /// layer on top of the chrome (like an ROI), `false` in the base data layer
-    /// under the overlay items (ROIs, markers, crosshair). Defaults to `true`
-    /// (the port's historical behavior); silx's `_OverlayItem` defaults to
-    /// `False`, but rsplot's shape constructors are used as on-top annotations,
-    /// so the default is kept and callers opt into the data layer via
-    /// [`Shape::with_overlay`].
+    /// layer on top of the chrome (like an ROI), `false` (the default, as silx)
+    /// in the base data layer under the overlay items (ROIs, markers,
+    /// crosshair).
     pub is_overlay: bool,
     /// Stacking order among overlay items (see [`DrawSeq`]).
     pub(crate) seq: DrawSeq,
@@ -173,7 +170,7 @@ impl Shape {
             line_style: LineStyle::Solid,
             line_width: 1.0,
             gap_color: None,
-            is_overlay: true,
+            is_overlay: false,
             seq: DrawSeq::default(),
         }
     }
@@ -269,7 +266,7 @@ pub struct Line {
     /// Second color filling dash gaps (silx `gapcolor`); `None` leaves them empty.
     pub gap_color: Option<Color32>,
     /// Whether the line draws in the overlay pass (silx `Line` is an
-    /// `_OverlayItem`; matches [`Shape::is_overlay`], defaulting to `true`).
+    /// `_OverlayItem`; matches [`Shape::is_overlay`], defaulting to `false`).
     pub is_overlay: bool,
     /// Stacking order among overlay items (see [`DrawSeq`]).
     pub(crate) seq: DrawSeq,
@@ -288,7 +285,7 @@ impl Line {
             line_style: LineStyle::Solid,
             line_width: 1.0,
             gap_color: None,
-            is_overlay: true,
+            is_overlay: false,
             seq: DrawSeq::default(),
         }
     }
@@ -589,12 +586,11 @@ mod tests {
     }
 
     #[test]
-    fn overlay_defaults_true_and_builder_toggles() {
-        // Default is the port's current behavior: shapes draw in the overlay pass.
-        assert!(Shape::rectangle(0.0, 0.0, 1.0, 1.0).is_overlay);
+    fn overlay_defaults_false_and_builder_toggles() {
+        assert!(!Shape::rectangle(0.0, 0.0, 1.0, 1.0).is_overlay);
         // The builder can opt out (silx setOverlay(False)).
-        let s = Shape::rectangle(0.0, 0.0, 1.0, 1.0).with_overlay(false);
-        assert!(!s.is_overlay);
+        let s = Shape::rectangle(0.0, 0.0, 1.0, 1.0).with_overlay(true);
+        assert!(s.is_overlay);
     }
 
     #[test]
@@ -638,8 +634,8 @@ mod tests {
         assert_eq!(l.intercept, 1.0);
         assert_eq!(l.color, Color32::BLACK);
         assert_eq!(l.line_style, LineStyle::Solid);
-        assert!(l.is_overlay);
-        assert!(!Line::new(0.0, 0.0).with_overlay(false).is_overlay);
+        assert!(!l.is_overlay);
+        assert!(Line::new(0.0, 0.0).with_overlay(true).is_overlay);
     }
 
     #[test]

@@ -5651,9 +5651,8 @@ mod tests {
         }
     }
 
-    /// `QDialog::exec` puts a dialog on the modal stack as it opens: of two
-    /// opened before a pass the second is on top, and the first pass of a new
-    /// one already keeps the keys from the dialog under it.
+    /// Of two dialogs opened before a frame draws them the second is on top; a
+    /// dialog opened over a drawn one takes the keys from its second frame.
     #[test]
     fn a_dialog_is_on_top_of_the_modal_stack_from_its_opening() {
         let open = |fit: &mut FitWidget, background: bool| {
@@ -5681,8 +5680,10 @@ mod tests {
                 let fit = h.state();
                 let open = (fit.background_dialog_is_open(), fit.config_dialog_is_open());
                 let under = (!background_on_top, background_on_top);
-                // The new dialog's first pass hands its keys to nobody.
-                let expected = if same_pass { under } else { (true, true) };
+                // The keys of the new dialog's first frame are still the one's
+                // under it.
+                let on_top = (background_on_top, !background_on_top);
+                let expected = if same_pass { under } else { on_top };
                 assert_eq!(open, expected, "same pass {same_pass}, {background_on_top}");
             }
         }
