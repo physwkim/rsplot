@@ -33,7 +33,7 @@ use crate::widget::icons::{fusion_scroll_area, push_button, push_button_width};
 use crate::widget::print_dialog::{
     PrintGeometry, enter_presses_default, escape_rejects, print_view_box,
 };
-use crate::widget::print_setup::{PageLayout, Paper, PrintSetup, PrinterSetup};
+use crate::widget::print_setup::{PageLayout, Paper, PrintOptions, PrintSetup, PrinterSetup};
 use crate::widget::qt_font_metrics::{text_font, text_width};
 
 /// Comment-text alignment under a page item (silx `commentPosition`). An
@@ -1088,6 +1088,8 @@ pub struct PrintPreview {
     view_scale: f32,
     /// The file the page was last saved to (silx `printer.outputFileName()`).
     output_file: Option<std::path::PathBuf>,
+    /// What the print dialog's "Options" were left at.
+    print_options: PrintOptions,
     /// "Print" opened the print dialog, to print once it is accepted.
     print_after_setup: bool,
     /// The text of the "ERROR" message box, while it is shown.
@@ -1277,6 +1279,7 @@ impl PrintPreview {
             hovered_handle: None,
             view_scale: fit_scale(DEFAULT_PAGE),
             output_file: None,
+            print_options: PrintOptions::default(),
             print_after_setup: false,
             error: None,
             recentre: true,
@@ -1326,9 +1329,13 @@ impl PrintPreview {
 
     /// The print dialog, while open.
     fn setup_dialog_ui(&mut self, ctx: &egui::Context) {
-        let Some(result) = self.setup.as_mut().and_then(|setup| setup.show(ctx)) else {
+        let Some(setup) = self.setup.as_mut() else {
             return;
         };
+        let Some(result) = setup.show(ctx) else {
+            return;
+        };
+        self.print_options = setup.options_left(result.is_some());
         self.setup = None;
         let print = std::mem::take(&mut self.print_after_setup);
         if let Some(setup) = result {
@@ -1358,7 +1365,8 @@ impl PrintPreview {
             .next()
             .map(|_| selected().all(|it| it.keep_ratio));
         let output = self.output_file.as_deref();
-        self.setup = Some(PrintSetup::new(self.layout, output, keep));
+        let options = self.print_options;
+        self.setup = Some(PrintSetup::new(self.layout, output, keep, options));
     }
 
     fn resize_page(&mut self, (width, height): (u32, u32)) {
@@ -4467,6 +4475,40 @@ mod tests {
         dialog_print(&h).click();
         h.run();
         assert!(h.state().is_open());
+    }
+
+    /// silx keeps one `QPrintDialog`, so what its widgets were left at is there
+    /// again, accepted or not; `updateWidgets` takes the range from the printer.
+    #[test]
+    fn the_print_dialog_reopens_as_it_was_left() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut h = setup_harness();
+        for label in [
+            "Setup",
+            "Options >>",
+            "Reverse",
+            "Pages from",
+            "Cancel",
+            "Setup",
+        ] {
+            if label == "Pages from" {
+                h.get_by_role_and_label(egui::accesskit::Role::RadioButton, label)
+                    .click();
+            } else {
+                h.get_by_label(label).click();
+            }
+            h.run();
+        }
+        let checked = |label| {
+            let node = h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label);
+            node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+        };
+        assert!(checked("Reverse") && checked("Collate"));
+        let all = h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Print all");
+        assert_eq!(
+            all.accesskit_node().toggled(),
+            Some(egui::accesskit::Toggled::True)
+        );
     }
 
     fn open_properties(h: &mut egui_kittest::Harness<'static, PrintPreview>) {
