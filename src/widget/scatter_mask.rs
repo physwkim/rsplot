@@ -593,6 +593,7 @@ impl ScatterMaskWidget {
         // silx `clearAction` shortcut `QKeySequence.Delete`; a focused text
         // field keeps its own Delete.
         let clear_key = !ui.ctx().egui_wants_keyboard_input()
+            && !crate::widget::detached::blocked_by_modal(ui)
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete));
         let action = mask_action_row(
             ui,
@@ -2045,6 +2046,28 @@ mod tests {
         assert_eq!(press(ctrl, Key::Y), 1);
         assert_eq!(press(ctrl, Key::Z), 0);
         assert_eq!(press(ctrl | Modifiers::SHIFT, Key::Z), 1);
+    }
+
+    /// silx `clearAction`'s Delete is an action of the plot window, which the
+    /// modal `QMessageBox.exec()` (ScatterMaskToolsWidget.py:462-467) keeps
+    /// from it.
+    #[test]
+    fn the_message_box_stops_the_delete_key() {
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        m.borrow_mut().invert();
+        m.borrow_mut().commit();
+        m.borrow_mut().message = Some(MaskMessage::load_failed("x"));
+        let mut h = panel_harness(&m);
+        h.key_press(egui::Key::Delete);
+        h.run();
+        assert_eq!(m.borrow().mask[0], 1);
+        h.get_by_label("OK").click();
+        h.run();
+        h.run();
+        h.key_press(egui::Key::Delete);
+        h.run();
+        assert_eq!(m.borrow().mask[0], 0);
     }
 
     /// silx `_loadMask` / `_saveMask` raise Critical message boxes

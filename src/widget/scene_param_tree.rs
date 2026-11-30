@@ -60,19 +60,28 @@ pub(crate) fn colour_dialog_button(
     };
     let mut changed = false;
     let mut outcome = None;
-    egui::Modal::new(open_id).show(ui.ctx(), |ui| {
-        crate::widget::palette::qwidget_defaults(ui);
-        ui.heading(name);
-        changed = egui::color_picker::color_picker_color32(ui, color, alpha);
-        ui.horizontal(|ui| {
-            if ui.button("OK").clicked() {
-                outcome = Some(true);
-            }
-            if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                outcome = Some(false);
-            }
+    // silx `ColorEditor`'s `QColorDialog.exec()` (ParamTreeView.py:304-313).
+    let window = egui::Window::new(name)
+        .id(open_id)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ui.ctx(), |ui| {
+            crate::widget::palette::qwidget_defaults(ui);
+            let escape = crate::widget::print_dialog::escape_rejects(ui);
+            changed = egui::color_picker::color_picker_color32(ui, color, alpha);
+            ui.horizontal(|ui| {
+                if ui.button("OK").clicked() {
+                    outcome = Some(true);
+                }
+                if ui.button("Cancel").clicked() || escape {
+                    outcome = Some(false);
+                }
+            });
         });
-    });
+    if let Some(window) = window {
+        crate::widget::detached::exec_message_box(ui.ctx(), &window.response);
+    }
     if outcome == Some(false) {
         changed |= *color != original;
         *color = original;

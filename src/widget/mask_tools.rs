@@ -1,6 +1,7 @@
 use crate::widget::palette::FusionEnabled;
 use std::io::{self, Read, Write};
 
+use crate::widget::detached::{blocked_by_modal, exec_message_box};
 use crate::widget::form::{
     DoubleValidator, LineEditSpec, SpinSpec, committed_line_edit, float_edit_value, spin_box,
     spin_box_by_width,
@@ -1264,7 +1265,7 @@ pub(crate) fn show_mask_message(ctx: &egui::Context, message: &mut Option<MaskMe
             ok |= ui.button("OK").clicked();
         });
     if let Some(window) = window {
-        crate::widget::background_widget::make_modal(ctx, &window.response);
+        exec_message_box(ctx, &window.response);
     }
     if ok || !open {
         *message = None;
@@ -1334,8 +1335,8 @@ pub(crate) fn mask_action_row(
         ui.add_space(FRAMED_GROUP_GAP);
         // `invertAction` Ctrl+I (`_BaseMaskToolsWidget.py:649`); `COMMAND` is
         // Ctrl on Windows/Linux and Cmd on macOS, matching Qt's `Qt.CTRL`.
-        let invert_shortcut =
-            ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I));
+        let invert_shortcut = !blocked_by_modal(ui)
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I));
         button(
             ui,
             "mask-invert",
@@ -1372,7 +1373,7 @@ pub(crate) fn mask_action_row(
 /// history (`QWidgetLineControl::processKeyEvent`).
 fn history_shortcut(ui: &egui::Ui, can_undo: bool, can_redo: bool) -> Option<MaskAction> {
     use egui::{Key, Modifiers};
-    if ui.ctx().egui_wants_keyboard_input() {
+    if ui.ctx().egui_wants_keyboard_input() || blocked_by_modal(ui) {
         return None;
     }
     // Qt matches whole sequences, so Ctrl+Shift+Z is only ever Redo: test it
@@ -1867,7 +1868,7 @@ impl MaskToolsWidget {
         // silx single-key actions (`_BaseMaskToolsWidget.py:664,754,767`):
         // P pencil, S polygon, Delete clear. Rectangle/ellipse share `R` in silx,
         // which Qt treats as ambiguous and never fires, so `R` is not bound.
-        if !panel.ctx().egui_wants_keyboard_input() {
+        if !panel.ctx().egui_wants_keyboard_input() && !blocked_by_modal(panel.0) {
             let (p, s, del) = panel.ctx().input_mut(|i| {
                 let n = egui::Modifiers::NONE;
                 (
@@ -3003,7 +3004,7 @@ impl MaskToolsWidget {
         };
         // None = still open, Some(true) = OK, Some(false) = Cancel.
         let mut action: Option<bool> = None;
-        egui::Window::new("Select a 2D dataset")
+        let window = egui::Window::new("Select a 2D dataset")
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -3041,6 +3042,10 @@ impl MaskToolsWidget {
                     }
                 });
             });
+        if let Some(window) = window {
+            // silx `_selectDataset`'s `dialog.exec()` (MaskToolsWidget.py:76).
+            exec_message_box(ctx, &window.response);
+        }
         match action {
             Some(true) => self.apply_h5_pick(&picker),
             // silx `load` raises when `_loadFromHdf5` returns None
@@ -4083,6 +4088,75 @@ mod tests {
         h.get_by_label(
             "Cannot save file /nonexistent_dir_rsplot/x.npy\nMask file can't be written",
         );
+    }
+
+    /// The mask shortcuts whose press changed the widget: Ctrl+I, Ctrl+Z, P,
+    /// S and Delete, each of which acts on a 2x2 mask `[1, 0, 0, 0]` with
+    /// one change to undo and no tool.
+    fn shortcuts_through(
+        h: &mut egui_kittest::Harness<'_>,
+        w: &std::rc::Rc<std::cell::RefCell<MaskToolsWidget>>,
+    ) -> Vec<&'static str> {
+        use egui::{Key, Modifiers};
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        let keys = [
+            ("Ctrl+I", ctrl, Key::I),
+            ("Ctrl+Z", ctrl, Key::Z),
+            ("P", Modifiers::NONE, Key::P),
+            ("S", Modifiers::NONE, Key::S),
+            ("Delete", Modifiers::NONE, Key::Delete),
+        ];
+        let state = |w: &MaskToolsWidget| (w.mask.clone(), w.active_tool);
+        keys.into_iter()
+            .filter(|&(_, modifiers, key)| {
+                let before = state(&w.borrow());
+                h.key_press_modifiers(modifiers, key);
+                h.run();
+                state(&w.borrow()) != before
+            })
+            .map(|(name, ..)| name)
+            .collect()
+    }
+
+    fn masked_corner() -> std::rc::Rc<std::cell::RefCell<MaskToolsWidget>> {
+        let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 2)));
+        w.borrow_mut().mask[0] = 1;
+        w.borrow_mut().commit();
+        w
+    }
+
+    /// silx's mask shortcuts are actions of the plot window, which a modal
+    /// `QMessageBox.exec()` (MaskToolsWidget.py:667-682) keeps from every
+    /// key until it closes.
+    #[test]
+    fn the_message_box_stops_the_mask_shortcuts() {
+        use egui_kittest::kittest::Queryable;
+        let w = masked_corner();
+        w.borrow_mut().message = Some(MaskMessage::load_failed("x"));
+        let mut h = toolbar_harness(&w);
+        assert_eq!(shortcuts_through(&mut h, &w), Vec::<&str>::new());
+        h.get_by_label("OK").click();
+        h.run();
+        h.run();
+        assert_eq!(
+            shortcuts_through(&mut h, &w),
+            ["Ctrl+I", "Ctrl+Z", "P", "S", "Delete"]
+        );
+    }
+
+    /// silx `_selectDataset`'s `DatasetDialog.exec()` (MaskToolsWidget.py:76)
+    /// is modal too.
+    #[test]
+    fn the_dataset_dialog_stops_the_mask_shortcuts() {
+        use egui_kittest::kittest::Queryable;
+        let w = masked_corner();
+        let path = h5_temp_path("modal");
+        MaskToolsWidget::new(2, 2).save_h5(&path).unwrap();
+        w.borrow_mut().begin_h5_load(path.clone().into()).unwrap();
+        let mut h = toolbar_harness(&w);
+        let _ = std::fs::remove_file(&path);
+        h.get_by_label("Select a 2D dataset");
+        assert_eq!(shortcuts_through(&mut h, &w), Vec::<&str>::new());
     }
 
     #[test]

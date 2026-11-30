@@ -23,6 +23,7 @@
 
 use crate::core::scene3d::mat4::Vec3;
 use crate::render::gpu_scene3d::ImageInterpolation;
+use crate::widget::detached::{blocked_by_modal, exec_message_box};
 use crate::widget::form::{Field, LineEditSpec, float_edit, float_edit_text};
 use crate::widget::palette::FusionEnabled;
 use crate::widget::scene_param_tree::colour_dialog_button;
@@ -528,6 +529,7 @@ impl ScalarFieldProperties {
         // silx `ParamTreeView.keyReleaseEvent`: Delete without modifiers asks
         // to remove the selected iso-surface, or says to select one.
         let delete = !ui.ctx().egui_wants_keyboard_input()
+            && !blocked_by_modal(ui)
             && self.confirm_remove.is_none()
             && !self.select_notice
             && ui.input(|i| i.key_pressed(egui::Key::Delete) && i.modifiers.is_none());
@@ -538,7 +540,8 @@ impl ScalarFieldProperties {
             }
         }
         if self.select_notice {
-            egui::Window::new("Remove isosurface")
+            // `QMessageBox.information` (SFViewParamTree.py:1822-1825).
+            let window = egui::Window::new("Remove isosurface")
                 .id(egui::Id::new("select_isosurface_notice"))
                 .collapsible(false)
                 .resizable(false)
@@ -549,6 +552,9 @@ impl ScalarFieldProperties {
                         self.select_notice = false;
                     }
                 });
+            if let Some(window) = window {
+                exec_message_box(ui.ctx(), &window.response);
+            }
         }
 
         for (i, lvl) in level_edits {
@@ -570,7 +576,7 @@ impl ScalarFieldProperties {
         if let Some(i) = self.confirm_remove {
             // silx `IsoSurfaceRootItem.queryRemove`: a modal Ok/Cancel question.
             let mut answer = None;
-            egui::Window::new("Remove isosurface")
+            let window = egui::Window::new("Remove isosurface")
                 .collapsible(false)
                 .resizable(false)
                 .show(ui.ctx(), |ui| {
@@ -585,6 +591,9 @@ impl ScalarFieldProperties {
                         }
                     });
                 });
+            if let Some(window) = window {
+                exec_message_box(ui.ctx(), &window.response);
+            }
             if let Some(ok) = answer {
                 self.confirm_remove = None;
                 if ok {
@@ -902,6 +911,32 @@ mod tests {
             (vrange(&h), shown(&h, 1)),
             ((1.0, 1234567.0), "1.23457e+06".into())
         );
+    }
+
+    /// silx `ParamTreeView.keyReleaseEvent`'s Delete reaches no view while
+    /// the modal `QColorDialog.exec()` (ParamTreeView.py:304-313) is up.
+    #[test]
+    fn the_colour_dialog_stops_the_delete_key() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = panel_harness();
+        let asked = |h: &egui_kittest::Harness<'_, PanelRun>| {
+            h.state().0.select_notice || h.state().0.confirm_remove.is_some()
+        };
+        h.get_all_by_role(egui::accesskit::Role::ColorWell)
+            .next()
+            .expect("the iso-surface colour")
+            .click();
+        h.run();
+        h.get_by_label("Cancel");
+        h.key_press(egui::Key::Delete);
+        h.run();
+        assert!(!asked(&h), "Delete went past the colour dialog");
+        h.get_by_label("Cancel").click();
+        h.run();
+        h.run();
+        h.key_press(egui::Key::Delete);
+        h.run();
+        assert!(asked(&h));
     }
 
     #[test]
