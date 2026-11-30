@@ -14846,18 +14846,14 @@ impl Plot2D {
         let params_id = egui::Id::new(plot_id).with("median_filter_params");
 
         let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
-        let has_image = self.get_image_pixels_raw().is_some();
 
-        let button = ui
-            .fusion_enabled_ui(has_image, |ui| {
-                toolbar_icon_button(
-                    ui,
-                    ToolbarIcon::MedianFilter,
-                    open,
-                    ToolbarIcon::MedianFilter.tooltip(),
-                )
-            })
-            .inner;
+        // silx `MedianFilterAction` is never disabled.
+        let button = toolbar_icon_button(
+            ui,
+            ToolbarIcon::MedianFilter,
+            open,
+            ToolbarIcon::MedianFilter.tooltip(),
+        );
         if button.clicked() {
             open = !open;
         }

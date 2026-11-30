@@ -1054,3 +1054,25 @@ fn a_manager_profile_line_is_drawn_on_the_image() {
         "magenta pixels before {before}, after {after}"
     );
 }
+
+/// silx `MedianFilterAction` sets no enabled state (actions/medfilt.py:49-60):
+/// its window opens on a plot without an image.
+#[test]
+fn the_median_filter_button_is_enabled_without_an_image() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = Plot2D::new(&rs, 0);
+    let renderer = WgpuTestRenderer::from_render_state(rs);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(400.0, 300.0))
+        .renderer(renderer)
+        .build_ui(move |ui| {
+            plot.show_median_filter_toolbar(ui);
+        });
+    h.run();
+    let button = h.get_by_label("Apply a median filter on the image");
+    assert!(
+        format!("{button:?}").contains("disabled: false"),
+        "{button:?}"
+    );
+}
