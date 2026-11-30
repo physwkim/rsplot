@@ -67,7 +67,7 @@ pub struct RoiStatsWidget {
     /// Selected row (silx `setSelectionBehavior(SelectRows)`).
     selected: Option<usize>,
     /// The table's current cell (`QAbstractItemView::currentIndex`).
-    current: crate::widget::item_view::CurrentIndex,
+    current: crate::widget::item_view::CurrentIndex<usize>,
     /// Header sort state (silx `setSortingEnabled(True)`): the column and
     /// whether ascending, re-applied on every update. `None` until a header is
     /// clicked: silx `_StatsROITable.setStats` replaces the columns, leaving
@@ -469,6 +469,7 @@ impl RoiStatsWidget {
             header_tips: &header_tips,
             cell_tips: &cell_tips,
             rows: &rows,
+            keys: &order,
             selected: order.iter().position(|&i| self.selected == Some(i)),
             sort: self.sort,
             stretch_last: false,

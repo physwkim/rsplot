@@ -279,7 +279,7 @@ pub struct StatsWidget {
     /// The row (by legend) the user clicked or [`Self::set_selected`] set.
     selected: Option<String>,
     /// The table's current cell (`QAbstractItemView::currentIndex`).
-    current: CurrentIndex,
+    current: CurrentIndex<String>,
     /// Mode set by [`Self::set_update_mode`] not yet read through
     /// [`Self::take_update_mode_change`] (silx `sigUpdateModeChanged`).
     update_mode_changed: Option<UpdateMode>,
@@ -718,6 +718,7 @@ impl StatsWidget {
         let mut current = std::mem::take(&mut self.current);
         let columns = self.columns();
         let rows: Vec<Vec<String>> = (0..self.rows.len()).map(|i| self.row_texts(i)).collect();
+        let keys: Vec<String> = self.rows.iter().map(|(legend, _)| legend.clone()).collect();
         // `QVBoxLayout`'s spacing under the tool bar.
         ui.add_space(LAYOUT_SPACING - ui.spacing().item_spacing.y);
         let header_tips: Vec<Option<&str>> =
@@ -730,6 +731,7 @@ impl StatsWidget {
             header_tips: &header_tips,
             cell_tips: &cell_tips,
             rows: &rows,
+            keys: &keys,
             selected: self
                 .selected
                 .as_deref()
@@ -753,7 +755,7 @@ impl StatsWidget {
 
 /// A read-only sortable `QTableWidget` of silx's statistics widgets: numbered
 /// rows, `ResizeToContents` columns, whole-row selection.
-pub(crate) struct ItemTable<'a> {
+pub(crate) struct ItemTable<'a, K> {
     pub(crate) id_salt: &'a str,
     pub(crate) columns: &'a [String],
     /// Tooltips of the header sections and body cells, per column.
@@ -761,6 +763,8 @@ pub(crate) struct ItemTable<'a> {
     pub(crate) cell_tips: &'a [Option<&'a str>],
     /// Cell texts in display order.
     pub(crate) rows: &'a [Vec<String>],
+    /// The model identity of each of `rows`.
+    pub(crate) keys: &'a [K],
     /// The highlighted display row.
     pub(crate) selected: Option<usize>,
     /// The sort indicator's column and whether it is ascending.
@@ -768,7 +772,7 @@ pub(crate) struct ItemTable<'a> {
     /// `QHeaderView::setStretchLastSection`.
     pub(crate) stretch_last: bool,
     /// The view's current index; the owner keeps it between frames.
-    pub(crate) current: &'a mut CurrentIndex,
+    pub(crate) current: &'a mut CurrentIndex<K>,
 }
 
 /// The column header and display row an [`ItemTable`] saw clicked.
@@ -778,7 +782,7 @@ pub(crate) struct TableClick {
     pub(crate) row: Option<usize>,
 }
 
-impl ItemTable<'_> {
+impl<K: Clone + PartialEq> ItemTable<'_, K> {
     /// Draws the table over the rest of `ui`.
     pub(crate) fn show(mut self, ui: &mut egui::Ui) -> TableClick {
         qt_font_metrics::whole_ppem(ui, |ui| {
@@ -786,8 +790,9 @@ impl ItemTable<'_> {
             let widths = self.column_widths(ui, size);
             let mut click = TableClick::default();
             let columns = self.columns.len();
-            self.current.retain(self.rows.len(), columns);
-            let first = (!self.rows.is_empty() && columns > 0).then_some((0, 0));
+            self.current.retain(self.keys, columns);
+            let first = self.keys.first().filter(|_| columns > 0);
+            let first = first.map(|key| (key.clone(), 0));
             self.current.update_focus(ui.input(|i| i.focused), first);
             icons::fusion_scroll_area(ui, self.id_salt, size, Some(&widths), |ui| {
                 egui::Grid::new(self.id_salt)
@@ -825,9 +830,9 @@ impl ItemTable<'_> {
                 });
                 if response.clicked() {
                     click.row = Some(i);
-                    self.current.set_current((i, n));
+                    self.current.set_current(self.keys[i].clone(), n);
                 }
-                if self.current.frames((i, n)) {
+                if self.current.frames(&self.keys[i], n) {
                     item_view::paint_current_cell(ui.painter(), response.rect);
                 }
                 if let Some(tip) = self.cell_tips[n] {
@@ -2151,7 +2156,7 @@ mod tests {
     fn the_first_cell_is_current_once_the_window_has_focus() {
         let ctx = egui::Context::default();
         let mut w = StatsWidget::new();
-        let mut frame = |focused: bool, w: &mut StatsWidget| {
+        let frame = |focused: bool, w: &mut StatsWidget| {
             let input = egui::RawInput {
                 focused,
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -2173,7 +2178,7 @@ mod tests {
         frame(false, &mut w);
         assert_eq!(w.current.current(), None);
         frame(true, &mut w);
-        assert_eq!(w.current.current(), Some((0, 0)));
+        assert_eq!(w.current.current(), Some(&("a".to_owned(), 0)));
     }
 
     #[test]
@@ -2192,10 +2197,48 @@ mod tests {
                 StatsWidget::new(),
             );
         h.run();
-        assert_eq!(h.state().current.current(), Some((0, 0)));
+        assert_eq!(h.state().current.current(), Some(&("a".to_owned(), 0)));
         h.get_by_label("b").click();
         h.run();
-        assert_eq!(h.state().current.current(), Some((1, 0)));
+        assert_eq!(h.state().current.current(), Some(&("b".to_owned(), 0)));
+    }
+
+    /// The current cell belongs to its item: a sort moves it with the row.
+    #[test]
+    fn the_current_cell_follows_its_item_through_a_sort() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 200.0))
+            .build_ui_state(
+                |ui, w: &mut StatsWidget| {
+                    let curve = || StatsInput::Curve {
+                        xs: &[0.0, 1.0],
+                        ys: &[0.0, 1.0],
+                    };
+                    w.ui(ui, &[("b", curve()), ("a", curve())], &[], None);
+                },
+                StatsWidget::new(),
+            );
+        h.run();
+        let frame_y = |h: &egui_kittest::Harness<'_, StatsWidget>| {
+            let tint = egui::Color32::from_rgba_unmultiplied(44, 109, 150, 94);
+            h.output()
+                .shapes
+                .iter()
+                .find_map(|c| match &c.shape {
+                    egui::Shape::Rect(r) if r.stroke.color == tint => Some(r.rect.center().y),
+                    _ => None,
+                })
+                .expect("a framed cell")
+        };
+        let centre = |h: &egui_kittest::Harness<'_, StatsWidget>, l: &str| {
+            h.get_by_label(l).rect().center().y
+        };
+        assert_eq!(frame_y(&h), centre(&h, "b"));
+        h.get_by_label("Legend").click();
+        h.run();
+        assert!(centre(&h, "a") < centre(&h, "b"), "sorted ascending");
+        assert_eq!(frame_y(&h), centre(&h, "b"));
     }
 
     #[test]

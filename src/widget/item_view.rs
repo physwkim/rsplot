@@ -2,13 +2,13 @@
 //! drawn with. Table-agnostic: a table owns a [`CurrentIndex`], tells it about
 //! the window's focus, and asks it which cell to frame.
 
-/// A cell as (row, column) in the order the table shows.
-pub(crate) type Cell = (usize, usize);
-
-/// `QAbstractItemView::currentIndex` with the state `focusInEvent` reads.
+/// `QAbstractItemView::currentIndex`, with the state `focusInEvent` reads. A
+/// row is its model identity `K`, not its place in the sorted table, so the
+/// current item stays where the sort moves it (`QPersistentModelIndex`); the
+/// table maps keys to display rows each frame.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct CurrentIndex {
-    current: Option<Cell>,
+pub(crate) struct CurrentIndex<K> {
+    current: Option<(K, usize)>,
     /// `QAbstractItemViewPrivate::currentIndexSet`: `setCurrentIndex` was
     /// called since the last reset (qabstractitemview.cpp:1136, 1176).
     explicit: bool,
@@ -16,10 +16,10 @@ pub(crate) struct CurrentIndex {
     focused: bool,
 }
 
-impl CurrentIndex {
+impl<K: Clone + PartialEq> CurrentIndex<K> {
     #[cfg(test)]
-    pub(crate) fn current(&self) -> Option<Cell> {
-        self.current
+    pub(crate) fn current(&self) -> Option<&(K, usize)> {
+        self.current.as_ref()
     }
 
     /// `QAbstractItemView::focusInEvent` (qabstractitemview.cpp:2329-2348):
@@ -27,7 +27,7 @@ impl CurrentIndex {
     /// `first`, the first visible index, current. Qt skips that for a mouse
     /// focus; the press's [`Self::set_current`] follows it here in the same
     /// pass and takes over.
-    pub(crate) fn update_focus(&mut self, has_focus: bool, first: Option<Cell>) {
+    pub(crate) fn update_focus(&mut self, has_focus: bool, first: Option<(K, usize)>) {
         let gained = has_focus && !self.focused;
         self.focused = has_focus;
         if gained && !self.explicit && self.current.is_none() {
@@ -35,25 +35,35 @@ impl CurrentIndex {
         }
     }
 
-    /// `QAbstractItemView::setCurrentIndex`, as a press on `cell` does.
-    pub(crate) fn set_current(&mut self, cell: Cell) {
-        self.current = Some(cell);
+    /// `QAbstractItemView::setCurrentIndex`, as a press on a cell does.
+    pub(crate) fn set_current(&mut self, row: K, column: usize) {
+        self.current = Some((row, column));
         self.explicit = true;
     }
 
-    /// The model shrank to `rows` by `columns`: a current index outside it is
-    /// gone, and `reset` (qabstractitemview.cpp:1176) clears `explicit`.
-    pub(crate) fn retain(&mut self, rows: usize, columns: usize) {
-        if self.current.is_some_and(|(r, c)| r >= rows || c >= columns) {
+    /// The model now has the rows `keys` and `columns` columns: a current
+    /// index outside it is gone, and `reset` (qabstractitemview.cpp:1176)
+    /// clears `explicit`.
+    pub(crate) fn retain(&mut self, keys: &[K], columns: usize) {
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|(k, c)| *c >= columns || !keys.contains(k))
+        {
             self.current = None;
             self.explicit = false;
         }
     }
 
-    /// Whether `cell` is drawn with the focus frame: the current index of a
-    /// view that has focus (qtableview.cpp:1072-1075).
-    pub(crate) fn frames(&self, cell: Cell) -> bool {
-        self.focused && self.current == Some(cell)
+    /// Whether the cell of row `key` and `column` is drawn with the focus
+    /// frame: the current index of a view that has focus
+    /// (qtableview.cpp:1072-1075).
+    pub(crate) fn frames(&self, key: &K, column: usize) -> bool {
+        self.focused
+            && self
+                .current
+                .as_ref()
+                .is_some_and(|(k, c)| k == key && *c == column)
     }
 }
 
@@ -92,51 +102,51 @@ mod tests {
 
     #[test]
     fn nothing_is_current_before_the_view_has_focus() {
-        let mut view = CurrentIndex::default();
+        let mut view = CurrentIndex::<usize>::default();
         view.update_focus(false, Some((0, 0)));
         assert_eq!(view.current(), None);
-        assert!(!view.frames((0, 0)));
+        assert!(!view.frames(&0, 0));
     }
 
     #[test]
     fn gaining_focus_makes_the_first_index_current() {
-        let mut view = CurrentIndex::default();
+        let mut view = CurrentIndex::<usize>::default();
         view.update_focus(false, Some((0, 0)));
         view.update_focus(true, Some((0, 0)));
-        assert_eq!(view.current(), Some((0, 0)));
-        assert!(view.frames((0, 0)));
+        assert_eq!(view.current(), Some(&(0, 0)));
+        assert!(view.frames(&0, 0));
         view.update_focus(false, Some((0, 0)));
-        assert_eq!(view.current(), Some((0, 0)), "losing focus keeps it");
-        assert!(!view.frames((0, 0)), "but the frame needs focus");
+        assert_eq!(view.current(), Some(&(0, 0)), "losing focus keeps it");
+        assert!(!view.frames(&0, 0), "but the frame needs focus");
     }
 
     #[test]
     fn a_press_moves_the_current_index_and_focus_does_not_take_it_back() {
-        let mut view = CurrentIndex::default();
+        let mut view = CurrentIndex::<usize>::default();
         view.update_focus(true, Some((0, 0)));
-        view.set_current((2, 1));
-        assert_eq!(view.current(), Some((2, 1)));
+        view.set_current(2, 1);
+        assert_eq!(view.current(), Some(&(2, 1)));
         view.update_focus(false, Some((0, 0)));
         view.update_focus(true, Some((0, 0)));
-        assert_eq!(view.current(), Some((2, 1)));
+        assert_eq!(view.current(), Some(&(2, 1)));
     }
 
     #[test]
     fn a_press_before_focus_keeps_the_pressed_cell() {
-        let mut view = CurrentIndex::default();
-        view.set_current((1, 1));
+        let mut view = CurrentIndex::<usize>::default();
+        view.set_current(1, 1);
         view.update_focus(true, Some((0, 0)));
-        assert_eq!(view.current(), Some((1, 1)));
+        assert_eq!(view.current(), Some(&(1, 1)));
     }
 
     #[test]
     fn a_reset_model_lets_focus_in_pick_the_first_index_again() {
-        let mut view = CurrentIndex::default();
-        view.set_current((3, 0));
-        view.retain(2, 4);
+        let mut view = CurrentIndex::<usize>::default();
+        view.set_current(3, 0);
+        view.retain(&[0, 1], 4);
         assert_eq!(view.current(), None);
         view.update_focus(false, Some((0, 0)));
         view.update_focus(true, Some((0, 0)));
-        assert_eq!(view.current(), Some((0, 0)));
+        assert_eq!(view.current(), Some(&(0, 0)));
     }
 }
