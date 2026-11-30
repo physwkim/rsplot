@@ -594,6 +594,9 @@ enum Phase {
     Polygon {
         first: (f64, f64),
         points: Vec<(f64, f64)>,
+        /// Whether the ring is drawn: a refused validation clears it until the
+        /// next move or release.
+        shown: bool,
     },
     /// A freehand draw in progress: accumulated data-space vertices, and
     /// whether the drag has begun (silx `ClickOrDrag` `beginDrag` was sent).
@@ -677,7 +680,7 @@ impl DrawState {
                 current.map(|cur| self.two_point_preview(start.data, cur.data))
             }
             Phase::OnePoint { current } => Some(self.one_point_preview(*current)),
-            Phase::Polygon { points, .. } => Some(points.clone()),
+            Phase::Polygon { points, shown, .. } => shown.then(|| points.clone()),
             Phase::FreeHand { points, .. } => Some(points.clone()),
         }
     }
@@ -709,6 +712,7 @@ impl DrawState {
                     self.phase = Phase::Polygon {
                         first: input.data,
                         points: vec![input.data, input.data],
+                        shown: true,
                     };
                 }
                 None
@@ -759,7 +763,13 @@ impl DrawState {
                 _ => None,
             },
             DrawMode::Polygon => {
-                if let Phase::Polygon { first, points } = &mut self.phase {
+                if let Phase::Polygon {
+                    first,
+                    points,
+                    shown,
+                } = &mut self.phase
+                {
+                    *shown = true;
                     // Snap the tracked last vertex to the first point when the
                     // cursor is within the close threshold (silx onMove,
                     // PlotInteraction.py:593-604).
@@ -896,14 +906,19 @@ impl DrawState {
     /// `ClosePolygonInteractionAction`. Returns the `Finished` event when a real
     /// polygon is in progress (the seeded pair plus at least one appended
     /// vertex, the same `len > 2` gate as the snap-close path), leaving the state
-    /// idle; returns `None` and leaves the state untouched otherwise (not in
-    /// polygon mode, idle, or too few vertices to close).
+    /// idle. With too few vertices to close it returns `None` and clears the
+    /// preview, the polygon staying in progress (silx `cancel`); outside a
+    /// polygon in progress it does nothing.
     pub fn validate(&mut self) -> Option<DrawEvent> {
         if self.mode != DrawMode::Polygon {
             return None;
         }
-        match &self.phase {
+        match &mut self.phase {
             Phase::Polygon { points, .. } if points.len() > 2 => Some(self.close_polygon()),
+            Phase::Polygon { shown, .. } => {
+                *shown = false;
+                None
+            }
             _ => None,
         }
     }
@@ -1025,7 +1040,7 @@ impl DrawState {
     }
 
     fn polygon_on_release(&mut self, input: DrawInput) -> Option<DrawEvent> {
-        let Phase::Polygon { first, points } = &mut self.phase else {
+        let Phase::Polygon { first, points, .. } = &mut self.phase else {
             return None;
         };
         // Close when there is a real polygon (silx requires len > 2, i.e. the
@@ -1042,9 +1057,10 @@ impl DrawState {
         // last vertex (silx PlotInteraction.py:581-588).
         // silx notifies (updateSelectionArea) before it touches the points.
         let progress = self.polygon_progress();
-        let Phase::Polygon { points, .. } = &mut self.phase else {
+        let Phase::Polygon { points, shown, .. } = &mut self.phase else {
             unreachable!("checked above")
         };
+        *shown = true;
         let prev = points
             .get(points.len().wrapping_sub(2))
             .map(|&p| input.pixel_of(p));
@@ -3385,6 +3401,23 @@ mod tests {
         r.on_press(di((0.0, 0.0), (0.0, 0.0)));
         assert!(r.validate().is_none());
         assert!(r.is_active());
+    }
+
+    #[test]
+    fn validate_without_a_real_polygon_clears_the_preview_until_the_next_event() {
+        // silx `SelectPolygon.validate` -> `cancel` -> `clearItems`; the state
+        // keeps its points, which the next move draws again.
+        let mut s = DrawState::new(DrawMode::Polygon);
+        s.on_press(di((0.0, 0.0), (0.0, 0.0)));
+        assert!(s.validate().is_none());
+        assert!(s.is_active());
+        assert!(s.preview().is_none());
+        s.on_move(di((10.0, 0.0), (100.0, 0.0)));
+        assert_eq!(s.preview(), Some(vec![(0.0, 0.0), (10.0, 0.0)]));
+        // A release redraws it too.
+        assert!(s.validate().is_none());
+        s.on_release(di((10.0, 0.0), (100.0, 0.0)));
+        assert_eq!(s.preview().map(|p| p.len()), Some(3));
     }
 
     #[test]
