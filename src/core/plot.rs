@@ -623,6 +623,9 @@ pub struct Plot {
     /// flag, keeping "exactly the current ROI is highlighted" true by
     /// construction.
     current_roi: Option<usize>,
+    /// The ROI being drawn was removed, so the draw that built it must start
+    /// over (silx `removeRoi` → `_restart`; `clear` does not).
+    restart_roi_draw: bool,
     /// Point / line markers drawn over the data area (silx `addMarker`). Each is
     /// a static overlay; the widget draws the list every frame.
     pub markers: StackList<Marker>,
@@ -912,6 +915,7 @@ impl Plot {
             roi_color: DEFAULT_ROI_COLOR,
             look: BackendLook::default(),
             current_roi: None,
+            restart_roi_draw: false,
             markers: StackList::new(),
             marker_handles: Vec::new(),
             shapes: StackList::new(),
@@ -1026,7 +1030,7 @@ impl Plot {
         if index >= self.rois.len() {
             return;
         }
-        self.rois.remove(index);
+        self.restart_roi_draw |= self.rois.remove(index).is_being_created();
         // A proxy whose target is gone is dropped (silx weakref); later targets
         // shift down.
         for r in self.rois.iter_mut() {
@@ -1048,6 +1052,11 @@ impl Plot {
     #[must_use]
     pub fn drawn_roi(&self) -> Option<usize> {
         self.rois.iter().position(ManagedRoi::is_being_created)
+    }
+
+    /// Whether the ROI draw must start over, clearing the request.
+    pub(crate) fn take_roi_draw_restart(&mut self) -> bool {
+        std::mem::take(&mut self.restart_roi_draw)
     }
 
     /// Remove every ROI and clear the current selection (silx

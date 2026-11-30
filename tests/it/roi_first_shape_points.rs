@@ -1,6 +1,7 @@
 //! silx `RegionOfInterest.setFirstShapePoints`: each kind turns the points of
 //! its first interaction into geometry.
 
+use rsplot::core::roi::ArcGeometry;
 use rsplot::{Roi, RoiDrawKind, set_first_shape_points};
 
 fn empty(kind: RoiDrawKind) -> Roi {
@@ -102,14 +103,14 @@ fn wrong_point_count_is_rejected_and_leaves_the_roi_alone() {
 
 #[test]
 fn arc_takes_the_default_arc_through_two_diameter_points() {
-    let mut r = Roi::Arc {
+    let mut r = Roi::Arc(ArcGeometry::Circle {
         center: (9.0, 9.0),
         radius: 9.0,
         weight: 9.0,
         start_angle: 0.0,
         end_angle: 0.0,
-    };
+    });
     assert!(set_first_shape_points(&mut r, &[(0.0, 0.0), (4.0, 0.0)]));
     assert_eq!(r, rsplot::arc_from_two_points((0.0, 0.0), (4.0, 0.0)));
-    assert!(matches!(r, Roi::Arc { .. }));
+    assert!(matches!(r, Roi::Arc(_)));
 }

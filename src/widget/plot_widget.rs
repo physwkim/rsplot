@@ -1904,6 +1904,7 @@ fn apply_interaction(
                             view,
                             edge,
                             cur_data,
+                            ui.input(|i| i.modifiers.shift),
                         ),
                         // Whole-ROI translate: shift by this frame's delta, then
                         // advance the anchor (silx body drag).
@@ -2088,6 +2089,9 @@ fn apply_interaction(
     };
     if let PlotInteractionMode::RoiCreate(kind) = mode {
         let draw_id = id.with("roi-draw");
+        if plot.take_roi_draw_restart() {
+            ui.data_mut(|d| d.remove::<interaction::DrawState>(draw_id));
+        }
         let mut draw = ui
             .data_mut(|d| d.get_temp::<interaction::DrawState>(draw_id))
             .unwrap_or_else(|| interaction::DrawState::new(interaction::roi_draw_mode(kind)));
@@ -2314,7 +2318,7 @@ fn apply_interaction(
             // `createMenuForInteractionMode`): one exclusive entry per available
             // mode, the current one checked. Hidden for kinds with no modes.
             let managed = &plot.rois[index];
-            let modes = managed.roi.available_interaction_modes();
+            let modes = managed.available_interaction_modes();
             if !modes.is_empty() {
                 let current = managed.interaction_mode();
                 ui.menu_button("Interaction mode", |ui| {
@@ -2646,6 +2650,7 @@ mod tests {
 
     use super::*;
     use crate::core::plot::Plot;
+    use crate::core::roi::ArcGeometry;
     use crate::test_util::HeadlessRun;
 
     /// Drive a headless egui frame with the given raw input, run `show`, and
@@ -3237,6 +3242,32 @@ mod tests {
         shapes.iter().find_map(|c| find(&c.shape, label))
     }
 
+    /// silx `removeRoi` of the ROI being drawn restarts the draw (`_restart`).
+    #[test]
+    fn removing_the_roi_being_drawn_restarts_the_draw() {
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let kind = RoiDrawKind::Polygon;
+        let _ = roi_frame(&ctx, &mut plot, kind, Vec::new());
+        for pos in [egui::pos2(100.0, 100.0), egui::pos2(250.0, 100.0)] {
+            for events in click_events(pos) {
+                let _ = roi_frame(&ctx, &mut plot, kind, events);
+            }
+        }
+        plot.remove_roi(plot.drawn_roi().expect("a polygon in progress"));
+        for events in click_events(egui::pos2(250.0, 200.0)) {
+            let _ = roi_frame(&ctx, &mut plot, kind, events);
+        }
+        let moved = egui::Event::PointerMoved(egui::pos2(150.0, 200.0));
+        let _ = roi_frame(&ctx, &mut plot, kind, vec![moved]);
+        let index = plot.drawn_roi().expect("a new polygon");
+        let crate::core::roi::Roi::Polygon { vertices } = &plot.rois[index].roi else {
+            panic!("{:?}", plot.rois[index].roi);
+        };
+        assert_eq!(vertices.len(), 2, "{vertices:?}");
+    }
+
     /// silx adds `ClosePolygonInteractionAction` to the default menu in any
     /// polygon draw mode (`contextMenuEvent`, PlotWidget.py:686-692).
     #[test]
@@ -3312,6 +3343,56 @@ mod tests {
             hovered.platform_output.cursor_icon,
             egui::CursorIcon::Default
         );
+    }
+
+    /// silx `createMenuForInteractionMode` lists the modes of this ROI, which
+    /// `setAvailableInteractionModes` restricts, not every mode of its kind.
+    #[test]
+    fn the_context_menu_lists_only_the_roi_s_available_interaction_modes() {
+        use crate::core::roi::RoiInteractionMode;
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let mut roi = ManagedRoi::new(crate::core::roi::Roi::Band {
+            begin: (0.0, 5.0),
+            end: (10.0, 5.0),
+            width: 4.0,
+        });
+        roi.editable = true;
+        assert!(roi.set_available_interaction_modes(&[RoiInteractionMode::BandUnbounded]));
+        plot.add_roi(roi);
+        let screen = egui::vec2(400.0, 300.0);
+        let mut frame = |raw| {
+            ctx.run_headless(raw, |ui| {
+                let _ = PlotView::new().show(ui, &mut plot);
+            })
+        };
+        let right = egui::PointerButton::Secondary;
+        let left = egui::PointerButton::Primary;
+        let at = egui::pos2(200.0, 150.0);
+        let _ = frame(screen_input(screen));
+        let _ = frame(press_button_at(screen, at, right));
+        let _ = frame(release_button_at(screen, at, right));
+        let open = frame(screen_input(screen));
+        let submenu = open
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("Interaction mode") => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .expect("the submenu button");
+        let _ = frame(move_to(screen, submenu));
+        let _ = frame(press_button_at(screen, submenu, left));
+        let _ = frame(release_button_at(screen, submenu, left));
+        let _ = frame(screen_input(screen));
+        let listed = frame(screen_input(screen));
+        let unbounded = RoiInteractionMode::BandUnbounded.label();
+        let bounded = RoiInteractionMode::BandBounded.label();
+        assert!(text_center(&listed.shapes, unbounded).is_some());
+        assert!(text_center(&listed.shapes, bounded).is_none());
     }
 
     /// silx re-sends the pointer position when the context menu hides
@@ -4389,13 +4470,13 @@ mod tests {
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
-        let mut arc = ManagedRoi::new(crate::core::roi::Roi::Arc {
+        let mut arc = ManagedRoi::new(crate::core::roi::Roi::Arc(ArcGeometry::Circle {
             center: (2.0, 2.0),
             radius: 5.0,
             weight: 1.0,
             start_angle: 0.0,
             end_angle: std::f64::consts::FRAC_PI_2,
-        });
+        }));
         assert!(arc.set_interaction_mode(crate::core::roi::RoiInteractionMode::ArcTranslation));
         arc.editable = true;
         plot.add_roi(arc);
@@ -6818,13 +6899,13 @@ mod tests {
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
         // Thicker than its radius: half the weight 6 against radius 2.
-        plot.add_roi(ManagedRoi::new(Roi::Arc {
+        plot.add_roi(ManagedRoi::new(Roi::Arc(ArcGeometry::Circle {
             center: (5.0, 5.0),
             radius: 2.0,
             weight: 6.0,
             start_angle: 0.0,
             end_angle: std::f64::consts::PI,
-        }));
+        })));
         plot.rois[0].editable = true;
         let screen = egui::vec2(200.0, 200.0);
         let input = screen_input(screen);
@@ -6840,12 +6921,60 @@ mod tests {
         ] {
             let _ = run_mode_frame(&ctx, &mut plot, PlotInteractionMode::Pan, raw);
         }
-        let Roi::Arc { radius, weight, .. } = plot.rois[0].roi else {
+        let Roi::Arc(ArcGeometry::Circle { radius, weight, .. }) = plot.rois[0].roi else {
             panic!("not an arc");
         };
         // silx `_normalizeGeometry`: the inner radius becomes 0.
         assert!((weight - 2.0 * radius).abs() < 1e-9, "{radius} {weight}");
         assert!(radius > 2.2, "{radius}");
+    }
+
+    #[test]
+    fn shift_drag_snaps_a_band_end_to_45_degrees() {
+        use crate::core::roi::Roi;
+        // Dragged end, the other one, and where the drag goes.
+        for (grab, other, to) in [
+            ((6.0, 5.0), (3.0, 5.0), (6.0, 6.0)),
+            ((3.0, 5.0), (6.0, 5.0), (3.0, 6.0)),
+        ] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            plot.add_roi(ManagedRoi::new(Roi::Band {
+                begin: (3.0, 5.0),
+                end: (6.0, 5.0),
+                width: 0.5,
+            }));
+            plot.rois[0].editable = true;
+            let screen = egui::vec2(200.0, 200.0);
+            let input = screen_input(screen);
+            let _ = run_mode_frame(&ctx, &mut plot, PlotInteractionMode::Pan, input.clone());
+            let (resp, _) = run_mode_frame(&ctx, &mut plot, PlotInteractionMode::Pan, input);
+            let from = resp.transform.data_to_pixel(grab.0, grab.1);
+            let at = resp.transform.data_to_pixel(to.0, to.1);
+            let mut shift = screen_input(screen);
+            shift
+                .events
+                .push(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+            for raw in [
+                press_at(screen, from),
+                shift,
+                move_to(screen, from.lerp(at, 0.5)),
+                move_to(screen, at),
+                release_at(screen, at),
+            ] {
+                let _ = run_mode_frame(&ctx, &mut plot, PlotInteractionMode::Pan, raw);
+            }
+            let Roi::Band { begin, end, .. } = plot.rois[0].roi else {
+                panic!("not a band");
+            };
+            let moved = if grab.0 > other.0 { end } else { begin };
+            // 18 degrees off the axis snaps to it, keeping the length.
+            let length = f64::hypot(to.0 - other.0, to.1 - other.1);
+            let x = other.0 + length.copysign(to.0 - other.0 + grab.0 - other.0);
+            assert!((moved.1 - 5.0).abs() < 1e-4, "{grab:?}: {moved:?}");
+            assert!((moved.0 - x).abs() < 1e-4, "{grab:?}: {moved:?} {x}");
+        }
     }
 
     #[test]
