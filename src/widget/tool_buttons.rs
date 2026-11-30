@@ -349,14 +349,7 @@ impl SymbolToolButton {
 
     fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<SymbolToolChange> {
         let mut change = None;
-        // Size slider (silx `_addSizeSliderToMenu`, range 1..=20).
-        let mut step = self.size.round() as i32;
-        let slider = FusionSlider::new(&mut step, Self::MIN_SIZE as i32..=Self::MAX_SIZE as i32)
-            .tracking(false)
-            .length(ui.available_width().max(HINT_LENGTH))
-            .name("Symbol size");
-        if ui.add(slider).changed() {
-            self.set_size(step as f32);
+        if size_slider(ui, &mut self.size) {
             change = Some(SymbolToolChange::Size(self.size));
         }
         ui.separator();
@@ -372,26 +365,20 @@ impl SymbolToolButton {
     }
 }
 
-/// A slider with qt's `setTracking(False)`: the handle follows the drag but the
-/// value is only returned on release; a click or key press (no drag in
-/// progress) returns it at once. `pending` holds the value shown mid-drag.
-fn deferred_slider<T: egui::emath::Numeric>(
-    ui: &mut egui::Ui,
-    value: T,
-    pending: &mut Option<T>,
-    range: std::ops::RangeInclusive<T>,
-) -> Option<T> {
-    let mut shown = pending.unwrap_or(value);
-    // silx sliders are `QSlider`s, which step by whole numbers.
-    let slider = egui::Slider::new(&mut shown, range).integer();
-    let response = ui.add(slider.show_value(false));
-    if response.drag_stopped() || (response.changed() && !response.dragged()) {
-        *pending = None;
-        Some(shown)
-    } else {
-        *pending = response.dragged().then_some(shown);
-        None
+/// silx `_addSizeSliderToMenu` (`PlotToolButtons.py:560-572`): the untracked
+/// 1..=20 slider both symbol menus carry. Returns whether it changed `size`.
+fn size_slider(ui: &mut egui::Ui, size: &mut f32) -> bool {
+    let mut step = size.round() as i32;
+    let range = SymbolToolButton::MIN_SIZE as i32..=SymbolToolButton::MAX_SIZE as i32;
+    let slider = FusionSlider::new(&mut step, range)
+        .tracking(false)
+        .length(ui.available_width().max(HINT_LENGTH))
+        .name("Symbol size");
+    let changed = ui.add(slider).changed();
+    if changed {
+        *size = step as f32;
     }
+    changed
 }
 
 /// silx `AspectToolButton` (`PlotToolButtons.py:57-125`): a dropdown choosing
@@ -612,8 +599,6 @@ pub enum ScatterToolChange {
 pub struct ScatterVisualizationToolButton {
     bins: usize,
     size: f32,
-    pending_bins: Option<usize>,
-    pending_size: Option<f32>,
 }
 
 impl Default for ScatterVisualizationToolButton {
@@ -621,8 +606,6 @@ impl Default for ScatterVisualizationToolButton {
         Self {
             bins: Self::DEFAULT_BINS,
             size: SymbolToolButton::DEFAULT_SIZE,
-            pending_bins: None,
-            pending_size: None,
         }
     }
 }
@@ -711,9 +694,13 @@ impl ScatterVisualizationToolButton {
             }
             ui.separator();
             ui.menu_button("N Bins", |ui| {
-                if let Some(bins) =
-                    deferred_slider(ui, self.bins, &mut self.pending_bins, Self::BINS_RANGE)
-                {
+                // silx PlotToolButtons.py:687-692.
+                let mut bins = self.bins;
+                let slider = FusionSlider::new(&mut bins, Self::BINS_RANGE)
+                    .tracking(false)
+                    .length(ui.available_width().max(HINT_LENGTH))
+                    .name("N Bins");
+                if ui.add(slider).changed() {
                     self.set_bins(bins);
                     change = Some(ScatterToolChange::Bins(self.bins));
                 }
@@ -729,13 +716,7 @@ impl ScatterVisualizationToolButton {
             }
         });
         submenu(ui, "plot-symbols", "Symbol Size", |ui| {
-            if let Some(size) = deferred_slider(
-                ui,
-                self.size,
-                &mut self.pending_size,
-                SymbolToolButton::MIN_SIZE..=SymbolToolButton::MAX_SIZE,
-            ) {
-                self.size = size.clamp(SymbolToolButton::MIN_SIZE, SymbolToolButton::MAX_SIZE);
+            if size_slider(ui, &mut self.size) {
                 change = Some(ScatterToolChange::Size(self.size));
             }
         });

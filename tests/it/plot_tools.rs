@@ -7,7 +7,9 @@ use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_set
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::widget::profile_manager::{ManagedGeometry, ManagedKind, ProfileData, ProfileRoiKind};
-use rsplot::{Plot2D, ProfileMethod, ProfileMode, ScatterVisualizationToolButton};
+use rsplot::{
+    Plot2D, ProfileMethod, ProfileMode, ScatterToolChange, ScatterVisualizationToolButton,
+};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -197,6 +199,49 @@ fn the_scatter_visualization_sliders_leave_the_menu_open() {
     h.get_by_label("Count").click();
     h.run();
     assert!(h.query_by_label("Points").is_none());
+}
+
+/// silx adds untracked `QSlider`s (PlotToolButtons.py:560-572, 687-692):
+/// the groove pages ten steps from the value rather than jumping to the
+/// pointer.
+#[test]
+fn the_scatter_visualization_slider_grooves_page() {
+    let mut button = ScatterVisualizationToolButton::new();
+    let changes = RefCell::new(Vec::new());
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(700.0, 600.0))
+        .build_ui(|ui| changes.borrow_mut().extend(button.ui(ui)));
+    h.get_by_label(ScatterVisualizationToolButton::TOOLTIP)
+        .click();
+    h.run();
+    for (path, change) in [
+        (
+            &["Binned Statistic", "N Bins"][..],
+            ScatterToolChange::Bins(110),
+        ),
+        (&["Symbol Size"], ScatterToolChange::Size(16.0)),
+    ] {
+        for entry in path {
+            h.get_by_label_contains(entry).click();
+            h.run();
+        }
+        changes.borrow_mut().clear();
+        let rect = h.get_by_role(egui::accesskit::Role::Slider).rect();
+        let pos = egui::pos2(rect.right() - 2.0, rect.center().y);
+        h.hover_at(pos);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            // Held no longer than the 500 ms before the page repeats.
+            h.run_steps(1);
+        }
+        h.run();
+        assert_eq!(changes.borrow().as_slice(), [change], "{path:?}");
+    }
 }
 
 #[test]
