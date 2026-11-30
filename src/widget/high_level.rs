@@ -7942,7 +7942,8 @@ impl PlotWidget {
             CoupleDialogResult, CoupleRoiKind, RoiItemCoupleDialog,
         };
         ui.horizontal(|ui| {
-            if ui.button("add item/roi").clicked() {
+            // silx's actions show their icons alone (ROIStatsWidget.py:694-704).
+            if icons::icon_button(ui, "add", false, true, "add item/roi").clicked() {
                 let items: Vec<(&str, String)> = self
                     .item_records
                     .iter()
@@ -7973,7 +7974,7 @@ impl PlotWidget {
                     .collect();
                 widget.dialog = RoiItemCoupleDialog::new(&items, &rois);
             }
-            if ui.button("remove item/roi").clicked() {
+            if icons::icon_button(ui, "rm", false, true, "remove item/roi").clicked() {
                 widget.remove_selected_row();
             }
         });
@@ -26662,6 +26663,37 @@ mod tests {
             p.feed_all_stats(&mut s, None);
             let rows: Vec<&str> = s.rows().iter().map(|(l, _)| l.as_str()).collect();
             assert_eq!(rows, [legend]);
+        }
+    }
+
+    /// silx `ROIStatsWidget`'s toolbar actions show the `add` and `rm` icons,
+    /// with their names for accessibility only.
+    #[test]
+    fn the_roi_stats_actions_are_silx_icons() {
+        use egui_kittest::kittest::Queryable;
+        let rs = histogram_render_state();
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, (p, w): &mut (super::PlotWidget, crate::RoiStatsWidget)| {
+                p.show_roi_stats_widget(ui, w);
+            },
+            (super::PlotWidget::new(&rs, 0), crate::RoiStatsWidget::new()),
+        );
+        h.run();
+        for name in ["add item/roi", "remove item/roi"] {
+            let button = h.get_by_label(name).rect();
+            let drawn = &h.output().shapes;
+            assert!(
+                drawn.iter().any(|c| {
+                    c.shape.texture_id() != egui::TextureId::default()
+                        && button.contains_rect(c.shape.visual_bounding_rect())
+                }),
+                "{name} draws no icon"
+            );
+            assert!(
+                !drawn.iter().any(|c| matches!(&c.shape,
+                    egui::Shape::Text(t) if t.galley.text() == name)),
+                "{name} is drawn as text"
+            );
         }
     }
 }
