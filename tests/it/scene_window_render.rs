@@ -99,8 +99,12 @@ fn scene_window_composes_toolbar_scene_and_properties() {
     );
     // The position/value readout (silx PositionInfoWidget) is present; with no
     // cursor over the scene it reads "-" for the data value.
+    let caption = harness.get_by_label("Data:").rect();
     assert!(
-        harness.query_by_label("Data: -").is_some(),
+        harness.query_all_by_label("-").any(|value| {
+            let value = value.rect();
+            value.center().y == caption.center().y && value.min.x > caption.max.x
+        }),
         "the position/value readout must be present, empty when nothing is picked"
     );
 

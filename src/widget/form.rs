@@ -13,6 +13,7 @@
 //! `Ui` — size a widget to `ui.available_width()` there to stretch it up to
 //! the trailing widgets (Qt's field stretch).
 
+use egui::util::undoer::Undoer;
 use egui::{Align, Layout, Rect, Ui};
 
 /// A form row: a caption column `width` px wide (wider if the caption is),
@@ -136,20 +137,13 @@ pub(crate) fn body_spin_box_height(ui: &Ui) -> f32 {
     spin_box_height(body_font_height(ui))
 }
 
-/// [`line_edit_height`] in `ui`'s Body font: the height [`line_edit`] takes.
+/// [`line_edit_height`] in `ui`'s Body font: the height [`line_edit_with`]
+/// takes at [`LineEditSpec::FLOAT_EDIT`].
 pub(crate) fn body_line_edit_height(ui: &Ui) -> f32 {
     line_edit_height(body_font_height(ui))
 }
 
-/// The field of silx's `FloatEdit` and `IntEdit`, a right-aligned Fusion
-/// `QLineEdit` as wide as `ui`: [`body_line_edit_height`] high with a
-/// `darker(140)` outline, the text line [`line_edit_text_top`] below its top
-/// and right-aligned as `QLineEdit` aligns it.
-pub(crate) fn line_edit(ui: &mut Ui, id: egui::Id, text: &mut String) -> egui::Response {
-    line_edit_with(ui, id, text, LineEditSpec::FLOAT_EDIT)
-}
-
-/// The text origin's inset from a framed [`line_edit`]'s left edge: Fusion's
+/// The text origin's inset from a framed [`line_edit_with`]'s left edge: Fusion's
 /// 1 px frame and the 2 px `QLineEditPrivate::horizontalMargin`.
 pub(crate) const LINE_EDIT_TEXT_INSET: i8 = 3;
 
@@ -222,17 +216,126 @@ pub(crate) fn line_edit_with(
     spec: LineEditSpec,
 ) -> egui::Response {
     let enter = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::Enter);
-    text_edit(ui, id, text, spec, Some(enter))
+    text_edit(ui, id, text, spec, Some(enter), |_, _| true)
 }
 
-/// [`line_edit_with`], Enter ending the edit only when it is `return_key`.
+/// The undo and redo stacks of a Qt text field. They hold the text alone, so
+/// that only a new edit drops the redos (`QWidgetLineControl::addCommand`,
+/// qwidgetlinecontrol.cpp:782-792; `QTextDocumentPrivate::appendUndoItem`,
+/// qtextdocument_p.cpp:1044), which a caret move is not, while `TextEdit`'s
+/// own history holds the caret too.
+#[derive(Clone, Default)]
+pub(crate) struct TextHistory(Undoer<String>);
+
+impl TextHistory {
+    /// Record `text` at `time`; call it before and after each `TextEdit`.
+    pub(crate) fn feed(&mut self, time: f64, text: &String) {
+        self.0.feed_state(time, text);
+    }
+
+    /// Undo, or `redo`, on `text`. Returns the caret after the change, where
+    /// Qt leaves it after undoing a typed or Backspaced run and after
+    /// redoing a typed one (qwidgetlinecontrol.cpp:1326, 1357).
+    pub(crate) fn step(&mut self, text: &mut String, redo: bool) -> Option<egui::text::CCursor> {
+        let to = if redo {
+            self.0.redo(text)
+        } else {
+            self.0.undo(text)
+        };
+        let to = to?.clone();
+        let caret = egui::text::CCursor::new(change_end(text, &to));
+        *text = to;
+        Some(caret)
+    }
+
+    /// Take the keys of Undo and Redo from `TextEdit`, stepping `text` for
+    /// each. Returns the caret after the last step that changed it.
+    pub(crate) fn take_keys(
+        &mut self,
+        ctx: &egui::Context,
+        text: &mut String,
+    ) -> Option<egui::text::CCursor> {
+        use egui::{Key, Modifiers};
+        let mut caret = None;
+        // The shortcut with Shift first: the one without matches it too.
+        for (modifiers, key, redo) in [
+            (Modifiers::COMMAND | Modifiers::SHIFT, Key::Z, true),
+            (Modifiers::COMMAND, Key::Y, true),
+            (Modifiers::COMMAND, Key::Z, false),
+        ] {
+            for _ in 0..ctx.input_mut(|i| i.count_and_consume_key(modifiers, key)) {
+                caret = self.step(text, redo).or(caret);
+            }
+        }
+        caret
+    }
+}
+
+/// Where in `to`, in characters, its difference from `from` ends.
+fn change_end(from: &str, to: &str) -> usize {
+    let (from_len, to_len) = (from.chars().count(), to.chars().count());
+    let head = from.chars().zip(to.chars());
+    let head = head.take_while(|(a, b)| a == b).count();
+    let tail = from.chars().rev().zip(to.chars().rev());
+    let tail = tail
+        .take(from_len.min(to_len) - head)
+        .take_while(|(a, b)| a == b)
+        .count();
+    to_len - tail
+}
+
+/// What `QWidgetLineControl` keeps of the field `id` between draws: its
+/// history and the text it showed. Its absence, or other text than
+/// `shown`, means the text came by `setText`.
+#[derive(Clone, Default)]
+struct LineControl {
+    history: TextHistory,
+    shown: String,
+}
+
+/// [`line_edit_with`], Enter ending the edit only when it is `return_key`,
+/// and an edit from `before` to `after` undone unless `accept(before,
+/// after)` (`QWidgetLineControl::finishChange`, qwidgetlinecontrol.cpp:675-700).
 fn text_edit(
     ui: &mut Ui,
     id: egui::Id,
     text: &mut String,
     spec: LineEditSpec,
     return_key: Option<egui::KeyboardShortcut>,
+    accept: impl Fn(&str, &str) -> bool,
 ) -> egui::Response {
+    let ctx = ui.ctx().clone();
+    let mut state = egui::TextEdit::load_state(&ctx, id);
+    let mut control = match ctx.data(|d| d.get_temp::<LineControl>(id)) {
+        Some(control) if control.shown == *text => control,
+        _ => {
+            // `internalSetText`: the history cleared, the caret at the end
+            // (qwidgetlinecontrol.cpp:748-750).
+            if let Some(state) = &mut state {
+                let end = egui::text::CCursor::new(text.chars().count());
+                state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::one(end)));
+            }
+            LineControl::default()
+        }
+    };
+    let time = ui.input(|i| i.time);
+    control.history.feed(time, text);
+    let mut stepped = false;
+    if ctx.memory(|m| m.has_focus(id))
+        && let Some(caret) = control.history.take_keys(&ctx, text)
+    {
+        // An undo is an edit (`QWidgetLineControl::undo`'s `finishChange`).
+        stepped = true;
+        let state = state.get_or_insert_default();
+        let caret = egui::text::CCursorRange::one(caret);
+        state.cursor.set_char_range(Some(caret));
+    }
+    if let Some(state) = &state {
+        egui::TextEdit::store_state(&ctx, id, state.clone());
+    }
+    let before = text.clone();
     let font = body_text_font(ui);
     let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
     let size = spec
@@ -261,7 +364,7 @@ fn text_edit(
         bottom: 0,
     });
     let panel = spec.frame.then(|| ui.painter().add(egui::Shape::Noop));
-    let response = ui.add_sized(
+    let mut response = ui.add_sized(
         size,
         egui::TextEdit::singleline(text)
             .id(id)
@@ -277,13 +380,28 @@ fn text_edit(
         let visuals = ui.visuals();
         ui.painter().set(
             panel,
-            crate::widget::icons::fusion_paint::line_edit_frame(
+            crate::widget::icons::fusion_paint::focusable_line_edit_frame(
                 response.rect,
                 visuals.panel_fill,
                 visuals.extreme_bg_color,
+                response.has_focus(),
             ),
         );
     }
+    // A rejected edit still dropped the redos (its `addCommand`).
+    control.history.feed(time, text);
+    if *text != before && !accept(&before, text) {
+        *text = before;
+        if let Some(state) = state {
+            egui::TextEdit::store_state(&ctx, id, state);
+        }
+        ctx.request_discard("an Invalid edit is undone");
+    }
+    if stepped {
+        response.mark_changed();
+    }
+    control.shown = text.clone();
+    ctx.data_mut(|d| d.insert_temp(id, control));
     response
 }
 
@@ -335,8 +453,8 @@ impl LineEditValidator for DoubleValidator {
                 Ok(parsed) => parsed,
                 Err(state) => return state,
             };
-        match locale_number(text, &parsed.buff, c_to_double) {
-            Some(v) if v >= self.bottom => ValidatorState::Acceptable,
+        match locale_double(text, &parsed.buff) {
+            ToDouble { value, ok: true } if value >= self.bottom => ValidatorState::Acceptable,
             _ => ValidatorState::Intermediate,
         }
     }
@@ -345,8 +463,9 @@ impl LineEditValidator for DoubleValidator {
     /// `QLocale::toString(v, 'E', FloatingPointShortest)`, in `e` when `text`
     /// has one.
     fn fixup(&self, text: &str) -> String {
-        let Some(v) =
-            validate_chars(text, NumberMode::Scientific).and_then(|p| c_to_double(&p.buff))
+        let Some(v) = validate_chars(text, NumberMode::Scientific)
+            .map(|p| c_to_double(&p.buff))
+            .and_then(ToDouble::checked)
         else {
             return text.to_owned();
         };
@@ -359,7 +478,28 @@ impl LineEditValidator for DoubleValidator {
     }
 
     fn value(&self, text: &str) -> Option<f64> {
-        locale_to_double(text)
+        locale_to_double(text).checked()
+    }
+}
+
+/// `QLocale::toDouble`'s value and `ok`: no number reads as 0, an overflow
+/// as signed infinity and an underflow as signed zero, none of them ok
+/// (`qt_asciiToDouble`, qlocale_tools.cpp:256-368).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ToDouble {
+    pub value: f64,
+    pub ok: bool,
+}
+
+impl ToDouble {
+    const NONE: Self = Self {
+        value: 0.0,
+        ok: false,
+    };
+
+    /// The value when it is ok.
+    fn checked(self) -> Option<f64> {
+        self.ok.then_some(self.value)
     }
 }
 
@@ -367,17 +507,24 @@ impl LineEditValidator for DoubleValidator {
 /// (`numberToCLocale`, qlocale.cpp:4860-5014, and `qt_asciiToDouble`,
 /// qlocale_tools.cpp:256-295): `text` trimmed, then a number as
 /// [`DoubleValidator`] reads one, or `inf` or `nan` in any case, `inf` signed.
-pub(crate) fn locale_to_double(text: &str) -> Option<f64> {
+pub(crate) fn locale_to_double(text: &str) -> ToDouble {
     let text = text.trim();
-    match text.to_ascii_lowercase().as_str() {
-        "inf" | "+inf" => return Some(f64::INFINITY),
-        "-inf" => return Some(f64::NEG_INFINITY),
-        "nan" => return Some(f64::NAN),
-        _ => {}
-    }
-    let parsed = validate_chars(text, NumberMode::Scientific)
-        .filter(|p| p.complete && !p.buff.is_empty())?;
-    locale_number(text, &parsed.buff, c_to_double)
+    let value = match text.to_ascii_lowercase().as_str() {
+        "inf" | "+inf" => f64::INFINITY,
+        "-inf" => f64::NEG_INFINITY,
+        "nan" => f64::NAN,
+        _ => {
+            return validate_chars(text, NumberMode::Scientific)
+                .filter(|p| p.complete && !p.buff.is_empty())
+                .map_or(ToDouble::NONE, |p| locale_double(text, &p.buff));
+        }
+    };
+    ToDouble { value, ok: true }
+}
+
+/// [`locale_number`] of a double.
+fn locale_double(text: &str, buff: &str) -> ToDouble {
+    locale_number(text, buff, |buff| Some(c_to_double(buff))).unwrap_or(ToDouble::NONE)
 }
 
 /// `QIntValidator(bottom, top)`: silx `FrameBrowser`'s index field
@@ -546,13 +693,18 @@ fn locale_number<T>(text: &str, buff: &str, parse: impl FnOnce(&str) -> Option<T
 }
 
 /// `qt_asciiToDouble` (qlocale_tools.cpp:256-368) over a C-locale number:
-/// `None` on garbage, on overflow, and on underflow to zero of a number with
+/// not ok on garbage, on overflow, and on underflow to zero of a number with
 /// a non-zero digit before its exponent.
-fn c_to_double(buff: &str) -> Option<f64> {
-    let v: f64 = buff.parse().ok()?;
+fn c_to_double(buff: &str) -> ToDouble {
+    let Ok(value) = buff.parse::<f64>() else {
+        return ToDouble::NONE;
+    };
     let mantissa = buff.split(['e', 'E']).next().unwrap_or_default();
-    let underflow = v == 0.0 && mantissa.bytes().any(|b| matches!(b, b'1'..=b'9'));
-    (v.is_finite() && !underflow).then_some(v)
+    let underflow = value == 0.0 && mantissa.bytes().any(|b| matches!(b, b'1'..=b'9'));
+    ToDouble {
+        value,
+        ok: value.is_finite() && !underflow,
+    }
 }
 
 /// The text and value `editingFinished` commits: `text` when Acceptable,
@@ -577,11 +729,18 @@ struct Editing {
     edited: bool,
 }
 
-/// A [`committed_line_edit`] holding its own text instead of its model's.
+/// A [`committed_line_edit`] or an [`item_text`] holding its own text
+/// instead of its model's.
 #[derive(Clone)]
 enum Held {
     /// Focused: the text being edited.
     Editing(Editing),
+    /// A focused [`Field::ItemEditor`]: the text being edited, and the editor
+    /// data its last `setEditorData` put in it.
+    ItemEditing {
+        editing: Editing,
+        editor_data: String,
+    },
     /// Unfocused over text its focus-out did not commit, or committed, which
     /// Qt's field keeps until `setText`: until its model shows other text
     /// than `model`.
@@ -592,29 +751,93 @@ enum Held {
     Committed(Editing),
 }
 
+/// What a field's last draw left it editing.
+enum WasEditing {
+    No,
+    LineEdit,
+    Item { editor_data: String },
+}
+
 /// What silx's `setText` on the field `id` does: from its next draw it shows
-/// its model's text, focused or not.
+/// its model's text, focused or not, and its history is cleared.
 pub(crate) fn reset_field(ctx: &egui::Context, id: egui::Id) {
-    ctx.data_mut(|d| d.remove::<Held>(id));
+    ctx.data_mut(|d| {
+        d.remove::<Held>(id);
+        d.remove::<LineControl>(id);
+    });
+}
+
+/// What the field `id` over the model's text `value` holds this draw, and
+/// what it was editing.
+fn held_editing(ctx: &egui::Context, id: egui::Id, value: &str) -> (Editing, WasEditing) {
+    match ctx.data(|d| d.get_temp::<Held>(id)) {
+        Some(Held::Editing(editing)) => (editing, WasEditing::LineEdit),
+        Some(Held::ItemEditing {
+            editing,
+            editor_data,
+        }) => (editing, WasEditing::Item { editor_data }),
+        Some(Held::Kept { editing, model }) if model == value => (editing, WasEditing::No),
+        Some(Held::Committed(editing)) => {
+            let model = value.to_owned();
+            let kept = Held::Kept {
+                editing: editing.clone(),
+                model,
+            };
+            ctx.data_mut(|d| d.insert_temp(id, kept));
+            (editing, WasEditing::No)
+        }
+        kept => {
+            if kept.is_some() {
+                // `setText` replaces a kept text.
+                reset_field(ctx, id);
+            }
+            // The model's text came by `setText`, which marks the field
+            // edited (qlineedit_p.cpp:262-266).
+            let editing = Editing {
+                text: value.to_owned(),
+                edited: true,
+            };
+            (editing, WasEditing::No)
+        }
+    }
+}
+
+/// The text of the `QTableWidgetItem` `id` over its model's text `model`:
+/// what [`set_item_text`] gave it, kept as a [`committed_line_edit`] keeps
+/// a committed text, or else `model`.
+pub(crate) fn item_text(ctx: &egui::Context, id: egui::Id, model: &str) -> String {
+    held_editing(ctx, id, model).0.text
+}
+
+/// The delegate's commit of `text` into the item `id` (`setModelData`): the
+/// item shows it until its model shows other text than at its next draw.
+pub(crate) fn set_item_text(ctx: &egui::Context, id: egui::Id, text: String) {
+    let committed = Held::Committed(Editing {
+        text,
+        edited: false,
+    });
+    ctx.data_mut(|d| d.insert_temp(id, committed));
 }
 
 /// The text the field `id` holds instead of its model's, if it holds one.
 fn held_text(ctx: &egui::Context, id: egui::Id) -> Option<String> {
     ctx.data(|d| d.get_temp::<Held>(id)).map(|held| match held {
-        Held::Editing(editing) | Held::Kept { editing, .. } | Held::Committed(editing) => {
-            editing.text
-        }
+        Held::Editing(editing)
+        | Held::ItemEditing { editing, .. }
+        | Held::Kept { editing, .. }
+        | Held::Committed(editing) => editing.text,
     })
 }
 
-/// silx `FloatEdit.value()` over a field's `text`: the number it reads as in
-/// en_US, or 0 when it reads as none, which the field then shows
-/// (`setValue(0)`, FloatEdit.py:64-69).
+/// silx `FloatEdit.value()` over a field's `text`: the value en_US
+/// `toDouble` reads, which the field then shows when it is not ok
+/// (FloatEdit.py:62-68): 0 for no number, infinity for an overflow.
 pub(crate) fn float_edit_value(text: &mut String) -> f64 {
-    locale_to_double(text).unwrap_or_else(|| {
-        *text = float_edit_text(0.0);
-        0.0
-    })
+    let ToDouble { value, ok } = locale_to_double(text);
+    if !ok {
+        *text = float_edit_text(value);
+    }
+    value
 }
 
 /// [`float_edit_value`] of the [`float_edit`] `id` whose model is `value`,
@@ -627,11 +850,6 @@ pub(crate) fn float_field_value(ctx: &egui::Context, id: egui::Id, value: f64) -
         reset_field(ctx, id);
     }
     v
-}
-
-/// silx `FloatEdit.text()` of the [`float_edit`] `id` whose model is `value`.
-pub(crate) fn float_field_text(ctx: &egui::Context, id: egui::Id, value: f64) -> String {
-    held_text(ctx, id).unwrap_or_else(|| float_edit_text(value))
 }
 
 /// The text a [`committed_line_edit`]'s edit ended on, and its value when it
@@ -678,6 +896,39 @@ pub(crate) fn committed_line_edit<V: LineEditValidator>(
     committed_field(ui, id, value, validator, spec, Field::LineEdit)
 }
 
+/// A line edit without a `QValidator`: every text is Acceptable.
+struct AnyText;
+
+impl LineEditValidator for AnyText {
+    type Value = ();
+
+    fn validate(&self, _: &str) -> ValidatorState {
+        ValidatorState::Acceptable
+    }
+
+    fn fixup(&self, text: &str) -> String {
+        text.to_owned()
+    }
+
+    fn value(&self, _: &str) -> Option<()> {
+        Some(())
+    }
+}
+
+/// `QStyledItemDelegate`'s default editor of a string item, opening on
+/// `editor_data`: a [`Field::ItemEditor`] without a validator. Returns the
+/// text Enter or losing focus committed, equal to `editor_data` or not.
+pub(crate) fn item_text_editor(
+    ui: &mut Ui,
+    id: egui::Id,
+    editor_data: &str,
+    spec: LineEditSpec,
+) -> (egui::Response, Option<String>) {
+    let field = Field::ItemEditor { editor_data };
+    let (response, end) = committed_field(ui, id, editor_data, &AnyText, spec, field);
+    (response, end.map(|(text, _)| text))
+}
+
 /// [`committed_line_edit`] as a `field`.
 fn committed_field<V: LineEditValidator>(
     ui: &mut Ui,
@@ -688,58 +939,37 @@ fn committed_field<V: LineEditValidator>(
     field: Field<'_>,
 ) -> (egui::Response, Option<EditEnd<V::Value>>) {
     let ctx = ui.ctx().clone();
-    let held = ui.data(|d| d.get_temp::<Held>(id));
-    let was_editing = matches!(held, Some(Held::Editing(_)));
-    let mut editing = match held {
-        Some(Held::Editing(editing)) => editing,
-        Some(Held::Kept { editing, model }) if model == value => editing,
-        Some(Held::Committed(editing)) => {
-            let model = value.to_owned();
-            let kept = Held::Kept {
-                editing: editing.clone(),
-                model,
-            };
-            ui.data_mut(|d| d.insert_temp(id, kept));
-            editing
-        }
-        kept => {
-            if kept.is_some() {
-                // `setText` replaces a kept text.
-                reset_field(&ctx, id);
-            }
-            // The model's text came by `setText`, which marks the field
-            // edited (qlineedit_p.cpp:262-266).
-            Editing {
-                text: value.to_owned(),
-                edited: true,
-            }
-        }
-    };
-    let (before, cursor) = (editing.text.clone(), egui::TextEdit::load_state(&ctx, id));
-    let mut response = text_edit(ui, id, &mut editing.text, spec, None);
+    let (mut editing, was) = held_editing(&ctx, id, value);
+    let was_editing = !matches!(was, WasEditing::No);
+    let before = editing.text.clone();
+    let invalid = |text: &str| validator.validate(text) == ValidatorState::Invalid;
+    let accept = |before: &str, after: &str| !invalid(after) || invalid(before);
+    let mut response = text_edit(ui, id, &mut editing.text, spec, None, accept);
     response.flags.remove(egui::response::Flags::CHANGED);
     if editing.text != before {
-        let invalid = |text: &str| validator.validate(text) == ValidatorState::Invalid;
-        if invalid(&editing.text) && !invalid(&before) {
-            editing.text = before;
-            if let Some(cursor) = cursor {
-                egui::TextEdit::store_state(&ctx, id, cursor);
-            }
-            ctx.request_discard("an Invalid edit is undone");
-        } else {
-            editing.edited = true;
-        }
+        editing.edited = true;
     }
     let mut committed = None;
     let mut ended = None;
     if response.has_focus() {
-        if !was_editing
-            && let Field::ItemEditor { editor_data } = field
-            && editing.text != editor_data
-        {
-            editing.text = editor_data.to_owned();
-            ctx.request_discard("the editor opens holding its editor data");
-        }
+        let took = match field {
+            Field::LineEdit => None,
+            Field::ItemEditor { editor_data } => {
+                let took =
+                    matches!(&was, WasEditing::Item { editor_data: took } if took == editor_data);
+                if !took {
+                    // On open, and on `dataChanged` of the open editor's
+                    // index (qabstractitemview.cpp:3417-3431), its
+                    // `setEditorData` is a `setText`.
+                    reset_field(&ctx, id);
+                    if editing.text != editor_data {
+                        editing.text = editor_data.to_owned();
+                        ctx.request_discard("the editor takes its editor data");
+                    }
+                }
+                Some(editor_data)
+            }
+        };
         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             committed = finished(validator, &editing.text);
         }
@@ -754,10 +984,20 @@ fn committed_field<V: LineEditValidator>(
                     edited: false,
                 };
             }
-            ui.data_mut(|d| d.insert_temp(id, Held::Editing(editing)));
+            let held = match took {
+                None => Held::Editing(editing),
+                Some(editor_data) => Held::ItemEditing {
+                    editing,
+                    editor_data: editor_data.to_owned(),
+                },
+            };
+            ui.data_mut(|d| d.insert_temp(id, held));
         }
     } else if was_editing {
-        reset_field(&ctx, id);
+        if field != Field::LineEdit {
+            // The delegate destroys the editor.
+            reset_field(&ctx, id);
+        }
         let commits = match field {
             Field::LineEdit => editing.edited,
             Field::ItemEditor { .. } => !ui.input(|i| i.key_pressed(egui::Key::Escape)),
@@ -860,8 +1100,360 @@ pub(crate) fn spin_box(
     spin_box_by(ui, value, &spec)
 }
 
-/// What [`spin_box_by`] shows: `decimals` fixes the digits, `step(value, up)`
-/// is the value one arrow press moves to (clamped to `range`).
+/// The `QValidator` of a spin box's line edit over `min..=max`: `QSpinBox`'s,
+/// or with `decimals` `QDoubleSpinBox`'s (`validateAndInterpret`,
+/// qspinbox.cpp:1079-1150, 1230-1386), in en_US, its text trimmed.
+#[derive(Clone, Copy)]
+struct SpinValidator {
+    min: f64,
+    max: f64,
+    decimals: Option<usize>,
+}
+
+impl SpinValidator {
+    /// `QDoubleSpinBoxPrivate::round` (qspinbox.cpp:1218-1221): `v` at
+    /// `decimals`, as `setValue` and `setRange` take it (665, 866).
+    fn round(&self, v: f64) -> f64 {
+        match self.decimals {
+            Some(d) => format!("{v:.d$}").parse().unwrap_or(v),
+            None => v,
+        }
+    }
+
+    /// `QAbstractSpinBoxPrivate::setValue` (qabstractspinbox.cpp:1714):
+    /// `v` rounded, then bounded to the range.
+    fn set_value(&self, v: f64) -> f64 {
+        self.round(v).clamp(self.min, self.max)
+    }
+
+    /// `textFromValue` (qspinbox.cpp:479-497, 962-971): no group separators,
+    /// and `decimals` fixed.
+    fn text(&self, v: f64) -> String {
+        match self.decimals {
+            Some(d) => format!("{v:.d$}"),
+            None => format!("{v}"),
+        }
+    }
+
+    /// The value of `text` when Acceptable, else its state.
+    fn read(&self, text: &str) -> Result<f64, ValidatorState> {
+        let copy = text.trim();
+        match self.decimals {
+            None => self.read_int(copy),
+            Some(decimals) => self.read_double(copy, decimals),
+        }
+    }
+
+    /// A read number `num` against the range.
+    fn in_range(&self, num: f64) -> Result<f64, ValidatorState> {
+        let (min, max) = (self.min, self.max);
+        if (min..=max).contains(&num) {
+            Ok(num)
+        } else if max == min || (num >= 0.0 && num > max) || (num < 0.0 && num < min) {
+            Err(ValidatorState::Invalid)
+        } else {
+            Err(ValidatorState::Intermediate)
+        }
+    }
+
+    /// `QSpinBoxPrivate::validateAndInterpret` over trimmed `copy`.
+    fn read_int(&self, copy: &str) -> Result<f64, ValidatorState> {
+        let (min, max) = (self.min, self.max);
+        if max != min
+            && (copy.is_empty() || (min < 0.0 && copy == "-") || (max >= 0.0 && copy == "+"))
+        {
+            return Err(ValidatorState::Intermediate);
+        }
+        // Even `-0`, without negatives in the range.
+        if copy.starts_with('-') && min >= 0.0 {
+            return Err(ValidatorState::Invalid);
+        }
+        // en_US `QLocale::toInt`.
+        let to_int = |text: &str| {
+            let parsed = validate_chars(text, NumberMode::Integer)
+                .filter(|p| p.complete && !p.buff.is_empty())?;
+            locale_number(text, &parsed.buff, |buff| buff.parse::<i32>().ok())
+        };
+        let mut num = to_int(copy);
+        if num.is_none() && (max >= 1000.0 || min <= -1000.0) && !copy.contains(",,") {
+            num = to_int(&copy.replace(',', ""));
+        }
+        self.in_range(num.ok_or(ValidatorState::Invalid)?.into())
+    }
+
+    /// `QDoubleSpinBoxPrivate::validateAndInterpret` over trimmed `copy`,
+    /// but for its `.` typed on the `.` moving the caret over it.
+    fn read_double(&self, copy: &str, decimals: usize) -> Result<f64, ValidatorState> {
+        use ValidatorState::{Intermediate, Invalid};
+        let (min, max) = (self.min, self.max);
+        let sign = |c: char| (max >= 0.0 && c == '+') || (min <= 0.0 && c == '-');
+        let chars: Vec<char> = copy.chars().collect();
+        match chars[..] {
+            [] if max == min => return Err(Invalid),
+            [] => return Err(Intermediate),
+            [c] if c == '.' || sign(c) => return Err(Intermediate),
+            [s, '.'] if sign(s) => return Err(Intermediate),
+            _ => {}
+        }
+        if copy.starts_with(',') {
+            return Err(Invalid);
+        }
+        match chars.iter().position(|&c| c == '.') {
+            Some(dec) => {
+                let fraction = &chars[dec + 1..];
+                if fraction.len() > decimals
+                    || fraction.iter().any(|&c| c.is_whitespace() || c == ',')
+                {
+                    return Err(Invalid);
+                }
+            }
+            // A group separator after another or after a space.
+            None => {
+                if matches!(chars[..], [.., c, ','] if c == ',' || c.is_whitespace()) {
+                    return Err(Invalid);
+                }
+            }
+        }
+        let mut read = locale_to_double(copy);
+        if !read.ok {
+            if (max < 1000.0 && min > -1000.0 && copy.contains(',')) || copy.contains(",,") {
+                return Err(Invalid);
+            }
+            read = locale_to_double(&copy.replace(',', ""));
+        }
+        self.in_range(read.checked().ok_or(Invalid)?)
+    }
+}
+
+impl LineEditValidator for SpinValidator {
+    type Value = f64;
+
+    fn validate(&self, text: &str) -> ValidatorState {
+        self.read(text).err().unwrap_or(ValidatorState::Acceptable)
+    }
+
+    /// `QSpinBox::fixup` and `QDoubleSpinBox::fixup` (qspinbox.cpp:540-544,
+    /// 1011-1014): the group separators dropped.
+    fn fixup(&self, text: &str) -> String {
+        text.replace(',', "")
+    }
+
+    fn value(&self, text: &str) -> Option<f64> {
+        self.read(text).ok()
+    }
+}
+
+/// What a spin box keeps between draws: its `QLineEdit`'s text, and
+/// `QAbstractSpinBoxPrivate`'s `value` and `pendingEmit`.
+#[derive(Clone)]
+struct SpinLine {
+    text: String,
+    /// The value the box last took, a double as in Qt; the caller's value
+    /// other than it as its type holds it came by `setValue`.
+    value: f64,
+    /// An edit left the text other than Acceptable, so not the value's.
+    pending: bool,
+}
+
+impl SpinLine {
+    /// The line of the spin box `id` over the caller's `value`: what it
+    /// kept while `held` (its value as the caller's type holds it) is
+    /// `value`, else `setValue(value)` and the value's text (`updateEdit`).
+    fn load(
+        ctx: &egui::Context,
+        id: egui::Id,
+        value: f64,
+        validator: &SpinValidator,
+        held: impl Fn(f64) -> f64,
+    ) -> Self {
+        ctx.data(|d| d.get_temp::<Self>(id))
+            .filter(|line| held(line.value).to_bits() == value.to_bits())
+            .unwrap_or_else(|| {
+                let value = validator.set_value(value);
+                Self {
+                    text: validator.text(value),
+                    value,
+                    pending: false,
+                }
+            })
+    }
+}
+
+/// One draw of the spin box whose line edit is `id`: its [`SpinLine`], and
+/// how its value steps.
+struct SpinField<'s> {
+    ctx: egui::Context,
+    id: egui::Id,
+    validator: SpinValidator,
+    /// One step from a value, up or down, clamped to the range.
+    step: &'s dyn Fn(f64, bool) -> f64,
+    line: SpinLine,
+}
+
+impl SpinField<'_> {
+    /// `QAbstractSpinBox::stepEnabled` (qabstractspinbox.cpp:544-559), on
+    /// the value rather than on pending text.
+    fn step_enabled(&self, up: bool) -> bool {
+        if up {
+            self.line.value < self.validator.max
+        } else {
+            self.line.value > self.validator.min
+        }
+    }
+
+    /// A key, an arrow or the wheel asking for `steps`: nothing unless
+    /// `stepEnabled` allows their direction (qabstractspinbox.cpp:993,
+    /// 1117, 1607), else `stepBy` (618-651). Pending text is
+    /// interpreted first and, unless it was Acceptable, the value does not
+    /// step; the value's text is then all selected
+    /// (`SH_SpinBox_SelectOnStep`, qcommonstyle.cpp:5396).
+    fn step_by(&mut self, steps: i32) {
+        let up = steps > 0;
+        if steps == 0 || !self.step_enabled(up) {
+            return;
+        }
+        let mut dontstep = false;
+        if self.line.pending {
+            dontstep = self.validator.validate(&self.line.text) != ValidatorState::Acceptable;
+            self.interpret();
+        }
+        if !dontstep {
+            for _ in 0..steps.unsigned_abs() {
+                if !self.step_enabled(up) {
+                    break;
+                }
+                self.line.value = (self.step)(self.line.value, up);
+            }
+        }
+        self.update_edit(true);
+    }
+
+    /// `QAbstractSpinBoxPrivate::interpret` (qabstractspinbox.cpp:1846-1880):
+    /// the value the text or its fixup reads as when Acceptable, else the
+    /// value kept (`CorrectToPreviousValue`).
+    fn interpret(&mut self) {
+        if let Some((_, v)) = finished(&self.validator, &self.line.text) {
+            self.line.value = v;
+        }
+        self.line.pending = false;
+    }
+
+    /// `updateEdit` (qabstractspinbox.cpp:1738-1763): the value's text set
+    /// unless shown, the caret at its end; with `select_all`, `selectAll`.
+    fn update_edit(&mut self, select_all: bool) {
+        let text = self.validator.text(self.line.value);
+        let selection = line_selection(&text, select_all);
+        if text != self.line.text {
+            set_line_text(&self.ctx, self.id, &mut self.line.text, text, selection);
+        } else if select_all {
+            select_line(&self.ctx, self.id, selection);
+        }
+    }
+
+    /// The user edited the text, leaving the caret at `caret`. The spin
+    /// box's validator trims it, moving the caret back by what it removed
+    /// (`stripped`, qabstractspinbox.cpp:1414-1440, qspinbox.cpp:1137,
+    /// 1379), and `finishChange` sets the trimmed text
+    /// (qwidgetlinecontrol.cpp:686-690). With `keyboardTracking`,
+    /// Acceptable text is the value at once, other is pending
+    /// (`editorTextChanged`, qabstractspinbox.cpp:1477-1495).
+    fn edited(&mut self, caret: usize) {
+        let trimmed = self.line.text.trim();
+        if trimmed != self.line.text {
+            let removed = self.line.text.chars().count() - trimmed.chars().count();
+            let text = trimmed.to_owned();
+            let len = text.chars().count();
+            let caret = caret
+                .checked_sub(removed)
+                .filter(|&c| c <= len)
+                .unwrap_or(len);
+            let selection = egui::text::CCursorRange::one(egui::text::CCursor::new(caret));
+            set_line_text(&self.ctx, self.id, &mut self.line.text, text, selection);
+        }
+        match self.validator.read(&self.line.text) {
+            Ok(v) => {
+                self.line.value = v;
+                self.line.pending = false;
+            }
+            Err(_) => self.line.pending = true,
+        }
+    }
+
+    /// Enter (`keyPressEvent`, qabstractspinbox.cpp:1015-1024): the history
+    /// cleared, the text interpreted and all selected, the focus kept.
+    fn enter(&mut self) {
+        self.interpret();
+        let text = self.validator.text(self.line.value);
+        let selection = line_selection(&text, true);
+        set_line_text(&self.ctx, self.id, &mut self.line.text, text, selection);
+    }
+
+    /// `focusOutEvent` (qabstractspinbox.cpp:1142-1155): pending text
+    /// interpreted, then the value's text.
+    fn focus_out(&mut self) {
+        if self.line.pending {
+            self.interpret();
+        }
+        self.update_edit(false);
+    }
+}
+
+/// All of `text` selected, or the caret at its end.
+fn line_selection(text: &str, all: bool) -> egui::text::CCursorRange {
+    let end = egui::text::CCursor::new(text.chars().count());
+    if all {
+        egui::text::CCursorRange::two(egui::text::CCursor::new(0), end)
+    } else {
+        egui::text::CCursorRange::one(end)
+    }
+}
+
+/// `selection` in the field `id`, shown at the next pass.
+fn select_line(ctx: &egui::Context, id: egui::Id, selection: egui::text::CCursorRange) {
+    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    state.cursor.set_char_range(Some(selection));
+    egui::TextEdit::store_state(ctx, id, state);
+    ctx.request_repaint();
+}
+
+/// `QLineEdit::setText(text)` on the field `id` shown as `shown`, clearing
+/// its history (qwidgetlinecontrol.cpp:748-750), then `selection`. The pass
+/// is drawn again to show it.
+fn set_line_text(
+    ctx: &egui::Context,
+    id: egui::Id,
+    shown: &mut String,
+    text: String,
+    selection: egui::text::CCursorRange,
+) {
+    select_line(ctx, id, selection);
+    let control = LineControl {
+        history: TextHistory::default(),
+        shown: text.clone(),
+    };
+    ctx.data_mut(|d| d.insert_temp(id, control));
+    *shown = text;
+    ctx.request_discard("the spin box sets its text");
+}
+
+/// Whether the focus `response` gained came by Tab or Backtab
+/// (`Qt::TabFocusReason`, `Qt::BacktabFocusReason`): egui moves it on the
+/// pass of a Tab, and on the next for a Backtab (memory/mod.rs:660-670).
+fn tab_focused(ui: &Ui, response: &egui::Response) -> bool {
+    let id = egui::Id::new("form::tab_pass");
+    let pass = ui.ctx().cumulative_pass_nr();
+    if ui.input(|i| i.key_pressed(egui::Key::Tab)) {
+        ui.data_mut(|d| d.insert_temp(id, pass));
+    }
+    response.gained_focus()
+        && ui
+            .data(|d| d.get_temp::<u64>(id))
+            .is_some_and(|tab| pass.saturating_sub(tab) <= 1)
+}
+
+/// What [`spin_box_by`] shows: `decimals` makes it a `QDoubleSpinBox` with
+/// that many, `None` a `QSpinBox`; `step(value, up)` is the value one arrow
+/// press moves to (clamped to `range`).
 pub(crate) struct SpinSpec<'a, T> {
     pub range: std::ops::RangeInclusive<T>,
     pub decimals: Option<usize>,
@@ -872,6 +1464,23 @@ pub(crate) struct SpinSpec<'a, T> {
     pub down_label: &'a str,
 }
 
+impl<T: egui::emath::Numeric> SpinSpec<'_, T> {
+    /// The validator of the box's line edit, over the range `setRange` takes
+    /// (rounded, qspinbox.cpp:866).
+    fn validator(&self) -> SpinValidator {
+        let raw = SpinValidator {
+            min: self.range.start().to_f64(),
+            max: self.range.end().to_f64(),
+            decimals: self.decimals,
+        };
+        SpinValidator {
+            min: raw.round(raw.min),
+            max: raw.round(raw.max),
+            ..raw
+        }
+    }
+}
+
 /// [`spin_box`] over any numeric value, as wide as Fusion sizes it to its
 /// widest text.
 pub(crate) fn spin_box_by<T: egui::emath::Numeric>(
@@ -879,12 +1488,9 @@ pub(crate) fn spin_box_by<T: egui::emath::Numeric>(
     value: &mut T,
     spec: &SpinSpec<'_, T>,
 ) -> egui::Response {
-    let text = |v: T| match spec.decimals {
-        Some(d) => format!("{:.*}", d, v.to_f64()),
-        None => format!("{}", v.to_f64()),
-    };
+    let validator = spec.validator();
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let (min, max) = (text(*spec.range.start()), text(*spec.range.end()));
+    let (min, max) = (validator.text(validator.min), validator.text(validator.max));
     let width = spin_box_width(ui.ctx(), &font, &min, &max);
     spin_box_by_width(ui, value, spec, width)
 }
@@ -899,133 +1505,215 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
     width: f32,
 ) -> egui::Response {
     let SpinSpec {
-        range,
-        decimals,
         step,
         caption,
         tooltip,
         up_label,
         down_label,
+        ..
     } = spec;
-    let mut changed = false;
+    let validator = spec.validator();
+    let (min, max) = (validator.min, validator.max);
+    // `stepBy`'s `bound(value + singleStep * steps)`
+    // (qabstractspinbox.cpp:644), the step in the caller's type.
+    let step_once = |v: f64, up: bool| step(T::from_f64(v), up).to_f64().clamp(min, max);
+    let held = |v: f64| T::from_f64(v).to_f64();
+    let ctx = ui.ctx().clone();
+    let id = caption.with("spin_field");
+    let start = value.to_f64();
+    let mut spin = SpinField {
+        line: SpinLine::load(&ctx, id, start, &validator, held),
+        ctx: ctx.clone(),
+        id,
+        validator,
+        step: &step_once,
+    };
     // An exact `QSpinBox::sizeHint` slot, whatever the parent layout's
     // available height. Every part sits at Fusion's fixed rects in it, so no
     // content can move or resize another.
     let height = body_spin_box_height(ui);
     let slot = egui::vec2(width, height);
-    let mut response = ui
-        .allocate_ui_with_layout(
-            slot,
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.set_min_size(slot);
-                let bounds = egui::Rect::from_min_size(ui.max_rect().min, slot);
-                // The frame and the button column, under the value and the
-                // arrows.
-                let visuals = ui.visuals();
-                ui.painter()
-                    .add(crate::widget::icons::fusion_paint::spin_box_frame(
-                        bounds,
-                        visuals.panel_fill,
-                        visuals.extreme_bg_color,
-                    ));
-                // Fusion's `SC_SpinBoxEditField`, 3 px inside the box and clear
-                // of the buttons (qfusionstyle.cpp:2931-2936), holds a
-                // frameless `QLineEdit` drawing the value in the box's font:
-                // 2 px in, its line centred. The value is laid out from that
-                // line's top, so it is no taller than its text.
-                let edit = egui::Rect::from_min_size(
-                    bounds.min + egui::vec2(3.0, 3.0),
-                    egui::vec2(width - 20.0, height - 6.0),
-                );
-                let font = body_text_font(ui);
-                let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
-                let text_top = line_edit_text_top(edit.height(), font_height)
-                    + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
-                // Left-aligned as the `QLineEdit` (`DragValue`'s `TextEdit`
-                // takes the layout's alignment).
-                let layout =
-                    egui::Layout::left_to_right(egui::Align::Min).with_main_align(egui::Align::Min);
-                let line = edit.with_min_y(edit.top() + text_top);
-                ui.scope_builder(egui::UiBuilder::new().max_rect(line).layout(layout), |ui| {
-                    let style = ui.style_mut();
-                    let text_style = egui::TextStyle::Name("qt_spin_box".into());
-                    style.text_styles.insert(text_style.clone(), font);
-                    style.drag_value_text_style = text_style;
-                    // Bottom-aligned as [`galley_shift`] measures, in the
-                    // button as in the `TextEdit` while typing.
-                    style.override_text_valign = Some(egui::Align::Max);
-                    style.spacing.interact_size = egui::Vec2::ZERO;
-                    style.spacing.button_padding =
-                        egui::vec2(f32::from(FRAMELESS_LINE_EDIT_TEXT_INSET), 0.0);
-                    let widgets = &mut style.visuals.widgets;
-                    for w in [
-                        &mut widgets.inactive,
-                        &mut widgets.hovered,
-                        &mut widgets.active,
-                    ] {
-                        w.weak_bg_fill = egui::Color32::TRANSPARENT;
-                        w.bg_fill = egui::Color32::TRANSPARENT;
-                        w.bg_stroke = egui::Stroke::NONE;
-                    }
-                    let mut drag = egui::DragValue::new(value).range(range.clone());
-                    if let Some(d) = *decimals {
-                        drag = drag.fixed_decimals(d);
-                    }
-                    if crate::widget::icons::qt_tool_tip(
-                        ui.add(drag).labelled_by(*caption),
-                        tooltip,
-                    )
-                    .changed()
-                    {
-                        changed = true;
-                    }
-                });
-                let buttons = spin_box_buttons(bounds);
-                let id = caption.with("spin_arrows");
-                for (i, ((up, label), rect)) in [(true, *up_label), (false, *down_label)]
-                    .into_iter()
-                    .zip(buttons)
-                    .enumerate()
-                {
-                    // Placed on the column rather than laid out, so the
-                    // digits never widen the box.
-                    let r = ui.interact(rect, id.with(i), egui::Sense::click());
-                    r.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
-                    });
-                    let enabled = if up {
-                        value.to_f64() < range.end().to_f64()
-                    } else {
-                        value.to_f64() > range.start().to_f64()
-                    };
-                    // Fusion paints the arrow in the window text colour at
-                    // alpha 160, or 80 when the step is unavailable.
-                    let [red, green, blue, _] = ui.visuals().text_color().to_array();
-                    let alpha = if enabled { 160 } else { 80 };
-                    let color = egui::Color32::from_rgba_unmultiplied(red, green, blue, alpha);
-                    // The up arrow is centred 1 px lower
-                    // (qfusionstyle.cpp:1888-1891).
-                    let arrow_rect = if up {
-                        rect.with_max_y(rect.max.y + 1.0)
-                    } else {
-                        rect
-                    };
-                    crate::widget::icons::qt_fusion_draw_arrow(ui.painter(), arrow_rect, up, color);
-                    if r.clicked() && enabled {
-                        let to = step(*value, up).to_f64();
-                        let to = to.clamp(range.start().to_f64(), range.end().to_f64());
-                        *value = T::from_f64(to);
-                        changed = true;
+    let outer = ui.allocate_ui_with_layout(
+        slot,
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_size(slot);
+            let bounds = egui::Rect::from_min_size(ui.max_rect().min, slot);
+            // The frame and the button column, under the value and the
+            // arrows.
+            let visuals = ui.visuals();
+            ui.painter()
+                .add(crate::widget::icons::fusion_paint::spin_box_frame(
+                    bounds,
+                    visuals.panel_fill,
+                    visuals.extreme_bg_color,
+                ));
+            // The focused box's keys, before the line edit takes them
+            // (`keyPressEvent`, qabstractspinbox.cpp:982-1013): Up and
+            // Down a step, ten with Ctrl (`SH_SpinBox_StepModifier`),
+            // Page Up and Page Down ten.
+            if ui.is_enabled() && ctx.memory(|m| m.has_focus(id)) {
+                use egui::{Key, Modifiers};
+                // Ctrl first: the patterns without it match Shift and Alt.
+                for (modifiers, key, steps) in [
+                    (Modifiers::COMMAND, Key::ArrowUp, 10),
+                    (Modifiers::COMMAND, Key::ArrowDown, -10),
+                    (Modifiers::COMMAND, Key::PageUp, 10),
+                    (Modifiers::COMMAND, Key::PageDown, -10),
+                    (Modifiers::NONE, Key::ArrowUp, 1),
+                    (Modifiers::NONE, Key::ArrowDown, -1),
+                    (Modifiers::NONE, Key::PageUp, 10),
+                    (Modifiers::NONE, Key::PageDown, -10),
+                ] {
+                    for _ in 0..ui.input_mut(|i| i.count_and_consume_key(modifiers, key)) {
+                        spin.step_by(steps);
                     }
                 }
-            },
-        )
-        .response;
-    if changed {
+            }
+            // Fusion's `SC_SpinBoxEditField`, 3 px inside the box and clear
+            // of the buttons (qfusionstyle.cpp:2931-2936), holds a
+            // frameless `QLineEdit` drawing the value in the box's font,
+            // 2 px in and left-aligned, with the I-beam over it
+            // (qlineedit_p.cpp:218).
+            let edit = egui::Rect::from_min_size(
+                bounds.min + egui::vec2(3.0, 3.0),
+                egui::vec2(width - 20.0, height - 6.0),
+            );
+            let layout =
+                egui::Layout::left_to_right(egui::Align::Min).with_main_align(egui::Align::Min);
+            let before = spin.line.text.clone();
+            let field = ui
+                .scope_builder(egui::UiBuilder::new().max_rect(edit).layout(layout), |ui| {
+                    let spec = LineEditSpec {
+                        size: Some(edit.size()),
+                        align: egui::Align::LEFT,
+                        frame: false,
+                        left_inset: FRAMELESS_LINE_EDIT_TEXT_INSET,
+                        editable: true,
+                    };
+                    // `finishChange` undoes an edit to Invalid text
+                    // (qwidgetlinecontrol.cpp:693-700).
+                    let invalid = |text: &str| validator.validate(text) == ValidatorState::Invalid;
+                    let field =
+                        text_edit(ui, id, &mut spin.line.text, spec, None, |before, after| {
+                            !invalid(after) || invalid(before)
+                        });
+                    crate::widget::icons::qt_tool_tip(field.labelled_by(*caption), tooltip)
+                })
+                .inner;
+            if spin.line.text != before {
+                let caret = egui::TextEdit::load_state(&ctx, id)
+                    .and_then(|state| state.cursor.char_range())
+                    .map_or(usize::MAX, |range| range.primary.index.into());
+                spin.edited(caret);
+            }
+            if field.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                spin.enter();
+            }
+            // `focusInEvent` (qabstractspinbox.cpp:1127-1135).
+            if tab_focused(ui, &field) {
+                spin.update_edit(true);
+            }
+            if field.lost_focus() {
+                spin.focus_out();
+            }
+            let buttons = spin_box_buttons(bounds);
+            let arrows = caption.with("spin_arrows");
+            for (i, ((up, label), rect)) in [(true, *up_label), (false, *down_label)]
+                .into_iter()
+                .zip(buttons)
+                .enumerate()
+            {
+                // Placed on the column rather than laid out, so the
+                // digits never widen the box.
+                let r = ui.interact(rect, arrows.with(i), egui::Sense::click());
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+                // A press on the button focuses the box
+                // (`Qt::WheelFocus` holds `ClickFocus`,
+                // qabstractspinbox.cpp:1568), which egui's line edit
+                // gives up on the click.
+                if r.is_pointer_button_down_on() || r.clicked() {
+                    ctx.memory_mut(|m| m.request_focus(id));
+                }
+                let enabled = spin.step_enabled(up);
+                // Fusion paints the arrow in the window text colour at
+                // alpha 160, or 80 when the step is unavailable.
+                let [red, green, blue, _] = ui.visuals().text_color().to_array();
+                let alpha = if enabled { 160 } else { 80 };
+                let color = egui::Color32::from_rgba_unmultiplied(red, green, blue, alpha);
+                // The up arrow is centred 1 px lower
+                // (qfusionstyle.cpp:1888-1891).
+                let arrow_rect = if up {
+                    rect.with_max_y(rect.max.y + 1.0)
+                } else {
+                    rect
+                };
+                crate::widget::icons::qt_fusion_draw_arrow(ui.painter(), arrow_rect, up, color);
+                if r.clicked() {
+                    spin.step_by(if up { 1 } else { -1 });
+                }
+            }
+            field
+        },
+    );
+    let (field, mut response) = (outer.inner, outer.response);
+    // A disabled box takes no wheel event, which then scrolls its parent.
+    if ui.is_enabled() && response.contains_pointer() {
+        spin.step_by(take_wheel_steps(ui, *caption));
+    }
+    if held(spin.line.value).to_bits() != start.to_bits() {
+        *value = T::from_f64(spin.line.value);
         response.mark_changed();
     }
+    // `QAccessibleAbstractSpinBox`: a spin box with its value and range.
+    let now = spin.line.value;
+    ctx.accesskit_node_builder(field.id, |node| {
+        node.set_role(egui::accesskit::Role::SpinButton);
+        node.set_numeric_value(now);
+        node.set_min_numeric_value(min);
+        node.set_max_numeric_value(max);
+    });
+    ctx.data_mut(|d| d.insert_temp(id, spin.line));
     response
+}
+
+/// The steps this pass's wheel events ask of the spin box `caption` names
+/// (`QAbstractSpinBox::wheelEvent`, qabstractspinbox.cpp:1098-1120): one per
+/// notch, ten with Ctrl, what is left of a notch kept for the next event. The
+/// scroll is spent on the box.
+fn take_wheel_steps(ui: &mut Ui, caption: egui::Id) -> i32 {
+    /// `QWheelEvent::angleDelta` of one notch.
+    const NOTCH: f32 = 120.0;
+    let points_per_line = ui.ctx().options(|o| o.input_options.line_scroll_speed);
+    let id = caption.with("wheel_remainder");
+    let mut rest: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+    let steps = ui.input_mut(|i| {
+        i.smooth_scroll_delta = egui::Vec2::ZERO;
+        let mut steps = 0;
+        // Raw events: egui spreads its own scroll over later passes.
+        for event in &i.events {
+            let egui::Event::MouseWheel {
+                unit,
+                delta,
+                modifiers,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            rest += delta.y
+                * match unit {
+                    egui::MouseWheelUnit::Point => NOTCH / points_per_line,
+                    egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => NOTCH,
+                };
+            let notches = (rest / NOTCH) as i32;
+            rest -= notches as f32 * NOTCH;
+            steps += notches * if modifiers.command { 10 } else { 1 };
+        }
+        steps
+    });
+    ui.data_mut(|d| d.insert_temp(id, rest));
+    steps
 }
 
 /// Fusion's `SC_SpinBoxUp` and `SC_SpinBoxDown` in a spin box at `rect`: a
@@ -1098,6 +1786,349 @@ pub fn group<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> egui::I
         ui.set_width(ui.available_width());
         add_contents(ui)
     })
+}
+
+/// Gap Qt's box layouts leave between widgets on the Fusion style (the Draw
+/// tools and Threshold button rows; the action row's container uses 1 px).
+pub(crate) const QT_LAYOUT_SPACING: f32 = 6.0;
+
+/// silx's group-box layout margin, inside Fusion's `SC_GroupBoxContents`.
+const GROUP_BOX_MARGIN: f32 = 9.0;
+/// How far `SC_GroupBoxContents` sits inside `SC_GroupBoxFrame`: 4 px below
+/// its top and 3 px in from its sides and bottom.
+const GROUP_BOX_CONTENTS_TOP: f32 = 4.0;
+const GROUP_BOX_CONTENTS_SIDE: f32 = 3.0;
+/// Fusion's `PM_IndicatorWidth` and `PM_IndicatorHeight`.
+const CHECK_INDICATOR: f32 = 14.0;
+
+/// Where Fusion's `SC_GroupBoxFrame` starts below its box's top: the title's
+/// height, the font's `QFontMetrics::height` or a checkable box's indicator if
+/// taller, and 2 (qcommonstyle.cpp:4346-4352; 15, 19, 22 and 28 px for Noto
+/// Sans at 7, 9, 11 and 14 pt).
+pub(crate) fn group_box_frame_top(ui: &Ui, checkable: bool) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let text = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+    let indicator = if checkable { CHECK_INDICATOR } else { 0.0 };
+    text.max(indicator) + 2.0
+}
+
+/// A Fusion `QGroupBox`'s `sizeHint` height: its rows with the layout's 6 px
+/// between them, below a frame starting `frame_top` down, inside its contents
+/// and the layout's margin.
+pub(crate) fn group_box_hint_height(frame_top: f32, rows: &[f32]) -> f32 {
+    let gaps = rows.len().saturating_sub(1) as f32 * QT_LAYOUT_SPACING;
+    frame_top
+        + GROUP_BOX_CONTENTS_TOP
+        + rows.iter().sum::<f32>()
+        + gaps
+        + GROUP_BOX_CONTENTS_SIDE
+        + 2.0 * GROUP_BOX_MARGIN
+}
+
+/// A titled Fusion `QGroupBox` (silx's, measured on the mask dock): the
+/// title's baseline one Qt ascent below `SC_GroupBoxLabel`, 1 px below the
+/// box's top; its rows 12 px in from the box on both sides, 13 below
+/// [`group_box_frame_top`] and the layout's 6 px apart; and Fusion's frame
+/// ([`group_box_frame`]) from the frame top to 12 px below the last row, as
+/// [`group_box_hint_height`] counts them.
+pub(crate) fn group_box<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    framed_group_box(ui, title, None, add).1
+}
+
+/// A checkable [`group_box`] (`QGroupBox.setCheckable(True)`): Fusion's check
+/// indicator before the title, which a click on either, or Space, toggles
+/// (qgroupbox.cpp:706-728, 336-346), and the contents disabled while
+/// unchecked, the box itself staying enabled (`QGroupBox::setChecked`,
+/// qgroupbox.cpp:607-645). The response is the title's, changed on a toggle.
+pub fn checkable_group_box<R>(
+    ui: &mut Ui,
+    title: &str,
+    checked: &mut bool,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let (response, inner) = framed_group_box(ui, title, Some(checked), add);
+    egui::InnerResponse::new(inner, response.expect("a checkable title"))
+}
+
+/// [`group_box`], with a check indicator and its title's response when
+/// `checked` is given.
+fn framed_group_box<R>(
+    ui: &mut Ui,
+    title: &str,
+    checked: Option<&mut bool>,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> (Option<egui::Response>, R) {
+    use crate::widget::palette::FusionEnabled;
+    const LABEL_TOP: f32 = 1.0;
+    const ROW_INSET: i8 = (GROUP_BOX_CONTENTS_SIDE + GROUP_BOX_MARGIN) as i8;
+    let spacing = ui.spacing().item_spacing;
+    let frame_top = group_box_frame_top(ui, checked.is_some());
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let (ascent, descent) = crate::widget::qt_font_metrics::font_metrics(ui.ctx(), &font);
+    let galley = egui::WidgetText::from(title).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        font.clone(),
+    );
+    // Where this galley puts its baseline, not a fresh layout's: egui rounds
+    // it differently under each vertical alignment.
+    let baseline = galley
+        .rows
+        .first()
+        .and_then(|row| row.glyphs.first())
+        .map_or(ascent, |g| g.pos.y);
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let top = ui.cursor().min.y;
+        // The title's response and whether the contents are enabled, for a
+        // checkable box.
+        let (title_response, enabled) = match checked {
+            None => {
+                ui.add_space(LABEL_TOP + ascent - baseline);
+                ui.add(egui::Label::new(galley));
+                (None, None)
+            }
+            Some(checked) => {
+                // Fusion's `SC_GroupBoxCheckBox` and `SC_GroupBoxLabel`
+                // (qfusionstyle.cpp:2966-3002): the label's text size is its
+                // bounding rect (the line height for these faces) plus 2.
+                let (strip, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), frame_top),
+                    egui::Sense::hover(),
+                );
+                let text_height = ascent + descent + 2.0;
+                let indicator = Rect::from_min_size(
+                    strip.min
+                        + egui::vec2(
+                            1.0,
+                            ((text_height - CHECK_INDICATOR) / 2.0).floor().max(0.0),
+                        ),
+                    egui::Vec2::splat(CHECK_INDICATOR),
+                );
+                let text_width =
+                    crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, title) + 2.0;
+                let label = Rect::from_min_size(
+                    strip.min + egui::vec2(CHECK_INDICATOR + 5.0, LABEL_TOP),
+                    egui::vec2(text_width, text_height),
+                );
+                let response = group_box_check_title(ui, indicator, label, title, checked);
+                ui.painter().galley(
+                    egui::pos2(label.min.x, label.min.y + ascent - baseline),
+                    galley,
+                    ui.visuals().text_color(),
+                );
+                (Some(response), Some(*checked))
+            }
+        };
+        ui.add_space((top + frame_top - ui.cursor().min.y).max(0.0));
+        let bg = ui.visuals().panel_fill;
+        let background = ui.painter().add(egui::Shape::Noop);
+        let frame = egui::Frame::new()
+            .inner_margin(egui::Margin {
+                left: ROW_INSET,
+                right: ROW_INSET,
+                top: (GROUP_BOX_CONTENTS_TOP + GROUP_BOX_MARGIN) as i8,
+                bottom: ROW_INSET,
+            })
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = spacing;
+                ui.spacing_mut().item_spacing.y = QT_LAYOUT_SPACING;
+                ui.set_width(ui.available_width());
+                match enabled {
+                    None => add(ui),
+                    Some(enabled) => ui.fusion_enabled_ui(enabled, add).inner,
+                }
+            });
+        ui.painter()
+            .set(background, group_box_frame(frame.response.rect, bg));
+        (title_response, frame.inner)
+    })
+    .inner
+}
+
+/// The title of a checkable [`group_box`]: a press on its `indicator` or
+/// `label` released on either toggles `checked`, the indicator sunken while
+/// the press is held over them (qgroupbox.cpp:668-728), as does Space while it
+/// has focus.
+fn group_box_check_title(
+    ui: &mut Ui,
+    indicator: Rect,
+    label: Rect,
+    title: &str,
+    checked: &mut bool,
+) -> egui::Response {
+    let id = ui.auto_id_with("group_box_check");
+    let mut response = ui.interact(indicator.union(label), id, egui::Sense::click());
+    let hit = |p: egui::Pos2| indicator.contains(p) || label.contains(p);
+    let pointer = ui.input(|i| i.pointer.interact_pos());
+    // `hitTestComplexControl` at the press: the gap between the indicator and
+    // the label is the frame's.
+    if ui.input(|i| i.pointer.primary_pressed()) && response.contains_pointer() {
+        let on_title = pointer.is_some_and(hit);
+        ui.data_mut(|d| d.insert_temp(id, on_title));
+    }
+    let pressed_on_title = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let toggle = if response.clicked_by(egui::PointerButton::Primary) {
+        pressed_on_title && pointer.is_some_and(hit)
+    } else {
+        crate::widget::icons::clicked_without_enter(ui, &response)
+    };
+    if toggle {
+        *checked = !*checked;
+        response.mark_changed();
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *checked, title)
+    });
+    let sunken =
+        response.is_pointer_button_down_on() && pressed_on_title && pointer.is_some_and(hit);
+    fusion_check_indicator(ui, indicator, *checked, sunken);
+    response
+}
+
+/// Fusion's `PE_IndicatorCheckBox` on `rect` (qfusionstyle.cpp:568-627): a
+/// square outlined in the window's `darker(140)` `lighter(110)`
+/// (`lighter(240)` on a dark scheme), Base with a darker top line (240 on 255,
+/// measured on a `QCheckBox`), or Base and WindowText merged 85:15 while
+/// sunken, and the check mark's path in Text `darker(120)`.
+fn fusion_check_indicator(ui: &Ui, rect: Rect, checked: bool, sunken: bool) {
+    let visuals = ui.visuals();
+    let window = visuals.panel_fill;
+    let base = visuals.extreme_bg_color;
+    let text = visuals.text_color();
+    let outline = if visuals.dark_mode {
+        crate::widget::icons::scaled(window, 240, 140)
+    } else {
+        crate::widget::icons::scaled(window, 110, 140)
+    };
+    let painter = ui.painter();
+    if sunken {
+        // `mergedColors(base, windowText, 85)`.
+        let merge = |b: u8, t: u8| ((u32::from(b) * 85) / 100 + (u32::from(t) * 15) / 100) as u8;
+        let pressed = egui::Color32::from_rgb(
+            merge(base.r(), text.r()),
+            merge(base.g(), text.g()),
+            merge(base.b(), text.b()),
+        );
+        painter.rect_filled(rect, 0.0, pressed);
+    } else {
+        painter.rect_filled(rect, 0.0, base);
+        painter.rect_filled(
+            Rect::from_min_size(
+                rect.min + egui::vec2(1.0, 1.0),
+                egui::vec2(rect.width() - 2.0, 1.0),
+            ),
+            0.0,
+            crate::widget::icons::scaled(base, 240, 255),
+        );
+    }
+    painter.rect_stroke(
+        rect,
+        0.0,
+        egui::Stroke::new(1.0, outline),
+        egui::StrokeKind::Inside,
+    );
+    if checked {
+        // The path at Qt's 13 px rect: padding `1 + 0.13 * 13`, the pen
+        // `0.13 * 13` wide, shifted by the painter's (0.5, 0.5) and
+        // (-0.8, 0.5).
+        let side = rect.width() - 1.0;
+        let pad = 1.0 + side * 0.13;
+        let shift = egui::vec2(-0.3, 1.0);
+        let at = |x: f32, y: f32| rect.min + egui::vec2(x, y) + shift;
+        painter.add(egui::Shape::line(
+            vec![
+                at(pad + side * 0.11, side * 0.47),
+                at(side * 0.5, side - pad),
+                at(side - pad, pad),
+            ],
+            egui::Stroke::new(side * 0.13, crate::widget::icons::scaled(text, 100, 120)),
+        ));
+    }
+}
+
+/// Fusion's `QGroupBox` frame on `SC_GroupBoxFrame` `rect`, in silx's capture
+/// on a 239 window: its 8 px corners pixel for pixel, its edges' outline (215)
+/// and inner line (232 top and left, 233 right and bottom), and a 236 fill.
+/// Pixels the window shows through are left unpainted.
+fn group_box_frame(rect: egui::Rect, bg: egui::Color32) -> egui::Shape {
+    const WINDOW: u8 = 239;
+    const OUTLINE: u8 = 215;
+    const FILL: u8 = 236;
+    const TOP_LEFT: [[u8; 8]; 8] = [
+        [239, 239, 239, 239, 239, 239, 239, 239],
+        [239, 229, 209, 212, 215, 215, 215, 215],
+        [239, 208, 221, 230, 231, 232, 232, 232],
+        [239, 212, 231, 236, 236, 236, 236, 236],
+        [239, 215, 231, 236, 236, 236, 236, 236],
+        [239, 215, 232, 236, 236, 236, 236, 236],
+        [239, 215, 232, 236, 236, 236, 236, 236],
+        [239, 215, 232, 236, 236, 236, 236, 236],
+    ];
+    const TOP_RIGHT: [[u8; 8]; 8] = [
+        [239, 239, 239, 239, 239, 239, 239, 239],
+        [215, 215, 215, 215, 215, 212, 209, 229],
+        [232, 232, 232, 232, 231, 230, 222, 208],
+        [236, 236, 236, 236, 236, 236, 231, 212],
+        [236, 236, 236, 236, 236, 236, 231, 215],
+        [236, 236, 236, 236, 236, 236, 232, 215],
+        [236, 236, 236, 236, 236, 236, 233, 215],
+        [236, 236, 236, 236, 236, 236, 233, 215],
+    ];
+    const BOTTOM_LEFT: [[u8; 8]; 8] = [
+        [239, 215, 232, 236, 236, 236, 236, 236],
+        [239, 215, 232, 236, 236, 236, 236, 236],
+        [239, 215, 232, 236, 236, 236, 236, 236],
+        [239, 215, 232, 236, 236, 236, 236, 236],
+        [239, 215, 231, 236, 236, 236, 236, 236],
+        [239, 212, 231, 236, 236, 236, 236, 236],
+        [239, 208, 222, 230, 231, 232, 233, 233],
+        [239, 229, 209, 212, 215, 215, 215, 215],
+    ];
+    const BOTTOM_RIGHT: [[u8; 8]; 8] = [
+        [236, 236, 236, 236, 236, 236, 233, 215],
+        [236, 236, 236, 236, 236, 236, 233, 215],
+        [236, 236, 236, 236, 236, 236, 232, 215],
+        [236, 236, 236, 236, 236, 236, 232, 215],
+        [236, 236, 236, 236, 236, 236, 231, 215],
+        [236, 236, 236, 236, 236, 236, 231, 212],
+        [233, 233, 232, 232, 231, 230, 221, 208],
+        [215, 215, 215, 215, 215, 212, 209, 229],
+    ];
+    let color = |v: u8| crate::widget::icons::scaled(bg, u32::from(v), u32::from(WINDOW));
+    let span = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1))
+    };
+    let mut mesh = egui::Mesh::default();
+    let (x0, y0, x1, y1) = (rect.min.x, rect.min.y, rect.max.x, rect.max.y);
+    mesh.add_colored_rect(span(x0 + 3.0, y0 + 3.0, x1 - 2.0, y1 - 2.0), color(FILL));
+    for (line, v) in [
+        (span(x0 + 8.0, y0 + 1.0, x1 - 8.0, y0 + 2.0), OUTLINE),
+        (span(x0 + 8.0, y0 + 2.0, x1 - 8.0, y0 + 3.0), 232),
+        (span(x0 + 1.0, y0 + 8.0, x0 + 2.0, y1 - 8.0), OUTLINE),
+        (span(x0 + 2.0, y0 + 8.0, x0 + 3.0, y1 - 8.0), 232),
+        (span(x1 - 1.0, y0 + 8.0, x1, y1 - 8.0), OUTLINE),
+        (span(x1 - 2.0, y0 + 8.0, x1 - 1.0, y1 - 8.0), 233),
+        (span(x0 + 8.0, y1 - 1.0, x1 - 8.0, y1), OUTLINE),
+        (span(x0 + 8.0, y1 - 2.0, x1 - 8.0, y1 - 1.0), 233),
+    ] {
+        mesh.add_colored_rect(line, color(v));
+    }
+    for (corner, cx, cy) in [
+        (&TOP_LEFT, x0, y0),
+        (&TOP_RIGHT, x1 - 8.0, y0),
+        (&BOTTOM_LEFT, x0, y1 - 8.0),
+        (&BOTTOM_RIGHT, x1 - 8.0, y1 - 8.0),
+    ] {
+        for (dy, row) in corner.iter().enumerate() {
+            for (dx, &v) in row.iter().enumerate().filter(|&(_, &v)| v != WINDOW) {
+                let (x, y) = (cx + dx as f32, cy + dy as f32);
+                mesh.add_colored_rect(span(x, y, x + 1.0, y + 1.0), color(v));
+            }
+        }
+    }
+    egui::Shape::mesh(mesh)
 }
 
 /// Typing into the line edits of a kittest harness.
@@ -1532,7 +2563,7 @@ mod tests {
         for _ in 0..2 {
             out = ctx.run_headless(egui::RawInput::default(), |ui| {
                 row(ui, 40.0, "Min:", |ui, id| {
-                    line_edit(ui, id, &mut text);
+                    line_edit_with(ui, id, &mut text, LineEditSpec::FLOAT_EDIT);
                 });
             });
         }
@@ -1573,7 +2604,7 @@ mod tests {
                     ui.set_width(100.0);
                     let mut text = "10".to_owned();
                     let id = egui::Id::new("edit");
-                    o.set(line_edit(ui, id, &mut text).rect);
+                    o.set(line_edit_with(ui, id, &mut text, LineEditSpec::FLOAT_EDIT).rect);
                 });
             if with_noto(&h.ctx).is_none() {
                 return;
@@ -1645,6 +2676,38 @@ mod tests {
         assert_eq!(row(2), vec![255; n]);
     }
 
+    /// A framed field draws Fusion's focus outline while it has focus, and
+    /// only then (`PE_FrameLineEdit`, qfusionstyle.cpp:542-566).
+    #[test]
+    fn a_framed_line_edit_outlines_its_focus() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::new("edit");
+        for focus in [false, true] {
+            if focus {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+            let mut drawn = (
+                egui::Rect::NOTHING,
+                egui::Color32::BLACK,
+                egui::Color32::BLACK,
+            );
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                let mut text = "12".to_owned();
+                let rect = line_edit_with(ui, id, &mut text, LineEditSpec::FLOAT_EDIT).rect;
+                drawn = (rect, ui.visuals().panel_fill, ui.visuals().extreme_bg_color);
+            });
+            let (rect, window, base) = drawn;
+            let frame = |focus| {
+                crate::widget::icons::fusion_paint::focusable_line_edit_frame(
+                    rect, window, base, focus,
+                )
+            };
+            let shapes: Vec<&egui::Shape> = out.shapes.iter().map(|c| &c.shape).collect();
+            assert!(shapes.contains(&&frame(focus)), "focus {focus}");
+            assert!(!shapes.contains(&&frame(!focus)), "focus {focus}");
+        }
+    }
+
     /// `QLineEdit` starts left-aligned text 3 px in from a framed field's left
     /// edge and right-aligned text at `width - 5 - round(advance)`, ending it
     /// within half a pixel of 5 px in from the right edge; 1 px less of each
@@ -1710,6 +2773,338 @@ mod tests {
             );
         }
         assert_eq!(got, [[3.0, 5.0, 2.0, 4.0]; 2]);
+    }
+
+    /// Every spin box steps on the wheel (`QAbstractSpinBox::wheelEvent`,
+    /// qabstractspinbox.cpp:1098-1120): a step per notch, ten with Ctrl,
+    /// clamped to its range.
+    #[test]
+    fn the_wheel_steps_every_spin_box() {
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(200.0, 60.0))
+            .build_ui_state(
+                |ui, value: &mut u8| {
+                    let spec = SpinSpec {
+                        range: 0..=30u8,
+                        decimals: None,
+                        step: |v: u8, up| if up { v + 2 } else { v - 2 },
+                        caption: egui::Id::new("cap"),
+                        tooltip: "",
+                        up_label: "up",
+                        down_label: "down",
+                    };
+                    spin_box_by(ui, value, &spec);
+                },
+                10,
+            );
+        h.run();
+        use egui_kittest::kittest::Queryable;
+        let at = h
+            .get_by_role(egui::accesskit::Role::SpinButton)
+            .rect()
+            .center();
+        h.hover_at(at);
+        let mut wheel = |y, modifiers| {
+            h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                phase: egui::TouchPhase::Move,
+                delta: egui::vec2(0.0, y),
+                modifiers,
+            });
+            h.run();
+            *h.state()
+        };
+        assert_eq!(wheel(1.0, egui::Modifiers::NONE), 12);
+        assert_eq!(wheel(-2.0, egui::Modifiers::NONE), 8);
+        assert_eq!(wheel(1.0, egui::Modifiers::COMMAND), 28);
+        assert_eq!(wheel(-1.0, egui::Modifiers::COMMAND), 8);
+        assert_eq!(wheel(-1.0, egui::Modifiers::COMMAND), 0);
+    }
+
+    /// A [`spin_box_by`] over 0..=30 stepping by 2 from 10, and an
+    /// `Elsewhere` button to take its focus.
+    fn spin_harness() -> egui_kittest::Harness<'static, u8> {
+        egui_kittest::Harness::builder()
+            .with_size(egui::vec2(200.0, 80.0))
+            .build_ui_state(
+                |ui, value: &mut u8| {
+                    let spec = SpinSpec {
+                        range: 0..=30u8,
+                        decimals: None,
+                        step: |v: u8, up| if up { v + 2 } else { v - 2 },
+                        caption: ui.label("Value:").id,
+                        tooltip: "",
+                        up_label: "up",
+                        down_label: "down",
+                    };
+                    spin_box_by(ui, value, &spec);
+                    let _ = ui.button("Elsewhere");
+                },
+                10,
+            )
+    }
+
+    fn spin_node<S>(h: &egui_kittest::Harness<'_, S>) -> egui::Rect {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_role(egui::accesskit::Role::SpinButton).rect()
+    }
+
+    /// The text the spin box's line edit shows.
+    fn spin_shown<S>(h: &egui_kittest::Harness<'_, S>) -> String {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_role(egui::accesskit::Role::SpinButton)
+            .value()
+            .unwrap_or_default()
+    }
+
+    /// Clicks the spin box's line edit, selects all and types `text` a
+    /// character at a time.
+    fn spin_type<S>(h: &mut egui_kittest::Harness<'_, S>, text: &str) {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_role(egui::accesskit::Role::SpinButton).click();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run();
+        for ch in text.chars() {
+            h.get_by_role(egui::accesskit::Role::SpinButton)
+                .type_text(&ch.to_string());
+            h.run();
+        }
+    }
+
+    /// `QAbstractSpinBox` holds a `QLineEdit`, with the I-beam over its text
+    /// (qlineedit_p.cpp:218) and the arrow over the buttons, and a drag
+    /// across it selects text rather than stepping the value.
+    #[test]
+    fn the_spin_box_edit_shows_an_i_beam_and_does_not_drag_the_value() {
+        let mut h = spin_harness();
+        h.run();
+        let field = spin_node(&h);
+        h.hover_at(field.center());
+        h.run();
+        assert_eq!(
+            h.output().platform_output.cursor_icon,
+            egui::CursorIcon::Text
+        );
+        use egui_kittest::kittest::Queryable;
+        let up = h.get_by_label("up").rect().center();
+        h.hover_at(up);
+        h.run();
+        assert_eq!(
+            h.output().platform_output.cursor_icon,
+            egui::CursorIcon::Default
+        );
+        h.hover_at(field.center());
+        h.drag_at(field.center());
+        h.run();
+        for dx in [20.0, 60.0, 120.0] {
+            h.hover_at(field.center() + egui::vec2(dx, 0.0));
+            h.run();
+        }
+        h.drop_at(field.center() + egui::vec2(120.0, 0.0));
+        h.run();
+        assert_eq!(*h.state(), 10);
+    }
+
+    /// Acceptable text is the value as it is typed (`keyboardTracking`,
+    /// qabstractspinbox.cpp:1477-1495), an Invalid edit is undone, and
+    /// Intermediate text, here an empty field (qspinbox.cpp:1097-1101), is
+    /// the value's again on focus-out (1142-1155).
+    #[test]
+    fn typing_sets_the_spin_value_and_focus_out_restores_its_text() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = spin_harness();
+        h.run();
+        spin_type(&mut h, "2");
+        assert_eq!(*h.state(), 2);
+        spin_type(&mut h, "25");
+        assert_eq!((*h.state(), spin_shown(&h).as_str()), (25, "25"));
+        spin_type(&mut h, "a");
+        assert_eq!((*h.state(), spin_shown(&h).as_str()), (25, "25"));
+        h.key_press(egui::Key::Backspace);
+        h.run();
+        assert_eq!((*h.state(), spin_shown(&h).as_str()), (25, ""));
+        h.get_by_label("Elsewhere").click();
+        h.run();
+        assert_eq!((*h.state(), spin_shown(&h).as_str()), (25, "25"));
+    }
+
+    /// A [`spin_box_by`] over `range` stepping by one from `start`, an
+    /// `Elsewhere` button, and the passes it reported a change on.
+    fn int_spin(
+        range: std::ops::RangeInclusive<i32>,
+        start: i32,
+    ) -> egui_kittest::Harness<'static, (i32, usize)> {
+        egui_kittest::Harness::builder()
+            .with_size(egui::vec2(200.0, 80.0))
+            .build_ui_state(
+                move |ui, (value, changes): &mut (i32, usize)| {
+                    let spec = SpinSpec {
+                        range: range.clone(),
+                        decimals: None,
+                        step: |v: i32, up| if up { v + 1 } else { v - 1 },
+                        caption: ui.label("Value:").id,
+                        tooltip: "",
+                        up_label: "up",
+                        down_label: "down",
+                    };
+                    *changes += usize::from(spin_box_by(ui, value, &spec).changed());
+                    let _ = ui.button("Elsewhere");
+                },
+                (start, 0),
+            )
+    }
+
+    /// `setValue` bounds the caller's value to the range
+    /// (qabstractspinbox.cpp:1714), which the box reports as a change.
+    #[test]
+    fn set_value_bounds_the_value_to_the_range() {
+        for (start, bounded) in [(1000, 300), (-5, 10), (50, 50)] {
+            let mut h = int_spin(10..=300, start);
+            h.run();
+            assert_eq!(h.state().0, bounded);
+            assert_eq!(spin_shown(&h), bounded.to_string());
+            assert_eq!(h.state().1 > 0, start != bounded, "{start}");
+        }
+    }
+
+    /// Text past the range on the side away from zero is Invalid
+    /// (qspinbox.cpp:1134-1136), and so is a `-` without negatives in the
+    /// range (1102-1103): the edit is undone (qwidgetlinecontrol.cpp:693-700).
+    #[test]
+    fn typed_text_past_the_range_away_from_zero_is_undone() {
+        let mut h = int_spin(10..=300, 50);
+        h.run();
+        spin_type(&mut h, "1000");
+        assert_eq!((h.state().0, spin_shown(&h).as_str()), (100, "100"));
+        spin_type(&mut h, "-");
+        assert_eq!((h.state().0, spin_shown(&h).as_str()), (100, "100"));
+        let mut h = int_spin(-300..=-10, -50);
+        h.run();
+        spin_type(&mut h, "-1000");
+        assert_eq!((h.state().0, spin_shown(&h).as_str()), (-100, "-100"));
+    }
+
+    /// Text short of the range on the side of zero is Intermediate
+    /// (qspinbox.cpp:1134-1138): shown but not the value, and focus-out
+    /// keeps the value and shows it (`interpret`,
+    /// qabstractspinbox.cpp:1142-1155, 1859-1866).
+    #[test]
+    fn typed_text_short_of_the_range_waits_for_focus_out() {
+        use egui_kittest::kittest::Queryable;
+        for (range, start, typed) in [(10..=300, 50, "5"), (-300..=-10, -50, "-5")] {
+            let mut h = int_spin(range, start);
+            h.run();
+            spin_type(&mut h, typed);
+            assert_eq!((h.state().0, spin_shown(&h).as_str()), (start, typed));
+            h.get_by_label("Elsewhere").click();
+            h.run();
+            assert_eq!((h.state().0, spin_shown(&h)), (start, start.to_string()));
+        }
+    }
+
+    /// Enter interprets the text as focus-out does and keeps the focus
+    /// (qabstractspinbox.cpp:1015-1024): Intermediate text gives way to the
+    /// value kept, and Acceptable text with group separators
+    /// (qspinbox.cpp:1109-1117) to the value's own text.
+    #[test]
+    fn enter_interprets_the_text_and_keeps_the_focus() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = int_spin(10..=3000, 50);
+        h.run();
+        spin_type(&mut h, "5");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!((h.state().0, spin_shown(&h).as_str()), (50, "50"));
+        assert!(
+            h.get_by_role(egui::accesskit::Role::SpinButton)
+                .is_focused()
+        );
+        spin_type(&mut h, "1,000");
+        assert_eq!((h.state().0, spin_shown(&h).as_str()), (1000, "1,000"));
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!((h.state().0, spin_shown(&h).as_str()), (1000, "1000"));
+    }
+
+    /// A range of one value takes no other text, not even an empty field
+    /// (qspinbox.cpp:1097-1101, 1132-1133).
+    #[test]
+    fn a_one_value_range_takes_no_other_text() {
+        let mut h = int_spin(5..=5, 5);
+        h.run();
+        spin_type(&mut h, "6");
+        assert_eq!((h.state().0, spin_shown(&h).as_str()), (5, "5"));
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run();
+        h.key_press(egui::Key::Backspace);
+        h.run();
+        assert_eq!((h.state().0, spin_shown(&h).as_str()), (5, "5"));
+    }
+
+    /// A `QDoubleSpinBox` rounds its range and the value set to its
+    /// decimals (qspinbox.cpp:665, 866, 1218-1221): an `f32` box over
+    /// 0.1..=20 takes `0.10` and steps no lower, and its caller holds the
+    /// value as `f32`.
+    #[test]
+    fn a_double_spin_box_rounds_its_range_and_value_to_its_decimals() {
+        use egui::Key;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(200.0, 80.0))
+            .build_ui_state(
+                |ui, value: &mut f32| {
+                    let spec = SpinSpec {
+                        range: 0.1f32..=20.0,
+                        decimals: Some(2),
+                        step: |v: f32, up| if up { v + 1.0 } else { v - 1.0 },
+                        caption: ui.label("Value:").id,
+                        tooltip: "",
+                        up_label: "up",
+                        down_label: "down",
+                    };
+                    spin_box_by(ui, value, &spec);
+                },
+                0.123,
+            );
+        h.run();
+        assert_eq!((*h.state(), spin_shown(&h).as_str()), (0.12, "0.12"));
+        spin_type(&mut h, "0.10");
+        assert_eq!((*h.state(), spin_shown(&h).as_str()), (0.1, "0.10"));
+        h.key_press(Key::ArrowDown);
+        h.run();
+        assert_eq!((*h.state(), spin_shown(&h).as_str()), (0.1, "0.10"));
+        h.key_press(Key::ArrowUp);
+        h.run();
+        assert_eq!((*h.state(), spin_shown(&h).as_str()), (1.1, "1.10"));
+    }
+
+    /// The focused box steps on Up, Down, Page Up and Page Down, ten steps
+    /// with Ctrl, clamped (`keyPressEvent`, qabstractspinbox.cpp:982-1013);
+    /// Enter interprets the text and keeps the focus (1015-1024).
+    #[test]
+    fn keys_step_the_focused_spin_box_and_enter_keeps_its_focus() {
+        use egui::{Key, Modifiers};
+        use egui_kittest::kittest::Queryable;
+        let mut h = spin_harness();
+        h.run();
+        spin_type(&mut h, "7");
+        let mut key = |modifiers, key| {
+            h.key_press_modifiers(modifiers, key);
+            h.run();
+            *h.state()
+        };
+        assert_eq!(key(Modifiers::NONE, Key::ArrowUp), 9);
+        assert_eq!(key(Modifiers::COMMAND, Key::ArrowUp), 29);
+        assert_eq!(key(Modifiers::NONE, Key::ArrowUp), 30);
+        assert_eq!(key(Modifiers::NONE, Key::PageDown), 10);
+        assert_eq!(key(Modifiers::NONE, Key::ArrowDown), 8);
+        assert_eq!(key(Modifiers::COMMAND, Key::PageDown), 0);
+        spin_type(&mut h, "12");
+        h.key_press(Key::Enter);
+        h.run();
+        let node = h.get_by_role(egui::accesskit::Role::SpinButton);
+        assert!(node.is_focused());
+        assert_eq!((*h.state(), node.value().as_deref()), (12, Some("12")));
     }
 
     /// silx `levelSpinBox` tooltip and `_initTransparencyWidget` captions.
@@ -1941,26 +3336,33 @@ mod tests {
     /// en_US `QLocale::toDouble` measured with offscreen PySide6 6.12.0.
     #[test]
     fn locale_to_double_reads_as_qlocale_to_double() {
-        for (text, v) in [
-            (" 1 ", Some(1.0)),
-            ("1,000", Some(1000.0)),
-            ("\u{2212}1", Some(-1.0)),
-            ("1.", Some(1.0)),
-            ("1e3", Some(1000.0)),
-            ("\u{200e}1", Some(1.0)),
-            ("Inf", Some(f64::INFINITY)),
-            (" +inf", Some(f64::INFINITY)),
-            ("-INF", Some(f64::NEG_INFINITY)),
-            ("1,00", None),
-            (".", None),
-            ("1e", None),
-            ("", None),
-            ("-nan", None),
-            ("infinity", None),
+        let inf = f64::INFINITY;
+        for (text, value, ok) in [
+            (" 1 ", 1.0, true),
+            ("1,000", 1000.0, true),
+            ("\u{2212}1", -1.0, true),
+            ("1.", 1.0, true),
+            ("1e3", 1000.0, true),
+            ("\u{200e}1", 1.0, true),
+            ("Inf", inf, true),
+            (" +inf", inf, true),
+            ("-INF", -inf, true),
+            ("1e308", 1e308, true),
+            ("1e999", inf, false),
+            ("-1e999", -inf, false),
+            ("1e-999", 0.0, false),
+            ("1,00", 0.0, false),
+            (".", 0.0, false),
+            ("1e", 0.0, false),
+            ("", 0.0, false),
+            ("-nan", 0.0, false),
+            ("infinity", 0.0, false),
         ] {
-            assert_eq!(locale_to_double(text), v, "{text:?}");
+            assert_eq!(locale_to_double(text), ToDouble { value, ok }, "{text:?}");
         }
-        assert!(locale_to_double("NaN").is_some_and(f64::is_nan));
+        assert!(locale_to_double("-1e-999").value.is_sign_negative());
+        let nan = locale_to_double("NaN");
+        assert!(nan.ok && nan.value.is_nan());
     }
 
     /// `FloatEdit.setValue` measured with offscreen PySide6 6.12.0 in en_US.
@@ -2162,8 +3564,9 @@ mod tests {
         assert_eq!(line_edit_keys::shown(&h, 0), "4");
     }
 
-    /// `FloatEdit.value()` reads what the field shows, 0 for none, and the
-    /// field then shows 0.
+    /// `FloatEdit.value()` reads what the field shows, 0 for none and
+    /// infinity for an overflow, which the field then shows; measured with
+    /// offscreen PySide6 6.12.0.
     #[test]
     fn a_float_field_reads_its_text() {
         let ctx = egui::Context::default();
@@ -2183,9 +3586,74 @@ mod tests {
                 },
             )
         });
-        assert_eq!(float_field_text(&ctx, id, 3.0), "-");
+        assert_eq!(held_text(&ctx, id).as_deref(), Some("-"));
         assert_eq!(float_field_value(&ctx, id, 3.0), 0.0);
-        assert_eq!(float_field_text(&ctx, id, 0.0), "0");
+        assert_eq!(held_text(&ctx, id), None);
+        for (typed, value, shown) in [
+            ("1e999", f64::INFINITY, "inf"),
+            ("-1e999", f64::NEG_INFINITY, "-inf"),
+            ("-1e-999", 0.0, "0"),
+            ("1e308", 1e308, "1e308"),
+        ] {
+            let mut text = typed.to_owned();
+            assert_eq!(float_edit_value(&mut text), value, "{typed:?}");
+            assert_eq!(text, shown, "{typed:?}");
+        }
+    }
+
+    /// Only a new edit drops Redo (`QWidgetLineControl::addCommand`,
+    /// qwidgetlinecontrol.cpp:782-792), not a caret move or a focus change;
+    /// `setText` clears the history (:748).
+    #[test]
+    fn redo_outlives_a_caret_move_and_set_text_clears_the_history() {
+        use egui::{Key, Modifiers};
+        use egui_kittest::kittest::Queryable;
+        let mut h = field_harness("3");
+        let key = |h: &mut egui_kittest::Harness<'static, Field>, modifiers, key| {
+            h.key_press_modifiers(modifiers, key);
+            // Past `Undoer`'s 1 s, which makes an undo point.
+            h.run_steps(8);
+        };
+        let typed = |h: &mut egui_kittest::Harness<'static, Field>, text: &str| {
+            h.get_all_by_role(egui::accesskit::Role::TextInput)
+                .next()
+                .expect("line edit")
+                .type_text(text);
+            h.run_steps(8);
+        };
+        let (command, shift) = (Modifiers::COMMAND, Modifiers::SHIFT);
+        line_edit_keys::focus(&mut h, 0);
+        key(&mut h, command, Key::A);
+        typed(&mut h, "1");
+        typed(&mut h, "2");
+        key(&mut h, command, Key::Z);
+        assert_eq!(shown(&h), "1");
+        key(&mut h, Modifiers::NONE, Key::ArrowLeft);
+        key(&mut h, command, Key::Y);
+        assert_eq!(shown(&h), "12", "a caret move keeps Redo");
+        key(&mut h, command, Key::Z);
+        key(&mut h, Modifiers::NONE, Key::Home);
+        key(&mut h, command | shift, Key::Z);
+        assert_eq!(shown(&h), "12");
+
+        key(&mut h, command, Key::Z);
+        typed(&mut h, "5");
+        key(&mut h, command, Key::Y);
+        assert_eq!(shown(&h), "15", "a new edit drops Redo");
+
+        click_elsewhere(&mut h);
+        assert_eq!(h.state().value, "15");
+        line_edit_keys::focus(&mut h, 0);
+        key(&mut h, command, Key::Z);
+        assert_eq!(shown(&h), "1", "focus-out keeps the history");
+
+        click_elsewhere(&mut h);
+        h.state_mut().value = "7".into();
+        h.run();
+        line_edit_keys::focus(&mut h, 0);
+        key(&mut h, command, Key::Z);
+        assert_eq!(shown(&h), "7");
+        assert!(h.query_by_label("Elsewhere").is_some());
     }
 
     /// An edit that turns the text Invalid is undone as it is typed
@@ -2197,5 +3665,69 @@ mod tests {
         assert_eq!(shown(&h), "1");
         type_into(&mut h, "x");
         assert_eq!(shown(&h), "1", "select-all and an Invalid character");
+    }
+
+    /// A [`checkable_group_box`] around one `Inner` button, counting the
+    /// title's changed responses.
+    fn checkable_harness(checked: bool) -> egui_kittest::Harness<'static, (bool, usize)> {
+        egui_kittest::Harness::builder()
+            .with_size(egui::vec2(200.0, 120.0))
+            .build_ui_state(
+                |ui, (checked, changes): &mut (bool, usize)| {
+                    let title = checkable_group_box(ui, "Title", checked, |ui| {
+                        let _ = ui.button("Inner");
+                    });
+                    *changes += usize::from(title.response.changed());
+                },
+                (checked, 0),
+            )
+    }
+
+    fn disabled<S>(h: &egui_kittest::Harness<'_, S>, label: &str) -> bool {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        h.get_by_label(label).accesskit_node().is_disabled()
+    }
+
+    /// `QGroupBox::setChecked(false)` disables the children, never the box
+    /// and its title (qgroupbox.cpp:607-645).
+    #[test]
+    fn unchecking_a_group_box_disables_its_contents_only() {
+        let mut h = checkable_harness(true);
+        h.run();
+        assert!(!disabled(&h, "Inner"));
+        assert!(!disabled(&h, "Title"));
+        h.state_mut().0 = false;
+        h.run();
+        assert!(disabled(&h, "Inner"));
+        assert!(!disabled(&h, "Title"));
+    }
+
+    /// A press released on the indicator or the label toggles the box, a
+    /// click in the 4 px between them (the frame's, by
+    /// `hitTestComplexControl`) does not (qgroupbox.cpp:668-728).
+    #[test]
+    fn a_click_on_the_title_toggles_the_group_box() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = checkable_harness(true);
+        h.run();
+        let title = h.get_by_label("Title").rect();
+        let mut click = |x: f32| {
+            let pos = egui::pos2(title.min.x + x, title.center().y);
+            h.hover_at(pos);
+            h.run();
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                h.run();
+            }
+            *h.state()
+        };
+        assert_eq!(click(CHECK_INDICATOR + 12.0), (false, 1), "the label");
+        assert_eq!(click(CHECK_INDICATOR / 2.0), (true, 2), "the indicator");
+        assert_eq!(click(CHECK_INDICATOR + 2.0), (true, 2), "the gap");
     }
 }

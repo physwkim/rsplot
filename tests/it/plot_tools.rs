@@ -7,7 +7,7 @@ use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_set
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::widget::profile_manager::{ManagedGeometry, ManagedKind, ProfileData, ProfileRoiKind};
-use rsplot::{Plot2D, ProfileMethod, ProfileMode};
+use rsplot::{Plot2D, ProfileMethod, ProfileMode, ScatterVisualizationToolButton};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -126,6 +126,77 @@ fn plot2d_profile_editor_sets_the_profile_method() {
     h.key_press(egui::Key::Enter);
     h.run();
     assert_eq!(p.borrow().profile_params().method, ProfileMethod::Sum);
+}
+
+/// silx `setRoiData` writes the width the spin box shows with a method pick:
+/// a width set from code beyond its 1..1000 range comes back limited to it.
+#[test]
+fn plot2d_profile_editor_writes_the_shown_width_with_the_method() {
+    let (p, mut h) = plot2d_harness();
+    p.borrow_mut()
+        .try_add_default_image(4, 3, &[0.0; 12])
+        .unwrap();
+    p.borrow_mut().set_profile_mode(ProfileMode::Line);
+    {
+        let mut p = p.borrow_mut();
+        let manager = p.profile_manager_mut();
+        let id = manager.add_interactive_roi(
+            ManagedKind::Roi(ProfileRoiKind::ImageLine),
+            ManagedGeometry::Segment {
+                start: (0.0, 0.0),
+                end: (3.0, 2.0),
+            },
+        );
+        manager.set_line_width(id, 1500);
+    }
+    h.run();
+    assert_eq!(p.borrow().profile_params().line_width, 1500);
+    h.get_by_label("Compute profile mean").focus();
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    h.get_by_label("Compute profile sum").focus();
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    let params = p.borrow().profile_params();
+    assert_eq!(
+        (params.line_width, params.method),
+        (1000, ProfileMethod::Sum)
+    );
+}
+
+/// A `QMenu` closes on a triggered action, not on its slider widget actions
+/// (silx PlotToolButtons.py:687-702).
+#[test]
+fn the_scatter_visualization_sliders_leave_the_menu_open() {
+    let mut button = ScatterVisualizationToolButton::new();
+    let changes = RefCell::new(Vec::new());
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(700.0, 600.0))
+        .build_ui(|ui| changes.borrow_mut().extend(button.ui(ui)));
+    h.get_by_label(ScatterVisualizationToolButton::TOOLTIP)
+        .click();
+    h.run();
+    for path in [&["Binned Statistic", "N Bins"][..], &["Symbol Size"]] {
+        for entry in path {
+            h.get_by_label_contains(entry).click();
+            h.run();
+        }
+        let reported = changes.borrow().len();
+        h.get_by_role(egui::accesskit::Role::Slider).click();
+        h.run();
+        assert_eq!(changes.borrow().len(), reported + 1, "{path:?}");
+        assert!(
+            h.query_by_role(egui::accesskit::Role::Slider).is_some(),
+            "{path:?}"
+        );
+    }
+    h.get_by_label_contains("Binned Statistic").click();
+    h.run();
+    h.get_by_label("Count").click();
+    h.run();
+    assert!(h.query_by_label("Points").is_none());
 }
 
 #[test]
@@ -279,11 +350,14 @@ fn plot1d_fit_button_opens_the_fit_on_the_active_curve_and_overlays_the_result()
     assert!(p.borrow().curve_by_legend("Fit <line>").is_some());
 }
 
-/// silx `FitAction.setXRangeUpdatedOnZoom` / `setFittedItemUpdatedFromActiveCurve`
-/// both default to off: the fit keeps its range and curve until enabled.
+/// silx `Plot1D` turns `setXRangeUpdatedOnZoom` and
+/// `setFittedItemUpdatedFromActiveCurve` on (PlotWindow.py:981-984): the open
+/// fit follows the zoom and the active curve until they are turned off.
 #[test]
-fn plot1d_fit_follows_zoom_and_active_curve_only_when_enabled() {
+fn plot1d_fit_follows_zoom_and_active_curve_until_disabled() {
     let (p, mut h) = plot1d_harness();
+    assert!(p.borrow().is_x_range_updated_on_zoom());
+    assert!(p.borrow().is_fitted_item_updated_from_active_curve());
     let x: Vec<f64> = (0..=100).map(f64::from).collect();
     let y: Vec<f64> = x.iter().map(|v| 2.0 * v + 1.0).collect();
     let (a, b) = {
@@ -297,21 +371,24 @@ fn plot1d_fit_follows_zoom_and_active_curve_only_when_enabled() {
     h.run();
     h.get_by_label("Open a fit dialog").click();
     h.run();
-    assert!(!p.borrow().is_x_range_updated_on_zoom());
-    assert!(!p.borrow().is_fitted_item_updated_from_active_curve());
+    assert_eq!(p.borrow().fit_widget().fit_range(), Some((20.0, 40.0)));
+    assert_eq!(p.borrow().fit_target(), Some(a));
 
     p.borrow_mut().set_graph_x_limits(50.0, 60.0);
     p.borrow_mut().set_active_item(Some(b));
     h.run();
-    assert_eq!(p.borrow().fit_widget().fit_range(), Some((20.0, 40.0)));
-    assert_eq!(p.borrow().fit_target(), Some(a));
-
-    p.borrow_mut().set_x_range_updated_on_zoom(true);
-    p.borrow_mut()
-        .set_fitted_item_updated_from_active_curve(true);
-    h.run();
     assert_eq!(p.borrow().fit_widget().fit_range(), Some((50.0, 60.0)));
     assert_eq!(p.borrow().fit_target(), Some(b));
+
+    p.borrow_mut().set_x_range_updated_on_zoom(false);
+    p.borrow_mut()
+        .set_fitted_item_updated_from_active_curve(false);
+    p.borrow_mut().set_graph_x_limits(70.0, 80.0);
+    p.borrow_mut().set_active_item(Some(a));
+    h.run();
+    assert_eq!(p.borrow().fit_widget().fit_range(), Some((50.0, 60.0)));
+    // silx drops the item when the following stops (fit.py:392-401).
+    assert_eq!(p.borrow().fit_target(), None);
 }
 
 fn roi_names(p: &Rc<RefCell<rsplot::Plot1D>>) -> Vec<String> {
@@ -386,11 +463,38 @@ fn plot1d_roi_window_buttons_add_delete_reset_save_load() {
     assert_eq!(roi_names(&p), ["ICR"]);
 }
 
-/// silx `FitAction._initFit`: with several curves and none active the fit asks
-/// which one to fit; Cancel leaves the fit closed, OK fits the chosen curve.
+/// silx `_FitItemSelector`, which a `Plot1D` fit uses by default: with several
+/// curves and none active the fit opens on no curve, with no picker, and takes
+/// the curve made active.
+#[test]
+fn plot1d_fit_opens_without_a_picker_when_the_item_is_ambiguous() {
+    let (p, mut h) = plot1d_harness();
+    let x: Vec<f64> = (0..=10).map(f64::from).collect();
+    let b = {
+        let mut p = p.borrow_mut();
+        p.add_curve_with_legend(&x, &x, egui::Color32::BLUE, "a");
+        let b = p.add_curve_with_legend(&x, &x, egui::Color32::RED, "b");
+        p.set_active_item(None);
+        b
+    };
+    h.run();
+    h.get_by_label("Open a fit dialog").click();
+    h.run();
+    assert!(p.borrow().fit_open() && !p.borrow().fit_picker_open());
+    assert_eq!(p.borrow().fit_target(), None);
+
+    p.borrow_mut().set_active_item(Some(b));
+    h.run();
+    assert_eq!(p.borrow().fit_target(), Some(b));
+}
+
+/// silx `FitAction._initFit`, run when the fit does not follow the plot: with
+/// several curves and none active it asks which one to fit; Cancel leaves the fit closed, OK fits the chosen curve.
 #[test]
 fn plot1d_fit_asks_which_curve_when_several_and_none_active() {
     let (p, mut h) = plot1d_harness();
+    p.borrow_mut()
+        .set_fitted_item_updated_from_active_curve(false);
     let x: Vec<f64> = (0..=10).map(f64::from).collect();
     let (a, b) = {
         let mut p = p.borrow_mut();
@@ -422,11 +526,71 @@ fn plot1d_fit_asks_which_curve_when_several_and_none_active() {
     let _ = a;
 }
 
+/// silx runs the picker with `exec` (actions/fit.py:243): the plot's own
+/// buttons take no click until it is closed.
+#[test]
+fn plot1d_fit_picker_is_modal() {
+    let (p, mut h) = plot1d_harness();
+    let x: Vec<f64> = (0..=10).map(f64::from).collect();
+    {
+        let mut p = p.borrow_mut();
+        p.set_fitted_item_updated_from_active_curve(false);
+        p.add_curve_with_legend(&x, &x, egui::Color32::BLUE, "a");
+        p.add_curve_with_legend(&x, &x, egui::Color32::RED, "b");
+        p.set_active_item(None);
+    }
+    h.run();
+    h.get_by_label("Open a fit dialog").click();
+    h.run();
+    assert!(p.borrow().fit_picker_open());
+
+    h.get_by_label("Regions Of Interest").click();
+    h.run();
+    assert!(!p.borrow().curves_roi_open());
+
+    h.get_by_label("Cancel").click();
+    h.run();
+    assert!(!p.borrow().fit_picker_open());
+    h.get_by_label("Regions Of Interest").click();
+    h.run();
+    assert!(p.borrow().curves_roi_open());
+}
+
+/// A `QDialog`: Escape rejects it and Enter presses its default button, OK.
+#[test]
+fn plot1d_fit_picker_takes_the_dialog_keys() {
+    let (p, mut h) = plot1d_harness();
+    let x: Vec<f64> = (0..=10).map(f64::from).collect();
+    {
+        let mut p = p.borrow_mut();
+        p.set_fitted_item_updated_from_active_curve(false);
+        p.add_curve_with_legend(&x, &x, egui::Color32::BLUE, "a");
+        p.add_curve_with_legend(&x, &x, egui::Color32::RED, "b");
+        p.set_active_item(None);
+    }
+    h.run();
+    for (key, fits) in [(egui::Key::Escape, false), (egui::Key::Enter, true)] {
+        h.get_by_label("Open a fit dialog").click();
+        h.run();
+        p.borrow_mut()
+            .fit_picker_mut()
+            .expect("a picker")
+            .set_selected(1, true);
+        h.run();
+        h.key_press(key);
+        h.run();
+        assert!(!p.borrow().fit_picker_open(), "{key:?}");
+        assert_eq!(p.borrow().fit_open(), fits, "{key:?}");
+    }
+}
+
 /// silx `_getUniqueCurveOrHistogram` counts only visible items: with one of two
 /// curves hidden the visible one is fitted directly, with no picker.
 #[test]
 fn plot1d_fit_ignores_hidden_curves_when_choosing_the_item() {
     let (p, mut h) = plot1d_harness();
+    p.borrow_mut()
+        .set_fitted_item_updated_from_active_curve(false);
     let x: Vec<f64> = (0..=10).map(f64::from).collect();
     let visible = {
         let mut p = p.borrow_mut();

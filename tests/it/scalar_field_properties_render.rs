@@ -40,7 +40,9 @@ impl PanelApp {
         assert!(view.set_data(rs, &blob(), 5, 5, 5), "5³ blob is valid data");
         // Start the colormap at a non-default range so "Autoscale" visibly
         // changes it (the field data spans [0, 1]).
-        view.cut_plane_mut().colormap_mut().set_vrange(5.0, 10.0);
+        let mut cm = view.cut_plane().colormap().clone();
+        cm.set_vrange(5.0, 10.0);
+        view.set_cut_plane_colormap(cm);
         Self {
             view,
             panel: ScalarFieldProperties::new(),
@@ -266,11 +268,12 @@ fn colormap_picker_follows_the_cut_plane_colormap() {
         .renderer(renderer)
         .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
     harness.step();
-    app.borrow_mut()
-        .view
-        .cut_plane_mut()
-        .colormap_mut()
-        .set_name(rsplot::ColormapName::Viridis);
+    {
+        let view = &mut app.borrow_mut().view;
+        let mut cm = view.cut_plane().colormap().clone();
+        cm.set_name(rsplot::ColormapName::Viridis);
+        view.set_cut_plane_colormap(cm);
+    }
     harness.step();
     harness.step();
     let shown: Vec<String> = harness

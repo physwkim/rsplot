@@ -434,6 +434,13 @@ impl ItemsSelectionDialog {
     /// `KindsSelector`) followed by the shown items grouped by kind, each a
     /// selectable checkbox row (silx `PlotItemsSelector`).
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.scope(|ui| {
+            crate::widget::palette::qwidget_defaults(ui);
+            self.body(ui);
+        });
+    }
+
+    fn body(&mut self, ui: &mut egui::Ui) {
         ui.label("Filter item kinds:");
         ui.horizontal_wrapped(|ui| {
             for kind in self.available_kinds() {

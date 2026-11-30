@@ -146,6 +146,7 @@ impl CurveLegendsWidget {
         self.rects.clear();
         let mut clicked = None;
         ui.horizontal_wrapped(|ui| {
+            crate::widget::palette::qwidget_defaults(ui);
             ui.spacing_mut().item_spacing.x = 0.0;
             for (index, e) in entries.iter().enumerate() {
                 let resp = ui
@@ -161,9 +162,7 @@ impl CurveLegendsWidget {
                             let mut painter = ui.painter().clone();
                             painter.set_opacity(1.0);
                             painter.extend(legend_icon_shapes(e, rect));
-                            // Not selectable: a selectable label would take the click that
-                            // makes the curve active.
-                            let label = ui.add(egui::Label::new(&e.legend).selectable(false));
+                            let label = ui.label(&e.legend);
                             if e.highlighted {
                                 ui.painter().rect_stroke(
                                     label.rect.expand(1.0),

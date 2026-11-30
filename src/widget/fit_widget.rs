@@ -475,11 +475,11 @@ pub(crate) fn qt_spin_box_sized<T: egui::emath::Numeric>(
     tooltip: &str,
     width: f32,
 ) -> egui::Response {
-    let mut spin = form::spin_box_by_width(
+    form::spin_box_by_width(
         ui,
         value,
         &form::SpinSpec {
-            range: range.clone(),
+            range,
             decimals: None,
             step,
             caption,
@@ -488,57 +488,7 @@ pub(crate) fn qt_spin_box_sized<T: egui::emath::Numeric>(
             down_label: "Decrease value",
         },
         width,
-    );
-    if ui.is_enabled() && spin.contains_pointer() {
-        let before = value.to_f64();
-        let steps = take_wheel_steps(ui, caption);
-        for _ in 0..steps.unsigned_abs() {
-            let to = step(*value, steps > 0).to_f64();
-            *value = T::from_f64(to.clamp(range.start().to_f64(), range.end().to_f64()));
-        }
-        if value.to_f64() != before {
-            spin.mark_changed();
-        }
-    }
-    spin
-}
-
-/// The steps this pass's wheel events ask of the spin box `caption` names
-/// (`QAbstractSpinBox::wheelEvent`): one per notch, ten with Ctrl, what is left
-/// of a notch kept for the next event. The scroll is spent on the box.
-fn take_wheel_steps(ui: &mut egui::Ui, caption: egui::Id) -> i32 {
-    /// `QWheelEvent::angleDelta` of one notch.
-    const NOTCH: f32 = 120.0;
-    let points_per_line = ui.ctx().options(|o| o.input_options.line_scroll_speed);
-    let id = caption.with("wheel_remainder");
-    let mut rest: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
-    let steps = ui.input_mut(|i| {
-        i.smooth_scroll_delta = egui::Vec2::ZERO;
-        let mut steps = 0;
-        // Raw events: egui spreads its own scroll over later passes.
-        for event in &i.events {
-            let egui::Event::MouseWheel {
-                unit,
-                delta,
-                modifiers,
-                ..
-            } = event
-            else {
-                continue;
-            };
-            rest += delta.y
-                * match unit {
-                    egui::MouseWheelUnit::Point => NOTCH / points_per_line,
-                    egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => NOTCH,
-                };
-            let notches = (rest / NOTCH) as i32;
-            rest -= notches as f32 * NOTCH;
-            steps += notches * if modifiers.command { 10 } else { 1 };
-        }
-        steps
-    });
-    ui.data_mut(|d| d.insert_temp(id, rest));
-    steps
+    )
 }
 
 /// The texts of the `FitConfig` dialog's float entries.

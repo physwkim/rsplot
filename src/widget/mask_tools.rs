@@ -1,13 +1,19 @@
 use crate::widget::palette::FusionEnabled;
 use std::io::{self, Read, Write};
 
+use crate::widget::detached::{Modal, blocked_by_modal, exec_message_box};
 use crate::widget::form::{
-    Field, LineEditSpec, SpinSpec, float_edit, float_field_text, float_field_value, spin_box,
+    DoubleValidator, LineEditSpec, QT_LAYOUT_SPACING, SpinSpec, committed_line_edit,
+    float_edit_value, group_box, group_box_frame_top, group_box_hint_height, spin_box,
     spin_box_by_width,
 };
 use crate::widget::fusion_slider::FusionSlider;
 use crate::widget::icons;
+use crate::widget::stats_widget::python_repr_float;
 use egui::Color32;
+
+use crate::core::colormap::Colormap;
+use crate::core::scatter_viz::min_max_with_inf;
 
 use crate::core::backend::{ImageSpec, ItemHandle};
 use crate::widget::high_level::Plot2D;
@@ -305,7 +311,7 @@ pub(crate) enum H5PickerMode {
 /// ([`for_load`](Self::for_load)/[`for_save`](Self::for_save)/
 /// [`resolved_path`](Self::resolved_path)); only the modal that drives it is an
 /// egui UI shim (rendered by [`MaskToolsWidget::show_toolbar`]).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 pub(crate) struct H5DatasetPicker {
     /// The HDF5 file the dataset choice applies to.
     path: std::path::PathBuf,
@@ -316,10 +322,7 @@ pub(crate) struct H5DatasetPicker {
     /// The chosen (load) or typed (save) dataset path. Load seeds it to the
     /// first existing dataset; save seeds it to silx's default `mask`.
     name: String,
-    /// The last load/save error, shown inline so the modal stays open for a
-    /// retry instead of swallowing the failure (the rfd dialogs return
-    /// `io::Result`; the modal completes across frames so it surfaces it here).
-    error: Option<String>,
+    modal: Modal,
 }
 
 impl H5DatasetPicker {
@@ -332,7 +335,7 @@ impl H5DatasetPicker {
             datasets,
             mode: H5PickerMode::Load,
             name,
-            error: None,
+            modal: Modal::open(),
         }
     }
 
@@ -344,7 +347,7 @@ impl H5DatasetPicker {
             datasets,
             mode: H5PickerMode::Save,
             name: "mask".to_string(),
-            error: None,
+            modal: Modal::open(),
         }
     }
 
@@ -362,6 +365,30 @@ impl H5DatasetPicker {
             Some(p.to_string())
         }
     }
+}
+
+/// The HDF5 step of a load or save that waits on the user across frames.
+#[derive(Debug)]
+pub(crate) enum H5Pending {
+    /// silx `_selectDataset`'s "Select a 2D dataset" dialog.
+    Pick(H5DatasetPicker),
+    /// silx `_saveToHdf5`'s "Confirm overwrite" question for the dataset
+    /// `data_path` that already exists in `path` (MaskToolsWidget.py:158-168).
+    ConfirmOverwrite {
+        path: std::path::PathBuf,
+        data_path: String,
+        modal: Modal,
+    },
+}
+
+/// Whether the HDF5 file at `path` holds a dataset at `data_path`, the one
+/// [`write_mask_hdf5`](crate::render::save::write_mask_hdf5) replaces.
+fn h5_dataset_exists(path: &std::path::Path, data_path: &str) -> io::Result<bool> {
+    if !path.exists() {
+        return Ok(false);
+    }
+    let file = rust_hdf5::H5File::open(path).map_err(|e| io::Error::other(e.to_string()))?;
+    Ok(file.dataset_names().iter().any(|name| name == data_path))
 }
 
 /// Multiple-mask mode (silx `setMultipleMasks`).
@@ -414,11 +441,7 @@ pub struct MaskToolsWidget {
     /// selected level renders at this alpha; other masked levels at half.
     pub alpha: f32,
 
-    /// Per-level color overrides (silx `_overlayColors` gated by
-    /// `_defaultColors`). `overrides[i] == Some(rgb)` gives level `i` a
-    /// distinct color; `None` falls back to [`color`](Self::color). Length is
-    /// always 256 (silx `_maxLevelNumber + 1`).
-    overrides: Vec<Option<[u8; 3]>>,
+    colors: MaskColors,
 
     pub active_tool: MaskTool,
     pub brush_size: u32,
@@ -434,15 +457,8 @@ pub struct MaskToolsWidget {
     /// (`_BaseMaskToolsWidget.py:1175-1177`). The pencil follows it too; Ctrl inverts it.
     pub mask_state: bool,
 
-    /// Selected threshold-masking mode for the threshold group box (silx
-    /// `thresholdActionGroup`, `belowThresholdAction` checked by default).
-    pub threshold_mode: ThresholdMode,
-    /// Lower bound for the `Below` / `Between` threshold modes (silx
-    /// `minLineEdit`, default `0`).
-    pub threshold_min: f64,
-    /// Upper bound for the `Between` / `Above` threshold modes (silx
-    /// `maxLineEdit`, default `0`).
-    pub threshold_max: f64,
+    /// The threshold group box's mode and Min / Max texts.
+    pub threshold: ThresholdState,
 
     history: MaskHistory,
     mask_handle: Option<ItemHandle>,
@@ -474,8 +490,11 @@ pub struct MaskToolsWidget {
     /// `DatasetDialog`, opened by `_selectDataset`). The rfd file dialog resolves
     /// first (blocking, native); the dataset choice is then made in the egui
     /// modal rendered by [`show_toolbar`](Self::show_toolbar) across frames, so
-    /// the request is parked here meanwhile. `None` when no HDF5 pick is pending.
-    pending_h5: Option<H5DatasetPicker>,
+    /// the request is parked here meanwhile, then the overwrite question.
+    /// `None` when no HDF5 step is pending.
+    pending_h5: Option<H5Pending>,
+    /// The box Load or Save raised, shown until dismissed.
+    message: Option<MaskMessage>,
 
     multiple_masks: MultipleMasks,
     /// False while the active image is missing or hidden (silx `setEnabled`,
@@ -493,10 +512,6 @@ pub struct MaskToolsWidget {
 /// Gap between neighbouring framed tool buttons: Fusion's 25 px pitch over
 /// 24 px buttons.
 const FRAMED_BUTTON_GAP: f32 = 1.0;
-
-/// Gap Qt's box layouts leave between widgets on the Fusion style (the Draw
-/// tools and Threshold button rows; the action row's container uses 1 px).
-const QT_LAYOUT_SPACING: f32 = 6.0;
 
 /// Extra gap silx's action layout leaves between button groups (measured 32 px
 /// pitch where neighbours sit 25 px apart).
@@ -517,34 +532,6 @@ const PUSH_ROW: f32 = 25.0;
 const DISPLAY_SLIDER_ROW: f32 = 17.0;
 const DISPLAY_CAPTION_ROW: f32 = 14.0;
 const DISPLAY_ROWS: f32 = DISPLAY_SLIDER_ROW + QT_LAYOUT_SPACING + DISPLAY_CAPTION_ROW;
-
-/// silx's group-box layout margin, inside Fusion's `SC_GroupBoxContents`.
-const GROUP_BOX_MARGIN: f32 = 9.0;
-/// How far `SC_GroupBoxContents` sits inside `SC_GroupBoxFrame`: 4 px below
-/// its top and 3 px in from its sides and bottom.
-const GROUP_BOX_CONTENTS_TOP: f32 = 4.0;
-const GROUP_BOX_CONTENTS_SIDE: f32 = 3.0;
-
-/// Where Fusion's `SC_GroupBoxFrame` starts below its box's top: the title
-/// font's `QFontMetrics::height` and 2 (15, 19, 22 and 28 px for Noto Sans at
-/// 7, 9, 11 and 14 pt).
-fn group_box_frame_top(ui: &egui::Ui) -> f32 {
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    crate::widget::qt_font_metrics::height(ui.ctx(), &font) + 2.0
-}
-
-/// A Fusion `QGroupBox`'s `sizeHint` height: its rows with the layout's 6 px
-/// between them, below a frame starting `frame_top` down, inside its contents
-/// and the layout's margin.
-fn group_box_hint_height(frame_top: f32, rows: &[f32]) -> f32 {
-    let gaps = rows.len().saturating_sub(1) as f32 * QT_LAYOUT_SPACING;
-    frame_top
-        + GROUP_BOX_CONTENTS_TOP
-        + rows.iter().sum::<f32>()
-        + gaps
-        + GROUP_BOX_CONTENTS_SIDE
-        + 2.0 * GROUP_BOX_MARGIN
-}
 
 /// The mask panel's `sizeHint` width: its widest row, the seven action buttons
 /// (24 px each, [`FRAMED_BUTTON_GAP`] apart and a further [`FRAMED_GROUP_GAP`]
@@ -576,7 +563,7 @@ pub(crate) fn panel_hint(ui: &egui::Ui) -> egui::Vec2 {
     let spin_box = crate::widget::form::body_spin_box_height(ui);
     egui::vec2(
         panel_width(),
-        panel_height(group_box_frame_top(ui), spin_box),
+        panel_height(group_box_frame_top(ui, false), spin_box),
     )
 }
 
@@ -594,6 +581,7 @@ impl MaskPanel<'_> {
             egui::Frame::NONE
                 .inner_margin(PANEL_MARGIN)
                 .show(ui, |ui| {
+                    crate::widget::palette::qwidget_defaults(ui);
                     ui.spacing_mut().item_spacing.y = QT_LAYOUT_SPACING;
                     add(&mut MaskPanel(ui))
                 })
@@ -616,148 +604,10 @@ impl MaskPanel<'_> {
         self.0.ctx()
     }
 
-    /// A widget between the group boxes.
-    pub(crate) fn add(&mut self, widget: impl egui::Widget) -> egui::Response {
-        self.0.add(widget)
-    }
-
-    /// A titled group box (silx Fusion `QGroupBox`, measured on its dock): the
-    /// title's baseline one Qt ascent below `SC_GroupBoxLabel`, 1 px below the
-    /// box's top; its rows 12 px in from the box on both sides, 13 below
-    /// [`group_box_frame_top`] and the layout's 6 px apart; and Fusion's frame
-    /// ([`group_box_frame`]) from the frame top to 12 px below the last row, as
-    /// [`group_box_hint_height`] counts them.
+    /// A titled group box: [`group_box`].
     pub(crate) fn group_box<R>(&mut self, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-        const LABEL_TOP: f32 = 1.0;
-        const ROW_INSET: i8 = (GROUP_BOX_CONTENTS_SIDE + GROUP_BOX_MARGIN) as i8;
-        let ui = &mut *self.0;
-        let spacing = ui.spacing().item_spacing;
-        let frame_top = group_box_frame_top(ui);
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let (ascent, _) = crate::widget::qt_font_metrics::font_metrics(ui.ctx(), &font);
-        let title = egui::WidgetText::from(title).into_galley(
-            ui,
-            Some(egui::TextWrapMode::Extend),
-            f32::INFINITY,
-            font,
-        );
-        // Where this galley puts its baseline, not a fresh layout's: egui rounds
-        // it differently under each vertical alignment.
-        let baseline = title
-            .rows
-            .first()
-            .and_then(|row| row.glyphs.first())
-            .map_or(ascent, |g| g.pos.y);
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let top = ui.cursor().min.y;
-            ui.add_space(LABEL_TOP + ascent - baseline);
-            ui.add(egui::Label::new(title));
-            ui.add_space((top + frame_top - ui.cursor().min.y).max(0.0));
-            let bg = ui.visuals().panel_fill;
-            let background = ui.painter().add(egui::Shape::Noop);
-            let frame = egui::Frame::new()
-                .inner_margin(egui::Margin {
-                    left: ROW_INSET,
-                    right: ROW_INSET,
-                    top: (GROUP_BOX_CONTENTS_TOP + GROUP_BOX_MARGIN) as i8,
-                    bottom: ROW_INSET,
-                })
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = spacing;
-                    ui.spacing_mut().item_spacing.y = QT_LAYOUT_SPACING;
-                    ui.set_width(ui.available_width());
-                    add(ui)
-                });
-            ui.painter()
-                .set(background, group_box_frame(frame.response.rect, bg));
-            frame.inner
-        })
-        .inner
+        group_box(self.0, title, add)
     }
-}
-
-/// Fusion's `QGroupBox` frame on `SC_GroupBoxFrame` `rect`, in silx's capture
-/// on a 239 window: its 8 px corners pixel for pixel, its edges' outline (215)
-/// and inner line (232 top and left, 233 right and bottom), and a 236 fill.
-/// Pixels the window shows through are left unpainted.
-fn group_box_frame(rect: egui::Rect, bg: egui::Color32) -> egui::Shape {
-    const WINDOW: u8 = 239;
-    const OUTLINE: u8 = 215;
-    const FILL: u8 = 236;
-    const TOP_LEFT: [[u8; 8]; 8] = [
-        [239, 239, 239, 239, 239, 239, 239, 239],
-        [239, 229, 209, 212, 215, 215, 215, 215],
-        [239, 208, 221, 230, 231, 232, 232, 232],
-        [239, 212, 231, 236, 236, 236, 236, 236],
-        [239, 215, 231, 236, 236, 236, 236, 236],
-        [239, 215, 232, 236, 236, 236, 236, 236],
-        [239, 215, 232, 236, 236, 236, 236, 236],
-        [239, 215, 232, 236, 236, 236, 236, 236],
-    ];
-    const TOP_RIGHT: [[u8; 8]; 8] = [
-        [239, 239, 239, 239, 239, 239, 239, 239],
-        [215, 215, 215, 215, 215, 212, 209, 229],
-        [232, 232, 232, 232, 231, 230, 222, 208],
-        [236, 236, 236, 236, 236, 236, 231, 212],
-        [236, 236, 236, 236, 236, 236, 231, 215],
-        [236, 236, 236, 236, 236, 236, 232, 215],
-        [236, 236, 236, 236, 236, 236, 233, 215],
-        [236, 236, 236, 236, 236, 236, 233, 215],
-    ];
-    const BOTTOM_LEFT: [[u8; 8]; 8] = [
-        [239, 215, 232, 236, 236, 236, 236, 236],
-        [239, 215, 232, 236, 236, 236, 236, 236],
-        [239, 215, 232, 236, 236, 236, 236, 236],
-        [239, 215, 232, 236, 236, 236, 236, 236],
-        [239, 215, 231, 236, 236, 236, 236, 236],
-        [239, 212, 231, 236, 236, 236, 236, 236],
-        [239, 208, 222, 230, 231, 232, 233, 233],
-        [239, 229, 209, 212, 215, 215, 215, 215],
-    ];
-    const BOTTOM_RIGHT: [[u8; 8]; 8] = [
-        [236, 236, 236, 236, 236, 236, 233, 215],
-        [236, 236, 236, 236, 236, 236, 233, 215],
-        [236, 236, 236, 236, 236, 236, 232, 215],
-        [236, 236, 236, 236, 236, 236, 232, 215],
-        [236, 236, 236, 236, 236, 236, 231, 215],
-        [236, 236, 236, 236, 236, 236, 231, 212],
-        [233, 233, 232, 232, 231, 230, 221, 208],
-        [215, 215, 215, 215, 215, 212, 209, 229],
-    ];
-    let color = |v: u8| icons::scaled(bg, u32::from(v), u32::from(WINDOW));
-    let span = |x0: f32, y0: f32, x1: f32, y1: f32| {
-        egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1))
-    };
-    let mut mesh = egui::Mesh::default();
-    let (x0, y0, x1, y1) = (rect.min.x, rect.min.y, rect.max.x, rect.max.y);
-    mesh.add_colored_rect(span(x0 + 3.0, y0 + 3.0, x1 - 2.0, y1 - 2.0), color(FILL));
-    for (line, v) in [
-        (span(x0 + 8.0, y0 + 1.0, x1 - 8.0, y0 + 2.0), OUTLINE),
-        (span(x0 + 8.0, y0 + 2.0, x1 - 8.0, y0 + 3.0), 232),
-        (span(x0 + 1.0, y0 + 8.0, x0 + 2.0, y1 - 8.0), OUTLINE),
-        (span(x0 + 2.0, y0 + 8.0, x0 + 3.0, y1 - 8.0), 232),
-        (span(x1 - 1.0, y0 + 8.0, x1, y1 - 8.0), OUTLINE),
-        (span(x1 - 2.0, y0 + 8.0, x1 - 1.0, y1 - 8.0), 233),
-        (span(x0 + 8.0, y1 - 1.0, x1 - 8.0, y1), OUTLINE),
-        (span(x0 + 8.0, y1 - 2.0, x1 - 8.0, y1 - 1.0), 233),
-    ] {
-        mesh.add_colored_rect(line, color(v));
-    }
-    for (corner, cx, cy) in [
-        (&TOP_LEFT, x0, y0),
-        (&TOP_RIGHT, x1 - 8.0, y0),
-        (&BOTTOM_LEFT, x0, y1 - 8.0),
-        (&BOTTOM_RIGHT, x1 - 8.0, y1 - 8.0),
-    ] {
-        for (dy, row) in corner.iter().enumerate() {
-            for (dx, &v) in row.iter().enumerate().filter(|&(_, &v)| v != WINDOW) {
-                let (x, y) = (cx + dx as f32, cy + dy as f32);
-                mesh.add_colored_rect(span(x, y, x + 1.0, y + 1.0), color(v));
-            }
-        }
-    }
-    egui::Shape::mesh(mesh)
 }
 
 /// A form row of exactly `height` px (silx's field height) with its widgets
@@ -998,6 +848,313 @@ pub(crate) fn threshold_mode_row(ui: &mut egui::Ui, mode: &mut ThresholdMode) ->
     .inner
 }
 
+/// silx's threshold group (`_initThresholdGroupBox`): the checked mode and
+/// the texts of the Min and Max `FloatEdit`s, which open on
+/// `FloatEdit(value=0)`'s "0" (_BaseMaskToolsWidget.py:917-926).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThresholdState {
+    pub mode: ThresholdMode,
+    pub min: String,
+    pub max: String,
+}
+
+impl Default for ThresholdState {
+    fn default() -> Self {
+        Self {
+            mode: ThresholdMode::Below,
+            min: "0".into(),
+            max: "0".into(),
+        }
+    }
+}
+
+/// The threshold silx's apply button masks with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Threshold {
+    /// Mask where `data < min`.
+    Below(f64),
+    /// Mask where `min <= data <= max`.
+    Between(f64, f64),
+    /// Mask where `data > max`.
+    Above(f64),
+}
+
+/// The bounds silx `_loadRangeFromColormapTriggered` loads from an item's
+/// `colormap` over its `data` (MaskToolsWidget.py:885-900,
+/// ScatterMaskToolsWidget.py:617-629): `numpy.nanmin`/`nanmax` of the data
+/// when `colormap["autoscale"]` (both bounds None, colors.py:598-600), none
+/// for empty data, where `nanmin` raises; else `vmin` and `vmax`, None for an
+/// autoscaled bound.
+fn colormap_threshold_range(
+    colormap: &Colormap,
+    data: &[f64],
+) -> Option<(Option<f64>, Option<f64>)> {
+    match colormap.vrange() {
+        (None, None) => {
+            let (min, max) = min_max_with_inf(data);
+            (!data.is_empty()).then_some((Some(min), Some(max)))
+        }
+        bounds => Some(bounds),
+    }
+}
+
+impl ThresholdState {
+    /// silx `_loadRangeFromColormapTriggered`'s `setText(str(bound))` on
+    /// both fields.
+    fn load_range(&mut self, (min, max): (Option<f64>, Option<f64>)) {
+        let text = |bound: Option<f64>| bound.map_or_else(|| "None".into(), python_repr_float);
+        self.min = text(min);
+        self.max = text(max);
+    }
+
+    /// silx `_maskBtnClicked` (_BaseMaskToolsWidget.py:1210-1231): nothing
+    /// while a field the mode uses is empty, else the `FloatEdit.value()` of
+    /// each, which rewrites a text it cannot read.
+    pub(crate) fn threshold(&mut self) -> Option<Threshold> {
+        match self.mode {
+            ThresholdMode::Below if !self.min.is_empty() => {
+                Some(Threshold::Below(float_edit_value(&mut self.min)))
+            }
+            ThresholdMode::Between if !self.min.is_empty() && !self.max.is_empty() => {
+                let min = float_edit_value(&mut self.min);
+                Some(Threshold::Between(min, float_edit_value(&mut self.max)))
+            }
+            ThresholdMode::Above if !self.max.is_empty() => {
+                Some(Threshold::Above(float_edit_value(&mut self.max)))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// silx's threshold group box (`_initThresholdGroupBox`): the mode buttons,
+/// `loadColormapRangeBtn`, which loads the range of the data item's
+/// `(colormap, data)` and does nothing without one, the Min and Max fields
+/// the mode shows, and the apply button, enabled when `applicable`. Returns
+/// the threshold its click masks with.
+pub(crate) fn threshold_group(
+    panel: &mut MaskPanel<'_>,
+    state: &mut ThresholdState,
+    applicable: bool,
+    item: Option<(&Colormap, &[f64])>,
+) -> Option<Threshold> {
+    panel.group_box("Threshold", |ui| {
+        if threshold_mode_row(ui, &mut state.mode)
+            && let Some(range) = item.and_then(|(c, data)| colormap_threshold_range(c, data))
+        {
+            state.load_range(range);
+        }
+        let mode = state.mode;
+        if mode.shows_min() {
+            threshold_field(ui, "Min:", "threshold_min", &mut state.min);
+        }
+        if mode.shows_max() {
+            threshold_field(ui, "Max:", "threshold_max", &mut state.max);
+        }
+        let clicked = column_push_button(ui, mode.apply_label(), applicable, mode.tooltip());
+        clicked.then(|| state.threshold()).flatten()
+    })
+}
+
+/// A threshold `FloatEdit` row: its text takes every edit's end, so it holds
+/// what the field holds once the field loses focus.
+fn threshold_field(ui: &mut egui::Ui, caption: &str, id_salt: &str, text: &mut String) {
+    let line_edit_height = crate::widget::form::body_line_edit_height(ui);
+    let id = ui.make_persistent_id(id_salt);
+    form_row(ui, line_edit_height, |ui| {
+        form_caption(ui, caption);
+        let validator = DoubleValidator::UNBOUNDED;
+        let spec = LineEditSpec::FLOAT_EDIT;
+        if let Some((end, _)) = committed_line_edit(ui, id, text, &validator, spec).1 {
+            *text = end;
+        }
+    });
+}
+
+/// silx's per-level overlay colors (_BaseMaskToolsWidget.py:399-403):
+/// `_overlayColors`, the RGB each level was given by `setMaskColors`, and
+/// `_defaultColors`, whether the level shows the default overlay color
+/// instead. A reset sets only the flags, so the given colors stay listed.
+#[derive(Clone, Debug)]
+pub(crate) struct MaskColors {
+    rgb: Vec<[u8; 3]>,
+    default: Vec<bool>,
+}
+
+impl MaskColors {
+    pub(crate) fn new() -> Self {
+        Self {
+            rgb: vec![[0; 3]; 256],
+            default: vec![true; 256],
+        }
+    }
+
+    /// silx `setMaskColors(rgb, level)` (_BaseMaskToolsWidget.py:1032-1048).
+    pub(crate) fn set(&mut self, rgb: [u8; 3], level: Option<u8>) {
+        for l in level.map_or(0..=255, |l| l..=l) {
+            self.rgb[l as usize] = rgb;
+            self.default[l as usize] = false;
+        }
+    }
+
+    /// silx `resetMaskColors` (_BaseMaskToolsWidget.py:1018-1030): both of
+    /// its branches set every flag (`_defaultColors[None]` broadcasts), so
+    /// every level goes back to the default color whatever level is given.
+    pub(crate) fn reset(&mut self) {
+        self.default.fill(true);
+    }
+
+    /// silx `getMaskColors` (_BaseMaskToolsWidget.py:1050-1052).
+    pub(crate) fn colors(&self) -> Vec<[f32; 3]> {
+        self.rgb
+            .iter()
+            .map(|c| c.map(|v| f32::from(v) / 255.0))
+            .collect()
+    }
+
+    /// silx `getCurrentMaskColor` (_BaseMaskToolsWidget.py:979-988).
+    pub(crate) fn color(&self, level: u8, base: Color32) -> Color32 {
+        let [r, g, b] = self.rgb[level as usize];
+        if self.default[level as usize] {
+            base
+        } else {
+            Color32::from_rgb(r, g, b)
+        }
+    }
+
+    /// The mask colormap of silx `_setMaskColors`
+    /// (_BaseMaskToolsWidget.py:990-1016) over the default color `base`.
+    pub(crate) fn lut(&self, base: Color32, level: u8, alpha: f32) -> [[u8; 4]; 256] {
+        let f = |c: [u8; 3]| c.map(|v| f32::from(v) / 255.0);
+        let given: Vec<Option<[f32; 3]>> = (self.rgb.iter().zip(&self.default))
+            .map(|(&c, &default)| (!default).then(|| f(c)))
+            .collect();
+        crate::core::colormap::mask_overlay_lut(
+            f([base.r(), base.g(), base.b()]),
+            &given,
+            level,
+            alpha,
+        )
+    }
+}
+
+/// A loaded mask cropped or padded to the image: silx `load`'s
+/// `RuntimeWarning` (MaskToolsWidget.py:626-630). Shapes are `(rows, columns)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MaskResize {
+    pub from: (u32, u32),
+    pub to: (u32, u32),
+}
+
+impl std::fmt::Display for MaskResize {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ((h, w), (to_h, to_w)) = (self.from, self.to);
+        write!(f, "Mask was resized from ({h}, {w}) to ({to_h}, {to_w})")
+    }
+}
+
+/// silx `save`'s error for a failed npy or msk write
+/// (MaskToolsWidget.py:122-140, ScatterMaskToolsWidget.py:77-87).
+pub(crate) fn unwritable(_: io::Error) -> io::Error {
+    io::Error::other("Mask file can't be written")
+}
+
+/// Python's `OSError.strerror`, which silx's mask boxes show: the text
+/// without Rust's " (os error N)" suffix.
+pub(crate) fn strerror(e: &io::Error) -> String {
+    let text = e.to_string();
+    match e.raw_os_error() {
+        Some(code) => text
+            .strip_suffix(&format!(" (os error {code})"))
+            .map_or_else(|| text.clone(), str::to_owned),
+        None => text,
+    }
+}
+
+/// The `QMessageBox` a silx mask widget raises from Load or Save.
+#[derive(Debug)]
+pub(crate) struct MaskMessage {
+    /// silx sets a window title on the save boxes only.
+    pub(crate) title: &'static str,
+    pub(crate) text: String,
+    /// Raised when built, as silx execs the box where it builds it.
+    modal: Modal,
+}
+
+impl MaskMessage {
+    /// `_loadMask`'s Critical box (MaskToolsWidget.py:675-680,
+    /// ScatterMaskToolsWidget.py:462-467).
+    pub(crate) fn load_failed(reason: &str) -> Self {
+        Self {
+            title: "",
+            text: format!("Cannot load mask from file. {reason}"),
+            modal: Modal::open(),
+        }
+    }
+
+    /// `_loadMask`'s Warning box (MaskToolsWidget.py:669-674).
+    pub(crate) fn resized(resize: MaskResize) -> Self {
+        Self {
+            title: "",
+            text: format!("Mask loaded but an operation was applied.\n{resize}"),
+            modal: Modal::open(),
+        }
+    }
+
+    /// `_saveMask`'s Critical box (MaskToolsWidget.py:778-790,
+    /// ScatterMaskToolsWidget.py:506-518).
+    pub(crate) fn save_failed(path: &std::path::Path, e: &io::Error) -> Self {
+        Self {
+            title: "Saving mask file",
+            text: format!("Cannot save file {}\n{}", path.display(), strerror(e)),
+            modal: Modal::open(),
+        }
+    }
+}
+
+/// silx `_saveMask`'s removal of an existing file before a save, and the
+/// Critical box it raises instead of saving when the removal fails
+/// (MaskToolsWidget.py:759-773, ScatterMaskToolsWidget.py:494-508).
+pub(crate) fn remove_existing(path: &std::path::Path) -> Result<(), MaskMessage> {
+    if !path.exists() {
+        return Ok(());
+    }
+    std::fs::remove_file(path).map_err(|e| MaskMessage {
+        title: "Removing existing file",
+        text: format!("Cannot save.\nInput Output Error: {}", strerror(&e)),
+        modal: Modal::open(),
+    })
+}
+
+/// Draw `message` as the modal `QMessageBox`; OK, Escape or the close button
+/// dismisses it.
+pub(crate) fn show_mask_message(ctx: &egui::Context, message: &mut Option<MaskMessage>) {
+    let Some(shown) = message.as_ref() else {
+        return;
+    };
+    let mut open = true;
+    let mut ok = false;
+    let window = egui::Window::new(shown.title)
+        .id(egui::Id::new("mask_message_box"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            crate::widget::palette::qwidget_defaults(ui);
+            // With one button, Escape presses it.
+            ok = crate::widget::print_dialog::escape_rejects(ui);
+            ui.label(&shown.text);
+            ok |= ui.button("OK").clicked();
+        });
+    if let Some(window) = window {
+        exec_message_box(ctx, shown.modal.id(), &window.response);
+    }
+    if ok || !open {
+        *message = None;
+    }
+}
+
 /// One of the `_BaseMaskToolsWidget` "Mask" group's actions.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum MaskAction {
@@ -1012,14 +1169,14 @@ pub(crate) enum MaskAction {
 
 /// The "Mask" group's action row (silx `_initMaskGroupBox`): load, save, undo,
 /// redo, invert, clear and (with several levels) clear all, as Fusion tool
-/// buttons. Returns the action triggered by a click or by Ctrl+I.
+/// buttons. Returns the action triggered by a click or by a shortcut.
 pub(crate) fn mask_action_row(
     ui: &mut egui::Ui,
     can_undo: bool,
     can_redo: bool,
     clear_all: bool,
 ) -> Option<MaskAction> {
-    let out = std::cell::Cell::new(None);
+    let out = std::cell::Cell::new(history_shortcut(ui, can_undo, can_redo));
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = FRAMED_BUTTON_GAP;
         let button = |ui: &mut egui::Ui, icon, enabled, tip, action| {
@@ -1061,8 +1218,8 @@ pub(crate) fn mask_action_row(
         ui.add_space(FRAMED_GROUP_GAP);
         // `invertAction` Ctrl+I (`_BaseMaskToolsWidget.py:649`); `COMMAND` is
         // Ctrl on Windows/Linux and Cmd on macOS, matching Qt's `Qt.CTRL`.
-        let invert_shortcut =
-            ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I));
+        let invert_shortcut = !blocked_by_modal(ui)
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I));
         button(
             ui,
             "mask-invert",
@@ -1093,6 +1250,42 @@ pub(crate) fn mask_action_row(
     out.get()
 }
 
+/// The action of a `QKeySequence.Undo` or `.Redo` key press (silx
+/// `undoAction` / `redoAction`, _BaseMaskToolsWidget.py:613-633), which an
+/// action fires only while enabled and a focused text field takes for its own
+/// history (`QWidgetLineControl::processKeyEvent`).
+fn history_shortcut(ui: &egui::Ui, can_undo: bool, can_redo: bool) -> Option<MaskAction> {
+    use egui::{Key, Modifiers};
+    if ui.ctx().egui_wants_keyboard_input() || blocked_by_modal(ui) {
+        return None;
+    }
+    // Qt matches whole sequences, so Ctrl+Shift+Z is only ever Redo: test it
+    // before Ctrl+Z, which egui also matches on it, and stop at the first hit.
+    let (modifiers, key, action) = [
+        (
+            Modifiers::COMMAND | Modifiers::SHIFT,
+            Key::Z,
+            MaskAction::Redo,
+        ),
+        (Modifiers::COMMAND, Key::Y, MaskAction::Redo),
+        (Modifiers::COMMAND, Key::Z, MaskAction::Undo),
+    ]
+    .into_iter()
+    .find(|&(modifiers, key, _)| {
+        ui.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(e, egui::Event::Key { key: k, pressed: true, modifiers: m, .. }
+                    if *k == key && m.matches_logically(modifiers))
+            })
+        })
+    })?;
+    let enabled = match action {
+        MaskAction::Undo => can_undo,
+        _ => can_redo,
+    };
+    (enabled && ui.input_mut(|i| i.consume_key(modifiers, key))).then_some(action)
+}
+
 impl MaskToolsWidget {
     /// Create a new MaskToolsWidget for an image of the given dimensions.
     pub fn new(width: u32, height: u32) -> Self {
@@ -1110,8 +1303,7 @@ impl MaskToolsWidget {
             level: 1,
             // silx transparencySlider default 8/10 = 0.8.
             alpha: 0.8,
-            // silx `_defaultColors` all True -> no per-level override yet.
-            overrides: vec![None; 256],
+            colors: MaskColors::new(),
             active_tool: MaskTool::None,
             pan_checked: true,
             pan_requested: false,
@@ -1120,11 +1312,7 @@ impl MaskToolsWidget {
             scale: (1.0, 1.0),
             // silx `maskStateGroup` defaults to the "Mask" radio (checkedId 1).
             mask_state: true,
-            // silx threshold group defaults: below-threshold action checked,
-            // min/max line edits initialised to 0.
-            threshold_mode: ThresholdMode::Below,
-            threshold_min: 0.0,
-            threshold_max: 0.0,
+            threshold: ThresholdState::default(),
             history,
             mask_handle: None,
             is_dirty: true, // Force initial upload
@@ -1133,6 +1321,7 @@ impl MaskToolsWidget {
             stroke_active: false,
             shape_draw: None,
             pending_h5: None,
+            message: None,
             multiple_masks: MultipleMasks::Exclusive,
             enabled: true,
             mask_file_dir: None,
@@ -1157,8 +1346,8 @@ impl MaskToolsWidget {
 
     /// Signal a completed load. silx `load` raises `RuntimeWarning` for a
     /// resized mask before `sigMaskLoaded.emit`, so a resize signals nothing.
-    fn finish_load(&self, path: &std::path::Path, resized: bool) {
-        if !resized {
+    fn finish_load(&self, path: &std::path::Path, resized: Option<MaskResize>) {
+        if resized.is_none() {
             self.push_event(MaskEvent::Loaded(path.to_path_buf()));
         }
     }
@@ -1428,59 +1617,35 @@ impl MaskToolsWidget {
         }
     }
 
-    /// Set the overlay color of one mask level, or of all levels.
-    ///
-    /// Mirrors silx `setMaskColors(rgb, level)`
-    /// (gui/plot/_BaseMaskToolsWidget.py:1026-1042): `level = None` sets the
-    /// override for every level (silx lines 1036-1037, `_overlayColors[:] = rgb`
-    /// with `_defaultColors[:] = False`); `level = Some(l)` sets only level `l`
-    /// (silx lines 1039-1040).
+    /// Set the overlay color of one mask level, or of all levels with `None`
+    /// (silx `setMaskColors`, _BaseMaskToolsWidget.py:1032-1048).
     pub fn set_mask_colors(&mut self, rgb: [u8; 3], level: Option<u8>) {
-        match level {
-            None => self.overrides.iter_mut().for_each(|c| *c = Some(rgb)),
-            Some(l) => self.overrides[l as usize] = Some(rgb),
-        }
+        self.colors.set(rgb, level);
         self.is_dirty = true;
     }
 
-    /// Reset one mask level's color override, or all of them, back to the base
-    /// overlay color.
-    ///
-    /// Mirrors silx `resetMaskColors(level=None)`
-    /// (gui/plot/_BaseMaskToolsWidget.py:1012-1023): `level = None` clears every
-    /// override (`_defaultColors[:] = True`); `level = Some(l)` clears only that
-    /// level (`_defaultColors[l] = True`). Either way the affected level(s) fall
-    /// back to [`color`](Self::color). Symmetric with
-    /// [`set_mask_colors`](Self::set_mask_colors)'s `Option<u8>` level.
-    pub fn reset_mask_colors(&mut self, level: Option<u8>) {
-        match level {
-            None => self.overrides.iter_mut().for_each(|c| *c = None),
-            Some(l) => self.overrides[l as usize] = None,
-        }
+    /// Put every mask level back on the base overlay [`color`](Self::color)
+    /// (silx `resetMaskColors`, which resets every level for any `level`
+    /// argument, _BaseMaskToolsWidget.py:1018-1030). The colors set before
+    /// stay listed by [`mask_colors`](Self::mask_colors).
+    pub fn reset_mask_colors(&mut self) {
+        self.colors.reset();
         self.is_dirty = true;
     }
 
-    /// The colors set by the user per mask level, as `[r, g, b]` in `0..=1`
-    /// with `[0, 0, 0]` for a level without one (silx `getMaskColors`, the
-    /// 256 x 3 `_overlayColors` array).
+    /// The colors given per mask level by
+    /// [`set_mask_colors`](Self::set_mask_colors), as `[r, g, b]` in `0..=1`
+    /// with `[0, 0, 0]` for a level never given one (silx `getMaskColors`,
+    /// the 256 x 3 `_overlayColors` array).
     pub fn mask_colors(&self) -> Vec<[f32; 3]> {
-        self.overrides
-            .iter()
-            .map(|c| c.map_or([0.0; 3], |rgb| rgb.map(|v| v as f32 / 255.0)))
-            .collect()
+        self.colors.colors()
     }
 
-    /// The effective overlay color of the current mask [`level`](Self::level).
-    ///
-    /// Mirrors silx `getCurrentMaskColor`
-    /// (gui/plot/_BaseMaskToolsWidget.py:973-982): the per-level override if
-    /// one has been set ([`set_mask_colors`](Self::set_mask_colors)), else the
-    /// base overlay [`color`](Self::color) (silx `_defaultOverlayColor`).
+    /// The overlay color of the current mask [`level`](Self::level): its own
+    /// color if one is set, else the base overlay [`color`](Self::color)
+    /// (silx `getCurrentMaskColor`, _BaseMaskToolsWidget.py:979-988).
     pub fn current_mask_color(&self) -> Color32 {
-        match self.overrides.get(self.level as usize).copied().flatten() {
-            Some([r, g, b]) => Color32::from_rgb(r, g, b),
-            None => self.color,
-        }
+        self.colors.color(self.level, self.color)
     }
 
     /// Apply the mask onto a `Plot2D`.
@@ -1500,35 +1665,7 @@ impl MaskToolsWidget {
             return;
         }
 
-        // sRGB byte -> silx float for the base overlay color (silx
-        // `_defaultOverlayColor`, RGB only; alpha is set by the LUT rule).
-        let srgba = self.color.to_srgba_unmultiplied();
-        let base_rgb = [
-            srgba[0] as f32 / 255.0,
-            srgba[1] as f32 / 255.0,
-            srgba[2] as f32 / 255.0,
-        ];
-        // Per-level overrides as silx-float RGB (silx `_overlayColors`).
-        let overrides_f32: Vec<Option<[f32; 3]>> = self
-            .overrides
-            .iter()
-            .map(|c| {
-                c.map(|rgb| {
-                    [
-                        rgb[0] as f32 / 255.0,
-                        rgb[1] as f32 / 255.0,
-                        rgb[2] as f32 / 255.0,
-                    ]
-                })
-            })
-            .collect();
-
-        let lut = crate::core::colormap::mask_overlay_lut(
-            base_rgb,
-            &overrides_f32,
-            self.level,
-            self.alpha,
-        );
+        let lut = self.colors.lut(self.color, self.level, self.alpha);
         let rgba = mask_overlay_rgba(&self.mask, &lut);
 
         if let Some(handle) = self.mask_handle {
@@ -1580,67 +1717,21 @@ impl MaskToolsWidget {
         plot.update_image_spec(handle, spec)
     }
 
-    /// The "Threshold" group box (silx `_initThresholdGroupBox`): Below /
-    /// Between / Above buttons, the Min / Max fields the mode uses, the apply
-    /// button, and "Set min-max from colormap". `pixels` are the active
-    /// image's values, `applicable` whether they match the mask size.
+    /// [`threshold_group`] over the active image's `pixels` and its
+    /// `colormap`, if the active item is a colormapped image; `applicable`
+    /// whether the pixels match the mask size.
     pub(crate) fn show_threshold_group(
         &mut self,
         panel: &mut MaskPanel<'_>,
         pixels: &[f64],
         applicable: bool,
-        colormap_range: (f64, f64),
+        colormap: Option<&Colormap>,
     ) {
-        panel.group_box("Threshold", |ui| {
-            if threshold_mode_row(ui, &mut self.threshold_mode) {
-                self.threshold_min = colormap_range.0;
-                self.threshold_max = colormap_range.1;
-            }
-            let mode = self.threshold_mode;
-            let line_edit_height = crate::widget::form::body_line_edit_height(ui);
-            let min_id = ui.make_persistent_id("threshold_min");
-            let max_id = ui.make_persistent_id("threshold_max");
-            if mode.shows_min() {
-                form_row(ui, line_edit_height, |ui| {
-                    form_caption(ui, "Min:");
-                    let value = self.threshold_min;
-                    if let Some(v) =
-                        float_edit(ui, min_id, value, LineEditSpec::FLOAT_EDIT, Field::LineEdit).1
-                    {
-                        self.threshold_min = v;
-                    }
-                });
-            }
-            if mode.shows_max() {
-                form_row(ui, line_edit_height, |ui| {
-                    form_caption(ui, "Max:");
-                    let value = self.threshold_max;
-                    if let Some(v) =
-                        float_edit(ui, max_id, value, LineEditSpec::FLOAT_EDIT, Field::LineEdit).1
-                    {
-                        self.threshold_max = v;
-                    }
-                });
-            }
-            if column_push_button(ui, mode.apply_label(), applicable, mode.tooltip()) {
-                // silx `_maskBtnClicked` reads the fields the mode uses by
-                // `value()`, unless one is empty (_BaseMaskToolsWidget.py:1210-1231).
-                let ctx = ui.ctx();
-                let filled = |id, v| !float_field_text(ctx, id, v).is_empty();
-                if (!mode.shows_min() || filled(min_id, self.threshold_min))
-                    && (!mode.shows_max() || filled(max_id, self.threshold_max))
-                {
-                    if mode.shows_min() {
-                        self.threshold_min = float_field_value(ctx, min_id, self.threshold_min);
-                    }
-                    if mode.shows_max() {
-                        self.threshold_max = float_field_value(ctx, max_id, self.threshold_max);
-                    }
-                    self.update_threshold(pixels, mode, self.threshold_min, self.threshold_max);
-                    self.commit();
-                }
-            }
-        });
+        let item = colormap.map(|c| (c, pixels));
+        if let Some(threshold) = threshold_group(panel, &mut self.threshold, applicable, item) {
+            self.update_threshold(pixels, threshold);
+            self.commit();
+        }
     }
 
     /// Show the mask panel in its own Qt layout: the Mask and Draw tools group
@@ -1660,7 +1751,7 @@ impl MaskToolsWidget {
         // silx single-key actions (`_BaseMaskToolsWidget.py:664,754,767`):
         // P pencil, S polygon, Delete clear. Rectangle/ellipse share `R` in silx,
         // which Qt treats as ambiguous and never fires, so `R` is not bound.
-        if !panel.ctx().egui_wants_keyboard_input() {
+        if !panel.ctx().egui_wants_keyboard_input() && !blocked_by_modal(panel.0) {
             let (p, s, del) = panel.ctx().input_mut(|i| {
                 let n = egui::Modifiers::NONE;
                 (
@@ -1709,30 +1800,23 @@ impl MaskToolsWidget {
             }
         });
 
-        // The HDF5 "Select a 2D dataset" modal, when a load/save is pending.
+        // The HDF5 "Select a 2D dataset" modal or overwrite question, when a
+        // load/save is pending.
         self.show_h5_picker(panel.ctx());
+        show_mask_message(panel.ctx(), &mut self.message);
     }
 
     /// The silx "Mask" group's action row: load, save, undo, redo, invert,
     /// clear, clear all.
     fn show_mask_actions(&mut self, ui: &mut egui::Ui) {
-        // Load.../Save... file actions (silx `loadAction`/`saveAction`,
-        // _BaseMaskToolsWidget.py:631-643). The native rfd picker resolves
-        // the file; for HDF5 the dataset choice then runs through the modal
-        // below. Errors from the native shims are swallowed like silx's
-        // QMessageBox warnings (no in-app caller to surface them to here).
         match mask_action_row(
             ui,
             self.can_undo(),
             self.can_redo(),
             self.multiple_masks == MultipleMasks::Exclusive,
         ) {
-            Some(MaskAction::Load) => {
-                let _ = self.load_mask_dialog();
-            }
-            Some(MaskAction::Save) => {
-                let _ = self.save_mask_dialog();
-            }
+            Some(MaskAction::Load) => self.load_mask_dialog(),
+            Some(MaskAction::Save) => self.save_mask_dialog(),
             Some(MaskAction::Undo) => {
                 self.undo();
             }
@@ -2265,18 +2349,14 @@ impl MaskToolsWidget {
         self.update_stencil(level, &stencil, mask);
     }
 
-    /// Apply a threshold mask at the current level over `data` for the given
-    /// `mode`.
-    ///
-    /// Mirrors silx `_maskBtnClicked`: `Below` uses `min`, `Above` uses `max`,
-    /// `Between` uses both bounds.
-    pub fn update_threshold(&mut self, data: &[f64], mode: ThresholdMode, min: f64, max: f64) {
-        match mode {
-            ThresholdMode::Below => self.update_below_threshold(self.level, data, min, true),
-            ThresholdMode::Between => {
+    /// Mask `data` by `threshold` at the current level (silx `_maskBtnClicked`).
+    pub fn update_threshold(&mut self, data: &[f64], threshold: Threshold) {
+        match threshold {
+            Threshold::Below(min) => self.update_below_threshold(self.level, data, min, true),
+            Threshold::Between(min, max) => {
                 self.update_between_thresholds(self.level, data, min, max, true)
             }
-            ThresholdMode::Above => self.update_above_threshold(self.level, data, max, true),
+            Threshold::Above(max) => self.update_above_threshold(self.level, data, max, true),
         }
     }
 
@@ -2321,10 +2401,10 @@ impl MaskToolsWidget {
     /// (lines 350-368): if the loaded shape matches the current image it is
     /// used as-is, otherwise it is cropped/padded into a zero buffer of the
     /// current shape (`resizedMask[:h, :w] = mask[:h, :w]`). The mask is
-    /// committed to the undo history. Returns `Ok(true)` when the loaded
-    /// shape differed from the current image (silx raises `RuntimeWarning`),
-    /// `Ok(false)` when it matched.
-    pub fn read_npy(&mut self, r: impl Read) -> io::Result<bool> {
+    /// committed to the undo history. Returns the [`MaskResize`] when the
+    /// loaded shape differed from the current image (silx raises
+    /// `RuntimeWarning`).
+    pub fn read_npy(&mut self, r: impl Read) -> io::Result<Option<MaskResize>> {
         let (height, width, data) = read_npy_u8(r)?;
         Ok(self.apply_loaded_mask(height, width, data))
     }
@@ -2335,12 +2415,12 @@ impl MaskToolsWidget {
     ///
     /// Shared by every file-format loader ([`read_npy`](Self::read_npy),
     /// [`read_edf`](Self::read_edf), [`read_tiff`](Self::read_tiff)). Returns
-    /// `true` when the loaded shape differed from the current image (silx raises
-    /// `RuntimeWarning`).
-    fn apply_loaded_mask(&mut self, height: u32, width: u32, data: Vec<u8>) -> bool {
-        let resized = height != self.height || width != self.width;
-        self.set_selection_mask(Some(&data), height, width);
-        resized
+    /// the [`MaskResize`] when the loaded shape differed from the current image
+    /// (silx raises `RuntimeWarning`).
+    fn apply_loaded_mask(&mut self, height: u32, width: u32, data: Vec<u8>) -> Option<MaskResize> {
+        let to = self.set_selection_mask(Some(&data), height, width)?;
+        let from = (height, width);
+        (to != from).then_some(MaskResize { from, to })
     }
 
     /// Store `data` (`height` x `width`) as the mask, cropping or padding it
@@ -2383,10 +2463,10 @@ impl MaskToolsWidget {
     /// Read a 2D `uint8` EDF mask and apply it, cropping or padding to the
     /// current image geometry (silx `MaskToolsWidget.load`, EDF branch).
     ///
-    /// Returns `Ok(true)` when the loaded shape differed from the current image
-    /// (a resize occurred), `Ok(false)` when it matched. Decoded by the
+    /// Returns the [`MaskResize`] when the loaded shape differed from the
+    /// current image. Decoded by the
     /// single-owner codec [`crate::render::save::decode_mask_edf`].
-    pub fn read_edf(&mut self, mut r: impl Read) -> io::Result<bool> {
+    pub fn read_edf(&mut self, mut r: impl Read) -> io::Result<Option<MaskResize>> {
         let mut bytes = Vec::new();
         r.read_to_end(&mut bytes)?;
         let (height, width, data) = crate::render::save::decode_mask_edf(&bytes)?;
@@ -2406,10 +2486,10 @@ impl MaskToolsWidget {
     /// Read a 2D `uint8` TIFF mask and apply it, cropping or padding to the
     /// current image geometry (silx `MaskToolsWidget.load`, TIFF branch).
     ///
-    /// Returns `Ok(true)` when the loaded shape differed from the current image
-    /// (a resize occurred), `Ok(false)` when it matched. Decoded by the
+    /// Returns the [`MaskResize`] when the loaded shape differed from the
+    /// current image. Decoded by the
     /// single-owner codec [`crate::render::save::decode_mask_tiff`].
-    pub fn read_tiff(&mut self, mut r: impl Read) -> io::Result<bool> {
+    pub fn read_tiff(&mut self, mut r: impl Read) -> io::Result<Option<MaskResize>> {
         let mut bytes = Vec::new();
         r.read_to_end(&mut bytes)?;
         let (height, width, data) = crate::render::save::decode_mask_tiff(&bytes)?;
@@ -2434,11 +2514,11 @@ impl MaskToolsWidget {
     /// Read a fit2d `.msk` mask and apply it, cropping or padding to the current
     /// image geometry (silx `MaskToolsWidget.load`, msk branch via fabio).
     ///
-    /// The loaded mask is binary (`1` where masked). Returns `Ok(true)` when the
-    /// loaded shape differed from the current image (a resize occurred), `Ok(false)`
-    /// when it matched. Decoded by the single-owner codec
+    /// The loaded mask is binary (`1` where masked). Returns the [`MaskResize`]
+    /// when the loaded shape differed from the current image. Decoded by the
+    /// single-owner codec
     /// [`crate::render::save::decode_mask_msk`].
-    pub fn read_msk(&mut self, mut r: impl Read) -> io::Result<bool> {
+    pub fn read_msk(&mut self, mut r: impl Read) -> io::Result<Option<MaskResize>> {
         let mut bytes = Vec::new();
         r.read_to_end(&mut bytes)?;
         let (height, width, data) = crate::render::save::decode_mask_msk(&bytes)?;
@@ -2450,19 +2530,22 @@ impl MaskToolsWidget {
     /// File wrapper over [`write_npy`](Self::write_npy); see it for the format.
     pub fn save_npy(&self, path: impl AsRef<std::path::Path>) -> io::Result<()> {
         let path = path.as_ref();
-        let file = std::fs::File::create(path)?;
+        let file = std::fs::File::create(path).map_err(unwritable)?;
         let mut writer = io::BufWriter::new(file);
-        self.write_npy(&mut writer)?;
-        writer.flush()?;
+        self.write_npy(&mut writer).map_err(unwritable)?;
+        writer.flush().map_err(unwritable)?;
         self.push_event(MaskEvent::Saved(path.to_path_buf()));
         Ok(())
     }
 
     /// Load a mask from a `.npy` file, cropping/padding to the current image.
     ///
-    /// File wrapper over [`read_npy`](Self::read_npy); returns `Ok(true)` when
-    /// the loaded shape differed from the current image (resize occurred).
-    pub fn load_npy(&mut self, path: impl AsRef<std::path::Path>) -> io::Result<bool> {
+    /// File wrapper over [`read_npy`](Self::read_npy); returns the
+    /// [`MaskResize`] when the loaded shape differed from the current image.
+    pub fn load_npy(
+        &mut self,
+        path: impl AsRef<std::path::Path>,
+    ) -> io::Result<Option<MaskResize>> {
         let path = path.as_ref();
         let file = std::fs::File::open(path)?;
         let reader = io::BufReader::new(file);
@@ -2486,10 +2569,10 @@ impl MaskToolsWidget {
     /// `MaskToolsWidget.load(filename)`, npy branch).
     ///
     /// Takes a plain `&str` path entered in-app rather than opening a native
-    /// file dialog. Returns `Ok(true)` when the loaded shape differed from the
-    /// current image (a resize occurred). The bytes are decoded by the
+    /// file dialog. Returns the [`MaskResize`] when the loaded shape differed
+    /// from the current image. The bytes are decoded by the
     /// single-owner codec [`crate::render::save::decode_mask_npy`].
-    pub fn load_mask_npy(&mut self, path: &str) -> io::Result<bool> {
+    pub fn load_mask_npy(&mut self, path: &str) -> io::Result<Option<MaskResize>> {
         self.load_npy(path)
     }
 
@@ -2508,9 +2591,12 @@ impl MaskToolsWidget {
 
     /// Load a mask from an `.edf` file, cropping/padding to the current image.
     ///
-    /// File wrapper over [`read_edf`](Self::read_edf); returns `Ok(true)` when
-    /// the loaded shape differed from the current image (resize occurred).
-    pub fn load_edf(&mut self, path: impl AsRef<std::path::Path>) -> io::Result<bool> {
+    /// File wrapper over [`read_edf`](Self::read_edf); returns the
+    /// [`MaskResize`] when the loaded shape differed from the current image.
+    pub fn load_edf(
+        &mut self,
+        path: impl AsRef<std::path::Path>,
+    ) -> io::Result<Option<MaskResize>> {
         let path = path.as_ref();
         let file = std::fs::File::open(path)?;
         let reader = io::BufReader::new(file);
@@ -2534,10 +2620,10 @@ impl MaskToolsWidget {
     /// `MaskToolsWidget.load(filename)`, EDF branch).
     ///
     /// Takes a plain `&str` path entered in-app rather than opening a native
-    /// file dialog. Returns `Ok(true)` when the loaded shape differed from the
-    /// current image. The bytes are decoded by the single-owner codec
+    /// file dialog. Returns the [`MaskResize`] when the loaded shape differed
+    /// from the current image. The bytes are decoded by the single-owner codec
     /// [`crate::render::save::decode_mask_edf`].
-    pub fn load_mask_edf(&mut self, path: &str) -> io::Result<bool> {
+    pub fn load_mask_edf(&mut self, path: &str) -> io::Result<Option<MaskResize>> {
         self.load_edf(path)
     }
 
@@ -2557,9 +2643,12 @@ impl MaskToolsWidget {
     /// Load a mask from a `.tif`/`.tiff` file, cropping/padding to the current
     /// image.
     ///
-    /// File wrapper over [`read_tiff`](Self::read_tiff); returns `Ok(true)` when
-    /// the loaded shape differed from the current image (resize occurred).
-    pub fn load_tiff(&mut self, path: impl AsRef<std::path::Path>) -> io::Result<bool> {
+    /// File wrapper over [`read_tiff`](Self::read_tiff); returns the
+    /// [`MaskResize`] when the loaded shape differed from the current image.
+    pub fn load_tiff(
+        &mut self,
+        path: impl AsRef<std::path::Path>,
+    ) -> io::Result<Option<MaskResize>> {
         let path = path.as_ref();
         let file = std::fs::File::open(path)?;
         let reader = io::BufReader::new(file);
@@ -2583,10 +2672,10 @@ impl MaskToolsWidget {
     /// branch).
     ///
     /// Takes a plain `&str` path entered in-app rather than opening a native
-    /// file dialog. Returns `Ok(true)` when the loaded shape differed from the
-    /// current image. The bytes are decoded by the single-owner codec
+    /// file dialog. Returns the [`MaskResize`] when the loaded shape differed
+    /// from the current image. The bytes are decoded by the single-owner codec
     /// [`crate::render::save::decode_mask_tiff`].
-    pub fn load_mask_tiff(&mut self, path: &str) -> io::Result<bool> {
+    pub fn load_mask_tiff(&mut self, path: &str) -> io::Result<Option<MaskResize>> {
         self.load_tiff(path)
     }
 
@@ -2596,19 +2685,22 @@ impl MaskToolsWidget {
     /// format.
     pub fn save_msk(&self, path: impl AsRef<std::path::Path>) -> io::Result<()> {
         let path = path.as_ref();
-        let file = std::fs::File::create(path)?;
+        let file = std::fs::File::create(path).map_err(unwritable)?;
         let mut writer = io::BufWriter::new(file);
-        self.write_msk(&mut writer)?;
-        writer.flush()?;
+        self.write_msk(&mut writer).map_err(unwritable)?;
+        writer.flush().map_err(unwritable)?;
         self.push_event(MaskEvent::Saved(path.to_path_buf()));
         Ok(())
     }
 
     /// Load a mask from a fit2d `.msk` file, cropping/padding to the current image.
     ///
-    /// File wrapper over [`read_msk`](Self::read_msk); returns `Ok(true)` when the
-    /// loaded shape differed from the current image (resize occurred).
-    pub fn load_msk(&mut self, path: impl AsRef<std::path::Path>) -> io::Result<bool> {
+    /// File wrapper over [`read_msk`](Self::read_msk); returns the
+    /// [`MaskResize`] when the loaded shape differed from the current image.
+    pub fn load_msk(
+        &mut self,
+        path: impl AsRef<std::path::Path>,
+    ) -> io::Result<Option<MaskResize>> {
         let path = path.as_ref();
         let file = std::fs::File::open(path)?;
         let reader = io::BufReader::new(file);
@@ -2628,7 +2720,7 @@ impl MaskToolsWidget {
     /// cropping or padding to the current image geometry (silx
     /// `MaskToolsWidget.load`, msk branch). Thin shim over
     /// [`load_msk`](Self::load_msk).
-    pub fn load_mask_msk(&mut self, path: &str) -> io::Result<bool> {
+    pub fn load_mask_msk(&mut self, path: &str) -> io::Result<Option<MaskResize>> {
         self.load_msk(path)
     }
 
@@ -2658,9 +2750,9 @@ impl MaskToolsWidget {
     /// When the file holds several 2D datasets, the first by sorted path is used;
     /// enumerate with [`mask_datasets`](Self::mask_datasets) and call
     /// [`load_h5_dataset`](Self::load_h5_dataset) to choose explicitly. Returns
-    /// `Ok(true)` when the loaded shape differed from the current image (resize
-    /// occurred). Backed by the pure-Rust `rust-hdf5` crate.
-    pub fn load_h5(&mut self, path: impl AsRef<std::path::Path>) -> io::Result<bool> {
+    /// the [`MaskResize`] when the loaded shape differed from the current
+    /// image. Backed by the pure-Rust `rust-hdf5` crate.
+    pub fn load_h5(&mut self, path: impl AsRef<std::path::Path>) -> io::Result<Option<MaskResize>> {
         let (height, width, data) = crate::render::save::read_mask_hdf5_auto(path.as_ref())?;
         let resized = self.apply_loaded_mask(height, width, data);
         self.finish_load(path.as_ref(), resized);
@@ -2672,12 +2764,13 @@ impl MaskToolsWidget {
     ///
     /// The explicit-selection counterpart of [`load_h5`](Self::load_h5); pair with
     /// [`mask_datasets`](Self::mask_datasets) to present the available datasets.
-    /// Returns `Ok(true)` when the loaded shape differed from the current image.
+    /// Returns the [`MaskResize`] when the loaded shape differed from the
+    /// current image.
     pub fn load_h5_dataset(
         &mut self,
         path: impl AsRef<std::path::Path>,
         data_path: &str,
-    ) -> io::Result<bool> {
+    ) -> io::Result<Option<MaskResize>> {
         let (height, width, data) = crate::render::save::read_mask_hdf5(path.as_ref(), data_path)?;
         let resized = self.apply_loaded_mask(height, width, data);
         self.finish_load(path.as_ref(), resized);
@@ -2722,7 +2815,7 @@ impl MaskToolsWidget {
     /// directly to open the picker for a known file.
     pub fn begin_h5_load(&mut self, path: std::path::PathBuf) -> io::Result<()> {
         let datasets = crate::render::save::list_mask_datasets_hdf5(&path)?;
-        self.pending_h5 = Some(H5DatasetPicker::for_load(path, datasets));
+        self.pending_h5 = Some(H5Pending::Pick(H5DatasetPicker::for_load(path, datasets)));
         Ok(())
     }
 
@@ -2743,49 +2836,136 @@ impl MaskToolsWidget {
         } else {
             Vec::new()
         };
-        self.pending_h5 = Some(H5DatasetPicker::for_save(path, datasets));
+        self.pending_h5 = Some(H5Pending::Pick(H5DatasetPicker::for_save(path, datasets)));
         Ok(())
     }
 
-    /// Apply a confirmed HDF5 dataset pick: load from / save to the resolved
-    /// dataset path (the modal's OK action; also the testable seam).
-    ///
-    /// Returns `Ok(Some(resized))` for a load (whether the loaded shape differed
-    /// from the image), `Ok(None)` for a save. An unselectable picker
-    /// ([`resolved_path`](H5DatasetPicker::resolved_path) `None`) is a no-op
-    /// returning `Ok(None)`.
-    pub(crate) fn apply_h5_pick(&mut self, picker: &H5DatasetPicker) -> io::Result<Option<bool>> {
+    /// Apply a confirmed HDF5 dataset pick (the modal's OK action): load from
+    /// or save to the resolved dataset path and raise the outcome's box, as
+    /// silx `_loadMask` / `_saveMask` do once `_selectDataset` returns. An
+    /// unselectable picker ([`resolved_path`](H5DatasetPicker::resolved_path)
+    /// `None`) is a no-op.
+    pub(crate) fn apply_h5_pick(&mut self, picker: &H5DatasetPicker) {
         let Some(data_path) = picker.resolved_path() else {
-            return Ok(None);
+            return;
         };
         match picker.mode {
-            H5PickerMode::Load => Ok(Some(self.load_h5_dataset(&picker.path, &data_path)?)),
-            H5PickerMode::Save => {
-                self.save_h5_dataset(&picker.path, &data_path)?;
-                Ok(None)
+            H5PickerMode::Load => {
+                let loaded = self.load_h5_dataset(&picker.path, &data_path);
+                self.report_load(loaded);
             }
+            H5PickerMode::Save => match h5_dataset_exists(&picker.path, &data_path) {
+                Ok(true) => {
+                    self.pending_h5 = Some(H5Pending::ConfirmOverwrite {
+                        path: picker.path.clone(),
+                        data_path,
+                        modal: Modal::open(),
+                    });
+                }
+                Ok(false) => {
+                    let saved = self.save_h5_dataset(&picker.path, &data_path);
+                    self.report_save(&picker.path, saved);
+                }
+                Err(e) => self.report_save(&picker.path, Err(e)),
+            },
         }
     }
 
-    /// Render the HDF5 "Select a 2D dataset" modal when a pick is pending (silx
-    /// `DatasetDialog`); a no-op otherwise.
-    ///
-    /// Load lists the existing datasets to choose; save adds a name field
-    /// (default `mask`) with the existing datasets as overwrite shortcuts. OK
-    /// applies the pick via [`apply_h5_pick`](Self::apply_h5_pick) (errors stay
-    /// inline so the modal can be retried); Cancel drops it. UI shim — the
-    /// choice logic and `apply_h5_pick` are headlessly tested.
-    fn show_h5_picker(&mut self, ctx: &egui::Context) {
-        let Some(mut picker) = self.pending_h5.take() else {
-            return;
-        };
-        // None = still open, Some(true) = OK, Some(false) = Cancel.
-        let mut action: Option<bool> = None;
-        egui::Window::new("Select a 2D dataset")
+    /// silx `_saveToHdf5`'s `QMessageBox.question` (MaskToolsWidget.py:
+    /// 158-168): Yes replaces the dataset; No, Escape or the close button
+    /// saves nothing and raises no box.
+    fn show_confirm_overwrite(
+        &mut self,
+        ctx: &egui::Context,
+        path: std::path::PathBuf,
+        data_path: String,
+        modal: Modal,
+    ) {
+        let mut open = true;
+        let mut answer = None;
+        let window = egui::Window::new("Confirm overwrite")
+            .id(egui::Id::new("mask_confirm_overwrite"))
+            .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
+                crate::widget::palette::qwidget_defaults(ui);
+                // No is the box's one NoRole button, which Escape presses.
+                if crate::widget::print_dialog::escape_rejects(ui) {
+                    answer = Some(false);
+                }
+                ui.label("Do you want to overwrite an existing dataset?");
+                ui.horizontal(|ui| {
+                    if ui.button("Yes").clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button("No").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        if let Some(window) = window {
+            exec_message_box(ctx, modal.id(), &window.response);
+        }
+        match answer {
+            Some(true) => {
+                let saved = self.save_h5_dataset(&path, &data_path);
+                self.report_save(&path, saved);
+            }
+            Some(false) => {}
+            None if open => {
+                self.pending_h5 = Some(H5Pending::ConfirmOverwrite {
+                    path,
+                    data_path,
+                    modal,
+                })
+            }
+            None => {}
+        }
+    }
+
+    /// silx `_loadMask`'s boxes for the outcome of `load`: the Warning for a
+    /// resize, the Critical for a failure.
+    fn report_load(&mut self, loaded: io::Result<Option<MaskResize>>) {
+        self.message = match loaded {
+            Ok(resize) => resize.map(MaskMessage::resized),
+            Err(e) => Some(MaskMessage::load_failed(&strerror(&e))),
+        };
+    }
+
+    /// silx `_saveMask`'s Critical box for a failed `save`.
+    fn report_save(&mut self, path: &std::path::Path, saved: io::Result<()>) {
+        self.message = saved.err().map(|e| MaskMessage::save_failed(path, &e));
+    }
+
+    /// Render the HDF5 "Select a 2D dataset" modal when a pick is pending (silx
+    /// `DatasetDialog`), or the overwrite question after it; a no-op otherwise.
+    ///
+    /// Load lists the existing datasets to choose; save adds a name field
+    /// (default `mask`) with the existing datasets as overwrite shortcuts. OK
+    /// closes it and applies the pick via [`apply_h5_pick`](Self::apply_h5_pick);
+    /// Cancel closes it, which fails a load as silx `load` does.
+    fn show_h5_picker(&mut self, ctx: &egui::Context) {
+        let mut picker = match self.pending_h5.take() {
+            Some(H5Pending::Pick(picker)) => picker,
+            Some(H5Pending::ConfirmOverwrite {
+                path,
+                data_path,
+                modal,
+            }) => {
+                return self.show_confirm_overwrite(ctx, path, data_path, modal);
+            }
+            None => return,
+        };
+        // None = still open, Some(true) = OK, Some(false) = Cancel.
+        let mut action: Option<bool> = None;
+        let window = egui::Window::new("Select a 2D dataset")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                crate::widget::palette::qwidget_defaults(ui);
                 ui.label(match picker.mode {
                     H5PickerMode::Load => "Select a dataset",
                     H5PickerMode::Save => "Select a dataset or type a new dataset name",
@@ -2807,9 +2987,6 @@ impl MaskToolsWidget {
                         ui.text_edit_singleline(&mut picker.name);
                     });
                 }
-                if let Some(err) = &picker.error {
-                    ui.colored_label(egui::Color32::RED, err);
-                }
                 ui.separator();
                 ui.horizontal(|ui| {
                     let can_ok = picker.resolved_path().is_some();
@@ -2821,19 +2998,22 @@ impl MaskToolsWidget {
                     }
                 });
             });
+        if let Some(window) = window {
+            // silx `_selectDataset`'s `dialog.exec()` (MaskToolsWidget.py:76).
+            exec_message_box(ctx, picker.modal.id(), &window.response);
+        }
         match action {
-            // OK: apply; on error keep the modal open with the message shown.
-            Some(true) => match self.apply_h5_pick(&picker) {
-                Ok(_) => {}
-                Err(e) => {
-                    picker.error = Some(e.to_string());
-                    self.pending_h5 = Some(picker);
-                }
-            },
-            // Cancel: drop the pending pick.
+            Some(true) => self.apply_h5_pick(&picker),
+            // silx `load` raises when `_loadFromHdf5` returns None
+            // (MaskToolsWidget.py:618-620); `_saveToHdf5` returns quietly.
+            Some(false) if picker.mode == H5PickerMode::Load => {
+                self.message = Some(MaskMessage::load_failed(
+                    "Could not load mask from HDF5 dataset",
+                ));
+            }
             Some(false) => {}
             // Still open: keep the (possibly edited) picker for the next frame.
-            None => self.pending_h5 = Some(picker),
+            None => self.pending_h5 = Some(H5Pending::Pick(picker)),
         }
     }
 
@@ -2852,7 +3032,7 @@ impl MaskToolsWidget {
     ///
     /// Takes a plain `&str` path entered in-app rather than opening a native file
     /// dialog. Thin shim over [`load_h5`](Self::load_h5).
-    pub fn load_mask_h5(&mut self, path: &str) -> io::Result<bool> {
+    pub fn load_mask_h5(&mut self, path: &str) -> io::Result<Option<MaskResize>> {
         self.load_h5(path)
     }
 
@@ -2871,69 +3051,102 @@ impl MaskToolsWidget {
         }
     }
 
-    /// Open a native save-file dialog (silx `MaskToolsWidget._saveMask`) and
-    /// write the current mask to the chosen path, dispatching to the `.npy`,
-    /// `.edf`, `.tif`/`.tiff`, `.h5` (HDF5), or `.msk` (fit2d) codec by file
-    /// extension. An extensionless path defaults to `.npy` (silx's default kind);
-    /// an unsupported extension is rejected
-    /// (faithful to silx `save` raising on an unknown kind). Returns `Ok(true)`
-    /// when a file was written, `Ok(false)` on cancel or when an HDF5 dataset
-    /// choice is pending (the modal completes the write later). The picker is a
-    /// native shim; the codecs and the extension dispatch
-    /// (`resolve_mask_save_format`) are unit-tested.
-    pub fn save_mask_dialog(&mut self) -> io::Result<bool> {
-        let Some(path) = self.mask_dialog(&mask_save_filters()).save_file() else {
-            return Ok(false);
-        };
-        self.remember_dir(&path);
-        match resolve_mask_save_format(&path)? {
-            MaskFileFormat::Npy => self.save_npy(&path)?,
-            MaskFileFormat::Edf => self.save_edf(&path)?,
-            MaskFileFormat::Tiff => self.save_tiff(&path)?,
-            // HDF5 defers to the "Select a 2D dataset" modal (silx
-            // `_selectDataset(SaveMode)`); the write runs on confirm.
-            MaskFileFormat::H5 => {
-                self.begin_h5_save(path)?;
-                return Ok(false);
-            }
-            MaskFileFormat::Msk => self.save_msk(&path)?,
+    /// Open the native Save dialog (silx `MaskToolsWidget._saveMask`) and
+    /// save to the chosen path with [`save_mask_file`](Self::save_mask_file).
+    pub fn save_mask_dialog(&mut self) {
+        if let Some(path) = self.mask_dialog(&mask_save_filters()).save_file() {
+            self.save_mask_file(path);
         }
-        Ok(true)
     }
 
-    /// Open a native open-file dialog (silx `MaskToolsWidget._loadMask`) and load
-    /// a mask from the chosen path, dispatching by extension
-    /// (`.npy`/`.edf`/`.tif`/`.tiff`/`.h5`/`.msk`) and cropping/padding to the
-    /// current image.
-    /// Returns `Ok(Some(resized))` — where `resized` is `true` when the loaded
-    /// shape differed from the current image — `Ok(None)` on cancel or when an
-    /// HDF5 dataset choice is pending (the modal completes the read later). An
-    /// unknown extension is rejected (faithful to silx `load` raising on an
-    /// unknown extension). Native shim; the codecs and the extension dispatch
-    /// (`resolve_mask_load_format`) are unit-tested.
-    pub fn load_mask_dialog(&mut self) -> io::Result<Option<bool>> {
-        let Some(path) = self.mask_dialog(&mask_load_filters()).pick_file() else {
-            return Ok(None);
-        };
+    /// silx `_saveMask` once its dialog returns `chosen`: name the file by
+    /// [`save_name`], replace an existing file unless HDF5 appends to it,
+    /// write the mask in that filter's format (HDF5 defers to the "Select a
+    /// 2D dataset" modal) and raise the Critical box for a failure.
+    pub(crate) fn save_mask_file(&mut self, chosen: std::path::PathBuf) {
+        let (path, kind) = save_name(chosen, &mask_save_filters());
+        if !HDF5_EXTENSIONS.contains(&kind)
+            && let Err(message) = remove_existing(&path)
+        {
+            self.message = Some(message);
+            return;
+        }
         self.remember_dir(&path);
-        let resized = match resolve_mask_load_format(&path)? {
-            MaskFileFormat::Npy => self.load_npy(&path)?,
-            MaskFileFormat::Edf => self.load_edf(&path)?,
-            MaskFileFormat::Tiff => self.load_tiff(&path)?,
-            // HDF5 defers to the "Select a 2D dataset" modal (silx
-            // `_selectDataset(LoadMode)`); the read runs on confirm.
-            MaskFileFormat::H5 => {
-                self.begin_h5_load(path)?;
-                return Ok(None);
-            }
-            MaskFileFormat::Msk => self.load_msk(&path)?,
+        // silx `save`'s ValueError (MaskToolsWidget.py:139-140).
+        let format = mask_format_for_ext(kind).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Format '{kind}' is not supported"),
+            )
+        });
+        let saved = match format {
+            Ok(MaskFileFormat::Npy) => self.save_npy(&path),
+            Ok(MaskFileFormat::Edf) => self.save_edf(&path),
+            Ok(MaskFileFormat::Tiff) => self.save_tiff(&path),
+            Ok(MaskFileFormat::Msk) => self.save_msk(&path),
+            // The write runs when the modal is confirmed (silx
+            // `_selectDataset(SaveMode)`).
+            Ok(MaskFileFormat::H5) => self.begin_h5_save(path.clone()),
+            Err(e) => Err(e),
         };
-        Ok(Some(resized))
+        self.report_save(&path, saved);
+    }
+
+    /// Open the native Load dialog (silx `MaskToolsWidget._loadMask`) and
+    /// load the chosen file with [`load_mask_file`](Self::load_mask_file).
+    pub fn load_mask_dialog(&mut self) {
+        if let Some(path) = self.mask_dialog(&mask_load_filters()).pick_file() {
+            self.load_mask_file(path);
+        }
+    }
+
+    /// silx `_loadMask` once its dialog returns `path`: load the file by
+    /// extension (HDF5 through the "Select a 2D dataset" modal), cropping or
+    /// padding it to the image, and raise the Warning box for a resize or the
+    /// Critical box for a failure, an unsupported extension included.
+    pub(crate) fn load_mask_file(&mut self, path: std::path::PathBuf) {
+        self.remember_dir(&path);
+        let loaded = match resolve_mask_load_format(&path) {
+            Ok(MaskFileFormat::Npy) => self.load_npy(&path),
+            Ok(MaskFileFormat::Edf) => self.load_edf(&path),
+            Ok(MaskFileFormat::Tiff) => self.load_tiff(&path),
+            Ok(MaskFileFormat::Msk) => self.load_msk(&path),
+            // The read runs when the modal is confirmed (silx
+            // `_selectDataset(LoadMode)`).
+            Ok(MaskFileFormat::H5) => self.begin_h5_load(path).map(|()| None),
+            Err(e) => Err(e),
+        };
+        self.report_load(loaded);
     }
 }
 
 /// A file-dialog filter: its caption and the extensions it lists.
-type MaskFilter = (&'static str, Vec<&'static str>);
+pub(crate) type MaskFilter = (&'static str, Vec<&'static str>);
+
+/// silx `_saveMask`'s file name and save kind for the name `chosen` in a Save
+/// dialog with `filters`: the selected filter is the one whose extension the
+/// name ends with, else the first, the dialog's default (rfd does not report
+/// the filter picked); its first extension is appended unless the name ends
+/// with one of its own, in any case (MaskToolsWidget.py:740-757,
+/// ScatterMaskToolsWidget.py:486-491).
+pub(crate) fn save_name(
+    chosen: std::path::PathBuf,
+    filters: &[MaskFilter],
+) -> (std::path::PathBuf, &'static str) {
+    let name = chosen.as_os_str().to_string_lossy().to_lowercase();
+    let own = filters
+        .iter()
+        .flat_map(|(_, exts)| exts.iter().copied())
+        .find(|ext| name.ends_with(&format!(".{ext}")));
+    if let Some(ext) = own {
+        return (chosen, ext);
+    }
+    let ext = filters[0].1[0];
+    let mut path = chosen.into_os_string();
+    path.push(".");
+    path.push(ext);
+    (path.into(), ext)
+}
 
 /// silx `_HDF5_EXT_STR` / `NEXUS_HDF5_EXT`.
 const HDF5_EXTENSIONS: [&str; 6] = ["h5", "nx5", "nxs", "hdf", "hdf5", "cxi"];
@@ -2993,34 +3206,21 @@ fn mask_format_for_ext(ext: &str) -> Option<MaskFileFormat> {
     }
 }
 
-/// Resolve the save format for `path`: a known extension picks the codec, a
-/// missing extension defaults to `.npy` (silx's default kind), and an
-/// unsupported extension is rejected rather than silently coerced.
-fn resolve_mask_save_format(path: &std::path::Path) -> io::Result<MaskFileFormat> {
-    match path.extension().and_then(|e| e.to_str()) {
-        None => Ok(MaskFileFormat::Npy),
-        Some(ext) => mask_format_for_ext(ext).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("unsupported mask format: .{ext} (rsplot writes .npy/.edf/.tif/.h5/.msk)"),
-            )
-        }),
-    }
-}
-
 /// Resolve the load format for `path` by extension; a missing or unsupported
 /// extension is rejected (a file's format cannot be guessed, faithful to silx
 /// `load` raising on an unknown extension).
 fn resolve_mask_load_format(path: &std::path::Path) -> io::Result<MaskFileFormat> {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .and_then(mask_format_for_ext)
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "unsupported mask format (rsplot reads .npy/.edf/.tif/.h5/.msk)",
-            )
-        })
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    // silx `load`'s RuntimeError (MaskToolsWidget.py:621-623).
+    mask_format_for_ext(&ext).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Extension '{ext}' is not supported."),
+        )
+    })
 }
 
 /// Map each mask level through the 256-entry overlay LUT to per-pixel RGBA.
@@ -3744,6 +3944,254 @@ mod tests {
         assert!(w.mask.iter().all(|&m| m == 0));
     }
 
+    /// silx `undoAction` / `redoAction` carry `QKeySequence.Undo` / `.Redo`
+    /// (`_BaseMaskToolsWidget.py:613-633`): Ctrl+Z, and Ctrl+Y or Ctrl+Shift+Z,
+    /// each firing only while its action is enabled; a focused line edit
+    /// takes them for its own history instead.
+    #[test]
+    fn undo_and_redo_keys_step_the_mask_history() {
+        use egui::{Key, Modifiers};
+        use egui_kittest::kittest::Queryable;
+        let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 2)));
+        w.borrow_mut().mask[0] = 1;
+        w.borrow_mut().commit();
+        let shown = w.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 300.0))
+            .build_ui(move |ui| shown.borrow_mut().show_toolbar(ui));
+        h.run();
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        let mut press = |modifiers, key| {
+            h.key_press_modifiers(modifiers, key);
+            h.run();
+            w.borrow().mask[0]
+        };
+        assert_eq!(press(ctrl, Key::Z), 0);
+        assert_eq!(press(ctrl, Key::Z), 0, "nothing left to undo");
+        assert_eq!(press(ctrl, Key::Y), 1);
+        assert_eq!(press(ctrl, Key::Z), 0);
+        assert_eq!(press(ctrl | Modifiers::SHIFT, Key::Z), 1);
+        assert_eq!(
+            press(ctrl | Modifiers::SHIFT, Key::Z),
+            1,
+            "Redo is disabled and Ctrl+Shift+Z is not Undo's Ctrl+Z"
+        );
+        h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Mask level:")
+            .click();
+        h.run();
+        assert!(h.ctx.memory(|m| m.focused().is_some()));
+        h.key_press_modifiers(ctrl, Key::Z);
+        h.run();
+        assert_eq!(w.borrow().mask[0], 1, "the focused field keeps Ctrl+Z");
+    }
+
+    fn temp_mask_path(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("rsplot_mask_box_{}_{name}", std::process::id()))
+    }
+
+    fn toolbar_harness(
+        w: &std::rc::Rc<std::cell::RefCell<MaskToolsWidget>>,
+    ) -> egui_kittest::Harness<'static> {
+        let shown = w.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 400.0))
+            .build_ui(move |ui| shown.borrow_mut().show_toolbar(ui));
+        h.run();
+        h
+    }
+
+    /// silx `_loadMask` (MaskToolsWidget.py:667-674): a load cropped or padded
+    /// to the image raises the Warning box with `load`'s `RuntimeWarning`
+    /// text, as silx shows it for a (2, 2) mask on a (3, 4) image; OK closes it.
+    #[test]
+    fn a_resized_load_raises_the_warning_box() {
+        use egui_kittest::kittest::Queryable;
+        let path = temp_mask_path("small.npy");
+        MaskToolsWidget::new(2, 2).save_npy(&path).unwrap();
+        let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(4, 3)));
+        w.borrow_mut().load_mask_file(path.clone());
+        let _ = std::fs::remove_file(&path);
+        let mut h = toolbar_harness(&w);
+        let text =
+            "Mask loaded but an operation was applied.\nMask was resized from (2, 2) to (3, 4)";
+        h.get_by_label(text);
+        h.get_by_label("OK").click();
+        h.run();
+        assert!(h.query_by_label(text).is_none());
+        assert!(w.borrow().message.is_none());
+    }
+
+    /// silx `_loadMask`'s Critical box (MaskToolsWidget.py:675-680) for an
+    /// unsupported extension (`load`, 621-623) and for a cancelled HDF5
+    /// dataset choice (618-620); Escape presses its one button.
+    #[test]
+    fn a_failed_load_raises_the_critical_box() {
+        use egui_kittest::kittest::Queryable;
+        let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 2)));
+        w.borrow_mut().load_mask_file(temp_mask_path("mask.TXT"));
+        let mut h = toolbar_harness(&w);
+        h.get_by_label("Cannot load mask from file. Extension 'txt' is not supported.");
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(w.borrow().message.is_none());
+
+        let path = h5_temp_path("cancelled");
+        MaskToolsWidget::new(2, 2).save_h5(&path).unwrap();
+        w.borrow_mut().begin_h5_load(path.clone().into()).unwrap();
+        h.run();
+        h.get_by_label("Cancel").click();
+        h.run();
+        let _ = std::fs::remove_file(&path);
+        h.get_by_label("Cannot load mask from file. Could not load mask from HDF5 dataset");
+    }
+
+    /// silx `_saveMask`'s Critical box (MaskToolsWidget.py:778-790), titled
+    /// "Saving mask file", with the texts silx shows for an unwritable
+    /// directory: `OSError.strerror` for EDF, `save`'s own error for npy
+    /// (122-126). The window's close button dismisses it.
+    #[test]
+    fn a_failed_save_raises_the_critical_box() {
+        use egui_kittest::kittest::Queryable;
+        let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 2)));
+        let dir = std::path::Path::new("/nonexistent_dir_rsplot");
+        let edf = dir.join("x.edf");
+        let err = std::fs::File::create(&edf).unwrap_err();
+        w.borrow_mut().save_mask_file(edf.clone());
+        let mut h = toolbar_harness(&w);
+        h.get_by_label("Saving mask file");
+        h.get_by_label(&format!(
+            "Cannot save file {}\n{}",
+            edf.display(),
+            strerror(&err)
+        ));
+        h.get_by_label("Close window").click();
+        h.run();
+        assert!(w.borrow().message.is_none());
+
+        let npy = dir.join("x.npy");
+        w.borrow_mut().save_mask_file(npy.clone());
+        h.run();
+        h.get_by_label(&format!(
+            "Cannot save file {}\nMask file can't be written",
+            npy.display()
+        ));
+    }
+
+    /// silx `_saveMask` removes an existing file before saving
+    /// (MaskToolsWidget.py:759-773): a hard link to another file is replaced,
+    /// not written through; a directory in the way raises "Removing existing
+    /// file" and leaves `maskFileDir`; HDF5 keeps the file it appends to.
+    #[test]
+    fn save_replaces_an_existing_file_except_hdf5() {
+        use egui_kittest::kittest::Queryable;
+        let other = temp_mask_path("other.bin");
+        let path = temp_mask_path("linked.edf");
+        std::fs::write(&other, b"old").unwrap();
+        std::fs::hard_link(&other, &path).unwrap();
+        let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 2)));
+        w.borrow_mut().save_mask_file(path.clone());
+        let (kept, written) = (std::fs::read(&other), std::fs::read(&path));
+        let _ = (std::fs::remove_file(&other), std::fs::remove_file(&path));
+        assert!(w.borrow().message.is_none());
+        assert_eq!(kept.unwrap(), b"old");
+        assert!(written.unwrap().starts_with(b"{"), "an EDF header");
+
+        let dir = temp_mask_path("dir.edf");
+        std::fs::create_dir_all(&dir).unwrap();
+        let err = std::fs::remove_file(&dir).unwrap_err();
+        w.borrow_mut()
+            .set_mask_file_directory(Some("/elsewhere".into()));
+        w.borrow_mut().save_mask_file(dir.clone());
+        let _ = std::fs::remove_dir(&dir);
+        assert_eq!(w.borrow().mask_file_dir, Some("/elsewhere".into()));
+        let mut h = toolbar_harness(&w);
+        h.get_by_label("Removing existing file");
+        h.get_by_label(&format!(
+            "Cannot save.\nInput Output Error: {}",
+            strerror(&err)
+        ));
+        h.get_by_label("OK").click();
+        h.run();
+        assert!(w.borrow().message.is_none());
+
+        let h5 = h5_temp_path("appended");
+        MaskToolsWidget::new(2, 2).save_h5(&h5).unwrap();
+        w.borrow_mut().save_mask_file(h5.clone().into());
+        let exists = std::path::Path::new(&h5).exists();
+        let _ = std::fs::remove_file(&h5);
+        assert!(exists);
+        assert!(w.borrow().message.is_none());
+    }
+
+    /// The mask shortcuts whose press changed the widget: Ctrl+I, Ctrl+Z, P,
+    /// S and Delete, each of which acts on a 2x2 mask `[1, 0, 0, 0]` with
+    /// one change to undo and no tool.
+    fn shortcuts_through(
+        h: &mut egui_kittest::Harness<'_>,
+        w: &std::rc::Rc<std::cell::RefCell<MaskToolsWidget>>,
+    ) -> Vec<&'static str> {
+        use egui::{Key, Modifiers};
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        let keys = [
+            ("Ctrl+I", ctrl, Key::I),
+            ("Ctrl+Z", ctrl, Key::Z),
+            ("P", Modifiers::NONE, Key::P),
+            ("S", Modifiers::NONE, Key::S),
+            ("Delete", Modifiers::NONE, Key::Delete),
+        ];
+        let state = |w: &MaskToolsWidget| (w.mask.clone(), w.active_tool);
+        keys.into_iter()
+            .filter(|&(_, modifiers, key)| {
+                let before = state(&w.borrow());
+                h.key_press_modifiers(modifiers, key);
+                h.run();
+                state(&w.borrow()) != before
+            })
+            .map(|(name, ..)| name)
+            .collect()
+    }
+
+    fn masked_corner() -> std::rc::Rc<std::cell::RefCell<MaskToolsWidget>> {
+        let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 2)));
+        w.borrow_mut().mask[0] = 1;
+        w.borrow_mut().commit();
+        w
+    }
+
+    /// silx's mask shortcuts are actions of the plot window, which a modal
+    /// `QMessageBox.exec()` (MaskToolsWidget.py:667-682) keeps from every
+    /// key until it closes.
+    #[test]
+    fn the_message_box_stops_the_mask_shortcuts() {
+        use egui_kittest::kittest::Queryable;
+        let w = masked_corner();
+        w.borrow_mut().message = Some(MaskMessage::load_failed("x"));
+        let mut h = toolbar_harness(&w);
+        assert_eq!(shortcuts_through(&mut h, &w), Vec::<&str>::new());
+        h.get_by_label("OK").click();
+        h.run();
+        h.run();
+        assert_eq!(
+            shortcuts_through(&mut h, &w),
+            ["Ctrl+I", "Ctrl+Z", "P", "S", "Delete"]
+        );
+    }
+
+    /// silx `_selectDataset`'s `DatasetDialog.exec()` (MaskToolsWidget.py:76)
+    /// is modal too.
+    #[test]
+    fn the_dataset_dialog_stops_the_mask_shortcuts() {
+        use egui_kittest::kittest::Queryable;
+        let w = masked_corner();
+        let path = h5_temp_path("modal");
+        MaskToolsWidget::new(2, 2).save_h5(&path).unwrap();
+        w.borrow_mut().begin_h5_load(path.clone().into()).unwrap();
+        let mut h = toolbar_harness(&w);
+        let _ = std::fs::remove_file(&path);
+        h.get_by_label("Select a 2D dataset");
+        assert_eq!(shortcuts_through(&mut h, &w), Vec::<&str>::new());
+    }
+
     #[test]
     fn toolbar_tool_buttons_paint_silx_icon_textures() {
         // silx `drawActionGroup`: browse (pan), rectangle, ellipse, polygon
@@ -3906,56 +4354,44 @@ mod tests {
         assert_eq!(mask.color, Color32::from_rgb(255, 255, 0), "yellow on blue");
     }
 
+    /// silx `_saveMask`'s naming (MaskToolsWidget.py:740-757) under the
+    /// filter the name implies: a name without one of the filters' own
+    /// extensions gets the default EDF filter's ".edf", a name with one is
+    /// kept in any case.
     #[test]
-    fn mask_save_format_dispatches_by_extension_defaulting_to_npy() {
-        use std::path::Path;
-        assert_eq!(
-            resolve_mask_save_format(Path::new("m.npy")).unwrap(),
-            MaskFileFormat::Npy
-        );
-        assert_eq!(
-            resolve_mask_save_format(Path::new("m.edf")).unwrap(),
-            MaskFileFormat::Edf
-        );
-        // Case-insensitive (silx lowercases the extension).
-        assert_eq!(
-            resolve_mask_save_format(Path::new("M.EDF")).unwrap(),
-            MaskFileFormat::Edf
-        );
-        // A missing extension defaults to npy (silx's default kind).
-        assert_eq!(
-            resolve_mask_save_format(Path::new("mask")).unwrap(),
-            MaskFileFormat::Npy
-        );
-        // TIFF (.tif/.tiff, case-insensitive) is now a supported format.
-        assert_eq!(
-            resolve_mask_save_format(Path::new("m.tif")).unwrap(),
-            MaskFileFormat::Tiff
-        );
-        assert_eq!(
-            resolve_mask_save_format(Path::new("M.TIFF")).unwrap(),
-            MaskFileFormat::Tiff
-        );
-        // HDF5 extensions (silx NEXUS_HDF5_EXT) resolve to the H5 format.
-        assert_eq!(
-            resolve_mask_save_format(Path::new("m.h5")).unwrap(),
-            MaskFileFormat::H5
-        );
-        assert_eq!(
-            resolve_mask_save_format(Path::new("m.NXS")).unwrap(),
-            MaskFileFormat::H5
-        );
-        // fit2d .msk (case-insensitive) now resolves too (ported from fabio).
-        assert_eq!(
-            resolve_mask_save_format(Path::new("m.msk")).unwrap(),
-            MaskFileFormat::Msk
-        );
-        assert_eq!(
-            resolve_mask_save_format(Path::new("M.MSK")).unwrap(),
-            MaskFileFormat::Msk
-        );
-        // A genuinely unknown extension is still rejected, not silently npy.
-        assert!(resolve_mask_save_format(Path::new("m.bogus")).is_err());
+    fn save_name_follows_the_selected_filter() {
+        let named = |name: &str| {
+            let (path, kind) = save_name(name.into(), &mask_save_filters());
+            (path.to_string_lossy().into_owned(), kind)
+        };
+        assert_eq!(named("/d/mask"), ("/d/mask.edf".into(), "edf"));
+        assert_eq!(named("/d/M.EDF"), ("/d/M.EDF".into(), "edf"));
+        assert_eq!(named("/d/m.tif"), ("/d/m.tif".into(), "tif"));
+        // The TIFF filter lists "*.tif" only.
+        assert_eq!(named("/d/M.TIFF"), ("/d/M.TIFF.edf".into(), "edf"));
+        assert_eq!(named("/d/m.npy"), ("/d/m.npy".into(), "npy"));
+        assert_eq!(named("/d/m.NXS"), ("/d/m.NXS".into(), "nxs"));
+        assert_eq!(named("/d/m.hdf5"), ("/d/m.hdf5".into(), "hdf5"));
+        assert_eq!(named("/d/M.MSK"), ("/d/M.MSK".into(), "msk"));
+        assert_eq!(named("/d/m.txt"), ("/d/m.txt.edf".into(), "edf"));
+        assert_eq!(named("/d/m.v1"), ("/d/m.v1.edf".into(), "edf"));
+    }
+
+    /// A name without a filter's extension saves an EDF file under the name
+    /// with ".edf" appended, as silx's dialog does with its default filter
+    /// (MaskToolsWidget.py:753-756).
+    #[test]
+    fn an_unsuffixed_save_writes_edf() {
+        let chosen = temp_mask_path("unsuffixed.v1");
+        let edf = temp_mask_path("unsuffixed.v1.edf");
+        let mut w = MaskToolsWidget::new(2, 2);
+        w.save_mask_file(chosen.clone());
+        let written = std::fs::read(&edf);
+        let _ = std::fs::remove_file(&edf);
+        assert!(w.message.is_none());
+        assert!(!chosen.exists());
+        assert!(written.unwrap().starts_with(b"{"), "an EDF header");
+        assert_eq!(w.drain_events().last(), Some(&MaskEvent::Saved(edf)),);
     }
 
     #[test]
@@ -4229,6 +4665,22 @@ mod tests {
         assert_eq!(colors[4], [0.0, 0.0, 0.0]);
         w.set_mask_colors([0, 255, 0], None);
         assert!(w.mask_colors().iter().all(|c| *c == [0.0, 1.0, 0.0]));
+    }
+
+    #[test]
+    fn reset_mask_colors_resets_every_level_and_keeps_the_given_colors() {
+        // silx `resetMaskColors(2)` sets every `_defaultColors` flag and
+        // leaves `_overlayColors` as they were (_BaseMaskToolsWidget.py:
+        // 1018-1030): level 3 shows the default color again, and
+        // getMaskColors still lists red at level 2.
+        let mut w = MaskToolsWidget::new(2, 2);
+        w.set_mask_colors([255, 0, 0], Some(2));
+        w.set_mask_colors([0, 255, 0], Some(3));
+        w.reset_mask_colors();
+        w.level = 3;
+        assert_eq!(w.current_mask_color(), w.color);
+        assert_eq!(w.mask_colors()[2], [1.0, 0.0, 0.0]);
+        assert_eq!(w.mask_colors()[3], [0.0, 1.0, 0.0]);
     }
 
     #[test]
@@ -4533,15 +4985,15 @@ mod tests {
         let data = [0.0_f64, 1.0, 2.0, 3.0];
 
         let mut below = MaskToolsWidget::new(4, 1);
-        below.update_threshold(&data, ThresholdMode::Below, 2.0, 99.0);
+        below.update_threshold(&data, Threshold::Below(2.0));
         assert_eq!(below.mask, vec![1, 1, 0, 0]);
 
         let mut above = MaskToolsWidget::new(4, 1);
-        above.update_threshold(&data, ThresholdMode::Above, -99.0, 2.0);
+        above.update_threshold(&data, Threshold::Above(2.0));
         assert_eq!(above.mask, vec![0, 0, 0, 1]);
 
         let mut between = MaskToolsWidget::new(4, 1);
-        between.update_threshold(&data, ThresholdMode::Between, 1.0, 2.0);
+        between.update_threshold(&data, Threshold::Between(1.0, 2.0));
         assert_eq!(between.mask, vec![0, 1, 1, 0]);
     }
 
@@ -4568,14 +5020,14 @@ mod tests {
             (ThresholdMode::Between, "Mask between", true, true),
             (ThresholdMode::Above, "Mask above", false, true),
         ] {
-            m.borrow_mut().threshold_mode = mode;
+            m.borrow_mut().threshold.mode = mode;
             let m2 = m.clone();
             let mut h = egui_kittest::Harness::builder()
                 .with_size(egui::vec2(400.0, 300.0))
                 .build_ui(move |ui| {
                     MaskPanel::show(ui, |p| {
                         m2.borrow_mut()
-                            .show_threshold_group(p, &[0.0; 4], true, (0.0, 1.0));
+                            .show_threshold_group(p, &[0.0; 4], true, None);
                     });
                 });
             h.run();
@@ -4601,13 +5053,13 @@ mod tests {
             .build_ui(move |ui| {
                 MaskPanel::show(ui, |p| {
                     m2.borrow_mut()
-                        .show_threshold_group(p, &[0.0; 4], true, (0.0, 1.0));
+                        .show_threshold_group(p, &[0.0; 4], true, None);
                 });
             });
         h.run();
         h.get_by_label(ThresholdMode::Above.tooltip()).click();
         h.run();
-        assert_eq!(m.borrow().threshold_mode, ThresholdMode::Above);
+        assert_eq!(m.borrow().threshold.mode, ThresholdMode::Above);
     }
 
     /// A harness over the threshold group of `m` and the pixels `data`.
@@ -4615,17 +5067,55 @@ mod tests {
         m: &std::rc::Rc<std::cell::RefCell<MaskToolsWidget>>,
         data: &'static [f64],
     ) -> egui_kittest::Harness<'static> {
+        let colormap = Colormap::new(crate::core::colormap::ColormapName::Gray, 0.0, 1.0);
+        colormapped_threshold_harness(m, data, colormap)
+    }
+
+    /// [`threshold_harness`] over an image coloured by `colormap`.
+    fn colormapped_threshold_harness(
+        m: &std::rc::Rc<std::cell::RefCell<MaskToolsWidget>>,
+        data: &'static [f64],
+        colormap: Colormap,
+    ) -> egui_kittest::Harness<'static> {
         let m2 = m.clone();
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(400.0, 300.0))
             .build_ui(move |ui| {
                 MaskPanel::show(ui, |p| {
                     m2.borrow_mut()
-                        .show_threshold_group(p, data, true, (0.0, 1.0));
+                        .show_threshold_group(p, data, true, Some(&colormap));
                 });
             });
         h.run();
         h
+    }
+
+    /// silx `_loadRangeFromColormapTriggered` sets each field's text to the
+    /// bound's `str()` (MaskToolsWidget.py:885-900), which the apply button
+    /// reads back in full.
+    #[test]
+    fn colormap_range_loads_as_python_str_texts() {
+        use crate::widget::form::line_edit_keys::shown;
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(3, 1)));
+        m.borrow_mut().threshold.mode = ThresholdMode::Between;
+        let data = &[0.123_456_7, 0.123_456_789, 7.0];
+        let colormap = Colormap::new(
+            crate::core::colormap::ColormapName::Gray,
+            0.123_456_789,
+            7.0,
+        );
+        let mut h = colormapped_threshold_harness(&m, data, colormap);
+        h.get_by_label("Set min and max values from current colormap range")
+            .click();
+        h.run();
+        assert_eq!(
+            (shown(&h, 0), shown(&h, 1)),
+            ("0.123456789".into(), "7.0".into())
+        );
+        h.get_by_label("Mask between").click();
+        h.run();
+        assert_eq!(m.borrow().mask, vec![0, 1, 1]);
     }
 
     /// silx `_maskBtnClicked` reads the Min and Max `FloatEdit`s: values typed
@@ -4635,7 +5125,7 @@ mod tests {
         use crate::widget::form::line_edit_keys::type_into;
         use egui_kittest::kittest::Queryable;
         let m = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(5, 1)));
-        m.borrow_mut().threshold_mode = ThresholdMode::Between;
+        m.borrow_mut().threshold.mode = ThresholdMode::Between;
         let mut h = threshold_harness(&m, &[0.0, 1.0, 2.0, 3.0, 4.0]);
         type_into(&mut h, 0, "1");
         type_into(&mut h, 1, "3");
@@ -4644,7 +5134,10 @@ mod tests {
         h.get_by_label("Mask between").click();
         h.run();
         let w = m.borrow();
-        assert_eq!((w.threshold_min, w.threshold_max), (1.0, 3.0));
+        assert_eq!(
+            (w.threshold.min.as_str(), w.threshold.max.as_str()),
+            ("1", "3")
+        );
         assert_eq!(w.mask, vec![0, 1, 1, 1, 0]);
     }
 
@@ -4656,7 +5149,7 @@ mod tests {
         use crate::widget::form::line_edit_keys::{shown, type_into};
         use egui_kittest::kittest::Queryable;
         let m = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 1)));
-        m.borrow_mut().threshold_min = 5.0;
+        m.borrow_mut().threshold.min = "5".into();
         let mut h = threshold_harness(&m, &[-1.0, 1.0]);
         type_into(&mut h, 0, "x");
         assert_eq!(shown(&h, 0), "5");
@@ -4666,7 +5159,7 @@ mod tests {
         h.run();
         assert_eq!(shown(&h, 0), "0");
         let w = m.borrow();
-        assert_eq!(w.threshold_min, 0.0);
+        assert_eq!(w.threshold.min, "0");
         assert_eq!(w.mask, vec![1, 0]);
     }
 
@@ -4677,7 +5170,7 @@ mod tests {
         use crate::widget::form::line_edit_keys::{shown, type_into};
         use egui_kittest::kittest::Queryable;
         let m = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 1)));
-        m.borrow_mut().threshold_min = 5.0;
+        m.borrow_mut().threshold.min = "5".into();
         let mut h = threshold_harness(&m, &[-1.0, 1.0]);
         type_into(&mut h, 0, "");
         h.key_press(egui::Key::Backspace);
@@ -4687,7 +5180,7 @@ mod tests {
         h.run();
         assert_eq!(shown(&h, 0), "");
         let w = m.borrow();
-        assert_eq!(w.threshold_min, 5.0);
+        assert_eq!(w.threshold.min, "");
         assert_eq!(w.mask, vec![0, 0]);
     }
 
@@ -4704,7 +5197,7 @@ mod tests {
         h.get_by_label("Mask below").click();
         h.run();
         let w = m.borrow();
-        assert_eq!(w.threshold_min, 1.000_000_000_5);
+        assert_eq!(w.threshold.min, "1.0000000005");
         assert_eq!(w.mask, vec![1, 0]);
     }
 
@@ -4739,9 +5232,11 @@ mod tests {
         // silx _initThresholdGroupBox: belowThresholdAction is checked by
         // default and both line edits start at 0.
         let w = MaskToolsWidget::new(4, 1);
-        assert_eq!(w.threshold_mode, ThresholdMode::Below);
-        assert_eq!(w.threshold_min, 0.0);
-        assert_eq!(w.threshold_max, 0.0);
+        assert_eq!(w.threshold.mode, ThresholdMode::Below);
+        assert_eq!(
+            (w.threshold.min.as_str(), w.threshold.max.as_str()),
+            ("0", "0")
+        );
     }
 
     #[test]
@@ -4905,7 +5400,7 @@ mod tests {
 
         let mut dst = MaskToolsWidget::new(3, 2);
         let resized = dst.read_npy(buf.as_slice()).unwrap();
-        assert!(!resized, "same shape must not report a resize");
+        assert!(resized.is_none(), "same shape must not report a resize");
         assert_eq!(dst.mask, vec![0, 1, 2, 3, 4, 5]);
     }
 
@@ -4924,7 +5419,7 @@ mod tests {
 
         let mut small = MaskToolsWidget::new(2, 2);
         let resized = small.read_npy(buf.as_slice()).unwrap();
-        assert!(resized, "shape mismatch must report a resize");
+        assert!(resized.is_some(), "shape mismatch must report a resize");
         // Top-left 2x2 of the 3x3 source.
         assert_eq!(small.mask, vec![1, 2, 4, 5]);
     }
@@ -4939,7 +5434,7 @@ mod tests {
 
         let mut big = MaskToolsWidget::new(3, 3);
         let resized = big.read_npy(buf.as_slice()).unwrap();
-        assert!(resized);
+        assert!(resized.is_some());
         assert_eq!(
             big.mask,
             vec![
@@ -4996,7 +5491,7 @@ mod tests {
         src.save_mask_npy(&path_str).expect("save");
         let mut dst = MaskToolsWidget::new(3, 2);
         let resized = dst.load_mask_npy(&path_str).expect("load");
-        assert!(!resized, "same shape must not report a resize");
+        assert!(resized.is_none(), "same shape must not report a resize");
         assert_eq!(dst.mask, vec![0, 1, 2, 200, 254, 255]);
 
         // The on-disk bytes are exactly what the single-owner encoder produces.
@@ -5017,7 +5512,7 @@ mod tests {
 
         let mut dst = MaskToolsWidget::new(3, 2);
         let resized = dst.read_edf(buf.as_slice()).unwrap();
-        assert!(!resized, "same shape must not report a resize");
+        assert!(resized.is_none(), "same shape must not report a resize");
         assert_eq!(dst.mask, vec![0, 1, 2, 200, 254, 255]);
         assert!(dst.can_undo(), "load must commit to history");
     }
@@ -5037,7 +5532,7 @@ mod tests {
 
         let mut small = MaskToolsWidget::new(2, 2);
         let resized = small.read_edf(buf.as_slice()).unwrap();
-        assert!(resized, "shape mismatch must report a resize");
+        assert!(resized.is_some(), "shape mismatch must report a resize");
         assert_eq!(small.mask, vec![1, 2, 4, 5]);
     }
 
@@ -5051,7 +5546,7 @@ mod tests {
 
         let mut dst = MaskToolsWidget::new(3, 2);
         let resized = dst.read_tiff(buf.as_slice()).unwrap();
-        assert!(!resized, "same shape must not report a resize");
+        assert!(resized.is_none(), "same shape must not report a resize");
         assert_eq!(dst.mask, vec![0, 1, 2, 200, 254, 255]);
         assert!(dst.can_undo(), "load must commit to history");
     }
@@ -5071,7 +5566,7 @@ mod tests {
 
         let mut small = MaskToolsWidget::new(2, 2);
         let resized = small.read_tiff(buf.as_slice()).unwrap();
-        assert!(resized, "shape mismatch must report a resize");
+        assert!(resized.is_some(), "shape mismatch must report a resize");
         assert_eq!(small.mask, vec![1, 2, 4, 5]);
     }
 
@@ -5086,7 +5581,7 @@ mod tests {
 
         let mut dst = MaskToolsWidget::new(5, 2);
         let resized = dst.read_msk(buf.as_slice()).unwrap();
-        assert!(!resized, "same shape must not report a resize");
+        assert!(resized.is_none(), "same shape must not report a resize");
         assert_eq!(dst.mask, vec![0, 1, 0, 1, 1, /**/ 0, 0, 1, 0, 0]);
         assert!(dst.can_undo(), "load must commit to history");
     }
@@ -5106,7 +5601,7 @@ mod tests {
 
         let mut small = MaskToolsWidget::new(2, 2);
         let resized = small.read_msk(buf.as_slice()).unwrap();
-        assert!(resized, "shape mismatch must report a resize");
+        assert!(resized.is_some(), "shape mismatch must report a resize");
         assert_eq!(small.mask, vec![1, 0, 0, 1]);
     }
 
@@ -5129,7 +5624,7 @@ mod tests {
 
         let mut dst = MaskToolsWidget::new(3, 2);
         let resized = dst.load_h5(&path).expect("load h5");
-        assert!(!resized, "same shape must not report a resize");
+        assert!(resized.is_none(), "same shape must not report a resize");
         assert_eq!(dst.mask, vec![0, 1, 2, 200, 254, 255]);
         assert!(dst.can_undo(), "load must commit to history");
         let _ = std::fs::remove_file(&path);
@@ -5150,7 +5645,7 @@ mod tests {
 
         let mut small = MaskToolsWidget::new(2, 2);
         let resized = small.load_h5(&path).expect("load h5");
-        assert!(resized, "shape mismatch must report a resize");
+        assert!(resized.is_some(), "shape mismatch must report a resize");
         assert_eq!(small.mask, vec![1, 2, 4, 5]);
         let _ = std::fs::remove_file(&path);
     }
@@ -5171,7 +5666,7 @@ mod tests {
         let resized = dst
             .load_h5_dataset(&path, &datasets[0])
             .expect("load named dataset");
-        assert!(!resized);
+        assert!(resized.is_none());
         assert_eq!(dst.mask, vec![10, 20, 30, 40]);
         let _ = std::fs::remove_file(&path);
     }
@@ -5243,7 +5738,9 @@ mod tests {
 
         let mut w = MaskToolsWidget::new(2, 2);
         w.begin_h5_load(pathbuf.clone()).expect("begin load");
-        let picker = w.pending_h5.clone().expect("a load pick is pending");
+        let Some(H5Pending::Pick(picker)) = w.pending_h5.take() else {
+            panic!("a load pick is pending");
+        };
         assert_eq!(picker.mode, H5PickerMode::Load);
         assert_eq!(
             picker.datasets,
@@ -5257,7 +5754,8 @@ mod tests {
         // Choose the second dataset and confirm.
         let mut choose = picker;
         choose.name = "other".to_string();
-        w.apply_h5_pick(&choose).expect("apply load");
+        w.apply_h5_pick(&choose);
+        assert!(w.message.is_none());
         assert_eq!(w.mask, vec![9, 9, 9, 9]);
         let _ = std::fs::remove_file(&path);
     }
@@ -5273,18 +5771,81 @@ mod tests {
         let mut w = MaskToolsWidget::new(2, 2);
         w.mask = vec![7, 7, 7, 7];
         w.begin_h5_save(pathbuf.clone()).expect("begin save");
-        let mut picker = w.pending_h5.clone().expect("a save pick is pending");
+        let Some(H5Pending::Pick(mut picker)) = w.pending_h5.take() else {
+            panic!("a save pick is pending");
+        };
         assert_eq!(picker.mode, H5PickerMode::Save);
         assert!(picker.datasets.is_empty(), "a new file has no datasets yet");
         assert_eq!(picker.name, "mask", "save seeds to silx default 'mask'");
 
         picker.name = "/custom".to_string();
-        w.apply_h5_pick(&picker).expect("apply save");
+        w.apply_h5_pick(&picker);
+        assert!(w.message.is_none());
 
         let (_, _, data) =
             crate::render::save::read_mask_hdf5(&pathbuf, "custom").expect("read named dataset");
         assert_eq!(data, vec![7, 7, 7, 7], "slash-stripped name written");
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// silx `_saveToHdf5` asks "Confirm overwrite" when the picked dataset
+    /// exists (MaskToolsWidget.py:158-168): No, Escape and the close button
+    /// keep the file's dataset without a box, Yes replaces it; a new name
+    /// saves without asking.
+    #[test]
+    fn an_existing_dataset_is_overwritten_only_on_yes() {
+        use egui_kittest::kittest::Queryable;
+        let path = h5_temp_path("overwrite");
+        let pathbuf = std::path::PathBuf::from(&path);
+        let mut old = MaskToolsWidget::new(2, 2);
+        old.mask = vec![1, 0, 0, 0];
+        old.save_h5(&path).unwrap();
+        let stored = || {
+            crate::render::save::read_mask_hdf5(&pathbuf, "mask")
+                .unwrap()
+                .2
+        };
+        let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 2)));
+        w.borrow_mut().mask = vec![0, 0, 0, 2];
+        let mut h = toolbar_harness(&w);
+        let question = "Do you want to overwrite an existing dataset?";
+        for refuse in ["No", "Escape", "Close window"] {
+            w.borrow_mut().begin_h5_save(pathbuf.clone()).unwrap();
+            h.run();
+            h.get_by_label("OK").click();
+            h.run();
+            h.get_by_label("Confirm overwrite");
+            h.get_by_label(question);
+            if refuse == "Escape" {
+                h.key_press(egui::Key::Escape);
+            } else {
+                h.get_by_label(refuse).click();
+            }
+            h.run();
+            assert!(h.query_by_label(question).is_none(), "{refuse}");
+            assert!(w.borrow().pending_h5.is_none(), "{refuse}");
+            assert!(w.borrow().message.is_none(), "{refuse}");
+            assert_eq!(stored(), vec![1, 0, 0, 0], "{refuse}");
+        }
+        w.borrow_mut().begin_h5_save(pathbuf.clone()).unwrap();
+        h.run();
+        h.get_by_label("OK").click();
+        h.run();
+        h.get_by_label("Yes").click();
+        h.run();
+        assert!(w.borrow().message.is_none());
+        assert_eq!(stored(), vec![0, 0, 0, 2]);
+
+        w.borrow_mut().begin_h5_save(pathbuf.clone()).unwrap();
+        let Some(H5Pending::Pick(mut picker)) = w.borrow_mut().pending_h5.take() else {
+            panic!("a save pick is pending");
+        };
+        picker.name = "fresh".into();
+        w.borrow_mut().apply_h5_pick(&picker);
+        let fresh = crate::render::save::read_mask_hdf5(&pathbuf, "fresh").map(|m| m.2);
+        let _ = std::fs::remove_file(&path);
+        assert!(w.borrow().pending_h5.is_none());
+        assert_eq!(fresh.unwrap(), vec![0, 0, 0, 2]);
     }
 
     #[test]
@@ -5320,7 +5881,7 @@ mod tests {
         src.save_mask_edf(&path_str).expect("save");
         let mut dst = MaskToolsWidget::new(3, 2);
         let resized = dst.load_mask_edf(&path_str).expect("load");
-        assert!(!resized, "same shape must not report a resize");
+        assert!(resized.is_none(), "same shape must not report a resize");
         assert_eq!(dst.mask, vec![0, 1, 2, 200, 254, 255]);
 
         let on_disk = std::fs::read(&path_str).expect("read back file");
@@ -5357,9 +5918,8 @@ mod tests {
         assert_eq!(w.color, Color32::from_rgb(160, 160, 164));
         // silx transparencySlider default 8/10.
         assert_eq!(w.alpha, 0.8);
-        // silx `_defaultColors` all True -> no per-level override.
-        assert_eq!(w.overrides.len(), 256);
-        assert!(w.overrides.iter().all(|c| c.is_none()));
+        // silx `_defaultColors` all True: every level shows the default color.
+        assert!(w.colors.default.iter().all(|&d| d));
     }
 
     #[test]
@@ -5396,24 +5956,11 @@ mod tests {
     fn set_mask_colors_and_transparency_feed_the_lut() {
         // The widget setters flow into the LUT the overlay is built from.
         let mut w = MaskToolsWidget::new(2, 2);
-        // Per-level override at level 3 -> red (silx setMaskColors(rgb, 3)).
+        // Level 3 -> red (silx setMaskColors(rgb, 3)).
         w.set_mask_colors([255, 0, 0], Some(3));
-        // All levels -> blue is overwritten below; first prove single-level set.
-        let overrides_f32: Vec<Option<[f32; 3]>> = w
-            .overrides
-            .iter()
-            .map(|c| {
-                c.map(|rgb| {
-                    [
-                        rgb[0] as f32 / 255.0,
-                        rgb[1] as f32 / 255.0,
-                        rgb[2] as f32 / 255.0,
-                    ]
-                })
-            })
-            .collect();
-        let lut = crate::core::colormap::mask_overlay_lut([0.5, 0.5, 0.5], &overrides_f32, 1, 0.8);
+        let lut = w.colors.lut(w.color, 1, 0.8);
         assert_eq!(&lut[3][0..3], &[255, 0, 0]);
+        assert_eq!(&lut[4][0..3], &[160, 160, 164]);
 
         // set_transparency clamps and marks the alpha used for the selected level.
         w.set_transparency(2.0);
@@ -5421,17 +5968,13 @@ mod tests {
 
         // set_mask_colors(None) sets every level (silx _overlayColors[:] = rgb).
         w.set_mask_colors([0, 0, 255], None);
-        assert!(w.overrides.iter().all(|c| *c == Some([0, 0, 255])));
+        let lut = w.colors.lut(w.color, 1, 0.8);
+        assert!(lut[1..].iter().all(|c| c[0..3] == [0, 0, 255]));
 
-        // reset_mask_colors(Some(l)) clears only that level (silx
-        // resetMaskColors(level)); the rest keep their override.
-        w.reset_mask_colors(Some(7));
-        assert_eq!(w.overrides[7], None);
-        assert_eq!(w.overrides[6], Some([0, 0, 255]));
-
-        // reset_mask_colors(None) clears every override (silx resetMaskColors()).
-        w.reset_mask_colors(None);
-        assert!(w.overrides.iter().all(|c| c.is_none()));
+        // reset_mask_colors puts every level back on the base color.
+        w.reset_mask_colors();
+        let lut = w.colors.lut(w.color, 1, 0.8);
+        assert!(lut[1..].iter().all(|c| c[0..3] == [160, 160, 164]));
     }
 
     #[test]
@@ -5452,9 +5995,9 @@ mod tests {
         w.level = 5;
         assert_eq!(w.current_mask_color(), w.color);
 
-        // Clearing the override drops level 4 back to the base color.
+        // Resetting drops level 4 back to the base color.
         w.level = 4;
-        w.reset_mask_colors(Some(4));
+        w.reset_mask_colors();
         assert_eq!(w.current_mask_color(), w.color);
     }
 
@@ -5577,7 +6120,7 @@ mod tests {
         let resized = w.load_npy(&path).unwrap();
         let events = w.drain_events();
         let _ = std::fs::remove_file(&path);
-        assert!(resized);
+        assert!(resized.is_some());
         assert_eq!(w.selection_mask(), &[1, 1, 0, 0]);
         assert!(!events.contains(&MaskEvent::Loaded(path)));
     }
@@ -5835,7 +6378,7 @@ pub(crate) mod panel_hint_tests {
                         draw_tool_rows(ui, &mut w.active_tool, &mut w.mask_state, true);
                     });
                     let y2 = p.0.cursor().min.y;
-                    w.show_threshold_group(p, &[], false, (0.0, 1.0));
+                    w.show_threshold_group(p, &[], false, None);
                     let y3 = p.0.cursor().min.y;
                     p.group_box("Other tools", |ui| {
                         column_push_button(ui, "Mask not finite values", false, "");
@@ -6096,7 +6639,7 @@ pub(crate) mod panel_hint_tests {
                 ui.ctx()
                     .set_visuals(crate::widget::palette::fusion_visuals());
                 MaskPanel::show(ui, |p| {
-                    let top = p.0.cursor().min.y + group_box_frame_top(p.0);
+                    let top = p.0.cursor().min.y + group_box_frame_top(p.0, false);
                     let (left, right) = (p.0.max_rect().min.x, p.0.max_rect().max.x);
                     p.group_box("Mask", |ui| ui.add_space(TOOL_ROW));
                     let bottom = p.0.min_rect().max.y;

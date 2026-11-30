@@ -133,8 +133,8 @@ pub struct CurvesRoiWidget {
     counts_hidden: bool,
     area_hidden: bool,
     sort: Option<(CurvesRoiColumn, bool)>,
-    /// Cell being edited: row's ROI index, column, text buffer.
-    editing: Option<(usize, CurvesRoiColumn, String)>,
+    /// Cell being edited: its row's ROI index and its column.
+    editing: Option<(usize, CurvesRoiColumn)>,
     edits: Vec<CurveRoiEdit>,
 }
 
@@ -367,10 +367,9 @@ impl CurvesRoiWidget {
     }
 
     fn cell_ui(&mut self, ui: &mut egui::Ui, row: &CurveRoiRow, column: CurvesRoiColumn) {
-        let editing_here = matches!(&self.editing,
-            Some((i, c, _)) if *i == row.index && *c == column);
-        if editing_here {
-            let (_, _, buf) = self.editing.as_mut().expect("checked above");
+        let item = egui::Id::new(("curves_roi_item", row.index, column as usize));
+        let text = crate::widget::form::item_text(ui.ctx(), item, &self.cell_text(row, column));
+        if self.editing == Some((row.index, column)) {
             // `QStyledItemDelegate`'s default editor under Fusion: a frameless,
             // left-aligned line edit (qitemeditorfactory.cpp:261-262,
             // qcommonstyle.cpp:5322-5323).
@@ -385,29 +384,29 @@ impl CurvesRoiWidget {
                 editable: true,
             };
             let id = egui::Id::new(("curves_roi_edit", row.index, column as usize));
-            let response = crate::widget::form::line_edit_with(ui, id, buf, spec);
-            if response.lost_focus() {
-                let (index, column, text) = self.editing.take().expect("checked above");
-                // Qt drops text equal to the item's (`QTableWidgetItem::setData`,
-                // qtablewidget.cpp:1409): no `itemChanged` reaches silx.
-                if !ui.input(|i| i.key_pressed(egui::Key::Escape))
-                    && text != self.cell_text(row, column)
-                {
-                    self.commit_edit(index, column, &text);
-                }
-            } else {
+            let (response, committed) = crate::widget::form::item_text_editor(ui, id, &text, spec);
+            if committed.is_some() || response.lost_focus() {
+                self.editing = None;
+            } else if !response.has_focus() {
                 response.request_focus();
+            }
+            // Qt drops text equal to the item's (`QTableWidgetItem::setData`,
+            // qtablewidget.cpp:1409): no `itemChanged` reaches silx. Other
+            // text stays, as silx's `_updateRoiInfo` skips the ROI change
+            // its own `_itemChanged` makes (CurvesROIWidget.py:676, 768).
+            if let Some(typed) = committed.filter(|typed| *typed != text) {
+                self.commit_edit(row.index, column, &typed);
+                crate::widget::form::set_item_text(ui.ctx(), item, typed);
             }
             return;
         }
-        let text = self.cell_text(row, column);
         if column == CurvesRoiColumn::Roi {
             let response = ui.selectable_label(self.selected == Some(row.index), &text);
             if response.clicked() {
                 self.selected = Some(row.index);
             }
             if response.double_clicked() && self.is_editable(row, column) {
-                self.editing = Some((row.index, column, text));
+                self.editing = Some((row.index, column));
             }
             return;
         }
@@ -416,7 +415,7 @@ impl CurvesRoiWidget {
             self.selected = Some(row.index);
         }
         if response.double_clicked() && self.is_editable(row, column) {
-            self.editing = Some((row.index, column, text));
+            self.editing = Some((row.index, column));
         }
     }
 
@@ -425,6 +424,14 @@ impl CurvesRoiWidget {
     /// shared `python_repr_float` formatting (CPython `repr(float)`).
     /// Returns the button clicked, if any.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<CurvesRoiAction> {
+        ui.scope(|ui| {
+            crate::widget::palette::qwidget_defaults(ui);
+            self.table(ui)
+        })
+        .inner
+    }
+
+    fn table(&mut self, ui: &mut egui::Ui) -> Option<CurvesRoiAction> {
         ui.vertical_centered(|ui| ui.label(egui::RichText::new("ROIs").strong()));
         ui.checkbox(&mut self.show_all_markers, "show all ROI");
         let mut clicked_header = None;
@@ -659,7 +666,7 @@ mod tests {
         use egui::accesskit::Role;
         use egui_kittest::kittest::Queryable;
         let mut w = widget();
-        w.editing = Some((1, C::From, "1.0".into()));
+        w.editing = Some((1, C::From));
         let mut h = egui_kittest::Harness::new_ui_state(
             |ui, w: &mut CurvesRoiWidget| {
                 ui.ctx()
@@ -692,7 +699,7 @@ mod tests {
     fn leaving_an_untouched_cell_editor_emits_no_edit() {
         let mut w = CurvesRoiWidget::new();
         w.set_rows(vec![row(1, "a", f64::NAN, 2.0, 0.0)]);
-        w.editing = Some((1, C::From, "nan".into()));
+        w.editing = Some((1, C::From));
         let mut h = egui_kittest::Harness::new_ui_state(
             |ui, w: &mut CurvesRoiWidget| {
                 let _ = w.ui(ui);
@@ -704,6 +711,128 @@ mod tests {
         h.run();
         assert!(h.state().editing.is_none(), "the editor closed");
         assert!(h.state_mut().drain_edits().is_empty());
+    }
+
+    /// A committed text is the item's own (`QTableWidgetItem::setData`): it
+    /// stays when its value is unchanged and after the ROI change it makes,
+    /// which silx's `_updateRoiInfo` skips (CurvesROIWidget.py:676, 768),
+    /// the editor reopens on it, and the next other ROI value replaces it.
+    #[test]
+    fn a_committed_cell_text_stays_until_the_roi_changes_again() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        use egui_kittest::kittest::Queryable;
+        type Host = (CurvesRoiWidget, Vec<CurveRoiEdit>);
+        let mut w = CurvesRoiWidget::new();
+        w.set_rows(vec![row(1, "a", 1.5, 4.0, 0.0)]);
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, (w, applied): &mut Host| {
+                // The host applies the last draw's edits before this one
+                // (`PlotWidget::apply_curves_roi_edits`).
+                let mut rows = w.rows().to_vec();
+                for edit in w.drain_edits() {
+                    if let CurveRoiEdit::From(i, v) = edit {
+                        rows.iter_mut()
+                            .filter(|r| r.index == i)
+                            .for_each(|r| r.from = v);
+                    }
+                    applied.push(edit);
+                }
+                w.set_rows(rows);
+                let _ = w.ui(ui);
+            },
+            (w, Vec::new()),
+        );
+        let open = |h: &mut egui_kittest::Harness<'_, Host>| {
+            h.state_mut().0.editing = Some((1, C::From));
+            h.run();
+        };
+        let commit = |h: &mut egui_kittest::Harness<'_, Host>, text: &str| {
+            open(h);
+            type_into(h, 0, text);
+            h.key_press(egui::Key::Enter);
+            h.run();
+            std::mem::take(&mut h.state_mut().1)
+        };
+
+        assert!(commit(&mut h, "1.50").is_empty(), "1.5 is unchanged");
+        assert!(h.query_by_label("1.50").is_some());
+
+        assert_eq!(commit(&mut h, "2.00"), [CurveRoiEdit::From(1, 2.0)]);
+        assert!(h.query_by_label("2.00").is_some(), "its own change");
+
+        open(&mut h);
+        h.run();
+        assert_eq!(shown(&h, 0), "2.00", "setEditorData reads the item");
+        h.key_press(egui::Key::Escape);
+        h.run();
+
+        h.state_mut().0.set_rows(vec![row(1, "a", 3.0, 4.0, 0.0)]);
+        h.run();
+        assert!(h.query_by_label("3.0").is_some());
+        assert!(h.query_by_label("2.00").is_none());
+    }
+
+    /// silx's `_updateRoiInfo` `setText`s the open editor's item, whose
+    /// `dataChanged` gives the editor the new text (`setEditorData`,
+    /// qabstractitemview.cpp:3417-3431): typed text and its undo history go,
+    /// the caret at the end (qwidgetlinecontrol.cpp:734-752).
+    #[test]
+    fn an_open_editor_takes_its_roi_change() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        use egui_kittest::kittest::Queryable;
+        let mut w = CurvesRoiWidget::new();
+        w.set_rows(vec![row(1, "a", 1.5, 4.0, 0.0)]);
+        w.editing = Some((1, C::From));
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, w: &mut CurvesRoiWidget| {
+                let _ = w.ui(ui);
+            },
+            w,
+        );
+        h.run();
+        type_into(&mut h, 0, "9");
+        assert_eq!(shown(&h, 0), "9");
+
+        h.state_mut().set_rows(vec![row(1, "a", 3.0, 4.0, 0.0)]);
+        h.run();
+        assert_eq!(shown(&h, 0), "3.0");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        h.run();
+        assert_eq!(shown(&h, 0), "3.0", "setText clears the history");
+        h.get_all_by_role(egui::accesskit::Role::TextInput)
+            .next()
+            .expect("editor")
+            .type_text("5");
+        h.run();
+        assert_eq!(shown(&h, 0), "3.05");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state_mut().drain_edits(), [CurveRoiEdit::From(1, 3.05)]);
+    }
+
+    /// The widget's labels are `QLabel`s, which select no text, and the host's
+    /// label after it keeps the host's selection.
+    #[test]
+    fn the_labels_are_unselectable_and_the_host_keeps_its_own() {
+        use egui_kittest::kittest::Queryable;
+        let mut w = CurvesRoiWidget::new();
+        w.set_rows(vec![row(1, "a", 1.0, 2.0, 0.0)]);
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, w: &mut CurvesRoiWidget| {
+                let _ = w.ui(ui);
+                ui.label("host");
+            },
+            w,
+        );
+        h.run();
+        let mut cursor_over = |label: &str| {
+            let at = h.get_by_label(label).rect().center();
+            h.hover_at(at);
+            h.run();
+            h.output().platform_output.cursor_icon
+        };
+        assert_eq!(cursor_over("ROIs"), egui::CursorIcon::Default);
+        assert_eq!(cursor_over("host"), egui::CursorIcon::Text);
     }
 
     #[test]

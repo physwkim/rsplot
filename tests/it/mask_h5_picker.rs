@@ -104,8 +104,11 @@ fn save_modal_writes_the_named_dataset() {
     // The modal is up in save mode (its prompt mentions typing a new name).
     let _ = harness.get_by_label("Select a dataset or type a new dataset name");
 
-    // The name defaults to silx's `mask`; confirm to overwrite it.
+    // The name defaults to silx's `mask`; confirm it, then answer Yes to
+    // silx `_saveToHdf5`'s overwrite question.
     harness.get_by_label("OK").click();
+    harness.run();
+    harness.get_by_label("Yes").click();
     harness.step();
     harness.step();
 
