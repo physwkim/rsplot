@@ -222,7 +222,7 @@ fn weighted_fit_without_background_reaches_the_same_minimum_as_silx() {
     for (got, want) in r.fit.parameters.iter().zip(silx) {
         assert!((got - want).abs() <= 1e-5 * want, "{got} vs silx {want}");
     }
-    let rc = r.reduced_chisq().unwrap();
+    let rc = r.reduced_chisq();
     assert!((rc - 1.0473019540932293).abs() <= 1e-5 * 1.05, "chisq {rc}");
 }
 
@@ -384,7 +384,7 @@ fn fit_manager_estimator_runs_without_smoothing_like_silx() {
     for (got, want) in r.fit.parameters.iter().zip(silx) {
         assert!((got - want).abs() <= 1e-5 * want, "{got} vs silx {want}");
     }
-    let rc = r.reduced_chisq().unwrap();
+    let rc = r.reduced_chisq();
     assert!((rc - 1.507814834082093).abs() <= 1e-5 * 1.51, "chisq {rc}");
 }
 
@@ -558,7 +558,7 @@ fn estimate_fills_the_table_then_start_fit_reports_chisq() {
     h.run();
     assert!(fit.borrow().fit_curve().is_some(), "fit ran");
     let chisq = fit.borrow().iterative_result().unwrap().reduced_chisq();
-    let text = rsplot::format_reduced_chisq(chisq);
+    let text = rsplot::format_reduced_chisq(Some(chisq));
     assert!(h.query_all_by_value(&text).next().is_some(), "{text:?}");
     assert!(h.query_all_by_value("Ready").next().is_some());
 }

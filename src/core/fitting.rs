@@ -225,10 +225,10 @@ pub struct LeastSqResult {
     /// The chi-square `sum( weight * (model - y)^2 )` at the optimum
     /// (silx `chisq0`).
     pub chisq: f64,
-    /// Reduced chi-square `chisq / (M - n_free)` where `M` is the number of
-    /// data points and `n_free` the number of fitted parameters (silx
-    /// `reduced_chisq`). `None` when degrees of freedom are non-positive.
-    pub reduced_chisq: Option<f64>,
+    /// `chisq / (M - n_free)` over `M` data points and `n_free` fitted
+    /// parameters (silx `reduced_chisq`): infinite or NaN when `M == n_free`,
+    /// negative when `M < n_free`.
+    pub reduced_chisq: f64,
     /// Number of iterations performed (silx `niter`).
     pub niter: usize,
     /// Number of model function evaluations (silx `nfev`).
@@ -805,12 +805,7 @@ where
             })
             .sum::<f64>()
     };
-    let dof = m as i64 - n_param as i64;
-    let reduced_chisq = if dof > 0 {
-        Some(chisq_final / dof as f64)
-    } else {
-        None
-    };
+    let reduced_chisq = chisq_final / (m as f64 - n_param as f64);
 
     // silx: constraints is None => uncertainties = sigma0 = sqrt(abs(diag(cov0))).
     let uncertainties: Vec<f64> = (0..n_param)
@@ -1309,12 +1304,7 @@ where
             w * r * r
         })
         .sum();
-    let dof = m as i64 - n_free_final as i64;
-    let reduced_chisq = if dof > 0 {
-        Some(chisq_final / dof as f64)
-    } else {
-        None
-    };
+    let reduced_chisq = chisq_final / (m as f64 - n_free_final as f64);
 
     Ok(LeastSqResult {
         parameters: fittedpar,
@@ -2856,8 +2846,8 @@ impl IterativeFitResult {
         &self.solver.uncertainties
     }
 
-    /// Reduced chi-square, if degrees of freedom were positive.
-    pub fn reduced_chisq(&self) -> Option<f64> {
+    /// [`LeastSqResult::reduced_chisq`].
+    pub fn reduced_chisq(&self) -> f64 {
         self.solver.reduced_chisq
     }
 }
@@ -4112,7 +4102,7 @@ mod tests {
         assert!((p[2] - 1.5).abs() < 0.1, "fwhm {}", p[2]);
         // Reduced chi-square (sigma=1) is on the order of the perturbation
         // variance, not enormous.
-        let rc = fit.reduced_chisq().unwrap();
+        let rc = fit.reduced_chisq();
         assert!(rc < 0.01, "reduced chisq {}", rc);
     }
 
@@ -4128,7 +4118,7 @@ mod tests {
         assert!((p[1] - 8.0).abs() < 1e-3, "center {}", p[1]);
         assert!((p[2] - 2.0).abs() < 1e-3, "fwhm {}", p[2]);
         // Noiseless fit → reduced chisq near 0.
-        assert!(fit.reduced_chisq().unwrap() < 1e-6);
+        assert!(fit.reduced_chisq() < 1e-6);
     }
 
     #[test]
@@ -4144,7 +4134,7 @@ mod tests {
         assert!((p[0] - area).abs() < 1e-2, "area {}", p[0]);
         assert!((p[1] - 9.0).abs() < 1e-3, "center {}", p[1]);
         assert!((p[2] - 2.5).abs() < 1e-3, "fwhm {}", p[2]);
-        assert!(fit.reduced_chisq().unwrap() < 1e-6);
+        assert!(fit.reduced_chisq() < 1e-6);
     }
 
     #[test]
@@ -4158,7 +4148,7 @@ mod tests {
         assert!((p[0] - 7.0).abs() < 1e-2, "height {}", p[0]);
         assert!((p[1] - 11.0).abs() < 1e-3, "center {}", p[1]);
         assert!((p[2] - 3.0).abs() < 1e-2, "fwhm {}", p[2]);
-        assert!(fit.reduced_chisq().unwrap() < 1e-6);
+        assert!(fit.reduced_chisq() < 1e-6);
     }
 
     #[test]
@@ -4173,7 +4163,7 @@ mod tests {
         assert!((p[1] - 10.0).abs() < 1e-2, "center {}", p[1]);
         assert!((p[2] - 2.0).abs() < 5e-2, "fwhm {}", p[2]);
         assert!((p[3] - 0.4).abs() < 5e-2, "eta {}", p[3]);
-        assert!(fit.reduced_chisq().unwrap() < 1e-4);
+        assert!(fit.reduced_chisq() < 1e-4);
     }
 
     #[test]
@@ -4189,7 +4179,7 @@ mod tests {
         assert!((p[0] - area).abs() < 5e-2, "area {}", p[0]);
         assert!((p[1] - 11.0).abs() < 1e-3, "center {}", p[1]);
         assert!((p[2] - 3.0).abs() < 1e-2, "fwhm {}", p[2]);
-        assert!(fit.reduced_chisq().unwrap() < 1e-6);
+        assert!(fit.reduced_chisq() < 1e-6);
     }
 
     #[test]
@@ -4219,7 +4209,7 @@ mod tests {
         assert!((p[1] - 10.0).abs() < 1e-2, "center {}", p[1]);
         assert!((p[2] - 2.0).abs() < 5e-2, "fwhm1 {}", p[2]);
         assert!((p[3] - 4.0).abs() < 5e-2, "fwhm2 {}", p[3]);
-        assert!(fit.reduced_chisq().unwrap() < 1e-4);
+        assert!(fit.reduced_chisq() < 1e-4);
     }
 
     #[test]
@@ -4234,7 +4224,7 @@ mod tests {
         assert!((p[1] - 9.0).abs() < 1e-2, "center {}", p[1]);
         assert!((p[2] - 2.0).abs() < 5e-2, "fwhm1 {}", p[2]);
         assert!((p[3] - 5.0).abs() < 5e-2, "fwhm2 {}", p[3]);
-        assert!(fit.reduced_chisq().unwrap() < 1e-4);
+        assert!(fit.reduced_chisq() < 1e-4);
     }
 
     #[test]
@@ -4286,7 +4276,7 @@ mod tests {
         ]) {
             assert!((g - w).abs() < 1e-6 * w, "{:?}", fit.fit.parameters);
         }
-        assert!((fit.reduced_chisq().unwrap() - 0.04541693728990367).abs() < 1e-8);
+        assert!((fit.reduced_chisq() - 0.04541693728990367).abs() < 1e-8);
     }
 
     #[test]
@@ -4302,7 +4292,7 @@ mod tests {
         assert!((p[1] - 10.0).abs() < 1e-2, "center {}", p[1]);
         assert!((p[2] - 2.5).abs() < 5e-2, "fwhm {}", p[2]);
         assert!((p[3] - 0.4).abs() < 5e-2, "eta {}", p[3]);
-        assert!(fit.reduced_chisq().unwrap() < 1e-4);
+        assert!(fit.reduced_chisq() < 1e-4);
     }
 
     #[test]
@@ -4316,7 +4306,7 @@ mod tests {
         assert!((p[1] - 10.0).abs() < 2e-2, "center {}", p[1]);
         assert!((p[2] - 2.0).abs() < 1e-1, "fwhm1 {}", p[2]);
         assert!((p[3] - 4.0).abs() < 1e-1, "fwhm2 {}", p[3]);
-        assert!(fit.reduced_chisq().unwrap() < 1e-4);
+        assert!(fit.reduced_chisq() < 1e-4);
     }
 
     #[test]
@@ -4330,7 +4320,7 @@ mod tests {
         assert!((p[1] - 10.0).abs() < 2e-2, "center {}", p[1]);
         assert!((p[2] - 2.5).abs() < 1e-1, "fwhm1 {}", p[2]);
         assert!((p[3] - 4.0).abs() < 1e-1, "fwhm2 {}", p[3]);
-        assert!(fit.reduced_chisq().unwrap() < 1e-4);
+        assert!(fit.reduced_chisq() < 1e-4);
     }
 
     #[test]
@@ -4367,7 +4357,7 @@ mod tests {
         for (got, want) in fit.fit.parameters.iter().zip(&q) {
             assert!((got - want).abs() < 1e-6, "deg2 coef {got} vs {want}");
         }
-        assert!(fit.reduced_chisq().unwrap() < 1e-9);
+        assert!(fit.reduced_chisq() < 1e-9);
 
         // Degree 3: exact coefficient recovery.
         let c3 = [0.4, -0.5, 0.6, -0.7];
@@ -4388,9 +4378,9 @@ mod tests {
             .fit_full(&xs, &ys5)
             .unwrap();
         assert!(
-            fit5.reduced_chisq().unwrap() < 1e-6,
+            fit5.reduced_chisq() < 1e-6,
             "deg5 chisq {}",
-            fit5.reduced_chisq().unwrap()
+            fit5.reduced_chisq()
         );
     }
 
@@ -4459,11 +4449,7 @@ mod tests {
             .unwrap();
         let p = &fit.fit.parameters;
         assert!((p[1] - 10.0).abs() < 5e-2, "center {}", p[1]);
-        assert!(
-            fit.reduced_chisq().unwrap() < 1e-4,
-            "chisq {}",
-            fit.reduced_chisq().unwrap()
-        );
+        assert!(fit.reduced_chisq() < 1e-4, "chisq {}", fit.reduced_chisq());
     }
 
     #[test]
@@ -4550,7 +4536,7 @@ mod tests {
             ],
             uncertainties: vec![2.0, 3.0, 4.0],
             chisq: 0.0,
-            reduced_chisq: Some(0.0),
+            reduced_chisq: 0.0,
             niter: 1,
             nfev: 1,
         };
@@ -4558,6 +4544,25 @@ mod tests {
         assert!((errs[0] - 2.0).abs() < 1e-12);
         assert!((errs[1] - 3.0).abs() < 1e-12);
         assert!((errs[2] - 4.0).abs() < 1e-12);
+    }
+
+    /// silx divides chisq by `len(yfit) - n_free` as it stands
+    /// (leastsq.py:521).
+    #[test]
+    fn reduced_chisq_without_spare_points_is_infinite() {
+        let line = |x: &[f64], p: &[f64]| x.iter().map(|&x| p[0] + p[1] * x).collect();
+        let slope = Constraint::Quoted { min: 0.0, max: 1.0 };
+        let r = leastsq_constrained(
+            line,
+            &[0.0, 1.0],
+            &[2.0, 5.0],
+            &[0.0, 0.5],
+            &[Constraint::Free, slope],
+            SolverOptions::default(),
+        )
+        .expect("fit");
+        assert!(r.chisq > 1.0, "{}", r.chisq);
+        assert_eq!(r.reduced_chisq, f64::INFINITY);
     }
 
     #[test]
@@ -4568,7 +4573,7 @@ mod tests {
             covariance: vec![vec![-1e-15]],
             uncertainties: vec![0.0],
             chisq: 0.0,
-            reduced_chisq: None,
+            reduced_chisq: 0.0,
             niter: 0,
             nfev: 0,
         };
@@ -6077,7 +6082,7 @@ mod tests {
                 fit.peak.fit.param_names[i]
             );
         }
-        let rc = fit.peak.reduced_chisq().unwrap();
+        let rc = fit.peak.reduced_chisq();
         assert!(
             (rc - chisq).abs() <= 1e-5 * chisq,
             "chisq {rc}, silx {chisq}"

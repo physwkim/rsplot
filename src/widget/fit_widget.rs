@@ -2512,7 +2512,7 @@ impl FitWidget {
                 self.chisq = self
                     .iterative_result
                     .as_ref()
-                    .and_then(IterativeFitResult::reduced_chisq);
+                    .map(IterativeFitResult::reduced_chisq);
                 self.show_fit(fit);
                 Ok(())
             }
@@ -4850,7 +4850,7 @@ mod tests {
             covariance: vec![vec![9.0, 0.0], vec![0.0, 25.0]],
             uncertainties: vec![3.0, 5.0],
             chisq: 0.0,
-            reduced_chisq: Some(0.0),
+            reduced_chisq: 0.0,
             niter: 1,
             nfev: 1,
         };
@@ -4883,7 +4883,7 @@ mod tests {
                 // propagated uncertainty is the parameter value itself.
                 uncertainties: vec![3.0, 2.0],
                 chisq: 0.0,
-                reduced_chisq: Some(0.0),
+                reduced_chisq: 0.0,
                 niter: 1,
                 nfev: 1,
             },
@@ -5206,7 +5206,9 @@ mod tests {
         h.run();
         h.get_by_label("Start Fit").click();
         h.run();
-        let chisq = format_reduced_chisq(fit.borrow().iterative_result().unwrap().reduced_chisq());
+        let chisq = format_reduced_chisq(Some(
+            fit.borrow().iterative_result().unwrap().reduced_chisq(),
+        ));
         assert!(shows(&h, "Ready") && shows(&h, &chisq), "{chisq:?}");
 
         fit.borrow_mut()
