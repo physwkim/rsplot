@@ -1615,12 +1615,7 @@ fn rgb(c: Color32) -> [u8; 3] {
 }
 
 /// A framed `QLineEdit`'s panel and frame filling `rect` over `window`, for
-/// its text to be drawn on.
-pub(crate) fn line_edit_frame(rect: Rect, window: Color32, base: Color32) -> Shape {
-    focusable_line_edit_frame(rect, window, base, false)
-}
-
-/// [`line_edit_frame`] of a line edit that has keyboard focus or not.
+/// its text to be drawn on, outlined when it has keyboard focus.
 pub(crate) fn focusable_line_edit_frame(
     rect: Rect,
     window: Color32,

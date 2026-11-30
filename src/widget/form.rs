@@ -380,10 +380,11 @@ fn text_edit(
         let visuals = ui.visuals();
         ui.painter().set(
             panel,
-            crate::widget::icons::fusion_paint::line_edit_frame(
+            crate::widget::icons::fusion_paint::focusable_line_edit_frame(
                 response.rect,
                 visuals.panel_fill,
                 visuals.extreme_bg_color,
+                response.has_focus(),
             ),
         );
     }
@@ -1882,6 +1883,38 @@ mod tests {
         let n = (right - left - 4) as usize;
         assert_eq!(row(1), vec![237; n]);
         assert_eq!(row(2), vec![255; n]);
+    }
+
+    /// A framed field draws Fusion's focus outline while it has focus, and
+    /// only then (`PE_FrameLineEdit`, qfusionstyle.cpp:542-566).
+    #[test]
+    fn a_framed_line_edit_outlines_its_focus() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::new("edit");
+        for focus in [false, true] {
+            if focus {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+            let mut drawn = (
+                egui::Rect::NOTHING,
+                egui::Color32::BLACK,
+                egui::Color32::BLACK,
+            );
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                let mut text = "12".to_owned();
+                let rect = line_edit_with(ui, id, &mut text, LineEditSpec::FLOAT_EDIT).rect;
+                drawn = (rect, ui.visuals().panel_fill, ui.visuals().extreme_bg_color);
+            });
+            let (rect, window, base) = drawn;
+            let frame = |focus| {
+                crate::widget::icons::fusion_paint::focusable_line_edit_frame(
+                    rect, window, base, focus,
+                )
+            };
+            let shapes: Vec<&egui::Shape> = out.shapes.iter().map(|c| &c.shape).collect();
+            assert!(shapes.contains(&&frame(focus)), "focus {focus}");
+            assert!(!shapes.contains(&&frame(!focus)), "focus {focus}");
+        }
     }
 
     /// `QLineEdit` starts left-aligned text 3 px in from a framed field's left
