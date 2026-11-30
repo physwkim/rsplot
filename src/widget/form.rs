@@ -577,7 +577,8 @@ struct Editing {
     edited: bool,
 }
 
-/// A [`committed_line_edit`] holding its own text instead of its model's.
+/// A [`committed_line_edit`] or an [`item_text`] holding its own text
+/// instead of its model's.
 #[derive(Clone)]
 enum Held {
     /// Focused: the text being edited.
@@ -596,6 +597,56 @@ enum Held {
 /// its model's text, focused or not.
 pub(crate) fn reset_field(ctx: &egui::Context, id: egui::Id) {
     ctx.data_mut(|d| d.remove::<Held>(id));
+}
+
+/// What the field `id` over the model's text `value` holds this draw, and
+/// whether it was being edited.
+fn held_editing(ctx: &egui::Context, id: egui::Id, value: &str) -> (Editing, bool) {
+    let held = ctx.data(|d| d.get_temp::<Held>(id));
+    let was_editing = matches!(held, Some(Held::Editing(_)));
+    let editing = match held {
+        Some(Held::Editing(editing)) => editing,
+        Some(Held::Kept { editing, model }) if model == value => editing,
+        Some(Held::Committed(editing)) => {
+            let model = value.to_owned();
+            let kept = Held::Kept {
+                editing: editing.clone(),
+                model,
+            };
+            ctx.data_mut(|d| d.insert_temp(id, kept));
+            editing
+        }
+        kept => {
+            if kept.is_some() {
+                // `setText` replaces a kept text.
+                reset_field(ctx, id);
+            }
+            // The model's text came by `setText`, which marks the field
+            // edited (qlineedit_p.cpp:262-266).
+            Editing {
+                text: value.to_owned(),
+                edited: true,
+            }
+        }
+    };
+    (editing, was_editing)
+}
+
+/// The text of the `QTableWidgetItem` `id` over its model's text `model`:
+/// what [`set_item_text`] gave it, kept as a [`committed_line_edit`] keeps
+/// a committed text, or else `model`.
+pub(crate) fn item_text(ctx: &egui::Context, id: egui::Id, model: &str) -> String {
+    held_editing(ctx, id, model).0.text
+}
+
+/// The delegate's commit of `text` into the item `id` (`setModelData`): the
+/// item shows it until its model shows other text than at its next draw.
+pub(crate) fn set_item_text(ctx: &egui::Context, id: egui::Id, text: String) {
+    let committed = Held::Committed(Editing {
+        text,
+        edited: false,
+    });
+    ctx.data_mut(|d| d.insert_temp(id, committed));
 }
 
 /// The text the field `id` holds instead of its model's, if it holds one.
@@ -721,33 +772,7 @@ fn committed_field<V: LineEditValidator>(
     field: Field<'_>,
 ) -> (egui::Response, Option<EditEnd<V::Value>>) {
     let ctx = ui.ctx().clone();
-    let held = ui.data(|d| d.get_temp::<Held>(id));
-    let was_editing = matches!(held, Some(Held::Editing(_)));
-    let mut editing = match held {
-        Some(Held::Editing(editing)) => editing,
-        Some(Held::Kept { editing, model }) if model == value => editing,
-        Some(Held::Committed(editing)) => {
-            let model = value.to_owned();
-            let kept = Held::Kept {
-                editing: editing.clone(),
-                model,
-            };
-            ui.data_mut(|d| d.insert_temp(id, kept));
-            editing
-        }
-        kept => {
-            if kept.is_some() {
-                // `setText` replaces a kept text.
-                reset_field(&ctx, id);
-            }
-            // The model's text came by `setText`, which marks the field
-            // edited (qlineedit_p.cpp:262-266).
-            Editing {
-                text: value.to_owned(),
-                edited: true,
-            }
-        }
-    };
+    let (mut editing, was_editing) = held_editing(&ctx, id, value);
     let (before, cursor) = (editing.text.clone(), egui::TextEdit::load_state(&ctx, id));
     let mut response = text_edit(ui, id, &mut editing.text, spec, None);
     response.flags.remove(egui::response::Flags::CHANGED);
