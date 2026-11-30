@@ -248,7 +248,8 @@ pub struct StatsWidget {
     /// `roi` of the stats contexts); ignored while `on_visible_data` is set.
     x_range_roi: Option<(f64, f64)>,
     /// Sort column and direction (`true` ascending); `None` keeps item order.
-    /// Starts at the legend column descending, as a Qt6 sorting-enabled table.
+    /// `None` until a header is clicked: silx `StatsTable.setStats` replaces the
+    /// columns after `setSortingEnabled(True)`, leaving the indicator past them.
     sort: Option<(usize, bool)>,
     /// What manual mode owes the table at the next recompute.
     pending: Pending,
@@ -283,7 +284,7 @@ impl StatsWidget {
             update_mode: UpdateMode::Auto,
             on_visible_data: false,
             x_range_roi: None,
-            sort: Some((0, false)),
+            sort: None,
             pending: Pending::Table,
             table: HashMap::new(),
             rows: Vec::new(),
@@ -1912,7 +1913,7 @@ mod tests {
                 .collect()
         };
         w.recompute(&inputs, &[], None);
-        assert_eq!(legends(&w), ["c", "b", "a"], "starts legend descending");
+        assert_eq!(legends(&w), ["b", "a", "c"], "as added");
         w.sort_by_column(Some((4, true)));
         assert_eq!(legends(&w), ["a", "b", "c"]);
         w.sort_by_column(Some((4, false)));
@@ -1924,9 +1925,9 @@ mod tests {
     }
 
     #[test]
-    fn a_new_table_starts_sorted_by_legend_descending() {
-        // StatsTable.__init__ `setSortingEnabled(True)`: on Qt6 the header
-        // starts at section 0, DescendingOrder, and enabling sorts at once.
+    fn a_new_table_keeps_item_order() {
+        // StatsTable.setStats replaces the columns of a sorting-enabled table,
+        // leaving the sort indicator past the last one: rows are as added.
         let mut w = StatsWidget::new();
         let a = |ys: &'static [f64]| StatsInput::Curve {
             xs: &[0.0, 1.0],
@@ -1941,7 +1942,7 @@ mod tests {
         let legends: Vec<String> = (0..w.rows().len())
             .map(|i| w.row_texts(i)[0].clone())
             .collect();
-        assert_eq!(legends, ["c", "b", "a"]);
+        assert_eq!(legends, ["b", "a", "c"]);
     }
 
     #[test]
