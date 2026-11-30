@@ -3,6 +3,7 @@
 use crate::core::background::{
     BackgroundAlgorithm, BackgroundCurves, BackgroundParams, compute_backgrounds,
 };
+use crate::widget::form::{IntValidator, LineEditSpec, committed_line_edit};
 use crate::widget::palette::FusionEnabled;
 use crate::widget::print_dialog::escape_rejects;
 
@@ -62,6 +63,33 @@ fn smoothing_spin(ui: &mut egui::Ui, width: &mut usize) {
 
 fn step_smoothing_width(width: usize, direction: i32) -> usize {
     snap_smoothing_width(width.saturating_add_signed(2 * direction as isize))
+}
+
+/// silx's `stripIterValue`: an integer `QLineEdit`, read when the edit ends;
+/// `getParameters` reads an empty text as 0.
+fn strip_iterations_edit(ui: &mut egui::Ui, value: &mut usize, caption: egui::Id) {
+    let spec = LineEditSpec {
+        align: egui::Align::LEFT,
+        ..LineEditSpec::FLOAT_EDIT
+    }
+    .at_size_hint(ui);
+    let validator = IntValidator {
+        bottom: 0,
+        top: i32::MAX,
+    };
+    let id = ui.make_persistent_id("background_strip_iterations");
+    let text = value.to_string();
+    let (response, ended) = committed_line_edit(ui, id, &text, &validator, spec);
+    response.labelled_by(caption).on_hover_text(
+        "Number of iterations for strip algorithm.\n\
+         If greater than 999, an 2nd pass of strip filter is applied to remove \
+         artifacts created by first pass.",
+    );
+    match ended {
+        Some((_, Some(v))) => *value = v.unsigned_abs() as usize,
+        Some((text, None)) if text.is_empty() => *value = 0,
+        _ => {}
+    }
 }
 
 /// Parameter panel plus a live preview of the strip and SNIP backgrounds
@@ -150,11 +178,10 @@ impl BackgroundWidget {
                     .range(STRIP_WIDTH_RANGE.0..=STRIP_WIDTH_RANGE.1),
             );
             ui.end_row();
-            ui.label("Strip Iterations");
-            ui.fusion_enabled(
-                strip,
-                egui::DragValue::new(&mut p.strip_iterations).range(0..=u32::MAX as usize),
-            );
+            let caption = ui.label("Strip Iterations").id;
+            ui.fusion_enabled_ui(strip, |ui| {
+                strip_iterations_edit(ui, &mut p.strip_iterations, caption);
+            });
             ui.end_row();
             ui.label("Snip Width");
             ui.fusion_enabled(
@@ -747,6 +774,41 @@ mod tests {
         h.run();
         assert_eq!(result.get(), Some(BackgroundDialogResult::Rejected));
         assert!(!d.borrow().is_open() && d.borrow().output().is_none());
+    }
+
+    /// silx's `stripIterValue` is a `QLineEdit` that emits on
+    /// `editingFinished`; `getParameters` reads an empty text as 0.
+    #[test]
+    fn strip_iterations_is_a_line_edit_read_when_editing_ends() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, widget: &mut BackgroundWidget| {
+                widget.show(ui);
+            },
+            BackgroundWidget::new(),
+        );
+        h.run();
+        let field = |h: &egui_kittest::Harness<'_, BackgroundWidget>| {
+            h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Strip Iterations")
+                .click();
+        };
+        for (typed, want) in [("250", 250), ("", 0)] {
+            let before = h.state().parameters().strip_iterations;
+            field(&h);
+            h.run();
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.run();
+            if typed.is_empty() {
+                h.key_press(egui::Key::Backspace);
+            } else {
+                h.event(egui::Event::Text(typed.into()));
+            }
+            h.run();
+            assert_eq!(h.state().parameters().strip_iterations, before, "{typed:?}");
+            h.key_press(egui::Key::Tab);
+            h.run();
+            assert_eq!(h.state().parameters().strip_iterations, want, "{typed:?}");
+        }
     }
 
     /// silx's field names are plain `QLabel`s.
