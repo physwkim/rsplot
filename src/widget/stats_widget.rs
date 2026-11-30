@@ -938,9 +938,8 @@ fn header_section(ui: &mut egui::Ui, title: &str, indicator: Option<bool>) -> eg
 /// A body cell: silx `StatsTable` aligns every item `AlignHCenter |
 /// AlignVCenter` (StatsWidget.py:828); the selected row is highlighted whole.
 fn body_cell(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
-    // The cell less its grid line.
-    let mut cell = ui.max_rect();
-    cell.max -= egui::vec2(1.0, 1.0);
+    // `item_table_cell` hands the cell less its grid line.
+    let cell = ui.max_rect();
     let response = ui.allocate_rect(cell, egui::Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, text)
