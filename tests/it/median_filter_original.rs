@@ -9,6 +9,7 @@
 
 use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::actions::analysis::median_filter_2d;
+use rsplot::egui::{self};
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, ImageSpec, ItemHandle, PlotWidget};
 
@@ -161,4 +162,73 @@ fn dialog_applies_on_every_option_change_without_an_apply_button() {
         median_filter_2d(&original, W, H, 1, 1, true),
         "ticking conditional refilters the original at once"
     );
+}
+
+/// silx `MedianFilterDialog` under Fusion, in Noto Sans 9 pt (12 px), is a
+/// 227×48 row: an 11 px margin and 6 px spacing round the "filter width:"
+/// label (11,11, 65×26), the spin box (82,11, 41×26) and the "conditional"
+/// check box (129,13). Skipped where Noto Sans is not installed.
+#[test]
+fn the_median_filter_row_sits_where_silx_puts_it() {
+    use egui_kittest::kittest::Queryable;
+    let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+        return;
+    };
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let plot = rsplot::Plot2D::new(&rs, 0);
+    let mut h =
+        egui_kittest::Harness::builder()
+            .with_size(egui::vec2(227.0, 48.0))
+            .with_pixels_per_point(1.0)
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+            .build_ui_state(
+                |ui,
+                 (p, params, origin): &mut (
+                    rsplot::Plot2D,
+                    rsplot::MedianFilterParams,
+                    egui::Pos2,
+                )| {
+                    *origin = ui.max_rect().min;
+                    p.show_median_filter(ui, params);
+                },
+                (
+                    plot,
+                    rsplot::MedianFilterParams::default(),
+                    egui::Pos2::ZERO,
+                ),
+            );
+    let mut fonts = egui::FontDefinitions::default();
+    fonts
+        .font_data
+        .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .insert(0, "noto".into());
+    h.ctx.set_fonts(fonts);
+    h.ctx.all_styles_mut(|s| {
+        for (ts, f) in s.text_styles.iter_mut() {
+            if matches!(ts, egui::TextStyle::Body | egui::TextStyle::Button) {
+                f.size = 12.0;
+            }
+        }
+    });
+    h.run();
+    h.run();
+    let origin = h.state().2.to_vec2();
+    let rect = |n: egui_kittest::Node<'_>| n.rect().translate(-origin);
+    let cap = rect(h.get_by_role_and_label(egui::accesskit::Role::Label, "filter width:"));
+    let check = rect(h.get_by_label("conditional"));
+    eprintln!(
+        "cap {cap:?} spin {:?} check {check:?}",
+        rect(h.get_by_role(egui::accesskit::Role::SpinButton))
+    );
+    assert_eq!(
+        (cap.min.x, cap.width(), cap.center().y),
+        (11.0, 65.0, 24.0),
+        "label"
+    );
+    assert_eq!((check.min.x, check.center().y), (129.0, 24.0), "check box");
 }

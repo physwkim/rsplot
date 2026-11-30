@@ -7757,6 +7757,23 @@ impl PlotWidget {
         stats.set_active_items(&legends);
     }
 
+    /// Make the item of the row clicked in `stats` the active one of its kind
+    /// (silx `StatsWidget._currentItemChanged` -> `_PlotWidgetWrapper.setCurrentItem`,
+    /// StatsWidget.py:941-949, :195-201).
+    fn activate_clicked_stats_row(&mut self, stats: &mut crate::widget::stats_widget::StatsWidget) {
+        let Some(legend) = stats.take_selection_change() else {
+            return;
+        };
+        let target = self
+            .item_records
+            .iter()
+            .find(|r| r.legend == legend)
+            .and_then(|r| Some((r.handle, r.kind.active_kind()?)));
+        if let Some((handle, kind)) = target {
+            self.set_active_slot(kind, Some(handle));
+        }
+    }
+
     /// `(legend, retained data, visible)` of the items a silx `StatsWidget`
     /// knows: with `active_only` the active curve, scatter and image
     /// (`getSelectedItems` over `_ACTIVE_ITEM_KINDS`), else every item
@@ -8182,7 +8199,7 @@ impl PlotWidget {
     /// its table (silx `StatsWidget`). Combines [`Self::feed_active_stats`] with
     /// [`StatsWidget::ui`](crate::StatsWidget::ui); the widget recomputes as the active item changes.
     pub fn show_active_stats_widget(
-        &self,
+        &mut self,
         ui: &mut egui::Ui,
         stats: &mut crate::widget::stats_widget::StatsWidget,
         viewport: Option<((f64, f64), (f64, f64))>,
@@ -8199,6 +8216,7 @@ impl PlotWidget {
             .collect();
         self.tell_stats_active_items(stats);
         stats.ui(ui, &inputs, &hidden, viewport);
+        self.activate_clicked_stats_row(stats);
     }
 
     /// Feed *all* items with retained scalar data into a [`StatsWidget`](crate::StatsWidget) and
@@ -8208,7 +8226,7 @@ impl PlotWidget {
     ///
     /// [`StatsWidget::ui`]: crate::widget::stats_widget::StatsWidget::ui
     pub fn show_all_stats_widget(
-        &self,
+        &mut self,
         ui: &mut egui::Ui,
         stats: &mut crate::widget::stats_widget::StatsWidget,
         viewport: Option<((f64, f64), (f64, f64))>,
@@ -8225,6 +8243,7 @@ impl PlotWidget {
             .collect();
         self.tell_stats_active_items(stats);
         stats.ui(ui, &inputs, &hidden, viewport);
+        self.activate_clicked_stats_row(stats);
     }
 
     /// Draw an egui-native plot toolbar.
@@ -12763,7 +12782,7 @@ impl Plot1D {
                 self.inner.x_limits(),
                 self.inner.y_limits(YAxis::Left).unwrap_or((0.0, 1.0)),
             );
-            let inner = &self.inner;
+            let inner = &mut self.inner;
             let stats = &mut self.stats;
             show_tool_window(
                 &mut self.stats_window,
@@ -13081,12 +13100,14 @@ impl HistogramWidget {
         while let Some(old) = plot.histogram_by_legend(HISTOGRAM_LEGEND) {
             plot.remove(old);
         }
-        plot.add_histogram_with_legend(
+        let handle = plot.add_histogram_with_legend(
             edges,
             counts,
             Color32::from_rgb(0x66, 0xaa, 0xd7),
             HISTOGRAM_LEGEND,
         )?;
+        // silx `addHistogram(fill=True)`.
+        plot.set_curve_fill(handle, true);
         Ok(())
     }
 
@@ -13107,11 +13128,39 @@ impl HistogramWidget {
         self.statistics
     }
 
-    /// The controls row, the statistic indicators and the plot, laid out as
-    /// silx `HistogramWidget` (the controls and indicators show even with no
-    /// histogram). Returns whether a control changed, so the caller re-reads
-    /// the item.
+    /// The plot with its toolbar, the controls row and the statistic
+    /// indicators, stacked as silx `HistogramWidget` without spacing, the two
+    /// rows with a 4 px margin (they show even with no histogram). Returns
+    /// whether a control changed, so the caller re-reads the item.
     pub fn show(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        let row = |height: f32| {
+            let fill = ui.visuals().panel_fill;
+            (egui::Frame::NONE.inner_margin(4.0).fill(fill), height + 8.0)
+        };
+        // Panels stack from the bottom: the statistics, the controls, then the
+        // plot over them.
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let stats_row = row(crate::widget::qt_font_metrics::height(ui.ctx(), &font));
+        let controls_row = row(crate::widget::form::body_line_edit_height(ui));
+        egui::Panel::bottom(ui.id().with("histogram_stats"))
+            .frame(stats_row.0)
+            .show_separator_line(false)
+            .exact_size(stats_row.1)
+            .show(ui, |ui| self.show_statistics(ui));
+        egui::Panel::bottom(ui.id().with("histogram_controls"))
+            .frame(controls_row.0)
+            .show_separator_line(false)
+            .exact_size(controls_row.1)
+            .show(ui, |ui| {
+                changed = self.show_controls(ui);
+            });
+        self.plot_mut().show_with_toolbar(ui);
+        changed
+    }
+
+    /// silx `HistogramWidget` controls row.
+    fn show_controls(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
         // Seeded with the resolved count so it shows the silx default.
         let resolved = self.shown.as_ref().map(|(h, _)| h.n_bins);
@@ -13145,6 +13194,11 @@ impl HistogramWidget {
             slider.on_hover_text(tooltip);
             changed |= ui.checkbox(&mut self.use_weights, "Use weights").changed();
         });
+        changed
+    }
+
+    /// silx `HistogramWidget` statistic indicators.
+    fn show_statistics(&self, ui: &mut egui::Ui) {
         // Indicators (silx `_StatWidget.setValue`, `f"{value:.5g}"`; CPython's
         // "inf"/"nan" spellings for the non-finite mean/std/sum).
         use crate::widget::stats_widget::format_g_python;
@@ -13165,10 +13219,6 @@ impl HistogramWidget {
                 ui.add(egui::Label::new(show(value)).selectable(true));
             }
         });
-        if let Some(plot) = &mut self.plot {
-            plot.show(ui);
-        }
-        changed
     }
 }
 
@@ -14111,7 +14161,7 @@ impl Plot2D {
             pixel_histogram: PixelHistogramWindow::new(render_state, id),
             median_filter_window: DetachedWindow::new(
                 egui::Id::new(id).with("median_filter_window"),
-                egui::vec2(320.0, 120.0),
+                egui::vec2(227.0, 48.0),
             ),
             position: PositionBar::new(),
         }
@@ -14793,32 +14843,40 @@ impl Plot2D {
         params: &mut MedianFilterParams,
     ) -> bool {
         let mut changed = false;
-        ui.horizontal(|ui| {
-            crate::widget::palette::qwidget_defaults(ui);
-            let caption = ui.label("filter width:").id;
-            let mut width = params.kernel_width.max(1);
-            if qt_spin_box(
-                ui,
-                &mut width,
-                1..=99,
-                |v, up| {
-                    if up {
-                        v.saturating_add(2)
-                    } else {
-                        v.saturating_sub(2)
-                    }
-                },
-                caption,
-                "radius width of the pixel including in the filter\nfor each pixel",
-            )
-            .changed()
-            {
-                params.kernel_width = width;
-                changed = true;
-            }
-            changed |= ui
-                .checkbox(&mut params.conditional, "conditional")
+        // `MedianFilterDialog`'s `QHBoxLayout`: Fusion's 11 px margin, 6 px spacing.
+        egui::Frame::NONE.inner_margin(11.0).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                crate::widget::palette::qwidget_defaults(ui);
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.set_min_height(crate::widget::form::body_spin_box_height(ui));
+                let caption = crate::widget::icons::qt_label(ui, "filter width:").id;
+                let mut width = params.kernel_width.max(1);
+                if qt_spin_box(
+                    ui,
+                    &mut width,
+                    1..=99,
+                    |v, up| {
+                        if up {
+                            v.saturating_add(2)
+                        } else {
+                            v.saturating_sub(2)
+                        }
+                    },
+                    caption,
+                    "radius width of the pixel including in the filter\nfor each pixel",
+                )
+                .changed()
+                {
+                    params.kernel_width = width;
+                    changed = true;
+                }
+                changed |= crate::widget::icons::fusion_checkbox(
+                    ui,
+                    &mut params.conditional,
+                    "conditional",
+                )
                 .changed();
+            });
         });
         if !changed {
             return false;

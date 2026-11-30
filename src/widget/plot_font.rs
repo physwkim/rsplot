@@ -107,14 +107,16 @@ pub(crate) fn text_rows(raster: Raster, text: &str, em: f32, dpi: f32) -> TextRo
         use hinted_extent::{DESCENT, FIRST_PPEM, TOP};
         let row = usize::try_from(fs.round() as i64 - i64::from(FIRST_PPEM)).ok()?;
         let (top, descent) = TOP.get(row).zip(DESCENT.get(row))?;
-        let (mut a, mut d) = (i8::MIN, i8::MIN);
+        let (mut a, mut d) = (f32::MIN, f32::MIN);
         for c in text.chars().filter(|c| *c != ' ') {
-            let col = (c as usize).checked_sub('!' as usize).filter(|&c| c < 94)?;
-            a = a.max(top[col]);
-            d = d.max(descent[col]);
+            let (ca, cd) = match (c as usize).checked_sub('!' as usize).filter(|&c| c < 94) {
+                Some(col) => (f32::from(top[col]), f32::from(descent[col])),
+                None => unhinted_extent(c, fs)?,
+            };
+            a = a.max(ca);
+            d = d.max(cd);
         }
-        (a != i8::MIN).then(|| {
-            let (a, d) = (f32::from(a), f32::from(d));
+        (a != f32::MIN).then(|| {
             let baseline = a + (1.2 * em - (a + d)) / 2.0;
             TextRows {
                 baseline,
@@ -155,6 +157,23 @@ pub(crate) fn text_rows(raster: Raster, text: &str, em: f32, dpi: f32) -> TextRo
         Raster::Plain => plain().unwrap_or_else(math),
         Raster::Math => math(),
     }
+}
+
+/// Ink ascent and descent of a glyph outside the hinted table (`'♥'`): FreeType
+/// leaves it unhinted, so matplotlib reports its outline bounds at 26.6 scale.
+fn unhinted_extent(c: char, fs: f32) -> Option<(f32, f32)> {
+    use skrifa::MetadataProvider;
+    let font = skrifa::FontRef::new(DEJAVU_SANS).ok()?;
+    let gid = font.charmap().map(c)?;
+    let bounds = font
+        .glyph_metrics(
+            skrifa::instance::Size::unscaled(),
+            skrifa::instance::LocationRef::default(),
+        )
+        .bounds(gid)?;
+    let ppem = (fs.round() * 64.0).round();
+    let px = |units: f32| (units * ppem / 2048.0).round() / 64.0;
+    Some((px(bounds.y_max), px((-bounds.y_min).max(0.0))))
 }
 
 /// Columns of silx's text image: its width, and the whole columns left of
@@ -359,6 +378,25 @@ mod tests {
             let em = pt / 72.0 * dpi;
             let a = text_rows(Raster::Plain, "100", em, dpi);
             assert_eq!((a.baseline - 1e-3).ceil(), base as f32, "dpi {dpi} pt {pt}");
+        }
+    }
+
+    /// `rasterMathText` of `'♥'` (outside the hinted table) measured from
+    /// matplotlib's `get_text_width_height_descent`: ascent `0.7292 ppem`, no descent.
+    #[test]
+    fn a_plain_non_ascii_glyph_takes_its_unhinted_extents() {
+        for (dpi, ppem, a) in [
+            (96.0, 13.0, 9.469),
+            (120.0, 17.0, 12.391),
+            (144.0, 20.0, 14.578),
+        ] {
+            let em = 10.0 / 72.0 * dpi;
+            let got = text_rows(Raster::Plain, "\u{2665}", em, dpi);
+            let want = a + (1.2 * em - a) / 2.0;
+            assert!(
+                (got.baseline - want).abs() < 0.01,
+                "ppem {ppem}: {got:?} vs {want}"
+            );
         }
     }
 
