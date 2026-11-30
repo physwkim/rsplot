@@ -782,7 +782,7 @@ fn icon_button_core(
         egui::Sense::hover()
     };
     let (rect, response) = ui.allocate_exact_size(tool_button_size(icon_px), sense);
-    let response = match text.tooltip {
+    let response = match text.tooltip.filter(|tip| !tip.is_empty()) {
         Some(tip) => response.on_hover_text(tip).on_disabled_hover_text(tip),
         None => response,
     };
@@ -898,6 +898,16 @@ pub(crate) fn qt_fusion_draw_arrow(painter: &egui::Painter, rect: Rect, up: bool
     painter.add(egui::Shape::mesh(mesh));
 }
 
+/// `QWidget`'s tool tip: an empty one shows nothing
+/// (`qwidget.cpp:9318-9323`), where egui would open an empty popup.
+pub(crate) fn qt_tool_tip(response: egui::Response, text: &str) -> egui::Response {
+    if text.is_empty() {
+        response
+    } else {
+        response.on_hover_text(text)
+    }
+}
+
 /// The alpha 160 Fusion gives an arrow's colour (`qfusionstyle.cpp:397-398`).
 fn arrow_color(text: Color32) -> Color32 {
     text.gamma_multiply(160.0 / 255.0)
@@ -921,9 +931,7 @@ pub(crate) fn dropdown_arrow_button(
         egui::pos2(left, top),
         vec2(12.0, TOOLBAR_ICON_PX + BUTTON_PAD.y),
     );
-    let response = ui
-        .allocate_rect(rect, egui::Sense::click())
-        .on_hover_text(tooltip);
+    let response = qt_tool_tip(ui.allocate_rect(rect, egui::Sense::click()), tooltip);
     response
         .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, checked, label));
     if ui.is_rect_visible(rect) {
@@ -1782,9 +1790,7 @@ pub(crate) fn icon_or_text_button(
 ) -> egui::Response {
     match icon {
         Some(name) => icon_button(ui, name, checked, true, tooltip),
-        None => ui
-            .add(egui::Button::new(text).selected(checked))
-            .on_hover_text(tooltip),
+        None => qt_tool_tip(ui.add(egui::Button::new(text).selected(checked)), tooltip),
     }
 }
 
@@ -2347,6 +2353,71 @@ mod tests {
             }
             assert_eq!(h.query_all_by_label("Print preview").count(), labelled);
         }
+    }
+
+    #[test]
+    fn an_empty_tooltip_shows_nothing() {
+        use egui_kittest::kittest::Queryable;
+        fn shows(text: &'static str, button: fn(&mut Ui, &str)) -> bool {
+            let mut h = egui_kittest::Harness::new_ui(move |ui| button(ui, text));
+            h.get_by_role(egui::accesskit::Role::Button).hover();
+            // Past egui's tooltip delay.
+            for _ in 0..8 {
+                h.step();
+            }
+            h.ctx.memory(|m| {
+                m.areas()
+                    .visible_layer_ids()
+                    .iter()
+                    .any(|layer| layer.order == egui::Order::Tooltip)
+            })
+        }
+        let buttons: [fn(&mut Ui, &str); 4] = [
+            |ui, tip| {
+                icon_button(ui, "remove", false, true, tip);
+            },
+            |ui, tip| {
+                dropdown_arrow_button(ui, false, "a", tip);
+            },
+            |ui, tip| {
+                icon_or_text_button(ui, None, "x", false, tip);
+            },
+            |ui, tip| {
+                let spec = crate::widget::form::SpinSpec {
+                    range: 0..=9i32,
+                    decimals: None,
+                    step: |v: i32, _| v,
+                    caption: egui::Id::new("cap"),
+                    tooltip: tip,
+                    up_label: "up",
+                    down_label: "down",
+                };
+                // The arrows carry no tooltip: only the value does.
+                ui.add_enabled_ui(true, |ui| {
+                    crate::widget::form::spin_box_by_width(ui, &mut 1, &spec, 80.0);
+                });
+            },
+        ];
+        for (i, button) in buttons.into_iter().enumerate().take(3) {
+            assert!(shows("t", button), "button {i}");
+            assert!(!shows("", button), "button {i}");
+        }
+        let spin = buttons[3];
+        let shows_on_value = |text: &'static str| {
+            let mut h = egui_kittest::Harness::new_ui(move |ui| spin(ui, text));
+            h.get_by_role(egui::accesskit::Role::SpinButton).hover();
+            for _ in 0..8 {
+                h.step();
+            }
+            h.ctx.memory(|m| {
+                m.areas()
+                    .visible_layer_ids()
+                    .iter()
+                    .any(|layer| layer.order == egui::Order::Tooltip)
+            })
+        };
+        assert!(shows_on_value("t"), "spin box");
+        assert!(!shows_on_value(""), "spin box");
     }
 
     #[test]

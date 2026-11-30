@@ -19,8 +19,8 @@ fn a_lone_irregular_grid_point_is_a_square_and_can_be_picked() {
     let mut v = ScatterView::new(&rs, 0);
     let colormap = Colormap::new(ColormapName::Viridis, 0.0, 7.0);
     let [r, g, b, _] = colormap.color_at(3.5);
-    // The second point has no position.
-    v.set_data(&[2.0, 8.0], &[5.0, f64::NAN], &[3.5, 7.0], colormap)
+    // The first point has no position.
+    v.set_data(&[8.0, 2.0], &[f64::NAN, 5.0], &[7.0, 3.5], colormap)
         .unwrap();
     v.set_visualization(ScatterVisualization::IrregularGrid);
     v.set_show_colorbar(false);
@@ -69,5 +69,7 @@ fn a_lone_irregular_grid_point_is_a_square_and_can_be_picked() {
 
     h.hover_at(at);
     h.run();
-    assert!(h.query_by_label("3.5").is_some(), "the point is picked");
+    // silx reads the lone point's pick as data index 0
+    // (items/scatter.py:810-813).
+    assert!(h.query_by_label("7").is_some(), "index 0 is picked");
 }

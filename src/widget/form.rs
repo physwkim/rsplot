@@ -1188,11 +1188,11 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
                     if let Some(d) = *decimals {
                         drag = drag.fixed_decimals(d);
                     }
-                    if ui
-                        .add(drag)
-                        .labelled_by(*caption)
-                        .on_hover_text(*tooltip)
-                        .changed()
+                    if crate::widget::icons::qt_tool_tip(
+                        ui.add(drag).labelled_by(*caption),
+                        tooltip,
+                    )
+                    .changed()
                     {
                         changed = true;
                     }

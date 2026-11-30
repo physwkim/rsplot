@@ -770,17 +770,6 @@ pub enum PlotEvent {
         cursor: (f64, f64),
         pixel: (f32, f32),
     },
-    /// A non-indexed overlay item (marker, scatter, or shape) was clicked (silx
-    /// `markerClicked` and the generic item-pick path). Identify its kind with
-    /// [`PlotWidget::item_kind`]; markers report [`Self::MarkerClicked`]
-    /// instead. `cursor` / `pixel` as for
-    /// [`Self::CurveClicked`].
-    ItemClicked {
-        handle: ItemHandle,
-        button: MouseButton,
-        cursor: (f64, f64),
-        pixel: (f32, f32),
-    },
     /// The cursor hovered over a marker with no button held (silx `hover` signal,
     /// `prepareHoverSignal`). Mirrors silx's payload: `kind` is the item type,
     /// `label` its name, `x`/`y` the data-space cursor position, `xpixel`/`ypixel`
@@ -3698,6 +3687,10 @@ pub struct PlotWidget {
     item_records: Vec<ItemRecord>,
     /// Last value handed out as an [`ItemRecord::data_revision`].
     data_revisions: u64,
+    /// The view the last [`PlotEvent::LimitsChanged`] carried.
+    reported_limits: LimitsSnapshot,
+    /// The handles of the hosting widget's profile ROIs ([`ProfileHost::edit`]).
+    profile_handles: Option<ProfileHandles>,
     default_colormap: Colormap,
     auto_reset_zoom: bool,
     /// Owns the creation actions `show_roi_manager` draws (and their single-shot
@@ -3865,10 +3858,13 @@ impl PlotWidget {
 
     /// Build from an existing backend.
     pub fn from_backend(backend: WgpuBackend) -> Self {
+        let reported_limits = (backend.plot().limits, backend.plot().y2);
         Self {
             backend,
             item_records: Vec::new(),
+            profile_handles: None,
             data_revisions: 0,
+            reported_limits,
             // silx's plot default colormap is autoscale linear gray, vmin and
             // vmax None (PlotWidget.setDefaultColormap(None), PlotWidget.py:3103-3128;
             // silx.config.DEFAULT_COLORMAP_NAME = "gray", _config.py:58).
@@ -3986,6 +3982,9 @@ impl PlotWidget {
         ui: &mut egui::Ui,
         menu_ext: Option<&mut dyn FnMut(&mut egui::Ui)>,
     ) -> PlotResponse {
+        // A write from outside this widget, such as a `SyncAxes` follower's
+        // (silx `Axis.setLimits`, items/axis.py:134-142).
+        self.push_limits_changed_if(self.reported_limits);
         let before = self.limits_snapshot();
         // silx devicePixelRatio analog for the snap radius (PositionInfo.py:229-237).
         self.last_pixels_per_point = ui.ctx().pixels_per_point();
@@ -4298,6 +4297,13 @@ impl PlotWidget {
     /// item. Progress and completion arrive as [`PlotEvent::DrawingProgress`] and
     /// [`PlotEvent::DrawingFinished`]. [`Self::set_interaction_mode`] leaves it.
     pub fn set_select_draw_mode(&mut self, mode: Option<DrawMode>) {
+        // Leaving the draw enters the mode under it again.
+        if mode.is_none()
+            && self.select_draw.is_some()
+            && self.interaction_mode == PlotInteractionMode::Zoom
+        {
+            self.backend.plot_mut().clear_limits_history();
+        }
         self.select_draw = mode.map(crate::widget::interaction::DrawState::new);
         self.end_ruler_if_interaction_left();
         self.push_interactive_mode_changed();
@@ -4428,7 +4434,8 @@ impl PlotWidget {
     /// For a set of the whole view, reported whether or not it moved (silx
     /// `PlotWidget.setLimits`, PlotWidget.py:2808-2812).
     fn push_limits_changed(&mut self) {
-        let ((xmin, xmax, ymin, ymax), y2) = self.limits_snapshot();
+        self.reported_limits = self.limits_snapshot();
+        let ((xmin, xmax, ymin, ymax), y2) = self.reported_limits;
         self.events.push(PlotEvent::LimitsChanged {
             x: (xmin, xmax),
             y: (ymin, ymax),
@@ -4867,11 +4874,17 @@ impl PlotWidget {
                 .into_iter()
                 .next()
                 .is_some();
+            // The handles of the profile ROIs are markers above the items.
             let draggable_item = self
-                .pick_items_where(p.x, p.y, |h| self.is_item_draggable(h) == Some(true))
-                .into_iter()
-                .next()
-                .map(|(h, _)| h);
+                .profile_handles
+                .as_ref()
+                .and_then(|handles| handles.pick(p))
+                .or_else(|| {
+                    self.pick_items_where(p.x, p.y, |h| self.is_item_draggable(h) == Some(true))
+                        .into_iter()
+                        .next()
+                        .map(|(h, _)| h)
+                });
             probes.push((
                 p,
                 ItemHits {
@@ -4908,41 +4921,41 @@ impl PlotWidget {
             .collect()
     }
 
-    /// Map a topmost [`PickResult`] to its item-click [`PlotEvent`] (silx
-    /// `curveClicked`/`imageClicked`/`markerClicked`). Pure — depends only on
-    /// its arguments — so it is unit-tested without a GPU backend, which is the
-    /// part of the click path that cannot be exercised headlessly.
+    /// The `curveClicked` / `imageClicked` event for the picked item; `None`
+    /// for every other kind, a histogram or a scatter included (silx
+    /// `_handleClick` tests `Curve` and `ImageBase`, PlotInteraction.py:1243-1274).
+    /// Markers go through [`Self::marker_clicked_event`].
     fn click_event_for_pick(
         handle: ItemHandle,
-        pick: &PickResult,
+        kind: PlotItemKind,
+        pick: PickResult,
         button: MouseButton,
         cursor: (f64, f64),
         pixel: (f32, f32),
-    ) -> PlotEvent {
-        match pick {
-            PickResult::CurvePoints { indices, x, y } => PlotEvent::CurveClicked {
-                handle,
-                indices: indices.clone(),
-                xdata: x.clone(),
-                ydata: y.clone(),
-                button,
-                cursor,
-                pixel,
-            },
-            PickResult::ImagePixel { col, row } => PlotEvent::ImageClicked {
-                handle,
-                col: *col,
-                row: *row,
-                button,
-                cursor,
-                pixel,
-            },
-            PickResult::Item { .. } | PickResult::TrianglePoints { .. } => PlotEvent::ItemClicked {
-                handle,
-                button,
-                cursor,
-                pixel,
-            },
+    ) -> Option<PlotEvent> {
+        match (kind, pick) {
+            (PlotItemKind::Curve, PickResult::CurvePoints { indices, x, y }) => {
+                Some(PlotEvent::CurveClicked {
+                    handle,
+                    indices,
+                    xdata: x,
+                    ydata: y,
+                    button,
+                    cursor,
+                    pixel,
+                })
+            }
+            (PlotItemKind::Image | PlotItemKind::Mask, PickResult::ImagePixel { col, row }) => {
+                Some(PlotEvent::ImageClicked {
+                    handle,
+                    col,
+                    row,
+                    button,
+                    cursor,
+                    pixel,
+                })
+            }
+            _ => None,
         }
     }
 
@@ -4992,16 +5005,18 @@ impl PlotWidget {
                     .next()
                 {
                     let event = match self.backend.marker(handle) {
-                        Some(marker) => Self::marker_clicked_event(
+                        Some(marker) => Some(Self::marker_clicked_event(
                             handle,
                             marker,
                             self.item_legend(handle).unwrap_or_default().to_owned(),
                             button,
                             pixel,
-                        ),
-                        None => Self::click_event_for_pick(handle, &pick, button, data, pixel),
+                        )),
+                        None => self.item_kind(handle).and_then(|kind| {
+                            Self::click_event_for_pick(handle, kind, pick, button, data, pixel)
+                        }),
                     };
-                    self.events.push(event);
+                    self.events.extend(event);
                 }
             }
             PlotPointerEvent::Moved {
@@ -13142,6 +13157,11 @@ struct ProfileHost {
     /// [`Self::follow_item`]; the manager owns the data.
     item_key: Option<(ItemHandle, u64)>,
     plot: Option<(AxisLabels, PlotLimits)>,
+    /// The handles on the plot are this host's. A wrapped widget's own host
+    /// shares the plot and has none.
+    owns_handles: bool,
+    /// The handle drag in progress, with what its handle stood for at the grab.
+    handle_drag: Option<(ItemHandle, ProfileRoiId, ProfileHandle)>,
 }
 
 impl ProfileHost {
@@ -13158,6 +13178,44 @@ impl ProfileHost {
             embedded: false,
             item_key: None,
             plot: None,
+            owns_handles: false,
+            handle_drag: None,
+        }
+    }
+
+    /// Apply this frame's step of a handle drag, and give `plot` the handles the
+    /// next frame can grab: none unless the ROIs are `editable`, that is drawn
+    /// with no draw mode armed (a silx draw mode has no item interaction).
+    fn edit(&mut self, plot: &mut PlotWidget, response: &PlotResponse, editable: bool) {
+        let gesture = pointer_gesture(&response.response, response.transform.area);
+        if gesture.drag_started_by(MouseButton::Left).is_some() {
+            self.handle_drag = None;
+        }
+        if let Some(step) = response.item_drag
+            && self.owns_handles
+        {
+            if self.handle_drag.is_none_or(|(h, ..)| h != step.handle) {
+                self.handle_drag = plot
+                    .profile_handles
+                    .as_ref()
+                    .and_then(|handles| handles.get(step.handle))
+                    .map(|(id, handle)| (step.handle, id, handle));
+            }
+            if let Some((h, id, handle)) = self.handle_drag
+                && h == step.handle
+                && let Some(geometry) = self.manager.geometry(id)
+            {
+                let geometry = handle.dragged(geometry, step.from, step.to);
+                self.manager.set_geometry(id, geometry);
+                // silx `markerMoving` selects the ROI of the handle.
+                self.manager.set_current_roi(Some(id));
+            }
+        }
+        if editable && self.has_profile() {
+            plot.profile_handles = Some(ProfileHandles::of(&self.manager, response.transform));
+            self.owns_handles = true;
+        } else if std::mem::take(&mut self.owns_handles) {
+            plot.profile_handles = None;
         }
     }
 
@@ -13455,6 +13513,145 @@ impl ProfileHost {
             embedded_root.map(|(root, _)| root),
         );
         self.windows.show(ctx);
+    }
+}
+
+/// What dragging one handle of a profile ROI does, per the silx ROI class
+/// behind its kind (`handleDragUpdated`, items/roi.py).
+#[derive(Clone, Copy)]
+enum ProfileHandle {
+    /// The line marker of a row profile.
+    Row,
+    /// The line marker of a column profile.
+    Column,
+    /// The start of a segment.
+    Start,
+    /// The end of a segment.
+    End,
+    /// The centre of a segment: both ends move with it.
+    Segment,
+    /// A rectangle corner; `anchor` is the opposite one.
+    Corner { anchor: (f64, f64) },
+    /// The centre of a rectangle.
+    Rectangle,
+    /// The horizontal line of a cross.
+    CrossRow,
+    /// The vertical line of a cross.
+    CrossColumn,
+    /// The centre of a cross.
+    Cross,
+}
+
+impl ProfileHandle {
+    /// `geometry` after the pointer dragged this handle from `from` to `to`.
+    fn dragged(
+        self,
+        geometry: ManagedGeometry,
+        from: (f64, f64),
+        to: (f64, f64),
+    ) -> ManagedGeometry {
+        use ManagedGeometry as G;
+        let delta = (to.0 - from.0, to.1 - from.1);
+        let moved = |p: (f64, f64)| (p.0 + delta.0, p.1 + delta.1);
+        match (self, geometry) {
+            (Self::Row, G::Position(_)) => G::Position(to.1),
+            (Self::Column, G::Position(_)) => G::Position(to.0),
+            (Self::Start, G::Segment { end, .. }) => G::Segment { start: to, end },
+            (Self::End, G::Segment { start, .. }) => G::Segment { start, end: to },
+            (Self::Segment, G::Segment { start, end }) => G::Segment {
+                start: moved(start),
+                end: moved(end),
+            },
+            (Self::Corner { anchor }, G::Segment { .. }) => G::Segment {
+                start: anchor,
+                end: to,
+            },
+            (Self::Rectangle, G::Segment { start, end }) => {
+                let half = ((end.0 - start.0) * 0.5, (end.1 - start.1) * 0.5);
+                G::Segment {
+                    start: (to.0 - half.0, to.1 - half.1),
+                    end: (to.0 + half.0, to.1 + half.1),
+                }
+            }
+            (Self::CrossRow, G::Cross(x, _)) => G::Cross(x, to.1),
+            (Self::CrossColumn, G::Cross(_, y)) => G::Cross(to.0, y),
+            (Self::Cross, G::Cross(..)) => G::Cross(to.0, to.1),
+            (_, other) => other,
+        }
+    }
+}
+
+/// The handles of the profile ROIs on screen, each picked as the marker silx
+/// makes it. The plot reports a drag of one as an item drag under a handle of
+/// its own, counted down from the top of the range no item reaches.
+struct ProfileHandles {
+    transform: Transform,
+    /// Bottom to top.
+    handles: Vec<(Marker, ProfileRoiId, ProfileHandle)>,
+}
+
+impl ProfileHandles {
+    fn of(manager: &ProfileManager, transform: Transform) -> Self {
+        use ManagedGeometry as G;
+        use ProfileHandle as H;
+        use ProfileRoiKind as K;
+        let mut handles = Vec::new();
+        for id in manager.rois() {
+            // The lines of a cross are handles of the cross.
+            if manager.focus_proxy(id).is_some() {
+                continue;
+            }
+            let (Some(kind), Some(geometry)) = (manager.kind(id), manager.geometry(id)) else {
+                continue;
+            };
+            let mut add = |marker, handle| handles.push((marker, id, handle));
+            let point = |(x, y): (f64, f64)| Marker::point(x, y);
+            let middle = |a: (f64, f64), b: (f64, f64)| ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5);
+            match geometry {
+                G::Position(p) => match kind {
+                    ManagedKind::Roi(
+                        K::ImageHLine | K::StackHLine | K::ScatterHLine | K::ScatterSliceH,
+                    ) => add(Marker::hline(p), H::Row),
+                    _ => add(Marker::vline(p), H::Column),
+                },
+                G::Segment { start, end } if kind == ManagedKind::Roi(K::ImageRect) => {
+                    for (corner, anchor) in [
+                        (start, end),
+                        (end, start),
+                        ((start.0, end.1), (end.0, start.1)),
+                        ((end.0, start.1), (start.0, end.1)),
+                    ] {
+                        add(point(corner), H::Corner { anchor });
+                    }
+                    add(point(middle(start, end)), H::Rectangle);
+                }
+                G::Segment { start, end } => {
+                    add(point(start), H::Start);
+                    add(point(end), H::End);
+                    add(point(middle(start, end)), H::Segment);
+                }
+                G::Cross(x, y) => {
+                    add(Marker::hline(y), H::CrossRow);
+                    add(Marker::vline(x), H::CrossColumn);
+                    add(point((x, y)), H::Cross);
+                }
+            }
+        }
+        Self { transform, handles }
+    }
+
+    /// The plot handle of the topmost handle at the pixel `p`.
+    fn pick(&self, p: egui::Pos2) -> Option<ItemHandle> {
+        self.handles
+            .iter()
+            .rposition(|(marker, ..)| marker.pick(&self.transform, p))
+            .map(|index| ItemHandle::MAX - index as ItemHandle)
+    }
+
+    /// The ROI and handle the plot handle `handle` stands for.
+    fn get(&self, handle: ItemHandle) -> Option<(ProfileRoiId, ProfileHandle)> {
+        let index = usize::try_from(ItemHandle::MAX - handle).ok()?;
+        self.handles.get(index).map(|&(_, id, h)| (id, h))
     }
 }
 
@@ -14021,6 +14218,8 @@ impl Plot2D {
             .host
             .apply_item_changes(&changes, watched.and_then(|h| self.inner.image_colormap(h)));
         let active = self.inner.active_image_handle();
+        let editable = self.profile.mode == ProfileMode::None && image.is_some();
+        self.profile.host.edit(&mut self.inner, response, editable);
         let finished = self.profile.show(
             ui,
             response,
@@ -14851,6 +15050,7 @@ pub struct CompareImages {
     /// The dialog the toolbar's colormap button opens; it edits `colormap`
     /// (silx `ColormapAction` on the shared `CompareImages.getColormap()`).
     colormap_dialog: crate::widget::colormap_dialog::ColormapDialog,
+    selection_draw: SelectionDraw,
 }
 
 impl CompareImages {
@@ -14869,6 +15069,7 @@ impl CompareImages {
         let dialog = crate::widget::colormap_dialog::ColormapDialog::for_plot(inner.plot().id);
         Self {
             colormap_dialog: dialog,
+            selection_draw: SelectionDraw::default(),
             inner,
             width_a: 0,
             height_a: 0,
@@ -15317,13 +15518,20 @@ impl CompareImages {
             self.colormap_dialog.set_colormap(&self.colormap);
         }
         let pixels = self.colormapped_data();
-        let cw = self.placed_data().width;
+        // The data is one image, which "Selection" can cut, only as `A - B`;
+        // otherwise it is both images end to end.
+        let difference = self.mode == CompareMode::Subtract;
         let source = crate::widget::colormap_dialog::ColormapSource {
             pixels: Some(&pixels),
-            image_width: cw as usize,
+            image_width: if difference {
+                self.placed_data().width as usize
+            } else {
+                0
+            },
             points: None,
             stats_range: None,
-            visible_bounds: None,
+            // silx's item has no visible bounds.
+            visible_bounds: Some((0.0, 0.0, 0.0, 0.0)),
             revision: self
                 .composite_handle
                 .and_then(|h| self.inner.item_data_revision(h))
@@ -15396,14 +15604,7 @@ impl CompareImages {
                 self.vline = Some(self.vline_position());
                 self.hline = Some(self.hline_position());
             }
-            if let Some(handle) = self.composite_handle {
-                self.inner
-                    .try_update_rgba_image(handle, cw, ch, &composite)
-                    .ok();
-            } else {
-                let handle = self.inner.add_rgba_image(cw, ch, &composite);
-                self.composite_handle = Some(handle);
-            }
+            self.show_composite(&composite, (cw, ch));
             self.sync_keypoint_overlay();
             self.dirty = false;
             // The toolbar drew the dialog before the new composite.
@@ -15417,6 +15618,8 @@ impl CompareImages {
         // Place/reposition the on-plot draggable split separator before drawing
         // (silx `__updateSeparators`).
         self.sync_separator();
+        self.selection_draw
+            .sync(&mut self.colormap_dialog, &mut self.inner);
         // silx's `QMainWindow`: the plot takes what the status bar leaves.
         let response = ui
             .vertical(|ui| {
@@ -15434,9 +15637,56 @@ impl CompareImages {
                 response
             })
             .inner;
+        SelectionDraw::finish(&mut self.colormap_dialog, &mut self.inner, &response);
         // A drag of the separator updates `split` (silx `__separatorMoved`).
         self.read_separator_drag(&response);
         response
+    }
+
+    /// Upload the part of the composite that silx's image items hold, so the
+    /// data range covers that part only; the image is hidden while there is
+    /// none.
+    fn show_composite(&mut self, composite: &[[u8; 4]], (cw, ch): (u32, u32)) {
+        let (w, h) = self.drawn_extent((cw, ch));
+        let drawn = w > 0 && h > 0;
+        let cropped: Vec<[u8; 4]>;
+        let (pixels, w, h) = if !drawn || (w, h) == (cw, ch) {
+            (composite, cw, ch)
+        } else {
+            cropped = composite
+                .chunks(cw as usize)
+                .take(h as usize)
+                .flat_map(|row| &row[..w as usize])
+                .copied()
+                .collect();
+            (cropped.as_slice(), w, h)
+        };
+        let handle = match self.composite_handle {
+            Some(handle) => {
+                self.inner.try_update_rgba_image(handle, w, h, pixels).ok();
+                handle
+            }
+            None => {
+                let handle = self.inner.add_rgba_image(w, h, pixels);
+                self.composite_handle = Some(handle);
+                handle
+            }
+        };
+        self.inner.set_item_visible(handle, drawn);
+    }
+
+    /// The columns and rows of the grid, from its origin, that hold an image
+    /// (silx `__separatorMoved` and `__updateData`: a missing image is empty).
+    fn drawn_extent(&self, (cw, ch): (u32, u32)) -> (u32, u32) {
+        let no_a = self.data_a.is_empty();
+        let no_b = self.data_b.is_empty();
+        match self.mode {
+            CompareMode::OnlyA if no_a => (0, 0),
+            CompareMode::OnlyB if no_b => (0, 0),
+            CompareMode::HalfHalf if no_b => (self.vline_position().min(cw), ch),
+            CompareMode::SplitHorizontal if no_b => (cw, self.hline_position().min(ch)),
+            _ => (cw, ch),
+        }
     }
 
     /// Ensure the on-plot split separator matches the current mode and line
@@ -19126,6 +19376,8 @@ impl ScatterView {
         } else {
             self.profile.cancel_draw();
         }
+        let editable = !self.profile_mode && self.points.is_some();
+        self.profile.edit(&mut self.inner, plot_response, editable);
         if self.points.is_some() {
             self.profile
                 .draw_rois(ui, plot_response, OverlayImage::PLAIN);
@@ -19581,7 +19833,8 @@ impl ScatterView {
                 // back to its source point (silx scatter.py:810-813, picked
                 // vertex `// 4`). Pick against the retained quadrilateral mesh in
                 // data space — no pixel radius, the cell tiles the plane.
-                // A lone point is picked as a marker (silx base pick).
+                // A lone point is picked as a marker, and its index goes through
+                // the same `// 4`: always 0, whichever point is the drawn one.
                 ScatterVisualization::IrregularGrid => match self.irregular_grid.as_ref()? {
                     IrregularDrawn::Cells(mesh) => scatter_viz::irregular_grid_pick(mesh, cx, cy)?,
                     &IrregularDrawn::LonePoint(i) => {
@@ -19593,7 +19846,7 @@ impl ScatterView {
                             &[(point.x, point.y)],
                             SCATTER_PICK_RADIUS_PX,
                         )?;
-                        i
+                        0
                     }
                 },
                 // POINTS/SOLID: top-most point under the cursor (scatter.py base
@@ -20983,6 +21236,8 @@ impl StackView {
         } else {
             self.profile.cancel_draw();
         }
+        let editable = self.profile_mode == ProfileMode::None && !self.frames.is_empty();
+        self.profile.edit(&mut self.inner, plot_response, editable);
         if !self.frames.is_empty() {
             let (origin, scale) = calibrated_image_geometry(self.perspective, &self.calibrations);
             self.profile.draw_rois(
@@ -23795,25 +24050,27 @@ mod tests {
     }
 
     #[test]
-    fn click_event_for_pick_maps_each_pick_variant() {
-        // One case per PickResult variant — the pure seam of the click path that
-        // the GPU-bound pick_item cannot exercise headlessly.
+    fn click_event_for_pick_follows_the_item_kind() {
         let handle: ItemHandle = 7;
-
-        // CurvePoints carries every picked vertex.
-        assert_eq!(
+        let points = || PickResult::CurvePoints {
+            indices: vec![4, 5],
+            x: vec![1.5, 1.6],
+            y: vec![-2.0, -2.1],
+        };
+        let click = |kind, pick| {
             PlotWidget::click_event_for_pick(
                 handle,
-                &PickResult::CurvePoints {
-                    indices: vec![4, 5],
-                    x: vec![1.5, 1.6],
-                    y: vec![-2.0, -2.1],
-                },
+                kind,
+                pick,
                 MouseButton::Left,
                 (1.6, -2.1),
                 (40.0, 50.0),
-            ),
-            PlotEvent::CurveClicked {
+            )
+        };
+
+        assert_eq!(
+            click(PlotItemKind::Curve, points()),
+            Some(PlotEvent::CurveClicked {
                 handle,
                 indices: vec![4, 5],
                 xdata: vec![1.5, 1.6],
@@ -23821,43 +24078,28 @@ mod tests {
                 button: MouseButton::Left,
                 cursor: (1.6, -2.1),
                 pixel: (40.0, 50.0),
-            }
+            })
         );
-
-        // ImagePixel carries the pixel (col, row).
         assert_eq!(
-            PlotWidget::click_event_for_pick(
-                handle,
-                &PickResult::ImagePixel { col: 12, row: 9 },
-                MouseButton::Middle,
-                (12.5, 9.5),
-                (7.0, 8.0),
+            click(
+                PlotItemKind::Image,
+                PickResult::ImagePixel { col: 12, row: 9 }
             ),
-            PlotEvent::ImageClicked {
+            Some(PlotEvent::ImageClicked {
                 handle,
                 col: 12,
                 row: 9,
-                button: MouseButton::Middle,
-                cursor: (12.5, 9.5),
-                pixel: (7.0, 8.0),
-            }
+                button: MouseButton::Left,
+                cursor: (1.6, -2.1),
+                pixel: (40.0, 50.0),
+            })
         );
-
-        // A non-indexed overlay item maps to ItemClicked, preserving the button.
+        // The same vertex pick on an item that is no silx `Curve`.
+        assert_eq!(click(PlotItemKind::Histogram, points()), None);
+        assert_eq!(click(PlotItemKind::Scatter, points()), None);
         assert_eq!(
-            PlotWidget::click_event_for_pick(
-                handle,
-                &PickResult::Item { handle: 99 },
-                MouseButton::Right,
-                (0.0, 1.0),
-                (2.0, 3.0),
-            ),
-            PlotEvent::ItemClicked {
-                handle,
-                button: MouseButton::Right,
-                cursor: (0.0, 1.0),
-                pixel: (2.0, 3.0),
-            }
+            click(PlotItemKind::Shape, PickResult::Item { handle }),
+            None
         );
     }
 

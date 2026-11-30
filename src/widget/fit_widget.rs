@@ -12,6 +12,7 @@ use crate::widget::background_widget::make_modal;
 use crate::widget::form::{self, DoubleValidator, LineEditSpec, committed_line_edit};
 use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
+use crate::widget::print_dialog::escape_rejects;
 use crate::widget::qt_font_metrics;
 use crate::widget::stats_widget::python_repr_float;
 use std::collections::HashMap;
@@ -367,18 +368,18 @@ fn weight_checkbox(ui: &mut egui::Ui, flag: &mut bool) {
 }
 
 /// One arrow press of a `QSpinBox` with a single step of 1.
-fn step_by_one<T: egui::emath::Numeric>(value: T, up: bool) -> T {
+pub(crate) fn step_by_one<T: egui::emath::Numeric>(value: T, up: bool) -> T {
     T::from_f64(value.to_f64() + if up { 1.0 } else { -1.0 })
 }
 
 /// One arrow press of a `QSpinBox` with `setSingleStep(2)`.
-fn step_by_two<T: egui::emath::Numeric>(value: T, up: bool) -> T {
+pub(crate) fn step_by_two<T: egui::emath::Numeric>(value: T, up: bool) -> T {
     T::from_f64(value.to_f64() + if up { 2.0 } else { -2.0 })
 }
 
 /// A `QSpinBox` over `range` as Fusion sizes it (`form::spin_box_width` over
 /// the range's end texts), captioned by the label `caption` was drawn for.
-fn qt_spin_box<T: egui::emath::Numeric>(
+pub(crate) fn qt_spin_box<T: egui::emath::Numeric>(
     ui: &mut egui::Ui,
     value: &mut T,
     range: std::ops::RangeInclusive<T>,
@@ -2562,7 +2563,12 @@ impl FitWidget {
             .open(&mut open)
             .collapsible(false)
             .show(ctx, |ui| {
+                crate::widget::palette::qwidget_defaults(ui);
+                let rejected = escape_rejects(ui);
                 outcome = fit_config_dialog_ui(ui, &mut state.tab, &mut state.draft, &state.opened);
+                if rejected {
+                    outcome = Some(false);
+                }
             });
         if let Some(window) = window {
             make_modal(ctx, &window.response);
@@ -2599,8 +2605,11 @@ impl FitWidget {
             .open(&mut open)
             .collapsible(false)
             .show(ctx, |ui| {
+                crate::widget::palette::qwidget_defaults(ui);
+                let escaped = escape_rejects(ui);
                 ui.label(text);
-                if ui.button("OK").clicked() {
+                // `QMessageBox`: with one button, Escape presses it.
+                if ui.button("OK").clicked() || escaped {
                     self.message = None;
                 }
             });
@@ -2672,6 +2681,7 @@ impl FitWidget {
     }
 
     fn content(&mut self, ui: &mut egui::Ui) {
+        crate::widget::palette::qwidget_defaults(ui);
         ui.spacing_mut().item_spacing.y = FORM_ROW_SPACING;
         let mut choice = self.selected_choice;
         let mut background = self.background;
@@ -4200,6 +4210,26 @@ mod tests {
         assert_eq!(h.state().yscaling, 1.0);
     }
 
+    /// Qt's field keeps a text its validator does not accept across a
+    /// focus-out, and silx's `get` reads it (FitConfig.py:376-378): a
+    /// Sensitivity below the bottom is taken as typed.
+    #[test]
+    fn a_search_page_float_keeps_an_unaccepted_text() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = config_dialog_harness("Peak search");
+        type_entry(&mut h, "Sensitivity", "0.5");
+        type_entry(&mut h, "Y Scaling", "-");
+        h.key_press(egui::Key::Tab);
+        h.run();
+        h.run();
+        assert_eq!(entry_text(&h, "Sensitivity"), "0.5");
+        assert_eq!(entry_text(&h, "Y Scaling"), "-");
+        h.get_by_label("OK").click();
+        h.run();
+        assert_eq!(h.state().peak_search.sensitivity, 0.5);
+        assert_eq!(h.state().yscaling, 1.0);
+    }
+
     /// silx "Undo changes" is a `setDefault` too (FitConfig.py:179-180).
     #[test]
     fn undo_changes_resets_the_entry_texts() {
@@ -4239,6 +4269,21 @@ mod tests {
         h.get_by_label("OK").click();
         h.run();
         assert_eq!(h.state().background_config.strip_threshold_factor, 1.25);
+    }
+
+    #[test]
+    fn the_strip_threshold_keeps_an_unaccepted_text() {
+        use egui_kittest::kittest::Queryable;
+        let label = "Strip threshold factor";
+        let mut h = config_dialog_harness("Background");
+        type_entry(&mut h, label, "2e");
+        h.key_press(egui::Key::Tab);
+        h.run();
+        h.run();
+        assert_eq!(entry_text(&h, label), "2e");
+        h.get_by_label("OK").click();
+        h.run();
+        assert_eq!(h.state().background_config.strip_threshold_factor, 1.0);
     }
 
     /// The dialogs' `QSpinBox`es are `QSpinBox::sizeHint` wide.
@@ -5270,6 +5315,28 @@ mod tests {
         );
     }
 
+    /// Both are `QDialog`s, which Escape rejects.
+    #[test]
+    fn escape_rejects_the_config_dialog_and_the_message_box() {
+        let mut fit = gaussian_fit_widget();
+        fit.open_config_dialog(ConfigTab::Constraints);
+        fit.message = Some(("Fit Error", "Error on Fit: x".to_owned()));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 700.0))
+            .build_ui_state(|ui, w: &mut FitWidget| w.ui(ui), fit);
+        h.run();
+        h.key_press(egui::Key::Escape);
+        h.run();
+        // One press closes one dialog.
+        assert_ne!(
+            h.state().config_dialog_is_open(),
+            h.state().message.is_some()
+        );
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(!h.state().config_dialog_is_open() && h.state().message.is_none());
+    }
+
     /// silx runs the `FitConfig` dialog and the message boxes with `exec()`
     /// (FitWidget.py:497-501, :546, :580), so the widget under them takes no click.
     #[test]
@@ -5869,5 +5936,24 @@ mod tests {
         };
         assert_eq!(low.search_fwhm(&y), 3.0);
         assert_eq!(low.search_sensitivity(), 1.0);
+    }
+
+    /// A `QMessageBox`'s text cannot be selected.
+    #[test]
+    fn the_message_box_text_is_not_selectable() {
+        use egui_kittest::kittest::Queryable;
+        let mut widget = FitWidget::new(1);
+        widget.set_open(true);
+        widget.message = Some(("Estimate Error", "boom".to_owned()));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(700.0, 600.0))
+            .build_ui_state(|ui, w: &mut FitWidget| w.show(ui.ctx()), widget);
+        h.run();
+        h.get_by_label("boom").hover();
+        h.run();
+        assert_eq!(
+            h.output().platform_output.cursor_icon,
+            egui::CursorIcon::Default
+        );
     }
 }

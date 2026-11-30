@@ -283,9 +283,6 @@ fn format_event(event: PlotEvent) -> String {
         PlotEvent::MarkerClicked { handle, button, .. } => {
             format!("marker #{handle} clicked [{button:?}]")
         }
-        PlotEvent::ItemClicked { handle, button, .. } => {
-            format!("item #{handle} clicked [{button:?}]")
-        }
         PlotEvent::ItemHovered {
             handle,
             kind,
