@@ -26,7 +26,9 @@ use std::sync::Arc;
 use egui::util::undoer::Undoer;
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 
-use crate::widget::detached::{DetachedWindow, blocked_by_modal, exec_message_box, show_detached};
+use crate::widget::detached::{
+    DetachedWindow, Modal, blocked_by_modal, exec_message_box, show_detached,
+};
 use crate::widget::icons::{fusion_scroll_area, push_button, push_button_width};
 use crate::widget::print_dialog::{
     PrintGeometry, enter_presses_default, escape_rejects, print_view_box,
@@ -1089,7 +1091,7 @@ pub struct PrintPreview {
     /// "Print" opened the print dialog, to print once it is accepted.
     print_after_setup: bool,
     /// The text of the "ERROR" message box, while it is shown.
-    error: Option<String>,
+    error: Option<(String, Modal)>,
     /// Centre the view on the page on the next draw (`fitInView`).
     recentre: bool,
     /// The page point at the viewport's centre
@@ -1557,13 +1559,13 @@ impl PrintPreview {
     /// `_print` shows.
     fn save_page_reporting(&mut self, path: &std::path::Path) {
         if let Err(e) = self.save_page_to(path) {
-            self.error = Some(format!("Printing problem:\n {e}"));
+            self.error = Some((format!("Printing problem:\n {e}"), Modal::open()));
         }
     }
 
     /// The "ERROR" message box, while there is a failure to show.
     fn error_box_ui(&mut self, ui: &egui::Ui) {
-        let Some(text) = &self.error else {
+        let Some((text, modal)) = &self.error else {
             return;
         };
         let mut open = true;
@@ -1578,7 +1580,7 @@ impl PrintPreview {
                 accepted = ui.button("OK").clicked() || key;
             });
         if let Some(window) = window {
-            exec_message_box(ui.ctx(), &window.response);
+            exec_message_box(ui.ctx(), modal.id(), &window.response);
         }
         if !open || accepted {
             self.error = None;
@@ -2224,7 +2226,7 @@ mod tests {
     fn the_error_box_text_is_not_selectable() {
         use egui_kittest::kittest::Queryable;
         let mut preview = PrintPreview::new();
-        preview.error = Some("Printing problem".to_owned());
+        preview.error = Some(("Printing problem".to_owned(), Modal::open()));
         let mut h = egui_kittest::Harness::new_ui_state(
             |ui, preview: &mut PrintPreview| preview.error_box_ui(ui),
             preview,

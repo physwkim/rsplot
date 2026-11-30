@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use egui::vec2;
 
-use crate::widget::detached::{DetachedWindow, exec_message_box, show_modal_detached};
+use crate::widget::detached::{DetachedWindow, Modal, exec_message_box, show_modal_detached};
 use crate::widget::form::{self, LineEditSpec, SpinSpec, spin_box_by};
 use crate::widget::icons::push_button;
 use crate::widget::palette::FusionEnabled;
@@ -621,9 +621,9 @@ pub(crate) struct PrinterSetup {
 /// What is open over the print dialog.
 enum Child {
     /// `checkFields`' message box.
-    Check(OutputCheck),
+    Check(OutputCheck, Modal),
     /// The "Printer Properties" dialog, editing a copy of the layout.
-    Properties(PageLayout, DetachedWindow),
+    Properties(PageLayout, DetachedWindow, Modal),
 }
 
 /// The print dialog's buttons.
@@ -637,6 +637,7 @@ enum Press {
 
 /// The open dialog, editing a copy of the printer's state.
 pub(crate) struct PrintSetup {
+    modal: Modal,
     layout: PageLayout,
     output: String,
     /// The selected items' keep-aspect flag; `None` without a selection.
@@ -653,6 +654,7 @@ impl PrintSetup {
             None => default_output(&std::env::current_dir().unwrap_or_default(), &home_dir()),
         };
         Self {
+            modal: Modal::open(),
             layout,
             output: output.display().to_string(),
             selected,
@@ -672,11 +674,10 @@ impl PrintSetup {
         let under = self.child.is_some();
         let mut pressed = None;
         let mut accepted = None;
-        let signals = show_modal_detached(ctx, id, "Print", size, pos, |ui| {
+        let modal = self.modal.id();
+        let signals = show_modal_detached(ctx, modal, id, "Print", size, pos, |ui| {
             pressed = self.ui(ui).filter(|_| !under);
-            if let Some(Child::Check(check)) = self.child
-                && self.check_ui(ui.ctx(), check)
-            {
+            if self.check_ui(ui.ctx()) {
                 accepted = Some(true);
             }
         });
@@ -687,7 +688,8 @@ impl PrintSetup {
         }
         match pressed {
             Some(Press::Print) => {
-                self.child = OutputCheck::of(&self.output, &home_dir()).map(Child::Check);
+                self.child = OutputCheck::of(&self.output, &home_dir())
+                    .map(|check| Child::Check(check, Modal::open()));
                 accepted = self.child.is_none().then_some(true);
             }
             Some(Press::Cancel) => accepted = Some(false),
@@ -716,19 +718,20 @@ impl PrintSetup {
         }
         let id = egui::Id::new("rsplot_print_setup_properties");
         let win = DetachedWindow::new(id, PROPERTIES_SIZE);
-        self.child = Some(Child::Properties(self.layout, win));
+        self.child = Some(Child::Properties(self.layout, win, Modal::open()));
     }
 
     /// The modal "Printer Properties" dialog: "OK" keeps its layout, "Cancel"
     /// drops it.
     fn properties_ui(&mut self, ctx: &egui::Context) {
-        let Some(Child::Properties(layout, win)) = &mut self.child else {
+        let Some(Child::Properties(layout, win, modal)) = &mut self.child else {
             return;
         };
         let pos = win.position(ctx);
         let (id, size) = (win.id(), win.size());
+        let modal = modal.id();
         let mut keep = None;
-        let signals = show_modal_detached(ctx, id, "Printer Properties", size, pos, |ui| {
+        let signals = show_modal_detached(ctx, modal, id, "Printer Properties", size, pos, |ui| {
             let mut cancel = escape_rejects(ui);
             let mut ok = enter_presses_default(ui);
             layout.ui(ui);
@@ -751,8 +754,12 @@ impl PrintSetup {
         }
     }
 
-    /// The `QMessageBox` of `check`; whether "Yes" accepts the dialog.
-    fn check_ui(&mut self, ctx: &egui::Context, check: OutputCheck) -> bool {
+    /// The open check's `QMessageBox`; whether "Yes" accepts the dialog.
+    fn check_ui(&mut self, ctx: &egui::Context) -> bool {
+        let Some(Child::Check(check, modal)) = &self.child else {
+            return false;
+        };
+        let (check, modal) = (*check, modal.id());
         let mut open = true;
         let mut yes = false;
         let mut closed = false;
@@ -778,7 +785,7 @@ impl PrintSetup {
                 });
             });
         if let Some(window) = window {
-            exec_message_box(ctx, &window.response);
+            exec_message_box(ctx, modal, &window.response);
         }
         if yes || closed || !open {
             self.child = None;
