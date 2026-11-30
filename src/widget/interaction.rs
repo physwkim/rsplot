@@ -419,18 +419,38 @@ pub enum DrawMode {
     FreeHand,
     /// Single-click point capture (silx `_plotShape = "point"`, used by
     /// `PointROI`/`CrossROI` whose `setFirstShapePoints` takes `points[0]`,
-    /// `items/roi.py:89`/`:176`). One press captures the data position and
-    /// finishes the draw immediately — no drag/release is needed.
+    /// `items/roi.py:89`/`:176`). The press it is fed finishes the draw; the
+    /// plot widgets feed it one only for a click (silx `mouseClicked`,
+    /// `tools/roi.py:481-485`), never for a drag.
     Point,
 }
 
 impl DrawMode {
-    /// Whether silx's handler acts on the raw press, move and release
-    /// (`Select2Points`, `Select1Point`, `SelectPolygon`). The others see only
-    /// what `ClickOrDrag` reports (polylines, point).
-    pub(crate) fn acts_on_press(self) -> bool {
-        !matches!(self, Self::FreeHand | Self::Point)
+    /// Which pointer events silx hands the shape.
+    pub(crate) fn feed(self) -> DrawFeed {
+        match self {
+            Self::Rectangle
+            | Self::Ellipse
+            | Self::Line
+            | Self::HLine
+            | Self::VLine
+            | Self::Polygon => DrawFeed::Raw,
+            Self::FreeHand => DrawFeed::ClickOrDrag,
+            Self::Point => DrawFeed::Click,
+        }
     }
+}
+
+/// The pointer events a [`DrawMode`] is fed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DrawFeed {
+    /// Every press, move and release (silx `Select2Points`, `Select1Point`,
+    /// `SelectPolygon`).
+    Raw,
+    /// What `ClickOrDrag` reports (silx `SelectFreeLine`).
+    ClickOrDrag,
+    /// A click and nothing else (silx point ROI creation).
+    Click,
 }
 
 /// A pointer sample fed to [`DrawState`]: the data-space position plus the

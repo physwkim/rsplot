@@ -23,7 +23,7 @@ use std::num::NonZeroU64;
 use egui_wgpu::wgpu;
 
 use crate::core::colormap::Colormap;
-use crate::core::transform::{DataOffset, OrthoMatrix, Scale, scale_codes};
+use crate::core::transform::{DataOffset, GL_TIE_SHIFT, OrthoMatrix, Scale, scale_codes};
 
 /// How an image's data is resampled to screen pixels (silx image
 /// `interpolation`). [`Nearest`](InterpolationMode::Nearest) is the silx default
@@ -250,6 +250,9 @@ struct ImageParams {
     /// Linear RGBA used for non-finite (NaN / +/-inf) samples (silx
     /// `Colormap.nan_color`). vec4 at offset 128, 16-byte aligned.
     nan_color: [f32; 4],
+    /// [`GL_TIE_SHIFT`] in physical pixels, which the texel lookup undoes.
+    tie_shift_px: f32,
+    _tail_pad: [f32; 3],
 }
 
 /// Params block for the RGBA (direct) image shader (read-only storage, as
@@ -265,7 +268,8 @@ struct ImageRgbaParams {
     /// Per-axis scale code (x, y): 0 linear, 1 log10, 2 asinh.
     axis_scale: [u32; 2],
     alpha: f32,
-    _pad: f32,
+    /// [`GL_TIE_SHIFT`] in physical pixels, which the texel lookup undoes.
+    tie_shift_px: f32,
 }
 
 /// The pixel payload of an [`ImageData`]: either a scalar field that the shader
@@ -1078,7 +1082,7 @@ impl GpuImage {
             origin: DataOffset::new(ox, oy),
         };
         // Seed each tile's params; the per-frame transform overwrites `ortho`.
-        gpu.write_uniforms(queue, IDENTITY, [Scale::Linear; 2]);
+        gpu.write_uniforms(queue, IDENTITY, [Scale::Linear; 2], 1.0);
         gpu
     }
 
@@ -1159,7 +1163,9 @@ impl GpuImage {
         queue: &wgpu::Queue,
         ortho: OrthoMatrix,
         axis_scale: [Scale; 2],
+        pixels_per_point: f32,
     ) {
+        let tie_shift_px = GL_TIE_SHIFT as f32 * pixels_per_point;
         let offset = self.origin.for_axes(axis_scale);
         let ortho = offset.compose(&ortho);
         for tile in &self.tiles {
@@ -1190,6 +1196,8 @@ impl GpuImage {
                         has_alpha_map,
                         _pad: [0; 3],
                         nan_color,
+                        tie_shift_px,
+                        _tail_pad: [0.0; 3],
                     };
                     queue.write_buffer(&tile.params, 0, bytemuck::bytes_of(&params));
                 }
@@ -1199,7 +1207,7 @@ impl GpuImage {
                         rect,
                         axis_scale: scale_codes(axis_scale),
                         alpha: self.alpha,
-                        _pad: 0.0,
+                        tie_shift_px,
                     };
                     queue.write_buffer(&tile.params, 0, bytemuck::bytes_of(&params));
                 }
@@ -1232,10 +1240,10 @@ mod tests {
 
     #[test]
     fn image_params_is_std140_sized() {
-        // The std140 uniform layout (see the struct comment) must stay 144 bytes
+        // The std140 uniform layout (see the struct comment) must stay 160 bytes
         // with the vec4 nan_color 16-byte aligned at offset 128; drift here means
         // the Rust struct and the WGSL `Params` no longer agree.
-        assert_eq!(std::mem::size_of::<ImageParams>(), 144);
+        assert_eq!(std::mem::size_of::<ImageParams>(), 160);
         assert_eq!(std::mem::align_of::<ImageParams>(), 4);
     }
 
