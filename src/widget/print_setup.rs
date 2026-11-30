@@ -1,8 +1,8 @@
 //! The dialog silx `PrintPreviewDialog.setup` opens: a unix `QPrintDialog`,
 //! limited to what rsplot acts on. Its printer is "Print to File (PDF)"
-//! (qprintdialog_unix.cpp:1117, 1171-1172), and the page settings are
-//! `QPageSetupWidget`'s (qpagesetupwidget.ui), which Qt puts behind the
-//! printer's "Properties" button.
+//! (qprintdialog_unix.cpp:1117, 1171-1172). Its "Properties" button opens the
+//! `QPrintPropertiesDialog`, of which `QPageSetupWidget` (qpagesetupwidget.ui)
+//! is the page rsplot acts on.
 
 use std::path::{Path, PathBuf};
 
@@ -15,8 +15,10 @@ use crate::widget::palette::FusionEnabled;
 use crate::widget::print_dialog::{enter_presses_default, escape_rejects};
 use crate::widget::print_preview::PagePreset;
 
-/// `QDialog` size of the dialog's two parts.
-const SIZE: egui::Vec2 = vec2(400.0, 600.0);
+/// The print dialog's size.
+const SIZE: egui::Vec2 = vec2(400.0, 230.0);
+/// The properties dialog's size.
+const PROPERTIES_SIZE: egui::Vec2 = vec2(472.0, 480.0);
 /// `QComboBox::maxVisibleItems`.
 const VISIBLE_ENTRIES: f32 = 10.0;
 /// qpagelayout.cpp:176: a PDF printer's default margin, in points.
@@ -462,6 +464,23 @@ pub(crate) struct PrinterSetup {
     pub keep_ratio: Option<bool>,
 }
 
+/// What is open over the print dialog.
+enum Child {
+    /// `checkFields`' message box.
+    Check(OutputCheck),
+    /// The "Printer Properties" dialog, editing a copy of the layout.
+    Properties(PageLayout, DetachedWindow),
+}
+
+/// The print dialog's buttons.
+#[derive(Clone, Copy)]
+enum Press {
+    Print,
+    /// "Cancel" or Escape.
+    Cancel,
+    Properties,
+}
+
 /// The open dialog, editing a copy of the printer's state.
 pub(crate) struct PrintSetup {
     layout: PageLayout,
@@ -469,21 +488,12 @@ pub(crate) struct PrintSetup {
     /// The selected items' keep-aspect flag; `None` without a selection.
     selected: Option<bool>,
     keep_ratio: Option<bool>,
-    /// The message box over the dialog.
-    check: Option<OutputCheck>,
+    child: Option<Child>,
     win: DetachedWindow,
 }
 
 impl PrintSetup {
-    pub(crate) fn new(
-        mut layout: PageLayout,
-        output: Option<&Path>,
-        selected: Option<bool>,
-    ) -> Self {
-        // `setPrinter` shows a layout in points in the locale's unit.
-        if layout.unit == PageUnit::Point {
-            layout.set_unit(PageUnit::system());
-        }
+    pub(crate) fn new(layout: PageLayout, output: Option<&Path>, selected: Option<bool>) -> Self {
         let output = match output {
             Some(path) => path.to_owned(),
             None => default_output(&std::env::current_dir().unwrap_or_default(), &home_dir()),
@@ -493,7 +503,7 @@ impl PrintSetup {
             output: output.display().to_string(),
             selected,
             keep_ratio: None,
-            check: None,
+            child: None,
             win: DetachedWindow::new(egui::Id::new("rsplot_print_setup"), SIZE),
         }
     }
@@ -503,28 +513,36 @@ impl PrintSetup {
     pub(crate) fn show(&mut self, ctx: &egui::Context) -> Option<Option<PrinterSetup>> {
         let pos = self.win.position(ctx);
         let (id, size) = (self.win.id(), self.win.size());
+        // A child is drawn from the pass after a button raised it, so that the
+        // key doing so is not its answer; under it the buttons do nothing.
+        let under = self.child.is_some();
+        let mut pressed = None;
         let mut accepted = None;
         let signals = show_modal_detached(ctx, id, "Print", size, pos, |ui| {
-            // A box is drawn from the pass after "Print" raised it, so that
-            // the key doing so is not its answer.
-            if let Some(check) = self.check {
-                self.ui(ui);
-                if self.check_ui(ui.ctx(), check) {
-                    accepted = Some(true);
-                }
-                return;
-            }
-            accepted = self.ui(ui);
-            if accepted == Some(true) {
-                self.check = OutputCheck::of(&self.output, &home_dir());
-                if self.check.is_some() {
-                    accepted = None;
-                    ui.ctx().request_repaint();
-                }
+            pressed = self.ui(ui).filter(|_| !under);
+            if let Some(Child::Check(check)) = self.child
+                && self.check_ui(ui.ctx(), check)
+            {
+                accepted = Some(true);
             }
         });
         let mut open = true;
         self.win.apply_signals(&signals, &mut open);
+        if under && matches!(self.child, Some(Child::Properties(..))) {
+            self.properties_ui(ctx);
+        }
+        match pressed {
+            Some(Press::Print) => {
+                self.child = OutputCheck::of(&self.output, &home_dir()).map(Child::Check);
+                accepted = self.child.is_none().then_some(true);
+            }
+            Some(Press::Cancel) => accepted = Some(false),
+            Some(Press::Properties) => self.open_properties(),
+            None => {}
+        }
+        if self.child.is_some() && !under {
+            ctx.request_repaint();
+        }
         match accepted {
             Some(true) => Some(Some(PrinterSetup {
                 layout: self.layout,
@@ -533,6 +551,49 @@ impl PrintSetup {
             })),
             None if open => None,
             _ => Some(None),
+        }
+    }
+
+    /// `QPageSetupWidget::setPrinter` shows a layout in points in the locale's
+    /// unit; the printer takes that once the dialog exists.
+    fn open_properties(&mut self) {
+        if self.layout.unit == PageUnit::Point {
+            self.layout.set_unit(PageUnit::system());
+        }
+        let id = egui::Id::new("rsplot_print_setup_properties");
+        let win = DetachedWindow::new(id, PROPERTIES_SIZE);
+        self.child = Some(Child::Properties(self.layout, win));
+    }
+
+    /// The modal "Printer Properties" dialog: "OK" keeps its layout, "Cancel"
+    /// drops it.
+    fn properties_ui(&mut self, ctx: &egui::Context) {
+        let Some(Child::Properties(layout, win)) = &mut self.child else {
+            return;
+        };
+        let pos = win.position(ctx);
+        let (id, size) = (win.id(), win.size());
+        let mut keep = None;
+        let signals = show_modal_detached(ctx, id, "Printer Properties", size, pos, |ui| {
+            let mut cancel = escape_rejects(ui);
+            let mut ok = enter_presses_default(ui);
+            layout.ui(ui);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                cancel |= push_button(ui, "Cancel", None, false, false).clicked();
+                ok |= push_button(ui, "OK", None, false, true).clicked();
+            });
+            if cancel || ok {
+                keep = Some(!cancel);
+            }
+        });
+        let mut open = true;
+        win.apply_signals(&signals, &mut open);
+        let edited = *layout;
+        if keep == Some(true) {
+            self.layout = edited;
+        }
+        if keep.is_some() || !open {
+            self.child = None;
         }
     }
 
@@ -566,18 +627,22 @@ impl PrintSetup {
             exec_message_box(ctx, &window.response);
         }
         if yes || closed || !open {
-            self.check = None;
+            self.child = None;
         }
         yes
     }
 
-    /// `Some(true)` for "Print", `Some(false)` for "Cancel" or Escape.
-    fn ui(&mut self, ui: &mut egui::Ui) -> Option<bool> {
+    /// The dialog's contents; the button pressed.
+    fn ui(&mut self, ui: &mut egui::Ui) -> Option<Press> {
         let reject = escape_rejects(ui);
         let mut accept = enter_presses_default(ui);
+        let mut properties = false;
         ui.label("Printer");
-        form::group(ui, |ui| accept |= self.printer_ui(ui));
-        self.layout.ui(ui);
+        form::group(ui, |ui| {
+            let (entered, pressed) = self.printer_ui(ui);
+            accept |= entered;
+            properties = pressed;
+        });
         // rsplot only: the flag silx's `PrintGeometryDialog` gives a new item.
         let mut keep = self.keep_ratio.or(self.selected).unwrap_or(true);
         let checkbox = egui::Checkbox::new(&mut keep, "Keep aspect");
@@ -593,32 +658,42 @@ impl PrintSetup {
             accept |= push_button(ui, "Print", None, false, true).clicked();
         });
         if reject || cancel {
-            Some(false)
+            Some(Press::Cancel)
+        } else if properties {
+            Some(Press::Properties)
         } else {
-            accept.then_some(true)
+            accept.then_some(Press::Print)
         }
     }
 
-    /// `QPrintDialog`'s printer box; whether Enter ended the file name.
-    fn printer_ui(&mut self, ui: &mut egui::Ui) -> bool {
-        ui.horizontal(|ui| {
-            let caption = ui.label("Name:").id;
-            egui::ComboBox::from_id_salt("print_setup_printer")
-                .selected_text("Print to File (PDF)")
-                .width(ui.available_width())
-                .show_ui(ui, |ui| {
-                    let _ = ui.selectable_label(true, "Print to File (PDF)");
+    /// `QPrintDialog`'s printer box; whether Enter ended the file name, and
+    /// whether "Properties" was pressed.
+    fn printer_ui(&mut self, ui: &mut egui::Ui) -> (bool, bool) {
+        let properties = ui
+            .horizontal(|ui| {
+                let caption = ui.label("Name:").id;
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let pressed = push_button(ui, "Properties", None, false, false).clicked();
+                    egui::ComboBox::from_id_salt("print_setup_printer")
+                        .selected_text("Print to File (PDF)")
+                        .width(ui.available_width())
+                        .show_ui(ui, |ui| {
+                            let _ = ui.selectable_label(true, "Print to File (PDF)");
+                        })
+                        .response
+                        .labelled_by(caption);
+                    pressed
                 })
-                .response
-                .labelled_by(caption);
-        });
+                .inner
+            })
+            .inner;
         for (name, value) in [("Location:", "Local file"), ("Type:", "Write PDF file")] {
             ui.horizontal(|ui| {
                 ui.label(name);
                 ui.label(value);
             });
         }
-        ui.horizontal(|ui| {
+        let entered = ui.horizontal(|ui| {
             let caption = ui.label("Output file:").id;
             let browse = ui.spacing().interact_size.x + ui.spacing().item_spacing.x;
             let size = vec2(
@@ -638,8 +713,8 @@ impl PrintSetup {
                 self.browse();
             }
             entered
-        })
-        .inner
+        });
+        (entered.inner, properties)
     }
 
     /// The "..." button's "Print To File ..." file dialog.
@@ -766,10 +841,15 @@ mod tests {
             )
     }
 
+    /// Click `button`, the lowest of that name: a child's is below the print
+    /// dialog's.
     fn press(h: &mut egui_kittest::Harness<'static, Dialog>, button: &str) {
         use egui::accesskit::Role;
         use egui_kittest::kittest::Queryable;
-        h.get_by_role_and_label(Role::Button, button).click();
+        h.get_all_by_role_and_label(Role::Button, button)
+            .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+            .expect("the button")
+            .click();
         h.run();
     }
 
@@ -843,5 +923,88 @@ mod tests {
         press(&mut h, "Print");
         assert!(matches!(&h.state().1, Some(Some(s)) if s.output == path));
         assert!(!path.exists());
+    }
+
+    fn shows(h: &egui_kittest::Harness<'static, Dialog>, label: &str) -> bool {
+        use egui_kittest::kittest::Queryable;
+        h.query_by_label(label).is_some()
+    }
+
+    /// qprintwidget.ui: the page settings are in the "Properties" button's
+    /// dialog, not in the print dialog.
+    #[test]
+    fn the_page_settings_are_behind_the_properties_button() {
+        let mut h = dialog(&temp("behind"));
+        assert!(!shows(&h, "Landscape") && !shows(&h, "Page size:"));
+        press(&mut h, "Properties");
+        assert!(shows(&h, "Landscape") && shows(&h, "Page size:"));
+        press(&mut h, "OK");
+        assert!(!shows(&h, "Landscape"));
+        assert!(h.state().1.is_none(), "the print dialog stays");
+    }
+
+    /// `QPrintPropertiesDialog` (qprintdialog_unix.cpp:310-352): "OK" keeps
+    /// the settings, "Cancel" reverts to the ones kept last. Enter and Escape
+    /// answer it, not the print dialog under it.
+    #[test]
+    fn the_properties_dialog_keeps_on_ok_and_reverts_on_cancel() {
+        use egui_kittest::kittest::Queryable;
+        for (answers, landscape) in [
+            (&[Ok("OK")][..], true),
+            (&[Ok("Cancel")], false),
+            (&[Err(egui::Key::Enter)], true),
+            (&[Err(egui::Key::Escape)], false),
+            (&[Ok("OK"), Ok("Cancel")], true),
+        ] {
+            let mut h = dialog(&temp("properties"));
+            for (n, answer) in answers.iter().enumerate() {
+                press(&mut h, "Properties");
+                let turn = if n == 0 { "Landscape" } else { "Portrait" };
+                h.get_by_label(turn).click();
+                h.run();
+                match *answer {
+                    Ok(button) => press(&mut h, button),
+                    Err(key) => {
+                        h.key_press(key);
+                        h.run();
+                    }
+                }
+                assert!(!shows(&h, "Landscape"), "{answers:?}");
+                assert!(h.state().1.is_none(), "{answers:?}");
+            }
+            press(&mut h, "Print");
+            let setup = h.state().1.as_ref().and_then(Option::as_ref);
+            assert_eq!(
+                setup.map(|s| s.layout.landscape),
+                Some(landscape),
+                "{answers:?}"
+            );
+        }
+    }
+
+    /// `QPageSetupWidget::setPrinter` shows a layout in points in the locale's
+    /// unit, and the printer takes it only once the properties dialog exists.
+    #[test]
+    fn the_layout_changes_unit_only_once_properties_are_opened() {
+        for opened in [false, true] {
+            let mut h = dialog(&temp("unit"));
+            if opened {
+                press(&mut h, "Properties");
+                press(&mut h, "Cancel");
+            }
+            press(&mut h, "Print");
+            let setup = h
+                .state()
+                .1
+                .as_ref()
+                .and_then(Option::as_ref)
+                .expect("accepted");
+            let unit = if opened {
+                PageUnit::system()
+            } else {
+                PageUnit::Point
+            };
+            assert_eq!(setup.layout.unit, unit, "opened {opened}");
+        }
     }
 }

@@ -4364,7 +4364,11 @@ mod tests {
         let mut h = setup_harness();
         h.get_by_label("Setup").click();
         h.run();
-        for label in ["Local file", "Write PDF file", "Page size:", "Margins"] {
+        for label in ["Local file", "Write PDF file"] {
+            h.get_by_role_and_label(Role::Label, label);
+        }
+        open_properties(&mut h);
+        for label in ["Page size:", "Margins"] {
             h.get_by_role_and_label(Role::Label, label);
         }
         for margin in ["top margin", "left margin", "right margin", "bottom margin"] {
@@ -4372,10 +4376,12 @@ mod tests {
         }
         h.get_by_label("Landscape").click();
         h.run();
+        h.get_by_label("OK").click();
+        h.run();
         assert_eq!(h.state().page_size(), (793, 1122), "before Print");
         h.get_by_label("Cancel").click();
         h.run();
-        assert!(h.query_by_label("Landscape").is_none());
+        assert!(h.query_by_label("Local file").is_none());
         assert_eq!(h.state().page_size(), (793, 1122));
         assert!(h.query_by_label_contains("File:").is_none());
         // Reopened, the dialog shows the printer as it was.
@@ -4393,14 +4399,17 @@ mod tests {
         h.state_mut().items[0].selected = true;
         h.get_by_label("Setup").click();
         h.run();
+        open_properties(&mut h);
         h.get_by_label("Landscape").click();
+        h.run();
+        h.get_by_label("OK").click();
         h.run();
         h.get_by_label("Keep aspect").click();
         h.run();
         dialog_print(&h).click();
         h.run();
         assert!(!h.state().items[0].keep_ratio);
-        assert!(h.query_by_label("Landscape").is_none());
+        assert!(h.query_by_label("Local file").is_none());
         assert_eq!(h.state().page_size(), (1122, 793));
         h.get_by_label_contains("print.pdf");
         assert!(h.state().is_open());
@@ -4445,7 +4454,7 @@ mod tests {
         let mut h = setup_harness();
         h.get_by_label("Print").click();
         h.run();
-        h.get_by_label("Landscape");
+        h.get_by_label("Local file");
         h.get_by_label("Cancel").click();
         h.run();
         assert!(h.state().is_open());
@@ -4455,6 +4464,12 @@ mod tests {
         dialog_print(&h).click();
         h.run();
         assert!(h.state().is_open());
+    }
+
+    fn open_properties(h: &mut egui_kittest::Harness<'static, PrintPreview>) {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_label("Properties").click();
+        h.run();
     }
 
     /// The print dialog's "Print", below the toolbar's.
@@ -4492,7 +4507,7 @@ mod tests {
         h.run();
         h.key_press(egui::Key::Escape);
         h.run();
-        assert!(h.query_by_label("Landscape").is_none());
+        assert!(h.query_by_label("Local file").is_none());
         assert!(h.state().is_open());
         h.key_press(egui::Key::Escape);
         h.run();
