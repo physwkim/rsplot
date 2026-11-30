@@ -2034,6 +2034,27 @@ mod tests {
     }
 
     #[test]
+    fn undo_and_redo_keys_step_the_mask_history() {
+        // silx `undoAction` / `redoAction` shortcuts `QKeySequence.Undo` /
+        // `.Redo` (`_BaseMaskToolsWidget.py:613-633`).
+        use egui::{Key, Modifiers};
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        m.borrow_mut().invert();
+        m.borrow_mut().commit();
+        let mut h = panel_harness(&m);
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        let mut press = |modifiers, key| {
+            h.key_press_modifiers(modifiers, key);
+            h.run();
+            m.borrow().mask[0]
+        };
+        assert_eq!(press(ctrl, Key::Z), 0);
+        assert_eq!(press(ctrl, Key::Y), 1);
+        assert_eq!(press(ctrl, Key::Z), 0);
+        assert_eq!(press(ctrl | Modifiers::SHIFT, Key::Z), 1);
+    }
+
+    #[test]
     fn single_mask_mode_hides_the_level_slider_and_clear_all() {
         // silx `setMultipleMasks('single')` hides the level slider and the
         // "Clear all" button; 'exclusive' (default) shows them.

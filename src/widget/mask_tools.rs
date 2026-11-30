@@ -1133,14 +1133,14 @@ pub(crate) enum MaskAction {
 
 /// The "Mask" group's action row (silx `_initMaskGroupBox`): load, save, undo,
 /// redo, invert, clear and (with several levels) clear all, as Fusion tool
-/// buttons. Returns the action triggered by a click or by Ctrl+I.
+/// buttons. Returns the action triggered by a click or by a shortcut.
 pub(crate) fn mask_action_row(
     ui: &mut egui::Ui,
     can_undo: bool,
     can_redo: bool,
     clear_all: bool,
 ) -> Option<MaskAction> {
-    let out = std::cell::Cell::new(None);
+    let out = std::cell::Cell::new(history_shortcut(ui, can_undo, can_redo));
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = FRAMED_BUTTON_GAP;
         let button = |ui: &mut egui::Ui, icon, enabled, tip, action| {
@@ -1212,6 +1212,42 @@ pub(crate) fn mask_action_row(
         }
     });
     out.get()
+}
+
+/// The action of a `QKeySequence.Undo` or `.Redo` key press (silx
+/// `undoAction` / `redoAction`, _BaseMaskToolsWidget.py:613-633), which an
+/// action fires only while enabled and a focused text field takes for its own
+/// history (`QWidgetLineControl::processKeyEvent`).
+fn history_shortcut(ui: &egui::Ui, can_undo: bool, can_redo: bool) -> Option<MaskAction> {
+    use egui::{Key, Modifiers};
+    if ui.ctx().egui_wants_keyboard_input() {
+        return None;
+    }
+    // Qt matches whole sequences, so Ctrl+Shift+Z is only ever Redo: test it
+    // before Ctrl+Z, which egui also matches on it, and stop at the first hit.
+    let (modifiers, key, action) = [
+        (
+            Modifiers::COMMAND | Modifiers::SHIFT,
+            Key::Z,
+            MaskAction::Redo,
+        ),
+        (Modifiers::COMMAND, Key::Y, MaskAction::Redo),
+        (Modifiers::COMMAND, Key::Z, MaskAction::Undo),
+    ]
+    .into_iter()
+    .find(|&(modifiers, key, _)| {
+        ui.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(e, egui::Event::Key { key: k, pressed: true, modifiers: m, .. }
+                    if *k == key && m.matches_logically(modifiers))
+            })
+        })
+    })?;
+    let enabled = match action {
+        MaskAction::Undo => can_undo,
+        _ => can_redo,
+    };
+    (enabled && ui.input_mut(|i| i.consume_key(modifiers, key))).then_some(action)
 }
 
 impl MaskToolsWidget {
@@ -3810,6 +3846,47 @@ mod tests {
         assert_eq!(w.active_tool, MaskTool::Polygon);
         press(&mut w, egui::Key::Delete);
         assert!(w.mask.iter().all(|&m| m == 0));
+    }
+
+    /// silx `undoAction` / `redoAction` carry `QKeySequence.Undo` / `.Redo`
+    /// (`_BaseMaskToolsWidget.py:613-633`): Ctrl+Z, and Ctrl+Y or Ctrl+Shift+Z,
+    /// each firing only while its action is enabled; a focused line edit
+    /// takes them for its own history instead.
+    #[test]
+    fn undo_and_redo_keys_step_the_mask_history() {
+        use egui::{Key, Modifiers};
+        use egui_kittest::kittest::Queryable;
+        let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 2)));
+        w.borrow_mut().mask[0] = 1;
+        w.borrow_mut().commit();
+        let shown = w.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 300.0))
+            .build_ui(move |ui| shown.borrow_mut().show_toolbar(ui));
+        h.run();
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        let mut press = |modifiers, key| {
+            h.key_press_modifiers(modifiers, key);
+            h.run();
+            w.borrow().mask[0]
+        };
+        assert_eq!(press(ctrl, Key::Z), 0);
+        assert_eq!(press(ctrl, Key::Z), 0, "nothing left to undo");
+        assert_eq!(press(ctrl, Key::Y), 1);
+        assert_eq!(press(ctrl, Key::Z), 0);
+        assert_eq!(press(ctrl | Modifiers::SHIFT, Key::Z), 1);
+        assert_eq!(
+            press(ctrl | Modifiers::SHIFT, Key::Z),
+            1,
+            "Redo is disabled and Ctrl+Shift+Z is not Undo's Ctrl+Z"
+        );
+        h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Mask level:")
+            .click();
+        h.run();
+        assert!(h.ctx.memory(|m| m.focused().is_some()));
+        h.key_press_modifiers(ctrl, Key::Z);
+        h.run();
+        assert_eq!(w.borrow().mask[0], 1, "the focused field keeps Ctrl+Z");
     }
 
     #[test]
