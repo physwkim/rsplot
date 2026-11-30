@@ -1424,6 +1424,7 @@ fn menu_action(ui: &mut egui::Ui, icon: &'static str, text: &str, checked: bool)
 fn samples_editor(ui: &mut egui::Ui, mut count: usize) -> Option<usize> {
     const TOOLTIP: &str = "Number of sample points of the profile";
     ui.scope(|ui| {
+        crate::widget::palette::qwidget_defaults(ui);
         ui.spacing_mut().item_spacing.x = 6.0;
         let font = egui::TextStyle::Body.resolve(ui.style());
         let width = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, "Samples:");
@@ -7565,24 +7566,27 @@ impl PlotWidget {
         let Some(record) = self.item_record(handle) else {
             return false;
         };
-        ui.label(record.legend.clone());
-        match record.stats {
-            Some(ItemStats::Curve(stats)) => {
-                show_value_stats(ui, "x", stats.x);
-                show_value_stats(ui, "y", stats.y);
-                ui.label(format!("axis: {:?}", stats.y_axis));
-            }
-            Some(ItemStats::Image(stats)) => {
-                ui.label(format!("size: {} x {}", stats.width, stats.height));
-                ui.label(format!("pixels: {}", stats.pixel_count));
-                if let Some(scalar) = stats.scalar {
-                    show_value_stats(ui, "value", scalar);
+        ui.scope(|ui| {
+            crate::widget::palette::qwidget_defaults(ui);
+            ui.label(record.legend.clone());
+            match record.stats {
+                Some(ItemStats::Curve(stats)) => {
+                    show_value_stats(ui, "x", stats.x);
+                    show_value_stats(ui, "y", stats.y);
+                    ui.label(format!("axis: {:?}", stats.y_axis));
+                }
+                Some(ItemStats::Image(stats)) => {
+                    ui.label(format!("size: {} x {}", stats.width, stats.height));
+                    ui.label(format!("pixels: {}", stats.pixel_count));
+                    if let Some(scalar) = stats.scalar {
+                        show_value_stats(ui, "value", scalar);
+                    }
+                }
+                None => {
+                    ui.label("no retained statistics");
                 }
             }
-            None => {
-                ui.label("no retained statistics");
-            }
-        }
+        });
         true
     }
 
@@ -8166,6 +8170,7 @@ impl PlotWidget {
         let mut finished = false;
         let mut active = false;
         ui.horizontal(|ui| {
+            crate::widget::palette::qwidget_defaults(ui);
             ui.label("Limits:");
             for (label, a, b) in [("X:", &mut xmin, &mut xmax), ("Y:", &mut ymin, &mut ymax)] {
                 ui.label(label);
@@ -8466,6 +8471,7 @@ impl PlotWidget {
         let mut axes = self.plot().zoom_enabled_axes();
         let zoom = self.interaction_mode() == PlotInteractionMode::Zoom;
         let mut menu = |ui: &mut egui::Ui| {
+            crate::widget::palette::qwidget_defaults(ui);
             ui.label(egui::RichText::new("Enabled axes").weak());
             let cx = ui.checkbox(&mut axes.x, "X axis (Alt+Wheel)").changed();
             let cy = ui
@@ -8788,6 +8794,7 @@ impl PlotWidget {
                 // only while a profile ROI exists (else `_NoProfileRoiEditor`).
                 if self.tool_checked.profile_editable {
                     ui.scope(|ui| {
+                        crate::widget::palette::qwidget_defaults(ui);
                         // `_DefaultImageProfileRoiEditor`: a `QHBoxLayout` of 6 px spacing.
                         ui.spacing_mut().item_spacing.x = 6.0;
                         let font = egui::TextStyle::Body.resolve(ui.style());
@@ -12878,6 +12885,7 @@ impl HistogramWidget {
         let resolved = self.shown.as_ref().map(|(h, _)| h.n_bins);
         let mut bins = self.n_bins.or(resolved).unwrap_or(2).max(2);
         ui.horizontal(|ui| {
+            crate::widget::palette::qwidget_defaults(ui);
             ui.label(egui::RichText::new("Histogram:").strong());
             ui.label("N. bins:");
             if qt_line_edit(
@@ -12911,6 +12919,7 @@ impl HistogramWidget {
         let show = |v: Option<f64>| v.map_or("-".to_owned(), |v| format_g_python(v, 5));
         let s = self.statistics;
         ui.horizontal(|ui| {
+            crate::widget::palette::qwidget_defaults(ui);
             for (name, value) in [
                 ("Min:", s.min),
                 ("Max:", s.max),
@@ -12919,7 +12928,9 @@ impl HistogramWidget {
                 ("Sum:", s.sum),
             ] {
                 ui.label(egui::RichText::new(name).strong());
-                ui.label(show(value));
+                // silx `_StatWidget`'s value is `TextSelectableByMouse`
+                // (actions/histogram.py:86-88).
+                ui.add(egui::Label::new(show(value)).selectable(true));
             }
         });
         if let Some(plot) = &mut self.plot {
@@ -14352,6 +14363,7 @@ impl Plot2D {
     ) -> bool {
         let mut changed = false;
         ui.horizontal(|ui| {
+            crate::widget::palette::qwidget_defaults(ui);
             let caption = ui.label("filter width:").id;
             let mut width = params.kernel_width.max(1);
             if qt_spin_box(
@@ -16148,6 +16160,7 @@ fn sunken_panel(ui: &mut egui::Ui, text: String, tooltip: Option<String>) {
             let top = ((21.0 - font_height) / 2.0).floor()
                 + crate::widget::qt_font_metrics::label_shift(ui.ctx(), &font);
             ui.vertical(|ui| {
+                crate::widget::palette::qwidget_defaults(ui);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add_space(top);
                 let response = ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));

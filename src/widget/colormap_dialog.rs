@@ -1012,6 +1012,7 @@ impl ColormapDialog {
 
         // `QFormLayout` margin.
         egui::Frame::new().inner_margin(10.0).show(ui, |ui| {
+            crate::widget::palette::qwidget_defaults(ui);
             // Form rows (silx ColormapDialog is a QFormLayout): fixed
             // label column, combos stretching to the dialog width.
             const LABEL_W: f32 = 84.0;

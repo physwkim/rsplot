@@ -143,6 +143,7 @@ mod profile_tracking;
 mod profile_window_geometry;
 mod profile_windows;
 mod qt_numeric_fields;
+mod qwidget_labels;
 mod reset_zoom_defaults;
 mod reset_zoom_fixed_axes;
 mod right_axis_visibility;
