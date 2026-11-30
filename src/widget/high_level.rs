@@ -19579,7 +19579,8 @@ impl ScatterView {
                 // back to its source point (silx scatter.py:810-813, picked
                 // vertex `// 4`). Pick against the retained quadrilateral mesh in
                 // data space — no pixel radius, the cell tiles the plane.
-                // A lone point is picked as a marker (silx base pick).
+                // A lone point is picked as a marker, and its index goes through
+                // the same `// 4`: always 0, whichever point is the drawn one.
                 ScatterVisualization::IrregularGrid => match self.irregular_grid.as_ref()? {
                     IrregularDrawn::Cells(mesh) => scatter_viz::irregular_grid_pick(mesh, cx, cy)?,
                     &IrregularDrawn::LonePoint(i) => {
@@ -19591,7 +19592,7 @@ impl ScatterView {
                             &[(point.x, point.y)],
                             SCATTER_PICK_RADIUS_PX,
                         )?;
-                        i
+                        0
                     }
                 },
                 // POINTS/SOLID: top-most point under the cursor (scatter.py base
