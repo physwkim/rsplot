@@ -272,6 +272,9 @@ pub struct StatsWidget {
     display_only_active: bool,
     /// Legends of the active items, one per kind.
     active: Vec<String>,
+    /// [`Self::set_active_items`] has been told the plot's active items once:
+    /// the first telling is the plot as the widget finds it, not a change.
+    active_known: bool,
     /// The row (by legend) the user clicked or [`Self::set_selected`] set.
     selected: Option<String>,
     /// Mode set by [`Self::set_update_mode`] not yet read through
@@ -298,6 +301,7 @@ impl StatsWidget {
             custom_stats: Vec::new(),
             display_only_active: false,
             active: Vec::new(),
+            active_known: false,
             selected: None,
             selection_changed: false,
             update_mode_changed: None,
@@ -332,15 +336,18 @@ impl StatsWidget {
     /// Tell the table which items (by legend) are the plot's active ones: one
     /// per kind (silx `getSelectedItems`, StatsWidget.py:185-193).
     pub fn set_active_items(&mut self, legends: &[&str]) {
-        if self.active == legends {
+        if self.active_known && self.active == legends {
             return;
         }
+        // `setPlot` fills the table without selecting; only a later
+        // `sigCurrentChanged` moves the selection (StatsWidget.py:640-668).
+        let first = !std::mem::replace(&mut self.active_known, true);
         // Only the active-only table follows the current item with its rows
         // (`_updateCurrentItem`); the all-items one moves its selection to it
         // (`_plotCurrentChanged`, StatsWidget.py:702-712).
         if self.display_only_active {
             self.pending = Pending::Table;
-        } else {
+        } else if !first {
             let became = legends
                 .iter()
                 .rfind(|l| !self.active.iter().any(|old| old == **l));
@@ -2299,7 +2306,11 @@ mod table_tests {
     fn the_selection_follows_the_plots_active_item() {
         let mut w = StatsWidget::new();
         w.set_active_items(&["c"]);
-        assert_eq!(w.selected(), Some("c"));
+        assert_eq!(w.selected(), None, "the plot as the widget finds it");
+        w.set_active_items(&["c", "i"]);
+        assert_eq!(w.selected(), Some("i"));
+        w.set_active_items(&["c"]);
+        w.set_active_items(&["c", "i"]);
         w.set_active_items(&["c", "i"]);
         assert_eq!(w.selected(), Some("i"));
         w.select_row("c");

@@ -26698,7 +26698,11 @@ mod tests {
         let a = p.add_curve_with_legend(&[0.0, 1.0], &[1.0, 2.0], red, "a");
         let b = p.add_curve_with_legend(&[0.0, 1.0], &[3.0, 4.0], red, "b");
         let mut s = crate::StatsWidget::default();
-        for (active, legend) in [(Some(a), Some("a")), (Some(b), Some("b")), (None, None)] {
+        // Setting the widget up on the plot selects nothing (StatsWidget.py:640-668).
+        p.set_active_curve(Some(a));
+        p.feed_all_stats(&mut s, None);
+        assert_eq!(s.selected(), None);
+        for (active, legend) in [(Some(b), Some("b")), (Some(a), Some("a")), (None, None)] {
             p.set_active_curve(active);
             p.feed_all_stats(&mut s, None);
             assert_eq!(s.selected(), legend);
