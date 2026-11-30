@@ -187,3 +187,26 @@ fn the_controls_row_follows_the_qt_box_layout() {
     let weights = bounds("Use weights");
     assert!(weights.max.x - x0 <= 512.0, "{weights:?}");
 }
+
+/// silx's statistics row: five `_StatWidget`s at x = 4, 105, 209, 320 and 418
+/// of a 520 px widget, each a bold label, 6 px and an equally wide value.
+#[test]
+fn the_statistics_row_spaces_five_widgets_as_silx() {
+    use egui_kittest::kittest::Queryable;
+    let Some((_widget, h)) = noto_histogram_widget() else {
+        return;
+    };
+    let x0 = h.get_by_label_contains("Histogram:").rect().min.x - 4.0;
+    // The harness leaves 8 px on each side, so the values are 16 px / 5 narrower.
+    let starts: Vec<f32> = ["Min:", "Max:", "Mean:", "Std:", "Sum:"]
+        .iter()
+        .map(|l| h.get_by_label(l).rect().min.x - x0)
+        .collect();
+    let widths = [27.0, 29.0, 37.0, 23.0, 30.0];
+    let value = (504.0 - 8.0 - widths.iter().sum::<f32>() - 5.0 * 6.0 - 4.0 * 6.0) / 5.0;
+    let mut x = 4.0;
+    for (start, w) in starts.iter().zip(widths) {
+        assert!((start - x).abs() <= 1.0, "{starts:?} expected {x}");
+        x += w + 6.0 + value + 6.0;
+    }
+}

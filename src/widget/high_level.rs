@@ -13265,17 +13265,38 @@ impl HistogramWidget {
         let s = self.statistics;
         ui.horizontal(|ui| {
             crate::widget::palette::qwidget_defaults(ui);
-            for (name, value) in [
+            // Five `_StatWidget`s (6 px between a label and its value and
+            // between widgets) share the row; each value label takes an equal
+            // part of what the bold labels leave.
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let stats = [
                 ("Min:", s.min),
                 ("Max:", s.max),
                 ("Mean:", s.mean),
                 ("Std:", s.std),
                 ("Sum:", s.sum),
-            ] {
-                ui.label(egui::RichText::new(name).strong());
+            ];
+            let body = egui::TextStyle::Body.resolve(ui.style());
+            let bold = crate::widget::plot_font::bold_font_id(ui.ctx(), body.size);
+            let labels: f32 = stats
+                .iter()
+                .map(|(name, _)| crate::widget::qt_font_metrics::text_width(ui.ctx(), &bold, name))
+                .sum();
+            let fixed = labels + 5.0 * 6.0 + 4.0 * 6.0;
+            let value_width = ((ui.available_width() - fixed) / 5.0).max(0.0);
+            let height = crate::widget::form::body_line_edit_height(ui);
+            for (name, value) in stats {
+                qt_bold_label(ui, name);
                 // silx `_StatWidget`'s value is `TextSelectableByMouse`
-                // (actions/histogram.py:86-88).
-                ui.add(egui::Label::new(show(value)).selectable(true));
+                // (actions/histogram.py:86-88) and elided to its width.
+                ui.allocate_ui_with_layout(
+                    egui::vec2(value_width, height),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_size(egui::vec2(value_width, height));
+                        ui.add(egui::Label::new(show(value)).selectable(true).truncate());
+                    },
+                );
             }
         });
     }
