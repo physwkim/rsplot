@@ -2071,6 +2071,7 @@ pub fn roi_apply_edge_drag(
         _ => to,
     };
     managed.hold_center();
+    managed.hold_end_symbols();
     if arc_is_three_point(managed) {
         match edge {
             RoiEdge::Vertex(ARC_THREE_POINT_WEIGHT) => {
@@ -2082,12 +2083,7 @@ pub fn roi_apply_edge_drag(
                     let (start, mid, end) = points;
                     // The dragged handle stays at the pointer, the others where
                     // the drag found them, except when `withRadius` moves all.
-                    let resizes = point == ArcControlPoint::Mid
-                        && matches!(
-                            managed.roi,
-                            Roi::Arc(ArcGeometry::Circle { start_angle, end_angle, .. })
-                                if arc_is_closed(start_angle, end_angle)
-                        );
+                    let resizes = point == ArcControlPoint::Mid && managed.roi.is_closed_arc();
                     let mut held = [start, mid, end];
                     if let Some(dragged) = held.get_mut(i) {
                         *dragged = to;
