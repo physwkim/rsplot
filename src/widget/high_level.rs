@@ -8593,10 +8593,9 @@ impl PlotWidget {
         self.axes_menu_enabled = enabled;
     }
 
-    /// Zoom-axes menu (silx `ZoomEnabledAxesMenu`): choose which axes a box
-    /// zoom affects. rsplot's box zoom is left-axis only, so there is no y2
-    /// entry (unlike silx's three). `dropdown` is silx's arrow part of the
-    /// Zoom button (`setAxesMenuEnabled`); otherwise a plain menu button.
+    /// Zoom-axes menu (silx `ZoomEnabledAxesMenu`): choose which of the X,
+    /// left Y and right Y axes a zoom affects. `dropdown` is silx's arrow part
+    /// of the Zoom button (`setAxesMenuEnabled`); otherwise a plain menu button.
     pub(crate) fn show_zoom_axes(
         &mut self,
         ui: &mut egui::Ui,
