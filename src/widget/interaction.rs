@@ -1998,6 +1998,7 @@ pub fn roi_apply_edge_drag(
         },
         _ => to,
     };
+    managed.hold_center();
     if arc_is_three_point(managed) {
         match edge {
             RoiEdge::Vertex(ARC_THREE_POINT_WEIGHT) => {
@@ -2030,6 +2031,7 @@ pub fn roi_apply_edge_drag(
 /// on their average, with an inner radius of 0 (silx `_normalizeGeometry`).
 /// Returns whether the shape changed.
 pub fn roi_finish_edge_drag(managed: &mut ManagedRoi, edge: RoiEdge) -> bool {
+    managed.release_center();
     if !arc_is_three_point(managed) || edge == RoiEdge::Vertex(ARC_THREE_POINT_WEIGHT) {
         return false;
     }
@@ -2128,7 +2130,7 @@ pub fn roi_grab_at(
             return Some((i, RoiGrab::Edge(edge)));
         }
         let on_translate_handle = transform.area.contains(cursor)
-            && roi.handles().iter().any(|h| {
+            && managed.handles().iter().any(|h| {
                 h.kind == HandleKind::Translate
                     && picks_point(cursor, transform.data_to_pixel(h.pos[0], h.pos[1]))
             });
@@ -4297,6 +4299,31 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn polygon_center_handle_moves_when_the_vertex_drag_ends() {
+        let mut m = ManagedRoi::new(Roi::Polygon {
+            vertices: vec![(1.0, 1.0), (3.0, 1.0), (2.0, 3.0)],
+        });
+        let center = |m: &ManagedRoi| m.handles().last().unwrap().pos;
+        let t = pick_transform();
+        for to in [(5.0, 1.0), (7.0, 1.0)] {
+            roi_apply_edge_drag(&mut m, None, &t, RoiEdge::Vertex(1), to, false);
+            assert_eq!(center(&m), [2.0, 2.0]);
+        }
+        // The handle is picked where it is drawn.
+        assert_eq!(
+            roi_grab_at(
+                std::slice::from_ref(&m),
+                &t,
+                t.data_to_pixel(2.0, 2.0),
+                |_| true
+            ),
+            Some((0, RoiGrab::Translate))
+        );
+        assert!(!roi_finish_edge_drag(&mut m, RoiEdge::Vertex(1)));
+        assert_eq!(center(&m), [4.0, 2.0]);
     }
 
     #[test]

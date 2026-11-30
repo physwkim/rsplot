@@ -1501,6 +1501,9 @@ pub struct ManagedRoi {
     available_modes: Option<Vec<RoiInteractionMode>>,
     /// The ROI is still being drawn (silx `creationStarted` .. `creationFinalized`).
     being_created: bool,
+    /// Where a polygon's centre handle stays while one of its vertices is
+    /// dragged (silx `PolygonROI.handleDragFinished` moves it).
+    held_center: Option<[f64; 2]>,
     /// Stacking order among overlay items (see [`DrawSeq`]).
     pub(crate) seq: DrawSeq,
 }
@@ -1531,6 +1534,7 @@ impl ManagedRoi {
             interaction_mode,
             available_modes: None,
             being_created: false,
+            held_center: None,
             seq: DrawSeq::default(),
         }
     }
@@ -1636,7 +1640,26 @@ impl ManagedRoi {
             };
             return vec![translate(mid), translate(*center)];
         }
-        self.roi.handles()
+        let mut handles = self.roi.handles();
+        if let Some(held) = self.held_center
+            && let Some(center) = handles.last_mut()
+        {
+            center.pos = held;
+        }
+        handles
+    }
+
+    /// Keep a polygon's centre handle where it is until
+    /// [`Self::release_center`].
+    pub(crate) fn hold_center(&mut self) {
+        if matches!(self.roi, Roi::Polygon { .. }) {
+            self.held_center = self.handles().last().map(|h| h.pos);
+        }
+    }
+
+    /// Put the centre handle back on the shape.
+    pub(crate) fn release_center(&mut self) {
+        self.held_center = None;
     }
 
     /// [`Roi::edge_at`] restricted to the handles [`Self::handles`] shows: in
