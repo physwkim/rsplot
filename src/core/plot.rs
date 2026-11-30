@@ -441,6 +441,30 @@ impl CurveColorCycle {
     }
 }
 
+/// One ROI taken out of [`Plot::rois`], for the owner to report; later ROIs
+/// have shifted down by one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoiRemoval {
+    /// Where the ROI sat just before this removal.
+    pub index: usize,
+    /// It was the current ROI, so no ROI is current now.
+    pub was_current: bool,
+}
+
+impl RoiRemoval {
+    /// Where the ROI at `index` sits after `removals`, applied in order; `None`
+    /// if one of them took it.
+    pub(crate) fn shift(removals: &[Self], index: usize) -> Option<usize> {
+        removals
+            .iter()
+            .try_fold(index, |i, r| match i.cmp(&r.index) {
+                std::cmp::Ordering::Less => Some(i),
+                std::cmp::Ordering::Equal => None,
+                std::cmp::Ordering::Greater => Some(i - 1),
+            })
+    }
+}
+
 /// The silx backend a plot is drawn by. `PlotWidget` defaults to OpenGL;
 /// `ColormapDialog`'s histogram plot takes matplotlib's, the `silx._config`
 /// default, so everything the two draw differently follows this one value.
@@ -1023,13 +1047,15 @@ impl Plot {
     /// Remove the ROI at `index`, adjusting [`Self::current_roi`] so it keeps
     /// pointing at the same ROI (or clears when the current one is removed),
     /// then re-syncing the `selected` flags (silx
-    /// `RegionOfInterestManager.removeRoi`). An out-of-range index is ignored.
+    /// `RegionOfInterestManager.removeRoi`) and returns what was removed. An
+    /// out-of-range index is ignored.
     /// This is the sole removal path, so the current-ROI invariant holds across
     /// every removal (no caller pokes `rois`/`current_roi` directly).
-    pub fn remove_roi(&mut self, index: usize) {
+    pub fn remove_roi(&mut self, index: usize) -> Option<RoiRemoval> {
         if index >= self.rois.len() {
-            return;
+            return None;
         }
+        let was_current = self.current_roi == Some(index);
         self.restart_roi_draw |= self.rois.remove(index).is_being_created();
         // A proxy whose target is gone is dropped (silx weakref); later targets
         // shift down.
@@ -1046,6 +1072,13 @@ impl Plot {
             other => other,
         };
         self.sync_roi_selection();
+        Some(RoiRemoval { index, was_current })
+    }
+
+    /// End the ROI draw in progress, removing its ROI (silx
+    /// `__roiInteractiveModeEnded`).
+    pub fn end_roi_draw(&mut self) -> Option<RoiRemoval> {
+        self.drawn_roi().and_then(|index| self.remove_roi(index))
     }
 
     /// Index of the ROI the user is drawing (silx `_drawnROI`), if any.
@@ -1437,7 +1470,7 @@ impl Plot {
         }
         roi.focus_proxy = None;
         // A drag held on the ROI ended when it left a plot.
-        roi.release_center();
+        roi.release_handles();
         self.rois.insert(index, roi);
         for r in self.rois.iter_mut() {
             if let Some(p) = r.focus_proxy.as_mut()

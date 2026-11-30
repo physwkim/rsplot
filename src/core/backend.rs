@@ -332,7 +332,12 @@ pub trait Backend {
     fn set_background_colors(&mut self, background: Color32, data_background: Color32);
 
     fn pick_item(&self, p: Pos2, item: ItemHandle) -> Option<PickResult>;
+    /// Every item as stacked, back to front: overlays above the rest, then by
+    /// z and order of addition (silx `getItemsFromBackToFront`). Drawing and
+    /// picking follow this order.
     fn items_back_to_front(&self) -> Vec<ItemHandle>;
+    /// Every item in order of addition (silx `PlotWidget.getItems`).
+    fn items_in_insertion_order(&self) -> Vec<ItemHandle>;
 
     fn replot(&mut self);
     fn save_graph(&self, path: &Path, size: (u32, u32)) -> Result<(), Self::SaveError>;

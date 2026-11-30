@@ -27,6 +27,7 @@
 use crate::core::items::{DEFAULT_PLOT_SYMBOL_SIZE, Symbol};
 use crate::core::scatter_viz::BinnedStatisticFunction;
 use crate::core::transform::Scale;
+use crate::widget::fusion_slider::{FusionSlider, HINT_LENGTH};
 use crate::widget::high_level::{ProfileMethod, ScatterVisualization};
 use crate::widget::icons;
 
@@ -284,8 +285,6 @@ pub enum SymbolToolChange {
 pub struct SymbolToolButton {
     symbol: Option<Symbol>,
     size: f32,
-    /// Slider value shown while the handle is dragged, not yet applied.
-    pending_size: Option<f32>,
 }
 
 impl Default for SymbolToolButton {
@@ -293,7 +292,6 @@ impl Default for SymbolToolButton {
         Self {
             symbol: Some(Symbol::Circle),
             size: Self::DEFAULT_SIZE,
-            pending_size: None,
         }
     }
 }
@@ -341,20 +339,24 @@ impl SymbolToolButton {
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<SymbolToolChange> {
         let face = icons::popup_icon_button(ui, "plot-symbols", false, true, Self::TOOLTIP);
         let mut change = None;
-        egui::Popup::menu(&face).show(|ui| change = self.menu_ui(ui));
+        // A `QMenu` closes on a triggered action, not on a click in its
+        // slider widget action.
+        egui::Popup::menu(&face)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| change = self.menu_ui(ui));
         change
     }
 
     fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<SymbolToolChange> {
         let mut change = None;
         // Size slider (silx `_addSizeSliderToMenu`, range 1..=20).
-        if let Some(size) = deferred_slider(
-            ui,
-            self.size,
-            &mut self.pending_size,
-            Self::MIN_SIZE..=Self::MAX_SIZE,
-        ) {
-            self.set_size(size);
+        let mut step = self.size.round() as i32;
+        let slider = FusionSlider::new(&mut step, Self::MIN_SIZE as i32..=Self::MAX_SIZE as i32)
+            .tracking(false)
+            .length(ui.available_width().max(HINT_LENGTH))
+            .name("Symbol size");
+        if ui.add(slider).changed() {
+            self.set_size(step as f32);
             change = Some(SymbolToolChange::Size(self.size));
         }
         ui.separator();
@@ -1029,6 +1031,8 @@ mod tests {
         use egui_kittest::Harness;
         use egui_kittest::kittest::Queryable;
         let mut button = SymbolToolButton::new();
+        // The handle starts under the press.
+        button.set_size(SymbolToolButton::MIN_SIZE);
         let changes = std::cell::RefCell::new(Vec::<SymbolToolChange>::new());
         let mut harness = Harness::new_ui(|ui| {
             changes.borrow_mut().extend(button.menu_ui(ui));
@@ -1061,6 +1065,35 @@ mod tests {
                 if *s > SymbolToolButton::MIN_SIZE && s.fract() == 0.0),
             "one change on release: {changes:?}"
         );
+    }
+
+    /// silx adds a `QSlider` (PlotToolButtons.py:565-572): its groove pages
+    /// ten steps at once rather than jumping to the pointer.
+    #[test]
+    fn the_symbol_size_slider_groove_pages() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let mut button = SymbolToolButton::new();
+        button.set_size(SymbolToolButton::MIN_SIZE);
+        let changes = std::cell::RefCell::new(Vec::<SymbolToolChange>::new());
+        let mut harness = Harness::new_ui(|ui| {
+            changes.borrow_mut().extend(button.menu_ui(ui));
+        });
+        harness.run();
+        let rect = harness.get_by_role(egui::accesskit::Role::Slider).rect();
+        let pos = egui::pos2(rect.right() - 2.0, rect.center().y);
+        harness.hover_at(pos);
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            // Held no longer than the 500 ms before the page repeats.
+            harness.run_steps(1);
+        }
+        assert_eq!(changes.borrow().as_slice(), [SymbolToolChange::Size(11.0)]);
     }
 
     /// The button `ui` draws, with its menu open (`face` is the button's
@@ -1159,6 +1192,22 @@ mod tests {
             h.query_by_label(AspectToolButton::state_tooltip(true))
                 .is_none()
         );
+    }
+
+    /// A `QMenu` stays open for a click on its widget action.
+    #[test]
+    fn the_symbol_menu_stays_open_for_a_slider_click() {
+        use egui_kittest::kittest::Queryable;
+        let mut b = SymbolToolButton::new();
+        let mut h = open_menu(SymbolToolButton::TOOLTIP, move |ui| {
+            b.ui(ui);
+        });
+        h.get_by_role(egui::accesskit::Role::Slider).click();
+        h.run();
+        assert!(h.query_by_role(egui::accesskit::Role::Slider).is_some());
+        h.get_by_label(Symbol::menu_name(Symbol::MENU[0])).click();
+        h.run();
+        assert!(h.query_by_role(egui::accesskit::Role::Slider).is_none());
     }
 
     /// silx adds a bare `QSlider` to the menu (PlotToolButtons.py:565-572).
