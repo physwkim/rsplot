@@ -2036,9 +2036,10 @@ impl MaskToolsWidget {
     /// radius `brush_size / 2` (data coords) — at the live cursor, mirroring silx
     /// `DrawFreeHand.updatePencilShape` (`PlotInteraction.py:1011-1017`,
     /// `fill="none"`), shown both while hovering and while painting (silx draws
-    /// it from `Idle.onMove` and `Select.onMove`). A no-op when the active tool
-    /// is not a brush or the cursor is outside the data area. Painted on a
-    /// foreground layer clipped to the data area.
+    /// it from `Idle.onMove` and `Select.onMove`), in the current level's colour
+    /// (`_activePencilMode`, _BaseMaskToolsWidget.py:1162). A no-op when the
+    /// active tool is not a brush or the cursor is outside the data area.
+    /// Painted on a foreground layer clipped to the data area.
     ///
     /// The single owner of the brush-preview render, shared by the standalone
     /// [`Self::handle_draw`] and [`crate::widget::high_level::ImageView`].
@@ -2073,15 +2074,15 @@ impl MaskToolsWidget {
             egui::Id::new("mask-brush-preview"),
         ));
         let painter = painter.with_clip_rect(area);
-        for shape in preview_outline_shapes(&outline, self.color) {
+        for shape in preview_outline_shapes(&outline, self.current_mask_color()) {
             painter.add(shape);
         }
     }
 
     /// Paint the in-progress shape-draw rubber band (rectangle / ellipse /
-    /// polygon) in the mask overlay color on a foreground layer clipped to the
-    /// data area, mirroring silx drawing the mask shape in the overlay color
-    /// (`MaskToolsWidget._plotDrawEvent`). `event` is this frame's draw event
+    /// polygon) in the current level's colour on a foreground layer clipped to
+    /// the data area, as silx draws it in `getCurrentMaskColor()`
+    /// (_BaseMaskToolsWidget.py:1126-1147). `event` is this frame's draw event
     /// from [`Self::handle_shape_draw`]. A no-op when no shape draw is in
     /// progress.
     ///
@@ -2096,7 +2097,7 @@ impl MaskToolsWidget {
         let Some(draw) = self.shape_draw() else {
             return;
         };
-        let style = SelectionStyle::new(FillMode::Hatch, self.color);
+        let style = SelectionStyle::new(FillMode::Hatch, self.current_mask_color());
         let painter = ui
             .ctx()
             .layer_painter(egui::LayerId::new(
@@ -3616,7 +3617,7 @@ pub(crate) fn pencil_preview_cursor(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     fn toolbar_shows(tool: MaskTool, label: &str) -> bool {
         use egui_kittest::kittest::Queryable;
         let mut w = MaskToolsWidget::new(4, 4);
@@ -4293,6 +4294,86 @@ mod tests {
         // Ctrl released: the next segment masks again.
         frame(&mut w, vec![egui::Event::PointerMoved(c)], false);
         assert!(masked(&w) > 0, "releasing Ctrl masks again");
+    }
+
+    /// The stroke colours of every shape in `shapes`, nested ones included.
+    pub(crate) fn stroke_colours(shapes: &[egui::epaint::ClippedShape]) -> Vec<Color32> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<Color32>) {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                egui::Shape::LineSegment { stroke, .. } => out.push(stroke.color),
+                egui::Shape::Path(p) => {
+                    if let egui::epaint::ColorMode::Solid(c) = p.stroke.color {
+                        out.push(c);
+                    }
+                }
+                egui::Shape::Rect(r) => out.push(r.stroke.color),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+        out
+    }
+
+    /// silx draws the pencil and the shape being drawn in
+    /// `getCurrentMaskColor()` (_BaseMaskToolsWidget.py:1126-1162): the
+    /// selected level's own colour, else the default overlay colour.
+    #[test]
+    fn the_draw_preview_takes_the_selected_levels_colour() {
+        use crate::test_util::HeadlessRun;
+        use crate::widget::plot_widget::{PlotInteractionMode, PlotView};
+        let base = Color32::from_rgb(200, 30, 180);
+        let own = Color32::from_rgb(12, 200, 34);
+        for tool in [MaskTool::Pencil, MaskTool::Rectangle] {
+            let ctx = egui::Context::default();
+            let mut plot = crate::core::plot::Plot::new(0);
+            plot.limits = (0.0, 20.0, 0.0, 20.0);
+            let mut w = MaskToolsWidget::new(20, 20);
+            w.active_tool = tool;
+            w.color = base;
+            w.set_mask_colors([12, 200, 34], Some(2));
+            let mut frame = |w: &mut MaskToolsWidget, events: Vec<egui::Event>| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(300.0, 300.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let mut area = egui::Rect::NOTHING;
+                let out = ctx.run_headless(raw, |ui| {
+                    let mode = PlotInteractionMode::MaskDraw;
+                    let resp = PlotView::new().show_with_interaction(ui, &mut plot, mode);
+                    area = resp.transform.area;
+                    w.handle_draw(ui, &resp);
+                });
+                (area, stroke_colours(&out.shapes))
+            };
+            let (area, _) = frame(&mut w, vec![]);
+            let a = area.center() - egui::vec2(40.0, 40.0);
+            let b = area.center() + egui::vec2(40.0, 40.0);
+            frame(
+                &mut w,
+                vec![
+                    egui::Event::PointerMoved(a),
+                    egui::Event::PointerButton {
+                        pos: a,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            for (level, colour) in [(2, own), (1, base)] {
+                w.level = level;
+                let (_, colours) = frame(&mut w, vec![egui::Event::PointerMoved(b)]);
+                assert!(colours.contains(&colour), "{tool:?} at level {level}");
+                let other = if colour == own { base } else { own };
+                assert!(!colours.contains(&other), "{tool:?} at level {level}");
+            }
+        }
     }
 
     /// silx commits the stroke on `drawingFinished`

@@ -747,7 +747,7 @@ impl ScatterMaskWidget {
                             egui::Id::new("scatter-mask-shape-preview"),
                         ))
                         .with_clip_rect(plot_response.transform.area);
-                    let style = SelectionStyle::new(FillMode::Hatch, self.color);
+                    let style = SelectionStyle::new(FillMode::Hatch, self.current_mask_color());
                     paint_draw_preview(
                         &painter,
                         plot_response.response.rect,
@@ -819,7 +819,7 @@ impl ScatterMaskWidget {
                 egui::Id::new("scatter-mask-brush-preview"),
             ))
             .with_clip_rect(pr.transform.area);
-        for shape in preview_outline_shapes(&outline, self.color) {
+        for shape in preview_outline_shapes(&outline, self.current_mask_color()) {
             painter.add(shape);
         }
     }
@@ -1202,6 +1202,73 @@ pub fn scatter_pencil_width(base_width: f64, x: &[f64], y: &[f64]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// silx draws the pencil and the shape being drawn in
+    /// `getCurrentMaskColor()` (_BaseMaskToolsWidget.py:1126-1162): the
+    /// selected level's own colour, else the default overlay colour.
+    #[test]
+    fn the_draw_preview_takes_the_selected_levels_colour() {
+        use crate::test_util::HeadlessRun;
+        use crate::widget::mask_tools::tests::stroke_colours;
+        use crate::widget::plot_widget::{PlotInteractionMode, PlotView};
+        let base = Color32::from_rgb(200, 30, 180);
+        let own = Color32::from_rgb(12, 200, 34);
+        let points = ScatterPoints {
+            x: &[2.0, 18.0],
+            y: &[2.0, 18.0],
+            values: &[0.0, 1.0],
+            colormap: None,
+        };
+        for tool in [MaskTool::Pencil, MaskTool::Rectangle] {
+            let ctx = egui::Context::default();
+            let mut plot = crate::core::plot::Plot::new(0);
+            plot.limits = (0.0, 20.0, 0.0, 20.0);
+            let mut w = ScatterMaskWidget::new(2);
+            w.tool = tool;
+            w.color = base;
+            w.set_mask_colors([12, 200, 34], Some(2));
+            let mut frame = |w: &mut ScatterMaskWidget, events: Vec<egui::Event>| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(300.0, 300.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let mut area = egui::Rect::NOTHING;
+                let out = ctx.run_headless(raw, |ui| {
+                    let mode = PlotInteractionMode::MaskDraw;
+                    let resp = PlotView::new().show_with_interaction(ui, &mut plot, mode);
+                    area = resp.transform.area;
+                    w.handle_draw(ui, &resp, &points);
+                });
+                (area, stroke_colours(&out.shapes))
+            };
+            let (area, _) = frame(&mut w, vec![]);
+            let a = area.center() - egui::vec2(40.0, 40.0);
+            let b = area.center() + egui::vec2(40.0, 40.0);
+            frame(
+                &mut w,
+                vec![
+                    egui::Event::PointerMoved(a),
+                    egui::Event::PointerButton {
+                        pos: a,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            for (level, colour) in [(2, own), (1, base)] {
+                w.level = level;
+                let (_, colours) = frame(&mut w, vec![egui::Event::PointerMoved(b)]);
+                assert!(colours.contains(&colour), "{tool:?} at level {level}");
+                let other = if colour == own { base } else { own };
+                assert!(!colours.contains(&other), "{tool:?} at level {level}");
+            }
+        }
+    }
 
     #[test]
     fn ellipse_test_is_inclusive_and_per_axis() {
