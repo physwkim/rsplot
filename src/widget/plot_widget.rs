@@ -21,7 +21,7 @@ use egui::{Pos2, Rect, Sense, Stroke, Ui};
 use crate::core::plot::{EnabledAxes, Plot};
 use crate::core::roi::{ManagedRoi, Roi, RoiInteractionMode};
 use crate::core::transform::{Scale, Transform};
-use crate::widget::colorbar::{COLORBAR_WIDTH, ColorBarWidget};
+use crate::widget::colorbar::ColorBarWidget;
 use crate::widget::interaction::{RoiDrawKind, RoiGrab};
 
 fn is_range(roi: &Roi) -> bool {
@@ -122,6 +122,10 @@ struct Interaction {
     /// caller via `set_roi_interaction_mode` so the `RoiInteractionModeChanged`
     /// event fires; the menu only signals intent.
     roi_set_interaction_mode: Option<(usize, RoiInteractionMode)>,
+    /// See [`PlotResponse::menu_zoom`].
+    menu_zoom: Option<MenuZoom>,
+    /// See [`PlotResponse::limits_set`].
+    limits_set: bool,
     /// This frame's draw-state events in `RoiCreate` mode (silx
     /// `drawingProgress` / `drawingFinished`), oldest first. Surfaced on
     /// `PlotResponse.draw_events` so `high_level.rs` can emit the
@@ -377,6 +381,11 @@ pub struct PlotResponse {
     /// `PlotWidget::show` applies it via [`crate::PlotWidget::set_roi_interaction_mode`]
     /// (emitting [`crate::PlotEvent::RoiInteractionModeChanged`]).
     pub roi_set_interaction_mode: Option<(usize, RoiInteractionMode)>,
+    /// The zoom entry chosen this frame, under [`PlotView::with_host_zoom`].
+    pub(crate) menu_zoom: Option<MenuZoom>,
+    /// A gesture set the view this frame, which silx reports even when the
+    /// limits come out the same.
+    pub(crate) limits_set: bool,
     /// Handle of the marker an on-screen drag moved this frame (silx
     /// `markerMoving`), or `None`. The mirror `Plot::markers` is already updated
     /// for this frame's render; `PlotWidget::show` persists the change back to
@@ -435,6 +444,13 @@ pub struct DrawResponse {
     pub plot: PlotResponse,
 }
 
+/// A zoom entry of the plot's context menu, for a host that owns the reset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MenuZoom {
+    Back,
+    Reset,
+}
+
 /// The caller-supplied callbacks [`apply_interaction`] consults.
 struct Hooks<'h> {
     draggable_item: Option<&'h dyn Fn(Pos2) -> Option<crate::core::backend::ItemHandle>>,
@@ -443,6 +459,7 @@ struct Hooks<'h> {
     item_hit: Option<&'h dyn Fn(Pos2) -> bool>,
     roi_limits: RoiLimits,
     draw_polygon: bool,
+    host_zoom: bool,
 }
 
 /// Stateless view that renders a [`Plot`] into an egui `Ui`.
@@ -480,6 +497,8 @@ pub struct PlotView<'a> {
     draw_polygon: bool,
     /// Maximum ROI count and validation mode of an ROI-creation session.
     roi_limits: RoiLimits,
+    /// The menu's zoom entries are returned instead of applied to the [`Plot`].
+    host_zoom: bool,
 }
 
 impl<'a> PlotView<'a> {
@@ -542,6 +561,13 @@ impl<'a> PlotView<'a> {
         self
     }
 
+    /// Return the menu's zoom entries in [`PlotResponse::menu_zoom`]: a reset
+    /// needs the item data, which only the host holds.
+    pub(crate) fn with_host_zoom(mut self) -> Self {
+        self.host_zoom = true;
+        self
+    }
+
     /// Tell the view that the caller draws a polygon on it, e.g. the mask
     /// polygon tool ([`MaskToolsWidget::draws_polygon`](crate::widget::mask_tools::MaskToolsWidget::draws_polygon)),
     /// so its menu offers "Close the polygon" (silx `contextMenuEvent`,
@@ -587,17 +613,21 @@ impl<'a> PlotView<'a> {
             draggable_item: self.draggable_item,
             roi_limits: self.roi_limits,
             draw_polygon: self.draw_polygon,
+            host_zoom: self.host_zoom,
         };
         // The static colorbar is the `ColorBarWidget` itself, allocated in a
         // column beside the plot (the one ImageView lays out the same way).
         let with_colorbar = (plot.colormap.is_some() || plot.colorbar_empty) && plot.show_colorbar;
         // A colormap-less plot has no histogram to show: its bar is the empty widget.
         let interactive_bar = plot.colorbar_interactive && plot.colormap.is_some();
-        let side_bar = (with_colorbar && !interactive_bar).then(|| match &plot.colormap {
-            Some(cmap) => ColorBarWidget::new(cmap.clone()),
-            None => ColorBarWidget::empty(),
+        let side_bar = (with_colorbar && !interactive_bar).then(|| {
+            match &plot.colormap {
+                Some(cmap) => ColorBarWidget::new(cmap.clone()),
+                None => ColorBarWidget::empty(),
+            }
+            .with_settings(&plot.colorbar_settings)
         });
-        let bar_w = side_bar.as_ref().map_or(0.0, |_| COLORBAR_WIDTH);
+        let bar_w = side_bar.as_ref().map_or(0.0, ColorBarWidget::column_width);
         let avail = ui.available_size();
         let (rect, response) = ui.allocate_exact_size(
             egui::vec2((avail.x - bar_w).max(0.0), avail.y),
@@ -668,6 +698,8 @@ impl<'a> PlotView<'a> {
             roi_removed,
             roi_make_current,
             roi_set_interaction_mode,
+            menu_zoom,
+            limits_set,
             marker_moved,
             marker_cursor,
             marker_drag_started,
@@ -1005,6 +1037,8 @@ impl<'a> PlotView<'a> {
             roi_removed,
             roi_make_current,
             roi_set_interaction_mode,
+            menu_zoom,
+            limits_set,
             marker_moved,
             marker_cursor,
             marker_drag_started,
@@ -1255,7 +1289,7 @@ pub(crate) struct GestureFrame {
     moved: Option<Pos2>,
     /// The latest pointer position, projected onto the data area: where a
     /// gesture is, whether or not the pointer left the area.
-    pointer: Option<Pos2>,
+    pub(crate) pointer: Option<Pos2>,
 }
 
 #[derive(Clone, Default)]
@@ -1594,6 +1628,7 @@ fn apply_interaction(
         draggable_item,
         roi_limits,
         draw_polygon,
+        host_zoom,
     } = hooks;
     // Interaction operates on the displayed view's limits (which fold in any
     // aspect-ratio expansion), so pan/zoom act on exactly what is on screen.
@@ -1602,6 +1637,7 @@ fn apply_interaction(
     // Arrow keys pan a focused plot by a fraction of the view, one step per
     // press (silx `PlotWidget.keyPressEvent`, PlotWidget.py:3897-3911).
     let mut arrow_panned = false;
+    let mut limits_set = false;
     if plot.pan_with_arrow_keys() {
         // silx `StrongFocus`: a press on the plot focuses it.
         if response.enabled() && response.is_pointer_button_down_on() {
@@ -1622,7 +1658,7 @@ fn apply_interaction(
                 (egui::Key::ArrowDown, interaction::PanDirection::Down),
             ] {
                 for _ in 0..ui.input(|i| i.num_presses(key)) {
-                    arrow_pan(plot, dir);
+                    limits_set |= arrow_pan(plot, dir);
                     arrow_panned = true;
                 }
             }
@@ -1773,11 +1809,11 @@ fn apply_interaction(
                     factor,
                     centre,
                     cy2,
-                    plot.x_scale,
-                    plot.y_scale,
+                    plot.x_scale(),
+                    plot.y_scale(),
                     enabled,
                 );
-                commit(plot, next, next_y2);
+                limits_set |= commit(plot, next, next_y2);
             }
         }
     }
@@ -1959,7 +1995,7 @@ fn apply_interaction(
                     } else {
                         plot.y2
                     };
-                    commit(plot, next, next_y2);
+                    limits_set |= commit(plot, next, next_y2);
                 }
             }
         }
@@ -1993,7 +2029,7 @@ fn apply_interaction(
             // Pan the whole view: silx `Pan.drag` shifts x, left-y, AND y2 in
             // the same gesture (`PlotInteraction.py:260-335`).
             let (next, next_y2) = interaction::pan_view((base, plot.y2), view, delta);
-            commit(plot, next, next_y2);
+            limits_set |= commit(plot, next, next_y2);
         }
     }
 
@@ -2247,6 +2283,7 @@ fn apply_interaction(
     // is relocated here). A secondary *drag* still pans — egui opens the menu on a
     // click, not a drag — and the `mouseClicked "right"` event still fires
     // alongside, matching silx emitting the click signal while showing the menu.
+    let mut menu_zoom = None;
     response.context_menu(|ui| {
         crate::widget::palette::qwidget_defaults(ui);
         // ROI submenu (silx `_createMenuForRoi`): when the right-click landed on a
@@ -2300,9 +2337,7 @@ fn apply_interaction(
         // empty history (silx `ZoomBackAction` -> `LimitsHistory.pop`, which
         // `resetZoom`s when empty; mirrors `actions::control::zoom_back`).
         if ui.button("Zoom Back").clicked() {
-            if !plot.zoom_back() {
-                plot.reset_zoom();
-            }
+            menu_zoom = Some(MenuZoom::Back);
             ui.close();
         }
         // silx `ClosePolygonInteractionAction`, offered in any polygon draw
@@ -2328,7 +2363,7 @@ fn apply_interaction(
         // plot was rebuilt while zoomed — so a refit is both silx-correct and
         // free of that stale-home failure.
         if ui.button("Reset Zoom").clicked() {
-            plot.reset_zoom();
+            menu_zoom = Some(MenuZoom::Reset);
             ui.close();
         }
         // Caller-supplied custom entries (silx `plotContextMenu.py` adding
@@ -2341,6 +2376,17 @@ fn apply_interaction(
             ext(ui);
         }
     });
+    if !host_zoom {
+        match menu_zoom.take() {
+            Some(MenuZoom::Back) => {
+                if !plot.zoom_back() {
+                    plot.reset_zoom();
+                }
+            }
+            Some(MenuZoom::Reset) => plot.reset_zoom(),
+            None => {}
+        }
+    }
     let menu_open = response.context_menu_opened();
     let menu_closed = ui.data_mut(|d| {
         let id = response.id.with("context-menu-open");
@@ -2390,6 +2436,8 @@ fn apply_interaction(
         roi_removed,
         roi_make_current,
         roi_set_interaction_mode,
+        menu_zoom,
+        limits_set,
         marker_moved,
         marker_cursor,
         marker_drag_started,
@@ -2487,27 +2535,27 @@ fn wheel_scroll(ui: &egui::Ui) -> f32 {
 /// sign flipped when the Y axis is inverted. The shift is log-aware per axis
 /// (silx `applyPan`). Like silx's arrow-key path, this does not push to the
 /// limits history.
-fn arrow_pan(plot: &mut Plot, dir: interaction::PanDirection) {
+fn arrow_pan(plot: &mut Plot, dir: interaction::PanDirection) -> bool {
     use interaction::PanDirection::*;
     const FACTOR: f64 = 0.1;
-    let y_scale = plot.y_scale;
+    let y_scale = plot.y_scale();
     let (x_min, x_max, y_min, y_max) = plot.limits;
 
     match dir {
         Left | Right => {
             let x_factor = if dir == Right { FACTOR } else { -FACTOR };
-            let (nx0, nx1) = interaction::apply_pan(plot.x_scale, x_min, x_max, x_factor);
-            commit(plot, (nx0, nx1, y_min, y_max), plot.y2);
+            let (nx0, nx1) = interaction::apply_pan(plot.x_scale(), x_min, x_max, x_factor);
+            commit(plot, (nx0, nx1, y_min, y_max), plot.y2)
         }
         Up | Down => {
             // silx flips the sign when the Y axis is displayed inverted.
             let sign = if plot.y_inverted { -1.0 } else { 1.0 };
             let y_factor = sign * if dir == Up { FACTOR } else { -FACTOR };
-            let (ny0, ny1) = interaction::apply_pan(plot.y_scale, y_min, y_max, y_factor);
+            let (ny0, ny1) = interaction::apply_pan(plot.y_scale(), y_min, y_max, y_factor);
             // y2 pans with the same factor (silx pans the right axis too), in
             // the same single-owner commit as the left axes.
             let next_y2 = interaction::apply_pan(y_scale, plot.y2.0, plot.y2.1, y_factor);
-            commit(plot, (x_min, x_max, ny0, ny1), next_y2);
+            commit(plot, (x_min, x_max, ny0, ny1), next_y2)
         }
     }
 }
@@ -2524,23 +2572,24 @@ fn arrow_pan(plot: &mut Plot, dir: interaction::PanDirection) {
 /// `PlotWidget.setLimits(xmin, xmax, ymin, ymax, y2min, y2max)`. `next_y2` is
 /// the *full* next right-axis range, so callers without a y2 gesture thread
 /// `plot.y2` through unchanged.
-fn commit(plot: &mut Plot, next: interaction::Limits, next_y2: (f64, f64)) {
+fn commit(plot: &mut Plot, next: interaction::Limits, next_y2: (f64, f64)) -> bool {
     // Clamp first so an extreme pan/zoom cannot push a bound past the
     // float32-safe window (silx `PlotInteraction.py:241-250`).
     let next = interaction::clamp_limits(
         next,
-        plot.x_scale == Scale::Log10,
-        plot.y_scale == Scale::Log10,
+        plot.x_scale() == Scale::Log10,
+        plot.y_scale() == Scale::Log10,
     );
     if !interaction::is_valid(next) {
-        return;
+        return false;
     }
     // The right axis adopts its own checked range in the same write (silx
     // `setLimits` runs `_checkLimits` on y2 too, `PlotWidget.py:2705-2712`);
     // the left-Y log flag drives its log lower bound as in silx.
     let next_y2 =
-        interaction::clamp_axis_limits(next_y2.0, next_y2.1, plot.y_scale == Scale::Log10);
+        interaction::clamp_axis_limits(next_y2.0, next_y2.1, plot.y_scale() == Scale::Log10);
     plot.set_view(next, next_y2, None);
+    true
 }
 
 #[cfg(test)]
@@ -2808,6 +2857,56 @@ mod tests {
             .for_each(|s| collect_texts(&s.shape, &mut texts));
         assert!(texts.contains(&min_text), "no {min_text:?} in {texts:?}");
         assert!(texts.contains(&max_text), "no {max_text:?} in {texts:?}");
+    }
+
+    /// silx `getColorBarWidget()`: the legend, `setMinMaxVisible(False)` and
+    /// `setTicksNumber` stay on the side bar.
+    #[test]
+    fn the_side_colorbar_takes_the_plots_colorbar_settings() {
+        fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let cmap = crate::core::colormap::Colormap::viridis(0.0183, 1.0);
+        let show = |settings: crate::core::plot::ColorBarSettings| {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (100.0, 200.0, 100.0, 200.0);
+            plot.colormap = Some(cmap.clone());
+            plot.colorbar_settings = settings;
+            let mut width = 0.0;
+            let out = ctx.run_headless(screen_input(egui::vec2(400.0, 300.0)), |ui| {
+                width = PlotView::new().show(ui, &mut plot).response.rect.width();
+            });
+            let mut all = Vec::new();
+            out.shapes.iter().for_each(|s| texts(&s.shape, &mut all));
+            // The bar's tick labels: the only texts below 1 besides the ends.
+            let ticks = all
+                .iter()
+                .filter(|t| t.starts_with("0.") && t.len() <= 4)
+                .count();
+            (width, all, ticks)
+        };
+        let (min_text, max_text) = crate::widget::colorbar::ColorBarWidget::new(cmap.clone())
+            .end_label_texts()
+            .expect("end labels shown");
+        let (plain_width, plain, plain_ticks) = show(Default::default());
+        assert!(plain.contains(&min_text) && plain.contains(&max_text));
+        let (width, set, ticks) = show(crate::core::plot::ColorBarSettings {
+            legend: "Counts".to_owned(),
+            min_max_visible: false,
+            ticks_number: Some(2),
+        });
+        assert!(set.iter().any(|t| t == "Counts"), "{set:?}");
+        assert!(
+            !set.contains(&min_text) && !set.contains(&max_text),
+            "{set:?}"
+        );
+        assert!(ticks < plain_ticks, "{ticks} of {plain_ticks}: {set:?}");
+        assert_eq!(plain_width - width, 23.0);
     }
 
     /// silx `ColorBarWidget` lays its bar out inside the widget's contents
@@ -5430,7 +5529,7 @@ mod tests {
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 1.0, 100.0);
         plot.y2 = (-5.0, 100.0);
-        plot.y_scale = Scale::Log10;
+        plot.set_y_scale(Scale::Log10);
         let mode = PlotInteractionMode::Zoom;
         let screen = egui::vec2(200.0, 200.0);
 
@@ -5456,7 +5555,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (1.0, 100.0, 1.0, 100.0);
-        plot.x_scale = Scale::Log10;
+        plot.set_x_scale(Scale::Log10);
         plot.set_zoom_enabled_axes(EnabledAxes::new(true, false, false));
         plot.keep_aspect = true;
         let before = plot.limits;

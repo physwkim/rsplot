@@ -146,8 +146,7 @@ impl LimitsWidget {
                 ui.separator();
 
                 if ui.checkbox(&mut self.grid, "Show Grid").changed() {
-                    // Match silx's GridAction gridMode="both": grid on = major +
-                    // minor (see high_level.rs toolbar grid button).
+                    // silx's GridAction uses gridMode="both".
                     plot.set_graph_grid_mode(if self.grid {
                         crate::core::plot::GraphGrid::MajorAndMinor
                     } else {

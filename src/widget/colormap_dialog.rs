@@ -62,7 +62,7 @@ pub struct ColormapSource<'a> {
 
 impl<'a> ColormapSource<'a> {
     /// The source a plot offers: the item whose colormap the dialog edits
-    /// (silx `setItem`; `pixels` are its [`Plot2D::item_value_data`], fetched
+    /// (silx `setItem`; `pixels` are its `colormapped_data`, fetched
     /// by the caller so they outlive the source). A scatter has `points` and no
     /// `image_width`.
     fn from_plot(plot: &'a Plot2D, pixels: Option<&'a [f64]>) -> Self {
@@ -403,9 +403,10 @@ fn bound_toggle(
     response
 }
 
-/// Left of a bound field's frame to the toggle icon (7) plus the icon (16)
-/// and the gap before the text.
-const BOUND_FIELD_ICON_INSET: i8 = 27;
+/// The text origin in a bound field: past the frame and `horizontalMargin`,
+/// plus the leading action's margin (4) and width (22) (`effectiveTextMargin`,
+/// qlineedit_p.cpp:667-685).
+const BOUND_FIELD_ICON_INSET: i8 = crate::widget::form::LINE_EDIT_TEXT_INSET + 4 + 22;
 
 /// Pixels of a row-major `width`-wide image under the data rectangle
 /// `(xmin, xmax, ymin, ymax)` — silx `setColormapRangeFromDataBounds`
@@ -593,7 +594,7 @@ impl ColormapDialog {
     /// data rectangle (silx `setColormapRangeFromDataBounds`). No-op when the
     /// rectangle holds no pixel.
     pub fn scale_to_bounds(&mut self, plot: &Plot2D, bounds: (f64, f64, f64, f64)) -> bool {
-        let pixels = plot.dialog_item().and_then(|h| plot.item_value_data(h));
+        let pixels = plot.dialog_item().and_then(|h| plot.colormapped_data(h));
         self.scale_to_source_bounds(&ColormapSource::from_plot(plot, pixels.as_deref()), bounds)
     }
 
@@ -872,7 +873,7 @@ impl ColormapDialog {
                 self.histogram = None;
             }
         }
-        let pixels = plot.dialog_item().and_then(|h| plot.item_value_data(h));
+        let pixels = plot.dialog_item().and_then(|h| plot.colormapped_data(h));
         let mut source = ColormapSource::from_plot(plot, pixels.as_deref());
         let (x0, x1) = plot.get_graph_x_limits();
         // The rectangle scales need to know where each value is.
@@ -1011,6 +1012,7 @@ impl ColormapDialog {
 
         // `QFormLayout` margin.
         egui::Frame::new().inner_margin(10.0).show(ui, |ui| {
+            crate::widget::palette::qwidget_defaults(ui);
             // Form rows (silx ColormapDialog is a QFormLayout): fixed
             // label column, combos stretching to the dialog width.
             const LABEL_W: f32 = 84.0;
@@ -1755,7 +1757,7 @@ impl ColormapDialog {
         plot.set_axes_displayed(false);
         plot.set_data_margins(HISTOGRAM_MARGINS);
         plot.x_label = Some("Data Values".to_owned());
-        plot.x_scale = histogram_axis_scale(norm);
+        plot.set_x_scale(histogram_axis_scale(norm));
 
         plot.triangles = bars.into_iter().collect();
         plot.triangles.extend(histogram_strip_triangles(
@@ -2752,7 +2754,7 @@ mod tests {
         let pad = (hi - lo) * 0.125;
         assert!((x0 - 10f64.powf(lo - pad)).abs() < 1e-9, "{x0}");
         assert!((x1 - 10f64.powf(hi + pad)).abs() < 1e-9, "{x1}");
-        assert_eq!(d.histogram_plot.x_scale, Scale::Log10);
+        assert_eq!(d.histogram_plot.x_scale(), Scale::Log10);
     }
 
     /// Press the Min marker of a histogram drawn for `editable` and drag it
@@ -3253,6 +3255,41 @@ mod tests {
                 ((field.height() - 18.0) / 2.0).floor()
             );
         }
+    }
+
+    /// A text too long for the field, scrolled to its start, begins where silx's
+    /// does: `QLineEdit` offscreen puts it 29 px into the 140 px frame.
+    #[test]
+    fn a_bound_fields_text_starts_after_the_leading_action_as_in_qt() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        dialog.borrow_mut().vmin_auto = false;
+        let mut h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        let field = h
+            .get_all_by_role(egui::accesskit::Role::TextInput)
+            .next()
+            .unwrap();
+        let left = field.rect().left();
+        field.focus();
+        h.run();
+        let long = "1234567890123456789012345";
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(long.to_owned()));
+        h.run();
+        h.key_press(egui::Key::Home);
+        h.run();
+        let x = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == long => {
+                    Some(t.pos.x + t.galley.rows[0].pos.x)
+                }
+                _ => None,
+            })
+            .expect("the typed text");
+        assert_eq!(x - left, 29.0);
     }
 
     #[test]

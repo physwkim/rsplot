@@ -5,7 +5,7 @@
 use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{PlotWidget, YAxis};
+use rsplot::{PlotWidget, Scale, YAxis};
 
 fn plot_with_curve() -> PlotWidget {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
@@ -165,4 +165,25 @@ fn hidden_curve_is_left_out_of_the_reset_range() {
     p.set_item_visible(far, false);
     p.reset_zoom();
     assert!(p.x_limits().1 < 20.0, "{:?}", p.x_limits());
+}
+
+/// silx `_getResetDataRange` filters by `isAutoScale` alone (PlotWidget.py:
+/// 888-960): the reset a log axis forces (`__getAxesLimitState`) still reads
+/// the fixed X limits.
+#[test]
+fn a_forced_log_reset_keeps_a_fixed_x_in_the_range() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut p = PlotWidget::new(&rs, 0);
+    let v = [1.0, 10.0, 100.0, 1000.0];
+    p.add_curve(&v, &v, Color32::RED);
+    p.plot_mut().set_x_autoscale(false);
+    p.plot_mut().set_x_scale(Scale::Log10);
+    // Past the setters, which would repair the lower limit at once.
+    p.plot_mut().limits = (-1.0, 10.0, 0.0, 1.0);
+    p.reset_zoom();
+    // The fixed lower limit is then clipped to the log-safe minimum (silx
+    // `checkAxisLimits`, _utils/panzoom.py:49-75).
+    assert_eq!(p.x_limits(), (f64::from(f32::MIN_POSITIVE), 10.0));
+    assert_eq!(p.y_limits(YAxis::Left).unwrap(), (1.0, 10.0));
 }

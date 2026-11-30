@@ -167,7 +167,7 @@ fn scatter_view_stats_run_over_the_value_array() {
 }
 
 #[test]
-fn disarming_profile_mode_clears_the_profile() {
+fn disarming_profile_mode_keeps_the_profile_until_cleared() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
 
@@ -180,13 +180,13 @@ fn disarming_profile_mode_clears_the_profile() {
     line(&mut view, (0.5, 0.5), (3.5, 3.5));
     assert_eq!(view.profile_manager().rois().len(), 1);
 
-    // Disarming the tool clears the profile (silx deselect behavior).
+    // silx `ProfileManager.clearProfile` removes it; ending the draw mode does
+    // not (tools/roi.py:886-902).
     view.set_profile_mode(false);
     assert!(!view.profile_mode());
-    assert!(
-        view.profile_manager().rois().is_empty(),
-        "disarming the profile tool removes the profile ROIs"
-    );
+    assert_eq!(view.profile_manager().rois().len(), 1);
+    view.clear_profile();
+    assert!(view.profile_manager().rois().is_empty());
 }
 
 #[test]
