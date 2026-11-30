@@ -2021,6 +2021,34 @@ mod tests {
         assert_eq!(pv.item_count(), 0, "silx raises ValueError, nothing added");
     }
 
+    /// No comparison with nan is true, so silx `_getViewBox` lets a nan size
+    /// and a `-inf` offset through, onto an item with nothing to show.
+    #[test]
+    fn a_non_finite_geometry_adds_an_item_the_page_can_draw_and_save() {
+        for v in [f32::NAN, f32::NEG_INFINITY] {
+            let mut pv = PrintPreview::new().with_page_size(80, 100);
+            let g = PrintGeometry {
+                x_offset: v,
+                width: Some(v),
+                ..PrintGeometry::default()
+            };
+            send(&mut pv, &g).unwrap();
+            pv.set_open(true);
+            let ctx = egui::Context::default();
+            for _ in 0..2 {
+                let events = vec![egui::Event::PointerMoved(pos2(100.0, 100.0))];
+                let input = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                let out = ctx.run_headless(input, |ui| pv.show(ui.ctx()));
+                ctx.tessellate(out.shapes, out.pixels_per_point);
+            }
+            assert_eq!(pv.item_count(), 1, "{v}");
+            pv.take_page_png().unwrap();
+        }
+    }
+
     #[test]
     fn add_image_rejects_zero_size_and_mismatched_buffer() {
         let mut pv = PrintPreview::new();
