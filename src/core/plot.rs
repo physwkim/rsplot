@@ -189,7 +189,8 @@ pub enum GraphGrid {
     None,
     /// Major tick grid lines only.
     Major,
-    /// Major and minor tick grid lines.
+    /// silx's "both". It draws as [`Self::Major`]: the OpenGL backend has no
+    /// sub-tick grid (`BackendOpenGL.setGraphGrid`, BackendOpenGL.py:1627-1629).
     MajorAndMinor,
 }
 
@@ -197,11 +198,6 @@ impl GraphGrid {
     /// Whether major grid lines are drawn.
     pub fn major(self) -> bool {
         matches!(self, Self::Major | Self::MajorAndMinor)
-    }
-
-    /// Whether minor grid lines are drawn.
-    pub fn minor(self) -> bool {
-        matches!(self, Self::MajorAndMinor)
     }
 }
 
@@ -455,6 +451,31 @@ pub(crate) enum BackendLook {
     Matplotlib,
 }
 
+/// The settings of the side colorbar (silx `PlotWindow.getColorBarWidget()`),
+/// kept across the colormaps it follows. The interactive histogram colorbar,
+/// which silx lacks, takes none of them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColorBarSettings {
+    /// Title drawn along the bar, widening its column; empty hides it (silx
+    /// `ColorBarWidget.setLegend`).
+    pub legend: String,
+    /// Whether the min/max end labels show (silx `setMinMaxVisible`).
+    pub min_max_visible: bool,
+    /// Fixed tick count, `None` following the bar's length (silx
+    /// `_TickBar.setTicksNumber`).
+    pub ticks_number: Option<usize>,
+}
+
+impl Default for ColorBarSettings {
+    fn default() -> Self {
+        Self {
+            legend: String::new(),
+            min_max_visible: true,
+            ticks_number: None,
+        }
+    }
+}
+
 /// One plot.
 #[derive(Clone)]
 pub struct Plot {
@@ -490,6 +511,8 @@ pub struct Plot {
     /// carries the active image's colormap) set this `false` so the colorbar is
     /// not drawn twice.
     pub show_colorbar: bool,
+    /// What a caller sets on the static side colorbar.
+    pub colorbar_settings: ColorBarSettings,
     /// Fill behind the static side colorbar's column, `None` leaving the
     /// host's background (silx `ScatterView` paints it white).
     pub colorbar_background: Option<Color32>,
@@ -523,9 +546,11 @@ pub struct Plot {
     /// whole wheel handler — including the momentum settle guard — is then skipped.
     pub scroll_zoom: bool,
     /// X-axis scale (linear, log10 or asinh) (`doc/design.md` §13 A3).
-    pub x_scale: Scale,
-    /// Y-axis scale (linear, log10 or asinh).
-    pub y_scale: Scale,
+    /// Private: [`Plot::set_x_scale`] is the one write, so a switch to log
+    /// cannot skip the refit.
+    x_scale: Scale,
+    /// Y-axis scale (linear, log10 or asinh); see [`Plot::set_y_scale`].
+    y_scale: Scale,
     /// Reverse the X-axis on-screen direction (`doc/design.md` §13 A2).
     pub x_inverted: bool,
     /// Reverse the Y-axis on-screen direction.
@@ -674,11 +699,11 @@ pub struct Plot {
     y2_autoscale: bool,
     /// Cached per-axis data bounds, mirroring silx `PlotWidget._dataRange`
     /// (returned by `getDataRange`). The high-level widget owns item data and
-    /// pushes the accumulated bounds here via [`Self::set_data_range`]; the model
-    /// layer holds no items, so this is `None` until populated.
-    data_range: Option<DataRange>,
-    /// See [`Self::set_log_data_range`].
-    log_data_range: Option<DataRange>,
+    /// pushes the accumulated bounds here via
+    /// [`Self::set_scaled_data_ranges`], one per pair of log scales and indexed
+    /// as there; the model layer holds no items, so this is `None` until
+    /// populated.
+    data_ranges: Option<[DataRange; 4]>,
     /// Per-side data margins applied around the visible data on reset-zoom
     /// (silx `setDataMargins`). Zero by default.
     data_margins: DataMargins,
@@ -848,6 +873,7 @@ impl Plot {
             colorbar_empty: false,
             show_colorbar: true,
             colorbar_interactive: false,
+            colorbar_settings: ColorBarSettings::default(),
             colorbar_background: None,
             colorbar_histogram: None,
             colorbar_value_range: None,
@@ -894,8 +920,7 @@ impl Plot {
             x_autoscale: true,
             y_autoscale: true,
             y2_autoscale: true,
-            data_range: None,
-            log_data_range: None,
+            data_ranges: None,
             data_margins: DataMargins::default(),
             axes_displayed: true,
             dirty: DirtyState::Clean,
@@ -1104,26 +1129,39 @@ impl Plot {
         self.y2_autoscale = on;
     }
 
-    /// The cached per-axis data range, mirroring silx `getDataRange`. Returns a
-    /// [`DataRange`] with each member `None` until the high-level widget pushes
-    /// bounds via [`Self::set_data_range`]. silx lazily recomputes from items
+    /// The cached per-axis data range under the current scales, mirroring silx
+    /// `getDataRange`. Returns a [`DataRange`] with each member `None` until
+    /// the high-level widget pushes bounds. silx lazily recomputes from items
     /// here; this model layer holds no items, so an unset range reads as all
     /// `None`.
     pub fn data_range(&self) -> DataRange {
-        self.data_range.unwrap_or_default()
+        let log = |scale| usize::from(scale == Scale::Log10);
+        let index = log(self.x_scale) | log(self.y_scale) << 1;
+        self.data_ranges
+            .map_or_else(DataRange::default, |ranges| ranges[index])
+    }
+
+    /// Store one data range for every scale.
+    pub fn set_data_range(&mut self, range: DataRange) {
+        self.data_ranges = Some([range; 4]);
     }
 
     /// Store the accumulated per-axis data bounds (silx populates `_dataRange`
-    /// from its items in `_updateDataRange`). The high-level widget owns the
-    /// item data and calls this; [`Self::reset_zoom`] then refits from it.
-    pub fn set_data_range(&mut self, range: DataRange) {
-        self.data_range = Some(range);
+    /// from its items in `_updateDataRange`) under each pair of log scales,
+    /// `(x, y)` = linear/linear, log/linear, linear/log, log/log. The
+    /// high-level widget owns the item data and calls this.
+    pub fn set_scaled_data_ranges(&mut self, ranges: [DataRange; 4]) {
+        self.data_ranges = Some(ranges);
     }
 
-    /// Store the data bounds of the points a log axis can show: `x` filtered
-    /// for a log X axis, `y` for a log Y one. A scale switch refits from them.
-    pub fn set_log_data_range(&mut self, range: DataRange) {
-        self.log_data_range = Some(range);
+    /// The X-axis scale.
+    pub fn x_scale(&self) -> Scale {
+        self.x_scale
+    }
+
+    /// The Y-axis scale, shared by the left and right axes.
+    pub fn y_scale(&self) -> Scale {
+        self.y_scale
     }
 
     /// Set the X axis scale. A switch to log with a lower limit `<= 0` refits
@@ -1157,13 +1195,10 @@ impl Plot {
         }
     }
 
-    /// The range a log axis with upper limit `vmax` refits to. Without
-    /// [`Self::set_log_data_range`], [`Self::data_range`] serves if positive.
+    /// The range a log axis with upper limit `vmax` refits to, called with the
+    /// new scale already set.
     fn log_refit(&self, vmax: f64, axis: fn(DataRange) -> Option<(f64, f64)>) -> (f64, f64) {
-        let positive = match self.log_data_range {
-            Some(range) => axis(range),
-            None => axis(self.data_range()).filter(|&(lo, _)| lo > 0.0),
-        };
+        let positive = axis(self.data_range()).filter(|&(lo, _)| lo > 0.0);
         match positive {
             None => (1.0, 100.0),
             Some((lo, _)) if vmax > 0.0 && lo < vmax => (lo, vmax),
@@ -1630,7 +1665,7 @@ impl Plot {
     /// axis comes back unchanged apart from the margins.
     ///
     /// This is the pure model operation; the high-level widget owns the actual
-    /// `data` accumulation (its `DataBounds`) and calls this with the current
+    /// `data` accumulation and calls this with the current
     /// range.
     pub fn reset_zoom_to_data_range(&mut self, data: DataRange) {
         self.reset_zoom_with_margins(data, self.data_margins);

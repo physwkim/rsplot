@@ -146,7 +146,7 @@ fn the_profile_width_is_a_1_to_1000_spin_box() {
         .try_add_default_image(4, 4, &[0.0; 16])
         .unwrap();
     p.borrow_mut().set_profile_mode(ProfileMode::Line);
-    p.borrow_mut().profile_manager_mut().add_roi(
+    p.borrow_mut().profile_manager_mut().add_interactive_roi(
         ManagedKind::Roi(ProfileRoiKind::ImageLine),
         ManagedGeometry::Segment {
             start: (0.0, 0.0),

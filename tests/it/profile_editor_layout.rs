@@ -70,7 +70,7 @@ fn the_profile_editor_spaces_its_widgets_by_6_px() {
         .try_add_default_image(4, 4, &[0.0; 16])
         .unwrap();
     p.borrow_mut().set_profile_mode(ProfileMode::Line);
-    p.borrow_mut().profile_manager_mut().add_roi(
+    p.borrow_mut().profile_manager_mut().add_interactive_roi(
         ManagedKind::Roi(ProfileRoiKind::ImageLine),
         ManagedGeometry::Segment {
             start: (0.0, 0.0),
@@ -110,7 +110,7 @@ fn the_w_label_is_15_px_wide() {
         .try_add_default_image(4, 4, &[0.0; 16])
         .unwrap();
     p.borrow_mut().set_profile_mode(ProfileMode::Line);
-    p.borrow_mut().profile_manager_mut().add_roi(
+    p.borrow_mut().profile_manager_mut().add_interactive_roi(
         ManagedKind::Roi(ProfileRoiKind::ImageLine),
         ManagedGeometry::Segment {
             start: (0.0, 0.0),
@@ -150,7 +150,7 @@ fn the_profile_editor_centres_its_widgets_on_whole_pixels() {
         .try_add_default_image(4, 4, &[0.0; 16])
         .unwrap();
     p.borrow_mut().set_profile_mode(ProfileMode::Line);
-    p.borrow_mut().profile_manager_mut().add_roi(
+    p.borrow_mut().profile_manager_mut().add_interactive_roi(
         ManagedKind::Roi(ProfileRoiKind::ImageLine),
         ManagedGeometry::Segment {
             start: (0.0, 0.0),

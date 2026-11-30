@@ -908,6 +908,8 @@ pub struct ProfileManager {
     /// The one root ROI whose edits are remembered: the last one added (silx
     /// `_StoreLastParamBehavior.setProfileRoi`).
     spied: Option<ProfileRoiId>,
+    /// The root ROI the editor edits (silx `getCurrentRoi`).
+    current: Option<ProfileRoiId>,
     cursor_color: Option<[u8; 4]>,
     color_from_cursor: bool,
     tracking: bool,
@@ -927,6 +929,7 @@ impl Default for ProfileManager {
             single_profile: true,
             stored: StoredParams::default(),
             spied: None,
+            current: None,
             cursor_color: None,
             color_from_cursor: true,
             tracking: false,
@@ -1059,13 +1062,49 @@ impl ProfileManager {
 
     /// Add a ROI the user drew: like [`Self::add_roi`], but it takes the
     /// remembered parameters (silx `sigInteractiveRoiCreated` →
-    /// `restoreProperties`).
+    /// `restoreProperties`) and becomes the current one
+    /// (tools/roi.py:700-701).
     pub fn add_interactive_roi(
         &mut self,
         kind: ManagedKind,
         geometry: ManagedGeometry,
     ) -> ProfileRoiId {
-        self.create_roi(kind, geometry, true)
+        let id = self.create_roi(kind, geometry, true);
+        self.current = Some(id);
+        id
+    }
+
+    /// The root ROI the profile editor edits (silx `getCurrentRoi`): the last
+    /// one drawn, or the one [`Self::set_current_roi`] chose.
+    pub fn current_roi(&self) -> Option<ProfileRoiId> {
+        self.current
+    }
+
+    /// Choose the ROI the profile editor edits, a line of a cross choosing the
+    /// cross (silx `setCurrentRoi`, tools/roi.py:528-550).
+    pub fn set_current_roi(&mut self, id: Option<ProfileRoiId>) {
+        self.current = id.and_then(|id| self.param_owner(id));
+    }
+
+    /// The parameters the next drawn ROI takes.
+    pub(crate) fn next_params(&self) -> ProfileParams {
+        let d = ProfileParams::default();
+        ProfileParams {
+            method: self.stored.method.unwrap_or(d.method),
+            line_width: self.stored.line_width.unwrap_or(d.line_width),
+            n_points: self.stored.n_points.unwrap_or(d.n_points),
+            profile_type: self.stored.profile_type.unwrap_or(d.profile_type),
+        }
+    }
+
+    /// Set the parameters the next drawn ROI takes.
+    pub(crate) fn set_next_params(&mut self, p: ProfileParams) {
+        self.stored = StoredParams {
+            method: Some(p.method),
+            line_width: Some(p.line_width),
+            n_points: Some(p.n_points),
+            profile_type: Some(p.profile_type),
+        };
     }
 
     fn create_roi(
@@ -1138,6 +1177,13 @@ impl ProfileManager {
     /// a cross removes the cross and leaves the other line as a root ROI with
     /// the cross's name (silx `_ProfileCrossROI.__removeSubRoi`).
     pub fn remove_roi(&mut self, id: ProfileRoiId) {
+        self.remove_entries(id);
+        if self.current.is_some_and(|c| self.entry(c).is_none()) {
+            self.current = None;
+        }
+    }
+
+    fn remove_entries(&mut self, id: ProfileRoiId) {
         let Some(e) = self.entry(id) else { return };
         let (children, proxy) = (e.children.clone(), e.focus_proxy);
         self.entries.retain(|(i, _)| *i != id);
@@ -1234,7 +1280,7 @@ impl ProfileManager {
     /// Edit the parameters `id` shares. An edit that changes the spied ROI
     /// remembers all of them (silx `storeProperties` on
     /// `sigProfilePropertyChanged`, tools/profile/manager.py:420-432).
-    fn edit_params(&mut self, id: ProfileRoiId, f: impl FnOnce(&mut ProfileParams)) {
+    pub(crate) fn edit_params(&mut self, id: ProfileRoiId, f: impl FnOnce(&mut ProfileParams)) {
         let Some(owner) = self.param_owner(id) else {
             return;
         };

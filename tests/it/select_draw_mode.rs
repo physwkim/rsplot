@@ -130,7 +130,6 @@ fn setting_the_grid_emits_graph_grid_changed_every_time() {
     plot.set_graph_grid_mode(GraphGrid::MajorAndMinor);
     plot.set_graph_grid_mode(GraphGrid::MajorAndMinor);
     plot.set_graph_grid(false);
-    plot.set_graph_minor_grid(true);
     let modes: Vec<_> = plot
         .drain_events()
         .into_iter()
@@ -145,8 +144,7 @@ fn setting_the_grid_emits_graph_grid_changed_every_time() {
             GraphGrid::Major,
             GraphGrid::MajorAndMinor,
             GraphGrid::MajorAndMinor,
-            GraphGrid::None,
-            GraphGrid::MajorAndMinor
+            GraphGrid::None
         ]
     );
 }

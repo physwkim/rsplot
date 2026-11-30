@@ -71,14 +71,9 @@ fn harness_auto(
     rsplot::install(&rs);
 
     let mut view = CompareImages::new(&rs, 0);
-    view.set_images(
-        (w as u32, h as u32),
-        &a,
-        (w as u32, h as u32),
-        &b,
-        Colormap::viridis(0.0, 1.0),
-    )
-    .expect("equal-length image data");
+    view.set_images((w as u32, h as u32), &a, (w as u32, h as u32), &b)
+        .expect("equal-length image data");
+    *view.colormap_mut() = Colormap::viridis(0.0, 1.0);
     view.set_alignment(CompareAlignment::Auto);
 
     let app = Rc::new(RefCell::new(view));
@@ -123,13 +118,13 @@ fn auto_alignment_registers_a_shifted_image() {
         "aligned B value {vb} should track A value {va}"
     );
 
-    // getTransformation (silx `getTransformation`) recovers the (+3, +2) shift
-    // with a near-identity linear part.
+    // getTransformation recovers the shift of +3 columns and +2 rows, in
+    // silx's (row, column) order, with a near-identity linear part.
     let t = cmp
         .transformation()
         .expect("AUTO populates the affine transform");
-    assert!((t.tx - 3.0).abs() < 1.0, "tx={}", t.tx);
-    assert!((t.ty - 2.0).abs() < 1.0, "ty={}", t.ty);
+    assert!((t.tx - 2.0).abs() < 0.5, "tx={}", t.tx);
+    assert!((t.ty - 3.0).abs() < 0.5, "ty={}", t.ty);
     assert!((t.sx - 1.0).abs() < 0.1, "sx={}", t.sx);
     assert!((t.sy - 1.0).abs() < 0.1, "sy={}", t.sy);
     assert!(t.rotation.abs() < 0.1, "rot={}", t.rotation);

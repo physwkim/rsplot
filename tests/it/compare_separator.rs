@@ -31,14 +31,9 @@ fn harness_for(mode: CompareMode) -> (Rc<RefCell<CompareImages>>, Harness<'stati
     let mut view = CompareImages::new(&rs, 0);
     let data_a = vec![0.2f32; 8 * 8];
     let data_b = vec![0.8f32; 8 * 8];
-    view.set_images(
-        (8, 8),
-        &data_a,
-        (8, 8),
-        &data_b,
-        Colormap::viridis(0.0, 1.0),
-    )
-    .expect("equal-length image data");
+    view.set_images((8, 8), &data_a, (8, 8), &data_b)
+        .expect("equal-length image data");
+    *view.colormap_mut() = Colormap::viridis(0.0, 1.0);
     view.set_mode(mode);
 
     let app = Rc::new(RefCell::new(view));
@@ -74,11 +69,11 @@ fn drag(harness: &mut Harness<'static>, p0: egui::Pos2, p1: egui::Pos2) {
 fn dragging_the_vertical_separator_sets_the_split() {
     let (app, mut harness) = harness_for(CompareMode::HalfHalf);
 
-    // The separator starts centered: data x = 0.5 * 8 = 4.0.
-    assert!((app.borrow().vline_split() - 0.5).abs() < 1e-6);
+    // The separator starts in the middle of the 8 columns.
+    assert_eq!(app.borrow().vline_position(), 4);
 
     // Press on the vertical line (data x = 4.0, any y inside) and drag it to
-    // data x = 6.0 → split should become 6/8 = 0.75.
+    // data x = 6.0.
     let p0 = app
         .borrow()
         .data_to_pixel(4.0, 4.0, YAxis::Left)
@@ -89,21 +84,18 @@ fn dragging_the_vertical_separator_sets_the_split() {
         .expect("transform cached after a frame");
     drag(&mut harness, p0, p1);
 
-    let split = app.borrow().vline_split();
-    assert!(
-        (split - 0.75).abs() < 0.06,
-        "dragging the vertical separator to x=6 of 8 must set split≈0.75, got {split}"
-    );
+    let column = app.borrow().vline_position();
+    assert!(column.abs_diff(6) <= 1, "dragged to x=6, got {column}");
 }
 
 #[test]
 fn dragging_the_horizontal_separator_sets_the_split() {
     let (app, mut harness) = harness_for(CompareMode::SplitHorizontal);
 
-    assert!((app.borrow().hline_split() - 0.5).abs() < 1e-6);
+    assert_eq!(app.borrow().hline_position(), 4);
 
     // Press on the horizontal line (data y = 4.0, any x inside) and drag it to
-    // data y = 2.0 → split should become 2/8 = 0.25.
+    // data y = 2.0.
     let p0 = app
         .borrow()
         .data_to_pixel(4.0, 4.0, YAxis::Left)
@@ -114,21 +106,17 @@ fn dragging_the_horizontal_separator_sets_the_split() {
         .expect("transform cached after a frame");
     drag(&mut harness, p0, p1);
 
-    let split = app.borrow().hline_split();
-    assert!(
-        (split - 0.25).abs() < 0.06,
-        "dragging the horizontal separator to y=2 of 8 must set split≈0.25, got {split}"
-    );
+    let row = app.borrow().hline_position();
+    assert!(row.abs_diff(2) <= 1, "dragged to y=2, got {row}");
 }
 
 #[test]
-fn programmatic_split_repositions_the_separator() {
-    // A `set_split` between frames must move the separator with it: after the
-    // move, grabbing the line at its *new* data position (x = 0.25 * 8 = 2.0)
-    // and nudging it must read back near the dragged position — proving the
-    // marker actually sits at the programmatic split, not the old center.
+fn programmatic_position_moves_the_separator() {
+    // Grabbing the line at its new data position (x = 2) and nudging it must
+    // read back near the dragged position: the marker is there, not at the
+    // middle.
     let (app, mut harness) = harness_for(CompareMode::HalfHalf);
-    app.borrow_mut().set_vline_split(0.25);
+    app.borrow_mut().set_vline_position(2);
     harness.step();
     harness.step();
 
@@ -138,14 +126,9 @@ fn programmatic_split_repositions_the_separator() {
         .expect("transform cached");
     let p1 = app
         .borrow()
-        .data_to_pixel(3.0, 4.0, YAxis::Left)
+        .data_to_pixel(3.4, 4.0, YAxis::Left)
         .expect("transform cached");
     drag(&mut harness, p0, p1);
 
-    let split = app.borrow().vline_split();
-    assert!(
-        (split - 0.375).abs() < 0.06,
-        "grabbing the separator at the programmatic split (x=2) and dragging to x=3 \
-         must read back split≈0.375, got {split}"
-    );
+    assert_eq!(app.borrow().vline_position(), 3);
 }
