@@ -1213,13 +1213,36 @@ fn encode_postscript(rgba: &[u8], width: u32, height: u32, epsf: bool) -> Vec<u8
 pub fn encode_pdf(
     rgba: &[u8],
     (width, height): (u32, u32),
+    page: (f64, f64),
+    placement: [f64; 4],
+) -> Vec<u8> {
+    let rgb = rgba_to_rgb(rgba, width, height);
+    pdf_with_image(&rgb, "/DeviceRGB", (width, height), page, placement)
+}
+
+/// [`encode_pdf`] for a page of one gray sample a pixel, `gray`, which Qt's
+/// PDF engine writes as a `/DeviceGray` image (`QPdfEnginePrivate::
+/// writeImage`, qpdf.cpp:2616-2619).
+pub(crate) fn encode_pdf_gray(
+    gray: &[u8],
+    size: (u32, u32),
+    page: (f64, f64),
+    placement: [f64; 4],
+) -> Vec<u8> {
+    pdf_with_image(gray, "/DeviceGray", size, page, placement)
+}
+
+/// The PDF of [`encode_pdf`] around `samples`, 8 bits each in `color_space`.
+fn pdf_with_image(
+    samples: &[u8],
+    color_space: &str,
+    (width, height): (u32, u32),
     (page_width, page_height): (f64, f64),
     [x, y, image_width, image_height]: [f64; 4],
 ) -> Vec<u8> {
-    let rgb = rgba_to_rgb(rgba, width, height);
     // Image stream: ASCII-hex samples terminated by the '>' EOD marker.
-    let mut hex = String::with_capacity(rgb.len() * 2 + 1);
-    push_ascii_hex(&mut hex, &rgb);
+    let mut hex = String::with_capacity(samples.len() * 2 + 1);
+    push_ascii_hex(&mut hex, samples);
     hex.push('>');
     let img_len = hex.len();
 
@@ -1252,7 +1275,7 @@ pub fn encode_pdf(
     out.extend_from_slice(
         format!(
             "4 0 obj\n<< /Type /XObject /Subtype /Image /Width {width} /Height {height} \
-             /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode \
+             /ColorSpace {color_space} /BitsPerComponent 8 /Filter /ASCIIHexDecode \
              /Length {img_len} >>\nstream\n"
         )
         .as_bytes(),

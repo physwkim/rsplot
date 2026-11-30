@@ -947,6 +947,8 @@ pub(crate) enum ToolbarItem {
     AutoscaleY,
     LogX,
     LogY,
+    ScaleX,
+    ScaleY,
     Grid,
     CurveStyle,
     ShowAxis,
@@ -1021,6 +1023,18 @@ struct ToolChecks {
     profile_method: ProfileOptionToolButton,
 }
 
+/// `Plot1D`'s curve actions: those of `CurveToolBar` with the axis-scale
+/// buttons where `PlotWindow` has the log actions (`PlotWindow.py:962-963`).
+const PLOT1D_CURVE_ITEMS: [ToolbarItem; 7] = [
+    ToolbarItem::Reset,
+    ToolbarItem::AutoscaleX,
+    ToolbarItem::AutoscaleY,
+    ToolbarItem::ScaleX,
+    ToolbarItem::ScaleY,
+    ToolbarItem::Grid,
+    ToolbarItem::CurveStyle,
+];
+
 /// The profile modes of silx `ProfileToolBar` (`_createProfileActions`).
 const IMAGE_PROFILE_MODES: &[ProfileMode] = &[
     ProfileMode::Horizontal,
@@ -1063,17 +1077,6 @@ enum ToolbarKind {
 }
 
 impl ToolbarKind {
-    /// Icons of the Log X / Log Y toggles: silx's X/Y scale-button icons,
-    /// except in `PlotWindow`, whose own log actions use `plot-xlog`/`-ylog`.
-    fn log_icons(self) -> (ToolbarIcon, ToolbarIcon) {
-        match self {
-            Self::Window => (ToolbarIcon::LogX, ToolbarIcon::LogY),
-            Self::Curves | Self::Image | Self::Stack | Self::ImageView | Self::Compare => {
-                (ToolbarIcon::ScaleX, ToolbarIcon::ScaleY)
-            }
-        }
-    }
-
     /// Whether silx builds this window with `control=True` (`Plot1D`), which
     /// adds the right-aligned `PlotOptionButton`.
     fn has_options_button(self) -> bool {
@@ -1092,16 +1095,16 @@ impl ToolbarKind {
                 ZoomIn, ZoomOut, ZoomBack, Select, Cursor, ShowAxis, Colorbar,
             ],
             Self::Image => &[
-                ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY,
-                Grid, CurveStyle, Cursor,
+                ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, ScaleX, ScaleY, AutoscaleX,
+                AutoscaleY, Grid, CurveStyle, Cursor,
             ],
             Self::Stack | Self::ImageView => &[
-                ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY,
-                Grid, CurveStyle, Cursor, ShowAxis,
+                ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, ScaleX, ScaleY, AutoscaleX,
+                AutoscaleY, Grid, CurveStyle, Cursor, ShowAxis,
             ],
             Self::Compare => &[
-                ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY,
-                Grid, CurveStyle, Cursor, ShowAxis, Colorbar, Copy, Save, Print,
+                ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, ScaleX, ScaleY, AutoscaleX,
+                AutoscaleY, Grid, CurveStyle, Cursor, ShowAxis, Colorbar, Copy, Save, Print,
             ],
         }
     }
@@ -1156,18 +1159,6 @@ impl ToolbarIcon {
         )
     }
 
-    /// The icon of an X/Y scale button for the axis scale (silx
-    /// `XAxisScaleToolButton` / `YAxisScaleToolButton`), taken from
-    /// [`AxisScaleToolButton`]. `None` for any other variant.
-    fn scale_icon(self, scale: Scale) -> Option<&'static str> {
-        let button = match self {
-            Self::ScaleX => AxisScaleToolButton::x_axis(),
-            Self::ScaleY => AxisScaleToolButton::y_axis(),
-            _ => return None,
-        };
-        Some(button.icon_name(scale))
-    }
-
     /// Tooltip of the silx action this button stands for (`actions/control.py`,
     /// `mode.py`, `io.py`, `histogram.py`, `medfilt.py`); the text of the
     /// rsplot-only buttons where silx has none.
@@ -1207,7 +1198,7 @@ impl ToolbarIcon {
     }
 
     /// The silx icon the matching silx action uses; a scale button's is the
-    /// linear one until [`Self::scale_icon`] picks it.
+    /// linear one, [`AxisScaleToolButton`] swapping it with the scale.
     fn silx_icon(self) -> &'static str {
         match self {
             Self::Home => "zoom-original",
@@ -1716,29 +1707,15 @@ pub(crate) fn toolbar_row<R: Default + PartialEq>(
     }
 }
 
-/// silx `XAxisScaleToolButton` / `YAxisScaleToolButton`: the icon follows
-/// the axis scale and a click opens a menu of the three scales. Returns the
-/// scale picked this frame.
+/// silx `XAxisScaleToolButton` / `YAxisScaleToolButton` showing `current`.
+/// Returns the scale picked this frame.
 fn scale_toolbar_button(ui: &mut egui::Ui, icon: ToolbarIcon, current: Scale) -> Option<Scale> {
-    let helper = match icon {
+    let mut button = match icon {
         ToolbarIcon::ScaleY => AxisScaleToolButton::y_axis(),
         _ => AxisScaleToolButton::x_axis(),
     };
-    let name = icon.scale_icon(current)?;
-    let response = icons::popup_icon_button(ui, name, false, true, &helper.state_tooltip(current));
-    let mut picked = None;
-    egui::Popup::menu(&response).show(|ui| {
-        for scale in [Scale::Linear, Scale::Log10, Scale::Asinh] {
-            if ui
-                .selectable_label(scale == current, helper.action_label(scale))
-                .clicked()
-            {
-                picked = Some(scale);
-                ui.close();
-            }
-        }
-    });
-    picked.filter(|&scale| scale != current)
+    button.set_scale(current);
+    button.ui(ui)
 }
 
 fn toolbar_icon_button(
@@ -8432,7 +8409,9 @@ impl PlotWidget {
                 image.draw_axes(ui, self, out);
             }
             ToolbarKind::Curves => {
-                CurveToolBar::new().draw(ui, self, out);
+                for item in PLOT1D_CURVE_ITEMS {
+                    self.show_toolbar_item(ui, item, out);
+                }
                 image.draw_x_origin(ui, self, out);
                 self.show_toolbar_item(ui, ToolbarItem::Roi, out);
                 self.show_toolbar_item(ui, ToolbarItem::Fit, out);
@@ -8620,10 +8599,9 @@ impl PlotWidget {
         self.axes_menu_enabled = enabled;
     }
 
-    /// Zoom-axes menu (silx `ZoomEnabledAxesMenu`): choose which axes a box
-    /// zoom affects. rsplot's box zoom is left-axis only, so there is no y2
-    /// entry (unlike silx's three). `dropdown` is silx's arrow part of the
-    /// Zoom button (`setAxesMenuEnabled`); otherwise a plain menu button.
+    /// Zoom-axes menu (silx `ZoomEnabledAxesMenu`): choose which of the X,
+    /// left Y and right Y axes a zoom affects. `dropdown` is silx's arrow part
+    /// of the Zoom button (`setAxesMenuEnabled`); otherwise a plain menu button.
     pub(crate) fn show_zoom_axes(
         &mut self,
         ui: &mut egui::Ui,
@@ -8764,35 +8742,31 @@ impl PlotWidget {
             }
             ToolbarItem::ZoomAxes => self.show_zoom_axes(ui, out, false),
             ToolbarItem::LogX => {
-                let icon = self.toolbar_kind.log_icons().0;
-                if icon == ToolbarIcon::ScaleX {
-                    if let Some(scale) = scale_toolbar_button(ui, icon, self.x_scale()) {
-                        self.set_x_scale(scale);
-                        out.x_log_changed = true;
-                    }
-                } else {
-                    let mut x_log = self.is_x_logarithmic();
-                    if toolbar_icon_button(ui, icon, x_log, ToolbarIcon::LogX.tooltip()).clicked() {
-                        x_log = !x_log;
-                        self.set_x_log(x_log);
-                        out.x_log_changed = true;
-                    }
+                let log = self.is_x_logarithmic();
+                let icon = ToolbarIcon::LogX;
+                if toolbar_icon_button(ui, icon, log, icon.tooltip()).clicked() {
+                    self.set_x_log(!log);
+                    out.x_log_changed = true;
                 }
             }
             ToolbarItem::LogY => {
-                let icon = self.toolbar_kind.log_icons().1;
-                if icon == ToolbarIcon::ScaleY {
-                    if let Some(scale) = scale_toolbar_button(ui, icon, self.y_scale()) {
-                        self.set_y_scale(scale);
-                        out.y_log_changed = true;
-                    }
-                } else {
-                    let mut y_log = self.is_y_logarithmic();
-                    if toolbar_icon_button(ui, icon, y_log, ToolbarIcon::LogY.tooltip()).clicked() {
-                        y_log = !y_log;
-                        self.set_y_log(y_log);
-                        out.y_log_changed = true;
-                    }
+                let log = self.is_y_logarithmic();
+                let icon = ToolbarIcon::LogY;
+                if toolbar_icon_button(ui, icon, log, icon.tooltip()).clicked() {
+                    self.set_y_log(!log);
+                    out.y_log_changed = true;
+                }
+            }
+            ToolbarItem::ScaleX => {
+                if let Some(scale) = scale_toolbar_button(ui, ToolbarIcon::ScaleX, self.x_scale()) {
+                    self.set_x_scale(scale);
+                    out.x_log_changed = true;
+                }
+            }
+            ToolbarItem::ScaleY => {
+                if let Some(scale) = scale_toolbar_button(ui, ToolbarIcon::ScaleY, self.y_scale()) {
+                    self.set_y_scale(scale);
+                    out.y_log_changed = true;
                 }
             }
             ToolbarItem::AutoscaleX => {
@@ -13225,19 +13199,15 @@ impl PixelHistogramWindow {
     fn toolbar_button(
         &mut self,
         ui: &mut egui::Ui,
-        enabled: bool,
         mut feed: impl FnMut(&mut HistogramWidget),
     ) -> bool {
-        let button = ui
-            .fusion_enabled_ui(enabled, |ui| {
-                toolbar_icon_button(
-                    ui,
-                    ToolbarIcon::PixelHistogram,
-                    self.open,
-                    ToolbarIcon::PixelHistogram.tooltip(),
-                )
-            })
-            .inner;
+        // silx `PixelIntensitiesHistoAction` is never disabled.
+        let button = toolbar_icon_button(
+            ui,
+            ToolbarIcon::PixelHistogram,
+            self.open,
+            ToolbarIcon::PixelHistogram.tooltip(),
+        );
         if button.clicked() {
             self.open = !self.open;
         }
@@ -14624,7 +14594,7 @@ impl Plot2D {
         // silx `StackView` shows `PixelIntensitiesHistoAction` after the mask.
         let histogram = &mut self.pixel_histogram;
         let out = self.inner.show_toolbar_stacked(ui, &mut |ui, plot| {
-            histogram.toolbar_button(ui, true, |widget| widget.set_selected_item(plot));
+            histogram.toolbar_button(ui, |widget| widget.set_selected_item(plot));
             plot_tools(ui);
         });
         self.finish_toolbar(ui, &out);
@@ -14881,18 +14851,14 @@ impl Plot2D {
         let params_id = egui::Id::new(plot_id).with("median_filter_params");
 
         let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
-        let has_image = self.get_image_pixels_raw().is_some();
 
-        let button = ui
-            .fusion_enabled_ui(has_image, |ui| {
-                toolbar_icon_button(
-                    ui,
-                    ToolbarIcon::MedianFilter,
-                    open,
-                    ToolbarIcon::MedianFilter.tooltip(),
-                )
-            })
-            .inner;
+        // silx `MedianFilterAction` is never disabled.
+        let button = toolbar_icon_button(
+            ui,
+            ToolbarIcon::MedianFilter,
+            open,
+            ToolbarIcon::MedianFilter.tooltip(),
+        );
         if button.clicked() {
             open = !open;
         }
@@ -14950,11 +14916,12 @@ impl Plot2D {
         egui::containers::menu::MenuButton::new("Symbol")
             .config(menu)
             .ui(ui, |ui| {
-                // silx `_addSizeSliderToMenu`: a bare `QSlider` over 1..20.
+                // silx `_addSizeSliderToMenu`: a bare untracked `QSlider` over 1..20.
                 let mut step = size.round() as i32;
                 if ui
                     .add(
                         FusionSlider::new(&mut step, 1..=20)
+                            .tracking(false)
                             .name("Symbol size")
                             .length(ui.available_width().max(84.0)),
                     )
@@ -14981,10 +14948,9 @@ impl Plot2D {
     /// `PixelIntensitiesHistoAction` / `HistogramWidget`). Returns `true`
     /// while the window is open.
     pub fn show_pixel_histogram_toolbar(&mut self, ui: &mut egui::Ui) -> bool {
-        // silx `PixelIntensitiesHistoAction` is never disabled.
         let inner = &self.inner;
         self.pixel_histogram
-            .toolbar_button(ui, true, |widget| widget.set_selected_item(inner))
+            .toolbar_button(ui, |widget| widget.set_selected_item(inner))
     }
 
     /// silx `PixelIntensitiesHistoAction.getHistogramWidget`.
@@ -19298,9 +19264,14 @@ impl ScatterView {
             .unwrap_or_else(|| self.inner.default_colormap().clone())
     }
 
+    /// Check the toolbar's colormap button while the dialog is shown.
+    pub(crate) fn sync_colormap_action(&mut self) {
+        self.inner.tool_checked.colormap = self.colormap_dialog.open;
+    }
+
     /// Draw the colormap dialog over the scatter values; an edit goes to the
     /// scatter's colormap (silx `ColormapDialog.setItem(scatter)`).
-    fn show_colormap_dialog(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn show_colormap_dialog(&mut self, ui: &mut egui::Ui) {
         if !self.colormap_dialog.poll_open() {
             return;
         }
@@ -20345,7 +20316,7 @@ impl ScatterView {
             {
                 toggle_mask = true;
             }
-            pixel_histogram.toolbar_button(ui, points.is_some(), |widget| {
+            pixel_histogram.toolbar_button(ui, |widget| {
                 widget.set_values(
                     Some(scatter_handle),
                     points.as_ref().map(|(_, _, values)| &values[..]),
@@ -22316,18 +22287,7 @@ mod tests {
     }
 
     #[test]
-    fn log_toggles_use_silx_scale_icons_outside_plot_window() {
-        // silx's X/Y scale buttons swap xscale-linear/-log with the scale;
-        // only PlotWindow's own log actions use the plot-xlog/-ylog icons.
-        for (scale, x, y) in [
-            (Scale::Linear, "xscale-linear", "yscale-linear"),
-            (Scale::Log10, "xscale-log", "yscale-log"),
-            (Scale::Asinh, "xscale-asinh", "yscale-asinh"),
-        ] {
-            assert_eq!(ToolbarIcon::ScaleX.scale_icon(scale), Some(x));
-            assert_eq!(ToolbarIcon::ScaleY.scale_icon(scale), Some(y));
-        }
-        assert_eq!(ToolbarIcon::Grid.scale_icon(Scale::Asinh), None);
+    fn scale_buttons_and_stateless_actions_are_not_checkable() {
         assert!(!ToolbarIcon::ScaleX.is_checkable());
         // silx control.py: these actions are `checkable=False`.
         for icon in [
@@ -22340,13 +22300,6 @@ mod tests {
             assert!(!icon.is_checkable(), "{icon:?}");
         }
         assert!(ToolbarIcon::Grid.is_checkable());
-        for kind in [ToolbarKind::Curves, ToolbarKind::Image] {
-            assert_eq!(kind.log_icons(), (ToolbarIcon::ScaleX, ToolbarIcon::ScaleY));
-        }
-        assert_eq!(
-            ToolbarKind::Window.log_icons(),
-            (ToolbarIcon::LogX, ToolbarIcon::LogY)
-        );
     }
 
     /// Shapes and the allocated height of one `toolbar_row` at the origin of a
@@ -26698,7 +26651,11 @@ mod tests {
         let a = p.add_curve_with_legend(&[0.0, 1.0], &[1.0, 2.0], red, "a");
         let b = p.add_curve_with_legend(&[0.0, 1.0], &[3.0, 4.0], red, "b");
         let mut s = crate::StatsWidget::default();
-        for (active, legend) in [(Some(a), Some("a")), (Some(b), Some("b")), (None, None)] {
+        // Setting the widget up on the plot selects nothing (StatsWidget.py:640-668).
+        p.set_active_curve(Some(a));
+        p.feed_all_stats(&mut s, None);
+        assert_eq!(s.selected(), None);
+        for (active, legend) in [(Some(b), Some("b")), (Some(a), Some("a")), (None, None)] {
             p.set_active_curve(active);
             p.feed_all_stats(&mut s, None);
             assert_eq!(s.selected(), legend);
