@@ -774,8 +774,8 @@ fn value_cell_text(v: f64) -> String {
 /// table is empty), Fit Value and Constraints at the 100 px default section.
 /// The last two are the header text plus 7 px; silx's window clips them.
 const COLUMN_WIDTHS: [f32; 8] = [11.0, 69.0, 69.0, 100.0, 41.0, 100.0, 78.0, 108.0];
-const HEADER_HEIGHT: f32 = 21.0;
-const ROW_HEIGHT: f32 = 30.0;
+pub(crate) const HEADER_HEIGHT: f32 = 21.0;
+pub(crate) const ROW_HEIGHT: f32 = 30.0;
 
 /// Left padding of the text in a cell: Qt's item-view text margin (3 px) for
 /// the body, 5 px for a header section; measured on silx's table.
@@ -785,11 +785,11 @@ fn cell_margin(header: bool) -> f32 {
 
 /// Left padding of a row number in the vertical header: its sections are the
 /// number plus 2 px of margin either side, and the number starts at the first.
-const ROW_HEADER_MARGIN: f32 = 2.0;
+pub(crate) const ROW_HEADER_MARGIN: f32 = 2.0;
 
 /// One cell of silx's `QTableWidget`: `col` wide, with its right and bottom
 /// edges drawn as the grid line. Header cells draw nothing of their own (the
-/// header strip is painted by `parameters_header`); column 0 of a body row is
+/// header strip is painted by `item_table_header`); column 0 of a body row is
 /// a row-header section.
 fn table_cell<R>(
     ui: &mut egui::Ui,
@@ -816,8 +816,20 @@ fn table_cell_inset<R>(
     inset: f32,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(COLUMN_WIDTHS[col], height), egui::Sense::hover());
+    item_table_cell(ui, &COLUMN_WIDTHS, col, height, header, inset, add)
+}
+
+/// [`table_cell_inset`] in a table of column `widths`, the row header's first.
+pub(crate) fn item_table_cell<R>(
+    ui: &mut egui::Ui,
+    widths: &[f32],
+    col: usize,
+    height: f32,
+    header: bool,
+    inset: f32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(widths[col], height), egui::Sense::hover());
     // A `QTableView` keeps its vertical header in place while the columns
     // scroll under it: a row number follows the viewport's left edge and the
     // columns are clipped where that header ends.
@@ -835,7 +847,7 @@ fn table_cell_inset<R>(
     let visible = if col == 0 {
         view
     } else {
-        view.with_min_x(view.min.x + COLUMN_WIDTHS[0])
+        view.with_min_x(view.min.x + widths[0])
     };
     let visible = if header {
         visible
@@ -905,59 +917,67 @@ fn item_label(ui: &mut egui::Ui, text: &str) {
 
 /// One header row of a parameter table, then `end_row`.
 fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
+    let columns: Vec<usize> = columns.iter().map(|c| c + 1).collect();
+    item_table_header(ui, &COLUMN_WIDTHS, &columns, |ui, col| {
+        let (label, tip) = PARAMETER_HEADERS[col - 1];
+        // QHeaderView's default alignment is `Qt::AlignCenter`.
+        let cell = ui.max_rect();
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let color = ui.visuals().text_color();
+        let (x, galley) = icons::centred_line(ui.ctx(), cell.x_range(), label, &font, color);
+        let size = egui::vec2(
+            qt_font_metrics::horizontal_advance(ui.ctx(), &font, label),
+            galley.size().y,
+        );
+        let response = ui.allocate_rect(
+            egui::Rect::from_center_size(cell.center(), size),
+            egui::Sense::hover(),
+        );
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
+        let pos = egui::pos2(x, cell.center().y - galley.size().y / 2.0);
+        ui.painter().galley(pos, galley, color);
+        response.on_hover_text(tip);
+    });
+}
+
+/// The header row of an item table of column `widths` (the row header's
+/// first) showing `columns`, `section` filling each one, then `end_row`.
+pub(crate) fn item_table_header(
+    ui: &mut egui::Ui,
+    widths: &[f32],
+    columns: &[usize],
+    mut section: impl FnMut(&mut egui::Ui, usize),
+) {
     let strip = ui.painter().add(egui::Shape::Noop);
-    let widths: Vec<f32> = std::iter::once(0)
-        .chain(columns.iter().map(|c| c + 1))
-        .map(|c| COLUMN_WIDTHS[c])
-        .collect();
+    let row_header = widths[0];
     // Corner above the row-number header; its cell gives the table origin.
-    let origin = table_cell(ui, 0, HEADER_HEIGHT, true, |cell| {
-        cell.max_rect().min - egui::vec2(cell_margin(true), 0.0)
+    let origin = item_table_cell(ui, widths, 0, HEADER_HEIGHT, true, 0.0, |cell| {
+        cell.max_rect().min
     });
     for &c in columns {
-        let (label, tip) = PARAMETER_HEADERS[c];
-        // QHeaderView's default alignment is `Qt::AlignCenter`.
-        table_cell_inset(ui, c + 1, HEADER_HEIGHT, true, 0.0, |ui| {
-            let cell = ui.max_rect();
-            let font = egui::TextStyle::Body.resolve(ui.style());
-            let color = ui.visuals().text_color();
-            let (x, galley) = icons::centred_line(ui.ctx(), cell.x_range(), label, &font, color);
-            let size = egui::vec2(
-                qt_font_metrics::horizontal_advance(ui.ctx(), &font, label),
-                galley.size().y,
-            );
-            let response = ui.allocate_rect(
-                egui::Rect::from_center_size(cell.center(), size),
-                egui::Sense::hover(),
-            );
-            response
-                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
-            let pos = egui::pos2(x, cell.center().y - galley.size().y / 2.0);
-            ui.painter().galley(pos, galley, color);
-            response.on_hover_text(tip);
-        });
+        item_table_cell(ui, widths, c, HEADER_HEIGHT, true, 0.0, |ui| section(ui, c));
     }
-    let total: f32 = widths.iter().sum();
-    let mut edge = origin.x;
-    let separators: Vec<f32> = widths[..widths.len() - 1]
+    let mut edge = origin.x + row_header;
+    let separators: Vec<f32> = columns[..columns.len() - 1]
         .iter()
-        .map(|w| {
-            edge += w;
+        .map(|&c| {
+            edge += widths[c];
             edge - 1.0
         })
         .collect();
+    let total = row_header + columns.iter().map(|&c| widths[c]).sum::<f32>();
     let header = egui::Rect::from_min_size(origin, egui::vec2(total, HEADER_HEIGHT - 1.0));
     let shapes = icons::header_view_shapes(
         ui.visuals().panel_fill,
         header,
-        &separators[1..],
+        &separators,
         origin.y + HEADER_HEIGHT - 0.5,
         origin.x..origin.x + total,
     );
     ui.painter()
         .with_clip_rect(
             ui.clip_rect()
-                .with_min_x(origin.x.max(ui.clip_rect().min.x) + COLUMN_WIDTHS[0]),
+                .with_min_x(origin.x.max(ui.clip_rect().min.x) + row_header),
         )
         .set(strip, egui::Shape::Vec(shapes));
     // The corner stays at the viewport's left edge with the row numbers; Qt's is
@@ -965,7 +985,7 @@ fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
     let shift = (ui.clip_rect().min.x - origin.x).max(0.0);
     let corner = egui::Rect::from_min_size(
         origin + egui::vec2(shift, 0.0),
-        egui::vec2(COLUMN_WIDTHS[0], HEADER_HEIGHT - 1.0),
+        egui::vec2(row_header, HEADER_HEIGHT - 1.0),
     );
     ui.painter().extend(icons::header_view_shapes(
         ui.visuals().panel_fill,

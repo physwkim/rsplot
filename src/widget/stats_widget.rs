@@ -21,11 +21,16 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::core::stats::{ComCoord, StatScope, Stats};
+use crate::widget::fit_widget::{
+    HEADER_HEIGHT, ROW_HEADER_MARGIN, ROW_HEIGHT, item_table_cell, item_table_header,
+};
 use crate::widget::form::{LineEditSpec, body_line_edit_height};
+use crate::widget::icons;
 use crate::widget::icons::{
     ButtonText, icon_button_sized, icon_push_button, qt_label, read_only_line_edit,
     toolbar_line_separator,
 };
+use crate::widget::qt_font_metrics;
 
 /// One tracked input row for the table.
 ///
@@ -694,73 +699,234 @@ impl StatsWidget {
 
         self.recompute(inputs, hidden, viewport);
 
-        egui::ScrollArea::both()
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                let columns = self.columns();
-                egui::Grid::new("stats_widget_grid")
-                    .striped(true)
-                    .num_columns(columns.len())
-                    .show(ui, |ui| {
-                        for (n, title) in columns.iter().enumerate() {
-                            let arrow = match self.sort {
-                                Some((c, true)) if c == n => " ^",
-                                Some((c, false)) if c == n => " v",
-                                _ => "",
-                            };
-                            let response = centered(ui, |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(format!("{title}{arrow}")).strong(),
-                                    )
-                                    .sense(egui::Sense::click()),
-                                )
-                            });
-                            if response.clicked() {
-                                let ascending = !matches!(self.sort, Some((c, true)) if c == n);
-                                self.sort_by_column(Some((n, ascending)));
-                            }
-                            if let Some(d) = self.header_tooltip(n) {
-                                crate::widget::icons::qt_tool_tip(response, d);
-                            }
-                        }
-                        ui.end_row();
+        self.table(ui);
+    }
 
-                        for i in 0..self.rows.len() {
-                            let cells = self.row_texts(i);
-                            let legend = self.rows[i].0.clone();
-                            let selected = self.selected.as_deref() == Some(legend.as_str());
-                            let mut clicked = false;
-                            for (n, cell) in cells.iter().enumerate() {
-                                let response = centered(ui, |ui| {
-                                    if n == 0 {
-                                        ui.selectable_label(selected, cell)
-                                    } else {
-                                        ui.add(egui::Label::new(cell).sense(egui::Sense::click()))
-                                    }
-                                });
-                                clicked |= response.clicked();
-                                if let Some(tip) = self.cell_tooltip(n) {
-                                    response.on_hover_text(tip);
-                                }
-                            }
-                            if clicked {
-                                self.select_row(&legend);
-                            }
-                            ui.end_row();
-                        }
-                    });
-            });
+    /// silx `StatsTable`.
+    fn table(&mut self, ui: &mut egui::Ui) {
+        let columns = self.columns();
+        let rows: Vec<Vec<String>> = (0..self.rows.len()).map(|i| self.row_texts(i)).collect();
+        // `QVBoxLayout`'s spacing under the tool bar.
+        ui.add_space(LAYOUT_SPACING - ui.spacing().item_spacing.y);
+        let header_tips: Vec<Option<&str>> =
+            (0..columns.len()).map(|n| self.header_tooltip(n)).collect();
+        let cell_tips: Vec<Option<&str>> =
+            (0..columns.len()).map(|n| self.cell_tooltip(n)).collect();
+        let click = ItemTable {
+            id_salt: "stats_widget_grid",
+            columns: &columns,
+            header_tips: &header_tips,
+            cell_tips: &cell_tips,
+            rows: &rows,
+            selected: self
+                .selected
+                .as_deref()
+                .and_then(|legend| self.rows.iter().position(|(l, _)| l == legend)),
+            sort: self.sort,
+            stretch_last: true,
+        }
+        .show(ui);
+        if let Some(n) = click.header {
+            let ascending = !matches!(self.sort, Some((c, true)) if c == n);
+            self.sort_by_column(Some((n, ascending)));
+        }
+        if let Some(i) = click.row {
+            let legend = self.rows[i].0.clone();
+            self.select_row(&legend);
+        }
     }
 }
 
-/// silx `StatsTable` aligns every cell `AlignHCenter | AlignVCenter`.
-fn centered(
-    ui: &mut egui::Ui,
-    add: impl FnOnce(&mut egui::Ui) -> egui::Response,
-) -> egui::Response {
-    ui.with_layout(egui::Layout::top_down(egui::Align::Center), add)
-        .inner
+/// A read-only sortable `QTableWidget` of silx's statistics widgets: numbered
+/// rows, `ResizeToContents` columns, whole-row selection.
+pub(crate) struct ItemTable<'a> {
+    pub(crate) id_salt: &'a str,
+    pub(crate) columns: &'a [String],
+    /// Tooltips of the header sections and body cells, per column.
+    pub(crate) header_tips: &'a [Option<&'a str>],
+    pub(crate) cell_tips: &'a [Option<&'a str>],
+    /// Cell texts in display order.
+    pub(crate) rows: &'a [Vec<String>],
+    /// The highlighted display row.
+    pub(crate) selected: Option<usize>,
+    /// The sort indicator's column and whether it is ascending.
+    pub(crate) sort: Option<(usize, bool)>,
+    /// `QHeaderView::setStretchLastSection`.
+    pub(crate) stretch_last: bool,
+}
+
+/// The column header and display row an [`ItemTable`] saw clicked.
+#[derive(Default)]
+pub(crate) struct TableClick {
+    pub(crate) header: Option<usize>,
+    pub(crate) row: Option<usize>,
+}
+
+impl ItemTable<'_> {
+    /// Draws the table over the rest of `ui`.
+    pub(crate) fn show(&self, ui: &mut egui::Ui) -> TableClick {
+        qt_font_metrics::whole_ppem(ui, |ui| {
+            let size = ui.available_size().max(egui::vec2(0.0, TABLE_MIN_HEIGHT));
+            let widths = self.column_widths(ui, size);
+            let mut click = TableClick::default();
+            icons::fusion_scroll_area(ui, self.id_salt, size, Some(&widths), |ui| {
+                egui::Grid::new(self.id_salt)
+                    .num_columns(widths.len())
+                    .spacing(egui::Vec2::ZERO)
+                    .min_col_width(0.0)
+                    .show(ui, |ui| self.cells(ui, &widths, &mut click));
+            });
+            click
+        })
+    }
+
+    fn cells(&self, ui: &mut egui::Ui, widths: &[f32], click: &mut TableClick) {
+        let shown: Vec<usize> = (1..widths.len()).collect();
+        item_table_header(ui, widths, &shown, |ui, col| {
+            let n = col - 1;
+            let indicator = self.sort.filter(|&(c, _)| c == n).map(|(_, up)| up);
+            let response = header_section(ui, &self.columns[n], indicator);
+            if response.clicked() {
+                click.header = Some(n);
+            }
+            if let Some(tip) = self.header_tips[n] {
+                icons::qt_tool_tip(response, tip);
+            }
+        });
+        for (i, cells) in self.rows.iter().enumerate() {
+            let number = (i + 1).to_string();
+            item_table_cell(ui, widths, 0, ROW_HEIGHT, false, ROW_HEADER_MARGIN, |ui| {
+                ui.label(number)
+            });
+            let selected = self.selected == Some(i);
+            for (n, text) in cells.iter().enumerate() {
+                let response = item_table_cell(ui, widths, n + 1, ROW_HEIGHT, false, 0.0, |ui| {
+                    body_cell(ui, text, selected)
+                });
+                if response.clicked() {
+                    click.row = Some(i);
+                }
+                if let Some(tip) = self.cell_tips[n] {
+                    response.on_hover_text(tip);
+                }
+            }
+            ui.end_row();
+        }
+    }
+
+    /// The row header's width, then the columns': `ResizeToContents`
+    /// (StatsWidget.py:633-636, ROIStatsWidget.py:387).
+    fn column_widths(&self, ui: &egui::Ui, size: egui::Vec2) -> Vec<f32> {
+        let ctx = ui.ctx();
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let bold = crate::widget::plot_font::bold_font_id(ctx, font.size);
+        let advance = |text: &str| qt_font_metrics::horizontal_advance(ctx, &font, text);
+        let numbers = advance(&self.rows.len().max(1).to_string());
+        let mut widths = vec![numbers + 2.0 * ROW_HEADER_MARGIN];
+        widths.extend(self.columns.iter().enumerate().map(|(n, title)| {
+            let header = qt_font_metrics::horizontal_advance_f(ctx, &bold, title).ceil();
+            self.rows
+                .iter()
+                .map(|cells| advance(&cells[n]) + CELL_PADDING)
+                .fold(header + SECTION_PADDING, f32::max)
+        }));
+        if self.stretch_last
+            && let Some((last, others)) = widths.split_last_mut()
+        {
+            let others: f32 = others.iter().sum();
+            // The viewport inside the frame, less the vertical bar if one shows.
+            let mut viewport = size.x - 2.0;
+            let mut room = size.y - 2.0;
+            if others + *last > viewport {
+                room -= SCROLL_BAR;
+            }
+            if HEADER_HEIGHT + self.rows.len() as f32 * ROW_HEIGHT > room {
+                viewport -= SCROLL_BAR;
+            }
+            // The last section takes what is left, or stays at its default size.
+            let rest = viewport - others;
+            *last = if rest >= *last {
+                rest
+            } else {
+                DEFAULT_SECTION.max(*last)
+            };
+        }
+        widths
+    }
+}
+
+/// The widget layout's default spacing.
+const LAYOUT_SPACING: f32 = 6.0;
+/// The frame, header, one row and a scroll bar, kept where the host leaves less.
+const TABLE_MIN_HEIGHT: f32 = HEADER_HEIGHT + ROW_HEIGHT + SCROLL_BAR + 2.0;
+/// What a sorting-enabled `QHeaderView` section adds to its bold title's width
+/// (margins and sort indicator); measured on silx's table.
+const SECTION_PADDING: f32 = 27.0;
+/// An item's text margins and grid line around its width.
+const CELL_PADDING: f32 = 7.0;
+/// `QHeaderView::defaultSectionSize`, which a stretched last section keeps
+/// when the columns overflow.
+const DEFAULT_SECTION: f32 = 100.0;
+/// The width the sort indicator takes at a section's right.
+const INDICATOR_WIDTH: f32 = 10.0;
+/// Thickness of a Fusion scroll bar.
+const SCROLL_BAR: f32 = 14.0;
+
+/// A header section: its title centred (`Qt::AlignCenter`) in the room the
+/// sort indicator leaves; `indicator` is `true` for an ascending sort.
+fn header_section(ui: &mut egui::Ui, title: &str, indicator: Option<bool>) -> egui::Response {
+    let cell = ui.max_rect();
+    let response = ui.allocate_rect(cell, egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, title));
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    let mut span = cell.x_range();
+    if let Some(ascending) = indicator {
+        span.max -= INDICATOR_WIDTH;
+        // Fusion points down for an ascending sort.
+        let centre = egui::pos2(cell.right() - INDICATOR_WIDTH, cell.center().y);
+        let dy = if ascending { 2.0 } else { -2.0 };
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![
+                centre + egui::vec2(-4.0, -dy),
+                centre + egui::vec2(4.0, -dy),
+                centre + egui::vec2(0.0, dy),
+            ],
+            icons::scaled(ui.visuals().panel_fill, 74, 239),
+            egui::Stroke::NONE,
+        ));
+    }
+    let (x, galley) = icons::centred_line(ui.ctx(), span, title, &font, color);
+    let pos = egui::pos2(x, cell.center().y - galley.size().y / 2.0);
+    ui.painter().galley(pos, galley, color);
+    response
+}
+
+/// A body cell: silx `StatsTable` aligns every item `AlignHCenter |
+/// AlignVCenter` (StatsWidget.py:828); the selected row is highlighted whole.
+fn body_cell(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
+    // The cell less its grid line.
+    let mut cell = ui.max_rect();
+    cell.max -= egui::vec2(1.0, 1.0);
+    let response = ui.allocate_rect(cell, egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, text)
+    });
+    let visuals = ui.visuals();
+    let mut color = visuals.text_color();
+    if selected {
+        ui.painter()
+            .rect_filled(cell, 0.0, visuals.selection.bg_fill);
+        color = visuals.selection.stroke.color;
+    }
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let (x, galley) = icons::centred_line(ui.ctx(), cell.x_range(), text, &font, color);
+    let height = qt_font_metrics::height(ui.ctx(), &font);
+    let top = cell.top()
+        + ((cell.height() - height) / 2.0).floor()
+        + qt_font_metrics::galley_shift(ui.ctx(), &font);
+    ui.painter().galley(egui::pos2(x, top), galley, color);
+    response
 }
 
 /// The label / read-only value pairs shared by [`BasicLineStatsWidget`] and
@@ -1922,6 +2088,37 @@ mod tests {
         w.sort_by_column(Some((0, true)));
         w.recompute(&inputs, &[], None);
         assert_eq!(legends(&w), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn the_table_is_drawn_as_a_qtablewidget() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(300.0, 200.0))
+            .build_ui_state(
+                |ui, w: &mut StatsWidget| {
+                    let curve = || StatsInput::Curve {
+                        xs: &[0.0, 1.0],
+                        ys: &[0.0, 1.0],
+                    };
+                    w.ui(ui, &[("a", curve()), ("b", curve())], &[], None);
+                },
+                StatsWidget::new(),
+            );
+        h.run();
+        h.run();
+        let centre = |label: &str| h.get_by_label(label).rect().center();
+        // 30 px rows under numbered row headers; cells never wrap, so a
+        // narrow widget scrolls its columns.
+        assert_eq!(centre("b").y - centre("a").y, 30.0);
+        assert_eq!(centre("2").y - centre("1").y, 30.0);
+        assert!(centre("Std").x > 300.0, "{:?}", centre("Std"));
+        // A click anywhere on a row selects it, on a header sorts.
+        h.get_by_label("2").click();
+        h.run();
+        h.get_by_label("Legend").click();
+        h.run();
+        assert_eq!(h.state().sort, Some((0, true)));
     }
 
     #[test]
