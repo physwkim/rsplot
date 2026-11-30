@@ -15,7 +15,9 @@ use crate::core::backend::{ImageSpec, ItemHandle};
 use crate::core::colormap::Colormap;
 use crate::core::plot::PlotId;
 use crate::core::transform::YAxis;
+use crate::widget::detached::{DetachedWindow, show_detached};
 use crate::widget::high_level::{Plot2D, StackProfile};
+use crate::widget::profile_window::WINDOW_TITLE;
 
 /// Y axis label of the stacked profile (silx `_setImageProfile`).
 const Y_LABEL: &str = "Frame index (depth)";
@@ -28,15 +30,6 @@ fn profile_image_extent(coords: &[f64], columns: usize) -> ((f64, f64), (f64, f6
         (Some(&first), Some(&last)) => ((first, 0.0), ((last - first) / columns as f64, 1.0)),
         _ => ((0.0, 0.0), (1.0, 1.0)),
     }
-}
-
-/// silx `ProfileWindow.__init__` titles every profile window "Profile window".
-const WINDOW_TITLE: &str = "Profile window";
-
-fn viewport_builder(size: egui::Vec2) -> egui::ViewportBuilder {
-    egui::ViewportBuilder::default()
-        .with_title(WINDOW_TITLE)
-        .with_inner_size(size)
 }
 
 /// A window widget showing the stacked 2D profile of a [`StackView`] as a
@@ -56,17 +49,8 @@ pub struct StackProfileWindow {
     /// introspection/tests — lets a caller confirm the extracted profile
     /// (e.g. that the 2D profile honored the shared width/method).
     last_profile: Option<StackProfile>,
-    window_id: egui::Id,
+    window: DetachedWindow,
     open: bool,
-    /// Initial outer size of the profile viewport, in points (matches
-    /// [`ProfileWindow`](crate::widget::profile_window::ProfileWindow)).
-    size: egui::Vec2,
-    /// Position chosen for the *current* open session; computed once on open and
-    /// then left untouched so the user can freely drag it.
-    placement: Option<egui::Rect>,
-    /// Last observed geometry, restored on the next open (silx
-    /// `ProfileManager._previousWindowGeometry`).
-    remembered: Option<egui::Rect>,
     /// Whether [`Self::show`] pops the window up; a host that embeds it with
     /// [`Self::ui`] turns it off.
     popup: bool,
@@ -88,11 +72,11 @@ impl StackProfileWindow {
             image_handle: None,
             last_dims: None,
             last_profile: None,
-            window_id: egui::Id::new(plot_id).with("stack_profile_window"),
+            window: DetachedWindow::new(
+                egui::Id::new(plot_id).with("stack_profile_window"),
+                egui::vec2(420.0, 320.0),
+            ),
             open: false,
-            size: egui::vec2(420.0, 320.0),
-            placement: None,
-            remembered: None,
             popup: true,
         }
     }
@@ -100,13 +84,13 @@ impl StackProfileWindow {
     /// Where the user last left the window, as its outer position and client
     /// size (silx `ProfileManager._previousWindowGeometry`).
     pub fn remembered_geometry(&self) -> Option<egui::Rect> {
-        self.remembered
+        self.window.remembered_geometry()
     }
 
     /// Reopen with `geometry` instead of at the default size beside the main
     /// window.
     pub fn set_remembered_geometry(&mut self, geometry: Option<egui::Rect>) {
-        self.remembered = geometry;
+        self.window.set_remembered_geometry(geometry);
     }
 
     /// Is the window currently open?
@@ -114,13 +98,8 @@ impl StackProfileWindow {
         self.open
     }
 
-    /// Open or close the window. Closing forgets the placement so the next open
-    /// re-runs the beside-the-main-window logic (mirrors
-    /// [`ProfileWindow`](crate::widget::profile_window::ProfileWindow)).
+    /// Open or close the window.
     pub fn set_open(&mut self, open: bool) {
-        if !open {
-            self.placement = None;
-        }
         self.open = open;
     }
 
@@ -229,34 +208,16 @@ impl StackProfileWindow {
             return;
         }
 
-        if self.placement.is_none() {
-            self.placement = self.remembered.or_else(|| {
-                crate::widget::detached::beside_main_window(ctx, self.size)
-                    .map(|pos| egui::Rect::from_min_size(pos, self.size))
-            });
-        }
-
-        let viewport_id = egui::ViewportId::from_hash_of(self.window_id);
-        let mut builder = viewport_builder(self.placement.map_or(self.size, |r| r.size()));
-        if let Some(rect) = self.placement {
-            builder = builder.with_position(rect.min);
-        }
-
-        let mut close_requested = false;
-        let mut live = None;
-        ctx.show_viewport_immediate(viewport_id, builder, |ui, class| {
-            self.ui(ui);
-            close_requested = ui.ctx().input(|i| i.viewport().close_requested());
-            live = crate::widget::profile_window::live_geometry(ui.ctx(), class);
-        });
-
-        if live.is_some() {
-            self.remembered = live;
-        }
-        if close_requested {
-            self.open = false;
-            self.placement = None;
-        }
+        let position = self.window.position(ctx);
+        let signals = show_detached(
+            ctx,
+            self.window.id(),
+            WINDOW_TITLE,
+            self.window.size(),
+            position,
+            |ui| self.ui(ui),
+        );
+        self.window.apply_signals(&signals, &mut self.open);
     }
 }
 
@@ -313,11 +274,5 @@ mod tests {
         let mut h = egui_kittest::Harness::new_ui(|ui| w.ui(ui));
         h.run();
         assert!(h.query_all_by_role(egui::accesskit::Role::Unknown).count() > 0);
-    }
-
-    #[test]
-    fn window_is_titled_like_silx_profile_window() {
-        let builder = viewport_builder(egui::vec2(420.0, 320.0));
-        assert_eq!(builder.title.as_deref(), Some("Profile window"));
     }
 }

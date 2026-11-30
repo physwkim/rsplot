@@ -1,7 +1,7 @@
 //! Limits-history lifecycle through the widget verbs, mirroring silx:
 //! entering Zoom mode clears the history (silx `_setInteractiveMode`
 //! re-instantiates the handler and `Zoom.__init__` runs
-//! `getLimitsHistory().clear()`, `PlotInteraction.py:365-370`), while other
+//! `getLimitsHistory().clear()`, `PlotInteraction.py:332`), while other
 //! mode switches leave it alone.
 //!
 //! Needs a GPU (real or software); mirrors `tests/it/roi_events.rs`' harness.

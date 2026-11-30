@@ -6026,6 +6026,7 @@ mod tests {
             plot.add_roi(ManagedRoi::new(Roi::Point { x: 1.0, y: 1.0 }));
             let mode = PlotInteractionMode::RoiCreate(RoiDrawKind::Point);
             let limits = RoiLimits::default().with_validation_mode(RoiValidationMode::Enter);
+            let dialog = crate::widget::detached::Modal::open();
             let mut frame = |events: Vec<egui::Event>| {
                 let raw = egui::RawInput {
                     events,
@@ -6040,6 +6041,7 @@ mod tests {
                     let size = egui::vec2(100.0, 50.0);
                     crate::widget::detached::show_modal_detached(
                         ui.ctx(),
+                        dialog.id(),
                         id,
                         "Dialog",
                         size,

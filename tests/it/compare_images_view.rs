@@ -8,6 +8,7 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
+use rsplot::widget::print_dialog::PrintDialog;
 use rsplot::{Colormap, CompareAlignment, CompareImages, CompareMode, YAxis};
 
 type App = Rc<RefCell<CompareImages>>;
@@ -342,4 +343,36 @@ fn visible_area_changes_nothing() {
         harness.run_steps(3);
         assert_eq!(pinned(&app), None, "{mode:?}");
     }
+}
+
+/// A modal dialog in the same window keeps the mode shortcuts from the widget.
+#[test]
+fn a_modal_dialog_stops_the_mode_shortcuts() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let view = Rc::new(RefCell::new(CompareImages::new(&rs, 0)));
+    let dialog = Rc::new(RefCell::new(PrintDialog::new()));
+    dialog.borrow_mut().open_with(Vec::new(), None);
+    let (v, d) = (view.clone(), dialog.clone());
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(700.0, 600.0))
+        .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
+        .build_ui(move |ui| {
+            d.borrow_mut().show(ui.ctx());
+            v.borrow_mut().show_toolbar(ui);
+        });
+    h.step();
+    h.step();
+    let before = view.borrow().mode();
+    assert_ne!(before, CompareMode::OnlyB);
+    h.key_press(CompareMode::OnlyB.shortcut());
+    h.step();
+    assert_eq!(view.borrow().mode(), before);
+
+    *dialog.borrow_mut() = PrintDialog::new();
+    h.step();
+    h.step();
+    h.key_press(CompareMode::OnlyB.shortcut());
+    h.step();
+    assert_eq!(view.borrow().mode(), CompareMode::OnlyB);
 }

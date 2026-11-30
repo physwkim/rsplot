@@ -16,7 +16,7 @@ use crate::core::plot::{BackendLook, GraphCursor};
 use crate::core::plot::{GraphGrid, TickMode};
 use crate::core::roi::{
     ArcGeometry, HandleKind, ManagedRoi, Roi, RoiHandle, RoiInteractionMode, arc_inner_radius,
-    arc_outer_radius,
+    arc_is_closed, arc_outer_radius,
 };
 use crate::core::shape::{DrawSeq, Line, Shape, ShapeKind, triangulate_simple_polygon};
 use crate::core::ticklayout::{
@@ -1565,6 +1565,42 @@ fn displayed_handles(
     managed_handles
 }
 
+/// The handles of `roi` that silx gives another symbol than their kind's, as
+/// `(index into [displayed_handles], symbol)`: a band's width handles are `"d"`
+/// (`_band_roi.py:188-193`); an arc's weight handle is `"d"`, its three arc
+/// handles `"o"` in PolarMode, and the start and end of a closed arc `"x"`
+/// (`ArcROI._interactiveModeUpdated`, `_arc_roi.py:315-350`). Translation mode
+/// shows `"+"` handles only.
+fn handle_symbols(roi: &Roi, mode: Option<RoiInteractionMode>) -> Vec<(usize, Symbol)> {
+    let geometry = match roi {
+        Roi::Band { .. } => return vec![(2, Symbol::Diamond), (3, Symbol::Diamond)],
+        Roi::Arc(geometry) if mode != Some(RoiInteractionMode::ArcTranslation) => geometry,
+        _ => return Vec::new(),
+    };
+    // ThreePointMode lists its handles start, mid, end, weight; the other
+    // layout is `Roi::handles`: mid, weight, start, end.
+    let [start, mid, end, weight] = if mode == Some(RoiInteractionMode::ArcThreePoint) {
+        [0, 1, 2, 3]
+    } else {
+        [2, 0, 3, 1]
+    };
+    let closed = matches!(geometry, ArcGeometry::Circle { start_angle, end_angle, .. }
+        if arc_is_closed(*start_angle, *end_angle));
+    let mut symbols = vec![(weight, Symbol::Diamond)];
+    if mode == Some(RoiInteractionMode::ArcPolar) {
+        symbols.push((mid, Symbol::Circle));
+    }
+    let ends = if closed {
+        Some(Symbol::Cross)
+    } else {
+        (mode == Some(RoiInteractionMode::ArcPolar)).then_some(Symbol::Circle)
+    };
+    if let Some(symbol) = ends {
+        symbols.extend([(start, symbol), (end, symbol)]);
+    }
+    symbols
+}
+
 /// Resolve a [`ManagedRoi`]'s drawing overrides into a [`RoiAppearance`] (silx
 /// `RegionOfInterest` → draw style): the color falls back to `default_color`
 /// when the ROI has no override; an empty name becomes no label; width / style /
@@ -1640,43 +1676,36 @@ fn arc_outline(
     pts
 }
 
-/// A handle marker other than the kind's default (silx `Marker.setSymbol`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HandleSymbol {
-    /// A filled circle, silx `"o"`.
-    Circle,
-}
-
-/// Draw `handles` in `color`: `+` for translate/center handles, a square for
-/// the others, except those listed in `overrides` as `(index, symbol)`.
+/// Draw the handles of a ROI of colour `color` as silx's handle markers: that
+/// colour at half opacity (`_computeHandleColor`, `_roi_base.py:873-880`), the
+/// default symbol size (`DEFAULT_PLOT_SYMBOL_SIZE`, `_config.py:137`): `"+"` for
+/// translate/center handles and `"s"` for the others (`addHandle`,
+/// `_roi_base.py:735-766`), except those listed in `overrides` as
+/// `(index, symbol)`.
 pub(crate) fn draw_handle_glyphs(
     painter: &Painter,
     t: &Transform,
     handles: &[RoiHandle],
     color: Color32,
-    overrides: &[(usize, HandleSymbol)],
+    overrides: &[(usize, Symbol)],
 ) {
+    let ppp = painter.ctx().pixels_per_point();
+    let color = crate::core::color::with_alpha(color, 128);
     for (index, handle) in handles.iter().enumerate() {
-        let p = overlay_px(painter, t, handle.pos[0], handle.pos[1]);
-        if let Some((_, HandleSymbol::Circle)) = overrides.iter().find(|(i, _)| *i == index) {
-            painter.circle_filled(p, 3.0, color);
-            continue;
-        }
-        match handle.kind {
-            HandleKind::Translate | HandleKind::Center => {
-                // '+' glyph (silx translate handle symbol).
-                let r = 4.0;
-                let stroke = Stroke::new(1.5_f32, color);
-                painter.line_segment([pos2(p.x - r, p.y), pos2(p.x + r, p.y)], stroke);
-                painter.line_segment([pos2(p.x, p.y - r), pos2(p.x, p.y + r)], stroke);
-            }
-            HandleKind::Vertex | HandleKind::Edge => {
-                let h = Rect::from_center_size(p, vec2(6.0, 6.0));
-                painter.rect_filled(h, egui::CornerRadius::ZERO, color);
-            }
-        }
+        let symbol = overrides.iter().find(|(i, _)| *i == index).map_or(
+            match handle.kind {
+                HandleKind::Translate | HandleKind::Center => Symbol::Plus,
+                HandleKind::Vertex | HandleKind::Edge => Symbol::Square,
+            },
+            |&(_, symbol)| symbol,
+        );
+        let p = snap_pos(overlay_px(painter, t, handle.pos[0], handle.pos[1]), ppp);
+        draw_gl_marker_symbol(painter, p, symbol, HANDLE_SYMBOL_SIZE, color);
     }
 }
+
+/// silx `DEFAULT_PLOT_SYMBOL_SIZE`, in points.
+const HANDLE_SYMBOL_SIZE: f32 = 6.0;
 
 /// Draw one ROI honoring `appearance`: the override color recolors the outline,
 /// fill, and handles; a selected ROI uses a thicker border (silx highlight
@@ -1956,7 +1985,7 @@ fn draw_roi_with_handles(
     // A PointROI's own symbol doubles as its handle (silx `PointROI` is a single
     // marker, not a `HandleBasedROI`), so it is not drawn over again.
     if !matches!(roi, Roi::Point { .. }) {
-        draw_handle_glyphs(painter, t, handles, color, &[]);
+        draw_handle_glyphs(painter, t, handles, color, &handle_symbols(roi, mode));
     }
 
     // silx draws the name as the plain-text label of a marker in the ROI colour
@@ -4765,87 +4794,153 @@ mod tests {
         assert!(c.admit(70.0, 80.0));
     }
 
-    /// silx `ArcROI._interactiveModeUpdated`: in translation mode only the mid
-    /// handle (a `+`) and the centre remain; start/end/weight squares are hidden.
+    /// The meshes a marker sprite paints: egui shapes no larger than one.
+    fn sprites(out: &egui::FullOutput) -> Vec<egui::Mesh> {
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::epaint::Shape::Mesh(mesh) => {
+                    let size = mesh.calc_bounds().size();
+                    (size.x <= 12.0 && size.y <= 12.0).then(|| (**mesh).clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Check that drawing `m` paints exactly the silx handle markers
+    /// `expected`, each a data position and its symbol.
+    fn assert_handle_markers(m: &crate::core::roi::ManagedRoi, expected: &[((f64, f64), Symbol)]) {
+        let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+        let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+        let drawn = sprites(&egui::Context::default().run_headless(
+            egui::RawInput::default(),
+            |ui| {
+                draw_rois(
+                    ui.painter(),
+                    &t,
+                    std::slice::from_ref(m),
+                    Color32::RED,
+                    &Style::new(Color32::WHITE, Color32::from_gray(27), None),
+                )
+            },
+        ));
+        let wanted = sprites(&egui::Context::default().run_headless(
+            egui::RawInput::default(),
+            |ui| {
+                for &((x, y), symbol) in expected {
+                    let p = snap_pos(overlay_px(ui.painter(), &t, x, y), 1.0);
+                    let half = Color32::from_rgba_unmultiplied(255, 0, 0, 128);
+                    draw_gl_marker_symbol(ui.painter(), p, symbol, 6.0, half);
+                }
+            },
+        ));
+        assert_eq!(drawn.len(), wanted.len(), "{expected:?}");
+        for (mesh, marker) in wanted.iter().zip(expected) {
+            assert!(drawn.contains(mesh), "no marker {marker:?}");
+        }
+    }
+
+    /// silx `ArcROI._interactiveModeUpdated`: the weight handle is `"d"`, the
+    /// arc handles `"s"` in ThreePointMode and `"o"` in PolarMode, and the
+    /// start and end of a closed arc `"x"`.
     #[test]
-    fn draw_rois_arc_translation_mode_shows_only_the_mid_and_centre_plus_handles() {
+    fn draw_rois_draws_the_silx_arc_symbols_of_each_mode() {
         use crate::core::roi::ManagedRoi;
-        let glyphs = |mode: RoiInteractionMode| {
+        use RoiInteractionMode::{ArcPolar, ArcThreePoint};
+        use Symbol::{Circle, Cross, Diamond, Plus, Square};
+        let arc = |mode, end_angle: f64| {
             let mut m = ManagedRoi::new(Roi::Arc(ArcGeometry::Circle {
                 center: (0.5, 0.5),
                 radius: 0.3,
                 weight: 0.1,
                 start_angle: 0.0,
-                end_angle: std::f64::consts::PI,
+                end_angle,
             }));
             assert!(m.set_interaction_mode(mode));
             m.editable = true;
-            let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
-            let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
-            let ctx = egui::Context::default();
-            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
-                draw_rois(
-                    ui.painter(),
-                    &t,
-                    std::slice::from_ref(&m),
-                    Color32::RED,
-                    &Style::new(Color32::WHITE, Color32::from_gray(27), None),
-                )
-            });
-            let (mut plus, mut squares) = (0, 0);
-            for s in &out.shapes {
-                match &s.shape {
-                    // The outline is a GL line of 1.33 px; the handles are 1.5 px.
-                    egui::epaint::Shape::LineSegment { points, stroke }
-                        if stroke.width == 1.5
-                            && points[0].y == points[1].y
-                            && (points[1].x - points[0].x).abs() == 8.0 =>
-                    {
-                        plus += 1
-                    }
-                    egui::epaint::Shape::Rect(r) if r.rect.size() == vec2(6.0, 6.0) => squares += 1,
-                    _ => {}
-                }
-            }
-            (plus, squares)
+            m
         };
-        assert_eq!(glyphs(RoiInteractionMode::ArcTranslation), (2, 0));
-        let (_, polar_squares) = glyphs(RoiInteractionMode::ArcPolar);
-        assert_eq!(polar_squares, 4, "polar mode keeps its four vertex handles");
+        let half = std::f64::consts::PI;
+        // start, mid, end, weight, centre
+        let open = [(0.8, 0.5), (0.5, 0.8), (0.2, 0.5), (0.5, 0.85), (0.5, 0.5)];
+        // A closed arc: end on start, mid opposite, weight a quarter turn on.
+        let closed = [(0.8, 0.5), (0.2, 0.5), (0.8, 0.5), (0.5, 0.85), (0.5, 0.5)];
+        for (mode, end_angle, at, symbols) in [
+            (ArcThreePoint, half, open, [Square, Square, Square]),
+            (ArcPolar, half, open, [Circle, Circle, Circle]),
+            (ArcThreePoint, 2.0 * half, closed, [Cross, Square, Cross]),
+            (ArcPolar, 2.0 * half, closed, [Cross, Circle, Cross]),
+        ] {
+            let [start, mid, end] = symbols;
+            let symbols = [start, mid, end, Diamond, Plus];
+            let expected: Vec<_> = at.into_iter().zip(symbols).collect();
+            assert_handle_markers(&arc(mode, end_angle), &expected);
+        }
     }
 
+    /// silx `BandROI` draws its two width handles as `"d"`.
     #[test]
-    fn draw_rois_draws_handles_only_for_an_editable_roi() {
+    fn draw_rois_draws_a_bands_width_handles_as_diamonds() {
         use crate::core::roi::ManagedRoi;
-        let squares = |editable: bool| {
-            let mut m = ManagedRoi::new(Roi::Rect {
-                x: (0.2, 0.6),
-                y: (0.2, 0.5),
-            });
-            m.editable = editable;
-            let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
-            let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
-            let ctx = egui::Context::default();
-            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
-                draw_rois(
-                    ui.painter(),
-                    &t,
-                    std::slice::from_ref(&m),
-                    Color32::RED,
-                    &Style::new(Color32::WHITE, Color32::from_gray(27), None),
-                )
-            });
-            out.shapes
-                .iter()
-                .filter(|s| matches!(&s.shape, egui::epaint::Shape::Rect(r) if r.rect.size() == vec2(6.0, 6.0)))
-                .count()
-        };
-        assert_eq!(
-            squares(false),
-            0,
-            "silx draws no handle on a non-editable ROI"
+        let mut m = ManagedRoi::new(Roi::Band {
+            begin: (0.2, 0.5),
+            end: (0.8, 0.5),
+            width: 0.2,
+        });
+        m.editable = true;
+        assert_handle_markers(
+            &m,
+            &[
+                ((0.2, 0.5), Symbol::Square),
+                ((0.8, 0.5), Symbol::Square),
+                ((0.5, 0.6), Symbol::Diamond),
+                ((0.5, 0.4), Symbol::Diamond),
+                ((0.5, 0.5), Symbol::Plus),
+            ],
         );
-        assert!(squares(true) > 0);
+    }
+
+    /// silx `ArcROI._interactiveModeUpdated`: in translation mode only the mid
+    /// handle and the centre remain, both `"+"`.
+    #[test]
+    fn draw_rois_arc_translation_mode_shows_only_the_mid_and_centre_plus_handles() {
+        use crate::core::roi::ManagedRoi;
+        let mut m = ManagedRoi::new(Roi::Arc(ArcGeometry::Circle {
+            center: (0.5, 0.5),
+            radius: 0.3,
+            weight: 0.1,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::PI,
+        }));
+        assert!(m.set_interaction_mode(RoiInteractionMode::ArcTranslation));
+        m.editable = true;
+        let mid = (0.5, 0.8);
+        assert_handle_markers(&m, &[(mid, Symbol::Plus), ((0.5, 0.5), Symbol::Plus)]);
+    }
+
+    /// silx draws no handle on a non-editable ROI, and on an editable
+    /// rectangle `"s"` corners around a `"+"` centre (`items/roi.py:524-528`).
+    #[test]
+    fn draw_rois_draws_the_silx_handle_markers_of_an_editable_roi() {
+        use crate::core::roi::ManagedRoi;
+        let mut m = ManagedRoi::new(Roi::Rect {
+            x: (0.2, 0.6),
+            y: (0.2, 0.5),
+        });
+        m.editable = false;
+        assert_handle_markers(&m, &[]);
+        m.editable = true;
+        assert_handle_markers(
+            &m,
+            &[
+                ((0.2, 0.2), Symbol::Square),
+                ((0.6, 0.2), Symbol::Square),
+                ((0.2, 0.5), Symbol::Square),
+                ((0.6, 0.5), Symbol::Square),
+                ((0.4, 0.35), Symbol::Plus),
+            ],
+        );
     }
 
     #[test]

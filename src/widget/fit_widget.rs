@@ -11,7 +11,7 @@ use crate::core::fitting::{
 use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
 use crate::widget::background_widget::{ANCHOR_MAX, SNIP_WIDTH_RANGE};
-use crate::widget::detached::exec_message_box;
+use crate::widget::detached::{Modal, exec_message_box};
 use crate::widget::form::{self, DoubleValidator, LineEditSpec, committed_line_edit};
 use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
@@ -1041,9 +1041,27 @@ enum ConfigTab {
     Background,
 }
 
+/// An open `QMessageBox`.
+struct MessageBox {
+    title: &'static str,
+    text: String,
+    modal: Modal,
+}
+
+impl MessageBox {
+    fn open(title: &'static str, text: String) -> Self {
+        Self {
+            title,
+            text,
+            modal: Modal::open(),
+        }
+    }
+}
+
 /// An open `FitConfig` dialog: the page shown, the values it opened with
 /// ("Undo changes") and the edits so far.
 struct ConfigDialogState {
+    modal: Modal,
     tab: ConfigTab,
     opened: FitConfigDraft,
     draft: FitConfigDraft,
@@ -1920,7 +1938,7 @@ pub struct FitWidget {
     /// is written only where Estimate and Start Fit run (silx `fitStatus`).
     chisq: Option<f64>,
     /// silx `QMessageBox` raised by Estimate / Start Fit: window title and text.
-    message: Option<(&'static str, String)>,
+    message: Option<MessageBox>,
     /// silx `FitConfig` dialog while open (`Some`); edits a draft until OK.
     config_dialog: Option<ConfigDialogState>,
     /// Per-parameter constraints for the current single-peak model (silx
@@ -2336,7 +2354,8 @@ impl FitWidget {
         match self.run_estimate(true) {
             Ok(()) => self.events.push(FitWidgetEvent::EstimateFinished),
             Err(e) => {
-                self.message = Some(("Estimate Error", format!("Error on estimate: {e}")));
+                let text = format!("Error on estimate: {e}");
+                self.message = Some(MessageBox::open("Estimate Error", text));
                 self.events.push(FitWidgetEvent::EstimateFailed);
             }
         }
@@ -2451,7 +2470,8 @@ impl FitWidget {
         match self.run_fit() {
             Ok(()) => self.events.push(FitWidgetEvent::FitFinished),
             Err(e) => {
-                self.message = Some(("Fit Error", format!("Error on Fit: {e}")));
+                let text = format!("Error on Fit: {e}");
+                self.message = Some(MessageBox::open("Fit Error", text));
                 self.events.push(FitWidgetEvent::FitFailed);
             }
         }
@@ -2596,7 +2616,10 @@ impl FitWidget {
             flags: self.fit_flags,
             background: self.background_config.clone(),
         };
+        // Opening the open dialog again keeps its place in the modal stack.
+        let modal = self.config_dialog.take().map(|open| open.modal);
         self.config_dialog = Some(ConfigDialogState {
+            modal: modal.unwrap_or_else(Modal::open),
             tab,
             opened: current.clone(),
             draft: current,
@@ -2631,7 +2654,7 @@ impl FitWidget {
                 }
             });
         if let Some(window) = window {
-            exec_message_box(ctx, &window.response);
+            exec_message_box(ctx, state.modal.id(), &window.response);
         }
         // The title-bar close button is QDialog's reject.
         if !open {
@@ -2657,38 +2680,37 @@ impl FitWidget {
 
     /// Draw the open message box; OK or the close button dismisses it.
     fn show_message(&mut self, ctx: &egui::Context) {
-        let Some((title, text)) = self.message.clone() else {
+        let Some(message) = &self.message else {
             return;
         };
         let mut open = true;
-        let window = egui::Window::new(title)
+        let mut accepted = false;
+        let window = egui::Window::new(message.title)
             .open(&mut open)
             .collapsible(false)
             .show(ctx, |ui| {
                 crate::widget::palette::qwidget_defaults(ui);
                 let key = escape_rejects(ui) || enter_presses_default(ui);
-                ui.label(text);
+                ui.label(&message.text);
                 // `QMessageBox`: its one button is both default and escape.
-                if ui.button("OK").clicked() || key {
-                    self.message = None;
-                }
+                accepted = ui.button("OK").clicked() || key;
             });
         if let Some(window) = window {
-            exec_message_box(ctx, &window.response);
+            exec_message_box(ctx, message.modal.id(), &window.response);
         }
-        if !open {
+        if !open || accepted {
             self.message = None;
         }
     }
 
     /// The text of the message box left by a failed Estimate or Start Fit.
     pub fn message(&self) -> Option<&str> {
-        self.message.as_ref().map(|(_, text)| text.as_str())
+        self.message.as_ref().map(|message| message.text.as_str())
     }
 
     /// The title of the message box [`Self::message`] is shown in.
     pub fn message_title(&self) -> Option<&'static str> {
-        self.message.as_ref().map(|(title, _)| *title)
+        self.message.as_ref().map(|message| message.title)
     }
 
     /// The strip/snip parameter dialog.
@@ -5540,7 +5562,7 @@ mod tests {
     fn escape_rejects_the_config_dialog_and_the_message_box() {
         let mut fit = gaussian_fit_widget();
         fit.open_config_dialog(ConfigTab::Constraints);
-        fit.message = Some(("Fit Error", "Error on Fit: x".to_owned()));
+        fit.message = Some(MessageBox::open("Fit Error", "Error on Fit: x".to_owned()));
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(900.0, 700.0))
             .build_ui_state(|ui, w: &mut FitWidget| w.ui(ui), fit);
@@ -5565,7 +5587,7 @@ mod tests {
         for message in [false, true] {
             let mut fit = gaussian_fit_widget();
             if message {
-                fit.message = Some(("Fit Error", "Error on Fit: x".to_owned()));
+                fit.message = Some(MessageBox::open("Fit Error", "Error on Fit: x".to_owned()));
             } else {
                 fit.open_config_dialog(ConfigTab::Constraints);
             }
@@ -5629,6 +5651,43 @@ mod tests {
         }
     }
 
+    /// `QDialog::exec` puts a dialog on the modal stack as it opens: of two
+    /// opened before a pass the second is on top, and the first pass of a new
+    /// one already keeps the keys from the dialog under it.
+    #[test]
+    fn a_dialog_is_on_top_of_the_modal_stack_from_its_opening() {
+        let open = |fit: &mut FitWidget, background: bool| {
+            if background {
+                fit.open_background_dialog();
+            } else {
+                fit.open_config_dialog(ConfigTab::Constraints);
+            }
+        };
+        for same_pass in [true, false] {
+            for background_on_top in [false, true] {
+                let mut h = egui_kittest::Harness::builder()
+                    .with_size(egui::vec2(900.0, 700.0))
+                    .build_ui_state(|ui, w: &mut FitWidget| w.ui(ui), gaussian_fit_widget());
+                open(h.state_mut(), !background_on_top);
+                if !same_pass {
+                    h.run();
+                }
+                open(h.state_mut(), background_on_top);
+                if same_pass {
+                    h.run();
+                }
+                h.key_press(egui::Key::Escape);
+                h.run();
+                let fit = h.state();
+                let open = (fit.background_dialog_is_open(), fit.config_dialog_is_open());
+                let under = (!background_on_top, background_on_top);
+                // The new dialog's first pass hands its keys to nobody.
+                let expected = if same_pass { under } else { (true, true) };
+                assert_eq!(open, expected, "same pass {same_pass}, {background_on_top}");
+            }
+        }
+    }
+
     /// Enter presses a `QMessageBox`'s only button; silx's `FitConfig` ignores
     /// it (FitConfig.py:146-153).
     #[test]
@@ -5636,7 +5695,7 @@ mod tests {
         for message in [false, true] {
             let mut fit = gaussian_fit_widget();
             if message {
-                fit.message = Some(("Fit Error", "Error on Fit: x".to_owned()));
+                fit.message = Some(MessageBox::open("Fit Error", "Error on Fit: x".to_owned()));
             } else {
                 fit.open_config_dialog(ConfigTab::Constraints);
             }
@@ -5659,7 +5718,7 @@ mod tests {
         for message in [false, true] {
             let mut fit = gaussian_fit_widget();
             if message {
-                fit.message = Some(("Fit Error", "Error on Fit: x".to_owned()));
+                fit.message = Some(MessageBox::open("Fit Error", "Error on Fit: x".to_owned()));
             } else {
                 fit.open_config_dialog(ConfigTab::Constraints);
             }
@@ -6282,7 +6341,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut widget = new_fit(1);
         widget.set_open(true);
-        widget.message = Some(("Estimate Error", "boom".to_owned()));
+        widget.message = Some(MessageBox::open("Estimate Error", "boom".to_owned()));
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(700.0, 600.0))
             .build_ui_state(|ui, w: &mut FitWidget| w.show(ui.ctx()), widget);

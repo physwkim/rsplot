@@ -12,7 +12,7 @@ use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_set
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::widget::profile_manager::{ManagedGeometry, ManagedKind, ProfileRoiKind};
-use rsplot::{Plot2D, ProfileMode};
+use rsplot::{Colormap, ColormapName, Plot2D, ProfileMode, ScatterView};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -169,4 +169,80 @@ fn the_profile_editor_centres_its_widgets_on_whole_pixels() {
         (-2.0, 3.0),
         "{label:?} {method:?}"
     );
+}
+
+/// silx `setEditorData` (tools/profile/editors.py:100-102): the editor shows a
+/// width over its spin box's range limited, and leaves it set.
+#[test]
+fn the_width_editor_keeps_a_width_over_its_range() {
+    let rs = render_state();
+    let p = Rc::new(RefCell::new(Plot2D::new(&rs, 0)));
+    let pc = p.clone();
+    let mut h = builder()
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            pc.borrow_mut().show_with_toolbar(ui);
+        });
+    p.borrow_mut()
+        .try_add_default_image(4, 4, &[0.0; 16])
+        .unwrap();
+    p.borrow_mut().set_profile_mode(ProfileMode::Line);
+    let id = p.borrow_mut().profile_manager_mut().add_interactive_roi(
+        ManagedKind::Roi(ProfileRoiKind::ImageLine),
+        ManagedGeometry::Segment {
+            start: (0.0, 0.0),
+            end: (3.0, 3.0),
+        },
+    );
+    p.borrow_mut()
+        .profile_manager_mut()
+        .set_line_width(id, 5000);
+    h.run();
+    h.get_by_label("Increase value").click();
+    h.run();
+    let width = p
+        .borrow()
+        .profile_manager()
+        .params(id)
+        .map(|p| p.line_width);
+    assert_eq!(width, Some(5000));
+}
+
+/// The same for the sample count (editors.py:140-142).
+#[test]
+fn the_samples_editor_keeps_a_count_over_its_range() {
+    let rs = render_state();
+    let s = Rc::new(RefCell::new(ScatterView::new(&rs, 10)));
+    s.borrow_mut()
+        .set_data(
+            &[0.0, 1.0, 0.0],
+            &[0.0, 0.0, 1.0],
+            &[0.0, 1.0, 2.0],
+            Colormap::new(ColormapName::Gray, 0.0, 2.0),
+        )
+        .unwrap();
+    let sc = s.clone();
+    let mut h = builder()
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            sc.borrow_mut().show_toolbar(ui);
+            sc.borrow_mut().show(ui);
+        });
+    let id = s.borrow_mut().profile_manager_mut().add_interactive_roi(
+        ManagedKind::Roi(ProfileRoiKind::ScatterLine),
+        ManagedGeometry::Segment {
+            start: (0.0, 0.0),
+            end: (1.0, 1.0),
+        },
+    );
+    s.borrow_mut()
+        .profile_manager_mut()
+        .set_n_points(id, 20_000)
+        .unwrap();
+    // The toolbar shows the state of the frame before.
+    h.step();
+    h.step();
+    assert!(h.query_by_label("Samples:").is_some());
+    let samples = s.borrow().profile_manager().params(id).map(|p| p.n_points);
+    assert_eq!(samples, Some(20_000));
 }

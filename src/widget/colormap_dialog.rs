@@ -5,6 +5,7 @@ use crate::core::marker::{Marker, MarkerConstraint, MarkerFilter};
 use crate::core::plot::{BackendLook, DataMargins, DataRange, Plot};
 use crate::core::transform::{Scale, Transform};
 use crate::core::triangles::Triangles;
+use crate::widget::detached::blocked_by_modal;
 use crate::widget::fusion_slider::FusionSlider;
 use crate::widget::high_level::{ImageGeometry, Plot2D};
 use crate::widget::icons;
@@ -942,6 +943,7 @@ impl ColormapDialog {
         }
         // A native viewport only gets its own keys.
         !popup
+            && !blocked_by_modal(ui)
             && (!embedded || self.modal || self.active)
             && ui.input(|i| i.key_pressed(egui::Key::Escape))
     }
@@ -3592,6 +3594,44 @@ mod tests {
             assert!(!dialog.borrow().open, "modal {modal}");
             assert!(cmap.borrow().vmin_auto, "modal {modal}");
         }
+    }
+
+    #[test]
+    fn a_modal_dialog_keeps_escape_from_the_embedded_dialog() {
+        let modal = std::rc::Rc::new(std::cell::Cell::new(true));
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        dialog.borrow_mut().open = true;
+        let (d, m) = (dialog.clone(), modal.clone());
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 700.0))
+            .build_ui(move |ui| {
+                ui.allocate_space(ui.available_size());
+                let mut cmap = Colormap::autoscale(ColormapName::Gray);
+                d.borrow_mut()
+                    .show_colormap(ui.ctx(), &mut cmap, &ColormapSource::default());
+                if m.get() {
+                    let id = egui::Id::new("modal");
+                    let size = egui::vec2(100.0, 80.0);
+                    crate::widget::detached::show_modal_detached(
+                        ui.ctx(),
+                        id,
+                        "Modal",
+                        size,
+                        None,
+                        |_| {},
+                    );
+                }
+            });
+        h.run();
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(dialog.borrow().open);
+
+        modal.set(false);
+        h.run();
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(!dialog.borrow().open);
     }
 
     #[test]
