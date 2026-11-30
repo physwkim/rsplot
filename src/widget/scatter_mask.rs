@@ -2096,12 +2096,14 @@ mod tests {
         h.run();
         assert_eq!(m.borrow().message, None);
 
-        m.borrow_mut().save_mask_file(dir.join("x.npy"));
+        let npy = dir.join("x.npy");
+        m.borrow_mut().save_mask_file(npy.clone());
         h.run();
         h.get_by_label("Saving mask file");
-        h.get_by_label(
-            "Cannot save file /nonexistent_dir_rsplot/x.npy\nMask file can't be written",
-        );
+        h.get_by_label(&format!(
+            "Cannot save file {}\nMask file can't be written",
+            npy.display()
+        ));
         h.get_by_label("OK").click();
         h.run();
         assert_eq!(m.borrow().message, None);

@@ -4111,19 +4111,27 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 2)));
         let dir = std::path::Path::new("/nonexistent_dir_rsplot");
-        w.borrow_mut().save_mask_file(dir.join("x.edf"));
+        let edf = dir.join("x.edf");
+        let err = std::fs::File::create(&edf).unwrap_err();
+        w.borrow_mut().save_mask_file(edf.clone());
         let mut h = toolbar_harness(&w);
         h.get_by_label("Saving mask file");
-        h.get_by_label("Cannot save file /nonexistent_dir_rsplot/x.edf\nNo such file or directory");
+        h.get_by_label(&format!(
+            "Cannot save file {}\n{}",
+            edf.display(),
+            strerror(&err)
+        ));
         h.get_by_label("Close window").click();
         h.run();
         assert_eq!(w.borrow().message, None);
 
-        w.borrow_mut().save_mask_file(dir.join("x.npy"));
+        let npy = dir.join("x.npy");
+        w.borrow_mut().save_mask_file(npy.clone());
         h.run();
-        h.get_by_label(
-            "Cannot save file /nonexistent_dir_rsplot/x.npy\nMask file can't be written",
-        );
+        h.get_by_label(&format!(
+            "Cannot save file {}\nMask file can't be written",
+            npy.display()
+        ));
     }
 
     /// silx `_saveMask` removes an existing file before saving
