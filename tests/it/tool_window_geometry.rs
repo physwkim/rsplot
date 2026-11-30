@@ -8,6 +8,7 @@ use std::rc::Rc;
 use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::{self, Color32};
 use rsplot::egui_wgpu::{RenderState, RendererOptions};
+use rsplot::widget::items_selection_dialog::ItemsSelectionDialog;
 use rsplot::{ImageView, Plot1D, Plot2D};
 
 const LEFT: egui::Rect = egui::Rect {
@@ -143,7 +144,7 @@ fn a_reopened_fit_picker_does_not_keep_its_geometry() {
             .iter()
             .find(|(t, ..)| t == "Select item to be fitted")
             .map(|&(_, position, size)| (position, size));
-        assert_eq!(picker, Some((None, Some(egui::vec2(320.0, 260.0)))));
+        assert_eq!(picker, Some((None, Some(ItemsSelectionDialog::SIZE_HINT))));
         plot.cancel_fit_picker();
         plot.set_fit_open(false);
         pass(&ctx, Default::default(), |ui| {
