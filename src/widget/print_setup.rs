@@ -563,6 +563,20 @@ fn output_path(text: &str, home: &Path) -> PathBuf {
     home.join(text)
 }
 
+/// The folder and file name the "..." file dialog starts with. Qt gives
+/// `getSaveFileName` the name as typed (qprintdialog_unix.cpp:1219), which
+/// looks a relative one up from the current directory, and stays there for a
+/// folder that does not exist.
+fn browse_start(text: &str, cwd: &Path) -> (PathBuf, Option<String>) {
+    let path = cwd.join(text);
+    if path.is_dir() {
+        return (path, None);
+    }
+    let dir = path.parent().filter(|dir| dir.is_dir()).unwrap_or(cwd);
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+    (dir.to_path_buf(), name)
+}
+
 /// What `checkFields` (qprintdialog_unix.cpp:1231-1262) says about the output
 /// file before "Print" is accepted.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -879,13 +893,13 @@ impl PrintSetup {
 
     /// The "..." button's "Print To File ..." file dialog.
     fn browse(&mut self) {
-        let current = home_dir().join(&self.output);
-        let mut dialog = rfd::FileDialog::new().set_title("Print To File ...");
-        if let Some(dir) = current.parent() {
-            dialog = dialog.set_directory(dir);
-        }
-        if let Some(name) = current.file_name() {
-            dialog = dialog.set_file_name(name.to_string_lossy());
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let (dir, name) = browse_start(&self.output, &cwd);
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Print To File ...")
+            .set_directory(dir);
+        if let Some(name) = name {
+            dialog = dialog.set_file_name(name);
         }
         if let Some(path) = dialog.save_file() {
             self.output = path.display().to_string();
@@ -1087,6 +1101,23 @@ mod tests {
 
     /// `checkFields`' `QFile` looks a relative name up from the current
     /// directory, here the crate's root.
+    #[test]
+    fn the_file_dialog_starts_where_the_name_points_from_the_current_directory() {
+        let cwd = std::env::current_dir().unwrap();
+        let start = |text: &str| browse_start(text, &cwd);
+        assert_eq!(start("page.pdf"), (cwd.clone(), Some("page.pdf".into())));
+        assert_eq!(
+            start("src/page.pdf"),
+            (cwd.join("src"), Some("page.pdf".into()))
+        );
+        assert_eq!(start("src"), (cwd.join("src"), None));
+        assert_eq!(start(""), (cwd.clone(), None));
+        assert_eq!(
+            start("nowhere/page.pdf"),
+            (cwd.clone(), Some("page.pdf".into()))
+        );
+    }
+
     #[test]
     fn a_relative_output_is_checked_against_the_current_directory() {
         use egui_kittest::kittest::Queryable;
