@@ -12563,6 +12563,7 @@ impl Plot1D {
         let mut dialog = ItemsSelectionDialog::new(rows);
         dialog.set_selection_mode(SelectionMode::Single);
         dialog.set_available_kinds(&kinds);
+        dialog.select_all_kinds();
         self.fit_picker = Some(FitPicker {
             dialog,
             handles,
@@ -13098,16 +13099,14 @@ impl Plot1D {
             picker.modal.id(),
             id,
             "Select item to be fitted",
-            egui::vec2(320.0, 260.0),
+            crate::widget::items_selection_dialog::ItemsSelectionDialog::SIZE_HINT,
             None,
             |ui| {
                 cancel |= escape_rejects(ui);
                 ok |= enter_presses_default(ui);
-                picker.dialog.ui(ui);
-                ui.horizontal(|ui| {
-                    ok |= ui.button("OK").clicked();
-                    cancel |= ui.button("Cancel").clicked();
-                });
+                let b = picker.dialog.show(ui);
+                ok |= b.ok;
+                cancel |= b.cancel;
             },
         );
         if ok {
