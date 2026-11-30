@@ -521,8 +521,7 @@ pub enum DrawParams {
     },
     /// Line segment between two endpoints (silx `SelectLine`).
     Line { start: (f64, f64), end: (f64, f64) },
-    /// Horizontal line at data `y` (silx `SelectHLine` captures the row; the
-    /// widget extends it across the plot bounds for display).
+    /// Horizontal line at data `y` (silx `SelectHLine`).
     HLine { y: f64 },
     /// Vertical line at data `x` (silx `SelectVLine`).
     VLine { x: f64 },
@@ -579,12 +578,15 @@ const ELLIPSE_PREVIEW_POINTS: usize = 27;
 enum Phase {
     /// No active draw.
     Idle,
-    /// A two-point draw in progress: `start` captured. `selecting` is silx's
-    /// `Select` state (reached by a move or by the first release); only a
+    /// A two-point draw in progress: `start` captured. `current` is `Some` in
+    /// silx's `Select` state (reached by a move or by the first release); only a
     /// release there finishes the shape, so two clicks also draw it.
-    TwoPoint { start: DrawInput, selecting: bool },
+    TwoPoint {
+        start: DrawInput,
+        current: Option<DrawInput>,
+    },
     /// A one-point draw in progress (hline/vline): tracking the current point.
-    OnePoint,
+    OnePoint { current: DrawInput },
     /// A polygon in progress: `first` is the anchor (for the close test) and
     /// `points` is the committed vertex ring whose last entry tracks the cursor.
     /// Vertices are data-space; the close / near-previous tests project them
@@ -592,6 +594,9 @@ enum Phase {
     Polygon {
         first: (f64, f64),
         points: Vec<(f64, f64)>,
+        /// Whether the ring is drawn: a refused validation clears it until the
+        /// next move or release.
+        shown: bool,
     },
     /// A freehand draw in progress: accumulated data-space vertices, and
     /// whether the drag has begun (silx `ClickOrDrag` `beginDrag` was sent).
@@ -666,12 +671,16 @@ impl DrawState {
     }
 
     /// The current preview vertices (data space) for overlay drawing, or `None`
-    /// when idle. Mirrors the rubber-band silx keeps via `setSelectionArea`.
+    /// while there is no rubber band: idle, or a two-point draw that has seen
+    /// only its press. Mirrors the area silx keeps via `setSelectionArea`.
     pub fn preview(&self) -> Option<Vec<(f64, f64)>> {
         match &self.phase {
             Phase::Idle => None,
-            Phase::TwoPoint { .. } | Phase::OnePoint => None,
-            Phase::Polygon { points, .. } => Some(points.clone()),
+            Phase::TwoPoint { start, current } => {
+                current.map(|cur| self.two_point_preview(start.data, cur.data))
+            }
+            Phase::OnePoint { current } => Some(self.one_point_preview(*current)),
+            Phase::Polygon { points, shown, .. } => shown.then(|| points.clone()),
             Phase::FreeHand { points, .. } => Some(points.clone()),
         }
     }
@@ -687,13 +696,13 @@ impl DrawState {
                 if matches!(self.phase, Phase::Idle) {
                     self.phase = Phase::TwoPoint {
                         start: input,
-                        selecting: false,
+                        current: None,
                     };
                 }
                 None
             }
             DrawMode::HLine | DrawMode::VLine => {
-                self.phase = Phase::OnePoint;
+                self.phase = Phase::OnePoint { current: input };
                 Some(self.one_point_progress(input))
             }
             DrawMode::Polygon => {
@@ -703,6 +712,7 @@ impl DrawState {
                     self.phase = Phase::Polygon {
                         first: input.data,
                         points: vec![input.data, input.data],
+                        shown: true,
                     };
                 }
                 None
@@ -738,19 +748,28 @@ impl DrawState {
         self.preceding.clear();
         match self.mode {
             DrawMode::Rectangle | DrawMode::Ellipse | DrawMode::Line => match &mut self.phase {
-                Phase::TwoPoint { start, selecting } => {
-                    *selecting = true;
+                Phase::TwoPoint { start, current } => {
+                    *current = Some(input);
                     let start = *start;
                     Some(self.two_point_progress(start, input))
                 }
                 _ => None,
             },
-            DrawMode::HLine | DrawMode::VLine => match self.phase {
-                Phase::OnePoint => Some(self.one_point_progress(input)),
+            DrawMode::HLine | DrawMode::VLine => match &mut self.phase {
+                Phase::OnePoint { current } => {
+                    *current = input;
+                    Some(self.one_point_progress(input))
+                }
                 _ => None,
             },
             DrawMode::Polygon => {
-                if let Phase::Polygon { first, points } = &mut self.phase {
+                if let Phase::Polygon {
+                    first,
+                    points,
+                    shown,
+                } = &mut self.phase
+                {
+                    *shown = true;
                     // Snap the tracked last vertex to the first point when the
                     // cursor is within the close threshold (silx onMove,
                     // PlotInteraction.py:593-604).
@@ -825,9 +844,9 @@ impl DrawState {
         self.preceding.clear();
         match self.mode {
             DrawMode::Rectangle | DrawMode::Ellipse | DrawMode::Line => match &mut self.phase {
-                Phase::TwoPoint { start, selecting } if !*selecting => {
+                Phase::TwoPoint { start, current } if current.is_none() => {
                     // silx Start.onRelease -> Select.enterState -> select().
-                    *selecting = true;
+                    *current = Some(input);
                     let start = *start;
                     Some(self.two_point_progress(start, input))
                 }
@@ -839,7 +858,7 @@ impl DrawState {
                 _ => None,
             },
             DrawMode::HLine | DrawMode::VLine => {
-                if matches!(self.phase, Phase::OnePoint) {
+                if matches!(self.phase, Phase::OnePoint { .. }) {
                     self.phase = Phase::Idle;
                     Some(self.one_point_finished(input))
                 } else {
@@ -887,14 +906,19 @@ impl DrawState {
     /// `ClosePolygonInteractionAction`. Returns the `Finished` event when a real
     /// polygon is in progress (the seeded pair plus at least one appended
     /// vertex, the same `len > 2` gate as the snap-close path), leaving the state
-    /// idle; returns `None` and leaves the state untouched otherwise (not in
-    /// polygon mode, idle, or too few vertices to close).
+    /// idle. With too few vertices to close it returns `None` and clears the
+    /// preview, the polygon staying in progress (silx `cancel`); outside a
+    /// polygon in progress it does nothing.
     pub fn validate(&mut self) -> Option<DrawEvent> {
         if self.mode != DrawMode::Polygon {
             return None;
         }
-        match &self.phase {
+        match &mut self.phase {
             Phase::Polygon { points, .. } if points.len() > 2 => Some(self.close_polygon()),
+            Phase::Polygon { shown, .. } => {
+                *shown = false;
+                None
+            }
             _ => None,
         }
     }
@@ -973,11 +997,22 @@ impl DrawState {
     fn one_point_progress(&self, input: DrawInput) -> DrawEvent {
         DrawEvent::InProgress {
             mode: self.mode,
-            // The pure machine has no plot bounds; the preview point is just the
-            // captured coordinate. The widget extends it across the data area.
-            points: vec![input.data],
+            points: self.one_point_preview(input),
             shape: vec![input.data],
         }
+    }
+
+    /// silx `SelectHLine._hLine` / `SelectVLine._vLine`: the line through the
+    /// pointer, from one edge of the data area to the other.
+    fn one_point_preview(&self, input: DrawInput) -> Vec<(f64, f64)> {
+        let area = input.view.area;
+        let (x, y) = input.pixel;
+        let ends = match self.mode {
+            DrawMode::HLine => [Pos2::new(area.left(), y), Pos2::new(area.right(), y)],
+            DrawMode::VLine => [Pos2::new(x, area.top()), Pos2::new(x, area.bottom())],
+            _ => unreachable!("one_point_preview only for hline/vline"),
+        };
+        ends.map(|p| input.view.pixel_to_data(p)).to_vec()
     }
 
     fn one_point_finished(&self, input: DrawInput) -> DrawEvent {
@@ -1005,7 +1040,7 @@ impl DrawState {
     }
 
     fn polygon_on_release(&mut self, input: DrawInput) -> Option<DrawEvent> {
-        let Phase::Polygon { first, points } = &mut self.phase else {
+        let Phase::Polygon { first, points, .. } = &mut self.phase else {
             return None;
         };
         // Close when there is a real polygon (silx requires len > 2, i.e. the
@@ -1022,9 +1057,10 @@ impl DrawState {
         // last vertex (silx PlotInteraction.py:581-588).
         // silx notifies (updateSelectionArea) before it touches the points.
         let progress = self.polygon_progress();
-        let Phase::Polygon { points, .. } = &mut self.phase else {
+        let Phase::Polygon { points, shown, .. } = &mut self.phase else {
             unreachable!("checked above")
         };
+        *shown = true;
         let prev = points
             .get(points.len().wrapping_sub(2))
             .map(|&p| input.pixel_of(p));
@@ -2071,6 +2107,7 @@ pub fn roi_apply_edge_drag(
         _ => to,
     };
     managed.hold_center();
+    managed.hold_end_symbols();
     if arc_is_three_point(managed) {
         match edge {
             RoiEdge::Vertex(ARC_THREE_POINT_WEIGHT) => {
@@ -2082,12 +2119,7 @@ pub fn roi_apply_edge_drag(
                     let (start, mid, end) = points;
                     // The dragged handle stays at the pointer, the others where
                     // the drag found them, except when `withRadius` moves all.
-                    let resizes = point == ArcControlPoint::Mid
-                        && matches!(
-                            managed.roi,
-                            Roi::Arc(ArcGeometry::Circle { start_angle, end_angle, .. })
-                                if arc_is_closed(start_angle, end_angle)
-                        );
+                    let resizes = point == ArcControlPoint::Mid && managed.roi.is_closed_arc();
                     let mut held = [start, mid, end];
                     if let Some(dragged) = held.get_mut(i) {
                         *dragged = to;
@@ -3369,6 +3401,23 @@ mod tests {
         r.on_press(di((0.0, 0.0), (0.0, 0.0)));
         assert!(r.validate().is_none());
         assert!(r.is_active());
+    }
+
+    #[test]
+    fn validate_without_a_real_polygon_clears_the_preview_until_the_next_event() {
+        // silx `SelectPolygon.validate` -> `cancel` -> `clearItems`; the state
+        // keeps its points, which the next move draws again.
+        let mut s = DrawState::new(DrawMode::Polygon);
+        s.on_press(di((0.0, 0.0), (0.0, 0.0)));
+        assert!(s.validate().is_none());
+        assert!(s.is_active());
+        assert!(s.preview().is_none());
+        s.on_move(di((10.0, 0.0), (100.0, 0.0)));
+        assert_eq!(s.preview(), Some(vec![(0.0, 0.0), (10.0, 0.0)]));
+        // A release redraws it too.
+        assert!(s.validate().is_none());
+        s.on_release(di((10.0, 0.0), (100.0, 0.0)));
+        assert_eq!(s.preview().map(|p| p.len()), Some(3));
     }
 
     #[test]

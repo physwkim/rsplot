@@ -103,13 +103,15 @@ fn exceeding_the_maximum_removes_the_oldest_through_the_event_path() {
     let limits = max(1).with_validation_mode(RoiValidationMode::None);
     let (ctx, mut plot, mut t) = setup(limits);
     draw(&ctx, &mut plot, &mut t, 2.0);
+    let oldest = plot.rois()[0].roi.clone();
     plot.drain_events();
     draw(&ctx, &mut plot, &mut t, 10.0);
     let events = plot.drain_events();
     assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, PlotEvent::RoiAboutToBeRemoved { index: 0 })),
+        events.iter().any(
+            |e| matches!(e, PlotEvent::RoiAboutToBeRemoved { index: 0, roi }
+                if roi.roi == oldest)
+        ),
         "{events:?}"
     );
     assert_eq!(plot.rois().len(), 1);

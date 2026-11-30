@@ -56,9 +56,22 @@ fn marker_moved_carries_the_cursor_of_a_drag_and_none_for_a_programmatic_move() 
         .into_iter()
         .filter(|e| matches!(e, PlotEvent::MarkerMoved { .. }))
         .collect();
-    let [PlotEvent::MarkerMoved { cursor, pixel, .. }] = moved.as_slice() else {
+    // silx `ItemsInteraction.beginDrag` reports `markerMoving` at the press
+    // before the first drag step does.
+    let [
+        PlotEvent::MarkerMoved {
+            cursor: first,
+            pixel: pressed,
+            ..
+        },
+        PlotEvent::MarkerMoved { cursor, pixel, .. },
+    ] = moved.as_slice()
+    else {
         panic!("{moved:?}");
     };
+    let (x, y) = first.expect("press data");
+    assert!((x - 5.0).abs() < 0.05 && (y - 5.0).abs() < 0.05, "{x} {y}");
+    assert_eq!(*pressed, Some((from.x, from.y)));
     let (x, y) = cursor.expect("cursor data");
     assert!((x - 7.0).abs() < 0.05 && (y - 6.0).abs() < 0.05, "{x} {y}");
     assert_eq!(*pixel, Some((to.x, to.y)));
