@@ -19,7 +19,7 @@ use egui_kittest::Harness;
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{PlotWidget, SnappingMode};
+use rsplot::{ItemHandle, PickResult, PlotWidget, SnappingMode};
 
 /// A `PlotWidget` populated by `build`, rendered twice through the kittest+wgpu
 /// harness so the display transform is cached (snapping projects data→pixel
@@ -163,18 +163,77 @@ fn scatter_points_snap_under_scatter_mode_only() {
     );
 }
 
+/// A histogram of `counts` over bins of width 2 from 0, filled or not.
+fn add_bars(plot: &mut PlotWidget, counts: &[f64], fill: bool) -> ItemHandle {
+    let edges: Vec<f64> = (0..=counts.len()).map(|i| 2.0 * i as f64).collect();
+    let handle = plot
+        .add_histogram(&edges, counts, egui::Color32::from_rgb(0, 180, 90))
+        .expect("N + 1 edges for N counts");
+    assert!(plot.set_curve_fill(handle, fill));
+    handle
+}
+
+/// The bins `handle` picks at the data point `at`, with the snap there: the
+/// item pick and PositionInfo share one rule.
+fn bins_at(plot: &PlotWidget, handle: ItemHandle, at: [f64; 2]) -> (Vec<usize>, Option<usize>) {
+    let p = plot
+        .data_to_pixel(at[0], at[1], rsplot::YAxis::Left)
+        .expect("cached transform");
+    let picked = match plot.pick_item(p, handle) {
+        Some(PickResult::CurvePoints { indices, x, y }) => {
+            for (k, &i) in indices.iter().enumerate() {
+                assert_eq!(x[k], 2.0 * i as f64 + 1.0, "bin centre");
+                assert_eq!(y[k], [2.0, 6.0, 4.0, 8.0, 9.0][i], "bin count");
+            }
+            indices
+        }
+        None => Vec::new(),
+        other => panic!("unexpected pick {other:?}"),
+    };
+    assert_eq!(
+        plot.pick_items(p.x, p.y).len(),
+        usize::from(!picked.is_empty())
+    );
+    let snap = plot.snap_cursor(at, SnappingMode::CURVE).map(|s| s.index);
+    (picked, snap)
+}
+
+/// silx `Histogram.pick` (items/histogram.py:346-354), filled: the bar area.
+#[test]
+fn a_filled_histogram_picks_by_bar_area() {
+    let mut handle = None;
+    let (plot, _harness) = plot_rendered(|plot| {
+        handle = Some(add_bars(plot, &[2.0, 6.0, 4.0, 8.0, 9.0], true));
+    });
+    let (plot, handle) = (plot.borrow(), handle.unwrap());
+    // Mid-bar in [8, 10), far below its top.
+    assert_eq!(bins_at(&plot, handle, [9.0, 2.0]), (vec![4], Some(4)));
+    // Above the bar [4, 6) of count 4.
+    assert_eq!(bins_at(&plot, handle, [5.0, 7.0]), (vec![], None));
+}
+
+/// silx `Histogram.pick`, unfilled: the step line's pick, indices // 2.
+#[test]
+fn an_unfilled_histogram_picks_by_its_line() {
+    let mut handle = None;
+    let (plot, _harness) = plot_rendered(|plot| {
+        handle = Some(add_bars(plot, &[2.0, 6.0, 4.0, 8.0, 9.0], false));
+    });
+    let (plot, handle) = (plot.borrow(), handle.unwrap());
+    assert_eq!(bins_at(&plot, handle, [9.0, 2.0]), (vec![], None));
+    // On the top of bin 2, between its two step vertices.
+    assert_eq!(bins_at(&plot, handle, [5.0, 4.0]), (vec![2], Some(2)));
+    // On the riser between bins 2 and 3.
+    assert_eq!(bins_at(&plot, handle, [6.0, 6.0]), (vec![2], Some(2)));
+}
+
 #[test]
 fn histogram_snaps_to_bin_centre_and_count() {
     // silx snaps a histogram pick to the bin centre `0.5 * (edges[i] +
     // edges[i+1])` and the bin's count value (PositionInfo.py:246-258) — not
     // to a rendered step-polyline vertex.
     let (plot, _harness) = plot_rendered(|plot| {
-        plot.add_histogram(
-            &[0.0, 2.0, 4.0, 6.0, 8.0, 10.0],
-            &[1.0, 3.0, 5.0, 7.0, 9.0],
-            egui::Color32::from_rgb(0, 180, 90),
-        )
-        .expect("N + 1 edges for N counts");
+        add_bars(plot, &[1.0, 3.0, 5.0, 7.0, 9.0], true);
     });
     let plot = plot.borrow();
 
@@ -197,12 +256,7 @@ fn filled_bar_interior_snaps_far_from_the_apex() {
     // snaps in silx (area pick, items/histogram.py:245-291) even though the
     // bin apex is hundreds of pixels away.
     let (plot, _harness) = plot_rendered(|plot| {
-        plot.add_histogram(
-            &[0.0, 2.0, 4.0, 6.0, 8.0, 10.0],
-            &[2.0, 6.0, 4.0, 8.0, 9.0],
-            egui::Color32::from_rgb(0, 180, 90),
-        )
-        .expect("N + 1 edges for N counts");
+        add_bars(plot, &[2.0, 6.0, 4.0, 8.0, 9.0], true);
     });
     let plot = plot.borrow();
 
@@ -228,12 +282,7 @@ fn picked_histogram_outranks_a_nearer_curve_vertex() {
         let xs: Vec<f64> = (0..=10).map(|i| i as f64).collect();
         let ys = xs.clone();
         plot.add_curve(&xs, &ys, egui::Color32::from_rgb(0, 120, 255));
-        plot.add_histogram(
-            &[0.0, 2.0, 4.0, 6.0, 8.0, 10.0],
-            &[2.0, 6.0, 4.0, 8.0, 9.0],
-            egui::Color32::from_rgb(0, 180, 90),
-        )
-        .expect("N + 1 edges for N counts");
+        add_bars(plot, &[2.0, 6.0, 4.0, 8.0, 9.0], true);
     });
     let plot = plot.borrow();
 

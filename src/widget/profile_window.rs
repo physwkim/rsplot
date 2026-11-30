@@ -833,6 +833,7 @@ impl ProfileWindow {
             if !options_shown {
                 return;
             }
+            crate::widget::palette::qwidget_defaults(ui);
             ui.horizontal(|ui| {
                 ui.label("Width:");
                 ui.add(

@@ -223,7 +223,8 @@ split slider, mirroring silx `CompareImages.py`:
 
 ```rust
 let mut cmp = CompareImages::new(render_state, 0);
-cmp.set_images(width, height, &data_a, &data_b, Colormap::viridis(0.0, 1.0))?;
+cmp.set_images((width, height), &data_a, (width, height), &data_b)?;
+*cmp.colormap_mut() = Colormap::viridis(0.0, 1.0);
 // frame loop
 cmp.show_toolbar(ui);  // A / B / ½ / A-B buttons + split slider
 cmp.show(ui);

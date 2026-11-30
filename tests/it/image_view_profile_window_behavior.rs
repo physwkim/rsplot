@@ -106,7 +106,7 @@ fn embedded_shows_horizontal_profiles_in_the_side_plot() {
     );
     assert_eq!(legends(&app, ImageHistogramAxis::X), ["profile"]);
     assert_eq!(legends(&app, ImageHistogramAxis::Y), ["profilesum"]);
-    app.borrow_mut().set_profile_mode(ProfileMode::None);
+    app.borrow_mut().clear_profile();
     h.step();
     h.step();
     assert_eq!(legends(&app, ImageHistogramAxis::X), ["profilesum"]);
@@ -140,8 +140,7 @@ fn switching_behavior_clears_the_profile() {
         .set_profile_window_behavior(ProfileWindowBehavior::Popup);
     h.step();
     assert_eq!(curves(&app, ImageHistogramAxis::X), 1);
-    // silx `clearProfile` leaves the interaction mode alone.
-    assert_eq!(app.borrow().profile_mode(), ProfileMode::Horizontal);
+    assert_eq!(app.borrow().profile_mode(), ProfileMode::None);
 }
 
 #[test]

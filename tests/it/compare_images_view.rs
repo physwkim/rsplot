@@ -33,14 +33,9 @@ fn harness_with(setup: impl FnOnce(&mut CompareImages)) -> (App, Harness<'static
 }
 
 fn two_8x8(view: &mut CompareImages) {
-    view.set_images(
-        (8, 8),
-        &[0.2; 64],
-        (8, 8),
-        &[0.8; 64],
-        Colormap::viridis(0.0, 1.0),
-    )
-    .expect("equal-length image data");
+    view.set_images((8, 8), &[0.2; 64], (8, 8), &[0.8; 64])
+        .expect("equal-length image data");
+    *view.colormap_mut() = Colormap::viridis(0.0, 1.0);
 }
 
 fn pixel(app: &App, x: f64, y: f64) -> egui::Pos2 {
@@ -78,11 +73,11 @@ fn only_new_images_reset_the_zoom() {
     assert_ne!(zoomed, home, "the rubber band must zoom");
 
     // Separator drag, inside the zoomed view.
-    app.borrow_mut().set_vline_split(0.25);
+    app.borrow_mut().set_vline_position(2);
     harness.step();
     let (p0, p1) = (pixel(&app, 2.0, 2.0), pixel(&app, 3.0, 2.0));
     drag(&mut harness, p0, p1);
-    assert!(app.borrow().vline_split() > 0.3, "separator must move");
+    assert!(app.borrow().vline_position() > 2, "separator must move");
     assert_eq!(view_of(&app), zoomed, "separator drag");
 
     for mode in [
@@ -188,12 +183,27 @@ fn the_dragged_separator_snaps_to_whole_pixels() {
     let (app, mut harness) = harness_with(two_8x8);
     let (p0, p1) = (pixel(&app, 4.0, 4.0), pixel(&app, 6.4, 4.0));
     drag(&mut harness, p0, p1);
-    assert_eq!(app.borrow().vline_split(), 0.75);
+    assert_eq!(app.borrow().vline_position(), 6);
 
     app.borrow_mut().set_mode(CompareMode::SplitHorizontal);
     harness.step();
     harness.step();
     let (p0, p1) = (pixel(&app, 4.0, 4.0), pixel(&app, 4.0, 2.7));
     drag(&mut harness, p0, p1);
-    assert_eq!(app.borrow().hline_split(), 0.25);
+    assert_eq!(app.borrow().hline_position(), 2);
+}
+
+/// silx keeps the separator at its pixel when the images change size
+/// (CompareImages.py:648-654).
+#[test]
+fn new_images_keep_the_separator_pixel() {
+    let (app, mut harness) = harness_with(two_8x8);
+    assert_eq!(app.borrow().vline_position(), 4);
+    let data = [0.5f32; 256];
+    app.borrow_mut()
+        .set_images((16, 16), &data, (16, 16), &data)
+        .unwrap();
+    harness.step();
+    harness.step();
+    assert_eq!(app.borrow().vline_position(), 4);
 }

@@ -43,3 +43,22 @@ fn set_colormap_replaces_the_colormap_and_returns_to_zoom() {
         PlotInteractionMode::Zoom
     );
 }
+
+/// silx `ImageView.getColorBarWidget()`: what is set on it stays on the bar.
+#[test]
+fn the_colorbar_keeps_the_settings_across_colormaps() {
+    use rsplot::Colormap;
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut view = ImageView::new(&rs, 0);
+    view.image_plot_mut()
+        .plot_mut()
+        .colorbar_settings
+        .ticks_number = Some(3);
+    view.image_plot_mut().plot_mut().colorbar_settings.legend = "Counts".to_owned();
+    view.set_image(2, 2, &[0.0, 1.0, 2.0, 3.0], Colormap::viridis(0.0, 3.0))
+        .unwrap();
+    view.set_colormap(Colormap::viridis(1.0, 2.0));
+    let bar = view.colorbar();
+    assert_eq!(bar.legend, "Counts");
+    assert_eq!(bar.ticks_number, Some(3));
+}

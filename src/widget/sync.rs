@@ -554,8 +554,8 @@ impl<'a> SyncPlot<'a> {
 
     fn scale(&self, axis: SyncAxis) -> Scale {
         match axis {
-            SyncAxis::X => self.plot.x_scale,
-            SyncAxis::Y | SyncAxis::Y2 => self.plot.y_scale,
+            SyncAxis::X => self.plot.x_scale(),
+            SyncAxis::Y | SyncAxis::Y2 => self.plot.y_scale(),
         }
     }
 }
@@ -788,11 +788,11 @@ mod tests {
         let mut b = plot_with_limits(0.0, 5.0, -1.0, 1.0);
         sync.sync(&mut [&mut a, &mut b]).unwrap(); // initialize
 
-        a.x_scale = Scale::Log10;
-        a.y_scale = Scale::Log10;
+        a.set_x_scale(Scale::Log10);
+        a.set_y_scale(Scale::Log10);
         sync.sync(&mut [&mut a, &mut b]).unwrap();
-        assert_eq!(b.x_scale, Scale::Log10);
-        assert_eq!(b.y_scale, Scale::Log10);
+        assert_eq!(b.x_scale(), Scale::Log10);
+        assert_eq!(b.y_scale(), Scale::Log10);
     }
 
     /// silx syncs a scale through `setScale`, which refits a log axis whose
@@ -803,8 +803,8 @@ mod tests {
         let mut b = plot_with_limits(-5.0, 50.0, -2.0, 8.0);
         let mut sync = SyncAxes::new().with_sync_limits(false);
         sync.sync(&mut [&mut a, &mut b]).unwrap();
-        a.x_scale = Scale::Log10;
-        a.y_scale = Scale::Log10;
+        a.set_x_scale(Scale::Log10);
+        a.set_y_scale(Scale::Log10);
         sync.sync(&mut [&mut a, &mut b]).unwrap();
         // No data: silx takes (1, 100).
         assert_eq!(b.limits, (1.0, 100.0, 1.0, 100.0));
@@ -816,15 +816,16 @@ mod tests {
     fn a_synced_log_scale_refits_to_the_followers_positive_data() {
         let mut a = plot_with_limits(1.0, 10.0, 1.0, 10.0);
         let mut b = plot_with_limits(-5.0, 50.0, -2.0, 8.0);
-        b.set_log_data_range(DataRange {
+        let data = DataRange {
             x: Some((0.5, 40.0)),
             y: Some((9.0, 90.0)),
             y2: None,
-        });
+        };
+        b.set_data_range(data);
         let mut sync = SyncAxes::new().with_sync_limits(false);
         sync.sync(&mut [&mut a, &mut b]).unwrap();
-        a.x_scale = Scale::Log10;
-        a.y_scale = Scale::Log10;
+        a.set_x_scale(Scale::Log10);
+        a.set_y_scale(Scale::Log10);
         for _ in 0..2 {
             sync.sync(&mut [&mut a, &mut b]).unwrap();
             assert_eq!(b.limits, (0.5, 50.0, 9.0, 90.0));
@@ -853,11 +854,11 @@ mod tests {
         // axis too (axis.py:238-241).
         let mut sync = SyncAxes::new();
         let mut a = plot_with_limits(0.0, 5.0, -1.0, 1.0);
-        a.x_scale = Scale::Log10;
+        a.set_x_scale(Scale::Log10);
         a.x_inverted = true;
         let mut b = plot_with_limits(0.0, 5.0, -1.0, 1.0);
         sync.sync(&mut [&mut a, &mut b]).unwrap();
-        assert_eq!(b.x_scale, Scale::Log10);
+        assert_eq!(b.x_scale(), Scale::Log10);
         assert!(b.x_inverted);
     }
 
@@ -872,11 +873,11 @@ mod tests {
         let mut b = plot_with_limits(0.0, 5.0, -1.0, 1.0);
         sync.sync(&mut [&mut a, &mut b]).unwrap(); // initialize
 
-        a.x_scale = Scale::Log10;
+        a.set_x_scale(Scale::Log10);
         a.x_inverted = true;
         a.limits = (1.0, 6.0, -1.0, 1.0);
         sync.sync(&mut [&mut a, &mut b]).unwrap();
-        assert_eq!(b.x_scale, Scale::Linear, "scale must stay independent");
+        assert_eq!(b.x_scale(), Scale::Linear, "scale must stay independent");
         assert!(!b.x_inverted, "direction must stay independent");
         assert_eq!(b.limits.0, 1.0, "limits still sync");
     }
@@ -890,13 +891,13 @@ mod tests {
         let mut b = plot_with_limits(0.0, 5.0, -1.0, 1.0);
         sync.sync(&mut [&mut a, &mut b]).unwrap(); // initialize
 
-        a.x_scale = Scale::Log10;
+        a.set_x_scale(Scale::Log10);
         a.x_inverted = true;
-        a.y_scale = Scale::Log10;
+        a.set_y_scale(Scale::Log10);
         sync.sync(&mut [&mut a, &mut b]).unwrap();
-        assert_eq!(b.x_scale, Scale::Linear);
+        assert_eq!(b.x_scale(), Scale::Linear);
         assert!(!b.x_inverted);
-        assert_eq!(b.y_scale, Scale::Log10);
+        assert_eq!(b.y_scale(), Scale::Log10);
     }
 
     // silx stop()/start()/isSynchronizing() (axis.py:107-123, 213-221).
@@ -936,10 +937,10 @@ mod tests {
         let mut sync = SyncAxes::new();
         let mut a = plot_with_limits(0.0, 5.0, -1.0, 1.0);
         let mut b = plot_with_limits(10.0, 20.0, 3.0, 4.0);
-        b.x_scale = Scale::Log10;
+        b.set_x_scale(Scale::Log10);
         sync.synchronize(&mut [&mut a, &mut b], 1).unwrap();
         assert_eq!(a.limits, (10.0, 20.0, 3.0, 4.0));
-        assert_eq!(a.x_scale, Scale::Log10);
+        assert_eq!(a.x_scale(), Scale::Log10);
     }
 
     // silx syncCenter=True (axis.py:299-310, 335-343): the changed axis' center
@@ -1150,7 +1151,7 @@ mod tests {
         let mut b = plot_with_id(2);
         let mut c = plot_with_id(3);
         // A log follower holds its own repair of a negative bound.
-        c.x_scale = Scale::Log10;
+        c.set_x_scale(Scale::Log10);
         c.limits = (1.0, 5.0, 0.0, 1.0);
         let repaired = clamp_axis_limits(-1.0, 12.0, true);
         sync.sync(&mut [&mut a, &mut b, &mut c]).unwrap();
@@ -1200,7 +1201,7 @@ mod tests {
         let mut b = plot_with_id(2);
         let mut c = plot_with_id(3);
         // A log follower holds its own repair of a negative bound.
-        b.x_scale = Scale::Log10;
+        b.set_x_scale(Scale::Log10);
         b.limits = (1.0, 5.0, 0.0, 1.0);
         let repaired = clamp_axis_limits(-1.0, 12.0, true);
         let frame = |sync: &mut SyncAxes, a: &mut Plot, b: &mut Plot, c: &mut Plot, shown| {
@@ -1264,10 +1265,10 @@ mod tests {
         b.y2 = (4.0, 8.0);
         sync.sync(&mut [&mut a, &mut b]).unwrap();
         assert_eq!((b.y2, (b.limits.2, b.limits.3)), ((1.0, 10.0), (2.0, 3.0)));
-        a.y_scale = Scale::Log10;
+        a.set_y_scale(Scale::Log10);
         a.y_inverted = true;
         sync.sync(&mut [&mut a, &mut b]).unwrap();
-        assert_eq!((b.y_scale, b.y_inverted), (Scale::Log10, true));
+        assert_eq!((b.y_scale(), b.y_inverted), (Scale::Log10, true));
         b.y2 = (5.0, 50.0);
         sync.sync(&mut [&mut a, &mut b]).unwrap();
         assert_eq!((a.limits.2, a.limits.3), (5.0, 50.0));
@@ -1315,7 +1316,7 @@ mod tests {
         let mut sync = SyncAxes::new().with_sync_center(true);
         let mut a = plot_with_limits(1.0, 100.0, 0.0, 1.0);
         let mut b = plot_with_limits(1.0, 10.0, 0.0, 1.0);
-        a.x_scale = Scale::Log10;
+        a.set_x_scale(Scale::Log10);
         assert_eq!(
             sync.sync(&mut [&mut a, &mut b]),
             Err(SyncAxesError::LogScaleNotImplemented)
@@ -1326,7 +1327,7 @@ mod tests {
             .with_sync_scale(false);
         let mut a = plot_with_limits(1.0, 100.0, 0.0, 1.0);
         let mut b = plot_with_limits(1.0, 10.0, 0.0, 1.0);
-        b.x_scale = Scale::Log10;
+        b.set_x_scale(Scale::Log10);
         assert_eq!(
             sync.sync(&mut [&mut a, &mut b]),
             Err(SyncAxesError::LogScaleNotImplemented)

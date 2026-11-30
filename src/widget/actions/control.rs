@@ -84,8 +84,8 @@ pub fn scale_1d_range_about_midpoint(scale: Scale, min: f64, max: f64, zoom: f64
 ///
 /// [`zoom_back`]: zoom_back
 fn apply_zoom(plot: &mut PlotWidget, scale: f64) {
-    let x_scale = plot.plot().x_scale;
-    let y_scale = plot.plot().y_scale;
+    let x_scale = plot.plot().x_scale();
+    let y_scale = plot.plot().y_scale();
     let (xmin, xmax) = plot.x_limits();
     let (ymin, ymax) = match plot.y_limits(crate::core::transform::YAxis::Left) {
         Some(y) => y,
