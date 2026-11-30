@@ -16969,8 +16969,8 @@ fn draw_profile_line(
         let shape = shape
             .with_color(color)
             .with_line_width(width)
-            .with_line_style(line_style.clone());
-        // `Shape` is an overlay item by default.
+            .with_line_style(line_style.clone())
+            .with_overlay(true);
         crate::widget::chrome::draw_shapes_from(painter, frame, t, &[shape], true);
     };
     match *roi {
@@ -17140,6 +17140,7 @@ fn scatter_slice_area_shapes(
                 .with_color(color)
                 .with_fill(true)
                 .with_line_style(LineStyle::Dashed)
+                .with_overlay(true)
             })
         })
         .collect()
@@ -17175,6 +17176,7 @@ fn profile_area_shapes(
             .with_color(color)
             .with_fill(true)
             .with_line_style(LineStyle::Dashed)
+            .with_overlay(true)
         })
         .collect()
 }
