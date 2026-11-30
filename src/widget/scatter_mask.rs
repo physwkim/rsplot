@@ -14,6 +14,8 @@
 
 use egui::Color32;
 
+use crate::core::colormap::Colormap;
+
 use crate::widget::interaction::{DrawEvent, DrawParams, DrawState, FillMode, SelectionStyle};
 use crate::widget::mask_tools::{
     MaskAction, MaskEvent, MaskHistory, MaskPanel, MaskTool, MultipleMasks,
@@ -26,15 +28,16 @@ use crate::widget::plot_widget::{
 };
 
 /// The scatter data the mask panel works on (silx `_data_scatter`): the
-/// item's own point coordinates and values (`getXData(copy=False)`), plus the colormap range the "load range" button
-/// copies (`None` autoscales to the value min/max, silx
-/// `_loadRangeFromColormapTriggered`).
+/// item's own point coordinates and values (`getXData(copy=False)`), and its
+/// colormap, which the "load range" button reads (silx
+/// `_loadRangeFromColormapTriggered`) and which is `None` without a data
+/// scatter.
 #[derive(Clone, Copy)]
 pub struct ScatterPoints<'a> {
     pub x: &'a [f64],
     pub y: &'a [f64],
     pub values: &'a [f64],
-    pub colormap_range: Option<(f64, f64)>,
+    pub colormap: Option<&'a Colormap>,
 }
 
 /// Symbol size of the mask scatter: the data scatter's plus 2.0 (silx
@@ -640,12 +643,8 @@ impl ScatterMaskWidget {
     }
 
     fn show_threshold(&mut self, panel: &mut MaskPanel<'_>, points: &ScatterPoints<'_>) {
-        let range = || {
-            points
-                .colormap_range
-                .unwrap_or_else(|| value_min_max(points.values))
-        };
-        if let Some(threshold) = threshold_group(panel, &mut self.threshold, true, range) {
+        let item = points.colormap.map(|c| (c, points.values));
+        if let Some(threshold) = threshold_group(panel, &mut self.threshold, true, item) {
             self.mask_by_threshold(points.values, threshold);
         }
     }
@@ -1173,15 +1172,6 @@ pub fn point_in_polygon(vertices: &[(f32, f32)], row: f32, col: f32) -> bool {
     is_inside
 }
 
-fn value_min_max(values: &[f64]) -> (f64, f64) {
-    values
-        .iter()
-        .filter(|v| !v.is_nan())
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
-            (lo.min(v), hi.max(v))
-        })
-}
-
 /// The scatter pencil width in data coordinates: the widget pencil size scaled
 /// by 1% of the scatter's data extent — silx
 /// `ScatterMaskToolsWidget._getPencilWidth`
@@ -1618,7 +1608,7 @@ mod tests {
             x: &xs,
             y: &ys,
             values: &vals,
-            colormap_range: None,
+            colormap: None,
         };
         let mut w = ScatterMaskWidget::new(xs.len());
         w.tool = MaskTool::Pencil;
@@ -1696,7 +1686,7 @@ mod tests {
             x: &xs,
             y: &ys,
             values: &vals,
-            colormap_range: None,
+            colormap: None,
         };
         let mut w = ScatterMaskWidget::new(xs.len());
         w.tool = MaskTool::Pencil;
@@ -1750,7 +1740,7 @@ mod tests {
             x: &[1e8 + 0.5, 1e8 + 3.5],
             y: &[10.0, 10.0],
             values: &[1.0, 1.0],
-            colormap_range: None,
+            colormap: None,
         };
         let mut w = ScatterMaskWidget::new(2);
         w.tool = MaskTool::Pencil;
@@ -1815,7 +1805,7 @@ mod tests {
                     x: &[0.0, 1.0],
                     y: &[0.0, 1.0],
                     values: &[0.0, 1.0],
-                    colormap_range: None,
+                    colormap: None,
                 };
                 m.borrow_mut().show(ui, &points, None);
             });
@@ -1843,7 +1833,7 @@ mod tests {
                     x: &[0.0, 1.0],
                     y: &[0.0, 1.0],
                     values: &[0.0, 1.0],
-                    colormap_range: None,
+                    colormap: None,
                 };
                 m.show(ui, &points, None);
             });
@@ -2131,12 +2121,11 @@ mod tests {
         }
     }
 
-    /// A panel over the scatter `values` whose colormap range is
-    /// `colormap_range`.
+    /// A panel over the scatter `values` coloured by `colormap`.
     fn threshold_panel(
         m: &std::rc::Rc<std::cell::RefCell<ScatterMaskWidget>>,
         values: &'static [f64],
-        colormap_range: Option<(f64, f64)>,
+        colormap: Option<Colormap>,
     ) -> egui_kittest::Harness<'static> {
         let m = m.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -2146,7 +2135,7 @@ mod tests {
                     x: &[0.0, 1.0],
                     y: &[0.0, 1.0],
                     values,
-                    colormap_range,
+                    colormap: colormap.as_ref(),
                 };
                 m.borrow_mut().show(ui, &points, None);
             });
@@ -2161,23 +2150,64 @@ mod tests {
         h.get_all_by_role(egui::accesskit::Role::TextInput).count() - 1
     }
 
-    /// silx `_loadRangeFromColormapTriggered` sets each field's text to the
-    /// bound's `str()` (ScatterMaskToolsWidget.py:617-629).
-    #[test]
-    fn load_range_fills_min_and_max_texts() {
+    /// The Min and Max texts after a click on the load range button of a
+    /// panel over `values` coloured by `colormap`.
+    fn loaded_range(values: &'static [f64], colormap: Option<Colormap>) -> (String, String) {
         use crate::widget::form::line_edit_keys::shown;
         use egui_kittest::kittest::Queryable;
         let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
         m.borrow_mut().set_threshold_mode(ThresholdMode::Between);
-        let mut h = threshold_panel(&m, &[0.0, 1.0], Some((0.5, 7.0)));
+        let mut h = threshold_panel(&m, values, colormap);
         h.get_by_label("Set min and max values from current colormap range")
             .click();
         h.run();
         let max = last_line_edit(&h);
+        (shown(&h, max - 1), shown(&h, max))
+    }
+
+    fn texts(min: &str, max: &str) -> (String, String) {
+        (min.into(), max.into())
+    }
+
+    /// silx `_loadRangeFromColormapTriggered` sets each field's text to the
+    /// `str()` of the colormap's `vmin` and `vmax`, None for an autoscaled
+    /// bound (ScatterMaskToolsWidget.py:617-629).
+    #[test]
+    fn load_range_fills_min_and_max_texts() {
+        use crate::core::colormap::ColormapName::Gray;
+        let fixed = Colormap::new(Gray, 0.5, 7.0);
+        assert_eq!(loaded_range(&[0.0, 1.0], Some(fixed)), texts("0.5", "7.0"));
+        let mut half = Colormap::new(Gray, 0.5, 7.0);
+        half.set_vmax(None).unwrap();
+        assert_eq!(loaded_range(&[0.0, 1.0], Some(half)), texts("0.5", "None"));
+    }
+
+    /// An autoscale colormap (both bounds None, colors.py:598-600) loads the
+    /// `numpy.nanmin` and `nanmax` of the scatter values, whatever range it
+    /// renders with (ScatterMaskToolsWidget.py:622-624).
+    #[test]
+    fn load_range_of_an_autoscale_colormap_is_the_values_nanmin_and_nanmax() {
+        use crate::core::colormap::ColormapName::Gray;
+        const NAN: f64 = f64::NAN;
+        const NEG_INF: f64 = f64::NEG_INFINITY;
+        let auto = || Some(Colormap::autoscale(Gray));
+        assert_eq!(loaded_range(&[NAN, 7.0, 0.5], auto()), texts("0.5", "7.0"));
         assert_eq!(
-            (shown(&h, max - 1), shown(&h, max)),
-            ("0.5".into(), "7.0".into())
+            loaded_range(&[NEG_INF, 1.0, NAN], auto()),
+            texts("-inf", "1.0")
         );
+        assert_eq!(loaded_range(&[NAN, NAN], auto()), texts("nan", "nan"));
+    }
+
+    /// Without a data scatter, or over no values, where `numpy.nanmin`
+    /// raises, the button leaves the fields as they are
+    /// (ScatterMaskToolsWidget.py:619-624).
+    #[test]
+    fn load_range_without_a_colormap_or_values_keeps_the_texts() {
+        use crate::core::colormap::ColormapName::Gray;
+        assert_eq!(loaded_range(&[0.0, 1.0], None), texts("0", "0"));
+        let auto = Some(Colormap::autoscale(Gray));
+        assert_eq!(loaded_range(&[], auto), texts("0", "0"));
     }
 
     /// silx's Min and Max are `FloatEdit`s (_BaseMaskToolsWidget.py:917-926):

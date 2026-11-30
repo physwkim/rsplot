@@ -9567,16 +9567,17 @@ impl PlotWidget {
                     data,
                     width,
                     height,
+                    colormap,
                     ..
-                } => Some((data, *width as u32, *height as u32)),
+                } => Some((data, *width as u32, *height as u32, &**colormap)),
                 _ => None,
             });
-        let pixels: &[f64] = image.map_or(&[], |(d, _, _)| d);
-        let matches = image.is_some_and(|(_, w, h)| mask.width == w && mask.height == h);
+        let pixels: &[f64] = image.map_or(&[], |(d, _, _, _)| d);
+        let matches = image.is_some_and(|(_, w, h, _)| mask.width == w && mask.height == h);
         // silx `thresholdGroup.setEnabled(data.ndim == 2)`.
         panel.enabled(state.threshold_enabled(), |panel| {
-            let range = self.mask_threshold_range(pixels);
-            mask.show_threshold_group(panel, pixels, matches, range);
+            let colormap = image.map(|(_, _, _, c)| c);
+            mask.show_threshold_group(panel, pixels, matches, colormap);
         });
         // silx "Other tools" group box (_BaseMaskToolsWidget.py:946-956).
         panel.group_box("Other tools", |ui| {
@@ -9590,13 +9591,6 @@ impl PlotWidget {
                 mask.commit();
             }
         });
-    }
-
-    /// The range the mask threshold controls span: the default colormap
-    /// resolved over the image `data` (its autoscale bounds are placeholders).
-    fn mask_threshold_range(&self, data: &[f64]) -> (f64, f64) {
-        let cm = self.default_colormap.resolve(data);
-        (cm.vmin, cm.vmax)
     }
 
     /// The colormap [`Self::add_image_default`] / [`Self::try_add_image_default`]
@@ -19919,7 +19913,7 @@ impl ScatterView {
     /// mutably borrowable beside it.
     fn mask_points<'a>(
         points: &'a Option<ScatterPoints>,
-        colormap: &Option<Colormap>,
+        colormap: &'a Option<Colormap>,
     ) -> crate::widget::scatter_mask::ScatterPoints<'a> {
         let (x, y, values): (&[f64], &[f64], &[f64]) = match points {
             Some((x, y, values)) => (x, y, values),
@@ -19929,7 +19923,7 @@ impl ScatterView {
             x,
             y,
             values,
-            colormap_range: colormap.as_ref().map(|c| (c.vmin, c.vmax)),
+            colormap: colormap.as_ref(),
         }
     }
 
@@ -26257,7 +26251,6 @@ mod tests {
 
         let image = plot.add_image_default(2, 1, &[10.0, 30.0]);
         assert!(plot.image_colormap(image).unwrap().is_autoscale());
-        assert_eq!(plot.mask_threshold_range(&[10.0, 30.0]), (10.0, 30.0));
     }
 
     type SharedPlot2D = std::rc::Rc<std::cell::RefCell<super::Plot2D>>;
@@ -26302,6 +26295,49 @@ mod tests {
             area.left() + (x / 10.0) as f32 * area.width(),
             area.bottom() - (y / 10.0) as f32 * area.height(),
         )
+    }
+
+    /// The mask panel's Min and Max texts after its load range button is
+    /// clicked over an active `pixels` image coloured by `colormap`.
+    fn mask_loaded_range(pixels: &[f32], colormap: super::Colormap) -> (String, String) {
+        use crate::widget::form::line_edit_keys::shown;
+        use egui_kittest::kittest::Queryable;
+        let rs = histogram_render_state();
+        let mut plot = super::Plot2D::new(&rs, 0);
+        let width = pixels.len() as u32;
+        plot.add_image_spec(super::ImageSpec::scalar(width, 1, pixels, colormap));
+        plot.set_mask_tools_open(true);
+        plot.mask_mut().threshold.mode = crate::widget::mask_tools::ThresholdMode::Between;
+        let app = std::rc::Rc::new(std::cell::RefCell::new(plot));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 1400.0))
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+            .build_ui(move |ui| {
+                app.borrow_mut().show(ui);
+            });
+        h.run();
+        h.get_by_label("Set min and max values from current colormap range")
+            .click();
+        h.run();
+        let max = h.get_all_by_role(egui::accesskit::Role::TextInput).count() - 1;
+        (shown(&h, max - 1), shown(&h, max))
+    }
+
+    /// silx loads the threshold range from the active image's own colormap:
+    /// its `vmin` and `vmax`, None for an autoscaled bound, or the image's
+    /// `numpy.nanmin` and `nanmax` when both autoscale
+    /// (`_loadRangeFromColormapTriggered`, MaskToolsWidget.py:885-900).
+    #[test]
+    fn mask_load_range_reads_the_active_image_colormap() {
+        let texts = |min: &str, max: &str| (min.to_owned(), max.to_owned());
+        let fixed = super::Colormap::new(super::ColormapName::Gray, 2.0, 5.0);
+        assert_eq!(mask_loaded_range(&[1.0, 4.0], fixed), texts("2.0", "5.0"));
+        let mut half = super::Colormap::new(super::ColormapName::Gray, 2.0, 5.0);
+        half.set_vmax(None).unwrap();
+        assert_eq!(mask_loaded_range(&[1.0, 4.0], half), texts("2.0", "None"));
+        let auto = super::Colormap::autoscale(super::ColormapName::Gray);
+        let pixels = [f32::NAN, 7.0, 0.5];
+        assert_eq!(mask_loaded_range(&pixels, auto), texts("0.5", "7.0"));
     }
 
     fn right_click(h: &mut egui_kittest::Harness<'static>, at: egui::Pos2) {

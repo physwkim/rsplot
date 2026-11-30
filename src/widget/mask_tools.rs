@@ -10,6 +10,8 @@ use crate::widget::icons;
 use crate::widget::stats_widget::python_repr_float;
 use egui::Color32;
 
+use crate::core::colormap::Colormap;
+
 use crate::core::backend::{ImageSpec, ItemHandle};
 use crate::widget::high_level::Plot2D;
 use crate::widget::interaction::{
@@ -1024,12 +1026,33 @@ pub enum Threshold {
     Above(f64),
 }
 
+/// The bounds silx `_loadRangeFromColormapTriggered` loads from an item's
+/// `colormap` over its `data` (MaskToolsWidget.py:885-900,
+/// ScatterMaskToolsWidget.py:617-629): `numpy.nanmin`/`nanmax` of the data
+/// when `colormap["autoscale"]` (both bounds None, colors.py:598-600), none
+/// for empty data, where `nanmin` raises; else `vmin` and `vmax`, None for an
+/// autoscaled bound.
+fn colormap_threshold_range(
+    colormap: &Colormap,
+    data: &[f64],
+) -> Option<(Option<f64>, Option<f64>)> {
+    match colormap.vrange() {
+        (None, None) => {
+            let nan = (f64::NAN, f64::NAN);
+            let (min, max) = data.iter().fold(nan, |(lo, hi), &v| (lo.min(v), hi.max(v)));
+            (!data.is_empty()).then_some((Some(min), Some(max)))
+        }
+        bounds => Some(bounds),
+    }
+}
+
 impl ThresholdState {
     /// silx `_loadRangeFromColormapTriggered`'s `setText(str(bound))` on
     /// both fields.
-    pub(crate) fn load_range(&mut self, (min, max): (f64, f64)) {
-        self.min = python_repr_float(min);
-        self.max = python_repr_float(max);
+    fn load_range(&mut self, (min, max): (Option<f64>, Option<f64>)) {
+        let text = |bound: Option<f64>| bound.map_or_else(|| "None".into(), python_repr_float);
+        self.min = text(min);
+        self.max = text(max);
     }
 
     /// silx `_maskBtnClicked` (_BaseMaskToolsWidget.py:1210-1231): nothing
@@ -1053,18 +1076,21 @@ impl ThresholdState {
 }
 
 /// silx's threshold group box (`_initThresholdGroupBox`): the mode buttons,
-/// `loadColormapRangeBtn`, which loads `range()`, the Min and Max fields the
-/// mode shows, and the apply button, enabled when `applicable`. Returns the
-/// threshold its click masks with.
+/// `loadColormapRangeBtn`, which loads the range of the data item's
+/// `(colormap, data)` and does nothing without one, the Min and Max fields
+/// the mode shows, and the apply button, enabled when `applicable`. Returns
+/// the threshold its click masks with.
 pub(crate) fn threshold_group(
     panel: &mut MaskPanel<'_>,
     state: &mut ThresholdState,
     applicable: bool,
-    range: impl FnOnce() -> (f64, f64),
+    item: Option<(&Colormap, &[f64])>,
 ) -> Option<Threshold> {
     panel.group_box("Threshold", |ui| {
-        if threshold_mode_row(ui, &mut state.mode) {
-            state.load_range(range());
+        if threshold_mode_row(ui, &mut state.mode)
+            && let Some(range) = item.and_then(|(c, data)| colormap_threshold_range(c, data))
+        {
+            state.load_range(range);
         }
         let mode = state.mode;
         if mode.shows_min() {
@@ -1671,18 +1697,18 @@ impl MaskToolsWidget {
         plot.update_image_spec(handle, spec)
     }
 
-    /// [`threshold_group`] over the active image's `pixels`, whose
-    /// `colormap_range` loads into Min and Max; `applicable` whether the
-    /// pixels match the mask size.
+    /// [`threshold_group`] over the active image's `pixels` and its
+    /// `colormap`, if the active item is a colormapped image; `applicable`
+    /// whether the pixels match the mask size.
     pub(crate) fn show_threshold_group(
         &mut self,
         panel: &mut MaskPanel<'_>,
         pixels: &[f64],
         applicable: bool,
-        colormap_range: (f64, f64),
+        colormap: Option<&Colormap>,
     ) {
-        let range = || colormap_range;
-        if let Some(threshold) = threshold_group(panel, &mut self.threshold, applicable, range) {
+        let item = colormap.map(|c| (c, pixels));
+        if let Some(threshold) = threshold_group(panel, &mut self.threshold, applicable, item) {
             self.update_threshold(pixels, threshold);
             self.commit();
         }
@@ -4617,7 +4643,7 @@ mod tests {
                 .build_ui(move |ui| {
                     MaskPanel::show(ui, |p| {
                         m2.borrow_mut()
-                            .show_threshold_group(p, &[0.0; 4], true, (0.0, 1.0));
+                            .show_threshold_group(p, &[0.0; 4], true, None);
                     });
                 });
             h.run();
@@ -4643,7 +4669,7 @@ mod tests {
             .build_ui(move |ui| {
                 MaskPanel::show(ui, |p| {
                     m2.borrow_mut()
-                        .show_threshold_group(p, &[0.0; 4], true, (0.0, 1.0));
+                        .show_threshold_group(p, &[0.0; 4], true, None);
                 });
             });
         h.run();
@@ -4657,14 +4683,15 @@ mod tests {
         m: &std::rc::Rc<std::cell::RefCell<MaskToolsWidget>>,
         data: &'static [f64],
     ) -> egui_kittest::Harness<'static> {
-        ranged_threshold_harness(m, data, (0.0, 1.0))
+        let colormap = Colormap::new(crate::core::colormap::ColormapName::Gray, 0.0, 1.0);
+        colormapped_threshold_harness(m, data, colormap)
     }
 
-    /// [`threshold_harness`] loading `colormap_range`.
-    fn ranged_threshold_harness(
+    /// [`threshold_harness`] over an image coloured by `colormap`.
+    fn colormapped_threshold_harness(
         m: &std::rc::Rc<std::cell::RefCell<MaskToolsWidget>>,
         data: &'static [f64],
-        colormap_range: (f64, f64),
+        colormap: Colormap,
     ) -> egui_kittest::Harness<'static> {
         let m2 = m.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -4672,7 +4699,7 @@ mod tests {
             .build_ui(move |ui| {
                 MaskPanel::show(ui, |p| {
                     m2.borrow_mut()
-                        .show_threshold_group(p, data, true, colormap_range);
+                        .show_threshold_group(p, data, true, Some(&colormap));
                 });
             });
         h.run();
@@ -4689,7 +4716,12 @@ mod tests {
         let m = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(3, 1)));
         m.borrow_mut().threshold.mode = ThresholdMode::Between;
         let data = &[0.123_456_7, 0.123_456_789, 7.0];
-        let mut h = ranged_threshold_harness(&m, data, (0.123_456_789, 7.0));
+        let colormap = Colormap::new(
+            crate::core::colormap::ColormapName::Gray,
+            0.123_456_789,
+            7.0,
+        );
+        let mut h = colormapped_threshold_harness(&m, data, colormap);
         h.get_by_label("Set min and max values from current colormap range")
             .click();
         h.run();
@@ -5914,7 +5946,7 @@ pub(crate) mod panel_hint_tests {
                         draw_tool_rows(ui, &mut w.active_tool, &mut w.mask_state, true);
                     });
                     let y2 = p.0.cursor().min.y;
-                    w.show_threshold_group(p, &[], false, (0.0, 1.0));
+                    w.show_threshold_group(p, &[], false, None);
                     let y3 = p.0.cursor().min.y;
                     p.group_box("Other tools", |ui| {
                         column_push_button(ui, "Mask not finite values", false, "");
