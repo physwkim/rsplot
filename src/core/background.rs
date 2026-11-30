@@ -631,7 +631,11 @@ impl BackgroundSetup<'_> {
         let cfg = self.config;
         match self.theory {
             Background::None => vec![],
-            Background::Constant => vec![y.iter().copied().fold(f64::INFINITY, f64::min)],
+            // Python `min`: only a smaller value replaces the one held.
+            Background::Constant => {
+                let min = y.iter().copied().reduce(|m, v| if v < m { v } else { m });
+                vec![min.unwrap_or(f64::INFINITY)]
+            }
             Background::Linear => {
                 let bg = cfg.strip(x, y, cfg.strip_width, cfg.strip_iterations);
                 let n = bg.len() as f64;
@@ -953,6 +957,15 @@ mod tests {
             Background::Constant.with(&cfg).compute(&x, &y),
             vec![2.0; 4]
         );
+    }
+
+    /// Python's `min` keeps a leading NaN and passes over a later one.
+    #[test]
+    fn the_constant_background_takes_nan_as_python_min_does() {
+        let cfg = BackgroundConfig::default();
+        let min = |y: &[f64]| Background::Constant.with(&cfg).estimate_params(&[], y)[0];
+        assert!(min(&[f64::NAN, 1.0]).is_nan());
+        assert_eq!(min(&[3.0, f64::NAN, 1.0]), 1.0);
     }
 
     #[test]

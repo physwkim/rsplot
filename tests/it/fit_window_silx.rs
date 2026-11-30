@@ -1,11 +1,18 @@
 //! The fit window follows silx `FitAction` (actions/fit.py): it owns no plot
 //! of its own; the fit result is the "Fit <legend>" curve on the fitted plot.
 
-use rsplot::FitWidget;
+fn new_fit() -> rsplot::FitWidget {
+    let rs = egui_kittest::wgpu::create_render_state(
+        egui_kittest::wgpu::default_wgpu_setup(),
+        rsplot::egui_wgpu::RendererOptions::default(),
+    );
+    rsplot::install(&rs);
+    rsplot::FitWidget::new(&rs, 1)
+}
 
 #[test]
-fn fit_widget_is_built_without_a_plot_or_gpu() {
-    let mut fit = FitWidget::new(1);
+fn fit_widget_takes_data_before_it_is_shown() {
+    let mut fit = new_fit();
     fit.set_data(&[0.0, 1.0, 2.0, 3.0], &[1.0, 3.0, 5.0, 7.0]);
     assert!(fit.x_data().is_some());
 }
@@ -34,12 +41,12 @@ mod titled {
 }
 
 mod layout {
+    use super::new_fit;
     use egui_kittest::kittest::Queryable;
-    use rsplot::FitWidget;
     use std::{cell::RefCell, rc::Rc};
 
     fn window() -> egui_kittest::Harness<'static> {
-        let mut fit = FitWidget::new(1);
+        let mut fit = new_fit();
         fit.set_data(&[0.0, 1.0, 2.0, 3.0], &[1.0, 3.0, 5.0, 7.0]);
         fit.set_open(true);
         let fit = Rc::new(RefCell::new(fit));
