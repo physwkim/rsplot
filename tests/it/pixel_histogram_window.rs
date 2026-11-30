@@ -141,7 +141,16 @@ fn the_histogram_is_filled() {
 fn the_plot_sits_above_the_controls_and_the_statistics() {
     use egui_kittest::kittest::Queryable;
     let (_widget, h) = histogram_widget();
-    let y = |label: &str| h.get_by_label_contains(label).rect().center().y;
+    // An overflowing toolbar row runs once per toolbar, so a button may be
+    // found more than once; the first is the one in the toolbar.
+    let y = |label: &str| {
+        h.query_all_by_label_contains(label)
+            .next()
+            .expect(label)
+            .rect()
+            .center()
+            .y
+    };
     let toolbar = y("Zoom-in on mouse selection");
     let position = y("X:");
     let controls = y("N. bins:");
