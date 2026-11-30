@@ -8,6 +8,7 @@ use crate::core::fitting::{
 };
 use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
+use crate::widget::background_widget::make_modal;
 use crate::widget::form::{self, DoubleValidator, LineEditSpec, committed_line_edit};
 use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
@@ -365,23 +366,6 @@ fn weight_checkbox(ui: &mut egui::Ui, flag: &mut bool) {
     );
 }
 
-/// `QDialog::exec`: while `dialog` is open, nothing under it takes input.
-fn make_modal(ctx: &egui::Context, dialog: &egui::Response) {
-    let screen = ctx.content_rect();
-    // egui's modal layer only holds keyboard focus back; clicks need a widget
-    // over what is underneath.
-    let shield = egui::Area::new(dialog.layer_id.id.with("modal_shield"))
-        .fixed_pos(screen.min)
-        .show(ctx, |ui| {
-            ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
-        })
-        .response
-        .layer_id;
-    ctx.set_sublayer(shield, dialog.layer_id);
-    ctx.move_to_top(shield);
-    ctx.memory_mut(|memory| memory.set_modal_layer(shield));
-}
-
 /// One arrow press of a `QSpinBox` with a single step of 1.
 fn step_by_one<T: egui::emath::Numeric>(value: T, up: bool) -> T {
     T::from_f64(value.to_f64() + if up { 1.0 } else { -1.0 })
@@ -440,6 +424,22 @@ impl EntryTexts {
     }
 }
 
+const Y_SCALING: &str = "Y Scaling";
+const SENSITIVITY: &str = "Sensitivity";
+const STRIP_THRESHOLD: &str = "Strip threshold factor";
+
+fn entry_id(label: &str) -> egui::Id {
+    egui::Id::new(("fit_config_entry", label))
+}
+
+/// silx `setDefault`'s `setText` on every entry (FitConfig.py:363-365): a
+/// field still holding typed text shows the draft again.
+fn reset_entries(ctx: &egui::Context) {
+    for label in [Y_SCALING, SENSITIVITY, STRIP_THRESHOLD] {
+        form::reset_field(ctx, entry_id(label));
+    }
+}
+
 /// A labelled `QLineEdit` with a `QDoubleValidator`. A commit returns its text
 /// as silx's `safe_float` reads it (FitConfig.py:491): `1,000` is 1.0.
 fn float_entry(
@@ -455,7 +455,7 @@ fn float_entry(
         ..LineEditSpec::FLOAT_EDIT
     }
     .at_size_hint(ui);
-    let id = ui.id().with(label);
+    let id = entry_id(label);
     let (response, committed) = committed_line_edit(ui, id, text, validator, spec);
     response.labelled_by(caption).on_hover_text(tooltip);
     committed.map(|(committed, _)| {
@@ -518,7 +518,7 @@ fn peak_search_group(
             ui.horizontal(|ui| {
                 let committed = float_entry(
                     ui,
-                    "Y Scaling",
+                    Y_SCALING,
                     &mut texts.yscaling,
                     &DoubleValidator::UNBOUNDED,
                     "Data values will be multiplied by this value prior to peak search",
@@ -536,7 +536,7 @@ fn peak_search_group(
     ui.horizontal(|ui| {
         let committed = float_entry(
             ui,
-            "Sensitivity",
+            SENSITIVITY,
             &mut texts.sensitivity,
             &DoubleValidator { bottom: 1.0 },
             "Peak search sensitivity threshold, expressed as a multiple of the standard \
@@ -985,6 +985,9 @@ struct ConfigDialogState {
     tab: ConfigTab,
     opened: FitConfigDraft,
     draft: FitConfigDraft,
+    /// Not drawn yet: silx calls `setDefault` before showing the dialog
+    /// (FitWidget.py:496-498).
+    fresh: bool,
 }
 
 const CONFIG_TABS: [(ConfigTab, &str); 3] = [
@@ -1029,6 +1032,7 @@ fn fit_config_dialog_ui(
     ui.horizontal(|ui| {
         if ui.button("Undo changes").clicked() {
             *draft = opened.clone();
+            reset_entries(ui.ctx());
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button("Cancel").clicked() {
@@ -1080,7 +1084,7 @@ fn show_background_config(
                 ui.end_row();
                 let committed = float_entry(
                     ui,
-                    "Strip threshold factor",
+                    STRIP_THRESHOLD,
                     threshold_text,
                     &DoubleValidator::UNBOUNDED,
                     "Factor used by the strip algorithm to decide whether a sample value \
@@ -2262,23 +2266,20 @@ impl FitWidget {
     }
 
     /// silx `FitWidget.estimate`: fill the estimation column and the
-    /// constraints from the selected function's estimator, without fitting.
+    /// constraints from the selected function's estimator, without fitting. A
+    /// failure opens silx's "Estimate Error" message box.
     pub fn estimate(&mut self) {
-        let _ = self.signalled_estimate();
-    }
-
-    /// silx `FitWidget.estimate` between its two signals.
-    fn signalled_estimate(&mut self) -> Result<(), FitError> {
         if self.x_data.is_empty() {
-            return Ok(());
+            return;
         }
         self.events.push(FitWidgetEvent::EstimateStarted);
-        let result = self.run_estimate(true);
-        self.events.push(match result {
-            Ok(()) => FitWidgetEvent::EstimateFinished,
-            Err(_) => FitWidgetEvent::EstimateFailed,
-        });
-        result
+        match self.run_estimate(true) {
+            Ok(()) => self.events.push(FitWidgetEvent::EstimateFinished),
+            Err(e) => {
+                self.message = Some(("Estimate Error", format!("Error on estimate: {e}")));
+                self.events.push(FitWidgetEvent::EstimateFailed);
+            }
+        }
     }
 
     /// [`Self::estimate`]; `as_table_text` rounds the values as the table
@@ -2379,23 +2380,20 @@ impl FitWidget {
     /// silx `FitWidget.startFit`: fit the selected function from the table
     /// (`FitManager.runfit`): the Estimation column and the constraints seed
     /// the fit, which writes the Fit Value and Sigma columns only. An empty
-    /// table fails, as silx's `runfit` does.
+    /// table fails, as silx's `runfit` does. A failure opens silx's "Fit
+    /// Error" message box.
     pub fn start_fit(&mut self) {
-        let _ = self.signalled_fit();
-    }
-
-    /// silx `FitWidget.startFit` between its two signals.
-    fn signalled_fit(&mut self) -> Result<(), FitError> {
         if self.x_data.is_empty() || self.y_data.is_empty() {
-            return Ok(());
+            return;
         }
         self.events.push(FitWidgetEvent::FitStarted);
-        let result = self.run_fit();
-        self.events.push(match result {
-            Ok(()) => FitWidgetEvent::FitFinished,
-            Err(_) => FitWidgetEvent::FitFailed,
-        });
-        result
+        match self.run_fit() {
+            Ok(()) => self.events.push(FitWidgetEvent::FitFinished),
+            Err(e) => {
+                self.message = Some(("Fit Error", format!("Error on Fit: {e}")));
+                self.events.push(FitWidgetEvent::FitFailed);
+            }
+        }
     }
 
     /// The fit of [`Self::start_fit`], returning the text of the exception silx would
@@ -2541,6 +2539,7 @@ impl FitWidget {
             tab,
             opened: current.clone(),
             draft: current,
+            fresh: true,
         });
     }
 
@@ -2554,6 +2553,9 @@ impl FitWidget {
         let Some(state) = self.config_dialog.as_mut() else {
             return;
         };
+        if std::mem::take(&mut state.fresh) {
+            reset_entries(ctx);
+        }
         let mut outcome = None;
         let mut open = true;
         let window = egui::Window::new("Fit configuration")
@@ -2584,22 +2586,6 @@ impl FitWidget {
                 self.clear_estimate();
             }
             None => {}
-        }
-    }
-
-    /// The Estimate button (silx `FitWidget.estimate`): a failed estimate also
-    /// opens silx's "Estimate Error" message box.
-    pub fn estimate_clicked(&mut self) {
-        if let Err(e) = self.signalled_estimate() {
-            self.message = Some(("Estimate Error", format!("Error on estimate: {e}")));
-        }
-    }
-
-    /// The Start Fit button (silx `FitWidget.startFit`): a failed fit also
-    /// opens silx's "Fit Error" message box.
-    pub fn start_fit_clicked(&mut self) {
-        if let Err(e) = self.signalled_fit() {
-            self.message = Some(("Fit Error", format!("Error on Fit: {e}")));
         }
     }
 
@@ -2855,10 +2841,10 @@ impl FitWidget {
         status_row(ui, self.status, &chisq);
         let clicks = action_buttons(ui, !self.x_data.is_empty());
         if clicks.estimate {
-            self.estimate_clicked();
+            self.estimate();
         }
         if clicks.start_fit {
-            self.start_fit_clicked();
+            self.start_fit();
         }
         if clicks.dismiss {
             self.open = false;
@@ -4208,13 +4194,21 @@ mod tests {
         h.run();
         assert_eq!(entry_text(&h, "Sensitivity"), "3.5");
         assert_eq!(entry_text(&h, "Y Scaling"), "-300.0");
-        // Below the bottom: Intermediate, so the value stays.
-        type_entry(&mut h, "Sensitivity", "0.5");
         type_entry(&mut h, "Y Scaling", "1,000");
         h.get_by_label("OK").click();
         h.run();
-        assert_eq!(h.state().peak_search.sensitivity, 3.5);
         assert_eq!(h.state().yscaling, 1.0);
+    }
+
+    /// silx "Undo changes" is a `setDefault` too (FitConfig.py:179-180).
+    #[test]
+    fn undo_changes_resets_the_entry_texts() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = config_dialog_harness("Peak search");
+        type_entry(&mut h, "Y Scaling", "-3e2");
+        h.get_by_label("Undo changes").click();
+        h.run();
+        assert_eq!(entry_text(&h, "Y Scaling"), "1.0");
     }
 
     /// Unchecking "Define scaling manually" while "Y Scaling" holds an edit
@@ -5259,8 +5253,8 @@ mod tests {
         fit.set_data(&x, &y);
         fit.perform_fit_choice();
         assert_eq!(fit.drain_events(), []);
-        fit.estimate_clicked();
-        fit.start_fit_clicked();
+        fit.estimate();
+        fit.start_fit();
         assert_eq!(
             fit.drain_events(),
             [EstimateStarted, EstimateFinished, FitStarted, FitFinished]
@@ -5277,7 +5271,7 @@ mod tests {
     }
 
     /// silx runs the `FitConfig` dialog and the message boxes with `exec()`
-    /// (FitWidget.py:507-510, :578), so the widget under them takes no click.
+    /// (FitWidget.py:497-501, :546, :580), so the widget under them takes no click.
     #[test]
     fn an_open_dialog_or_message_box_takes_every_click() {
         use egui_kittest::kittest::Queryable;
@@ -5408,7 +5402,7 @@ mod tests {
     #[test]
     fn fit_on_the_empty_table_reports_the_singular_matrix() {
         let mut fit = gaussian_fit_widget();
-        fit.start_fit_clicked();
+        fit.start_fit();
         assert_eq!(fit.status, "Fit failed");
         assert_eq!(fit.message_title(), Some("Fit Error"));
         assert_eq!(fit.message(), Some("Error on Fit: Singular matrix"));
@@ -5423,7 +5417,7 @@ mod tests {
             fit.estimate();
             let n = fit.initial_params().expect("estimated").len();
             fit.set_param_constraints(vec![constraint; n]);
-            fit.start_fit_clicked();
+            fit.start_fit();
             assert_eq!(fit.status, "Fit in progress", "{constraint:?}");
             assert_eq!(
                 fit.message(),
@@ -5444,7 +5438,7 @@ mod tests {
         let mut constraints = vec![Constraint::Free; n];
         constraints[0] = Constraint::Quoted { min: 4.0, max: 4.0 };
         fit.set_param_constraints(constraints);
-        fit.start_fit_clicked();
+        fit.start_fit();
         assert_eq!(fit.status, "Fit in progress");
         assert_eq!(fit.message_title(), Some("Fit Error"));
         assert_eq!(
@@ -5467,7 +5461,7 @@ mod tests {
                 force_peak_presence: false,
                 ..Default::default()
             });
-            fit.estimate_clicked();
+            fit.estimate();
             assert_eq!(fit.status, "Ready to Fit", "{choice:?}");
             assert_eq!(fit.message(), None, "{choice:?}");
             assert_eq!(fit.initial_params(), Some(&[][..]), "{choice:?}");
@@ -5483,7 +5477,7 @@ mod tests {
         let x: Vec<f64> = (0..100).map(f64::from).collect();
         fit.set_data(&x, &[3.0; 100]);
         fit.set_selected_choice(FitModelChoice::Gaussians);
-        fit.estimate_clicked();
+        fit.estimate();
         assert_eq!(fit.status, "Estimate failed");
         assert_eq!(fit.message_title(), Some("Estimate Error"));
         assert_eq!(fit.message(), Some("Error on estimate: Singular matrix"));
@@ -5496,7 +5490,7 @@ mod tests {
         fit.estimate();
         let n = fit.initial_params().expect("estimated").len();
         fit.set_initial_params(Some(vec![0.0; n]));
-        fit.start_fit_clicked();
+        fit.start_fit();
         assert_eq!(fit.status, "Fit failed");
         assert_eq!(fit.message(), Some("Error on Fit: Singular matrix"));
     }

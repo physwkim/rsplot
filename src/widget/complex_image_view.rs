@@ -461,7 +461,7 @@ impl AmplitudeRangeDialog {
             .resizable(false)
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.style_mut().interaction.selectable_labels = false;
+                crate::widget::palette::qwidget_defaults(ui);
                 cancelled = escape_rejects(ui);
                 done = enter_presses_default(ui);
                 if let Some(line) = self.data_range_line() {
@@ -477,9 +477,9 @@ impl AmplitudeRangeDialog {
                         })
                         .inner;
                     done |= entered(ui, &field);
-                    if let Some((text, _)) = max {
+                    if let Some((text, committed)) = max {
                         self.max_text = text;
-                        changed = true;
+                        changed |= committed.is_some();
                     }
                     ui.end_row();
 
@@ -497,9 +497,9 @@ impl AmplitudeRangeDialog {
                     let (field, delta) =
                         committed_line_edit(ui, id, &self.delta_text, &DELTA_VALIDATOR, spec);
                     done |= entered(ui, &field);
-                    if let Some((text, _)) = delta {
+                    if let Some((text, committed)) = delta {
                         self.delta_text = text;
-                        changed = true;
+                        changed |= committed.is_some();
                     }
                     ui.end_row();
                 });
@@ -1476,7 +1476,8 @@ mod tests {
     }
 
     /// The delta's validator bottom is 1: an Invalid keystroke is undone, and
-    /// `0.5` commits nothing on Enter and reverts on focus-out.
+    /// `0.5` commits nothing on Enter or focus-out, which keeps it for
+    /// `getRangeInfo` to read.
     #[test]
     fn range_dialog_field_rejects_an_invalid_entry() {
         use crate::widget::form::line_edit_keys::{shown, type_into};
@@ -1495,9 +1496,9 @@ mod tests {
         assert_eq!(h.state().1, [(None, true), (None, true)]);
         assert_eq!(
             (h.state().0.delta_text.as_str(), shown(&h, 1)),
-            ("2", "2".into())
+            ("0.5", "0.5".into())
         );
-        assert_eq!(h.state().0.range_info(), (None, 2.0));
+        assert_eq!(h.state().0.range_info(), (None, 0.5));
     }
 
     /// The dialog after `key`, and the last range it reported. `focus` clicks

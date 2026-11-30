@@ -232,7 +232,24 @@ impl BackgroundWidget {
     }
 }
 
-/// Modal-style dialog around [`BackgroundWidget`] (silx `BackgroundDialog`).
+/// `QDialog::exec`: while `dialog` is open, nothing under it takes input.
+pub(crate) fn make_modal(ctx: &egui::Context, dialog: &egui::Response) {
+    let screen = ctx.content_rect();
+    // egui's modal layer only holds keyboard focus back; clicks need a widget
+    // over what is underneath.
+    let shield = egui::Area::new(dialog.layer_id.id.with("modal_shield"))
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
+        })
+        .response
+        .layer_id;
+    ctx.set_sublayer(shield, dialog.layer_id);
+    ctx.move_to_top(shield);
+    ctx.memory_mut(|memory| memory.set_modal_layer(shield));
+}
+
+/// Modal dialog around [`BackgroundWidget`] (silx `BackgroundDialog`).
 #[derive(Default)]
 pub struct BackgroundDialog {
     widget: BackgroundWidget,
@@ -288,7 +305,7 @@ impl BackgroundDialog {
         }
         let mut result = None;
         let mut open = true;
-        egui::Window::new("Strip and Snip Configuration Window")
+        let window = egui::Window::new("Strip and Snip Configuration Window")
             .open(&mut open)
             .collapsible(false)
             .show(ctx, |ui| {
@@ -302,6 +319,9 @@ impl BackgroundDialog {
                     }
                 });
             });
+        if let Some(window) = window {
+            make_modal(ctx, &window.response);
+        }
         // The title-bar close button is QDialog's reject.
         if !open {
             result = Some(false);
@@ -577,6 +597,37 @@ mod tests {
         h.run();
         assert_eq!(result.get(), Some(BackgroundDialogResult::Rejected));
         assert!(!d.borrow().is_open());
+    }
+
+    /// silx `FitWidget` runs the dialog with `exec()` (FitWidget.py:497-501),
+    /// so nothing under it takes a click.
+    #[test]
+    fn an_open_dialog_takes_every_click() {
+        use egui_kittest::kittest::Queryable;
+        let d = std::rc::Rc::new(std::cell::RefCell::new(BackgroundDialog::new()));
+        let clicks = std::rc::Rc::new(std::cell::Cell::new(0));
+        d.borrow_mut().open();
+        let (ui_d, ui_clicks) = (d.clone(), clicks.clone());
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 700.0))
+            .build_ui(move |ui| {
+                // A button in the corner, clear of the dialog.
+                let rect =
+                    egui::Rect::from_min_size(egui::pos2(780.0, 650.0), egui::vec2(100.0, 30.0));
+                if ui.put(rect, egui::Button::new("Under")).clicked() {
+                    ui_clicks.set(ui_clicks.get() + 1);
+                }
+                ui_d.borrow_mut().show(ui.ctx());
+            });
+        h.run();
+        h.get_by_label("Under").click();
+        h.run();
+        assert_eq!(clicks.get(), 0, "dialog open");
+        h.get_by_label("Cancel").click();
+        h.run();
+        h.get_by_label("Under").click();
+        h.run();
+        assert_eq!(clicks.get(), 1, "dialog closed");
     }
 
     #[test]

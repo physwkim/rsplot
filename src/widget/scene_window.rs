@@ -128,7 +128,8 @@ impl SceneWindow {
             position_info: ScenePositionInfo::new(),
             rotating: false,
             scene_size_px: (1024, 768),
-            print_dialog: PrintDialog::new(),
+            // silx `PrintSnapshotAction` (plot3d/actions/io.py:166).
+            print_dialog: PrintDialog::with_title("Print Plot3D snapshot"),
             video: None,
         }
     }
@@ -661,6 +662,24 @@ mod tests {
             egui::Modifiers::COMMAND
         )]));
         assert!(!copy_shortcut_pressed(&[egui::Event::Cut]));
+    }
+
+    /// silx `PrintSnapshotAction` titles its `QPrintDialog` "Print Plot3D
+    /// snapshot" (plot3d/actions/io.py:166).
+    #[test]
+    fn the_print_dialog_is_titled_as_silx_print_snapshot_action() {
+        use egui_kittest::kittest::Queryable;
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut window = SceneWindow::new(&rs, 0);
+        window.print_dialog.open_with(Vec::new(), None);
+        let h = egui_kittest::Harness::new_ui(|ui| {
+            window.print_dialog.show(ui.ctx());
+        });
+        h.get_by_label("Print Plot3D snapshot");
+        assert!(h.query_by_label("Print Plot").is_none());
     }
 
     #[test]

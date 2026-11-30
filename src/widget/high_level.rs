@@ -4034,6 +4034,9 @@ pub struct PlotWidget {
     select_draw: Option<crate::widget::interaction::DrawState>,
     /// Cursor shown over the plot (silx `getGraphCursorShape`).
     graph_cursor_shape: Option<crate::CursorShape>,
+    /// A caller draws a polygon on the plot (the mask polygon tool), so the
+    /// menu offers "Close the polygon" ([`PlotView::with_polygon_draw`]).
+    polygon_draw: bool,
     /// Index of the live ruler line ROI in [`Plot::rois`], or `None` (no ruler
     /// line drawn yet). Survives disarm — the line is hidden, not removed
     /// (silx `RulerToolButton._callback` `setVisible`), and reshown on re-arm.
@@ -4170,6 +4173,7 @@ impl PlotWidget {
             ruler_active: false,
             select_draw: None,
             graph_cursor_shape: None,
+            polygon_draw: false,
             ruler_roi: None,
             ruler_format: None,
             median_filter_original: None,
@@ -4274,6 +4278,7 @@ impl PlotWidget {
             .with_marker_selectable(&marker_selectable)
             .with_draggable_item(&draggable_item)
             .with_graph_cursor(self.graph_cursor_shape)
+            .with_polygon_draw(self.polygon_draw)
             .with_roi_limits(self.roi_limits)
             .with_host_zoom();
         if let Some(ext) = menu_ext {
@@ -9864,15 +9869,12 @@ impl PlotWidget {
                 } => Some((data, *width as u32, *height as u32)),
                 _ => None,
             });
-        let pixels: Vec<f32> = image
-            .map(|(d, _, _)| d.iter().map(|&v| v as f32).collect())
-            .unwrap_or_default();
+        let pixels: &[f64] = image.map_or(&[], |(d, _, _)| d);
         let matches = image.is_some_and(|(_, w, h)| mask.width == w && mask.height == h);
         // silx `thresholdGroup.setEnabled(data.ndim == 2)`.
         panel.enabled(state.threshold_enabled(), |panel| {
-            let data: &[f64] = image.map_or(&[], |(d, _, _)| d);
-            let range = self.mask_threshold_range(data);
-            mask.show_threshold_group(panel, &pixels, matches, range);
+            let range = self.mask_threshold_range(pixels);
+            mask.show_threshold_group(panel, pixels, matches, range);
         });
         // silx "Other tools" group box (_BaseMaskToolsWidget.py:946-956).
         panel.group_box("Other tools", |ui| {
@@ -9882,7 +9884,7 @@ impl PlotWidget {
                 matches,
                 "Mask Not a Number and infinite values",
             ) {
-                mask.mask_not_finite(&pixels);
+                mask.mask_not_finite(pixels);
                 mask.commit();
             }
         });
@@ -9890,9 +9892,9 @@ impl PlotWidget {
 
     /// The range the mask threshold controls span: the default colormap
     /// resolved over the image `data` (its autoscale bounds are placeholders).
-    fn mask_threshold_range(&self, data: &[f64]) -> (f32, f32) {
+    fn mask_threshold_range(&self, data: &[f64]) -> (f64, f64) {
         let cm = self.default_colormap.resolve(data);
-        (cm.vmin as f32, cm.vmax as f32)
+        (cm.vmin, cm.vmax)
     }
 
     /// The colormap [`Self::add_image_default`] / [`Self::try_add_image_default`]
@@ -14167,6 +14169,11 @@ impl Plot2D {
         response
     }
 
+    /// Whether the mask tools draw on the plot this frame.
+    fn mask_draws(&self) -> bool {
+        self.mask_open && self.mask_tools.width != 0
+    }
+
     /// Resize the mask to the active image, apply the active tool, draw the
     /// plot and upload the mask overlay.
     fn show_plot(&mut self, ui: &mut egui::Ui) -> PlotResponse {
@@ -14206,10 +14213,11 @@ impl Plot2D {
                 self.inner.set_interaction_mode(want);
             }
         }
+        self.inner.polygon_draw = self.mask_draws() && self.mask_tools.draws_polygon();
         let response = self.inner.show(ui);
         SelectionDraw::finish(&mut self.colormap_dialog, &mut self.inner, &response);
         self.show_profile(ui, &response);
-        if self.mask_open && self.mask_tools.width != 0 {
+        if self.mask_draws() {
             let before = self.mask_tools.mask.clone();
             self.mask_tools.handle_draw(ui, &response);
             self.mask_changed |= self.mask_tools.mask != before;
@@ -26463,5 +26471,103 @@ mod tests {
         let image = plot.add_image_default(2, 1, &[10.0, 30.0]);
         assert!(plot.image_colormap(image).unwrap().is_autoscale());
         assert_eq!(plot.mask_threshold_range(&[10.0, 30.0]), (10.0, 30.0));
+    }
+
+    type SharedPlot2D = std::rc::Rc<std::cell::RefCell<super::Plot2D>>;
+
+    /// A 10x10 image on a 0..10 view with the mask panel open and `tool`
+    /// active.
+    fn mask_drawing(
+        tool: crate::widget::mask_tools::MaskTool,
+    ) -> (SharedPlot2D, egui_kittest::Harness<'static>) {
+        let rs = histogram_render_state();
+        let mut plot = super::Plot2D::new(&rs, 0);
+        plot.add_image_spec(super::ImageSpec::scalar(
+            10,
+            10,
+            &[0.0; 100],
+            super::Colormap::new(super::ColormapName::Gray, 0.0, 1.0),
+        ));
+        plot.inner.set_show_colorbar(false);
+        plot.inner.set_auto_reset_zoom(false);
+        plot.inner.set_graph_x_limits(0.0, 10.0);
+        plot.inner.set_graph_y_limits(0.0, 10.0, super::YAxis::Left);
+        plot.set_mask_tools_open(true);
+        plot.mask_mut().active_tool = tool;
+        let app = std::rc::Rc::new(std::cell::RefCell::new(plot));
+        let shown = app.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 400.0))
+            .with_pixels_per_point(1.0)
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+            .build_ui(move |ui| {
+                shown.borrow_mut().show(ui);
+            });
+        h.step();
+        h.step();
+        (app, h)
+    }
+
+    /// The screen position of data point (x, y) on [`mask_drawing`]'s view.
+    fn mask_px(app: &SharedPlot2D, x: f64, y: f64) -> egui::Pos2 {
+        let area = app.borrow().plot_bounds_in_pixels().expect("data area");
+        egui::pos2(
+            area.left() + (x / 10.0) as f32 * area.width(),
+            area.bottom() - (y / 10.0) as f32 * area.height(),
+        )
+    }
+
+    fn right_click(h: &mut egui_kittest::Harness<'static>, at: egui::Pos2) {
+        h.hover_at(at);
+        h.step();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.step();
+        }
+        h.step();
+    }
+
+    /// silx offers `ClosePolygonInteractionAction` while the mask polygon tool
+    /// draws (`contextMenuEvent`, PlotWidget.py:686-692); it validates the
+    /// polygon at its committed vertices (actions/control.py:653-680).
+    #[test]
+    fn mask_polygon_closes_from_the_context_menu() {
+        use egui_kittest::kittest::Queryable;
+        let (app, mut h) = mask_drawing(crate::widget::mask_tools::MaskTool::Polygon);
+        for (x, y) in [(1.0, 1.0), (8.0, 1.0), (8.0, 8.0)] {
+            let at = mask_px(&app, x, y);
+            h.hover_at(at);
+            h.step();
+            h.drag_at(at);
+            h.step();
+            h.drop_at(at);
+            h.step();
+        }
+        let masked =
+            |app: &SharedPlot2D| app.borrow().mask().mask.iter().filter(|&&m| m != 0).count();
+        assert_eq!(masked(&app), 0, "the polygon is still open");
+        right_click(&mut h, mask_px(&app, 3.0, 6.0));
+        h.get_by_label("Close the polygon").click();
+        h.step();
+        h.step();
+        // Row 2 (y 2..3) of the triangle below the diagonal x = y.
+        let w = app.borrow().mask().width as usize;
+        assert_eq!(app.borrow().mask().mask[2 * w + 5], 1);
+        assert_eq!(app.borrow().mask().mask[7 * w + 2], 0);
+        assert!(masked(&app) > 0);
+    }
+
+    #[test]
+    fn mask_rectangle_offers_no_close_the_polygon() {
+        use egui_kittest::kittest::Queryable;
+        let (app, mut h) = mask_drawing(crate::widget::mask_tools::MaskTool::Rectangle);
+        right_click(&mut h, mask_px(&app, 3.0, 6.0));
+        assert!(h.query_by_label("Reset Zoom").is_some(), "the menu is open");
+        assert!(h.query_by_label("Close the polygon").is_none());
     }
 }
