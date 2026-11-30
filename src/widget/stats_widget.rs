@@ -1089,13 +1089,14 @@ fn row_cells(stats: &Stats) -> [String; 7] {
 /// coordinate (two axes) as a 2-tuple `(x, y)`, each element via Python
 /// `repr(float)`. Both this table and `ROIStatsWidget` share this formatter.
 ///
-/// `(None, _)` -> `"--"` (silx `None` / `numpy.ma.masked`, statshandler.py:79).
+/// `(None, _)` -> `"None"`: silx returns `None` without values
+/// (stats.py:816-910) and these stats have no formatter, so `str(None)`.
 /// Non-finite components print as `repr` does (`"nan"`, `"inf"`, `"-inf"`) — a
 /// NaN COM or a NaN-positioned extremum is visible data, not an undefined stat
 /// (R2-11).
 pub fn format_coord(coord: ComCoord) -> String {
     match (coord.x, coord.y) {
-        (None, _) => "--".to_owned(),
+        (None, _) => "None".to_owned(),
         (Some(x), None) => format!("({},)", python_repr_float(x)),
         (Some(x), Some(y)) => {
             format!("({}, {})", python_repr_float(x), python_repr_float(y))
@@ -1404,8 +1405,21 @@ mod tests {
     }
 
     #[test]
-    fn format_coord_none_is_dashes() {
-        assert_eq!(format_coord(ComCoord::NONE), "--");
+    fn rows_without_values_show_none_coordinates() {
+        // silx table for an empty curve, an empty image and an image limits
+        // window collapsed to nothing: "-- | None | -- | None | None | -- | --".
+        let expected = ["--", "None", "--", "None", "None", "--", "--"];
+        let limits = StatScope::OnLimits {
+            x_range: (50.0, 60.0),
+            y_range: (50.0, 60.0),
+        };
+        for stats in [
+            Stats::for_curve(&[], &[], StatScope::All),
+            Stats::for_image(&[], 0, 0, (0.0, 0.0), (1.0, 1.0), StatScope::All),
+            Stats::for_image(&[1.0; 4], 2, 2, (0.0, 0.0), (1.0, 1.0), limits),
+        ] {
+            assert_eq!(row_cells(&stats), expected);
+        }
     }
 
     #[test]

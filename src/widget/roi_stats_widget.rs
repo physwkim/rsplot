@@ -19,8 +19,8 @@ use crate::core::roi::Roi;
 use crate::widget::roi_stats::RoiStats;
 // silx's `ROIStatsWidget` renders coordinate stats through the same
 // `StatFormatter` -> `str(tuple)` path as the main stats table, so both share
-// one coordinate formatter (`(x,)` / `(x, y)`, Python `repr` components, `--`
-// for undefined) rather than the divergent `{:.3}`/bare-1-tuple copy this crate
+// one coordinate formatter (`(x,)` / `(x, y)`, Python `repr` components,
+// `None` without values) rather than the divergent `{:.3}`/bare-1-tuple copy this crate
 // used to carry.
 use crate::widget::stats_widget::{UpdateMode, format_coord, format_stat};
 
@@ -863,7 +863,7 @@ mod tests {
                 coord_max: ComCoord::NONE,
             },
         }]);
-        assert_eq!(w.row_texts(0), ["", "", "r", "4.000", "2", "--"]);
+        assert_eq!(w.row_texts(0), ["", "", "r", "4.000", "2", "None"]);
     }
 
     #[test]
@@ -894,7 +894,7 @@ mod tests {
             cells,
             [
                 "img", "image", "r", "2", "1.000", "3.000", "2.000", "4.000", "4.000", "(0.5,)",
-                "--", "--"
+                "None", "None"
             ]
         );
     }
