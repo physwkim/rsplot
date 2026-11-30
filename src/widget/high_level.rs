@@ -13244,9 +13244,17 @@ impl ProfileHost {
     }
 
     /// Apply this frame's step of a handle drag, and give `plot` the handles the
-    /// next frame can grab: none unless the ROIs are `editable`, that is drawn
-    /// with no draw mode armed (a silx draw mode has no item interaction).
-    fn edit(&mut self, plot: &mut PlotWidget, response: &PlotResponse, editable: bool) {
+    /// next frame can grab: none without a profiled item (`has_item`), nor
+    /// while `armed` is a draw mode, which in silx has no item interaction. A
+    /// point ROI is placed in the select mode, which keeps it
+    /// (tools/roi.py:871-872).
+    fn edit(
+        &mut self,
+        plot: &mut PlotWidget,
+        response: &PlotResponse,
+        armed: Option<DrawMode>,
+        has_item: bool,
+    ) {
         let gesture = pointer_gesture(&response.response, response.transform.area);
         if gesture.drag_started_by(MouseButton::Left).is_some() {
             self.handle_drag = None;
@@ -13271,6 +13279,7 @@ impl ProfileHost {
                 self.manager.set_current_roi(Some(id));
             }
         }
+        let editable = has_item && armed.is_none_or(|shape| shape == DrawMode::Point);
         if editable && self.has_profile() {
             plot.profile_handles = Some(ProfileHandles::of(&self.manager, response.transform));
             self.owns_handles = true;
@@ -14267,8 +14276,12 @@ impl Plot2D {
             .host
             .apply_item_changes(&changes, watched.and_then(|h| self.inner.image_colormap(h)));
         let active = self.inner.active_image_handle();
-        let editable = self.profile.mode == ProfileMode::None && image.is_some();
-        self.profile.host.edit(&mut self.inner, response, editable);
+        self.profile.host.edit(
+            &mut self.inner,
+            response,
+            profile_draw_shape(self.profile.mode),
+            image.is_some(),
+        );
         let finished = self.profile.show(
             ui,
             response,
@@ -19443,8 +19456,11 @@ impl ScatterView {
         } else {
             self.profile.cancel_draw();
         }
-        let editable = !self.profile_mode && self.points.is_some();
-        self.profile.edit(&mut self.inner, plot_response, editable);
+        let armed = self
+            .profile_mode
+            .then(|| self.profile_scatter_mode.draw_shape());
+        self.profile
+            .edit(&mut self.inner, plot_response, armed, self.points.is_some());
         if self.points.is_some() {
             self.profile
                 .draw_rois(ui, plot_response, OverlayImage::PLAIN);
@@ -21299,8 +21315,12 @@ impl StackView {
         } else {
             self.profile.cancel_draw();
         }
-        let editable = self.profile_mode == ProfileMode::None && !self.frames.is_empty();
-        self.profile.edit(&mut self.inner, plot_response, editable);
+        self.profile.edit(
+            &mut self.inner,
+            plot_response,
+            profile_draw_shape(self.profile_mode),
+            !self.frames.is_empty(),
+        );
         if !self.frames.is_empty() {
             let (origin, scale) = calibrated_image_geometry(self.perspective, &self.calibrations);
             self.profile.draw_rois(
