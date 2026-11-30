@@ -1422,6 +1422,17 @@ pub(crate) fn read_only_line_edit(ui: &mut Ui, text: &str, width: f32) -> egui::
     if response.hovered() {
         ui.set_cursor_icon(egui::CursorIcon::Default);
     }
+    // `QLineEdit` leaves Escape to its dialog and keeps focus; the rest is
+    // `TextEdit`'s own filter.
+    ui.memory_mut(|m| {
+        let filter = egui::EventFilter {
+            horizontal_arrows: true,
+            vertical_arrows: true,
+            escape: true,
+            tab: false,
+        };
+        m.set_focus_lock_filter(id, filter);
+    });
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_read_only());
     let visuals = ui.visuals();
@@ -2416,6 +2427,22 @@ mod tests {
             field.accesskit_node().value().as_deref(),
             Some("Fit in progress")
         );
+    }
+
+    /// Escape is not a `QLineEdit`'s key, so the field keeps focus.
+    #[test]
+    fn escape_leaves_a_read_only_line_edit_focused() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            read_only_line_edit(ui, "Ready", 200.0);
+        });
+        h.run();
+        h.key_press(egui::Key::Tab);
+        h.run();
+        h.key_press(egui::Key::Escape);
+        h.run();
+        let field = h.get_by_role(egui::accesskit::Role::TextInput);
+        assert!(field.is_focused());
     }
 
     /// A button's accessible name and its hover tooltip are separate: a
