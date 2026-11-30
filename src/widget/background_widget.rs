@@ -321,12 +321,16 @@ impl BackgroundDialog {
             .collapsible(false)
             .show(ctx, |ui| {
                 self.widget.show(ui);
-                ui.horizontal(|ui| {
-                    if ui.button("OK").clicked() {
-                        result = Some(true);
-                    }
+                // Sized to one row, so the right-to-left layout takes no
+                // height from the window.
+                let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+                let layout = egui::Layout::right_to_left(egui::Align::Center);
+                ui.allocate_ui_with_layout(size, layout, |ui| {
                     if ui.button("Cancel").clicked() {
                         result = Some(false);
+                    }
+                    if ui.button("OK").clicked() {
+                        result = Some(true);
                     }
                 });
             });
@@ -691,6 +695,32 @@ mod tests {
         assert_eq!(of(31, 119, 180), [20, 39]);
         assert_eq!(of(255, 127, 14), [20, 39]);
         assert_eq!(of(44, 160, 44), [20, 39]);
+    }
+
+    /// silx puts a stretching spacer before OK and Cancel
+    /// (BackgroundWidget.py `BackgroundDialog.__init__`).
+    #[test]
+    fn the_dialog_buttons_sit_at_the_right() {
+        use egui_kittest::kittest::Queryable;
+        let mut d = BackgroundDialog::new();
+        d.open();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 700.0))
+            .build_ui(move |ui| {
+                d.show(ui.ctx());
+            });
+        h.run();
+        let (ok, cancel) = (h.get_by_label("OK").rect(), h.get_by_label("Cancel").rect());
+        let label = h.get_by_label("Strip Width").rect();
+        let anchors = h.get_by_label("Use anchors").rect();
+        assert!(ok.right() < cancel.left(), "{ok:?} {cancel:?}");
+        assert!(
+            ok.left() > anchors.right().max(label.right()),
+            "{ok:?} {anchors:?}"
+        );
+        // Filling the row does not feed back into the window's size.
+        h.run_steps(5);
+        assert_eq!(h.get_by_label("Cancel").rect(), cancel);
     }
 
     /// silx's field names are plain `QLabel`s.
