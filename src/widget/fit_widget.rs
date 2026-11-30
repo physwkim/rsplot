@@ -744,7 +744,7 @@ fn item_label(ui: &mut egui::Ui, text: &str) {
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
     let height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
     let top = rect.top()
-        + ((rect.height() - height) / 2.0).floor()
+        + qt_font_metrics::drawn_text_offset(rect.height(), height)
         + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
     ui.painter()
         .galley(egui::pos2(rect.left(), top), galley, color);
@@ -769,7 +769,11 @@ fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
             egui::Sense::hover(),
         );
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
-        let pos = egui::pos2(x, cell.center().y - galley.size().y / 2.0);
+        let line = qt_font_metrics::height(ui.ctx(), &font);
+        let top = cell.top()
+            + qt_font_metrics::drawn_text_offset(cell.height(), line)
+            + qt_font_metrics::galley_shift(ui.ctx(), &font);
+        let pos = egui::pos2(x, top);
         ui.painter().galley(pos, galley, color);
         response.on_hover_text(tip);
     });

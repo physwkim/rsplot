@@ -740,11 +740,9 @@ fn push_button_core(
         } else {
             centred_line(ui.ctx(), rect.x_range(), text, &font, color)
         };
-        ui.painter().galley(
-            pos2(text_x, rect.center().y - galley.size().y / 2.0),
-            galley,
-            color,
-        );
+        let text_y = rect.min.y
+            + crate::widget::qt_font_metrics::drawn_text_offset(rect.height(), galley.size().y);
+        ui.painter().galley(pos2(text_x, text_y), galley, color);
     }
     response
 }
@@ -851,7 +849,11 @@ fn icon_button_core(
         paint(
             ui,
             Rect::from_min_size(
-                rect.min + ((rect.size() - vec2(icon_px, icon_px)) / 2.0).floor(),
+                rect.min
+                    + vec2(
+                        crate::widget::qt_font_metrics::aligned_rect_offset(rect.width(), icon_px),
+                        crate::widget::qt_font_metrics::aligned_rect_offset(rect.height(), icon_px),
+                    ),
                 vec2(icon_px, icon_px),
             ),
             mode,
@@ -1342,7 +1344,15 @@ pub(crate) fn fusion_combo_sized(
         }
         let x = edit_left + slot_w + TEXT_INSET;
         ui.painter().galley(
-            egui::pos2(x, rect.center().y - galley.size().y / 2.0),
+            egui::pos2(
+                x,
+                rect.min.y
+                    + EDIT_TOP
+                    + crate::widget::qt_font_metrics::drawn_text_offset(
+                        edit_height,
+                        galley.size().y,
+                    ),
+            ),
             galley,
             color,
         );
@@ -2303,6 +2313,71 @@ mod tests {
             .find(|r| r.size() == vec2(16.0, 16.0))
             .expect("button icon");
         assert_eq!(icon.min.y - frame.min.y, 4.0);
+    }
+
+    /// The y of the first text shape and its line height, from the top of `frame`.
+    fn text_top_and_line(out: &egui::FullOutput, frame: Rect) -> (f32, f32) {
+        out.shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) => Some((t.pos.y - frame.min.y, t.galley.size().y)),
+                _ => None,
+            })
+            .expect("text")
+    }
+
+    /// `CE_PushButtonLabel` and `CE_ComboBoxLabel` draw their text with
+    /// `drawItemText`, which rounds the half pixel (qcommonstyle.cpp:1398,
+    /// qfusionstyle.cpp:851). Some line heights leave an odd gap in the 25 px
+    /// button and the 21 px edit field of a combo.
+    #[test]
+    fn a_button_and_a_combo_round_the_half_pixel_of_their_text_row() {
+        let ctx = Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 200.0))),
+            ..Default::default()
+        };
+        let (mut odd_button, mut odd_combo) = (false, false);
+        for px in 10..=18 {
+            let mut frame = Rect::NOTHING;
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                ui.style_mut().text_styles.insert(
+                    egui::TextStyle::Button,
+                    egui::FontId::proportional(px as f32),
+                );
+                frame = push_button(ui, "Close", None, false, true).rect;
+            });
+            out.textures_delta.clear();
+            let (top, line) = text_top_and_line(&out, frame);
+            odd_button |= (frame.height() - line) % 2.0 != 0.0;
+            assert_eq!(
+                top,
+                crate::widget::qt_font_metrics::drawn_text_offset(frame.height(), line),
+                "button {px}px"
+            );
+
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                ui.style_mut().text_styles.insert(
+                    egui::TextStyle::Button,
+                    egui::FontId::proportional(px as f32),
+                );
+                let (rect, _) = ui.allocate_exact_size(vec2(100.0, 25.0), egui::Sense::hover());
+                frame = rect;
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    fusion_combo_sized(ui, "combo", vec2(100.0, 25.0), None, "Text", |_| {});
+                });
+            });
+            out.textures_delta.clear();
+            let (top, line) = text_top_and_line(&out, frame);
+            let edit = 25.0 - 4.0;
+            odd_combo |= (edit - line) % 2.0 != 0.0;
+            assert_eq!(
+                top,
+                2.0 + crate::widget::qt_font_metrics::drawn_text_offset(edit, line),
+                "combo {px}px"
+            );
+        }
+        assert!(odd_button && odd_combo, "no size leaves an odd gap");
     }
 
     /// `drawItemText` centres a text-only label by its line's fractional
