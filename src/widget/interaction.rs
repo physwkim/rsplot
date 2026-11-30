@@ -578,12 +578,15 @@ const ELLIPSE_PREVIEW_POINTS: usize = 27;
 enum Phase {
     /// No active draw.
     Idle,
-    /// A two-point draw in progress: `start` captured. `selecting` is silx's
-    /// `Select` state (reached by a move or by the first release); only a
+    /// A two-point draw in progress: `start` captured. `current` is `Some` in
+    /// silx's `Select` state (reached by a move or by the first release); only a
     /// release there finishes the shape, so two clicks also draw it.
-    TwoPoint { start: DrawInput, selecting: bool },
+    TwoPoint {
+        start: DrawInput,
+        current: Option<DrawInput>,
+    },
     /// A one-point draw in progress (hline/vline): tracking the current point.
-    OnePoint,
+    OnePoint { current: DrawInput },
     /// A polygon in progress: `first` is the anchor (for the close test) and
     /// `points` is the committed vertex ring whose last entry tracks the cursor.
     /// Vertices are data-space; the close / near-previous tests project them
@@ -665,11 +668,15 @@ impl DrawState {
     }
 
     /// The current preview vertices (data space) for overlay drawing, or `None`
-    /// when idle. Mirrors the rubber-band silx keeps via `setSelectionArea`.
+    /// while there is no rubber band: idle, or a two-point draw that has seen
+    /// only its press. Mirrors the area silx keeps via `setSelectionArea`.
     pub fn preview(&self) -> Option<Vec<(f64, f64)>> {
         match &self.phase {
             Phase::Idle => None,
-            Phase::TwoPoint { .. } | Phase::OnePoint => None,
+            Phase::TwoPoint { start, current } => {
+                current.map(|cur| self.two_point_preview(start.data, cur.data))
+            }
+            Phase::OnePoint { current } => Some(self.one_point_preview(*current)),
             Phase::Polygon { points, .. } => Some(points.clone()),
             Phase::FreeHand { points, .. } => Some(points.clone()),
         }
@@ -686,13 +693,13 @@ impl DrawState {
                 if matches!(self.phase, Phase::Idle) {
                     self.phase = Phase::TwoPoint {
                         start: input,
-                        selecting: false,
+                        current: None,
                     };
                 }
                 None
             }
             DrawMode::HLine | DrawMode::VLine => {
-                self.phase = Phase::OnePoint;
+                self.phase = Phase::OnePoint { current: input };
                 Some(self.one_point_progress(input))
             }
             DrawMode::Polygon => {
@@ -737,15 +744,18 @@ impl DrawState {
         self.preceding.clear();
         match self.mode {
             DrawMode::Rectangle | DrawMode::Ellipse | DrawMode::Line => match &mut self.phase {
-                Phase::TwoPoint { start, selecting } => {
-                    *selecting = true;
+                Phase::TwoPoint { start, current } => {
+                    *current = Some(input);
                     let start = *start;
                     Some(self.two_point_progress(start, input))
                 }
                 _ => None,
             },
-            DrawMode::HLine | DrawMode::VLine => match self.phase {
-                Phase::OnePoint => Some(self.one_point_progress(input)),
+            DrawMode::HLine | DrawMode::VLine => match &mut self.phase {
+                Phase::OnePoint { current } => {
+                    *current = input;
+                    Some(self.one_point_progress(input))
+                }
                 _ => None,
             },
             DrawMode::Polygon => {
@@ -824,9 +834,9 @@ impl DrawState {
         self.preceding.clear();
         match self.mode {
             DrawMode::Rectangle | DrawMode::Ellipse | DrawMode::Line => match &mut self.phase {
-                Phase::TwoPoint { start, selecting } if !*selecting => {
+                Phase::TwoPoint { start, current } if current.is_none() => {
                     // silx Start.onRelease -> Select.enterState -> select().
-                    *selecting = true;
+                    *current = Some(input);
                     let start = *start;
                     Some(self.two_point_progress(start, input))
                 }
@@ -838,7 +848,7 @@ impl DrawState {
                 _ => None,
             },
             DrawMode::HLine | DrawMode::VLine => {
-                if matches!(self.phase, Phase::OnePoint) {
+                if matches!(self.phase, Phase::OnePoint { .. }) {
                     self.phase = Phase::Idle;
                     Some(self.one_point_finished(input))
                 } else {

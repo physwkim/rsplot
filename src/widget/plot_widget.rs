@@ -1153,17 +1153,8 @@ impl<'a> PlotView<'a> {
                 select_draw.then_some(&on_item as &dyn Fn(Pos2) -> bool),
             )
         };
-        let event = events.last().cloned();
-
         // Paint the in-progress preview overlay (the rubber band).
-        paint_draw_preview(
-            ui.painter(),
-            response.rect,
-            &transform,
-            draw,
-            event.as_ref(),
-            style,
-        );
+        paint_draw_preview(ui.painter(), response.rect, &transform, draw, style);
 
         plot_response.draw_events = events;
 
@@ -1283,19 +1274,15 @@ fn draw_polygon_first_point(
     ));
 }
 
-/// Paint the in-progress draw preview (rubber band) for a [`DrawState`]: the
-/// committed polygon/freehand ring from `draw.preview()` (plus the polygon
-/// close target around the first vertex, silx `updateFirstPoint`), or — for the
-/// two-/one-point modes whose preview lives only in this frame's event — the
-/// rubber band from `event`'s [`DrawEvent::InProgress`](interaction::DrawEvent).
-/// Shared by [`PlotView::show_with_draw`] and the high-level mask shape-draw
+/// Paint the in-progress draw preview (rubber band) for a [`DrawState`]:
+/// `draw.preview()`, plus the polygon close target around the first vertex
+/// (silx `updateFirstPoint`). Shared by [`PlotView::show_with_draw`] and the high-level mask shape-draw
 /// path so every draw preview renders identically (silx `setSelectionArea`).
 pub(crate) fn paint_draw_preview(
     painter: &egui::Painter,
     frame: Rect,
     transform: &Transform,
     draw: &interaction::DrawState,
-    event: Option<&interaction::DrawEvent>,
     style: interaction::SelectionStyle,
 ) {
     if let Some(points) = draw.preview() {
@@ -1306,8 +1293,6 @@ pub(crate) fn paint_draw_preview(
         {
             draw_polygon_first_point(painter, transform, first, style.color);
         }
-    } else if let Some(interaction::DrawEvent::InProgress { mode, points, .. }) = event {
-        draw_overlay(painter, frame, transform, *mode, points, style);
     }
 }
 
@@ -6788,6 +6773,33 @@ mod tests {
     }
 
     #[test]
+    fn a_two_point_rubber_band_stays_between_pointer_events() {
+        // silx `setSelectionArea` keeps the area as plot items, so a repaint
+        // that carries no pointer event (live data) still shows it.
+        for mode in [
+            interaction::DrawMode::Rectangle,
+            interaction::DrawMode::Ellipse,
+            interaction::DrawMode::Line,
+        ] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            let mut draw = interaction::DrawState::new(mode);
+            let screen = egui::vec2(200.0, 200.0);
+            let mut frame = |raw| rubber_band_extent(&ctx, &mut plot, &mut draw, raw);
+            let (_, area) = frame(screen_input(screen));
+            let a = area.center() - egui::vec2(20.0, 15.0);
+            let b = area.center() + egui::vec2(20.0, 15.0);
+            let (pressed, _) = frame(press_at(screen, a));
+            assert!(!pressed.is_positive(), "{mode:?} before the drag");
+            let (moved, _) = frame(move_to(screen, b));
+            assert!(moved.is_positive(), "{mode:?} on the move");
+            let (held, _) = frame(screen_input(screen));
+            assert_eq!(held, moved, "{mode:?} held still");
+        }
+    }
+
+    #[test]
     fn solid_fill_renders_as_hatch_like_silx() {
         // silx maps every `fill != "none"` to hatch, so "solid" is hatched too.
         let f = hatch_frame(Pos2::ZERO);
@@ -6821,7 +6833,7 @@ mod tests {
             egui::Color32::from_rgb(200, 0, 0),
         );
         let out = ctx.run_headless(screen_input(egui::vec2(200.0, 200.0)), |ui| {
-            paint_draw_preview(ui.painter(), Rect::NOTHING, &t, &draw, None, style);
+            paint_draw_preview(ui.painter(), Rect::NOTHING, &t, &draw, style);
         });
         fn circles(s: &egui::Shape, out: &mut Vec<egui::epaint::CircleShape>) {
             match s {
