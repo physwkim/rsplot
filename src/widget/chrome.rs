@@ -1640,8 +1640,9 @@ fn arc_outline(
     pts
 }
 
-/// Draw `handles` in `color` as silx's handle markers, at the default symbol
-/// size (`DEFAULT_PLOT_SYMBOL_SIZE`, `_config.py:137`): `"+"` for
+/// Draw the handles of a ROI of colour `color` as silx's handle markers: that
+/// colour at half opacity (`_computeHandleColor`, `_roi_base.py:873-880`), the
+/// default symbol size (`DEFAULT_PLOT_SYMBOL_SIZE`, `_config.py:137`): `"+"` for
 /// translate/center handles and `"s"` for the others (`addHandle`,
 /// `_roi_base.py:735-766`), except those listed in `overrides` as
 /// `(index, symbol)`.
@@ -1653,6 +1654,7 @@ pub(crate) fn draw_handle_glyphs(
     overrides: &[(usize, Symbol)],
 ) {
     let ppp = painter.ctx().pixels_per_point();
+    let color = crate::core::color::with_alpha(color, 128);
     for (index, handle) in handles.iter().enumerate() {
         let symbol = overrides.iter().find(|(i, _)| *i == index).map_or(
             match handle.kind {
@@ -4792,7 +4794,8 @@ mod tests {
             |ui| {
                 for &((x, y), symbol) in expected {
                     let p = snap_pos(overlay_px(ui.painter(), &t, x, y), 1.0);
-                    draw_gl_marker_symbol(ui.painter(), p, symbol, 6.0, Color32::RED);
+                    let half = Color32::from_rgba_unmultiplied(255, 0, 0, 128);
+                    draw_gl_marker_symbol(ui.painter(), p, symbol, 6.0, half);
                 }
             },
         ));
