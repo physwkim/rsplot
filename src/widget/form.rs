@@ -2226,7 +2226,7 @@ pub(crate) fn tab_widget<R>(
         let rect = rects[i];
         let overlap = if i == last { 0.0 } else { 1.0 };
         if i == current {
-            painter.add(tab_fill(rect, rect.shrink(1.0), bg, true));
+            painter.add(tab_fill(qt_rect(rect), rect.shrink(1.0), bg, true));
             let full = Rect::from_min_max(rect.min, rect.max + egui::vec2(overlap, 0.0));
             painter.rect_stroke(full, round, outline, egui::StrokeKind::Inside);
             if exact {
@@ -2240,7 +2240,7 @@ pub(crate) fn tab_widget<R>(
             let wide = rect.max.x + overlap;
             let (top, shown) = (rect.top() + 2.0, rect.bottom() - 2.0);
             let fill = Rect::from_x_y_ranges(rect.left() + 1.0..=wide - 1.0, top + 1.0..=shown);
-            painter.add(tab_fill(rect, fill, bg, false));
+            painter.add(tab_fill(qt_rect(rect), fill, bg, false));
             // The outline and the line inside it stop where the tab is cut.
             let cut = painter.with_clip_rect(Rect::from_x_y_ranges(
                 rect.left() - 1.0..=wide + 1.0,
@@ -2424,6 +2424,12 @@ fn pixels(list: &[(egui::Pos2, egui::Color32)]) -> egui::Shape {
         mesh.add_colored_rect(Rect::from_min_size(at, egui::vec2(1.0, 1.0)), color);
     }
     egui::Shape::mesh(mesh)
+}
+
+/// The tab rect Qt shades: `tab_widget` lays out one row less, as the last
+/// lies under the pane.
+fn qt_rect(tab: Rect) -> Rect {
+    tab.with_max_y(tab.bottom() + 1.0)
 }
 
 /// The part `fill` of the Fusion tab `tab`, shaded as `CE_TabBarTabShape`
@@ -2726,6 +2732,32 @@ mod tests {
                 "unselected tab, {height} px"
             );
         }
+    }
+
+    /// `CE_TabBarTabShape` shades a tab's `rect` (qfusionstyle.cpp:1636-1646),
+    /// which is one row taller than the one `tab_widget` lays out: its last row
+    /// lies under the pane. The gradient spans that full rect.
+    #[test]
+    fn the_tab_gradient_spans_qts_full_tab_rect() {
+        let (mut h, rects) = tabs_harness(0);
+        h.run();
+        let tab = rects.borrow()[1];
+        let bg = h.ctx.global_style().visuals.panel_fill;
+        let qt_rows = crate::widget::qt_color::tab_fill_rows(bg, false, tab.height() as u32 + 1);
+        let meshes: Vec<Vec<u8>> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Mesh(m) if m.vertices.len() / 4 > 10 => {
+                    Some(mesh_rows(&egui::Shape::Mesh(m.clone())))
+                }
+                _ => None,
+            })
+            .collect();
+        let other = &meshes[0];
+        let expected: Vec<u8> = (3..3 + other.len()).map(|y| qt_rows(y).r()).collect();
+        assert_eq!(other, &expected);
     }
 
     #[test]
