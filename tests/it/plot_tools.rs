@@ -244,6 +244,36 @@ fn the_scatter_visualization_slider_grooves_page() {
     }
 }
 
+/// silx's slider has `setTracking(False)` (PlotToolButtons.py:568): the items
+/// are resized on release, not during the drag.
+#[test]
+fn the_toolbar_symbol_size_applies_on_release() {
+    let (p, _) = plot2d_harness();
+    let curve = p.borrow_mut().add_curve_auto(&[0.0, 1.0], &[0.0, 1.0]);
+    let pc = p.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(400.0, 400.0))
+        .with_pixels_per_point(1.0)
+        .build_ui(move |ui| pc.borrow_mut().symbol_tool_button(ui));
+    h.get_by_label("Symbol").click();
+    h.run();
+    let size = || p.borrow().curve_data(curve).map(|c| c.marker_size);
+    let before = size();
+    let track = h.get_by_role(egui::accesskit::Role::Slider).rect();
+    // The handle (15 px) of size 6 on silx's 1..=20 slider.
+    let handle = track.left_center() + egui::vec2(7.5 + 5.0 / 19.0 * (track.width() - 15.0), 0.0);
+    let end = track.right_center() - egui::vec2(1.0, 0.0);
+    h.hover_at(handle);
+    h.drag_at(handle);
+    h.step();
+    h.hover_at(end);
+    h.step();
+    assert_eq!(size(), before, "applied during the drag");
+    h.drop_at(end);
+    h.run();
+    assert_eq!(size(), Some(20.0));
+}
+
 #[test]
 fn plot2d_profile_menu_offers_the_cross() {
     let (p, mut h) = plot2d_harness();

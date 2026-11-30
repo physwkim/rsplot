@@ -14940,11 +14940,12 @@ impl Plot2D {
         egui::containers::menu::MenuButton::new("Symbol")
             .config(menu)
             .ui(ui, |ui| {
-                // silx `_addSizeSliderToMenu`: a bare `QSlider` over 1..20.
+                // silx `_addSizeSliderToMenu`: a bare untracked `QSlider` over 1..20.
                 let mut step = size.round() as i32;
                 if ui
                     .add(
                         FusionSlider::new(&mut step, 1..=20)
+                            .tracking(false)
                             .name("Symbol size")
                             .length(ui.available_width().max(84.0)),
                     )
