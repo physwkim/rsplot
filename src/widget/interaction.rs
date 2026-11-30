@@ -1808,18 +1808,25 @@ pub fn arc_control_points(arc: &Roi) -> Option<ArcControlPoints> {
 /// directly, so it survives even when a prior drag drove the reported inner
 /// radius to 0 (R2-15). Returns the input unchanged for a non-arc.
 pub fn arc_three_point_drag(arc: &Roi, point: ArcControlPoint, to: (f64, f64)) -> Roi {
-    let (
-        Some((start, mid, end)),
-        Roi::Arc {
-            weight,
-            start_angle,
-            end_angle,
-            ..
-        },
-    ) = (arc_control_points(arc), arc)
+    match arc_control_points(arc) {
+        Some(points) => arc_refit(arc, points, point, to),
+        None => arc.clone(),
+    }
+}
+
+/// [`arc_three_point_drag`] with the two points that stay put taken from
+/// `points` rather than from `arc`'s current shape.
+fn arc_refit(arc: &Roi, points: ArcControlPoints, point: ArcControlPoint, to: (f64, f64)) -> Roi {
+    let Roi::Arc {
+        weight,
+        start_angle,
+        end_angle,
+        ..
+    } = arc
     else {
         return arc.clone();
     };
+    let (start, mid, end) = points;
     let weight = *weight;
     if point == ArcControlPoint::Mid && arc_is_closed(*start_angle, *end_angle) {
         let mut resized = arc.clone();
@@ -1917,20 +1924,29 @@ pub fn arc_three_point_grab(arc: &Roi, transform: &Transform, cursor: Pos2) -> O
 /// `HandleBasedROI.handleDragUpdated` dispatched by `InteractionModeMixIn`): a
 /// ThreePointMode Arc ([`arc_is_three_point`]) reshapes via
 /// [`arc_three_point_drag`] — the grabbed `Vertex(i)` is control point
-/// start/mid/end — re-fitting the circumcircle, and sets its thickness from the
+/// start/mid/end — re-fitting the circumcircle through it and the other two of
+/// `press`, the [`arc_control_points`] when the drag began (silx
+/// `updateCurveHandles=False`), and sets its thickness from the
 /// weight handle as PolarMode does; every other ROI and mode (Arc
 /// PolarMode, Band, Rect, …) goes through [`ManagedRoi::drag_edge`] (polar/default
 /// [`Roi::move_edge`], or the Arc translation-mode move). This
 /// is the single owner of "how a grabbed handle edits the shape", so the live
 /// drag path never has to branch on the mode itself.
-pub fn roi_apply_edge_drag(managed: &mut ManagedRoi, edge: RoiEdge, to: (f64, f64)) {
+pub fn roi_apply_edge_drag(
+    managed: &mut ManagedRoi,
+    press: Option<ArcControlPoints>,
+    edge: RoiEdge,
+    to: (f64, f64),
+) {
     if arc_is_three_point(managed) {
         match edge {
             RoiEdge::Vertex(ARC_THREE_POINT_WEIGHT) => {
                 managed.drag_edge(RoiEdge::Vertex(ARC_POLAR_WEIGHT), to);
             }
             RoiEdge::Vertex(i) => {
-                managed.roi = arc_three_point_drag(&managed.roi, arc_control_point_for(i), to);
+                if let Some(points) = press {
+                    managed.roi = arc_refit(&managed.roi, points, arc_control_point_for(i), to);
+                }
             }
             _ => {}
         }
@@ -4406,7 +4422,7 @@ mod tests {
     fn roi_apply_edge_drag_three_point_weight_handle_sets_the_weight() {
         let mut m = managed_arc(RoiInteractionMode::ArcThreePoint);
         // Distance 3.5 from the centre along the mid angle: weight 2·1.5.
-        roi_apply_edge_drag(&mut m, RoiEdge::Vertex(3), (6.0, 8.5));
+        roi_apply_edge_drag(&mut m, None, RoiEdge::Vertex(3), (6.0, 8.5));
         match m.roi {
             Roi::Arc {
                 center,
@@ -4440,6 +4456,22 @@ mod tests {
                 end_angle: std::f64::consts::TAU,
             }
         );
+    }
+
+    #[test]
+    fn roi_apply_edge_drag_three_point_keeps_the_other_press_points() {
+        let mut m = managed_arc(RoiInteractionMode::ArcThreePoint);
+        let press = arc_control_points(&m.roi);
+        roi_apply_edge_drag(&mut m, press, RoiEdge::Vertex(0), (8.0, 6.0));
+        roi_apply_edge_drag(&mut m, press, RoiEdge::Vertex(0), (7.0, 3.0));
+        // The arc still passes through the mid and end of the press.
+        let Roi::Arc { center, radius, .. } = m.roi else {
+            panic!("not an arc");
+        };
+        for p in [(7.0, 3.0), (5.0, 7.0), (3.0, 5.0)] {
+            let d = (p.0 - center.0).hypot(p.1 - center.1);
+            assert!((d - radius).abs() < 1e-9, "{p:?} at {d}, radius {radius}");
+        }
     }
 
     #[test]
@@ -4518,7 +4550,8 @@ mod tests {
         // the circumcircle (matching `arc_three_point_drag`).
         let mut tp = managed_arc(RoiInteractionMode::ArcThreePoint);
         let base = tp.roi.clone();
-        roi_apply_edge_drag(&mut tp, RoiEdge::Vertex(1), to);
+        let press = arc_control_points(&tp.roi);
+        roi_apply_edge_drag(&mut tp, press, RoiEdge::Vertex(1), to);
         assert_eq!(
             tp.roi,
             arc_three_point_drag(&base, ArcControlPoint::Mid, to),
@@ -4529,7 +4562,7 @@ mod tests {
         // `move_edge` (changes the band thickness, fixed center).
         let mut polar = managed_arc(RoiInteractionMode::ArcPolar);
         let mut expected = polar.roi.clone();
-        roi_apply_edge_drag(&mut polar, RoiEdge::Vertex(1), to);
+        roi_apply_edge_drag(&mut polar, None, RoiEdge::Vertex(1), to);
         expected.move_edge(RoiEdge::Vertex(1), to);
         assert_eq!(polar.roi, expected, "PolarMode edits via move_edge");
 

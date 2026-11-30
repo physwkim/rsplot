@@ -49,6 +49,8 @@ struct RoiDrag {
     /// Data position last frame, used to compute the per-frame translate delta.
     /// Unused for [`RoiGrab::Edge`] (which moves to the absolute cursor).
     last_data: (f64, f64),
+    /// An arc's control points when the drag began; `None` for other ROIs.
+    arc_press: Option<interaction::ArcControlPoints>,
 }
 
 /// A drag in progress on a plot, one per button, stashed in egui temp memory
@@ -1686,6 +1688,7 @@ fn drag_owner(
             roi,
             grab,
             last_data: view.pixel_to_data(press),
+            arc_press: interaction::arc_control_points(&plot.rois[roi].roi),
         }));
     }
     if mode_hovers_items(mode)
@@ -1896,7 +1899,7 @@ fn apply_interaction(
                         // cursor, mode-gated (ThreePointMode Arc reshapes via
                         // the circumcircle; everything else uses `move_edge`).
                         RoiGrab::Edge(edge) => {
-                            interaction::roi_apply_edge_drag(managed, edge, cur_data)
+                            interaction::roi_apply_edge_drag(managed, rd.arc_press, edge, cur_data)
                         }
                         // Whole-ROI translate: shift by this frame's delta, then
                         // advance the anchor (silx body drag).
