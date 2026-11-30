@@ -162,7 +162,7 @@ struct Interaction {
 }
 use crate::core::plot::BaseEntry;
 use crate::render::backend_wgpu::{ClearCallback, DataCallback};
-use crate::widget::{chrome, interaction};
+use crate::widget::{chrome, detached, interaction};
 
 /// Primary pointer behavior used by [`PlotView`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2048,7 +2048,9 @@ fn apply_interaction(
     // other widgets. Enter validates the in-progress polygon; Delete/Backspace/
     // Ctrl+Z (⌘Z on macOS) undo the last ROI. Active only while an ROI session is
     // armed (`RoiCreate`), matching silx installing the filter on the manager.
-    let roi_key = if matches!(mode, PlotInteractionMode::RoiCreate(_)) {
+    let roi_keys =
+        matches!(mode, PlotInteractionMode::RoiCreate(_)) && !detached::blocked_by_modal(ui);
+    let roi_key = if roi_keys {
         ui.input_mut(|i| {
             let mut action = None;
             i.events.retain(|e| {
@@ -5580,6 +5582,61 @@ mod tests {
             });
             let (resp, _) = run_limited_frame(&ctx, &mut plot, limits, raw);
             assert_eq!(resp.roi_session_finished, ends, "{mode:?}");
+        }
+    }
+
+    // The keys are read from the raw input, which the modal shield over the
+    // widgets does not cover.
+    #[test]
+    fn a_modal_dialog_keeps_the_roi_keys() {
+        for (key, modifiers) in [
+            (egui::Key::Enter, egui::Modifiers::NONE),
+            (egui::Key::Delete, egui::Modifiers::NONE),
+            (egui::Key::Backspace, egui::Modifiers::NONE),
+            (egui::Key::Z, egui::Modifiers::COMMAND),
+        ] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            plot.add_roi(ManagedRoi::new(Roi::Point { x: 1.0, y: 1.0 }));
+            let mode = PlotInteractionMode::RoiCreate(RoiDrawKind::Point);
+            let limits = RoiLimits::default().with_validation_mode(RoiValidationMode::Enter);
+            let mut frame = |events: Vec<egui::Event>| {
+                let raw = egui::RawInput {
+                    events,
+                    ..screen_input(egui::vec2(400.0, 300.0))
+                };
+                let mut out = None;
+                let _ = ctx.run_headless(raw, |ui| {
+                    let response = PlotView::new()
+                        .with_roi_limits(limits)
+                        .show_with_interaction(ui, &mut plot, mode);
+                    let id = egui::Id::new("dialog");
+                    let size = egui::vec2(100.0, 50.0);
+                    crate::widget::detached::show_modal_detached(
+                        ui.ctx(),
+                        id,
+                        "Dialog",
+                        size,
+                        None,
+                        |_| {},
+                    );
+                    let kept = ui.input(|i| i.key_pressed(key));
+                    out = Some((response, kept));
+                });
+                out.expect("ui ran")
+            };
+            frame(Vec::new());
+            let (resp, kept) = frame(vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }]);
+            assert!(!resp.roi_session_finished, "{key:?}");
+            assert_eq!(resp.roi_removed, None, "{key:?}");
+            assert!(kept, "{key:?} is left to the dialog");
         }
     }
 
