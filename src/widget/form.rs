@@ -2270,13 +2270,20 @@ pub(crate) fn tab_widget<R>(
             }
         }
     }
-    // `SE_TabBarTabText` is the tab less 6 px above and below, and the text
-    // of the others 2 px lower.
+    // `SE_TabBarTabText` (qcommonstyle.cpp:1206-1211): the tab less 6 px
+    // above and below, an unselected one 2 px lower and so 2 shorter; the line
+    // is centred in it as `drawItemText` does.
     let color = ui.visuals().text_color();
+    let line = qt_font_metrics::height(ui.ctx(), &font);
     for (i, (title, rect)) in titles.iter().zip(&rects).enumerate() {
         let lower = if i == current { 0.0 } else { 2.0 };
+        let cell = qt_rect(*rect).height() - 12.0 - lower;
         let (x, galley) = icons::centred_line(ui.ctx(), rect.x_range(), title, &font, color);
-        let y = rect.top() + 6.0 + lower + qt_font_metrics::galley_shift(ui.ctx(), &font);
+        let y = rect.top()
+            + 6.0
+            + lower
+            + qt_font_metrics::drawn_text_offset(cell, line)
+            + qt_font_metrics::galley_shift(ui.ctx(), &font);
         painter.galley(egui::pos2(x, y), galley, color);
     }
     let pane = egui::Frame::new()
@@ -2758,6 +2765,26 @@ mod tests {
         let other = &meshes[0];
         let expected: Vec<u8> = (3..3 + other.len()).map(|y| qt_rows(y).r()).collect();
         assert_eq!(other, &expected);
+    }
+
+    /// `SE_TabBarTabText` of an unselected tab starts `PM_TabBarTabShiftVertical`
+    /// (2) lower and is 2 shorter (qcommonstyle.cpp:1206-1208), so the centred
+    /// line ends up 1 px, not 2, below the selected tab's.
+    #[test]
+    fn an_unselected_tabs_text_sits_one_pixel_below_the_selected_ones() {
+        let (mut h, _) = tabs_harness(0);
+        h.run();
+        let y = |title: &str| {
+            h.output()
+                .shapes
+                .iter()
+                .find_map(|c| match &c.shape {
+                    egui::Shape::Text(t) if t.galley.text() == title => Some(t.pos.y),
+                    _ => None,
+                })
+                .expect("tab text")
+        };
+        assert_eq!(y("Options") - y("Copies"), 1.0);
     }
 
     #[test]
