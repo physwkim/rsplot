@@ -418,11 +418,7 @@ pub struct MaskToolsWidget {
     /// selected level renders at this alpha; other masked levels at half.
     pub alpha: f32,
 
-    /// Per-level color overrides (silx `_overlayColors` gated by
-    /// `_defaultColors`). `overrides[i] == Some(rgb)` gives level `i` a
-    /// distinct color; `None` falls back to [`color`](Self::color). Length is
-    /// always 256 (silx `_maxLevelNumber + 1`).
-    overrides: Vec<Option<[u8; 3]>>,
+    colors: MaskColors,
 
     pub active_tool: MaskTool,
     pub brush_size: u32,
@@ -1119,6 +1115,73 @@ fn threshold_field(ui: &mut egui::Ui, caption: &str, id_salt: &str, text: &mut S
     });
 }
 
+/// silx's per-level overlay colors (_BaseMaskToolsWidget.py:399-403):
+/// `_overlayColors`, the RGB each level was given by `setMaskColors`, and
+/// `_defaultColors`, whether the level shows the default overlay color
+/// instead. A reset sets only the flags, so the given colors stay listed.
+#[derive(Clone, Debug)]
+pub(crate) struct MaskColors {
+    rgb: Vec<[u8; 3]>,
+    default: Vec<bool>,
+}
+
+impl MaskColors {
+    pub(crate) fn new() -> Self {
+        Self {
+            rgb: vec![[0; 3]; 256],
+            default: vec![true; 256],
+        }
+    }
+
+    /// silx `setMaskColors(rgb, level)` (_BaseMaskToolsWidget.py:1032-1048).
+    pub(crate) fn set(&mut self, rgb: [u8; 3], level: Option<u8>) {
+        for l in level.map_or(0..=255, |l| l..=l) {
+            self.rgb[l as usize] = rgb;
+            self.default[l as usize] = false;
+        }
+    }
+
+    /// silx `resetMaskColors` (_BaseMaskToolsWidget.py:1018-1030): both of
+    /// its branches set every flag (`_defaultColors[None]` broadcasts), so
+    /// every level goes back to the default color whatever level is given.
+    pub(crate) fn reset(&mut self) {
+        self.default.fill(true);
+    }
+
+    /// silx `getMaskColors` (_BaseMaskToolsWidget.py:1050-1052).
+    pub(crate) fn colors(&self) -> Vec<[f32; 3]> {
+        self.rgb
+            .iter()
+            .map(|c| c.map(|v| f32::from(v) / 255.0))
+            .collect()
+    }
+
+    /// silx `getCurrentMaskColor` (_BaseMaskToolsWidget.py:979-988).
+    pub(crate) fn color(&self, level: u8, base: Color32) -> Color32 {
+        let [r, g, b] = self.rgb[level as usize];
+        if self.default[level as usize] {
+            base
+        } else {
+            Color32::from_rgb(r, g, b)
+        }
+    }
+
+    /// The mask colormap of silx `_setMaskColors`
+    /// (_BaseMaskToolsWidget.py:990-1016) over the default color `base`.
+    pub(crate) fn lut(&self, base: Color32, level: u8, alpha: f32) -> [[u8; 4]; 256] {
+        let f = |c: [u8; 3]| c.map(|v| f32::from(v) / 255.0);
+        let given: Vec<Option<[f32; 3]>> = (self.rgb.iter().zip(&self.default))
+            .map(|(&c, &default)| (!default).then(|| f(c)))
+            .collect();
+        crate::core::colormap::mask_overlay_lut(
+            f([base.r(), base.g(), base.b()]),
+            &given,
+            level,
+            alpha,
+        )
+    }
+}
+
 /// One of the `_BaseMaskToolsWidget` "Mask" group's actions.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum MaskAction {
@@ -1267,8 +1330,7 @@ impl MaskToolsWidget {
             level: 1,
             // silx transparencySlider default 8/10 = 0.8.
             alpha: 0.8,
-            // silx `_defaultColors` all True -> no per-level override yet.
-            overrides: vec![None; 256],
+            colors: MaskColors::new(),
             active_tool: MaskTool::None,
             pan_checked: true,
             pan_requested: false,
@@ -1581,59 +1643,35 @@ impl MaskToolsWidget {
         }
     }
 
-    /// Set the overlay color of one mask level, or of all levels.
-    ///
-    /// Mirrors silx `setMaskColors(rgb, level)`
-    /// (gui/plot/_BaseMaskToolsWidget.py:1026-1042): `level = None` sets the
-    /// override for every level (silx lines 1036-1037, `_overlayColors[:] = rgb`
-    /// with `_defaultColors[:] = False`); `level = Some(l)` sets only level `l`
-    /// (silx lines 1039-1040).
+    /// Set the overlay color of one mask level, or of all levels with `None`
+    /// (silx `setMaskColors`, _BaseMaskToolsWidget.py:1032-1048).
     pub fn set_mask_colors(&mut self, rgb: [u8; 3], level: Option<u8>) {
-        match level {
-            None => self.overrides.iter_mut().for_each(|c| *c = Some(rgb)),
-            Some(l) => self.overrides[l as usize] = Some(rgb),
-        }
+        self.colors.set(rgb, level);
         self.is_dirty = true;
     }
 
-    /// Reset one mask level's color override, or all of them, back to the base
-    /// overlay color.
-    ///
-    /// Mirrors silx `resetMaskColors(level=None)`
-    /// (gui/plot/_BaseMaskToolsWidget.py:1012-1023): `level = None` clears every
-    /// override (`_defaultColors[:] = True`); `level = Some(l)` clears only that
-    /// level (`_defaultColors[l] = True`). Either way the affected level(s) fall
-    /// back to [`color`](Self::color). Symmetric with
-    /// [`set_mask_colors`](Self::set_mask_colors)'s `Option<u8>` level.
-    pub fn reset_mask_colors(&mut self, level: Option<u8>) {
-        match level {
-            None => self.overrides.iter_mut().for_each(|c| *c = None),
-            Some(l) => self.overrides[l as usize] = None,
-        }
+    /// Put every mask level back on the base overlay [`color`](Self::color)
+    /// (silx `resetMaskColors`, which resets every level for any `level`
+    /// argument, _BaseMaskToolsWidget.py:1018-1030). The colors set before
+    /// stay listed by [`mask_colors`](Self::mask_colors).
+    pub fn reset_mask_colors(&mut self) {
+        self.colors.reset();
         self.is_dirty = true;
     }
 
-    /// The colors set by the user per mask level, as `[r, g, b]` in `0..=1`
-    /// with `[0, 0, 0]` for a level without one (silx `getMaskColors`, the
-    /// 256 x 3 `_overlayColors` array).
+    /// The colors given per mask level by
+    /// [`set_mask_colors`](Self::set_mask_colors), as `[r, g, b]` in `0..=1`
+    /// with `[0, 0, 0]` for a level never given one (silx `getMaskColors`,
+    /// the 256 x 3 `_overlayColors` array).
     pub fn mask_colors(&self) -> Vec<[f32; 3]> {
-        self.overrides
-            .iter()
-            .map(|c| c.map_or([0.0; 3], |rgb| rgb.map(|v| v as f32 / 255.0)))
-            .collect()
+        self.colors.colors()
     }
 
-    /// The effective overlay color of the current mask [`level`](Self::level).
-    ///
-    /// Mirrors silx `getCurrentMaskColor`
-    /// (gui/plot/_BaseMaskToolsWidget.py:973-982): the per-level override if
-    /// one has been set ([`set_mask_colors`](Self::set_mask_colors)), else the
-    /// base overlay [`color`](Self::color) (silx `_defaultOverlayColor`).
+    /// The overlay color of the current mask [`level`](Self::level): its own
+    /// color if one is set, else the base overlay [`color`](Self::color)
+    /// (silx `getCurrentMaskColor`, _BaseMaskToolsWidget.py:979-988).
     pub fn current_mask_color(&self) -> Color32 {
-        match self.overrides.get(self.level as usize).copied().flatten() {
-            Some([r, g, b]) => Color32::from_rgb(r, g, b),
-            None => self.color,
-        }
+        self.colors.color(self.level, self.color)
     }
 
     /// Apply the mask onto a `Plot2D`.
@@ -1653,35 +1691,7 @@ impl MaskToolsWidget {
             return;
         }
 
-        // sRGB byte -> silx float for the base overlay color (silx
-        // `_defaultOverlayColor`, RGB only; alpha is set by the LUT rule).
-        let srgba = self.color.to_srgba_unmultiplied();
-        let base_rgb = [
-            srgba[0] as f32 / 255.0,
-            srgba[1] as f32 / 255.0,
-            srgba[2] as f32 / 255.0,
-        ];
-        // Per-level overrides as silx-float RGB (silx `_overlayColors`).
-        let overrides_f32: Vec<Option<[f32; 3]>> = self
-            .overrides
-            .iter()
-            .map(|c| {
-                c.map(|rgb| {
-                    [
-                        rgb[0] as f32 / 255.0,
-                        rgb[1] as f32 / 255.0,
-                        rgb[2] as f32 / 255.0,
-                    ]
-                })
-            })
-            .collect();
-
-        let lut = crate::core::colormap::mask_overlay_lut(
-            base_rgb,
-            &overrides_f32,
-            self.level,
-            self.alpha,
-        );
+        let lut = self.colors.lut(self.color, self.level, self.alpha);
         let rgba = mask_overlay_rgba(&self.mask, &lut);
 
         if let Some(handle) = self.mask_handle {
@@ -4377,6 +4387,22 @@ mod tests {
     }
 
     #[test]
+    fn reset_mask_colors_resets_every_level_and_keeps_the_given_colors() {
+        // silx `resetMaskColors(2)` sets every `_defaultColors` flag and
+        // leaves `_overlayColors` as they were (_BaseMaskToolsWidget.py:
+        // 1018-1030): level 3 shows the default color again, and
+        // getMaskColors still lists red at level 2.
+        let mut w = MaskToolsWidget::new(2, 2);
+        w.set_mask_colors([255, 0, 0], Some(2));
+        w.set_mask_colors([0, 255, 0], Some(3));
+        w.reset_mask_colors();
+        w.level = 3;
+        assert_eq!(w.current_mask_color(), w.color);
+        assert_eq!(w.mask_colors()[2], [1.0, 0.0, 0.0]);
+        assert_eq!(w.mask_colors()[3], [0.0, 1.0, 0.0]);
+    }
+
+    #[test]
     fn reset_geometry_resets_history_only_for_a_new_shape() {
         // silx `BaseMask.reset`: `if shapeChanged: self.resetHistory()`.
         let mut w = MaskToolsWidget::new(2, 2);
@@ -5545,9 +5571,8 @@ mod tests {
         assert_eq!(w.color, Color32::from_rgb(160, 160, 164));
         // silx transparencySlider default 8/10.
         assert_eq!(w.alpha, 0.8);
-        // silx `_defaultColors` all True -> no per-level override.
-        assert_eq!(w.overrides.len(), 256);
-        assert!(w.overrides.iter().all(|c| c.is_none()));
+        // silx `_defaultColors` all True: every level shows the default color.
+        assert!(w.colors.default.iter().all(|&d| d));
     }
 
     #[test]
@@ -5584,24 +5609,11 @@ mod tests {
     fn set_mask_colors_and_transparency_feed_the_lut() {
         // The widget setters flow into the LUT the overlay is built from.
         let mut w = MaskToolsWidget::new(2, 2);
-        // Per-level override at level 3 -> red (silx setMaskColors(rgb, 3)).
+        // Level 3 -> red (silx setMaskColors(rgb, 3)).
         w.set_mask_colors([255, 0, 0], Some(3));
-        // All levels -> blue is overwritten below; first prove single-level set.
-        let overrides_f32: Vec<Option<[f32; 3]>> = w
-            .overrides
-            .iter()
-            .map(|c| {
-                c.map(|rgb| {
-                    [
-                        rgb[0] as f32 / 255.0,
-                        rgb[1] as f32 / 255.0,
-                        rgb[2] as f32 / 255.0,
-                    ]
-                })
-            })
-            .collect();
-        let lut = crate::core::colormap::mask_overlay_lut([0.5, 0.5, 0.5], &overrides_f32, 1, 0.8);
+        let lut = w.colors.lut(w.color, 1, 0.8);
         assert_eq!(&lut[3][0..3], &[255, 0, 0]);
+        assert_eq!(&lut[4][0..3], &[160, 160, 164]);
 
         // set_transparency clamps and marks the alpha used for the selected level.
         w.set_transparency(2.0);
@@ -5609,17 +5621,13 @@ mod tests {
 
         // set_mask_colors(None) sets every level (silx _overlayColors[:] = rgb).
         w.set_mask_colors([0, 0, 255], None);
-        assert!(w.overrides.iter().all(|c| *c == Some([0, 0, 255])));
+        let lut = w.colors.lut(w.color, 1, 0.8);
+        assert!(lut[1..].iter().all(|c| c[0..3] == [0, 0, 255]));
 
-        // reset_mask_colors(Some(l)) clears only that level (silx
-        // resetMaskColors(level)); the rest keep their override.
-        w.reset_mask_colors(Some(7));
-        assert_eq!(w.overrides[7], None);
-        assert_eq!(w.overrides[6], Some([0, 0, 255]));
-
-        // reset_mask_colors(None) clears every override (silx resetMaskColors()).
-        w.reset_mask_colors(None);
-        assert!(w.overrides.iter().all(|c| c.is_none()));
+        // reset_mask_colors puts every level back on the base color.
+        w.reset_mask_colors();
+        let lut = w.colors.lut(w.color, 1, 0.8);
+        assert!(lut[1..].iter().all(|c| c[0..3] == [160, 160, 164]));
     }
 
     #[test]
@@ -5640,9 +5648,9 @@ mod tests {
         w.level = 5;
         assert_eq!(w.current_mask_color(), w.color);
 
-        // Clearing the override drops level 4 back to the base color.
+        // Resetting drops level 4 back to the base color.
         w.level = 4;
-        w.reset_mask_colors(Some(4));
+        w.reset_mask_colors();
         assert_eq!(w.current_mask_color(), w.color);
     }
 

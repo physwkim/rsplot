@@ -19,7 +19,7 @@ use crate::core::scatter_viz::min_max_with_inf;
 
 use crate::widget::interaction::{DrawEvent, DrawParams, DrawState, FillMode, SelectionStyle};
 use crate::widget::mask_tools::{
-    MaskAction, MaskEvent, MaskHistory, MaskPanel, MaskTool, MultipleMasks,
+    MaskAction, MaskColors, MaskEvent, MaskHistory, MaskPanel, MaskTool, MultipleMasks,
     PENCIL_PREVIEW_SEGMENTS, Threshold, ThresholdMode, ThresholdState, column_push_button,
     display_rows, draw_tool_rows, level_row, mask_action_row, pencil_preview_circle,
     pencil_preview_cursor, pencil_rows, pencil_steps, threshold_group,
@@ -147,7 +147,7 @@ pub struct ScatterMaskWidget {
     brush_size: u32,
     alpha: f32,
     color: Color32,
-    overrides: Vec<Option<[u8; 3]>>,
+    colors: MaskColors,
     threshold: ThresholdState,
     mask_file_dir: Option<std::path::PathBuf>,
     shape_draw: Option<DrawState>,
@@ -197,7 +197,7 @@ impl ScatterMaskWidget {
             brush_size: 1,
             alpha: 0.8,
             color: Color32::from_rgb(160, 160, 164),
-            overrides: vec![None; 256],
+            colors: MaskColors::new(),
             threshold: ThresholdState::default(),
             mask_file_dir: None,
             shape_draw: None,
@@ -404,48 +404,34 @@ impl ScatterMaskWidget {
         self.color = Color32::from_rgb(r, g, b);
     }
 
-    /// Per-level overlay colour override, or all levels with `None`
+    /// Set the overlay colour of one level, or of all levels with `None`
     /// (silx `setMaskColors`).
     pub fn set_mask_colors(&mut self, rgb: [u8; 3], level: Option<u8>) {
-        match level {
-            None => self.overrides.iter_mut().for_each(|c| *c = Some(rgb)),
-            Some(l) => self.overrides[l as usize] = Some(rgb),
-        }
+        self.colors.set(rgb, level);
     }
 
-    /// Drop the override of a level, or of all (silx `resetMaskColors`).
-    pub fn reset_mask_colors(&mut self, level: Option<u8>) {
-        match level {
-            None => self.overrides.iter_mut().for_each(|c| *c = None),
-            Some(l) => self.overrides[l as usize] = None,
-        }
+    /// Put every level back on the base colour (silx `resetMaskColors`,
+    /// which resets every level for any `level` argument).
+    pub fn reset_mask_colors(&mut self) {
+        self.colors.reset();
     }
 
     /// The per-level overlay colours as RGB floats in `[0, 1]` (silx
-    /// `getMaskColors`): 256 entries, black where no colour was set.
+    /// `getMaskColors`): 256 entries, black where no colour was ever given.
     pub fn mask_colors(&self) -> Vec<[f32; 3]> {
-        self.overrides
-            .iter()
-            .map(|o| o.map_or([0.0; 3], |c| c.map(|v| f32::from(v) / 255.0)))
-            .collect()
+        self.colors.colors()
     }
 
-    /// The colour of the current level (override, else the base colour).
+    /// The colour of the current level (its own, else the base colour).
     pub fn current_mask_color(&self) -> Color32 {
-        match self.overrides[self.level as usize] {
-            Some([r, g, b]) => Color32::from_rgb(r, g, b),
-            None => self.color,
-        }
+        self.colors.color(self.level, self.color)
     }
 
     /// The 256-entry colormap of the mask scatter (silx `_setMaskColors`):
     /// level 0 transparent, the current level at the transparency, other
     /// levels at half. nan colours the mask scatter with it.
     pub fn overlay_lut(&self) -> [[u8; 4]; 256] {
-        let f = |c: [u8; 3]| c.map(|v| f32::from(v) / 255.0);
-        let base = [self.color.r(), self.color.g(), self.color.b()];
-        let overrides: Vec<Option<[f32; 3]>> = self.overrides.iter().map(|o| o.map(f)).collect();
-        crate::core::colormap::mask_overlay_lut(f(base), &overrides, self.level, self.alpha)
+        self.colors.lut(self.color, self.level, self.alpha)
     }
 
     /// The selected threshold mode (silx `thresholdActionGroup`).
@@ -2146,6 +2132,12 @@ mod tests {
         m.set_mask_colors([255, 0, 51], Some(2));
         assert_eq!(m.mask_colors()[2], [1.0, 0.0, 0.2]);
         assert_eq!(m.mask_colors()[3], [0.0, 0.0, 0.0]);
+        // silx resetMaskColors resets every level and keeps the given colours.
+        m.set_mask_colors([0, 255, 0], Some(3));
+        m.reset_mask_colors();
+        m.level = 3;
+        assert_eq!(m.current_mask_color(), Color32::from_rgb(160, 160, 164));
+        assert_eq!(m.mask_colors()[2], [1.0, 0.0, 0.2]);
     }
 
     #[test]
