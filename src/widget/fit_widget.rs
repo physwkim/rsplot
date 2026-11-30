@@ -235,16 +235,8 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
         sw: 0,
         se: 0,
     };
-    let (top, bottom) = (icons::scaled(bg, 255, 239), icons::scaled(bg, 251, 239));
-    let inner = rect.shrink(1.0);
-    let mut gradient = egui::Mesh::default();
-    gradient.colored_vertex(inner.left_top(), top);
-    gradient.colored_vertex(inner.right_top(), top);
-    gradient.colored_vertex(inner.right_bottom(), bottom);
-    gradient.colored_vertex(inner.left_bottom(), bottom);
-    gradient.add_triangle(0, 1, 2);
-    gradient.add_triangle(0, 2, 3);
-    ui.painter().add(egui::Shape::mesh(gradient));
+    let bottom = icons::scaled(bg, 251, 239);
+    ui.painter().add(tab_fill(rect, bg));
     ui.painter()
         .rect_stroke(rect, top_round, outline, egui::StrokeKind::Inside);
     // `SE_TabBarTabText` is the tab less 6 px above and below.
@@ -306,6 +298,20 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
     );
     ui.add_space(PANE_SHADOW);
     out
+}
+
+/// The selected tab's fill inside the outline of `rect`: its gradient runs
+/// from the tab's top row to the row above the one under the pane
+/// (`CE_TabBarTabShape`, `qfusionstyle.cpp:1580`).
+fn tab_fill(rect: egui::Rect, window: egui::Color32) -> egui::Shape {
+    let (top, bottom) = (
+        icons::scaled(window, 255, 239),
+        icons::scaled(window, 251, 239),
+    );
+    let span = rect.height() - 2.0;
+    icons::row_gradient(rect.shrink(1.0), |row| {
+        icons::mix(top, bottom, (row + 1) as f32 / span)
+    })
 }
 
 /// silx `FitActionsButtons`: Estimate and Start Fit need data, Dismiss is
@@ -3613,6 +3619,26 @@ mod tests {
             .map(|y| img.get_pixel(x, y)[0])
             .collect();
         assert!(!column.contains(&171), "{column:?}");
+    }
+
+    // `QWidget::grab()` of silx's `ParametersTab`, window 239, 28 px tab.
+    #[test]
+    fn the_tab_fill_is_qts_row_for_row() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(40.0, 28.0));
+        let egui::Shape::Mesh(mesh) = tab_fill(rect, egui::Color32::from_gray(239)) else {
+            panic!("a mesh");
+        };
+        let rows: Vec<u8> = mesh
+            .vertices
+            .chunks(4)
+            .map(|quad| {
+                assert!(quad.iter().all(|v| v.color == quad[0].color), "flat rows");
+                quad[0].color.r()
+            })
+            .collect();
+        let qt = [(255, 3), (254, 6), (253, 7), (252, 6), (251, 4)];
+        let qt: Vec<u8> = qt.iter().flat_map(|&(v, n)| vec![v; n]).collect();
+        assert_eq!(rows, qt);
     }
 
     /// Qt centres the tab text between `PM_TabBarTabVSpace`'s 6 px margins

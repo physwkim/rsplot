@@ -507,16 +507,38 @@ pub(crate) fn paint_frame(ui: &Ui, rect: Rect, checked: bool, hovered: bool, pre
     }
 }
 
-/// `rect` filled with a gradient from `top` to `bottom`.
+/// `rect` filled with a gradient from `top` to `bottom`, sampled at the middle
+/// of each row.
 pub(crate) fn vertical_gradient(rect: Rect, top: Color32, bottom: Color32) -> egui::Shape {
+    row_gradient(rect, |row| {
+        mix(top, bottom, (row as f32 + 0.5) / rect.height())
+    })
+}
+
+/// `rect` filled one flat row at a time, as Qt's raster engine shades a
+/// vertical gradient; egui dithers a colour interpolated across a mesh.
+pub(crate) fn row_gradient(rect: Rect, color: impl Fn(usize) -> Color32) -> egui::Shape {
     let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(rect.left_top(), top);
-    mesh.colored_vertex(rect.right_top(), top);
-    mesh.colored_vertex(rect.right_bottom(), bottom);
-    mesh.colored_vertex(rect.left_bottom(), bottom);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
+    for row in 0..rect.height().ceil() as usize {
+        let top = rect.top() + row as f32;
+        let bottom = (top + 1.0).min(rect.bottom());
+        mesh.add_colored_rect(
+            Rect::from_x_y_ranges(rect.x_range(), top..=bottom),
+            color(row),
+        );
+    }
     egui::Shape::mesh(mesh)
+}
+
+/// The opaque colour `t` of the way from `from` to `to`.
+pub(crate) fn mix(from: Color32, to: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let channel = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
+    Color32::from_rgb(
+        channel(from.r(), to.r()),
+        channel(from.g(), to.g()),
+        channel(from.b(), to.b()),
+    )
 }
 
 /// Text colour of a Fusion widget: the disabled palette's 190 when `enabled`
