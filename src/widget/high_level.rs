@@ -17314,7 +17314,8 @@ impl ImageView {
             height: 0,
             pixels: Vec::new(),
             colormap,
-            alpha: crate::widget::alpha_slider::AlphaSlider::default(),
+            alpha: crate::widget::alpha_slider::AlphaSlider::default()
+                .with_orientation(crate::widget::alpha_slider::AlphaSliderOrientation::Horizontal),
             interpolation: InterpolationMode::default(),
             aggregation: AggregationMode::default(),
             events: Vec::new(),
