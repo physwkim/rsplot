@@ -346,9 +346,16 @@ fn gradient_rows(table: &[[u16; 3]], rows: usize, y0: f64, y1: f64, shift: f64) 
 
 // -------------------------------------------------------------- rasteriser
 
-/// `QCosmeticStroker::drawLineAA` (`qcosmeticstroker.cpp:912`) for a line
-/// without caps, calling `px(x, y, coverage)`.
-fn line_aa(px: &mut impl FnMut(i64, i64, u32), x1: f64, y1: f64, x2: f64, y2: f64) {
+/// `QCosmeticStroker::drawLineAA` (`qcosmeticstroker.cpp:912`), calling
+/// `px(x, y, coverage)`. `caps` is a pen's square or round cap at both ends,
+/// which `capAdjust` (`qcosmeticstroker.cpp:694`) runs on by half a pixel;
+/// a closed path's segments have none.
+fn line_aa(
+    px: &mut impl FnMut(i64, i64, u32),
+    (x1, y1): (f64, f64),
+    (x2, y2): (f64, f64),
+    caps: bool,
+) {
     let f26 = |v: f64| (v * 64.0) as i64;
     let (mut x1, mut y1, mut x2, mut y2) = (f26(x1), f26(y1), f26(x2), f26(y2));
     let dx = x2 - x1;
@@ -361,6 +368,11 @@ fn line_aa(px: &mut impl FnMut(i64, i64, u32), x1: f64, y1: f64, x2: f64, y2: f6
         }
         let mut x = (x1 - 32) * 1024;
         x -= (((y1 & 63) - 32) * xinc) >> 6;
+        if caps {
+            y1 -= 32;
+            x -= xinc >> 1;
+            y2 += 32;
+        }
         let mut y = y1 >> 6;
         let ys = y2 >> 6;
         let (a_start, a_end) = if y == ys {
@@ -396,6 +408,11 @@ fn line_aa(px: &mut impl FnMut(i64, i64, u32), x1: f64, y1: f64, x2: f64, y2: f6
         }
         let mut y = (y1 - 32) * 1024;
         y -= (((x1 & 63) - 32) * yinc) >> 6;
+        if caps {
+            x1 -= 32;
+            y -= yinc >> 1;
+            x2 += 32;
+        }
         let mut x = x1 >> 6;
         let xs = x2 >> 6;
         let (a_start, a_end) = if x == xs {
@@ -462,7 +479,12 @@ fn cubic_subdivision(px: &mut impl FnMut(i64, i64, u32), pts: &mut [P2; 22], o: 
             return;
         }
     }
-    line_aa(px, pts[o + 3][0], pts[o + 3][1], pts[o][0], pts[o][1]);
+    line_aa(
+        px,
+        (pts[o + 3][0], pts[o + 3][1]),
+        (pts[o][0], pts[o][1]),
+        false,
+    );
 }
 
 /// `QCosmeticStroker::renderCubic` (`qcosmeticstroker.cpp:619`).
@@ -521,7 +543,7 @@ fn stroke_rounded_rect(
             Seg::Move(p) => cur = at(p),
             Seg::Line(p) => {
                 let q = at(p);
-                line_aa(px, cur[0], cur[1], q[0], q[1]);
+                line_aa(px, (cur[0], cur[1]), (q[0], q[1]), false);
                 cur = q;
             }
             Seg::Cubic(c1, c2, e) => {
@@ -1368,10 +1390,9 @@ fn stroke_offset_rect(
     for side in corners.windows(2) {
         line_aa(
             &mut |px, py, c| pixmap.source_over(px, py, rgb, u32::from(alpha), c),
-            side[0][0],
-            side[0][1],
-            side[1][0],
-            side[1][1],
+            (side[0][0], side[0][1]),
+            (side[1][0], side[1][1]),
+            false,
         );
     }
 }
@@ -1455,17 +1476,17 @@ pub(super) fn scroll_bar_pixels(
     );
     let outline = premultiplied(outline_color(palette.window), 180);
     let (from, to) = (0.5, length as f64 - 0.5);
-    let (x0, y0, x1, y1) = if horizontal {
-        (from, 0.5, to, 0.5)
+    let ends = if horizontal {
+        ((from, 0.5), (to, 0.5))
     } else {
-        (0.5, from, 0.5, to)
+        ((0.5, from), (0.5, to))
     };
+    // `drawLine` with `QPen`'s default `Qt::SquareCap`.
     line_aa(
         &mut |px, py, c| pixmap.source_over(px, py, outline, 180, c),
-        x0,
-        y0,
-        x1,
-        y1,
+        ends.0,
+        ends.1,
+        true,
     );
     // `subtleEdge`, the groove's rect one in from the outline side.
     stroke_offset_rect(
@@ -2354,6 +2375,73 @@ mod tests {
                     near,
                     "window {window} {state:?} row {y}: {got:?} != {expect:?}"
                 );
+            }
+        }
+    }
+
+    /// The outline line along the bar's top or left edge ends in its pen's
+    /// square caps: Qt 6.12's render of `QScrollBar`s 100 long (range 60,
+    /// page 40, value 10) and 61 long (range 10, page 5, value 10), as
+    /// `level` or `levelxcount` runs, the same both ways under the light
+    /// palette.
+    #[test]
+    fn scroll_bar_outline_line_has_qts_pixels() {
+        let runs = |s: &str| -> Vec<u8> {
+            s.split(' ')
+                .flat_map(|run| {
+                    let (level, count) = run.split_once('x').unwrap_or((run, "1"));
+                    vec![level.parse().unwrap(); count.parse().unwrap()]
+                })
+                .collect()
+        };
+        let (both, horizontal): (&[bool], &[bool]) = (&[true, false], &[true]);
+        let cases = [
+            (
+                239,
+                both,
+                100,
+                (7, 28),
+                "178 177x13 178 189x5 185 186x28 185 189x36 178 177x13",
+            ),
+            (
+                239,
+                both,
+                61,
+                (7, 26),
+                "178 177x13 178 189x5 185 186x26 176 177x13",
+            ),
+            (
+                53,
+                horizontal,
+                100,
+                (7, 28),
+                "40x15 45x5 43 44x28 43 45x36 40x14",
+            ),
+            (53, horizontal, 61, (7, 26), "40x15 45x5 43 44x26 40x14"),
+        ];
+        for (window, orientations, length, (start, len), expect) in cases {
+            let palette = ScrollBarPalette {
+                window: [window; 3],
+                button: [window; 3],
+                base: [if window == 239 { 255 } else { 42 }; 3],
+                window_text: [0; 3],
+            };
+            for &horizontal in orientations {
+                let (w, px) = scroll_bar_pixels(
+                    palette,
+                    ScrollBarOption {
+                        horizontal,
+                        length,
+                        slider: (start, len, ControlState::Normal),
+                        buttons: [ControlState::Normal; 2],
+                    },
+                );
+                let line: Vec<u8> = if horizontal {
+                    px[..w].iter().map(|c| c[0]).collect()
+                } else {
+                    px.iter().step_by(w).map(|c| c[0]).collect()
+                };
+                assert_eq!(line, runs(expect), "window {window} {length} {horizontal}");
             }
         }
     }
