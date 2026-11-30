@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use egui::vec2;
 
-use crate::widget::detached::{DetachedWindow, show_modal_detached};
+use crate::widget::detached::{DetachedWindow, exec_message_box, show_modal_detached};
 use crate::widget::form::{self, LineEditSpec, SpinSpec, spin_box_by};
 use crate::widget::icons::push_button;
 use crate::widget::palette::FusionEnabled;
@@ -407,6 +407,53 @@ fn output_path(text: &str, home: &Path) -> PathBuf {
     home.join(text)
 }
 
+/// What `checkFields` (qprintdialog_unix.cpp:1231-1262) says about the output
+/// file before "Print" is accepted.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum OutputCheck {
+    Directory,
+    NotWritable,
+    /// A question: "Yes" overwrites.
+    Exists,
+}
+
+impl OutputCheck {
+    /// The check of the file [`output_path`] names, so a relative name is
+    /// looked up where it is written. Writability is tried by opening it, which
+    /// leaves no file behind.
+    fn of(text: &str, home: &Path) -> Option<Self> {
+        if text.is_empty() {
+            return Some(Self::NotWritable);
+        }
+        let path = output_path(text, home);
+        if path.is_dir() {
+            return Some(Self::Directory);
+        }
+        let exists = path.exists();
+        let mut options = std::fs::OpenOptions::new();
+        if options.append(true).create(true).open(&path).is_err() {
+            return Some(Self::NotWritable);
+        }
+        if !exists {
+            // A probe that cannot be removed is overwritten by the page.
+            let _ = std::fs::remove_file(&path);
+        }
+        exists.then_some(Self::Exists)
+    }
+
+    fn text(self, file: &str) -> String {
+        match self {
+            Self::Directory => {
+                format!("{file} is a directory.\nPlease choose a different file name.")
+            }
+            Self::NotWritable => {
+                format!("File {file} is not writable.\nPlease choose a different file name.")
+            }
+            Self::Exists => format!("{file} already exists.\nDo you want to overwrite it?"),
+        }
+    }
+}
+
 /// What the dialog hands the printer on "Print".
 pub(crate) struct PrinterSetup {
     pub layout: PageLayout,
@@ -422,6 +469,8 @@ pub(crate) struct PrintSetup {
     /// The selected items' keep-aspect flag; `None` without a selection.
     selected: Option<bool>,
     keep_ratio: Option<bool>,
+    /// The message box over the dialog.
+    check: Option<OutputCheck>,
     win: DetachedWindow,
 }
 
@@ -444,6 +493,7 @@ impl PrintSetup {
             output: output.display().to_string(),
             selected,
             keep_ratio: None,
+            check: None,
             win: DetachedWindow::new(egui::Id::new("rsplot_print_setup"), SIZE),
         }
     }
@@ -455,7 +505,23 @@ impl PrintSetup {
         let (id, size) = (self.win.id(), self.win.size());
         let mut accepted = None;
         let signals = show_modal_detached(ctx, id, "Print", size, pos, |ui| {
+            // A box is drawn from the pass after "Print" raised it, so that
+            // the key doing so is not its answer.
+            if let Some(check) = self.check {
+                self.ui(ui);
+                if self.check_ui(ui.ctx(), check) {
+                    accepted = Some(true);
+                }
+                return;
+            }
             accepted = self.ui(ui);
+            if accepted == Some(true) {
+                self.check = OutputCheck::of(&self.output, &home_dir());
+                if self.check.is_some() {
+                    accepted = None;
+                    ui.ctx().request_repaint();
+                }
+            }
         });
         let mut open = true;
         self.win.apply_signals(&signals, &mut open);
@@ -468,6 +534,41 @@ impl PrintSetup {
             None if open => None,
             _ => Some(None),
         }
+    }
+
+    /// The `QMessageBox` of `check`; whether "Yes" accepts the dialog.
+    fn check_ui(&mut self, ctx: &egui::Context, check: OutputCheck) -> bool {
+        let mut open = true;
+        let mut yes = false;
+        let mut closed = false;
+        let window = egui::Window::new("Print")
+            .id(egui::Id::new("rsplot_print_setup_check"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .show(ctx, |ui| {
+                crate::widget::palette::qwidget_defaults(ui);
+                // Escape and Enter press "No" of the question, its default.
+                closed = escape_rejects(ui) || enter_presses_default(ui);
+                ui.label(check.text(&self.output));
+                ui.horizontal(|ui| {
+                    if check == OutputCheck::Exists {
+                        yes = push_button(ui, "Yes", None, false, false).clicked();
+                        closed |= push_button(ui, "No", None, false, true).clicked();
+                    } else {
+                        closed |= push_button(ui, "OK", None, false, true).clicked();
+                    }
+                });
+            });
+        if let Some(window) = window {
+            exec_message_box(ctx, &window.response);
+        }
+        if yes || closed || !open {
+            self.check = None;
+        }
+        yes
     }
 
     /// `Some(true)` for "Print", `Some(false)` for "Cancel" or Escape.
@@ -645,5 +746,102 @@ mod tests {
         let named = |text| output_path(text, home);
         assert_eq!(named("a.pdf"), Path::new("/home/u/a.pdf"));
         assert_eq!(named("/tmp/a.v2"), Path::new("/tmp/a.v2"));
+    }
+
+    type Dialog = (PrintSetup, Option<Option<PrinterSetup>>);
+
+    /// The dialog on `output`, with what it last reported.
+    fn dialog(output: &Path) -> egui_kittest::Harness<'static, Dialog> {
+        let setup = PrintSetup::new(a4(), Some(output), None);
+        egui_kittest::Harness::builder()
+            .with_size(vec2(700.0, 800.0))
+            .with_max_steps(60)
+            .build_ui_state(
+                |ui, (setup, result): &mut Dialog| {
+                    if result.is_none() {
+                        *result = setup.show(ui.ctx());
+                    }
+                },
+                (setup, None),
+            )
+    }
+
+    fn press(h: &mut egui_kittest::Harness<'static, Dialog>, button: &str) {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        h.get_by_role_and_label(Role::Button, button).click();
+        h.run();
+    }
+
+    /// A file of this test's own in the temporary directory.
+    fn temp(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("rsplot-setup-{name}-{}", std::process::id()))
+    }
+
+    /// qprintdialog_unix.cpp `checkFields`: a name that cannot be written is
+    /// warned about and keeps the dialog open.
+    #[test]
+    fn an_output_that_cannot_be_written_is_warned_about() {
+        use egui_kittest::kittest::Queryable;
+        let directory = std::env::temp_dir();
+        let missing = temp("no-dir").join("page.pdf");
+        for (output, says) in [
+            (directory.as_path(), "is a directory."),
+            (missing.as_path(), "is not writable."),
+            (Path::new(""), "is not writable."),
+        ] {
+            for key in [egui::Key::Escape, egui::Key::Enter] {
+                let mut h = dialog(output);
+                press(&mut h, "Print");
+                h.get_by_label_contains(says);
+                h.get_by_label_contains("Please choose a different file name.");
+                h.key_press(key);
+                h.run();
+                assert!(h.query_by_label_contains(says).is_none(), "{key:?}");
+                assert!(h.state().1.is_none(), "{says} {key:?}");
+            }
+        }
+    }
+
+    /// `checkFields`: an existing file is overwritten only on "Yes"; "No" is
+    /// the default, and Escape's.
+    #[test]
+    fn an_existing_output_is_overwritten_only_on_yes() {
+        use egui_kittest::kittest::Queryable;
+        let path = temp("exists");
+        std::fs::write(&path, b"old").expect("write");
+        let mut h = dialog(&path);
+        for answer in [Some("No"), None, Some("Yes")] {
+            press(&mut h, "Print");
+            h.get_by_label_contains("already exists.");
+            assert!(h.state().1.is_none(), "before {answer:?}");
+            match answer {
+                Some(button) => press(&mut h, button),
+                None => {
+                    h.key_press(egui::Key::Escape);
+                    h.run();
+                }
+            }
+            assert!(h.query_by_label_contains("already exists.").is_none());
+            assert_eq!(h.state().1.is_some(), answer == Some("Yes"), "{answer:?}");
+        }
+        // The Enter that answers takes the default.
+        let mut h = dialog(&path);
+        press(&mut h, "Print");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert!(h.query_by_label_contains("already exists.").is_none());
+        assert!(h.state().1.is_none());
+        assert_eq!(std::fs::read(&path).expect("read"), b"old");
+        std::fs::remove_file(&path).expect("remove");
+    }
+
+    #[test]
+    fn a_new_output_is_accepted_without_leaving_the_probe_behind() {
+        let path = temp("new");
+        let mut h = dialog(&path);
+        press(&mut h, "Print");
+        assert!(matches!(&h.state().1, Some(Some(s)) if s.output == path));
+        assert!(!path.exists());
     }
 }
