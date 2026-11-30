@@ -1846,12 +1846,29 @@ pub(crate) fn fusion_scroll_area<R>(
         let corner = Rect::from_min_size(viewport.max, vec2(SCROLL_BAR, SCROLL_BAR));
         ui.painter().rect_filled(corner, 0.0, bg);
     }
-    ui.painter().rect_stroke(
+    let edge = scaled(bg, 184, 239);
+    // Fusion's PE_Frame strokes `drawRect` with the default bevel join, which
+    // cuts a quarter of each corner pixel: it is 3/4 outline over the window.
+    let corner = edge.lerp_to_gamma(bg, 0.25);
+    let painter = ui.painter();
+    painter.rect_stroke(
         outer,
         0.0,
-        egui::Stroke::new(1.0, scaled(bg, 184, 239)),
+        egui::Stroke::new(1.0, edge),
         egui::StrokeKind::Inside,
     );
+    // A mesh, since a tessellated 1 px shape is feathered away.
+    let (a, b) = (outer.min, outer.max);
+    for at in [
+        a,
+        pos2(b.x - 1.0, a.y),
+        pos2(a.x, b.y - 1.0),
+        b - vec2(1.0, 1.0),
+    ] {
+        let mut pixel = egui::Mesh::default();
+        pixel.add_colored_rect(Rect::from_min_size(at, vec2(1.0, 1.0)), corner);
+        painter.add(pixel);
+    }
     out.inner
 }
 
@@ -3643,6 +3660,48 @@ mod tests {
         h.drop_at(button);
         h.run();
         assert_eq!(before - content_x.get(), SCROLL_STEP);
+    }
+
+    /// Fusion's frame is a 1 px outline (184 over window 239) whose corner
+    /// pixels the bevel join cuts to 3/4 coverage: 198, as Qt renders it.
+    #[test]
+    fn a_scroll_area_frame_has_qts_corner_pixels() {
+        let origin = std::rc::Rc::new(std::cell::Cell::new(egui::Pos2::ZERO));
+        let seen = origin.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(200.0, 100.0))
+            .wgpu()
+            .build_ui(move |ui| {
+                ui.ctx()
+                    .set_visuals(crate::widget::palette::fusion_visuals());
+                seen.set(ui.cursor().min);
+                fusion_scroll_area(ui, "area", vec2(150.0, 60.0), None, |ui| {
+                    ui.allocate_space(vec2(20.0, 20.0));
+                });
+            });
+        h.run();
+        h.run();
+        let at = origin.get();
+        let img = h.render().expect("headless wgpu render");
+        let w = img.width();
+        let raw = img.into_raw();
+        let px = |x: f32, y: f32| -> i32 {
+            let i = (((y as u32) * w + x as u32) * 4) as usize;
+            let a = i32::from(raw[i + 3]);
+            (i32::from(raw[i]) * a + 239 * (255 - a)) / 255
+        };
+        let (x0, y0, x1, y1) = (at.x, at.y, at.x + 149.0, at.y + 59.0);
+        for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+            assert_eq!(px(x, y), 198, "corner ({x}, {y})");
+        }
+        for (x, y) in [
+            (x0 + 70.0, y0),
+            (x0 + 70.0, y1),
+            (x0, y0 + 30.0),
+            (x1, y0 + 30.0),
+        ] {
+            assert_eq!(px(x, y), 184, "edge ({x}, {y})");
+        }
     }
 
     /// A scroll bar's end button is outlined on the three sides away from
