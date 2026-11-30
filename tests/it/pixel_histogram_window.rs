@@ -289,3 +289,22 @@ fn the_median_filter_caption_is_drawn_at_qts_text_offset() {
         .expect("the caption's glyphs");
     assert_eq!(ink_top as f32 - label.min.y, 9.0, "{label:?}");
 }
+
+/// silx stacks the 4 px-margin controls row (33 px) on the 4 px-margin
+/// statistics row (25 px) with no gap, so the bins edit's top is 58 + 4 px
+/// above the widget's bottom. The statistics row must not outgrow its
+/// 17 px line: an 18 px row pushes the controls row 1 px down.
+#[test]
+fn the_statistics_row_is_one_text_line_high() {
+    use egui_kittest::kittest::Queryable;
+    let Some((_widget, h)) = noto_histogram_widget() else {
+        return;
+    };
+    let edit = h
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .next()
+        .expect("the N. bins edit")
+        .rect();
+    // The harness leaves 8 px under the widget: 480 - 8 - 33 - 25 + 4.
+    assert_eq!(edit.min.y, 418.0, "{edit:?}");
+}

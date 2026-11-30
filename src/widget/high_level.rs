@@ -13671,6 +13671,12 @@ impl HistogramWidget {
         use crate::widget::stats_widget::format_g_python;
         let show = |v: Option<f64>| v.map_or("-".to_owned(), |v| format_g_python(v, 5));
         let s = self.statistics;
+        // `horizontal` is at least `interact_size.y` (18) high; the row is one
+        // 17 px text line, and a taller one pushes the controls row down.
+        ui.spacing_mut().interact_size.y = crate::widget::qt_font_metrics::height(
+            ui.ctx(),
+            &egui::TextStyle::Body.resolve(ui.style()),
+        );
         ui.horizontal(|ui| {
             crate::widget::palette::qwidget_defaults(ui);
             // Five `_StatWidget`s (6 px between a label and its value and
