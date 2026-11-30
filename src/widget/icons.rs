@@ -2592,7 +2592,7 @@ mod tests {
             screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 200.0))),
             ..Default::default()
         };
-        let mut at = |open: bool| {
+        let at = |open: bool| {
             let mut out = ctx.run_ui(input.clone(), |ui| {
                 if open {
                     egui::Popup::open_id(ui.ctx(), egui::Id::new("combo"));
