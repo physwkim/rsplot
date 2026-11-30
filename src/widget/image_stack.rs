@@ -42,6 +42,7 @@ use egui_wgpu::RenderState;
 use crate::core::backend::ItemHandle;
 use crate::core::colormap::{Colormap, ColormapName};
 use crate::core::plot::PlotId;
+use crate::widget::dock::{DockFeatures, DockSide, dock_widget_with_features};
 use crate::widget::form::{IntValidator, LineEditSpec, SpinSpec, committed_line_edit, spin_box_by};
 use crate::widget::fusion_slider::{self, FusionSlider};
 use crate::widget::high_level::Plot2D;
@@ -1085,6 +1086,8 @@ pub struct ImageStack {
 /// (Fusion, around silx `_ToggleableUrlSelectionTable`).
 const TABLE_MARGIN: i8 = 9;
 const TABLE_SPACING: f32 = 6.0;
+/// The `sizeHint` width of `UrlList`, a `QListWidget`.
+const URL_LIST_WIDTH: f32 = 256.0;
 const PUSH_BUTTON_HEIGHT: f32 = 24.0;
 
 /// The URL table's selected rows, following Qt's `QItemSelectionModel` under
@@ -1698,20 +1701,37 @@ impl ImageStack {
     /// Returns the egui [`Response`](egui::Response) of the plot area.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> egui::Response {
         // silx `ImageStack` is a `QMainWindow`: the plot (with its toolbar)
-        // is the central widget, the URL table docks on the right and the
-        // slider/browser docks at the bottom.
+        // is the central widget, between a dock for the URL table on the right
+        // and one for the slider/browser at the bottom, which has both bottom
+        // corners and so comes first (ImageStack.py:181-192).
+        let slider = egui::vec2(ui.available_width(), row_height(ui));
+        dock_widget_with_features(
+            ui,
+            ui.id().with("image_stack_slider"),
+            "",
+            Some(DockSide::Bottom),
+            slider,
+            DockFeatures::MOVABLE,
+            |ui| self.navigation_ui(ui),
+        );
+        let table = egui::vec2(
+            URL_LIST_WIDTH + 2.0 * f32::from(TABLE_MARGIN),
+            ui.available_height(),
+        );
+        dock_widget_with_features(
+            ui,
+            ui.id().with("image_stack_table"),
+            "",
+            Some(DockSide::Right),
+            table,
+            DockFeatures::MOVABLE,
+            |ui| {
+                egui::Frame::NONE
+                    .inner_margin(TABLE_MARGIN)
+                    .show(ui, |ui| self.table_dock_ui(ui));
+            },
+        );
         let _ = self.plot.show_toolbar(ui);
-        let margins = egui::Frame::side_top_panel(ui.style()).inner_margin(TABLE_MARGIN);
-        egui::Panel::right("image_stack_table")
-            .resizable(true)
-            .frame(margins)
-            .show(ui, |ui| self.table_dock_ui(ui));
-        // The slider row is a plain `QWidget`: window fill, no rule above it.
-        let fill = ui.visuals().panel_fill;
-        egui::Panel::bottom("image_stack_slider")
-            .frame(egui::Frame::NONE.fill(fill))
-            .show_separator_line(false)
-            .show(ui, |ui| self.navigation_ui(ui));
 
         // Lazy path: pull in any finished loads, then dispatch loads for the
         // (possibly just-changed) current slot and its prefetch neighbours.

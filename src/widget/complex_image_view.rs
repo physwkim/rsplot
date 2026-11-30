@@ -19,7 +19,7 @@ use crate::core::colormap::{Colormap, ColormapName};
 use crate::core::plot::PlotId;
 use crate::widget::colormap_dialog::ColormapSource;
 use crate::widget::form::{
-    DoubleValidator, LineEditSpec, committed_line_edit, float_edit_text, locale_to_double,
+    DoubleValidator, LineEditSpec, committed_line_edit, float_edit_text, float_edit_value,
 };
 use crate::widget::high_level::{Plot2D, PlotDataError, ToolbarResponse};
 use crate::widget::icons;
@@ -398,14 +398,15 @@ impl AmplitudeRangeDialog {
     }
 
     /// silx `getRangeInfo`: `(max, delta)`, `max` `None` when autoscaling,
-    /// each field read by `FloatEdit.value`, an empty delta 2.
-    pub(crate) fn range_info(&self) -> (Option<f32>, f32) {
-        let value = |text: &str| locale_to_double(text).unwrap_or(0.0) as f32;
-        let max = (!self.autoscale && !self.max_text.is_empty()).then(|| value(&self.max_text));
+    /// each field read by `FloatEdit.value`, which rewrites unreadable text,
+    /// an empty delta 2.
+    pub(crate) fn range_info(&mut self) -> (Option<f32>, f32) {
+        let max = (!self.autoscale && !self.max_text.is_empty())
+            .then(|| float_edit_value(&mut self.max_text) as f32);
         let delta = if self.delta_text.is_empty() {
             DEFAULT_AMPLITUDE_DELTA
         } else {
-            value(&self.delta_text)
+            float_edit_value(&mut self.delta_text) as f32
         };
         (max, delta)
     }
@@ -1334,7 +1335,7 @@ mod tests {
     #[test]
     fn range_dialog_opens_as_silx_reset_dialog_to_default() {
         // Autoscale: the disabled max shows the data max.
-        let d = AmplitudeRangeDialog::new(Some((0.5, 5.0)), (None, 2.0));
+        let mut d = AmplitudeRangeDialog::new(Some((0.5, 5.0)), (None, 2.0));
         assert_eq!(
             d.data_range_line().as_deref(),
             Some("Data Amplitude Range: [0.5, 5]")
@@ -1349,7 +1350,7 @@ mod tests {
         );
         assert_eq!(d.max_text, "inf");
         // A pinned max wins over the data and clears autoscale.
-        let d = AmplitudeRangeDialog::new(Some((0.5, 5.0)), (Some(3.0), 4.0));
+        let mut d = AmplitudeRangeDialog::new(Some((0.5, 5.0)), (Some(3.0), 4.0));
         assert_eq!((d.autoscale, d.max_text.as_str()), (false, "3"));
         assert_eq!(d.range_info(), (Some(3.0), 4.0));
         // No data: no range line, empty max.
@@ -1367,7 +1368,8 @@ mod tests {
         assert_eq!(d.range_info(), (Some(3.0), 4.0));
         // Re-checking autoscale refills the max from the data.
         d.set_autoscale(true);
-        assert_eq!((d.max_text.as_str(), d.range_info()), ("5", (None, 4.0)));
+        assert_eq!(d.range_info(), (None, 4.0));
+        assert_eq!(d.max_text, "5");
         // An empty delta reads as 2.
         d.delta_text.clear();
         assert_eq!(d.range_info().1, 2.0);
@@ -1379,6 +1381,23 @@ mod tests {
     }
 
     /// Both fields are silx's `FloatEdit` (ComplexImageView.py:75-90).
+    /// silx `FloatEdit.value` shows the 0 it reads from unreadable text
+    /// (FloatEdit.py:62-68).
+    #[test]
+    fn range_info_rewrites_unreadable_text_to_zero() {
+        let mut d = AmplitudeRangeDialog::new(Some((0.5, 5.0)), (None, 2.0));
+        d.set_autoscale(false);
+        d.max_text = "abc".into();
+        d.delta_text = "-".into();
+        assert_eq!(d.range_info(), (Some(0.0), 0.0));
+        assert_eq!((d.max_text.as_str(), d.delta_text.as_str()), ("0", "0"));
+        // Neither an empty field nor inf is read as 0.
+        d.max_text.clear();
+        d.delta_text = "inf".into();
+        assert_eq!(d.range_info(), (None, f32::INFINITY));
+        assert_eq!((d.max_text.as_str(), d.delta_text.as_str()), ("", "inf"));
+    }
+
     #[test]
     fn range_dialog_fields_are_float_edit_boxes() {
         use egui_kittest::kittest::Queryable;
@@ -1462,7 +1481,7 @@ mod tests {
             (h.state().0.max_text.as_str(), shown(&h, 0)),
             ("1,000", "1,000".into())
         );
-        assert_eq!(h.state().0.range_info(), (Some(1000.0), 3.0));
+        assert_eq!(h.state_mut().0.range_info(), (Some(1000.0), 3.0));
     }
 
     #[test]
@@ -1500,7 +1519,7 @@ mod tests {
             (h.state().0.delta_text.as_str(), shown(&h, 1)),
             ("0.5", "0.5".into())
         );
-        assert_eq!(h.state().0.range_info(), (None, 0.5));
+        assert_eq!(h.state_mut().0.range_info(), (None, 0.5));
     }
 
     /// The dialog after `key`, and the last range it reported. `focus` clicks

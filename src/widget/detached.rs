@@ -26,15 +26,22 @@ pub struct ViewportSignals {
     /// Current outer top-left of the window, in monitor points. `None` on
     /// backends that do not report it (e.g. the embedded fallback).
     pub live_pos: Option<Pos2>,
+    /// Current inner size of the window, in points. `None` like
+    /// [`Self::live_pos`].
+    pub live_size: Option<Vec2>,
 }
 
 impl ViewportSignals {
-    fn read(ctx: &egui::Context) -> Self {
+    fn read(ctx: &egui::Context, class: egui::ViewportClass) -> Self {
+        // An embedded window runs in the host's viewport: its rects are the
+        // host window's.
+        let own = class != egui::ViewportClass::EmbeddedWindow;
         ctx.input(|i| {
             let vp = i.viewport();
             Self {
                 close_requested: vp.close_requested(),
-                live_pos: vp.outer_rect.map(|r| r.min),
+                live_pos: vp.outer_rect.filter(|_| own).map(|r| r.min),
+                live_size: vp.inner_rect.filter(|_| own).map(|r| r.size()),
             }
         })
     }
@@ -66,27 +73,37 @@ pub fn show_detached(
     }
 
     let mut signals = ViewportSignals::default();
-    ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
+    ctx.show_viewport_immediate(viewport_id, builder, |ui, class| {
+        crate::widget::palette::qwidget_defaults(ui);
         add_contents(ui);
-        signals = ViewportSignals::read(ui.ctx());
+        signals = ViewportSignals::read(ui.ctx(), class);
     });
     signals
 }
 
-/// A detachable native OS window with remembered placement, for persistent
+/// A detachable native OS window with remembered geometry, for persistent
 /// tool panels (ROI manager, colormap, limits, fit). Owns only the windowing
 /// state; the panel widget keeps its own `open` flag and renders its own
 /// content via [`show_detached`].
 pub struct DetachedWindow {
     id: egui::Id,
+    /// The size the current open session started at.
     size: Vec2,
-    /// Position chosen for the *current* open session, computed once when the
-    /// window opens and then left untouched so the user can freely drag it
-    /// (re-passing an unchanged position never re-issues `OuterPosition`).
+    /// The current open session; stale once a pass goes by without the window.
+    session: Option<Session>,
+    /// Last observed geometry, restored by the next open, as silx
+    /// `PlotToolAction._previousGeometry` (actions/PlotToolAction.py:82-97).
+    remembered_pos: Option<Pos2>,
+    remembered_size: Option<Vec2>,
+}
+
+/// One stretch of consecutive host passes showing the window, which is how long
+/// egui keeps its OS window alive.
+struct Session {
+    /// Computed once when the window opens and then left untouched so the user
+    /// can freely drag it (an unchanged position or size is never re-issued).
     placement: Option<Pos2>,
-    /// Last observed outer position, restored as the initial placement on the
-    /// next open — mirrors silx `*Manager._previousWindowGeometry`.
-    remembered: Option<Pos2>,
+    last_pass: u64,
 }
 
 impl DetachedWindow {
@@ -95,8 +112,9 @@ impl DetachedWindow {
         Self {
             id,
             size,
-            placement: None,
-            remembered: None,
+            session: None,
+            remembered_pos: None,
+            remembered_size: None,
         }
     }
 
@@ -105,35 +123,45 @@ impl DetachedWindow {
         self.id
     }
 
-    /// The initial outer size, in points.
+    /// The size to open the window at, in points: the initial one, or the one
+    /// the user left it at. Settled for the open session by
+    /// [`Self::position`].
     pub fn size(&self) -> Vec2 {
         self.size
     }
 
-    /// Position for this open session, computing it once: restore the last
-    /// place the user left it, else sit beside the main window. Returns `None`
-    /// when the host cannot report geometry (no explicit position is then set,
-    /// and the OS/egui chooses the placement).
+    /// Position for this open session, to be asked on every pass the window is
+    /// shown. A session starts by restoring the geometry the user left the
+    /// window with, else placing it beside the main window. Returns `None` when
+    /// the host cannot report geometry (no explicit position is then set, and
+    /// the OS/egui chooses the placement).
     pub fn position(&mut self, ctx: &egui::Context) -> Option<Pos2> {
-        if self.placement.is_none() {
-            self.placement = self
-                .remembered
-                .or_else(|| beside_main_window(ctx, self.size));
-        }
-        self.placement
+        let pass = ctx.cumulative_pass_nr();
+        let open = self.session.take().filter(|s| pass <= s.last_pass + 1);
+        let placement = match open {
+            Some(s) => s.placement.or_else(|| beside_main_window(ctx, self.size)),
+            None => {
+                self.size = self.remembered_size.unwrap_or(self.size);
+                self.remembered_pos
+                    .or_else(|| beside_main_window(ctx, self.size))
+            }
+        };
+        self.session = Some(Session {
+            placement,
+            last_pass: pass,
+        });
+        placement
     }
 
     /// Fold the per-frame viewport signals back into this window's state and
-    /// the owning panel's `open` flag: remember the moved position; on close,
-    /// clear `open` and forget the placement so the next open re-runs the
-    /// beside-the-main-window logic against the latest main-window position.
+    /// the owning panel's `open` flag: remember the moved or resized geometry;
+    /// on close, clear `open` and end the session.
     pub fn apply_signals(&mut self, signals: &ViewportSignals, open: &mut bool) {
-        if let Some(pos) = signals.live_pos {
-            self.remembered = Some(pos);
-        }
+        self.remembered_pos = signals.live_pos.or(self.remembered_pos);
+        self.remembered_size = signals.live_size.or(self.remembered_size);
         if signals.close_requested {
             *open = false;
-            self.placement = None;
+            self.session = None;
         }
     }
 }
@@ -200,6 +228,65 @@ mod tests {
 
     fn approx(a: f32, b: f32) {
         assert!((a - b).abs() < 1e-4, "expected {b}, got {a}");
+    }
+
+    #[test]
+    fn a_detached_window_label_is_not_selectable() {
+        let ctx = egui::Context::default();
+        let mut sense = None;
+        ctx.run_ui(Default::default(), |ui| {
+            let id = egui::Id::new("detached");
+            super::show_detached(ui.ctx(), id, "t", vec2(200.0, 100.0), None, |ui| {
+                sense = Some(ui.label("text").sense);
+            });
+            assert!(ui.style().interaction.selectable_labels, "the host's style");
+        })
+        .textures_delta
+        .clear();
+        let sense = sense.expect("the window's contents ran");
+        assert!(!sense.senses_click() && !sense.senses_drag(), "{sense:?}");
+    }
+
+    /// One host pass showing `win`, its OS window reporting `live`.
+    fn show(
+        ctx: &egui::Context,
+        win: &mut super::DetachedWindow,
+        live: (egui::Pos2, egui::Vec2),
+        close_requested: bool,
+    ) -> (Option<egui::Pos2>, egui::Vec2) {
+        let mut shown = None;
+        ctx.run_ui(Default::default(), |ui| {
+            shown = Some((win.position(ui.ctx()), win.size()));
+            let signals = super::ViewportSignals {
+                close_requested,
+                live_pos: Some(live.0),
+                live_size: Some(live.1),
+            };
+            win.apply_signals(&signals, &mut true);
+        })
+        .textures_delta
+        .clear();
+        shown.expect("the pass ran")
+    }
+
+    #[test]
+    fn a_reopened_window_takes_the_geometry_it_was_left_with() {
+        let initial = (None, vec2(200.0, 100.0));
+        let left = (pos2(40.0, 50.0), vec2(640.0, 480.0));
+        let restored = (Some(left.0), left.1);
+        for close_requested in [true, false] {
+            let ctx = egui::Context::default();
+            let mut win = super::DetachedWindow::new(egui::Id::new("w"), initial.1);
+            assert_eq!(show(&ctx, &mut win, left, false), initial);
+            assert_eq!(show(&ctx, &mut win, left, close_requested), initial);
+            if !close_requested {
+                // The owner closed it: a pass goes by without the window.
+                ctx.run_ui(Default::default(), |_| {})
+                    .textures_delta
+                    .clear();
+            }
+            assert_eq!(show(&ctx, &mut win, left, false), restored);
+        }
     }
 
     #[test]
