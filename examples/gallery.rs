@@ -221,6 +221,7 @@ fn main() {
         let mut cmp = CompareImages::new(rs, 0);
         cmp.set_images((w, h), &a, (w, h), &b)
             .expect("data matches dimensions");
+        cmp.center_lines();
         *cmp.colormap_mut() = Colormap::viridis(0.0, 1.0);
         cmp.set_graph_title("CompareImages — A vs B");
         Box::new(move |ui: &mut egui::Ui| {
