@@ -24,6 +24,7 @@ pub mod histogram_colorbar;
 pub(crate) mod icons;
 pub mod image_stack;
 pub mod interaction;
+pub(crate) mod item_view;
 pub mod items_selection_dialog;
 pub mod legend_selector;
 pub(crate) mod legend_symbol;

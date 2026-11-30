@@ -204,115 +204,10 @@ struct ActionClicks {
     dismiss: bool,
 }
 
-/// silx `ParametersTab` (a `QTabWidget` under Fusion, measured over window
-/// 239): the selected tab `title` is a box on the top-left of a pane that
-/// holds `add`'s contents. Both are outlined at `darker(140)` (171); the
-/// tab's fill runs 255 to 251, the pane has a 251 line inside its outline and
-/// a 225 shadow row under it.
+/// silx `ParametersTab`: a [`form::tab_widget`] of the one tab `title`.
 fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let bg = ui.visuals().panel_fill;
-    let outline = egui::Stroke::new(1.0, icons::scaled(bg, 100, 140));
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let label = qt_font_metrics::text_width(ui.ctx(), &font, title);
-    // `QTabBar::tabSizeHint` (`qtabbar.cpp:1640`) is the font height plus
-    // `PM_TabBarTabVSpace` (`qfusionstyle.cpp:2618`); the last of those rows
-    // lies under the pane.
-    let height = qt_font_metrics::height(ui.ctx(), &font) + 11.0;
-    let spacing = ui.spacing().item_spacing.y;
-    ui.spacing_mut().item_spacing.y = 0.0;
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(label + 24.0, height), egui::Sense::click());
-    // The pane's outline starts on the tab's base row.
-    ui.add_space(-1.0);
-    ui.spacing_mut().item_spacing.y = spacing;
-    ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_role(egui::accesskit::Role::Tab);
-        node.set_label(title);
-        node.set_selected(true);
-    });
-    let top_round = egui::CornerRadius {
-        nw: 3,
-        ne: 3,
-        sw: 0,
-        se: 0,
-    };
-    let bottom = icons::scaled(bg, 251, 239);
-    ui.painter().add(tab_fill(rect, bg));
-    ui.painter()
-        .rect_stroke(rect, top_round, outline, egui::StrokeKind::Inside);
-    // `SE_TabBarTabText` is the tab less 6 px above and below.
-    let color = ui.visuals().text_color();
-    let (text_x, galley) = icons::centred_line(ui.ctx(), rect.x_range(), title, &font, color);
-    let text_pos = egui::pos2(
-        text_x,
-        rect.top() + 6.0 + qt_font_metrics::galley_shift(ui.ctx(), &font),
-    );
-    ui.painter()
-        .galley(text_pos, galley, ui.visuals().text_color());
-    let pane = egui::Frame::new()
-        .stroke(outline)
-        .inner_margin(egui::Margin {
-            left: 1,
-            right: 1,
-            top: 1,
-            bottom: 0,
-        })
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui)
-        });
-    let (pane_rect, out) = (pane.response.rect, pane.inner);
-    let painter = ui.painter();
-    // The 251 line inside the outline runs along the left, top and right
-    // only; at the bottom the table's frame meets the outline directly.
-    let (l, t, r, b) = (
-        pane_rect.left() + 1.5,
-        pane_rect.top() + 1.5,
-        pane_rect.right() - 1.5,
-        pane_rect.bottom() - 1.0,
-    );
-    painter.line(
-        vec![
-            egui::pos2(l, b),
-            egui::pos2(l, t),
-            egui::pos2(r, t),
-            egui::pos2(r, b),
-        ],
-        egui::Stroke::new(1.0, icons::scaled(bg, 251, 239)),
-    );
-    let shadow = pane_rect.bottom() + 0.5;
-    painter.line_segment(
-        [
-            egui::pos2(pane_rect.left() + 1.0, shadow),
-            egui::pos2(pane_rect.right() - 1.0, shadow),
-        ],
-        egui::Stroke::new(1.0, icons::scaled(bg, 225, 239)),
-    );
-    // The selected tab is open towards the pane: wipe the pane border under it.
-    let y = pane_rect.top() + 0.5;
-    painter.line_segment(
-        [
-            egui::pos2(rect.left() + 1.0, y),
-            egui::pos2(rect.right() - 1.0, y),
-        ],
-        egui::Stroke::new(1.0, bottom),
-    );
-    ui.add_space(PANE_SHADOW);
-    out
-}
-
-/// The selected tab's fill inside the outline of `rect`: its gradient runs
-/// from the tab's top row to the row above the one under the pane
-/// (`CE_TabBarTabShape`, `qfusionstyle.cpp:1580`).
-fn tab_fill(rect: egui::Rect, window: egui::Color32) -> egui::Shape {
-    let (top, bottom) = (
-        icons::scaled(window, 255, 239),
-        icons::scaled(window, 251, 239),
-    );
-    let span = rect.height() - 2.0;
-    icons::row_gradient(rect.shrink(1.0), |row| {
-        icons::mix(top, bottom, (row + 1) as f32 / span)
-    })
+    let id = ui.id().with(("parameters_tab", title));
+    form::tab_widget(ui, id, &[title], &mut 0, |ui, _| add(ui))
 }
 
 /// silx `FitActionsButtons`: Estimate and Start Fit need data, Dismiss is
@@ -400,6 +295,19 @@ pub(crate) fn qt_spin_box<T: egui::emath::Numeric>(
     let font = egui::TextStyle::Body.resolve(ui.style());
     let text = |v: T| format!("{}", v.to_f64());
     let width = form::spin_box_width(ui.ctx(), &font, &text(*range.start()), &text(*range.end()));
+    qt_spin_box_sized(ui, value, range, step, caption, tooltip, width)
+}
+
+/// [`qt_spin_box`] stretched by its layout to `width`.
+pub(crate) fn qt_spin_box_sized<T: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    range: std::ops::RangeInclusive<T>,
+    step: fn(T, bool) -> T,
+    caption: egui::Id,
+    tooltip: &str,
+    width: f32,
+) -> egui::Response {
     form::spin_box_by_width(
         ui,
         value,
@@ -451,21 +359,38 @@ fn reset_entries(ctx: &egui::Context) {
     }
 }
 
+/// A field's label in a layout column of `width` (its text's width if
+/// narrower), centred on the field's row.
+fn field_label(ui: &mut egui::Ui, label: &str, width: f32) -> egui::Id {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let width = width.max(qt_font_metrics::text_width(ui.ctx(), &font, label));
+    let height = form::body_line_edit_height(ui);
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_size(egui::vec2(width, height));
+            icons::qt_label(ui, label).id
+        },
+    )
+    .inner
+}
+
 /// A labelled `QLineEdit` with a `QDoubleValidator`. A commit returns its text
 /// as silx's `safe_float` reads it (FitConfig.py:491): `1,000` is 1.0.
 fn float_entry(
     ui: &mut egui::Ui,
     label: &str,
+    column: f32,
     text: &mut String,
     validator: &DoubleValidator,
     tooltip: &str,
 ) -> Option<f64> {
-    let caption = icons::qt_label(ui, label).id;
+    let caption = field_label(ui, label, column);
     let spec = LineEditSpec {
         align: egui::Align::LEFT,
         ..LineEditSpec::FLOAT_EDIT
-    }
-    .at_size_hint(ui);
+    };
     let id = entry_id(label);
     let (response, committed) = committed_line_edit(ui, id, text, validator, spec);
     response.labelled_by(caption).on_hover_text(tooltip);
@@ -474,6 +399,10 @@ fn float_entry(
         text.trim().parse().unwrap_or(1.0)
     })
 }
+
+/// `QLayout`'s margins and spacing in the `FitConfig` pages (Fusion).
+const PAGE_MARGIN: i8 = 9;
+const PAGE_SPACING: f32 = 6.0;
 
 /// silx `SearchPage`: the "Define FWHM manually" and "Define scaling manually"
 /// group boxes (checked = manual), "Sensitivity" and "Force peak presence".
@@ -484,9 +413,36 @@ fn peak_search_group(
     yscaling: &mut f64,
     texts: &mut EntryTexts,
 ) {
-    ui.group(|ui| {
+    let margin = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
+        egui::Frame::NONE
+            .inner_margin(egui::Margin::same(PAGE_MARGIN))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                add(ui);
+            });
+    };
+    margin(ui, &mut |ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::splat(PAGE_SPACING);
         let mut manual = !c.auto_fwhm;
-        if icons::fusion_checkbox(ui, &mut manual, "Define FWHM manually")
+        let title = form::checkable_group_box(ui, "Define FWHM manually", &mut manual, |ui| {
+            ui.horizontal(|ui| {
+                // The label and the spin box share the row.
+                let half = ((ui.available_width() - PAGE_SPACING) / 2.0).floor();
+                let caption = field_label(ui, "Fwhm Points", half);
+                let width = ui.available_width();
+                qt_spin_box_sized(
+                    ui,
+                    &mut c.fwhm_points,
+                    0..=999_999,
+                    step_by_one,
+                    caption,
+                    "Typical peak fwhm (number of data points)",
+                    width,
+                );
+            });
+        });
+        if title
+            .response
             .on_hover_text(
                 "If disabled, the FWHM parameter used for peak search is estimated based on \
                  the highest peak in the data",
@@ -495,39 +451,13 @@ fn peak_search_group(
         {
             c.auto_fwhm = !manual;
         }
-        ui.fusion_enabled_ui(manual, |ui| {
-            ui.horizontal(|ui| {
-                let caption = icons::qt_label(ui, "Fwhm Points").id;
-                qt_spin_box(
-                    ui,
-                    &mut c.fwhm_points,
-                    0..=999_999,
-                    step_by_one,
-                    caption,
-                    "Typical peak fwhm (number of data points)",
-                );
-            });
-        });
-    });
-    ui.group(|ui| {
         let mut manual = matches!(flags.yscaling, YScaling::Fixed(_));
-        if icons::fusion_checkbox(ui, &mut manual, "Define scaling manually")
-            .on_hover_text(
-                "If disabled, the Y scaling used for peak search is estimated automatically",
-            )
-            .changed()
-        {
-            flags.yscaling = if manual {
-                YScaling::Fixed(*yscaling)
-            } else {
-                YScaling::Auto
-            };
-        }
-        ui.fusion_enabled_ui(manual, |ui| {
+        let title = form::checkable_group_box(ui, "Define scaling manually", &mut manual, |ui| {
             ui.horizontal(|ui| {
                 let committed = float_entry(
                     ui,
                     Y_SCALING,
+                    0.0,
                     &mut texts.yscaling,
                     &DoubleValidator::UNBOUNDED,
                     "Data values will be multiplied by this value prior to peak search",
@@ -541,57 +471,74 @@ fn peak_search_group(
                 }
             });
         });
-    });
-    ui.horizontal(|ui| {
-        let committed = float_entry(
-            ui,
-            SENSITIVITY,
-            &mut texts.sensitivity,
-            &DoubleValidator { bottom: 1.0 },
-            "Peak search sensitivity threshold, expressed as a multiple of the standard \
-             deviation of the noise.\nMinimum value is 1 (to be detected, peak must be \
-             higher than the estimated noise)",
-        );
-        if let Some(sensitivity) = committed {
-            c.sensitivity = sensitivity;
+        if title
+            .response
+            .on_hover_text(
+                "If disabled, the Y scaling used for peak search is estimated automatically",
+            )
+            .changed()
+        {
+            flags.yscaling = if manual {
+                YScaling::Fixed(*yscaling)
+            } else {
+                YScaling::Auto
+            };
         }
+        // "Sensitivity" sits in a plain widget with its own layout margins.
+        margin(ui, &mut |ui| {
+            ui.horizontal(|ui| {
+                let committed = float_entry(
+                    ui,
+                    SENSITIVITY,
+                    0.0,
+                    &mut texts.sensitivity,
+                    &DoubleValidator { bottom: 1.0 },
+                    "Peak search sensitivity threshold, expressed as a multiple of the \
+                     standard deviation of the noise.\nMinimum value is 1 (to be detected, \
+                     peak must be higher than the estimated noise)",
+                );
+                if let Some(sensitivity) = committed {
+                    c.sensitivity = sensitivity;
+                }
+            });
+        });
+        icons::fusion_checkbox(ui, &mut flags.force_peak_presence, "Force peak presence")
+            .on_hover_text(
+                "If peak search algorithm is unsuccessful, place one peak at the maximum of \
+                 the curve",
+            );
     });
-    icons::fusion_checkbox(ui, &mut flags.force_peak_presence, "Force peak presence")
-        .on_hover_text(
-            "If peak search algorithm is unsuccessful, place one peak at the maximum of the curve",
-        );
 }
 
 /// silx `ConstraintsPage`: the checkable "Set constraints" group box; its
 /// force-checkboxes stay visible but disabled while it is unchecked.
 fn constraints_group(ui: &mut egui::Ui, c: &mut FitConstraintFlags) {
-    ui.group(|ui| {
-        let mut set = !c.no_constraints;
-        if icons::fusion_checkbox(ui, &mut set, "Set constraints")
-            .on_hover_text(
-                "Disable 'Set constraints' to remove all constraints on all fit parameters",
-            )
-            .changed()
-        {
-            c.no_constraints = !set;
-        }
-        ui.fusion_enabled_ui(set, |ui| {
-            icons::fusion_checkbox(
-                ui,
-                &mut c.positive_height_area,
-                "Force positive height/area",
-            )
-            .on_hover_text("Fit must find positive peaks");
-            icons::fusion_checkbox(ui, &mut c.quoted_position, "Force position in interval")
-                .on_hover_text("Fit must position peak within X limits");
-            icons::fusion_checkbox(ui, &mut c.positive_fwhm, "Force positive FWHM")
-                .on_hover_text("Fit must find a positive FWHM");
-            icons::fusion_checkbox(ui, &mut c.same_fwhm, "Force same FWHM for all peaks")
-                .on_hover_text("Fit must find same FWHM for all peaks");
-            icons::fusion_checkbox(ui, &mut c.quoted_eta, "Force Eta between 0 and 1")
-                .on_hover_text("Fit must find Eta between 0 and 1 for pseudo-Voigt function");
-        });
+    let mut set = !c.no_constraints;
+    let title = form::checkable_group_box(ui, "Set constraints", &mut set, |ui| {
+        icons::fusion_checkbox(
+            ui,
+            &mut c.positive_height_area,
+            "Force positive height/area",
+        )
+        .on_hover_text("Fit must find positive peaks");
+        icons::fusion_checkbox(ui, &mut c.quoted_position, "Force position in interval")
+            .on_hover_text("Fit must position peak within X limits");
+        icons::fusion_checkbox(ui, &mut c.positive_fwhm, "Force positive FWHM")
+            .on_hover_text("Fit must find a positive FWHM");
+        icons::fusion_checkbox(ui, &mut c.same_fwhm, "Force same FWHM for all peaks")
+            .on_hover_text("Fit must find same FWHM for all peaks");
+        icons::fusion_checkbox(ui, &mut c.quoted_eta, "Force Eta between 0 and 1")
+            .on_hover_text("Fit must find Eta between 0 and 1 for pseudo-Voigt function");
+        // The group box is the page: it takes its height.
+        ui.set_min_height(ui.available_height());
     });
+    if title
+        .response
+        .on_hover_text("Disable 'Set constraints' to remove all constraints on all fit parameters")
+        .changed()
+    {
+        c.no_constraints = !set;
+    }
 }
 
 /// silx `ParametersTab` column headers and tooltips (`Parameters.py:116-132`).
@@ -662,8 +609,8 @@ fn value_cell_text(v: f64) -> String {
 /// table is empty), Fit Value and Constraints at the 100 px default section.
 /// The last two are the header text plus 7 px; silx's window clips them.
 const COLUMN_WIDTHS: [f32; 8] = [11.0, 69.0, 69.0, 100.0, 41.0, 100.0, 78.0, 108.0];
-const HEADER_HEIGHT: f32 = 21.0;
-const ROW_HEIGHT: f32 = 30.0;
+pub(crate) const HEADER_HEIGHT: f32 = 21.0;
+pub(crate) const ROW_HEIGHT: f32 = 30.0;
 
 /// Left padding of the text in a cell: Qt's item-view text margin (3 px) for
 /// the body, 5 px for a header section; measured on silx's table.
@@ -673,11 +620,11 @@ fn cell_margin(header: bool) -> f32 {
 
 /// Left padding of a row number in the vertical header: its sections are the
 /// number plus 2 px of margin either side, and the number starts at the first.
-const ROW_HEADER_MARGIN: f32 = 2.0;
+pub(crate) const ROW_HEADER_MARGIN: f32 = 2.0;
 
 /// One cell of silx's `QTableWidget`: `col` wide, with its right and bottom
 /// edges drawn as the grid line. Header cells draw nothing of their own (the
-/// header strip is painted by `parameters_header`); column 0 of a body row is
+/// header strip is painted by `item_table_header`); column 0 of a body row is
 /// a row-header section.
 fn table_cell<R>(
     ui: &mut egui::Ui,
@@ -704,8 +651,20 @@ fn table_cell_inset<R>(
     inset: f32,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(COLUMN_WIDTHS[col], height), egui::Sense::hover());
+    item_table_cell(ui, &COLUMN_WIDTHS, col, height, header, inset, add)
+}
+
+/// [`table_cell_inset`] in a table of column `widths`, the row header's first.
+pub(crate) fn item_table_cell<R>(
+    ui: &mut egui::Ui,
+    widths: &[f32],
+    col: usize,
+    height: f32,
+    header: bool,
+    inset: f32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(widths[col], height), egui::Sense::hover());
     // A `QTableView` keeps its vertical header in place while the columns
     // scroll under it: a row number follows the viewport's left edge and the
     // columns are clipped where that header ends.
@@ -723,7 +682,7 @@ fn table_cell_inset<R>(
     let visible = if col == 0 {
         view
     } else {
-        view.with_min_x(view.min.x + COLUMN_WIDTHS[0])
+        view.with_min_x(view.min.x + widths[0])
     };
     let visible = if header {
         visible
@@ -793,59 +752,67 @@ fn item_label(ui: &mut egui::Ui, text: &str) {
 
 /// One header row of a parameter table, then `end_row`.
 fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
+    let columns: Vec<usize> = columns.iter().map(|c| c + 1).collect();
+    item_table_header(ui, &COLUMN_WIDTHS, &columns, |ui, col| {
+        let (label, tip) = PARAMETER_HEADERS[col - 1];
+        // QHeaderView's default alignment is `Qt::AlignCenter`.
+        let cell = ui.max_rect();
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let color = ui.visuals().text_color();
+        let (x, galley) = icons::centred_line(ui.ctx(), cell.x_range(), label, &font, color);
+        let size = egui::vec2(
+            qt_font_metrics::horizontal_advance(ui.ctx(), &font, label),
+            galley.size().y,
+        );
+        let response = ui.allocate_rect(
+            egui::Rect::from_center_size(cell.center(), size),
+            egui::Sense::hover(),
+        );
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
+        let pos = egui::pos2(x, cell.center().y - galley.size().y / 2.0);
+        ui.painter().galley(pos, galley, color);
+        response.on_hover_text(tip);
+    });
+}
+
+/// The header row of an item table of column `widths` (the row header's
+/// first) showing `columns`, `section` filling each one, then `end_row`.
+pub(crate) fn item_table_header(
+    ui: &mut egui::Ui,
+    widths: &[f32],
+    columns: &[usize],
+    mut section: impl FnMut(&mut egui::Ui, usize),
+) {
     let strip = ui.painter().add(egui::Shape::Noop);
-    let widths: Vec<f32> = std::iter::once(0)
-        .chain(columns.iter().map(|c| c + 1))
-        .map(|c| COLUMN_WIDTHS[c])
-        .collect();
+    let row_header = widths[0];
     // Corner above the row-number header; its cell gives the table origin.
-    let origin = table_cell(ui, 0, HEADER_HEIGHT, true, |cell| {
-        cell.max_rect().min - egui::vec2(cell_margin(true), 0.0)
+    let origin = item_table_cell(ui, widths, 0, HEADER_HEIGHT, true, 0.0, |cell| {
+        cell.max_rect().min
     });
     for &c in columns {
-        let (label, tip) = PARAMETER_HEADERS[c];
-        // QHeaderView's default alignment is `Qt::AlignCenter`.
-        table_cell_inset(ui, c + 1, HEADER_HEIGHT, true, 0.0, |ui| {
-            let cell = ui.max_rect();
-            let font = egui::TextStyle::Body.resolve(ui.style());
-            let color = ui.visuals().text_color();
-            let (x, galley) = icons::centred_line(ui.ctx(), cell.x_range(), label, &font, color);
-            let size = egui::vec2(
-                qt_font_metrics::horizontal_advance(ui.ctx(), &font, label),
-                galley.size().y,
-            );
-            let response = ui.allocate_rect(
-                egui::Rect::from_center_size(cell.center(), size),
-                egui::Sense::hover(),
-            );
-            response
-                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
-            let pos = egui::pos2(x, cell.center().y - galley.size().y / 2.0);
-            ui.painter().galley(pos, galley, color);
-            response.on_hover_text(tip);
-        });
+        item_table_cell(ui, widths, c, HEADER_HEIGHT, true, 0.0, |ui| section(ui, c));
     }
-    let total: f32 = widths.iter().sum();
-    let mut edge = origin.x;
-    let separators: Vec<f32> = widths[..widths.len() - 1]
+    let mut edge = origin.x + row_header;
+    let separators: Vec<f32> = columns[..columns.len() - 1]
         .iter()
-        .map(|w| {
-            edge += w;
+        .map(|&c| {
+            edge += widths[c];
             edge - 1.0
         })
         .collect();
+    let total = row_header + columns.iter().map(|&c| widths[c]).sum::<f32>();
     let header = egui::Rect::from_min_size(origin, egui::vec2(total, HEADER_HEIGHT - 1.0));
     let shapes = icons::header_view_shapes(
         ui.visuals().panel_fill,
         header,
-        &separators[1..],
+        &separators,
         origin.y + HEADER_HEIGHT - 0.5,
         origin.x..origin.x + total,
     );
     ui.painter()
         .with_clip_rect(
             ui.clip_rect()
-                .with_min_x(origin.x.max(ui.clip_rect().min.x) + COLUMN_WIDTHS[0]),
+                .with_min_x(origin.x.max(ui.clip_rect().min.x) + row_header),
         )
         .set(strip, egui::Shape::Vec(shapes));
     // The corner stays at the viewport's left edge with the row numbers; Qt's is
@@ -853,7 +820,7 @@ fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
     let shift = (ui.clip_rect().min.x - origin.x).max(0.0);
     let corner = egui::Rect::from_min_size(
         origin + egui::vec2(shift, 0.0),
-        egui::vec2(COLUMN_WIDTHS[0], HEADER_HEIGHT - 1.0),
+        egui::vec2(row_header, HEADER_HEIGHT - 1.0),
     );
     ui.painter().extend(icons::header_view_shapes(
         ui.visuals().panel_fill,
@@ -1026,6 +993,10 @@ const CONFIG_TABS: [(ConfigTab, &str); 3] = [
     (ConfigTab::Background, "Background"),
 ];
 
+/// The room inside the dialog's page frame at silx's size hint (a 330x326
+/// dialog); a page that needs more widens it.
+const CONFIG_PAGE: egui::Vec2 = egui::vec2(304.0, 242.0);
+
 /// The body of silx `FitConfig`'s dialog. `opened` is what "Undo changes"
 /// restores. Returns `Some(true)` on OK and `Some(false)` on Cancel.
 fn fit_config_dialog_ui(
@@ -1034,14 +1005,71 @@ fn fit_config_dialog_ui(
     draft: &mut FitConfigDraft,
     opened: &FitConfigDraft,
 ) -> Option<bool> {
-    ui.horizontal(|ui| {
-        for (t, label) in CONFIG_TABS {
-            ui.selectable_value(tab, t, label);
-        }
+    // The window's own margin is part of the dialog's.
+    let margin = egui::Margin::same(LAYOUT_MARGIN) - ui.spacing().window_margin;
+    egui::Frame::NONE
+        .inner_margin(margin)
+        .show(ui, |ui| config_dialog_layout(ui, tab, draft, opened))
+        .inner
+}
+
+/// The tab widget over the button row, in silx `TabsDialog`'s layout.
+fn config_dialog_layout(
+    ui: &mut egui::Ui,
+    tab: &mut ConfigTab,
+    draft: &mut FitConfigDraft,
+    opened: &FitConfigDraft,
+) -> Option<bool> {
+    ui.spacing_mut().item_spacing.y = FORM_ROW_SPACING;
+    let titles = CONFIG_TABS.map(|(_, label)| label);
+    let current = CONFIG_TABS
+        .iter()
+        .position(|(t, _)| t == tab)
+        .unwrap_or_default();
+    let fill = icons::scaled(ui.visuals().panel_fill, 251, 239);
+    // The pane takes the width it is given; a window offers more than silx's.
+    ui.set_max_width(CONFIG_PAGE.x + 4.0);
+    let mut selected = current;
+    let id = ui.id().with("fit_config_tabs");
+    form::tab_widget(ui, id, &titles, &mut selected, |ui, shown| {
+        ui.set_min_size(CONFIG_PAGE);
+        ui.painter().rect_filled(ui.min_rect(), 0.0, fill);
+        config_page(ui, CONFIG_TABS[shown].0, draft);
     });
-    ui.separator();
-    match *tab {
-        ConfigTab::Constraints => constraints_group(ui, &mut draft.flags),
+    if selected != current {
+        *tab = CONFIG_TABS[selected].0;
+        ui.ctx().request_repaint();
+    }
+    ui.allocate_ui(egui::vec2(CONFIG_PAGE.x + 4.0, 25.0), |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let button = |ui: &mut egui::Ui, text, default| {
+                icons::push_button(ui, text, None, false, default).clicked()
+            };
+            // The first auto-default button is the dialog's default.
+            if button(ui, "Undo changes", true) {
+                *draft = opened.clone();
+                reset_entries(ui.ctx());
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if button(ui, "Cancel", false) {
+                    return Some(false);
+                }
+                button(ui, "OK", false).then_some(true)
+            })
+            .inner
+        })
+        .inner
+    })
+    .inner
+}
+
+fn config_page(ui: &mut egui::Ui, tab: ConfigTab, draft: &mut FitConfigDraft) {
+    match tab {
+        // The page is the group box: it is given the page to fill.
+        ConfigTab::Constraints => {
+            ui.allocate_ui(CONFIG_PAGE, |ui| constraints_group(ui, &mut draft.flags));
+        }
         ConfigTab::PeakSearch => {
             peak_search_group(
                 ui,
@@ -1058,21 +1086,6 @@ fn fit_config_dialog_ui(
             &mut draft.texts.strip_threshold,
         ),
     }
-    ui.separator();
-    ui.horizontal(|ui| {
-        if ui.button("Undo changes").clicked() {
-            *draft = opened.clone();
-            reset_entries(ui.ctx());
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Cancel").clicked() {
-                return Some(false);
-            }
-            ui.button("OK").clicked().then_some(true)
-        })
-        .inner
-    })
-    .inner
 }
 
 /// The editors for every [`BackgroundConfig`] field. silx `BackgroundPage`
@@ -1084,37 +1097,48 @@ fn show_background_config(
     strip: &mut bool,
     threshold_text: &mut String,
 ) {
-    ui.group(|ui| {
-        icons::fusion_checkbox(ui, strip, "Subtract strip background prior to estimation")
-            .on_hover_text(
-                "The strip algorithm strips away peaks to compute the signal background.\n\n\
-                 Use these controls to configure the strip algorithm.",
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let labels = [
+        "Strip width (in samples)",
+        "Number of iterations",
+        STRIP_THRESHOLD,
+    ];
+    // The grid's label column is its widest label.
+    let column = labels
+        .iter()
+        .map(|label| qt_font_metrics::text_width(ui.ctx(), &font, label))
+        .fold(0.0, f32::max);
+    let mut on = *strip;
+    let title = form::checkable_group_box(
+        ui,
+        "Subtract strip background prior to estimation",
+        &mut on,
+        |ui| {
+            ui.spacing_mut().item_spacing.x = PAGE_SPACING;
+            let spin_row = |ui: &mut egui::Ui, label, value: &mut usize, tooltip| {
+                ui.horizontal(|ui| {
+                    let caption = field_label(ui, label, column);
+                    let width = ui.available_width();
+                    qt_spin_box_sized(ui, value, 1..=999_999, step_by_one, caption, tooltip, width);
+                });
+            };
+            spin_row(
+                ui,
+                labels[0],
+                &mut c.strip_width,
+                "Width, in number of samples, of the strip operator",
             );
-        ui.fusion_enabled_ui(*strip, |ui| {
-            egui::Grid::new("fit_background_strip").show(ui, |ui| {
-                let caption = icons::qt_label(ui, "Strip width (in samples)").id;
-                qt_spin_box(
-                    ui,
-                    &mut c.strip_width,
-                    1..=999_999,
-                    step_by_one,
-                    caption,
-                    "Width, in number of samples, of the strip operator",
-                );
-                ui.end_row();
-                let caption = icons::qt_label(ui, "Number of iterations").id;
-                qt_spin_box(
-                    ui,
-                    &mut c.strip_iterations,
-                    1..=999_999,
-                    step_by_one,
-                    caption,
-                    "Number of iterations of the strip algorithm",
-                );
-                ui.end_row();
+            spin_row(
+                ui,
+                labels[1],
+                &mut c.strip_iterations,
+                "Number of iterations of the strip algorithm",
+            );
+            ui.horizontal(|ui| {
                 let committed = float_entry(
                     ui,
                     STRIP_THRESHOLD,
+                    column,
                     threshold_text,
                     &DoubleValidator::UNBOUNDED,
                     "Factor used by the strip algorithm to decide whether a sample value \
@@ -1124,27 +1148,50 @@ fn show_background_config(
                 if let Some(factor) = committed {
                     c.strip_threshold_factor = factor;
                 }
-                ui.end_row();
             });
-            icons::fusion_checkbox(ui, &mut c.smoothing, "Apply smoothing prior to strip")
+            let mut smoothing = c.smoothing;
+            let title = form::checkable_group_box(
+                ui,
+                "Apply smoothing prior to strip",
+                &mut smoothing,
+                |ui| {
+                    ui.horizontal(|ui| {
+                        let caption =
+                            icons::qt_label(ui, "Smoothing width (Savitsky-Golay)").id;
+                        let width = ui.available_width();
+                        qt_spin_box_sized(
+                            ui,
+                            &mut c.smoothing_width,
+                            3..=101,
+                            step_by_two,
+                            caption,
+                            "Width parameter for Savitsky-Golay smoothing (number of samples, must be odd)",
+                            width,
+                        );
+                    });
+                },
+            );
+            if title
+                .response
                 .on_hover_text(
                     "Apply a smoothing before subtracting strip background in fit and estimate processes",
-                );
-            ui.fusion_enabled_ui(c.smoothing, |ui| {
-                ui.horizontal(|ui| {
-                    let caption = icons::qt_label(ui, "Smoothing width (Savitsky-Golay)").id;
-                    qt_spin_box(
-                        ui,
-                        &mut c.smoothing_width,
-                        3..=101,
-                        step_by_two,
-                        caption,
-                        "Width parameter for Savitsky-Golay smoothing (number of samples, must be odd)",
-                    );
-                });
-            });
-        });
-    });
+                )
+                .changed()
+            {
+                c.smoothing = smoothing;
+            }
+        },
+    );
+    if title
+        .response
+        .on_hover_text(
+            "The strip algorithm strips away peaks to compute the signal background.\n\n\
+             Use these controls to configure the strip algorithm.",
+        )
+        .changed()
+    {
+        *strip = on;
+    }
     ui.horizontal(|ui| {
         let caption = icons::qt_label(ui, "Snip Width").id;
         qt_spin_box(
@@ -2595,6 +2642,7 @@ impl FitWidget {
         let window = egui::Window::new("Fit configuration")
             .open(&mut open)
             .collapsible(false)
+            .auto_sized()
             .show(ctx, |ui| {
                 crate::widget::palette::qwidget_defaults(ui);
                 let rejected = escape_rejects(ui);
@@ -3576,26 +3624,6 @@ mod tests {
         assert!(!column.contains(&171), "{column:?}");
     }
 
-    // `QWidget::grab()` of silx's `ParametersTab`, window 239, 28 px tab.
-    #[test]
-    fn the_tab_fill_is_qts_row_for_row() {
-        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(40.0, 28.0));
-        let egui::Shape::Mesh(mesh) = tab_fill(rect, egui::Color32::from_gray(239)) else {
-            panic!("a mesh");
-        };
-        let rows: Vec<u8> = mesh
-            .vertices
-            .chunks(4)
-            .map(|quad| {
-                assert!(quad.iter().all(|v| v.color == quad[0].color), "flat rows");
-                quad[0].color.r()
-            })
-            .collect();
-        let qt = [(255, 3), (254, 6), (253, 7), (252, 6), (251, 4)];
-        let qt: Vec<u8> = qt.iter().flat_map(|&(v, n)| vec![v; n]).collect();
-        assert_eq!(rows, qt);
-    }
-
     /// Qt centres the tab text between `PM_TabBarTabVSpace`'s 6 px margins
     /// (`qcommonstyle.cpp:1206`) of a tab its font height plus 12 tall: the
     /// text line starts 6 px below the tab's top.
@@ -4231,7 +4259,7 @@ mod tests {
         h.run();
         h.query_all_by_label("Configure").next().unwrap().click();
         h.run();
-        h.get_by_role_and_label(egui::accesskit::Role::Button, tab)
+        h.get_by_role_and_label(egui::accesskit::Role::Tab, tab)
             .click();
         h.run();
         h
@@ -4544,6 +4572,16 @@ mod tests {
         }
     }
 
+    fn config_draft() -> FitConfigDraft {
+        FitConfigDraft {
+            yscaling: 1.0,
+            texts: EntryTexts::new(1.0, 1.0, 1.0),
+            peak_search: PeakSearchConfig::default(),
+            flags: FitConstraintFlags::default(),
+            background: BackgroundConfig::default(),
+        }
+    }
+
     /// silx `FitConfigDialog`: tabs Constraints / Peak search / Background and
     /// the buttons "Undo changes" (back to the values the dialog opened with),
     /// "OK" and "Cancel".
@@ -4552,13 +4590,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         use std::cell::{Cell, RefCell};
         use std::rc::Rc;
-        let opened = FitConfigDraft {
-            yscaling: 1.0,
-            texts: EntryTexts::new(1.0, 1.0, 1.0),
-            peak_search: PeakSearchConfig::default(),
-            flags: FitConstraintFlags::default(),
-            background: BackgroundConfig::default(),
-        };
+        let opened = config_draft();
         let draft = Rc::new(RefCell::new(opened.clone()));
         let outcome = Rc::new(Cell::new(None));
         let (d, o) = (draft.clone(), outcome.clone());
@@ -4589,6 +4621,138 @@ mod tests {
         h.get_by_label("OK").click();
         h.run();
         assert_eq!(outcome.get(), Some(true));
+    }
+
+    /// silx `TabsDialog` is a `QTabWidget` under 11 px margins: tabs of the
+    /// label plus 24, end to end (each outline's right column is the next
+    /// tab's first), the unselected ones 2 px lower, over a 308 px pane.
+    #[test]
+    fn the_fit_config_pages_are_qt_tabs() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let opened = config_draft();
+        let mut draft = opened.clone();
+        let mut tab = ConfigTab::Constraints;
+        let mut h = labels_of(move |ui| {
+            ui.ctx()
+                .set_visuals(crate::widget::palette::fusion_visuals());
+            fit_config_dialog_ui(ui, &mut tab, &mut draft, &opened);
+        });
+        let tab = |h: &egui_kittest::Harness<'_>, label: &str| {
+            let node = h.get_by_role_and_label(egui::accesskit::Role::Tab, label);
+            (node.rect(), node.accesskit_node().is_selected())
+        };
+        let labels = ["Constraints", "Peak search", "Background"];
+        let [a, b, c] = labels.map(|label| tab(&h, label).0);
+        assert_eq!(b.min.x, a.max.x);
+        assert_eq!(c.min.x, b.max.x);
+        assert_eq!([a.min.y, b.min.y], [c.min.y; 2]);
+        assert_eq!(a.min.x, h.get_by_label("Undo changes").rect().min.x);
+        assert_eq!(tab(&h, "Constraints").1, Some(true));
+        h.get_by_role_and_label(egui::accesskit::Role::Tab, "Peak search")
+            .click();
+        h.run();
+        assert_eq!(tab(&h, "Constraints").1, Some(false));
+        assert_eq!(tab(&h, "Peak search").1, Some(true));
+    }
+
+    /// The window is silx's 330 px dialog.
+    #[test]
+    fn the_fit_config_window_wraps_the_silx_dialog() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = config_dialog_harness("Constraints");
+        h.run();
+        let window = h
+            .get_by_role_and_label(egui::accesskit::Role::Window, "Fit configuration")
+            .rect();
+        let tab = h
+            .get_by_role_and_label(egui::accesskit::Role::Tab, "Constraints")
+            .rect();
+        assert_eq!(tab.min.x - window.min.x, 12.0, "stroke and margin");
+        assert_eq!(window.width(), 332.0);
+    }
+
+    /// silx's pages in the dialog's 304 px page: the checkable group boxes
+    /// span it (`SearchPage` inside a 9 px margin), their rows 12 px in, and
+    /// each field fills its row (FitConfig.py:90-300, :382-440).
+    #[test]
+    fn the_fit_config_pages_fill_silx_group_boxes() {
+        use egui_kittest::kittest::Queryable;
+        let page = |tab: ConfigTab| {
+            let mut draft = config_draft();
+            labels_of(move |ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, CONFIG_PAGE);
+                let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                config_page(&mut ui, tab, &mut draft);
+            })
+        };
+        let input = egui::accesskit::Role::TextInput;
+        let spin_ups = |h: &egui_kittest::Harness<'_>| -> Vec<f32> {
+            h.query_all_by_label("Increase value")
+                .map(|n| n.rect().right())
+                .collect()
+        };
+
+        let h = page(ConfigTab::Constraints);
+        let left = |l: &str| h.get_by_label(l).rect().left();
+        assert_eq!(left("Set constraints"), 1.0);
+        assert_eq!(left("Force positive FWHM"), 12.0);
+
+        let h = page(ConfigTab::PeakSearch);
+        let left = |l: &str| {
+            h.get_by_role_and_label(egui::accesskit::Role::CheckBox, l)
+                .rect()
+                .left()
+        };
+        assert_eq!(left("Define FWHM manually"), 10.0);
+        assert_eq!(left("Force peak presence"), 9.0);
+        assert_eq!(spin_ups(&h), [304.0 - 9.0 - 12.0 - 1.0]);
+        let right = |l: &str| h.get_by_role_and_label(input, l).rect().right();
+        assert_eq!(right("Y Scaling"), 304.0 - 9.0 - 12.0);
+        assert_eq!(right("Sensitivity"), 304.0 - 9.0 - 9.0);
+
+        let h = page(ConfigTab::Background);
+        assert_eq!(
+            h.get_by_label("Subtract strip background prior to estimation")
+                .rect()
+                .left(),
+            1.0
+        );
+        assert_eq!(
+            h.get_by_label("Apply smoothing prior to strip")
+                .rect()
+                .left(),
+            13.0
+        );
+        // Strip width, iterations, smoothing width.
+        assert_eq!(spin_ups(&h)[..3], [291.0, 291.0, 279.0]);
+        let threshold = h.get_by_role_and_label(input, STRIP_THRESHOLD).rect();
+        assert_eq!(threshold.right(), 292.0);
+    }
+
+    /// silx `TabsDialog` ends in a `QHBoxLayout` of push buttons: "Undo
+    /// changes" at the left, then OK and Cancel 6 px apart at the right
+    /// (FitConfig.py:37).
+    #[test]
+    fn the_fit_config_buttons_are_qt_push_buttons() {
+        use egui_kittest::kittest::Queryable;
+        let opened = config_draft();
+        let mut draft = opened.clone();
+        let mut tab = ConfigTab::Constraints;
+        let h = labels_of(move |ui| {
+            fit_config_dialog_ui(ui, &mut tab, &mut draft, &opened);
+        });
+        let rect = |label| h.get_by_label(label).rect();
+        let tab = h
+            .get_by_role_and_label(egui::accesskit::Role::Tab, "Constraints")
+            .rect();
+        let [undo, ok, cancel] = ["Undo changes", "OK", "Cancel"].map(rect);
+        assert_eq!(undo.size(), egui::vec2(96.0, 25.0));
+        assert_eq!(ok.size(), egui::vec2(80.0, 25.0));
+        assert_eq!(cancel.size(), egui::vec2(80.0, 25.0));
+        assert_eq!(cancel.min.x - ok.max.x, 6.0);
+        assert_eq!(cancel.max.x - undo.min.x, 308.0);
+        // The 242 px page between them, as silx lays it out below a 28 px tab.
+        assert_eq!(undo.min.y - tab.max.y, 251.0);
     }
 
     /// silx `BackgroundPage`: a checkable group titled "Subtract strip

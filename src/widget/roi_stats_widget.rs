@@ -22,7 +22,7 @@ use crate::widget::roi_stats::RoiStats;
 // one coordinate formatter (`(x,)` / `(x, y)`, Python `repr` components,
 // `None` without values) rather than the divergent `{:.3}`/bare-1-tuple copy this crate
 // used to carry.
-use crate::widget::stats_widget::{UpdateMode, cmp_cells, format_coord, format_stat};
+use crate::widget::stats_widget::{ItemTable, UpdateMode, cmp_cells, format_coord, format_stat};
 
 /// One ROI's row in the ROI-stats table: a display label plus the statistics
 /// reduced over the item inside that ROI.
@@ -66,9 +66,12 @@ pub struct RoiStatsWidget {
     pub(crate) dialog: Option<RoiItemCoupleDialog>,
     /// Selected row (silx `setSelectionBehavior(SelectRows)`).
     selected: Option<usize>,
+    /// The table's current cell (`QAbstractItemView::currentIndex`).
+    current: crate::widget::item_view::CurrentIndex<usize>,
     /// Header sort state (silx `setSortingEnabled(True)`): the column and
-    /// whether ascending. Qt starts at section 0, descending, and re-applies
-    /// it on every update.
+    /// whether ascending, re-applied on every update. `None` until a header is
+    /// clicked: silx `_StatsROITable.setStats` replaces the columns, leaving
+    /// the indicator past them.
     sort: Option<(usize, bool)>,
 }
 
@@ -85,7 +88,8 @@ impl Default for RoiStatsWidget {
             item_revisions: Vec::new(),
             dialog: None,
             selected: None,
-            sort: Some((0, false)),
+            current: Default::default(),
+            sort: None,
         }
     }
 }
@@ -405,8 +409,8 @@ impl RoiStatsWidget {
             .collect()
     }
 
-    /// Data-row indices in display order, column 0 descending until a header is
-    /// clicked (stable): numeric stat columns by value (silx `_FloatItem`),
+    /// Data-row indices in display order, as added until a header is clicked
+    /// (stable): numeric stat columns by value (silx `_FloatItem`),
     /// the others by cell text (`QTableWidgetItem`).
     pub fn display_order(&self) -> Vec<usize> {
         let mut order: Vec<usize> = (0..self.rows.len()).collect();
@@ -450,54 +454,34 @@ impl RoiStatsWidget {
 
     fn content(&mut self, ui: &mut egui::Ui) {
         crate::widget::palette::qwidget_defaults(ui);
-        let mut clicked = None;
-        let mut sort_clicked = None;
         let order = self.display_order();
-        egui::Grid::new("roi_stats_grid")
-            .striped(true)
-            .show(ui, |ui| {
-                for (col, title) in self.columns().into_iter().enumerate() {
-                    let header = ui
-                        .horizontal(|ui| {
-                            let header = ui.add(
-                                egui::Label::new(egui::RichText::new(title).strong())
-                                    .sense(egui::Sense::click()),
-                            );
-                            if let Some((c, ascending)) = self.sort
-                                && c == col
-                            {
-                                ui.label(if ascending { "▲" } else { "▼" });
-                            }
-                            header
-                        })
-                        .inner;
-                    if header.clicked() {
-                        sort_clicked = Some(col);
-                    }
-                    if let Some(tip) = self.header_tooltip(col) {
-                        header.on_hover_text(tip);
-                    }
-                }
-                ui.end_row();
-
-                for i in order {
-                    for (col, cell) in self.row_texts(i).into_iter().enumerate() {
-                        let label = ui.selectable_label(self.selected == Some(i), cell);
-                        if label.clicked() {
-                            clicked = Some(i);
-                        }
-                        if let Some(tip) = self.cell_tooltip(col) {
-                            label.on_hover_text(tip);
-                        }
-                    }
-                    ui.end_row();
-                }
-            });
-        if let Some(col) = sort_clicked {
+        let columns = self.columns();
+        let header_tips: Vec<Option<&str>> =
+            (0..columns.len()).map(|n| self.header_tooltip(n)).collect();
+        let cell_tips: Vec<Option<&str>> =
+            (0..columns.len()).map(|n| self.cell_tooltip(n)).collect();
+        let columns: Vec<String> = columns.into_iter().map(str::to_owned).collect();
+        let rows: Vec<Vec<String>> = order.iter().map(|&i| self.row_texts(i)).collect();
+        let mut current = std::mem::take(&mut self.current);
+        let click = ItemTable {
+            id_salt: "roi_stats_grid",
+            columns: &columns,
+            header_tips: &header_tips,
+            cell_tips: &cell_tips,
+            rows: &rows,
+            keys: &order,
+            selected: order.iter().position(|&i| self.selected == Some(i)),
+            sort: self.sort,
+            stretch_last: false,
+            current: &mut current,
+        }
+        .show(ui);
+        self.current = current;
+        if let Some(col) = click.header {
             self.sort_by_column(col);
         }
-        if let Some(i) = clicked {
-            self.select_row(i);
+        if let Some(i) = click.row {
+            self.select_row(order[i]);
         }
     }
 }
@@ -720,7 +704,7 @@ mod tests {
     }
 
     #[test]
-    fn sorts_by_legend_descending_from_the_start_and_keeps_the_sort_on_update() {
+    fn keeps_row_order_until_a_header_click_and_keeps_the_sort_on_update() {
         use egui_kittest::kittest::Queryable;
         let row = |legend: &str| RoiStatsRow {
             legend: legend.to_owned(),
@@ -740,16 +724,14 @@ mod tests {
         };
         let mut w = RoiStatsWidget::new();
         w.set_rows(vec![row("b"), row("c"), row("a")]);
-        // Qt: header at section 0, descending, applied by setSortingEnabled.
-        assert_eq!(w.sort_indicator(), Some((0, false)));
-        assert_eq!(w.display_order(), [1, 0, 2], "c, b, a");
+        assert_eq!(w.sort_indicator(), None);
+        assert_eq!(w.display_order(), [0, 1, 2], "as added");
         w.set_rows(vec![row("a"), row("d"), row("b")]);
-        assert_eq!(w.display_order(), [1, 2, 0], "an update re-sorts: d, b, a");
         let mut h = egui_kittest::Harness::new_ui_state(|ui, w: &mut RoiStatsWidget| w.ui(ui), w);
         h.run();
         h.get_by_label("Legend").click();
         h.run();
-        assert_eq!(h.state().display_order(), [0, 2, 1], "same column flips");
+        assert_eq!(h.state().display_order(), [0, 2, 1], "ascending: a, b, d");
         h.get_by_label("N").click();
         h.run();
         assert_eq!(
