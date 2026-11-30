@@ -1054,6 +1054,10 @@ fn edit_text(
     if edit.response.changed() {
         ctx.request_repaint();
     }
+    // `QGraphicsTextItem` sets no cursor, where `TextEdit` takes the I-beam.
+    if edit.response.hovered() {
+        ctx.set_cursor_icon(egui::CursorIcon::Default);
+    }
     control.history.feed_state(time, text);
     control.state = edit.state;
     if selection.is_some() {
@@ -3118,6 +3122,39 @@ mod tests {
         h.event(egui::Event::Text("x".into()));
         h.run_steps(2);
         assert_eq!(h.state().items[0].title.len(), len + 1);
+    }
+
+    /// `QGraphicsTextItem` sets no cursor: the view's arrow stays over a text,
+    /// focused or not.
+    #[test]
+    fn a_page_text_keeps_the_arrow_cursor() {
+        let mut pv = PrintPreview::new();
+        pv.view_scale = 1.0;
+        add_plot(&mut pv, vec![0; 300 * 200 * 4], 300, 200, "Title", "");
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(900.0, 1200.0))
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        h.run_steps(4);
+        let centre = page_corner(&h) + h.state().items[0].title_rect.center().to_vec2();
+        for focused in [false, true] {
+            h.hover_at(centre);
+            h.run_steps(2);
+            assert_eq!(
+                h.output().platform_output.cursor_icon,
+                egui::CursorIcon::Default,
+                "focused: {focused}"
+            );
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos: centre,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            h.run_steps(4);
+        }
     }
 
     /// A right click on a page text opens `QWidgetTextControl`'s menu, which
