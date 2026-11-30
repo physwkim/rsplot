@@ -58,10 +58,20 @@ const V_INSET: f32 = 6.0;
 
 // ── Pure mapping / hit-test / clamp helpers ─────────────────────────────────
 
+/// The scale of the bar's value axis under `norm`: silx's histogram plot is
+/// logarithmic under log normalization and linear otherwise
+/// (`_updateDisplayMode`, ColormapDialog.py:800-809).
+fn axis_scale(norm: Normalization) -> Normalization {
+    match norm {
+        Normalization::Log => Normalization::Log,
+        _ => Normalization::Linear,
+    }
+}
+
 /// The bar's value axis `(lo, hi)` for a `data_range` under `norm`: the data
 /// range, sanitized (swapped if reversed, floored positive for log, widened by
-/// a tenth of the value when empty) and padded by an eighth of the transformed
-/// span on each end.
+/// a tenth of the value when empty) and padded by an eighth of its span on the
+/// axis (in decades under log) at each end.
 pub fn axis_range(data_range: (f64, f64), norm: Normalization) -> (f64, f64) {
     let (mut lo, mut hi) = data_range;
     if hi < lo {
@@ -81,15 +91,16 @@ pub fn axis_range(data_range: (f64, f64), norm: Normalization) -> (f64, f64) {
         let half = if lo == 0.0 { 0.1 } else { 0.1 * lo.abs() };
         (lo, hi) = (lo - half, hi + half);
     }
-    let tl = norm.transform(lo);
-    let th = norm.transform(hi);
+    let scale = axis_scale(norm);
+    let tl = scale.transform(lo);
+    let th = scale.transform(hi);
     if !tl.is_finite() || !th.is_finite() {
         return (lo, if hi > lo { hi } else { lo + 1.0 });
     }
     let pad = (th - tl) * AXIS_PAD_FRAC;
     (
-        norm.inverse_transform(tl - pad),
-        norm.inverse_transform(th + pad),
+        scale.inverse_transform(tl - pad),
+        scale.inverse_transform(th + pad),
     )
 }
 
@@ -103,44 +114,40 @@ fn axis_span(data_range: (f64, f64), levels: [f64; 2], norm: Normalization) -> (
     if norm == Normalization::Log && lo <= 0.0 && hi > 0.0 {
         lo = hi * 1e-6;
     }
-    let shown = |v: &f64| {
-        v.is_finite()
-            && match norm {
-                Normalization::Log => *v > 0.0,
-                Normalization::Sqrt => *v >= 0.0,
-                _ => true,
-            }
-    };
+    let shown = |v: &f64| v.is_finite() && (norm != Normalization::Log || *v > 0.0);
     for v in levels.into_iter().filter(shown) {
         (lo, hi) = (lo.min(v), hi.max(v));
     }
     (lo, hi)
 }
 
-/// Map a data value to its `[0, 1]` fraction along the axis `[lo, hi]` under
-/// `norm` (0 at `lo`/bottom, 1 at `hi`/top), clamped. Returns 0 for a degenerate
+/// Map a data value to its `[0, 1]` fraction along the axis `[lo, hi]` (0 at
+/// `lo`/bottom, 1 at `hi`/top; logarithmic under [`Normalization::Log`], linear
+/// otherwise), clamped. Returns 0 for a degenerate
 /// axis. Non-finite transforms (e.g. log of a non-positive value) clamp to the
 /// near end.
 pub fn value_to_frac(v: f64, lo: f64, hi: f64, norm: Normalization) -> f64 {
-    let tl = norm.transform(lo);
-    let th = norm.transform(hi);
+    let scale = axis_scale(norm);
+    let tl = scale.transform(lo);
+    let th = scale.transform(hi);
     if !tl.is_finite() || !th.is_finite() || th <= tl {
         return 0.0;
     }
-    let tv = norm.transform(v);
+    let tv = scale.transform(v);
     ((tv - tl) / (th - tl)).clamp(0.0, 1.0)
 }
 
 /// Inverse of [`value_to_frac`]: map a `[0, 1]` fraction back to a data value on
 /// the axis `[lo, hi]` under `norm`. Returns `lo` for a degenerate axis.
 pub fn frac_to_value(frac: f64, lo: f64, hi: f64, norm: Normalization) -> f64 {
-    let tl = norm.transform(lo);
-    let th = norm.transform(hi);
+    let scale = axis_scale(norm);
+    let tl = scale.transform(lo);
+    let th = scale.transform(hi);
     if !tl.is_finite() || !th.is_finite() || th <= tl {
         return lo;
     }
     let t = tl + frac.clamp(0.0, 1.0) * (th - tl);
-    norm.inverse_transform(t)
+    scale.inverse_transform(t)
 }
 
 /// Index of the first histogram bin drawn under `norm`, `None` when no bin is:
@@ -711,6 +718,18 @@ mod tests {
         // silx's default limits 1..100, padded.
         assert!((lo - 10f64.powf(-0.25)).abs() < 1e-12, "{lo}");
         assert!((hi - 10f64.powf(2.25)).abs() < 1e-9, "{hi}");
+    }
+
+    #[test]
+    fn the_axis_is_logarithmic_only_under_log() {
+        use Normalization::{Arcsinh, Gamma, Sqrt};
+        for norm in [Sqrt, Arcsinh, Gamma] {
+            assert_eq!(axis_range((2.0, 8.0), norm), (1.25, 8.75), "{norm:?}");
+            assert_eq!(value_to_frac(5.0, 0.0, 10.0, norm), 0.5, "{norm:?}");
+            assert_eq!(frac_to_value(0.25, -2.0, 6.0, norm), 0.0, "{norm:?}");
+        }
+        // A linear axis has a place for a negative level under sqrt too.
+        assert_eq!(axis_span((0.0, 10.0), [-4.0, 8.0], Sqrt), (-4.0, 10.0));
     }
 
     // ── value_to_frac / frac_to_value ───────────────────────────────────
