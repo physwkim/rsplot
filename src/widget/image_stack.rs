@@ -761,19 +761,21 @@ fn qt_body(ui: &egui::Ui) -> egui::FontId {
     crate::widget::qt_font_metrics::text_font(ui.ctx(), &egui::TextStyle::Body.resolve(ui.style()))
 }
 
-/// The width of the [`index_edit`] box: `"%05d" % last` (`setFixedWidth(boundingRect(..).width())`).
-fn index_width(ui: &egui::Ui, last: usize) -> f32 {
+/// The width of the [`index_edit`] box: that of `"%05d" % 99`, the default
+/// slider's last index, which `FrameBrowser` fixes once for every range
+/// (FrameBrowser.py:93-101).
+fn index_width(ui: &egui::Ui) -> f32 {
     let font = qt_body(ui);
-    crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, &format!("{last:05}"))
+    crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, "00099")
 }
 
 /// silx `FrameBrowser._lineEdit` (FrameBrowser.py:76-114): a Fusion
-/// `QLineEdit` fixed to the width of `"%05d" % last`, showing `"%d" % current`
+/// `QLineEdit` fixed to [`index_width`], showing `"%d" % current`
 /// under `QIntValidator(0, last)`. `_textChangedSlot` reads it on
 /// `editingFinished` and goes to the index it reads unless that is `current`.
 fn index_edit(ui: &mut egui::Ui, current: usize, last: usize) -> Option<usize> {
     let spec = LineEditSpec {
-        size: Some(egui::vec2(index_width(ui, last), row_height(ui))),
+        size: Some(egui::vec2(index_width(ui), row_height(ui))),
         align: egui::Align::LEFT,
         ..LineEditSpec::FLOAT_EDIT
     };
@@ -793,7 +795,7 @@ fn index_edit(ui: &mut egui::Ui, current: usize, last: usize) -> Option<usize> {
 /// `QIntValidator(-1, -1)`, with nowhere to go.
 fn empty_index_edit(ui: &mut egui::Ui) {
     let spec = LineEditSpec {
-        size: Some(egui::vec2(index_width(ui, 0), row_height(ui))),
+        size: Some(egui::vec2(index_width(ui), row_height(ui))),
         align: egui::Align::LEFT,
         ..LineEditSpec::FLOAT_EDIT
     };
@@ -1044,7 +1046,7 @@ fn limits_text(last: Option<usize>) -> String {
 fn browser_width(ui: &egui::Ui, last: Option<usize>) -> f32 {
     const GAPS: f32 = 2.0; // slider|browser, browser|play
     4.0 * nav_button_size(ui).x
-        + index_width(ui, last.unwrap_or(0))
+        + index_width(ui)
         + limits_width(ui, last)
         + play_button_size(ui).x
         + PLAY_ARROW_WIDTH
@@ -2740,6 +2742,26 @@ mod tests {
         h.run();
         assert_eq!(shown(&h, 0), "7");
         assert!(h.state().is_empty(), "{:?}", h.state());
+    }
+
+    /// `FrameBrowser` fixes the edit's width once, from the default slider's
+    /// last index 99, and `setRange` leaves it (FrameBrowser.py:93-101,
+    /// :172-187; offscreen probe: 35 px for ranges 0..4 and 0..100000).
+    #[test]
+    fn the_index_edit_keeps_its_width_over_a_long_stack() {
+        use egui_kittest::kittest::Queryable;
+        let width = |len: usize| {
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(600.0, 60.0))
+                .build_ui(move |ui| {
+                    let _ = navigation_toolbar_ui(ui, 0, len, &mut PlayState::default());
+                });
+            h.run();
+            h.get_by_role(egui::accesskit::Role::TextInput)
+                .rect()
+                .width()
+        };
+        assert_eq!(width(5), width(100_001));
     }
 
     /// A frame change from elsewhere replaces the edit's text, focused or not
