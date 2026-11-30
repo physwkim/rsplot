@@ -30,6 +30,7 @@ use crate::widget::icons::{
     ButtonText, icon_button_sized, icon_push_button, qt_label, read_only_line_edit,
     toolbar_line_separator,
 };
+use crate::widget::item_view::{self, CurrentIndex};
 use crate::widget::qt_font_metrics;
 
 /// One tracked input row for the table.
@@ -277,6 +278,8 @@ pub struct StatsWidget {
     active_known: bool,
     /// The row (by legend) the user clicked or [`Self::set_selected`] set.
     selected: Option<String>,
+    /// The table's current cell (`QAbstractItemView::currentIndex`).
+    current: CurrentIndex,
     /// Mode set by [`Self::set_update_mode`] not yet read through
     /// [`Self::take_update_mode_change`] (silx `sigUpdateModeChanged`).
     update_mode_changed: Option<UpdateMode>,
@@ -303,6 +306,7 @@ impl StatsWidget {
             active: Vec::new(),
             active_known: false,
             selected: None,
+            current: CurrentIndex::default(),
             selection_changed: false,
             update_mode_changed: None,
         }
@@ -711,6 +715,7 @@ impl StatsWidget {
 
     /// silx `StatsTable`.
     fn table(&mut self, ui: &mut egui::Ui) {
+        let mut current = std::mem::take(&mut self.current);
         let columns = self.columns();
         let rows: Vec<Vec<String>> = (0..self.rows.len()).map(|i| self.row_texts(i)).collect();
         // `QVBoxLayout`'s spacing under the tool bar.
@@ -731,8 +736,10 @@ impl StatsWidget {
                 .and_then(|legend| self.rows.iter().position(|(l, _)| l == legend)),
             sort: self.sort,
             stretch_last: true,
+            current: &mut current,
         }
         .show(ui);
+        self.current = current;
         if let Some(n) = click.header {
             let ascending = !matches!(self.sort, Some((c, true)) if c == n);
             self.sort_by_column(Some((n, ascending)));
@@ -760,6 +767,8 @@ pub(crate) struct ItemTable<'a> {
     pub(crate) sort: Option<(usize, bool)>,
     /// `QHeaderView::setStretchLastSection`.
     pub(crate) stretch_last: bool,
+    /// The view's current index; the owner keeps it between frames.
+    pub(crate) current: &'a mut CurrentIndex,
 }
 
 /// The column header and display row an [`ItemTable`] saw clicked.
@@ -771,11 +780,15 @@ pub(crate) struct TableClick {
 
 impl ItemTable<'_> {
     /// Draws the table over the rest of `ui`.
-    pub(crate) fn show(&self, ui: &mut egui::Ui) -> TableClick {
+    pub(crate) fn show(mut self, ui: &mut egui::Ui) -> TableClick {
         qt_font_metrics::whole_ppem(ui, |ui| {
             let size = ui.available_size().max(egui::vec2(0.0, TABLE_MIN_HEIGHT));
             let widths = self.column_widths(ui, size);
             let mut click = TableClick::default();
+            let columns = self.columns.len();
+            self.current.retain(self.rows.len(), columns);
+            let first = (!self.rows.is_empty() && columns > 0).then_some((0, 0));
+            self.current.update_focus(ui.input(|i| i.focused), first);
             icons::fusion_scroll_area(ui, self.id_salt, size, Some(&widths), |ui| {
                 egui::Grid::new(self.id_salt)
                     .num_columns(widths.len())
@@ -787,7 +800,7 @@ impl ItemTable<'_> {
         })
     }
 
-    fn cells(&self, ui: &mut egui::Ui, widths: &[f32], click: &mut TableClick) {
+    fn cells(&mut self, ui: &mut egui::Ui, widths: &[f32], click: &mut TableClick) {
         let shown: Vec<usize> = (1..widths.len()).collect();
         item_table_header(ui, widths, &shown, |ui, col| {
             let n = col - 1;
@@ -812,6 +825,10 @@ impl ItemTable<'_> {
                 });
                 if response.clicked() {
                     click.row = Some(i);
+                    self.current.set_current((i, n));
+                }
+                if self.current.frames((i, n)) {
+                    item_view::paint_current_cell(ui.painter(), response.rect);
                 }
                 if let Some(tip) = self.cell_tips[n] {
                     response.on_hover_text(tip);
@@ -2126,6 +2143,59 @@ mod tests {
         h.get_by_label("Legend").click();
         h.run();
         assert_eq!(h.state().sort, Some((0, true)));
+    }
+
+    /// Qt's table makes its first cell current when it gains focus and frames
+    /// it (qabstractitemview.cpp:2329); a click moves the current cell.
+    #[test]
+    fn the_first_cell_is_current_once_the_window_has_focus() {
+        let ctx = egui::Context::default();
+        let mut w = StatsWidget::new();
+        let mut frame = |focused: bool, w: &mut StatsWidget| {
+            let input = egui::RawInput {
+                focused,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(500.0, 200.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let curve = || StatsInput::Curve {
+                    xs: &[0.0, 1.0],
+                    ys: &[0.0, 1.0],
+                };
+                w.ui(ui, &[("a", curve()), ("b", curve())], &[], None);
+            });
+            out.textures_delta.clear();
+        };
+        frame(false, &mut w);
+        frame(false, &mut w);
+        assert_eq!(w.current.current(), None);
+        frame(true, &mut w);
+        assert_eq!(w.current.current(), Some((0, 0)));
+    }
+
+    #[test]
+    fn a_click_moves_the_current_cell() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 200.0))
+            .build_ui_state(
+                |ui, w: &mut StatsWidget| {
+                    let curve = || StatsInput::Curve {
+                        xs: &[0.0, 1.0],
+                        ys: &[0.0, 1.0],
+                    };
+                    w.ui(ui, &[("a", curve()), ("b", curve())], &[], None);
+                },
+                StatsWidget::new(),
+            );
+        h.run();
+        assert_eq!(h.state().current.current(), Some((0, 0)));
+        h.get_by_label("b").click();
+        h.run();
+        assert_eq!(h.state().current.current(), Some((1, 0)));
     }
 
     #[test]

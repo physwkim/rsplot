@@ -66,6 +66,8 @@ pub struct RoiStatsWidget {
     pub(crate) dialog: Option<RoiItemCoupleDialog>,
     /// Selected row (silx `setSelectionBehavior(SelectRows)`).
     selected: Option<usize>,
+    /// The table's current cell (`QAbstractItemView::currentIndex`).
+    current: crate::widget::item_view::CurrentIndex,
     /// Header sort state (silx `setSortingEnabled(True)`): the column and
     /// whether ascending, re-applied on every update. `None` until a header is
     /// clicked: silx `_StatsROITable.setStats` replaces the columns, leaving
@@ -86,6 +88,7 @@ impl Default for RoiStatsWidget {
             item_revisions: Vec::new(),
             dialog: None,
             selected: None,
+            current: Default::default(),
             sort: None,
         }
     }
@@ -459,6 +462,7 @@ impl RoiStatsWidget {
             (0..columns.len()).map(|n| self.cell_tooltip(n)).collect();
         let columns: Vec<String> = columns.into_iter().map(str::to_owned).collect();
         let rows: Vec<Vec<String>> = order.iter().map(|&i| self.row_texts(i)).collect();
+        let mut current = std::mem::take(&mut self.current);
         let click = ItemTable {
             id_salt: "roi_stats_grid",
             columns: &columns,
@@ -468,8 +472,10 @@ impl RoiStatsWidget {
             selected: order.iter().position(|&i| self.selected == Some(i)),
             sort: self.sort,
             stretch_last: false,
+            current: &mut current,
         }
         .show(ui);
+        self.current = current;
         if let Some(col) = click.header {
             self.sort_by_column(col);
         }
