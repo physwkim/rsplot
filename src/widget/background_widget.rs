@@ -4,6 +4,7 @@ use crate::core::background::{
     BackgroundAlgorithm, BackgroundCurves, BackgroundParams, compute_backgrounds,
 };
 use crate::widget::palette::FusionEnabled;
+use crate::widget::print_dialog::escape_rejects;
 
 const STRIP_WIDTH_RANGE: (usize, usize) = (1, 100);
 const SNIP_WIDTH_RANGE: (usize, usize) = (0, 300);
@@ -320,6 +321,10 @@ impl BackgroundDialog {
             .open(&mut open)
             .collapsible(false)
             .show(ctx, |ui| {
+                // Before the contents, as `escape_rejects` asks.
+                if escape_rejects(ui) {
+                    result = Some(false);
+                }
                 self.widget.show(ui);
                 // Sized to one row, so the right-to-left layout takes no
                 // height from the window.
@@ -721,6 +726,27 @@ mod tests {
         // Filling the row does not feed back into the window's size.
         h.run_steps(5);
         assert_eq!(h.get_by_label("Cancel").rect(), cancel);
+    }
+
+    /// `QDialog::keyPressEvent`: Escape rejects.
+    #[test]
+    fn escape_rejects_the_dialog() {
+        let d = std::rc::Rc::new(std::cell::RefCell::new(BackgroundDialog::new()));
+        let result = std::rc::Rc::new(std::cell::Cell::new(None));
+        d.borrow_mut().open();
+        let (ui_d, ui_r) = (d.clone(), result.clone());
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 700.0))
+            .build_ui(move |ui| {
+                if let Some(r) = ui_d.borrow_mut().show(ui.ctx()) {
+                    ui_r.set(Some(r));
+                }
+            });
+        h.run();
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert_eq!(result.get(), Some(BackgroundDialogResult::Rejected));
+        assert!(!d.borrow().is_open() && d.borrow().output().is_none());
     }
 
     /// silx's field names are plain `QLabel`s.

@@ -12,6 +12,7 @@ use crate::widget::background_widget::make_modal;
 use crate::widget::form::{self, DoubleValidator, LineEditSpec, committed_line_edit};
 use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
+use crate::widget::print_dialog::escape_rejects;
 use crate::widget::qt_font_metrics;
 use crate::widget::stats_widget::python_repr_float;
 use std::collections::HashMap;
@@ -2563,7 +2564,11 @@ impl FitWidget {
             .collapsible(false)
             .show(ctx, |ui| {
                 crate::widget::palette::qwidget_defaults(ui);
+                let rejected = escape_rejects(ui);
                 outcome = fit_config_dialog_ui(ui, &mut state.tab, &mut state.draft, &state.opened);
+                if rejected {
+                    outcome = Some(false);
+                }
             });
         if let Some(window) = window {
             make_modal(ctx, &window.response);
@@ -2601,8 +2606,10 @@ impl FitWidget {
             .collapsible(false)
             .show(ctx, |ui| {
                 crate::widget::palette::qwidget_defaults(ui);
+                let escaped = escape_rejects(ui);
                 ui.label(text);
-                if ui.button("OK").clicked() {
+                // `QMessageBox`: with one button, Escape presses it.
+                if ui.button("OK").clicked() || escaped {
                     self.message = None;
                 }
             });
@@ -5306,6 +5313,28 @@ mod tests {
             fit.drain_events(),
             [EstimateStarted, EstimateFailed, FitStarted, FitFailed]
         );
+    }
+
+    /// Both are `QDialog`s, which Escape rejects.
+    #[test]
+    fn escape_rejects_the_config_dialog_and_the_message_box() {
+        let mut fit = gaussian_fit_widget();
+        fit.open_config_dialog(ConfigTab::Constraints);
+        fit.message = Some(("Fit Error", "Error on Fit: x".to_owned()));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 700.0))
+            .build_ui_state(|ui, w: &mut FitWidget| w.ui(ui), fit);
+        h.run();
+        h.key_press(egui::Key::Escape);
+        h.run();
+        // One press closes one dialog.
+        assert_ne!(
+            h.state().config_dialog_is_open(),
+            h.state().message.is_some()
+        );
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(!h.state().config_dialog_is_open() && h.state().message.is_none());
     }
 
     /// silx runs the `FitConfig` dialog and the message boxes with `exec()`
