@@ -24,6 +24,19 @@ const VISIBLE_ENTRIES: f32 = 10.0;
 /// qpagelayout.cpp:176: a PDF printer's default margin, in points.
 const DEFAULT_MARGIN: f64 = 10.0;
 
+/// Fusion's `QPalette::Mid` and `Dark`, as greys.
+const MID: u8 = 184;
+const DARK: u8 = 159;
+/// `QPagePreview`'s paragraph, which it draws eight times over.
+const LOREM: &str = "Lorem ipsum dolor sit amet, consectetuer adipiscing elit, \
+sed diam nonummy nibh euismod tincidunt ut laoreet dolore magna aliquam erat \
+volutpat. Ut wisi enim ad minim veniam, quis nostrud exerci tation \
+ullamcorper suscipit lobortis nisl ut aliquip ex ea commodo consequat. Duis \
+autem vel eum iriure dolor in hendrerit in vulputate velit esse molestie \
+consequat, vel illum dolore eu feugiat nulla facilisis at vero eros et \
+accumsan et iusto odio dignissim qui blandit praesent luptatum zzril delenit \
+augue duis dolore te feugait nulla facilisi.";
+
 /// `QPageLayout::Unit`, in the order of the unit combo
 /// (qpagesetupdialog_unix.cpp `initUnits`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -167,6 +180,74 @@ impl Paper {
     }
 }
 
+/// `QPagePreview`'s rectangles, as `[x, y, width, height]` in whole points of
+/// the preview.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct PagePreview {
+    page: [i32; 4],
+    /// Empty or negative where the margins leave no room.
+    margins: [i32; 4],
+}
+
+impl PagePreview {
+    /// The size in points of `QPagePreview`'s font: a quarter of the 9 pt
+    /// application font, at 96 dpi.
+    const FONT: f32 = 9.0 * 0.25 * 96.0 / 72.0;
+
+    /// `QPagePreview::paintEvent` (qpagesetupdialog_unix.cpp:109-190) with its
+    /// top left at `origin`.
+    fn paint(&self, painter: &egui::Painter, origin: egui::Pos2) {
+        // A mesh: the tessellator drops a filled rectangle of one pixel.
+        let fill = |x: i32, y: i32, w: i32, h: i32, colour| {
+            let min = origin + vec2(x as f32, y as f32);
+            let rect = egui::Rect::from_min_size(min, vec2(w as f32, h as f32));
+            let mut mesh = egui::Mesh::default();
+            mesh.add_colored_rect(rect, colour);
+            painter.add(mesh);
+        };
+        let [x, y, w, h] = self.page;
+        for i in 1..6 {
+            let alpha = (180 - i * 30) as u8;
+            let shadow = egui::Color32::from_rgba_unmultiplied(MID, MID, MID, alpha);
+            let (right, bottom) = (x + w - 1 + i, y + h - 1 + i);
+            fill(x + i, bottom, w, 1, shadow);
+            fill(right, y + i, 1, h - 1, shadow);
+        }
+        fill(x, y, w, h, egui::Color32::WHITE);
+
+        let [x, y, w, h] = self.margins;
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let dark = egui::Color32::from_gray(DARK);
+        // `Qt::DotLine`: a pixel in three along `drawRect`'s outline.
+        for dx in (0..=w).step_by(3) {
+            fill(x + dx, y, 1, 1, dark);
+            fill(x + dx, y + h, 1, 1, dark);
+        }
+        for dy in (0..=h).step_by(3) {
+            fill(x, y + dy, 1, 1, dark);
+            fill(x + w, y + dy, 1, 1, dark);
+        }
+
+        let (x, y, w, h) = (x + 2, y + 2, w - 3, h - 3);
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let min = origin + vec2(x as f32, y as f32);
+        let text = egui::Rect::from_min_size(min, vec2(w as f32, h as f32));
+        let galley = painter.layout(
+            LOREM.repeat(8),
+            egui::FontId::proportional(Self::FONT),
+            dark,
+            text.width(),
+        );
+        // `Qt::AlignVCenter`: text taller than the margins is cut at both ends.
+        let at = egui::pos2(text.left(), text.center().y - galley.size().y / 2.0);
+        painter.with_clip_rect(text).galley(at, galley, dark);
+    }
+}
+
 /// The printer's `QPageLayout`.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct PageLayout {
@@ -248,6 +329,41 @@ impl PageLayout {
         }
     }
 
+    /// Where `QPagePreview` draws this layout in a preview of `size`.
+    fn preview(&self, [width, height]: [i32; 2]) -> PagePreview {
+        let (page_w, page_h) = self.points();
+        let (page_w, page_h) = (i64::from(page_w), i64::from(page_h));
+        let (room_w, room_h) = (i64::from(width - 10), i64::from(height - 10));
+        // `QSize::scaled` with `KeepAspectRatio`, in whole numbers.
+        let across = room_h * page_w / page_h;
+        let (w, h) = if across <= room_w {
+            (across, room_h)
+        } else {
+            (room_w, room_w * page_h / page_w)
+        };
+        let (w, h) = (w as i32, h as i32);
+        // `moveCenter(rect().center())`.
+        let x = (width - 1) / 2 - (w - 1) / 2;
+        let y = (height - 1) / 2 - (h - 1) / 2;
+        let across = f64::from(w) / page_w as f64;
+        let down = f64::from(h) / page_h as f64;
+        let scaled = |k: usize, factor: f64| {
+            let points = self.unit.margin_to(self.margins[k], PageUnit::Point);
+            (points * factor).round() as i32
+        };
+        let (left, top) = (scaled(0, across), scaled(1, down));
+        let (right, bottom) = (scaled(2, across), scaled(3, down));
+        PagePreview {
+            page: [x, y, w, h],
+            margins: [
+                x + left,
+                y + top,
+                w - (left + right + 1),
+                h - (top + bottom + 1),
+            ],
+        }
+    }
+
     /// `QPageSetupWidget`'s fields.
     fn ui(&mut self, ui: &mut egui::Ui) {
         let mut unit = self.unit;
@@ -263,15 +379,33 @@ impl PageLayout {
         }
         ui.label("Paper");
         form::group(ui, |ui| self.paper_ui(ui));
-        ui.label("Orientation");
-        let mut landscape = self.landscape;
-        form::group(ui, |ui| {
-            ui.radio_value(&mut landscape, false, "Portrait");
-            ui.radio_value(&mut landscape, true, "Landscape");
+        let column = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+        ui.horizontal_top(|ui| {
+            let fields = ui.vertical(|ui| {
+                ui.set_width(column);
+                ui.label("Orientation");
+                let mut landscape = self.landscape;
+                form::group(ui, |ui| {
+                    ui.radio_value(&mut landscape, false, "Portrait");
+                    ui.radio_value(&mut landscape, true, "Landscape");
+                });
+                self.set_landscape(landscape);
+                ui.label("Margins");
+                form::group(ui, |ui| self.margins_ui(ui));
+            });
+            self.preview_ui(ui, vec2(column, fields.response.rect.height()));
         });
-        self.set_landscape(landscape);
-        ui.label("Margins");
-        form::group(ui, |ui| self.margins_ui(ui));
+    }
+
+    /// The `QPagePreview`, at least 50x50.
+    fn preview_ui(&self, ui: &mut egui::Ui, size: egui::Vec2) {
+        let size = size.max(egui::Vec2::splat(50.0)).floor();
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Image, true, "Page preview")
+        });
+        let preview = self.preview([size.x as i32, size.y as i32]);
+        preview.paint(ui.painter(), rect.min.round());
     }
 
     fn paper_ui(&mut self, ui: &mut egui::Ui) {
@@ -1006,5 +1140,39 @@ mod tests {
             };
             assert_eq!(setup.layout.unit, unit, "opened {opened}");
         }
+    }
+
+    /// `QPagePreview::paintEvent`: where an offscreen `QPrintPropertiesDialog`
+    /// draws an A4 page and its dotted margins in a 193x216 preview.
+    #[test]
+    fn the_preview_places_the_page_and_its_margins_as_qpagepreview() {
+        let mut layout = a4();
+        layout.set_unit(PageUnit::Inch);
+        let portrait = PagePreview {
+            page: [24, 5, 145, 206],
+            margins: [26, 7, 140, 201],
+        };
+        assert_eq!(layout.preview([193, 216]), portrait);
+        layout.set_landscape(true);
+        layout.margins = [1.0, 0.5, 0.25, 0.75];
+        let landscape = PagePreview {
+            page: [5, 43, 183, 129],
+            margins: [21, 51, 162, 108],
+        };
+        assert_eq!(layout.preview([193, 216]), landscape);
+    }
+
+    /// qpagesetupwidget.ui: the preview stands beside "Orientation" and
+    /// "Margins".
+    #[test]
+    fn the_properties_dialog_draws_the_preview_beside_its_fields() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = dialog(&temp("preview"));
+        press(&mut h, "Properties");
+        let preview = h.get_by_label("Page preview").rect();
+        let orientation = h.get_by_label("Landscape").rect();
+        let margins = h.get_by_label_contains("bottom margin").rect();
+        assert!(preview.left() > orientation.right() && preview.left() > margins.right());
+        assert!(preview.top() <= orientation.top() && preview.bottom() >= margins.bottom());
     }
 }
