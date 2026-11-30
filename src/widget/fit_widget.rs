@@ -1909,8 +1909,8 @@ pub struct FitWidget {
     /// Optional fit range `[xmin, xmax]`; `None` fits the whole curve
     /// (silx `FitWidget` xmin/xmax).
     fit_range: Option<(f64, f64)>,
-    /// Background theory subtracted before an iterative peak fit (silx
-    /// `FitWidget` background combo). `None` fits the raw data unchanged.
+    /// Background theory fitted together with the function (silx `FitWidget`
+    /// background combo).
     background: Background,
     /// Strip/Snip parameter dialog opened by the Background "Configure" button.
     background_dialog: crate::widget::background_widget::BackgroundDialog,
@@ -2109,16 +2109,14 @@ impl FitWidget {
         }
     }
 
-    /// The background theory subtracted before an iterative peak fit (silx
+    /// The background theory fitted together with the function (silx
     /// `FitWidget` background combo).
     pub fn fit_background(&self) -> Background {
         self.background
     }
 
-    /// Set the background theory subtracted before an iterative peak fit. The
-    /// analytical Linear / Gaussian-estimate choices ignore it; iterative peak
-    /// models fit the background-subtracted residual and display the
-    /// reconstructed total curve.
+    /// Set the background theory. Its parameters are fitted together with the
+    /// function's and the displayed curve is their sum.
     pub fn set_fit_background(&mut self, background: Background) {
         if background != self.background {
             self.background = background;
@@ -2327,23 +2325,6 @@ impl FitWidget {
         )
     }
 
-    /// The data the selected function is estimated on: the fit-range finite
-    /// samples, minus the background theory for the peak models (silx
-    /// `FitManager.estimate` estimates the function on `y - background`).
-    fn function_data(&self) -> (Vec<f64>, Vec<f64>) {
-        let (xs, mut ys) = self.ranged_data();
-        if self.selected_choice.peak_model().is_some() && self.background != Background::None {
-            let bg = self
-                .background
-                .with(&self.background_config)
-                .compute(&xs, &ys);
-            for (y, b) in ys.iter_mut().zip(bg) {
-                *y -= b;
-            }
-        }
-        (xs, ys)
-    }
-
     /// silx `FitWidget.estimate`: fill the estimation column and the
     /// constraints from the selected function's estimator, without fitting. A
     /// failure opens silx's "Estimate Error" message box.
@@ -2369,7 +2350,9 @@ impl FitWidget {
             return Ok(());
         }
         self.begin_run("Estimate in progress");
-        let (xs, ys) = self.function_data();
+        // silx `FitManager.estimate` hands the background and the function
+        // estimators the same data.
+        let (xs, ys) = self.ranged_data();
         let model = self
             .selected_choice
             .peak_model()
@@ -2383,7 +2366,6 @@ impl FitWidget {
                 &self.estimator_flags(),
             )
             .map(|(p0, constraints)| {
-                let (x, y) = self.ranged_data();
                 FitSeed {
                     names: model.param_names_for(p0.len()),
                     p0,
@@ -2391,8 +2373,8 @@ impl FitWidget {
                 }
                 .over_background(
                     self.background.with(&self.background_config),
-                    &x,
-                    &y,
+                    &xs,
+                    &ys,
                 )
             });
         match seed {
@@ -5743,6 +5725,30 @@ mod tests {
             .collect();
         assert_eq!(references.len(), 1);
         assert!(fit.parameter_names()[references[0]].starts_with("FWHM"));
+    }
+
+    /// silx `estimate_fun` hands the function estimator the data itself, not
+    /// the data minus the background (fitmanager.py:993).
+    #[test]
+    fn the_function_is_estimated_on_the_data_under_a_background() {
+        let x: Vec<f64> = (0..101).map(f64::from).collect();
+        let y: Vec<f64> = x
+            .iter()
+            .map(|&x| 100.0 + 2.0 * x + 50.0 * (-0.5 * ((x - 40.0) / 4.0).powi(2)).exp())
+            .collect();
+        let mut fit = new_fit(1);
+        fit.set_data(&x, &y);
+        fit.set_selected_choice(FitModelChoice::StepUp);
+        fit.set_fit_background(Background::Linear);
+        fit.estimate();
+        let p0 = fit.initial_params().expect("estimated");
+        // silx FitManager.estimate, "Step Up" over "Linear".
+        for (p, silx) in p0
+            .iter()
+            .zip([100.0, 2.0, 402.571_672, 34.789_002, 9.773_343])
+        {
+            assert!((p - silx).abs() < 1e-3, "{p0:?}");
+        }
     }
 
     /// silx `addGroup` clones a function group; the background rows (group 0)

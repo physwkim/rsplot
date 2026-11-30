@@ -3598,8 +3598,8 @@ where
 /// Fit `model` over a [`Background`] theory, mirroring silx `FitManager` with
 /// `fitfunction = background + theory`.
 ///
-/// The peak is seeded from the data minus the estimated background, and the
-/// background parameters ([`FitSeed::over_background`]) are fitted together
+/// The peak is seeded from the data itself, as silx `estimate_fun` does, and
+/// the background parameters ([`FitSeed::over_background`]) are fitted together
 /// with the peak parameters in one `leastsq`. The combined parameter vector is
 /// [`Background::param_names`] followed by the model's names;
 /// [`Background::None`] adds no parameter.
@@ -3622,12 +3622,10 @@ pub fn fit_peak_with_background(
     if x.is_empty() || x.len() != y.len() {
         return None;
     }
-    let seed_bg = background.compute(x, y);
-    let residual: Vec<f64> = y.iter().zip(&seed_bg).map(|(&yi, &bi)| yi - bi).collect();
-    let p0 = model.estimate(x, &residual, flags)?;
+    let p0 = model.estimate(x, y, flags)?;
     // The peak's estimate constraints (silx applies the `FitConfig` switches
     // with a background theory too); the background parameters stay free.
-    let constraints = model.estimate_constraints(flags, x, &residual);
+    let constraints = model.estimate_constraints(flags, x, y);
     let table = FitSeed {
         names: model.param_names_for(p0.len()),
         p0,
