@@ -17403,9 +17403,9 @@ fn draw_profile_roi_marks(
         }],
         other => other.handles(),
     };
-    let overrides: &[(usize, crate::widget::chrome::HandleSymbol)] =
+    let overrides: &[(usize, Symbol)] =
         if style.mode == ProfileMode::DirectedLine && matches!(roi, Roi::Line { .. }) {
-            &[(0, crate::widget::chrome::HandleSymbol::Circle)]
+            &[(0, Symbol::Circle)]
         } else {
             &[]
         };
