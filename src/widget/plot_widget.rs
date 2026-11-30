@@ -38,13 +38,12 @@ fn is_range(roi: &Roi) -> bool {
 /// data position at the *previous* frame is carried in `last_data` so each
 /// frame's delta is `cursor_data - last_data`.
 ///
-/// `roi` is the index into `plot.rois`: that vector is the source of truth and
-/// `sync_plot_items` never rebuilds or reorders it (unlike the per-frame
-/// z-sorted marker mirror), so an index is a stable identity for the duration of
-/// a drag and the Wave-11 handle-keying does not apply here.
+/// `roi` is the ROI's [`DrawSeq`](crate::core::shape::DrawSeq) stamp: removing
+/// a ROI shifts the indices, so each step looks the index up again and the drag
+/// ends when its ROI is gone.
 #[derive(Clone, Copy)]
 struct RoiDrag {
-    roi: usize,
+    roi: u64,
     grab: RoiGrab,
     /// Data position last frame, used to compute the per-frame translate delta.
     /// Unused for [`RoiGrab::Edge`] (which moves to the absolute cursor).
@@ -662,7 +661,7 @@ impl<'a> PlotView<'a> {
                 }
             }
         }
-        cancel_on_mode_change(&response, interaction_mode);
+        cancel_on_mode_change(&response, plot, interaction_mode);
         let middle_pans = !mode_hovers_items(interaction_mode) || self.select_draw;
         ui.data_mut(|d| d.insert_temp(middle_pans_id(response.id), middle_pans));
         plot.pixels_per_point = ui.ctx().pixels_per_point();
@@ -1371,22 +1370,35 @@ impl GestureFrame {
     }
 }
 
+/// Every drag leaves the plot's drag list through here, released or cancelled.
+fn drag_over(plot: &mut Plot, owner: &DragOwner) {
+    if let DragOwner::Roi(rd) = owner
+        && let Some(index) = plot.roi_index(rd.roi)
+    {
+        plot.rois[index].release_center();
+    }
+}
+
 /// silx `setInteractiveMode` cancels the old handler: when the mode differs from
 /// the previous frame's, drop every in-progress gesture of this plot (marker /
 /// ROI / box-zoom drags, the `RoiCreate` draw, the click-or-drag machine).
-fn cancel_on_mode_change(response: &egui::Response, mode: PlotInteractionMode) {
+fn cancel_on_mode_change(response: &egui::Response, plot: &mut Plot, mode: PlotInteractionMode) {
     let id = response.id;
     let mode_key = id.with("last-mode");
-    response.ctx.data_mut(|d| {
+    let cancelled = response.ctx.data_mut(|d| {
         let previous = d.get_temp::<PlotInteractionMode>(mode_key);
         d.insert_temp(mode_key, mode);
-        if previous.is_some_and(|p| p != mode) {
-            d.remove::<Vec<PointerDrag>>(id.with("drag"));
-            d.remove::<interaction::DrawState>(id.with("roi-draw"));
-            d.remove::<GestureMemory>(id.with("gesture"));
-            d.remove::<interaction::LastClick>(id.with("last-left-click"));
+        if previous.is_none_or(|p| p == mode) {
+            return None;
         }
+        d.remove::<interaction::DrawState>(id.with("roi-draw"));
+        d.remove::<GestureMemory>(id.with("gesture"));
+        d.remove::<interaction::LastClick>(id.with("last-left-click"));
+        d.remove_temp::<Vec<PointerDrag>>(id.with("drag"))
     });
+    for drag in cancelled.into_iter().flatten() {
+        drag_over(plot, &drag.owner);
+    }
 }
 
 /// Advance the plot's [`interaction::ClickOrDrag`] with this pass's raw pointer
@@ -1685,7 +1697,7 @@ fn drag_owner(
         && let Some((roi, grab)) = interaction::roi_grab_at(&plot.rois, view, press, |r| r.editable)
     {
         return Some(DragOwner::Roi(RoiDrag {
-            roi,
+            roi: plot.rois[roi].seq.order(),
             grab,
             last_data: view.pixel_to_data(press),
             arc_press: interaction::arc_control_points(&plot.rois[roi].roi),
@@ -1775,13 +1787,19 @@ fn apply_interaction(
     let mut marker_drag_started = None;
     let mut roi_editing_started = None;
     for (button, press) in gesture.drags_started() {
-        drags.retain(|d| d.button != button);
+        drags.retain(|d| {
+            let replaced = d.button == button;
+            if replaced {
+                drag_over(plot, &d.owner);
+            }
+            !replaced
+        });
         let Some(owner) = drag_owner(plot, view, mode, draggable_item, button, press) else {
             continue;
         };
         match owner {
             DragOwner::Marker(handle) => marker_drag_started = Some(handle),
-            DragOwner::Roi(rd) => roi_editing_started = Some(rd.roi),
+            DragOwner::Roi(rd) => roi_editing_started = plot.roi_index(rd.roi),
             _ => {}
         }
         drags.push(PointerDrag { button, owner });
@@ -1855,6 +1873,11 @@ fn apply_interaction(
     let mut selection = None;
     let mut zoomed_area = None;
     drags.retain_mut(|PointerDrag { button, owner }| {
+        if let DragOwner::Roi(rd) = owner
+            && plot.roi_index(rd.roi).is_none()
+        {
+            return false;
+        }
         // Where this frame's drag step ends; `None` on the release frame.
         let step = gesture.pointer.filter(|_| gesture.dragged_by(*button));
         let ended = gesture.drag_stopped_by(*button);
@@ -1890,9 +1913,12 @@ fn apply_interaction(
                 }
             }
             DragOwner::Roi(rd) => {
-                if let Some(cur) = step
-                    && let Some(managed) = plot.rois.get_mut(rd.roi)
-                {
+                // Present: a drag whose ROI is gone returned above.
+                let Some(index) = plot.roi_index(rd.roi) else {
+                    return false;
+                };
+                if let Some(cur) = step {
+                    let managed = &mut plot.rois[index];
                     let cur_data = view.pixel_to_data(cur);
                     match rd.grab {
                         // Edge resize: move the grabbed handle to the absolute
@@ -1916,18 +1942,17 @@ fn apply_interaction(
                             rd.last_data = cur_data;
                         }
                     }
-                    roi_changed = Some(rd.roi);
+                    roi_changed = Some(index);
                 }
                 if ended {
                     if let RoiGrab::Edge(edge) = rd.grab
-                        && let Some(managed) = plot.rois.get_mut(rd.roi)
-                        && interaction::roi_finish_edge_drag(managed, edge)
+                        && interaction::roi_finish_edge_drag(&mut plot.rois[index], edge)
                     {
-                        roi_changed = Some(rd.roi);
+                        roi_changed = Some(index);
                     }
-                    roi_editing_finished = Some(rd.roi);
+                    roi_editing_finished = Some(index);
                 } else if let RoiGrab::Edge(edge) = rd.grab
-                    && plot.rois.get(rd.roi).is_some_and(|m| is_range(&m.roi))
+                    && is_range(&plot.rois[index].roi)
                 {
                     // silx keeps the marker's cursor for the length of its drag.
                     ui.ctx()
@@ -2024,6 +2049,9 @@ fn apply_interaction(
                     *last = cur;
                 }
             }
+        }
+        if ended {
+            drag_over(plot, owner);
         }
         !ended
     });
@@ -5354,6 +5382,87 @@ mod tests {
         let _ = run_mode_frame(ctx, plot, mode, press_at(screen, from));
         let _ = run_mode_frame(ctx, plot, mode, move_to(screen, to));
         let _ = run_mode_frame(ctx, plot, mode, release_at(screen, to));
+    }
+
+    /// An editable triangle over [`settled_plot`] and the pixel of its second
+    /// vertex.
+    fn triangle_plot() -> (egui::Context, Plot, Transform, Pos2) {
+        let (ctx, mut plot, t) = settled_plot(PlotInteractionMode::Zoom);
+        let mut roi = ManagedRoi::new(crate::core::roi::Roi::Polygon {
+            vertices: vec![(1.0, 1.0), (5.0, 1.0), (3.0, 5.0)],
+        });
+        roi.editable = true;
+        plot.add_roi(roi);
+        let vertex = t.data_to_pixel(5.0, 1.0);
+        (ctx, plot, t, vertex)
+    }
+
+    /// Whether the polygon's centre handle sits on its shape.
+    fn centre_released(managed: &ManagedRoi) -> bool {
+        let fresh = ManagedRoi::new(managed.roi.clone());
+        managed.handles().last().map(|h| h.pos) == fresh.handles().last().map(|h| h.pos)
+    }
+
+    #[test]
+    fn a_mode_change_mid_drag_releases_the_polygon_centre() {
+        let (ctx, mut plot, t, vertex) = triangle_plot();
+        let screen = egui::vec2(200.0, 200.0);
+        let zoom = PlotInteractionMode::Zoom;
+        let _ = run_mode_frame(&ctx, &mut plot, zoom, press_at(screen, vertex));
+        let to = t.data_to_pixel(9.0, 1.0);
+        let _ = run_mode_frame(&ctx, &mut plot, zoom, move_to(screen, to));
+        assert!(!centre_released(&plot.rois[0]), "held while dragged");
+        let pan = PlotInteractionMode::Pan;
+        let _ = run_mode_frame(&ctx, &mut plot, pan, screen_input(screen));
+        assert!(centre_released(&plot.rois[0]));
+    }
+
+    #[test]
+    fn a_drag_replaced_in_one_frame_releases_the_polygon_centre() {
+        let (ctx, mut plot, t, vertex) = triangle_plot();
+        let screen = egui::vec2(200.0, 200.0);
+        let zoom = PlotInteractionMode::Zoom;
+        let _ = run_mode_frame(&ctx, &mut plot, zoom, press_at(screen, vertex));
+        let to = t.data_to_pixel(9.0, 1.0);
+        let _ = run_mode_frame(&ctx, &mut plot, zoom, move_to(screen, to));
+        // Release, press on empty plot and drag again before the next frame.
+        let empty = t.data_to_pixel(8.0, 8.0);
+        let mut raw = release_at(screen, to);
+        raw.events.extend(press_at(screen, empty).events);
+        let far = t.data_to_pixel(6.0, 6.0);
+        raw.events.extend(move_to(screen, far).events);
+        let _ = run_mode_frame(&ctx, &mut plot, zoom, raw);
+        assert!(centre_released(&plot.rois[0]));
+    }
+
+    /// A ROI removed mid-drag takes its drag with it: the ROI that moves into
+    /// its index stays put, and the removed one comes back released.
+    #[test]
+    fn removing_the_dragged_roi_ends_its_drag() {
+        let (ctx, mut plot, t, vertex) = triangle_plot();
+        let mut other = plot.rois[0].clone();
+        other.roi = crate::core::roi::Roi::Polygon {
+            vertices: vec![(6.0, 6.0), (8.0, 6.0), (7.0, 8.0)],
+        };
+        let kept = other.roi.clone();
+        plot.add_roi(other);
+        // The first ROI is on top of the pick order only if alone at the press.
+        let screen = egui::vec2(200.0, 200.0);
+        let zoom = PlotInteractionMode::Zoom;
+        let _ = run_mode_frame(&ctx, &mut plot, zoom, press_at(screen, vertex));
+        let to = t.data_to_pixel(9.0, 1.0);
+        let _ = run_mode_frame(&ctx, &mut plot, zoom, move_to(screen, to));
+        let removed = plot.rois[0].clone();
+        assert!(!centre_released(&removed), "held while dragged");
+        plot.remove_roi(0);
+        let to = t.data_to_pixel(9.0, 3.0);
+        let (resp, _) = run_mode_frame(&ctx, &mut plot, zoom, move_to(screen, to));
+        assert_eq!(resp.roi_changed, None);
+        assert_eq!(plot.rois[0].roi, kept);
+        let (resp, _) = run_mode_frame(&ctx, &mut plot, zoom, release_at(screen, to));
+        assert_eq!(resp.roi_editing_finished, None);
+        plot.add_roi(removed);
+        assert!(centre_released(&plot.rois[1]));
     }
 
     #[test]
