@@ -162,6 +162,7 @@ pub fn scatter_roi_stats(roi: &Roi, x: &[f64], y: &[f64], values: &[f64]) -> Roi
             }
         }
     }
+    acc.scatter_array(x.len().min(y.len()).min(values.len()));
     reduce(acc, 1.0)
 }
 
@@ -374,6 +375,18 @@ mod tests {
         };
         assert_eq!((curve.coord_min, curve.coord_max), (at, at));
         assert!(curve.com.x.unwrap().is_nan());
+    }
+
+    #[test]
+    fn scatter_of_one_point_has_values_but_no_positions() {
+        // silx `_ScatterContext`: a one-point scatter shows "None" positions.
+        let roi = Roi::VRange { x: (1.0, 3.0) };
+        let stats = scatter_roi_stats(&roi, &[2.0], &[2.0], &[1.0]);
+        assert_eq!((stats.count, stats.min), (1, Some(1.0)));
+        assert_eq!(
+            (stats.coord_min, stats.coord_max, stats.com),
+            (ComCoord::NONE, ComCoord::NONE, ComCoord::NONE)
+        );
     }
 
     #[test]

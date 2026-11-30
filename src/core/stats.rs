@@ -230,6 +230,8 @@ impl Stats {
             }
             acc.push(v, x, Some(y));
         }
+        // On limits silx compresses the arrays, so its length is what stayed.
+        acc.scatter_array(acc.included);
         acc.finish(count)
     }
 
@@ -249,6 +251,7 @@ impl Stats {
             }
             acc.push(values[i], x, Some(ys[i]));
         }
+        acc.scatter_array(count);
         acc.finish(count)
     }
 
@@ -373,6 +376,8 @@ pub(crate) struct Accumulator {
     // Position of the first sample a mask hid: silx's argmin/argmax of a
     // fully masked array is index 0.
     masked_pos: Option<(f64, Option<f64>)>,
+    // The values have no position silx would report.
+    unlocated: bool,
 }
 
 impl Accumulator {
@@ -385,6 +390,13 @@ impl Accumulator {
     /// mask. Not for a clip that removes samples (scatter on-limits).
     pub(crate) fn mask(&mut self, x: f64, y: Option<f64>) {
         self.masked_pos.get_or_insert((x, y));
+    }
+
+    /// The length of the scatter's value array as silx holds it. Under two
+    /// points silx takes it for gridded 1D data, which does not fit the two
+    /// axes: no COM or argmin/argmax coordinates (stats.py:149-186).
+    pub(crate) fn scatter_array(&mut self, len: usize) {
+        self.unlocated = len < 2;
     }
 
     pub(crate) fn push(&mut self, value: f64, x: f64, y: Option<f64>) {
@@ -429,6 +441,17 @@ impl Accumulator {
     }
 
     pub(crate) fn finish(self, count: usize) -> Stats {
+        let unlocated = self.unlocated;
+        let mut stats = self.reduce(count);
+        if unlocated {
+            stats.com = ComCoord::NONE;
+            stats.coord_min = ComCoord::NONE;
+            stats.coord_max = ComCoord::NONE;
+        }
+        stats
+    }
+
+    fn reduce(self, count: usize) -> Stats {
         let coord = |pos: (f64, Option<f64>)| ComCoord {
             x: Some(pos.0),
             y: pos.1,
@@ -727,6 +750,42 @@ mod tests {
             (scatter.coord_min, scatter.coord_max, scatter.com),
             (ComCoord::NONE, ComCoord::NONE, ComCoord::NONE)
         );
+    }
+
+    #[test]
+    fn scatter_of_one_point_has_values_but_no_positions() {
+        // silx table, scatter x=[0..4] y=[0,nan,2,3,4] value=[3,nan,1,5,2]
+        // limited to x (1, 3) y (0, 2): "1.000 | None | 1.000 | None | None |
+        // 1.000 | 0.000". One point is "structured" 1D data to silx, which
+        // has two axes (stats.py:149-186, 816-910).
+        let limited = Stats::for_scatter(
+            &[0.0, 1.0, 2.0, 3.0, 4.0],
+            &[0.0, f64::NAN, 2.0, 3.0, 4.0],
+            &[3.0, f64::NAN, 1.0, 5.0, 2.0],
+            StatScope::OnLimits {
+                x_range: (1.0, 3.0),
+                y_range: (0.0, 2.0),
+            },
+        );
+        let single = Stats::for_scatter(&[2.0], &[2.0], &[1.0], StatScope::All);
+        let in_roi = Stats::for_scatter_roi(&[2.0], &[2.0], &[1.0], 1.0, 3.0);
+        for s in [limited, single, in_roi] {
+            assert_eq!(
+                (s.min, s.max, s.mean, s.std),
+                (Some(1.0), Some(1.0), Some(1.0), Some(0.0))
+            );
+            assert_eq!(
+                (s.coord_min, s.coord_max, s.com),
+                (ComCoord::NONE, ComCoord::NONE, ComCoord::NONE)
+            );
+        }
+        // An ROI masks instead: one of two points selected keeps positions.
+        let masked = Stats::for_scatter_roi(&[2.0, 9.0], &[2.0, 9.0], &[1.0, 5.0], 1.0, 3.0);
+        let at = ComCoord {
+            x: Some(2.0),
+            y: Some(2.0),
+        };
+        assert_eq!((masked.coord_min, masked.com), (at, at));
     }
 
     #[test]
