@@ -95,6 +95,7 @@ mod image_target_encoding_render;
 mod image_view_profile_window_behavior;
 mod invisible_bounds_items;
 mod item_changed_types;
+mod item_data_bounds;
 mod legend_selector_wiring;
 mod limits_changed_events;
 mod limits_history_lifecycle;

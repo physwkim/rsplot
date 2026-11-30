@@ -95,7 +95,7 @@ fn extra_axis_api_autoscales_and_toggles() {
 
     // With autoscale on (the default), binding a curve to the extra axis fits
     // that axis to the curve's data through the high-level accumulation path
-    // (DataBounds.extra -> reset_extra_axes_to), with no explicit range set.
+    // (item bounds -> reset_extra_axes_to), with no explicit range set.
     let xs: Vec<f64> = (0..=10).map(|i| i as f64).collect();
     let ys: Vec<f64> = xs.iter().map(|&x| 140.0 + x).collect(); // 140..=150
     let h = plot.add_curve(&xs, &ys, Color32::from_rgb(255, 0, 0));

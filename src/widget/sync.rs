@@ -708,7 +708,7 @@ mod tests {
             y: Some((9.0, 90.0)),
             y2: None,
         };
-        b.set_log_data_range(data, data);
+        b.set_data_range(data);
         let mut sync = SyncAxes::new().with_sync_limits(false);
         sync.sync(&mut [&mut a, &mut b]).unwrap();
         a.set_x_scale(Scale::Log10);

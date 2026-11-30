@@ -699,11 +699,11 @@ pub struct Plot {
     y2_autoscale: bool,
     /// Cached per-axis data bounds, mirroring silx `PlotWidget._dataRange`
     /// (returned by `getDataRange`). The high-level widget owns item data and
-    /// pushes the accumulated bounds here via [`Self::set_data_range`]; the model
-    /// layer holds no items, so this is `None` until populated.
-    data_range: Option<DataRange>,
-    /// See [`Self::set_log_data_range`].
-    log_data_range: Option<(DataRange, DataRange)>,
+    /// pushes the accumulated bounds here via
+    /// [`Self::set_scaled_data_ranges`], one per pair of log scales and indexed
+    /// as there; the model layer holds no items, so this is `None` until
+    /// populated.
+    data_ranges: Option<[DataRange; 4]>,
     /// Per-side data margins applied around the visible data on reset-zoom
     /// (silx `setDataMargins`). Zero by default.
     data_margins: DataMargins,
@@ -920,8 +920,7 @@ impl Plot {
             x_autoscale: true,
             y_autoscale: true,
             y2_autoscale: true,
-            data_range: None,
-            log_data_range: None,
+            data_ranges: None,
             data_margins: DataMargins::default(),
             axes_displayed: true,
             dirty: DirtyState::Clean,
@@ -1130,27 +1129,29 @@ impl Plot {
         self.y2_autoscale = on;
     }
 
-    /// The cached per-axis data range, mirroring silx `getDataRange`. Returns a
-    /// [`DataRange`] with each member `None` until the high-level widget pushes
-    /// bounds via [`Self::set_data_range`]. silx lazily recomputes from items
+    /// The cached per-axis data range under the current scales, mirroring silx
+    /// `getDataRange`. Returns a [`DataRange`] with each member `None` until
+    /// the high-level widget pushes bounds. silx lazily recomputes from items
     /// here; this model layer holds no items, so an unset range reads as all
     /// `None`.
     pub fn data_range(&self) -> DataRange {
-        self.data_range.unwrap_or_default()
+        let log = |scale| usize::from(scale == Scale::Log10);
+        let index = log(self.x_scale) | log(self.y_scale) << 1;
+        self.data_ranges
+            .map_or_else(DataRange::default, |ranges| ranges[index])
+    }
+
+    /// Store one data range for every scale.
+    pub fn set_data_range(&mut self, range: DataRange) {
+        self.data_ranges = Some([range; 4]);
     }
 
     /// Store the accumulated per-axis data bounds (silx populates `_dataRange`
-    /// from its items in `_updateDataRange`). The high-level widget owns the
-    /// item data and calls this; [`Self::reset_zoom`] then refits from it.
-    pub fn set_data_range(&mut self, range: DataRange) {
-        self.data_range = Some(range);
-    }
-
-    /// Store the data bounds of the points a log axis can show, which a scale
-    /// switch refits from: `alone.x` filtered for a log X axis and `alone.y`
-    /// for a log Y one, `both` for the two together.
-    pub fn set_log_data_range(&mut self, alone: DataRange, both: DataRange) {
-        self.log_data_range = Some((alone, both));
+    /// from its items in `_updateDataRange`) under each pair of log scales,
+    /// `(x, y)` = linear/linear, log/linear, linear/log, log/log. The
+    /// high-level widget owns the item data and calls this.
+    pub fn set_scaled_data_ranges(&mut self, ranges: [DataRange; 4]) {
+        self.data_ranges = Some(ranges);
     }
 
     /// The X-axis scale.
@@ -1173,7 +1174,7 @@ impl Plot {
         self.x_scale = scale;
         let (x0, x1, y0, y1) = self.limits;
         if scale == Scale::Log10 && x0 <= 0.0 {
-            let (lo, hi) = self.log_refit(x1, self.y_scale, |r| r.x);
+            let (lo, hi) = self.log_refit(x1, |r| r.x);
             let x = clamp_axis_limits(lo, hi, true);
             self.set_view((x.0, x.1, y0, y1), self.y2, Some(KeepDim::X));
         }
@@ -1188,24 +1189,16 @@ impl Plot {
         self.y_scale = scale;
         let (x0, x1, y0, y1) = self.limits;
         if scale == Scale::Log10 && y0 <= 0.0 {
-            let (lo, hi) = self.log_refit(y1, self.x_scale, |r| r.y);
+            let (lo, hi) = self.log_refit(y1, |r| r.y);
             let y = clamp_axis_limits(lo, hi, true);
             self.set_view((x0, x1, y.0, y.1), self.y2, Some(KeepDim::Y));
         }
     }
 
-    /// The range a log axis with upper limit `vmax` refits to. Without
-    /// [`Self::set_log_data_range`], [`Self::data_range`] serves if positive.
-    fn log_refit(
-        &self,
-        vmax: f64,
-        other: Scale,
-        axis: fn(DataRange) -> Option<(f64, f64)>,
-    ) -> (f64, f64) {
-        let positive = match self.log_data_range {
-            Some((alone, both)) => axis(if other == Scale::Log10 { both } else { alone }),
-            None => axis(self.data_range()).filter(|&(lo, _)| lo > 0.0),
-        };
+    /// The range a log axis with upper limit `vmax` refits to, called with the
+    /// new scale already set.
+    fn log_refit(&self, vmax: f64, axis: fn(DataRange) -> Option<(f64, f64)>) -> (f64, f64) {
+        let positive = axis(self.data_range()).filter(|&(lo, _)| lo > 0.0);
         match positive {
             None => (1.0, 100.0),
             Some((lo, _)) if vmax > 0.0 && lo < vmax => (lo, vmax),
@@ -1672,7 +1665,7 @@ impl Plot {
     /// axis comes back unchanged apart from the margins.
     ///
     /// This is the pure model operation; the high-level widget owns the actual
-    /// `data` accumulation (its `DataBounds`) and calls this with the current
+    /// `data` accumulation and calls this with the current
     /// range.
     pub fn reset_zoom_to_data_range(&mut self, data: DataRange) {
         self.reset_zoom_with_margins(data, self.data_margins);

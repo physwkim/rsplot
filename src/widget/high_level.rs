@@ -21,6 +21,7 @@ use crate::core::backend::{
 };
 use crate::core::calibration::Calibration;
 use crate::core::colormap::{Colormap, ColormapName, Normalization};
+use crate::core::item_bounds::{AxisExtent, ItemBounds, ItemGeometry, item_bounds};
 use crate::core::items::{Baseline, ErrorBars, LineStyle, ScalarMask, Symbol};
 use crate::core::marker::{Marker, MarkerConstraint, MarkerFilter, MarkerFont, MarkerKind};
 use crate::core::plot::{DataMargins, DataRange, GraphCursor, GraphGrid, Plot, PlotId};
@@ -2368,127 +2369,52 @@ fn show_value_stats(ui: &mut egui::Ui, label: &str, stats: ValueStats) {
     ));
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-struct Bounds1D {
-    min: f64,
-    max: f64,
+/// The data range per axis, folded from item bounds (silx
+/// `_computeDataRange`).
+#[derive(Default)]
+struct DataExtents {
+    x: AxisExtent,
+    y: AxisExtent,
+    y2: AxisExtent,
+    /// Indexed by `YAxis::Extra(n)`.
+    extra: Vec<AxisExtent>,
 }
 
-impl Bounds1D {
-    fn new(min: f64, max: f64) -> Option<Self> {
-        (min.is_finite() && max.is_finite()).then(|| Self {
-            min: min.min(max),
-            max: min.max(max),
-        })
-    }
-
-    fn include(&mut self, other: Self) {
-        self.min = self.min.min(other.min);
-        self.max = self.max.max(other.max);
-    }
-}
-
-// Holds a per-extra-axis `Vec`, so it is `Clone` but not `Copy`; callers that
-// merge bounds pass it by reference.
-#[derive(Clone, Debug, Default)]
-struct DataBounds {
-    x: Option<Bounds1D>,
-    y_left: Option<Bounds1D>,
-    y_right: Option<Bounds1D>,
-    /// Per-extra-axis bounds, indexed by `YAxis::Extra(n)` (parallel to
-    /// `Plot::extra`). Grows on demand as curves bound to higher indices arrive.
-    extra: Vec<Option<Bounds1D>>,
-}
-
-impl DataBounds {
-    fn include(&mut self, x: Bounds1D, y: Bounds1D, axis: YAxis) {
-        include_axis(&mut self.x, x);
-        match axis {
-            YAxis::Left => include_axis(&mut self.y_left, y),
-            YAxis::Right => include_axis(&mut self.y_right, y),
+impl DataExtents {
+    fn include(&mut self, bounds: ItemBounds, axis: YAxis) {
+        self.x.include(bounds.x);
+        let y = match axis {
+            YAxis::Left => &mut self.y,
+            YAxis::Right => &mut self.y2,
             YAxis::Extra(n) => {
                 if self.extra.len() <= n {
-                    self.extra.resize(n + 1, None);
+                    self.extra.resize(n + 1, AxisExtent::default());
                 }
-                include_axis(&mut self.extra[n], y);
+                &mut self.extra[n]
             }
-        }
-    }
-
-    /// These bounds with 0 added to every y range (silx `min(0, min)`,
-    /// `max(0, max)`).
-    fn with_y_zero(&self) -> Self {
-        let zero = Bounds1D { min: 0.0, max: 0.0 };
-        let widen = |slot: &Option<Bounds1D>| {
-            slot.map(|mut b| {
-                b.include(zero);
-                b
-            })
         };
-        Self {
-            x: self.x,
-            y_left: widen(&self.y_left),
-            y_right: widen(&self.y_right),
-            extra: self.extra.iter().map(widen).collect(),
+        y.include(bounds.y);
+    }
+
+    fn range(&self) -> DataRange {
+        DataRange {
+            x: self.x.range(),
+            y: self.y.range(),
+            y2: self.y2.range(),
         }
     }
 
-    fn include_bounds(&mut self, other: &Self) {
-        if let Some(x) = other.x {
-            include_axis(&mut self.x, x);
-        }
-        if let Some(y) = other.y_left {
-            include_axis(&mut self.y_left, y);
-        }
-        if let Some(y) = other.y_right {
-            include_axis(&mut self.y_right, y);
-        }
-        for (n, slot) in other.extra.iter().enumerate() {
-            if let Some(y) = slot {
-                if self.extra.len() <= n {
-                    self.extra.resize(n + 1, None);
-                }
-                include_axis(&mut self.extra[n], *y);
-            }
-        }
+    /// Parallel to `Plot::extra`, for [`Plot::reset_extra_axes_to`].
+    fn extra_ranges(&self) -> Vec<Option<(f64, f64)>> {
+        self.extra.iter().map(AxisExtent::range).collect()
     }
-}
 
-fn include_axis(slot: &mut Option<Bounds1D>, bounds: Bounds1D) {
-    match slot {
-        Some(existing) => existing.include(bounds),
-        None => *slot = Some(bounds),
-    }
-}
-
-/// Per-extra-axis raw data bounds for [`Plot::reset_extra_axes_to`], parallel
-/// to `Plot::extra`. The model side holds extra-axis ranges in their own
-/// `Vec`, so they ride alongside the left/right [`DataRange`] rather than
-/// inside it. Raw, like [`raw_data_range_from_bounds`]: the degenerate-span
-/// repair is the refit owner's job (silx `checkAxisLimits` inside
-/// `reset_extra_axes_to`), not the cache's.
-fn extra_data_ranges(bounds: &DataBounds) -> Vec<Option<(f64, f64)>> {
-    bounds
-        .extra
-        .iter()
-        .map(|b| b.map(|b| (b.min, b.max)))
-        .collect()
-}
-
-/// Map accumulated widget [`DataBounds`] to the model [`DataRange`] (silx
-/// `_updateDataRange`, returned by `getDataRange`): the raw per-axis min/max
-/// with no degenerate-span padding — a single data point reads as `(v, v)`,
-/// matching silx. Both consumers take the raw range: the cache
-/// (`set_data_range`) stores it as silx does, and the refit
-/// (`Plot::reset_zoom_to_data_range`) repairs it through silx
-/// `checkAxisLimits` before adding margins, so the two reset verbs cannot
-/// disagree on degenerate data. An axis with no data maps to `None`. Pure (no
-/// GPU) so it is unit-testable.
-fn raw_data_range_from_bounds(bounds: &DataBounds) -> DataRange {
-    DataRange {
-        x: bounds.x.map(|b| (b.min, b.max)),
-        y: bounds.y_left.map(|b| (b.min, b.max)),
-        y2: bounds.y_right.map(|b| (b.min, b.max)),
+    fn is_empty(&self) -> bool {
+        let range = self.range();
+        range.x.is_none()
+            && range.y.is_none()
+            && range.y2.is_none()
+            && self.extra_ranges().iter().all(Option::is_none)
     }
 }
 
@@ -2519,74 +2445,43 @@ fn within(v: f64, limits: Option<(f64, f64)>) -> bool {
     limits.is_none_or(|(lo, hi)| v >= lo && v <= hi)
 }
 
-/// silx `Item._getResetBounds` tail: a fixed axis reports its own limits.
-fn reset_bounds(
-    x: Option<Bounds1D>,
-    y: Option<Bounds1D>,
-    axis: YAxis,
-    fixed: &FixedAxes,
-) -> Option<DataBounds> {
-    let pick = |limits: Option<(f64, f64)>, auto: Option<Bounds1D>| match limits {
-        Some((lo, hi)) => Bounds1D::new(lo, hi),
-        None => auto,
-    };
-    let (x, y) = (pick(fixed.x, x)?, pick(fixed.y(axis), y)?);
-    let mut bounds = DataBounds::default();
-    bounds.include(x, y, axis);
-    Some(bounds)
-}
+/// The `(x, y)` limits a reset keeps, `None` for an auto axis.
+type FixedLimits = (Option<(f64, f64)>, Option<(f64, f64)>);
 
-/// [`error_adjusted_bounds`] over the masked points, keeping only values
-/// `> 0` on a log axis (silx `__minMaxDataWithError(positiveOnly)`).
-fn masked_error_bounds(
-    values: &[f64],
-    error: Option<&ErrorBars>,
-    mask: &[bool],
-    positive_only: bool,
-) -> Option<Bounds1D> {
-    let mut min_ = f64::INFINITY;
-    let mut max_ = f64::NEG_INFINITY;
-    for (i, &v) in values.iter().enumerate().filter(|&(i, _)| mask[i]) {
-        let (lower, upper) = error.map_or((0.0, 0.0), |e| e.magnitudes(i));
-        let low = if lower.is_nan() { v } else { v - lower };
-        if low.is_finite() && (!positive_only || low > 0.0) {
-            min_ = min_.min(low);
-        }
-        let high = if upper.is_nan() { v } else { v + upper };
-        if high.is_finite() && (!positive_only || high > 0.0) {
-            max_ = max_.max(high);
-        }
-    }
-    Bounds1D::new(min_, max_)
-}
-
-/// silx `PointsBase._computeResetBounds`: the points inside the fixed limits
-/// set the range of the auto axes.
+/// silx `PointsBase._computeResetBounds`: the bounds of the points inside the
+/// fixed limits.
 fn points_reset_bounds(
     x: &[f64],
     y: &[f64],
     x_error: Option<&ErrorBars>,
     y_error: Option<&ErrorBars>,
-    axis: YAxis,
-    fixed: &FixedAxes,
+    (x_limits, y_limits): FixedLimits,
     (x_log, y_log): (bool, bool),
-) -> Option<DataBounds> {
-    let mask: Vec<bool> = x
+) -> Option<ItemBounds> {
+    // A NaN point takes no part and leaves the error indices in place.
+    let (x, y): (Vec<f64>, Vec<f64>) = x
         .iter()
         .zip(y)
         .map(|(&xv, &yv)| {
-            xv.is_finite() && yv.is_finite() && within(xv, fixed.x) && within(yv, fixed.y(axis))
+            let inside =
+                xv.is_finite() && yv.is_finite() && within(xv, x_limits) && within(yv, y_limits);
+            if inside {
+                (xv, yv)
+            } else {
+                (f64::NAN, f64::NAN)
+            }
         })
-        .collect();
-    if !mask.contains(&true) {
+        .unzip();
+    if x.iter().all(|v| v.is_nan()) {
         return None;
     }
-    reset_bounds(
-        masked_error_bounds(x, x_error, &mask, x_log),
-        masked_error_bounds(y, y_error, &mask, y_log),
-        axis,
-        fixed,
-    )
+    let points = ItemGeometry::Points {
+        x: &x,
+        y: &y,
+        x_error,
+        y_error,
+    };
+    item_bounds(&points, x_log, y_log)
 }
 
 /// silx `Histogram._computeResetBounds`: a bin counts only when both its
@@ -2594,259 +2489,39 @@ fn points_reset_bounds(
 fn histogram_reset_bounds(
     edges: &[f64],
     counts: &[f64],
-    axis: YAxis,
-    fixed: &FixedAxes,
-) -> Option<DataBounds> {
+    (x_limits, y_limits): FixedLimits,
+) -> Option<ItemBounds> {
     let values_ok: Vec<bool> = counts
         .iter()
-        .map(|&v| v.is_finite() && within(v, fixed.y(axis)))
+        .map(|&v| v.is_finite() && within(v, y_limits))
         .collect();
     let edges_ok: Vec<bool> = edges
         .iter()
-        .map(|&e| e.is_finite() && within(e, fixed.x))
+        .map(|&e| e.is_finite() && within(e, x_limits))
         .collect();
-    let edge_mask: Vec<bool> = (0..edges.len())
-        .map(|i| {
-            let left = i.checked_sub(1).is_none_or(|j| values_ok[j]);
-            let right = values_ok.get(i).is_none_or(|&ok| ok);
-            edges_ok[i] && left && right
-        })
-        .collect();
-    let value_mask: Vec<bool> = (0..counts.len())
-        .map(|i| values_ok[i] && edges_ok[i] && edges_ok[i + 1])
-        .collect();
-    let edge_bounds = finite_bounds(
-        &edges
-            .iter()
-            .zip(&edge_mask)
-            .filter_map(|(&e, &ok)| ok.then_some(e))
-            .collect::<Vec<_>>(),
-    );
-    let value_bounds = finite_bounds(
-        &counts
-            .iter()
-            .zip(&value_mask)
-            .filter_map(|(&v, &ok)| ok.then_some(v))
-            .collect::<Vec<_>>(),
-    );
-    reset_bounds(edge_bounds?.into(), value_bounds?.into(), axis, fixed)
+    let mut x = AxisExtent::default();
+    for (i, &e) in edges.iter().enumerate() {
+        let left = i.checked_sub(1).is_none_or(|j| values_ok[j]);
+        let right = values_ok.get(i).is_none_or(|&ok| ok);
+        if edges_ok[i] && left && right {
+            x.include((e, e));
+        }
+    }
+    let mut y = AxisExtent::default();
+    for (i, &v) in counts.iter().enumerate() {
+        if values_ok[i] && edges_ok[i] && edges_ok[i + 1] {
+            y.include((v, v));
+        }
+    }
+    Some(ItemBounds {
+        x: x.range()?,
+        y: y.range()?,
+    })
 }
 
-/// Any other item: dropped when a fixed axis excludes its bounds, otherwise
-/// its bounds with the fixed axes replaced by their limits (silx
-/// `bounds_outside_fixed_limits`).
-fn clip_bounds_to_fixed(bounds: &DataBounds, fixed: &FixedAxes) -> Option<DataBounds> {
-    let outside = |b: Bounds1D, limits: Option<(f64, f64)>| {
-        limits.is_some_and(|(lo, hi)| b.min > hi || b.max < lo)
-    };
-    let slots = [(bounds.y_left, YAxis::Left), (bounds.y_right, YAxis::Right)];
-    let x = bounds.x?;
-    if outside(x, fixed.x) {
-        return None;
-    }
-    let mut out = DataBounds::default();
-    for (slot, axis) in slots {
-        let Some(y) = slot else { continue };
-        if outside(y, fixed.y(axis)) {
-            return None;
-        }
-        out.include_bounds(&reset_bounds(Some(x), Some(y), axis, fixed)?);
-    }
-    Some(out)
-}
-
-/// Keep only the points a silx log-filtered curve keeps (`_logFilterData`,
-/// `items/curve.py`): a point survives when its coordinate is strictly
-/// positive on every log axis (and finite). Returns the `(min, max)` of the
-/// surviving points' X (`want_x`) or Y coordinates, `None` when no point
-/// survives.
-fn log_filtered_curve_range(
-    x: &[f64],
-    y: &[f64],
-    x_log: bool,
-    y_log: bool,
-    want_x: bool,
-) -> Option<(f64, f64)> {
-    let mut range: Option<(f64, f64)> = None;
-    for (&xv, &yv) in x.iter().zip(y) {
-        if (x_log && xv <= 0.0) || (y_log && yv <= 0.0) {
-            continue;
-        }
-        let v = if want_x { xv } else { yv };
-        if !v.is_finite() {
-            continue;
-        }
-        range = Some(match range {
-            None => (v, v),
-            Some((lo, hi)) => (lo.min(v), hi.max(v)),
-        });
-    }
-    range
-}
-
-/// An item's ranges over the points a log scale can show: `x` with a log X
-/// axis alone, `y` with a log Y one alone, `both_*` with both. Independent of
-/// the plot's current scales.
-#[derive(Clone, Copy, Debug, Default)]
-struct LogRanges {
-    x: Option<(f64, f64)>,
-    y: Option<(f64, f64)>,
-    both_x: Option<(f64, f64)>,
-    both_y: Option<(f64, f64)>,
-}
-
-impl LogRanges {
-    fn of_record(record: &ItemRecord) -> Self {
-        if let Some(invisible) = &record.invisible {
-            let range = |b: Option<Bounds1D>| b.map(|b| (b.min, b.max));
-            let both = invisible.data_bounds(true, true);
-            return Self {
-                x: range(invisible.data_bounds(true, false).x),
-                y: range(invisible.data_bounds(false, true).y_left),
-                both_x: range(both.x),
-                both_y: range(both.y_left),
-            };
-        }
-        Self {
-            x: record_log_range(record, true, false, true),
-            y: record_log_range(record, false, true, false),
-            both_x: record_log_range(record, true, true, true),
-            both_y: record_log_range(record, true, true, false),
-        }
-    }
-
-    fn include(&mut self, other: Self) {
-        let join = |a: &mut Option<(f64, f64)>, b: Option<(f64, f64)>| {
-            *a = match (*a, b) {
-                (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
-                (a, b) => a.or(b),
-            };
-        };
-        join(&mut self.x, other.x);
-        join(&mut self.y, other.y);
-        join(&mut self.both_x, other.both_x);
-        join(&mut self.both_y, other.both_y);
-    }
-}
-
-/// One record's contribution to the data range under log axes, mirroring the
-/// range silx recomputes after a log toggle (`_internalSetScale` invalidates
-/// the data range; items re-derive bounds against the new scales): when no
-/// log axis reaches `<= 0` the raw bounds stand; otherwise a curve re-derives
-/// its range from the log-filtered points (`_logFilterData`) and any other
-/// item (image, unfilterable) drops out entirely, matching
-/// `ImageBase._getBounds` returning nothing under a log axis with a
-/// non-positive extent.
-///
-/// `want_x` selects the X range (any record contributes, like silx
-/// `ranges.x`); otherwise the LEFT-Y range is returned — right-bound records
-/// yield `None` there, since silx repairs the left axis from `ranges.y` only
-/// (`YAxis._getDataRange`, items/axis.py:517-519). The cross-axis filter
-/// still uses the record's own Y bounds, whichever axis it feeds.
-fn record_log_range(
-    record: &ItemRecord,
-    x_log: bool,
-    y_log: bool,
-    want_x: bool,
-) -> Option<(f64, f64)> {
-    let xb = record.bounds.x?;
-    let yb = record.bounds.y_left.or(record.bounds.y_right)?;
-    if (!x_log || xb.min > 0.0) && (!y_log || yb.min > 0.0) {
-        let b = if want_x { xb } else { record.bounds.y_left? };
-        return Some((b.min, b.max));
-    }
-    if !want_x && record.bounds.y_left.is_none() {
-        return None;
-    }
-    match &record.data {
-        Some(RetainedItemData::Curve { x, y }) => {
-            log_filtered_curve_range(x, y, x_log, y_log, want_x)
-        }
-        // A histogram renders as its 2N step polyline (silx `_addBackendRenderer`
-        // filters that polyline's non-positive points under log,
-        // items/histogram.py:160-180), so rebuild it for the log-range repair.
-        Some(RetainedItemData::Histogram { edges, counts, .. }) => {
-            let (sx, sy) = histogram_step_values(edges, counts).ok()?;
-            log_filtered_curve_range(&sx, &sy, x_log, y_log, want_x)
-        }
-        // A value scatter's rendered vertices are its (x, y) points.
-        Some(RetainedItemData::Scatter { x, y, .. }) => {
-            log_filtered_curve_range(x, y, x_log, y_log, want_x)
-        }
-        _ => None,
-    }
-}
-
-fn finite_bounds(values: &[f64]) -> Option<Bounds1D> {
-    values
-        .iter()
-        .copied()
-        .filter(|v| v.is_finite())
-        .fold(None, |bounds, value| match bounds {
-            Some(mut bounds) => {
-                bounds.include(Bounds1D::new(value, value).expect("finite value"));
-                Some(bounds)
-            }
-            None => Bounds1D::new(value, value),
-        })
-}
-
-fn image_bounds(image: &ImageSpec<'_>) -> Option<(Bounds1D, Bounds1D)> {
-    let (width, height) = match image {
-        ImageSpec {
-            pixels: ImagePixelsSpec::Scalar { width, height, .. },
-            ..
-        }
-        | ImageSpec {
-            pixels: ImagePixelsSpec::Rgba { width, height, .. },
-            ..
-        } => (*width, *height),
-    };
-    let x0 = image.origin.0;
-    let y0 = image.origin.1;
-    let x1 = x0 + image.scale.0 * width as f64;
-    let y1 = y0 + image.scale.1 * height as f64;
-    Some((Bounds1D::new(x0, x1)?, Bounds1D::new(y0, y1)?))
-}
-
-/// The `(min, max)` extent of `values` widened by `error`, matching silx
-/// `Curve.__minMaxDataWithError` (`items/core.py:1631-1657`): the min is
-/// `min(vᵢ − lowerᵢ)` and the max is `max(vᵢ + upperᵢ)` over the finite results.
-/// A `NaN` error magnitude contributes the bare `vᵢ` on that side (silx
-/// `dataMinusError[isNanError] = data[isNanError]`); error magnitudes are the
-/// clipped-non-negative [`ErrorBars::magnitudes`]. Falls back to
-/// [`finite_bounds`] when there is no error. `None` when no finite endpoint
-/// survives (empty data, all-NaN, or non-finite on both sides).
-fn error_adjusted_bounds(values: &[f64], error: Option<&ErrorBars>) -> Option<Bounds1D> {
-    let Some(error) = error else {
-        return finite_bounds(values);
-    };
-    let mut min_ = f64::INFINITY;
-    let mut max_ = f64::NEG_INFINITY;
-    for (i, &v) in values.iter().enumerate() {
-        let (lower, upper) = error.magnitudes(i);
-        // NaN error ⇒ the point contributes its bare value on that side.
-        let low = if lower.is_nan() { v } else { v - lower };
-        if low.is_finite() {
-            min_ = min_.min(low);
-        }
-        let high = if upper.is_nan() { v } else { v + upper };
-        if high.is_finite() {
-            max_ = max_.max(high);
-        }
-    }
-    Bounds1D::new(min_, max_)
-}
-
-fn curve_spec_bounds(spec: &CurveSpec<'_>) -> DataBounds {
-    let mut bounds = DataBounds::default();
-    if let (Some(x), Some(y)) = (
-        error_adjusted_bounds(spec.x, spec.x_error.as_ref()),
-        error_adjusted_bounds(spec.y, spec.y_error.as_ref()),
-    ) {
-        bounds.include(x, y, spec.y_axis);
-    }
-    bounds
+/// silx `bounds_outside_fixed_limits`; an unset (NaN) end is never outside.
+fn outside_limits((min, max): (f64, f64), limits: Option<(f64, f64)>) -> bool {
+    limits.is_some_and(|(lo, hi)| min > hi || max < lo)
 }
 
 fn curve_spec_stats(spec: &CurveSpec<'_>) -> ItemStats {
@@ -3242,14 +2917,6 @@ fn image_spec_retained_data(spec: &ImageSpec<'_>) -> Option<RetainedItemData> {
     }
 }
 
-fn image_spec_bounds(spec: &ImageSpec<'_>) -> DataBounds {
-    let mut bounds = DataBounds::default();
-    if let Some((x, y)) = image_bounds(spec) {
-        bounds.include(x, y, YAxis::Left);
-    }
-    bounds
-}
-
 fn image_spec_stats(spec: &ImageSpec<'_>) -> ItemStats {
     let (width, height, scalar) = match &spec.pixels {
         ImagePixelsSpec::Scalar {
@@ -3275,14 +2942,6 @@ fn check_extent(min: f64, max: f64) -> Result<(), PlotDataError> {
     } else {
         Err(PlotDataError::InvalidRange { min, max })
     }
-}
-
-fn xy_bounds(x: &[f64], y: &[f64], axis: YAxis) -> DataBounds {
-    let mut bounds = DataBounds::default();
-    if let (Some(x), Some(y)) = (finite_bounds(x), finite_bounds(y)) {
-        bounds.include(x, y, axis);
-    }
-    bounds
 }
 
 /// Route an active curve's per-axis labels onto the plot's active-label
@@ -3640,12 +3299,10 @@ impl RgbaImageState {
 
 #[derive(Clone, Debug)]
 struct ItemRecord {
-    /// [`LogRanges::of_record`], emptied by every write of `bounds` or `data`:
-    /// it scans the points of an item that reaches zero.
-    log_ranges: std::cell::OnceCell<LogRanges>,
     handle: ItemHandle,
     kind: PlotItemKind,
-    bounds: DataBounds,
+    /// What the item's bounds come from.
+    source: bounded_source::BoundedSource,
     legend: String,
     /// Per-curve X-axis label shown while this item is the active curve (silx
     /// `Curve.getXLabel`). Stored here (not in `CurveData`) so it is preserved
@@ -3664,22 +3321,10 @@ struct ItemRecord {
     /// The colormap as the caller set it (autoscale flags and all), which the
     /// colormap dialog edits; `scatter_colormap` is its pinned rendering copy.
     scatter_user_colormap: Option<Colormap>,
-    /// Retained raw data for live stats/fit consumers; `None` for items whose
-    /// data is not retained (RGBA images, triangles, shapes, markers).
-    data: Option<RetainedItemData>,
-    /// Which write of [`Self::data`] this is: a [`PlotWidget`]-wide counter value
+    /// Which write of [`ItemSource::data`] this is: a [`PlotWidget`]-wide counter value
     /// set by [`PlotWidget::set_retained_data`], so a reader can tell the data
     /// changed without comparing it.
     data_revision: u64,
-    /// A direct RGBA image's pixels and display attributes, kept apart from
-    /// [`Self::data`] (RGBA images have no stats input) so a drag can re-upload
-    /// the image at a new origin.
-    rgba: Option<RgbaImageState>,
-    /// Full retained [`CurveData`] (data + style) of a curve-like item, so the
-    /// curve-style cycle action (silx `CurveStyleAction`) can clone it, change
-    /// the line style, and re-apply without losing color/symbol/error bars.
-    /// `None` for non-curve items.
-    curve_data: Option<CurveData>,
     /// UI-only restore cache for the legend "Points" toggle (silx checkable
     /// `Points` action). When the symbol is hidden, the previously visible
     /// [`Symbol`] is stashed here so toggling back on restores the *same*
@@ -3694,12 +3339,6 @@ struct ItemRecord {
     /// render/bounds/legend-visual path may read it — what is drawn is decided
     /// solely by [`CurveData::line_style`]. `None` means "nothing stashed".
     hidden_line_style: Option<LineStyle>,
-    /// Source of an invisible bounds item's contribution (silx `XAxisExtent`,
-    /// `YAxisExtent`, `BoundingRect`). Kept as the raw request, not as bounds,
-    /// because the log-axis clamping depends on the current axis scales; the
-    /// record's `bounds` are ignored for these kinds. `None` for every other
-    /// item.
-    invisible: Option<InvisibleBounds>,
     /// Whether a click may select this item (silx `Item.isSelectable`).
     selectable: bool,
     /// Whether a left drag moves this item (silx `DraggableMixIn.isDraggable`).
@@ -3717,6 +3356,132 @@ struct ItemRecord {
     /// them, so the alpha can be changed again without compounding. Images
     /// keep theirs in their display attributes.
     alpha: f32,
+}
+
+/// The `x` and `y` arrays of a set of points.
+type PointArrays = (Arc<[f64]>, Arc<[f64]>);
+
+/// The fields of an item its data bounds are computed from.
+#[derive(Clone, Debug, Default)]
+struct ItemSource {
+    /// Retained raw data for live stats/fit consumers; `None` for items whose
+    /// data is not retained (RGBA images, triangles, shapes, markers).
+    data: Option<RetainedItemData>,
+    /// Full retained [`CurveData`] (data + style) of a curve-like item, so the
+    /// curve-style cycle action (silx `CurveStyleAction`) can clone it, change
+    /// the line style, and re-apply without losing color/symbol/error bars.
+    /// `None` for non-curve items.
+    curve_data: Option<CurveData>,
+    /// A direct RGBA image's pixels and display attributes, kept apart from
+    /// [`Self::data`] (RGBA images have no stats input) so a drag can re-upload
+    /// the image at a new origin.
+    rgba: Option<RgbaImageState>,
+    /// An invisible bounds item (silx `XAxisExtent`, `YAxisExtent`,
+    /// `BoundingRect`).
+    invisible: Option<InvisibleBounds>,
+    /// `(x, y)` points on the left axes that stand for the item's extent in
+    /// place of what it draws (see [`PlotWidget::set_item_bounds_from_points`]).
+    bounds_points: Option<PointArrays>,
+}
+
+impl ItemSource {
+    /// `None` for an item that adds nothing to the data range (a shape, a
+    /// marker).
+    fn geometry(&self) -> Option<ItemGeometry<'_>> {
+        let points = |x, y| ItemGeometry::Points {
+            x,
+            y,
+            x_error: None,
+            y_error: None,
+        };
+        let image = |origin, scale, width, height| ItemGeometry::Image {
+            origin,
+            scale,
+            width,
+            height,
+        };
+        if let Some(invisible) = &self.invisible {
+            return Some(invisible.geometry());
+        }
+        if let Some((x, y)) = &self.bounds_points {
+            return Some(points(x, y));
+        }
+        match (&self.data, &self.curve_data, &self.rgba) {
+            // The drawn step curve of a histogram is not its geometry.
+            (Some(RetainedItemData::Histogram { edges, counts, .. }), _, _) => {
+                Some(ItemGeometry::Histogram { edges, counts })
+            }
+            (_, Some(curve), _) => Some(ItemGeometry::Points {
+                x: &curve.x,
+                y: &curve.y,
+                x_error: curve.x_error.as_ref(),
+                y_error: curve.y_error.as_ref(),
+            }),
+            (Some(RetainedItemData::Scatter { x, y, .. }), _, _) => Some(points(x, y)),
+            (
+                Some(RetainedItemData::Image {
+                    origin,
+                    scale,
+                    width,
+                    height,
+                    ..
+                }),
+                _,
+                _,
+            ) => Some(image(*origin, *scale, *width as u32, *height as u32)),
+            (_, _, Some(rgba)) => Some(image(
+                rgba.attrs.origin,
+                rgba.attrs.scale,
+                rgba.width,
+                rgba.height,
+            )),
+            _ => None,
+        }
+    }
+
+    /// The Y axis the item is drawn against.
+    fn y_axis(&self) -> YAxis {
+        match (&self.invisible, &self.bounds_points, &self.curve_data) {
+            (Some(invisible), _, _) => invisible.y_axis(),
+            (None, None, Some(curve)) => curve.y_axis,
+            _ => YAxis::Left,
+        }
+    }
+}
+
+mod bounded_source {
+    use std::cell::OnceCell;
+
+    use super::{ItemBounds, ItemSource, item_bounds};
+
+    /// An [`ItemSource`] with the bounds computed from it, per pair of log
+    /// scales and on first read (silx `_boundsCache`). [`Self::edit`] is the
+    /// only mutable access, so bounds cannot outlive the source they are of.
+    #[derive(Clone, Debug, Default)]
+    pub(super) struct BoundedSource {
+        source: ItemSource,
+        bounds: [OnceCell<Option<ItemBounds>>; 4],
+    }
+
+    impl BoundedSource {
+        pub(super) fn edit(&mut self) -> &mut ItemSource {
+            self.bounds = Default::default();
+            &mut self.source
+        }
+
+        pub(super) fn bounds(&self, x_log: bool, y_log: bool) -> Option<ItemBounds> {
+            *self.bounds[usize::from(x_log) | usize::from(y_log) << 1]
+                .get_or_init(|| item_bounds(&self.source.geometry()?, x_log, y_log))
+        }
+    }
+
+    impl std::ops::Deref for BoundedSource {
+        type Target = ItemSource;
+
+        fn deref(&self) -> &ItemSource {
+            &self.source
+        }
+    }
 }
 
 /// `((width, height), row-major (re, im))`.
@@ -3743,56 +3508,19 @@ enum InvisibleBounds {
 }
 
 impl InvisibleBounds {
-    /// silx `_getBounds`: on a log axis a range wholly `<= 0` contributes
-    /// nothing and a non-positive lower bound snaps to the upper one.
-    fn log_clamp(min: f64, max: f64, log: bool) -> Option<(f64, f64)> {
-        if !log {
-            return Some((min, max));
+    fn geometry(&self) -> ItemGeometry<'static> {
+        match *self {
+            Self::XExtent { min, max } => ItemGeometry::XExtent { min, max },
+            Self::YExtent { min, max, .. } => ItemGeometry::YExtent { min, max },
+            Self::Rect { x, y, .. } => ItemGeometry::Rect { x, y },
         }
-        if max <= 0.0 {
-            return None;
-        }
-        Some((if min <= 0.0 { max } else { min }, max))
     }
 
-    fn data_bounds(&self, x_log: bool, y_log: bool) -> DataBounds {
-        let mut out = DataBounds::default();
-        let put_y = |out: &mut DataBounds, lo: f64, hi: f64, axis: YAxis| {
-            if let Some(b) = Bounds1D::new(lo, hi) {
-                // Reuse the per-axis slot routing of `DataBounds::include`
-                // with a throwaway x so only the y slot is kept.
-                let mut tmp = DataBounds::default();
-                tmp.include(b, b, axis);
-                tmp.x = None;
-                out.include_bounds(&tmp);
-            }
-        };
+    fn y_axis(&self) -> YAxis {
         match *self {
-            Self::XExtent { min, max } => {
-                if let Some((lo, hi)) = Self::log_clamp(min, max, x_log)
-                    && let Some(b) = Bounds1D::new(lo, hi)
-                {
-                    out.x = Some(b);
-                }
-            }
-            Self::YExtent { min, max, axis } => {
-                if let Some((lo, hi)) = Self::log_clamp(min, max, y_log) {
-                    put_y(&mut out, lo, hi, axis);
-                }
-            }
-            Self::Rect { x, y, axis } => {
-                if let (Some((x0, x1)), Some((y0, y1))) = (
-                    Self::log_clamp(x.0, x.1, x_log),
-                    Self::log_clamp(y.0, y.1, y_log),
-                ) {
-                    if let Some(b) = Bounds1D::new(x0, x1) {
-                        out.x = Some(b);
-                    }
-                    put_y(&mut out, y0, y1, axis);
-                }
-            }
+            Self::XExtent { .. } => YAxis::Left,
+            Self::YExtent { axis, .. } | Self::Rect { axis, .. } => axis,
         }
-        out
     }
 }
 
@@ -3969,7 +3697,6 @@ pub struct PlotWidget {
     item_records: Vec<ItemRecord>,
     /// Last value handed out as an [`ItemRecord::data_revision`].
     data_revisions: u64,
-    data_bounds: DataBounds,
     default_colormap: Colormap,
     auto_reset_zoom: bool,
     /// Owns the creation actions `show_roi_manager` draws (and their single-shot
@@ -4141,7 +3868,6 @@ impl PlotWidget {
             backend,
             item_records: Vec::new(),
             data_revisions: 0,
-            data_bounds: DataBounds::default(),
             // silx's plot default colormap is autoscale linear gray, vmin and
             // vmax None (PlotWidget.setDefaultColormap(None), PlotWidget.py:3103-3128;
             // silx.config.DEFAULT_COLORMAP_NAME = "gray", _config.py:58).
@@ -4470,6 +4196,7 @@ impl PlotWidget {
             .and_then(|handle| self.item_record(handle))
             .map(|record| {
                 let y_axis = record
+                    .source
                     .curve_data
                     .as_ref()
                     .map(|data| data.y_axis)
@@ -4761,28 +4488,28 @@ impl PlotWidget {
         }
     }
 
-    /// Data bounds `(xmin, xmax, ymin, ymax)` of an item (silx `Item.getBounds`);
-    /// `None` for an unknown handle or an item with no data extent.
+    /// Data bounds `(xmin, xmax, ymin, ymax)` of an item under the current
+    /// axis scales (silx `Item.getBounds`); a NaN end is one the item does not
+    /// set. `None` for an unknown handle or an item with no data extent.
     pub fn item_bounds(&self, handle: ItemHandle) -> Option<(f64, f64, f64, f64)> {
-        self.item_bounds_with_axis(handle).map(|(b, _)| b)
+        let (b, _) = self.current_bounds(self.item_record(handle)?)?;
+        Some((b.x.0, b.x.1, b.y.0, b.y.1))
     }
 
-    fn item_bounds_with_axis(&self, handle: ItemHandle) -> Option<((f64, f64, f64, f64), YAxis)> {
-        let b = &self.item_record(handle)?.bounds;
-        let x = b.x?;
-        let (y, axis) = if let Some(y) = b.y_left {
-            (y, YAxis::Left)
-        } else if let Some(y) = b.y_right {
-            (y, YAxis::Right)
-        } else {
-            let (n, y) = b
-                .extra
-                .iter()
-                .enumerate()
-                .find_map(|(n, y)| y.map(|y| (n, y)))?;
-            (y, YAxis::Extra(n))
-        };
-        Some(((x.min, x.max, y.min, y.max), axis))
+    /// Whether the Y axis `axis` is logarithmic, `y_log` standing for the
+    /// left and right ones.
+    fn y_axis_log(&self, axis: YAxis, y_log: bool) -> bool {
+        match axis {
+            YAxis::Left | YAxis::Right => y_log,
+            YAxis::Extra(n) => self.is_extra_y_log(n),
+        }
+    }
+
+    fn current_bounds(&self, record: &ItemRecord) -> Option<(ItemBounds, YAxis)> {
+        let axis = record.source.y_axis();
+        let y_log = self.y_axis_log(axis, self.is_y_logarithmic());
+        let bounds = record.source.bounds(self.is_x_logarithmic(), y_log)?;
+        Some((bounds, axis))
     }
 
     /// The part of an item's bounds inside the current axis limits (silx
@@ -4792,7 +4519,8 @@ impl PlotWidget {
         if !self.is_item_visible(handle) {
             return None;
         }
-        let ((bx0, bx1, by0, by1), axis) = self.item_bounds_with_axis(handle)?;
+        let (b, axis) = self.current_bounds(self.item_record(handle)?)?;
+        let ((bx0, bx1), (by0, by1)) = (b.x, b.y);
         let (lx0, lx1) = self.x_limits();
         let (ly0, ly1) = self.y_limits(axis)?;
         let clip = |v: f64, lo: f64, hi: f64| v.clamp(lo.min(hi), lo.max(hi));
@@ -4843,7 +4571,7 @@ impl PlotWidget {
         let state = self.item_record(handle).and_then(|r| r.complex.clone())?;
         let attrs = self
             .item_record(handle)
-            .and_then(|r| r.rgba.as_ref().map(|s| s.attrs.clone()))
+            .and_then(|r| r.source.rgba.as_ref().map(|s| s.attrs.clone()))
             .or_else(|| {
                 self.retained_data(handle)
                     .and_then(RetainedItemData::image_display_attrs)
@@ -5057,7 +4785,7 @@ impl PlotWidget {
             Some(RetainedItemData::Image { origin, .. }) => Some(*origin),
             _ => self
                 .item_record(handle)
-                .and_then(|r| r.rgba.as_ref())
+                .and_then(|r| r.source.rgba.as_ref())
                 .map(|r| r.attrs.origin),
         }
     }
@@ -5065,7 +4793,7 @@ impl PlotWidget {
     /// Move the image at `handle` by `(dx, dy)` data units, keeping every other
     /// attribute. `false` when no image with retained data.
     fn translate_image(&mut self, handle: ItemHandle, dx: f64, dy: f64) -> bool {
-        if let Some(mut rgba) = self.item_record(handle).and_then(|r| r.rgba.clone()) {
+        if let Some(mut rgba) = self.item_record(handle).and_then(|r| r.source.rgba.clone()) {
             rgba.attrs.origin = (rgba.attrs.origin.0 + dx, rgba.attrs.origin.1 + dy);
             let mut spec = ImageSpec::rgba(rgba.width, rgba.height, &rgba.data);
             spec.alpha_channel = rgba.alpha_channel;
@@ -5409,35 +5137,24 @@ impl PlotWidget {
         }
     }
 
-    /// Registers the item and refreshes the data bounds. It does not refit the
-    /// view: the caller attaches the item's retained data first (the reset reads
-    /// it) and then calls [`Self::apply_auto_limits`].
-    fn record_item(
-        &mut self,
-        handle: ItemHandle,
-        kind: PlotItemKind,
-        bounds: DataBounds,
-        stats: Option<ItemStats>,
-    ) {
+    /// Registers the item. It does not refit the view: the caller writes what
+    /// the item's bounds come from ([`Self::edit_item_source`]) and then calls
+    /// [`Self::apply_auto_limits`].
+    fn record_item(&mut self, handle: ItemHandle, kind: PlotItemKind, stats: Option<ItemStats>) {
         let legend = self.default_legend(kind);
         self.item_records.push(ItemRecord {
-            log_ranges: Default::default(),
             handle,
             kind,
-            bounds,
+            source: Default::default(),
             legend,
             x_label: None,
             y_label: None,
             stats,
             scatter_colormap: None,
             scatter_user_colormap: None,
-            data: None,
             data_revision: 0,
-            rgba: None,
-            curve_data: None,
             hidden_symbol: None,
             hidden_line_style: None,
-            invisible: None,
             selectable: kind.default_selectable(),
             draggable: false,
             info: None,
@@ -5447,14 +5164,12 @@ impl PlotWidget {
         });
         self.events.push(PlotEvent::ItemAdded { handle, kind });
         self.auto_activate(handle, kind);
-        self.recompute_data_bounds();
     }
 
     fn update_item_record(
         &mut self,
         handle: ItemHandle,
         kind: PlotItemKind,
-        bounds: DataBounds,
         stats: Option<ItemStats>,
     ) {
         if let Some(record) = self
@@ -5463,8 +5178,8 @@ impl PlotWidget {
             .find(|record| record.handle == handle)
         {
             record.kind = kind;
-            record.bounds = bounds;
-            record.log_ranges.take();
+            // Points standing in for the old drawing do not outlive it.
+            record.source.edit().bounds_points = None;
             record.stats = stats;
             // `data` is set by the typed entry points after this call; an
             // untyped update (e.g. via update_item_record from a path with no
@@ -5473,23 +5188,18 @@ impl PlotWidget {
         } else {
             let legend = self.default_legend(kind);
             self.item_records.push(ItemRecord {
-                log_ranges: Default::default(),
                 handle,
                 kind,
-                bounds,
+                source: Default::default(),
                 legend,
                 x_label: None,
                 y_label: None,
                 stats,
                 scatter_colormap: None,
                 scatter_user_colormap: None,
-                data: None,
                 data_revision: 0,
-                rgba: None,
-                curve_data: None,
                 hidden_symbol: None,
                 hidden_line_style: None,
-                invisible: None,
                 selectable: kind.default_selectable(),
                 draggable: false,
                 info: None,
@@ -5502,48 +5212,42 @@ impl PlotWidget {
         self.recompute_data_bounds();
     }
 
-    fn recompute_data_bounds(&mut self) {
-        let mut bounds = DataBounds::default();
-        let mut logs = LogRanges::default();
-        let y_log = self.is_y_logarithmic();
-        let x_log = self.is_x_logarithmic();
+    /// The data range of the visible items (a hidden one is ignored, silx
+    /// `_computeDataRange`), `x_log` and `y_log` telling the scales of the X
+    /// axis and of the left and right Y axes.
+    fn data_extents(&self, x_log: bool, y_log: bool) -> DataExtents {
+        let mut extents = DataExtents::default();
         for record in &self.item_records {
-            // A hidden item's bounds are ignored (silx `_computeDataRange`).
             if !self.backend.is_item_visible(record.handle) {
                 continue;
             }
-            logs.include(
-                *record
-                    .log_ranges
-                    .get_or_init(|| LogRanges::of_record(record)),
-            );
-            if let Some(invisible) = &record.invisible {
-                bounds.include_bounds(&invisible.data_bounds(x_log, y_log));
-                continue;
-            }
-            // silx Histogram._getBounds (items/histogram.py:239-246): a linear
-            // y axis includes 0; a log y axis keeps the positive values only.
-            if record.kind == PlotItemKind::Histogram && !y_log {
-                bounds.include_bounds(&record.bounds.with_y_zero());
-            } else {
-                bounds.include_bounds(&record.bounds);
+            let axis = record.source.y_axis();
+            let y_log = self.y_axis_log(axis, y_log);
+            if let Some(bounds) = record.source.bounds(x_log, y_log) {
+                extents.include(bounds, axis);
             }
         }
-        self.data_bounds = bounds;
-        // Keep the model's data-range cache live (silx invalidates `_dataRange`
-        // on `_notifyContentChanged` and recomputes it in `_updateDataRange`).
-        // This is the single funnel for every content change, so pushing the raw
-        // per-axis bounds here makes `Plot::data_range()` reflect the data on all
-        // paths instead of reading as all-`None`. The refit
-        // (`apply_limits_from_data_bounds`) keeps using the non-degenerate-padded
-        // range; only the cache content changes here.
-        self.backend
-            .plot_mut()
-            .set_data_range(raw_data_range_from_bounds(&self.data_bounds));
-        let range = |x, y| DataRange { x, y, y2: None };
-        self.backend
-            .plot_mut()
-            .set_log_data_range(range(logs.x, logs.y), range(logs.both_x, logs.both_y));
+        extents
+    }
+
+    /// Give the model the data range under each pair of log scales, so that
+    /// `Plot::data_range` follows a scale switch made on the model itself.
+    fn recompute_data_bounds(&mut self) {
+        let ranges = [(false, false), (true, false), (false, true), (true, true)]
+            .map(|(x_log, y_log)| self.data_extents(x_log, y_log).range());
+        self.backend.plot_mut().set_scaled_data_ranges(ranges);
+    }
+
+    /// The one write path for what an item's bounds come from. `None` for an
+    /// unknown handle.
+    fn edit_item_source<R>(
+        &mut self,
+        handle: ItemHandle,
+        edit: impl FnOnce(&mut ItemSource) -> R,
+    ) -> Option<R> {
+        let result = edit(self.item_record_mut(handle)?.source.edit());
+        self.recompute_data_bounds();
+        Some(result)
     }
 
     /// silx removes an item between `sigItemAboutToBeRemoved` and
@@ -5634,11 +5338,9 @@ impl PlotWidget {
         self.data_revisions += 1;
         let revision = self.data_revisions;
         if let Some(record) = self.item_record_mut(handle) {
-            record.data = data;
-            record.log_ranges.take();
             record.data_revision = revision;
         }
-        self.recompute_data_bounds();
+        self.edit_item_source(handle, |source| source.data = data);
     }
 
     /// A number that changes every time the item's retained data is written,
@@ -5651,16 +5353,14 @@ impl PlotWidget {
     /// The retained raw data for an item, if any.
     fn retained_data(&self, handle: ItemHandle) -> Option<&RetainedItemData> {
         self.item_record(handle)
-            .and_then(|record| record.data.as_ref())
+            .and_then(|record| record.source.data.as_ref())
     }
 
     /// Attach (or clear) the retained full [`CurveData`] for a curve-like item.
     /// Called by the curve spec entry points so the curve-style cycle action can
     /// clone it, change the line style, and re-apply the full curve.
     fn set_record_curve_data(&mut self, handle: ItemHandle, curve_data: Option<CurveData>) {
-        if let Some(record) = self.item_record_mut(handle) {
-            record.curve_data = curve_data;
-        }
+        self.edit_item_source(handle, |source| source.curve_data = curve_data);
         // The backend holds the base style until the highlight is laid over
         // it: an item activated before its data was retained (`addCurve` in
         // legacy mode) or just updated is highlighted from here.
@@ -5672,7 +5372,7 @@ impl PlotWidget {
     /// The retained full [`CurveData`] for a curve-like item, if any.
     fn record_curve_data(&self, handle: ItemHandle) -> Option<&CurveData> {
         self.item_record(handle)
-            .and_then(|record| record.curve_data.as_ref())
+            .and_then(|record| record.source.curve_data.as_ref())
     }
 
     /// Whether `handle` is the curve that should currently render with the
@@ -5693,7 +5393,7 @@ impl PlotWidget {
     /// render style of `handle` as
     /// `current_curve_style(retained_base, active_curve_style, is_highlighted)`.
     ///
-    /// INVARIANT: the retained `record.curve_data` is ALWAYS the BASE style
+    /// INVARIANT: the retained `record.source.curve_data` is ALWAYS the BASE style
     /// (never the resolved highlight) — the single source of truth. The
     /// highlight is a render-time overlay only, so this never calls
     /// `set_record_curve_data`. Returns early when `handle` has no retained
@@ -5965,7 +5665,6 @@ impl PlotWidget {
         kind: PlotItemKind,
         retained: Option<RetainedItemData>,
     ) -> ItemHandle {
-        let bounds = curve_spec_bounds(&spec);
         let stats = Some(curve_spec_stats(&spec));
         let data = retained.unwrap_or_else(|| curve_spec_retained_data(&spec));
         let curve_data = curve_data_from_spec_hl(&spec);
@@ -5976,7 +5675,7 @@ impl PlotWidget {
         let y_label = spec.y_label.map(ToOwned::to_owned);
         let alpha = spec.alpha.clamp(0.0, 1.0);
         let handle = self.backend.add_curve(spec);
-        self.record_item(handle, kind, bounds, stats);
+        self.record_item(handle, kind, stats);
         self.set_retained_data(handle, Some(data));
         self.set_record_curve_data(handle, Some(curve_data));
         if let Some(record) = self.item_record_mut(handle) {
@@ -5990,7 +5689,6 @@ impl PlotWidget {
 
     /// Replace an existing curve by handle.
     pub fn update_curve_spec(&mut self, handle: ItemHandle, spec: CurveSpec<'_>) -> bool {
-        let bounds = curve_spec_bounds(&spec);
         let stats = Some(curve_spec_stats(&spec));
         let kind = self
             .item_kind(handle)
@@ -6010,7 +5708,7 @@ impl PlotWidget {
         );
         if self.backend.update_curve(handle, spec) {
             self.emit_item_changes(handle, changes);
-            self.update_item_record(handle, kind, bounds, stats);
+            self.update_item_record(handle, kind, stats);
             if moved {
                 self.set_retained_data(handle, Some(data));
             }
@@ -6353,16 +6051,13 @@ impl PlotWidget {
     }
 
     fn add_image_spec_as_kind(&mut self, spec: ImageSpec<'_>, kind: PlotItemKind) -> ItemHandle {
-        let bounds = image_spec_bounds(&spec);
         let stats = Some(image_spec_stats(&spec));
         let data = image_spec_retained_data(&spec);
         let rgba = RgbaImageState::from_spec(&spec);
         let handle = self.backend.add_image(spec);
-        self.record_item(handle, kind, bounds, stats);
+        self.record_item(handle, kind, stats);
         self.set_retained_data(handle, data);
-        if let Some(record) = self.item_record_mut(handle) {
-            record.rgba = rgba;
-        }
+        self.edit_item_source(handle, |source| source.rgba = rgba);
         self.apply_auto_limits();
         handle
     }
@@ -6391,7 +6086,6 @@ impl PlotWidget {
         handle: ItemHandle,
         spec: ImageSpec<'_>,
     ) -> Option<Vec<ItemChangedType>> {
-        let bounds = image_spec_bounds(&spec);
         let stats = Some(image_spec_stats(&spec));
         let kind = self
             .item_kind(handle)
@@ -6401,18 +6095,17 @@ impl PlotWidget {
         let rgba = RgbaImageState::from_spec(&spec);
         let changes = image_changes(
             self.retained_data(handle),
-            self.item_record(handle).and_then(|r| r.rgba.as_ref()),
+            self.item_record(handle)
+                .and_then(|r| r.source.rgba.as_ref()),
             data.as_ref(),
             rgba.as_ref(),
         );
         if !self.backend.update_image(handle, spec) {
             return None;
         }
-        self.update_item_record(handle, kind, bounds, stats);
+        self.update_item_record(handle, kind, stats);
         self.set_retained_data(handle, data);
-        if let Some(record) = self.item_record_mut(handle) {
-            record.rgba = rgba;
-        }
+        self.edit_item_source(handle, |source| source.rgba = rgba);
         self.apply_auto_limits();
         Some(changes)
     }
@@ -6540,9 +6233,10 @@ impl PlotWidget {
 
     /// Add a triangle mesh.
     pub fn add_triangles(&mut self, spec: TriangleSpec<'_>) -> ItemHandle {
-        let bounds = xy_bounds(spec.x, spec.y, YAxis::Left);
+        let points = (spec.x.into(), spec.y.into());
         let handle = self.backend.add_triangles(spec);
-        self.record_item(handle, PlotItemKind::Triangles, bounds, None);
+        self.record_item(handle, PlotItemKind::Triangles, None);
+        self.edit_item_source(handle, |source| source.bounds_points = Some(points));
         self.apply_auto_limits();
         handle
     }
@@ -6565,9 +6259,8 @@ impl PlotWidget {
 
     /// Add a shape overlay.
     pub fn add_shape(&mut self, spec: ShapeSpec<'_>) -> ItemHandle {
-        let bounds = xy_bounds(spec.x, spec.y, YAxis::Left);
         let handle = self.backend.add_shape(spec);
-        self.record_item(handle, PlotItemKind::Shape, bounds, None);
+        self.record_item(handle, PlotItemKind::Shape, None);
         self.apply_auto_limits();
         handle
     }
@@ -6671,11 +6364,8 @@ impl PlotWidget {
             line_width: 1.0,
             gap_color: None,
         });
-        self.record_item(handle, kind, DataBounds::default(), None);
-        if let Some(record) = self.item_record_mut(handle) {
-            record.invisible = Some(invisible);
-        }
-        self.recompute_data_bounds();
+        self.record_item(handle, kind, None);
+        self.edit_item_source(handle, |source| source.invisible = Some(invisible));
         self.apply_auto_limits();
         handle
     }
@@ -6689,20 +6379,20 @@ impl PlotWidget {
         max: f64,
     ) -> Result<bool, PlotDataError> {
         check_extent(min, max)?;
-        let Some(record) = self.item_record_mut(handle) else {
-            return Ok(false);
-        };
-        match &mut record.invisible {
+        let set = self.edit_item_source(handle, |source| match &mut source.invisible {
             Some(InvisibleBounds::XExtent { min: lo, max: hi })
             | Some(InvisibleBounds::YExtent {
                 min: lo, max: hi, ..
             }) => {
                 *lo = min;
                 *hi = max;
+                true
             }
-            _ => return Ok(false),
+            _ => false,
+        });
+        if set != Some(true) {
+            return Ok(false);
         }
-        self.recompute_data_bounds();
         self.apply_auto_limits();
         Ok(true)
     }
@@ -6719,17 +6409,17 @@ impl PlotWidget {
     ) -> Result<bool, PlotDataError> {
         check_extent(xmin, xmax)?;
         check_extent(ymin, ymax)?;
-        let Some(record) = self.item_record_mut(handle) else {
-            return Ok(false);
-        };
-        match &mut record.invisible {
+        let set = self.edit_item_source(handle, |source| match &mut source.invisible {
             Some(InvisibleBounds::Rect { x, y, .. }) => {
                 *x = (xmin, xmax);
                 *y = (ymin, ymax);
+                true
             }
-            _ => return Ok(false),
+            _ => false,
+        });
+        if set != Some(true) {
+            return Ok(false);
         }
-        self.recompute_data_bounds();
         self.apply_auto_limits();
         Ok(true)
     }
@@ -6737,7 +6427,7 @@ impl PlotWidget {
     /// Add a point or line marker.
     pub fn add_marker(&mut self, spec: MarkerSpec<'_>) -> ItemHandle {
         let handle = self.backend.add_marker(spec);
-        self.record_item(handle, PlotItemKind::Marker, DataBounds::default(), None);
+        self.record_item(handle, PlotItemKind::Marker, None);
         self.apply_auto_limits();
         handle
     }
@@ -7144,18 +6834,14 @@ impl PlotWidget {
         true
     }
 
-    /// Replace an item's contribution to the data bounds with the bounds of
-    /// the points `(x, y)` on the left axes, then refit as after any content
+    /// Replace an item's contribution to the data bounds with that of the
+    /// points `(x, y)` on the left axes, then refit as after any content
     /// change. For items whose drawn extent is wider than the data they stand
     /// for (silx `PointsBase._getBounds`: a scatter's grid cells and triangles
     /// do not widen reset-zoom).
     pub(crate) fn set_item_bounds_from_points(&mut self, handle: ItemHandle, x: &[f64], y: &[f64]) {
-        let Some(record) = self.item_record_mut(handle) else {
-            return;
-        };
-        record.bounds = xy_bounds(x, y, YAxis::Left);
-        record.log_ranges.take();
-        self.recompute_data_bounds();
+        let points = (x.into(), y.into());
+        self.edit_item_source(handle, |source| source.bounds_points = Some(points));
         self.apply_auto_limits();
     }
 
@@ -7441,10 +7127,7 @@ impl PlotWidget {
         if !self.update_curve_data(handle, &data) {
             return false;
         }
-        // Moving a curve between the Left and Right axes changes which axis its
-        // data feeds, so the left-Y / right-Y data bounds must be re-evaluated
-        // (same auto-limit path `remove` uses).
-        self.recompute_data_bounds();
+        // The curve now feeds the other Y axis.
         self.apply_auto_limits();
         true
     }
@@ -7569,7 +7252,7 @@ impl PlotWidget {
     fn symbol_bearing_handles(&self) -> Vec<ItemHandle> {
         self.item_records
             .iter()
-            .filter(|record| record.curve_data.is_some())
+            .filter(|record| record.source.curve_data.is_some())
             .map(|record| record.handle)
             .collect()
     }
@@ -7666,7 +7349,7 @@ impl PlotWidget {
             self.recompute_data_bounds();
             if self
                 .item_record(handle)
-                .is_some_and(|record| record.invisible.is_some())
+                .is_some_and(|record| record.source.invisible.is_some())
             {
                 self.apply_auto_limits();
             }
@@ -7725,7 +7408,7 @@ impl PlotWidget {
             .iter()
             .filter(|record| record.kind == PlotItemKind::Curve)
             .filter_map(|record| {
-                let data = record.curve_data.as_ref()?;
+                let data = record.source.curve_data.as_ref()?;
                 Some(crate::widget::legend_selector::LegendRow {
                     legend: record.legend.clone(),
                     color: curve_legend_icon_color(data),
@@ -7854,7 +7537,7 @@ impl PlotWidget {
             .iter()
             .filter(|record| record.kind == PlotItemKind::Curve)
             .filter_map(|record| {
-                let data = record.curve_data.as_ref()?;
+                let data = record.source.curve_data.as_ref()?;
                 Some((
                     record.handle,
                     crate::widget::curve_legends_widget::CurveLegendEntry {
@@ -7986,6 +7669,7 @@ impl PlotWidget {
             .filter_map(|record| {
                 let visible = active_only || self.backend.is_item_visible(record.handle);
                 record
+                    .source
                     .data
                     .as_ref()
                     .map(|data| (record.legend.clone(), data, visible))
@@ -8056,7 +7740,7 @@ impl PlotWidget {
         };
         widget.retain_pairs(|pair| {
             self.item_record(pair.item)
-                .is_some_and(|r| r.data.is_some())
+                .is_some_and(|r| r.source.data.is_some())
                 && find_roi(&pair.roi).is_some()
         });
         let snapshot = rois
@@ -8098,7 +7782,7 @@ impl PlotWidget {
                     record.kind,
                     roi_stats_label(index, managed),
                     &managed.roi,
-                    record.data.as_ref()?,
+                    record.source.data.as_ref()?,
                 ))
             })
             .collect();
@@ -9379,13 +9063,13 @@ impl PlotWidget {
     /// Enable or disable a log10 scale on extra axis `index` (its range must be
     /// strictly positive when on). Returns `false` for an unknown index.
     pub fn set_extra_y_log(&mut self, index: usize, on: bool) -> bool {
-        match self.backend.plot_mut().extra_axis_mut(index) {
-            Some(ax) => {
-                ax.scale = if on { Scale::Log10 } else { Scale::Linear };
-                true
-            }
-            None => false,
-        }
+        let Some(ax) = self.backend.plot_mut().extra_axis_mut(index) else {
+            return false;
+        };
+        ax.scale = if on { Scale::Log10 } else { Scale::Linear };
+        // The X range depends on which points the axis can show.
+        self.recompute_data_bounds();
+        true
     }
 
     /// Return `true` if extra axis `index` is logarithmic (`false` for an unknown
@@ -9427,8 +9111,6 @@ impl PlotWidget {
         }
         let before = self.limits_snapshot();
         self.backend.set_x_scale(scale);
-        // Invisible extents clamp against the scale (silx `_getBounds`).
-        self.recompute_data_bounds();
         self.push_limits_changed_if(before);
     }
 
@@ -9474,8 +9156,6 @@ impl PlotWidget {
         }
         let before = self.limits_snapshot();
         self.backend.set_y_scale(scale);
-        // Histogram bounds depend on the y scale (see `recompute_data_bounds`).
-        self.recompute_data_bounds();
         self.push_limits_changed_if(before);
     }
 
@@ -9829,7 +9509,7 @@ impl PlotWidget {
         let info = self.active.image.and_then(|handle| {
             let record = self.item_record(handle)?;
             let visible = self.is_item_visible(handle);
-            match (&record.data, &record.rgba) {
+            match (&record.source.data, &record.source.rgba) {
                 (Some(RetainedItemData::Image { width, height, .. }), _) => Some(MaskImageInfo {
                     visible,
                     width: *width,
@@ -10141,7 +9821,7 @@ impl PlotWidget {
         let Some(record) = self.item_record_mut(handle) else {
             return false;
         };
-        if record.curve_data.is_none() {
+        if record.source.curve_data.is_none() {
             return false;
         }
         if record.alpha == alpha {
@@ -10171,9 +9851,10 @@ impl PlotWidget {
     /// over: those of its RGBA state, else of its retained scalar data.
     fn image_display_attrs(&self, handle: ItemHandle) -> Option<ImageDisplayAttrs> {
         let record = self.item_record(handle)?;
-        match &record.rgba {
+        match &record.source.rgba {
             Some(rgba) => Some(rgba.attrs.clone()),
             None => record
+                .source
                 .data
                 .as_ref()
                 .and_then(RetainedItemData::image_display_attrs),
@@ -10198,7 +9879,7 @@ impl PlotWidget {
         // Override only the opacity; every other display attribute is carried
         // over unchanged (silx setAlpha leaves interpolation/aggregation intact).
         attrs.alpha = alpha.clamp(0.0, 1.0);
-        if let Some(rgba) = self.item_record(handle).and_then(|r| r.rgba.clone()) {
+        if let Some(rgba) = self.item_record(handle).and_then(|r| r.source.rgba.clone()) {
             let mut spec = ImageSpec::rgba(rgba.width, rgba.height, &rgba.data);
             spec.alpha_channel = rgba.alpha_channel;
             attrs.apply(&mut spec);
@@ -10275,7 +9956,7 @@ impl PlotWidget {
         let handle = self.active.image?;
         let colour = self
             .item_record(handle)
-            .is_some_and(|r| r.complex.is_none() && r.rgba.is_some());
+            .is_some_and(|r| r.complex.is_none() && r.source.rgba.is_some());
         (colour
             || matches!(
                 self.retained_data(handle),
@@ -10521,6 +10202,7 @@ impl PlotWidget {
                 kind: snap_item_kind(record.kind),
                 visible: self.is_item_visible(record.handle),
                 has_symbol: record
+                    .source
                     .curve_data
                     .as_ref()
                     .and_then(|curve| curve.symbol)
@@ -10549,11 +10231,11 @@ impl PlotWidget {
         for &index in &candidates {
             let record = &self.item_records[index];
             // Every snap-kind item is curve-backed.
-            let Some(curve) = record.curve_data.as_ref() else {
+            let Some(curve) = record.source.curve_data.as_ref() else {
                 continue;
             };
             let axis = curve.y_axis;
-            match &record.data {
+            match &record.source.data {
                 Some(RetainedItemData::Histogram { .. }) => {
                     if let Some(PickResult::CurvePoints { indices, x, y }) =
                         self.pick_item(cursor_px, record.handle)
@@ -11016,13 +10698,13 @@ impl PlotWidget {
     /// a filled one picks the bar under `p`, an unfilled one the bins of the
     /// step line's picked vertices.
     pub fn pick_item(&self, p: egui::Pos2, item: ItemHandle) -> Option<PickResult> {
-        let histogram = self.item_records.iter().find_map(|r| match &r.data {
+        let histogram = self.item_records.iter().find_map(|r| match &r.source.data {
             Some(RetainedItemData::Histogram {
                 edges,
                 counts,
                 centers,
                 ..
-            }) if r.handle == item => Some((r.curve_data.as_ref()?, edges, counts, centers)),
+            }) if r.handle == item => Some((r.source.curve_data.as_ref()?, edges, counts, centers)),
             _ => None,
         });
         let Some((curve, edges, counts, centers)) = histogram else {
@@ -11155,7 +10837,10 @@ impl PlotWidget {
     /// The pixels the active image shows, as tightly packed RGBA8 with its
     /// `(width, height)`: the colormapped scalar data, or the RGBA data.
     fn displayed_image_rgba(&self, handle: ItemHandle) -> Option<(Vec<u8>, u32, u32)> {
-        if let Some(rgba) = self.item_record(handle).and_then(|r| r.rgba.as_ref()) {
+        if let Some(rgba) = self
+            .item_record(handle)
+            .and_then(|r| r.source.rgba.as_ref())
+        {
             let bytes = rgba.data.iter().flatten().copied().collect();
             return Some((bytes, rgba.width, rgba.height));
         }
@@ -11183,7 +10868,9 @@ impl PlotWidget {
         let Some(handle) = self.active_image() else {
             return Ok(false);
         };
-        let rgba = self.item_record(handle).and_then(|r| r.rgba.as_ref());
+        let rgba = self
+            .item_record(handle)
+            .and_then(|r| r.source.rgba.as_ref());
         let scalar: Vec<f32>;
         let bytes: Vec<u8>;
         let shape: Vec<usize>;
@@ -11271,7 +10958,7 @@ impl PlotWidget {
         self.active_curve().or_else(|| {
             self.item_records
                 .iter()
-                .find(|r| r.kind == PlotItemKind::Curve && r.data.is_some())
+                .find(|r| r.kind == PlotItemKind::Curve && r.source.data.is_some())
                 .map(|r| r.handle)
         })
     }
@@ -11290,7 +10977,7 @@ impl PlotWidget {
         };
         let record = self.item_record(handle);
         let (xlabel, ylabel) = self.save_axes_labels(record);
-        let curve_data = record.and_then(|r| r.curve_data.as_ref());
+        let curve_data = record.and_then(|r| r.source.curve_data.as_ref());
         let yerr = curve_data
             .and_then(|c| c.y_error.as_ref())
             .map(|e| nx_error_values(e, y.len()));
@@ -11341,7 +11028,7 @@ impl PlotWidget {
             return Ok(false);
         };
         let (xlabel, ylabel) = self.save_axes_labels(Some(record));
-        let curve_data = record.curve_data.as_ref();
+        let curve_data = record.source.curve_data.as_ref();
         // silx broadcasts a scalar error into a float32 array here.
         let scatter_errors = |e: &crate::core::items::ErrorBars| match e {
             crate::core::items::ErrorBars::Symmetric(v) => {
@@ -11392,7 +11079,7 @@ impl PlotWidget {
         // displayed label (actions/io.py:248-252).
         let record = self.item_record(handle);
         let (xlabel, ylabel) = self.save_axes_labels(record);
-        let curve_data = record.and_then(|r| r.curve_data.as_ref());
+        let curve_data = record.and_then(|r| r.source.curve_data.as_ref());
         Some(crate::widget::actions::io::encode_curve(
             format,
             x,
@@ -11488,7 +11175,7 @@ impl PlotWidget {
             .iter()
             .zip(&labels)
             .map(|((r, x, y), (xlabel, ylabel))| {
-                let data = r.curve_data.as_ref();
+                let data = r.source.curve_data.as_ref();
                 SpecCurve {
                     x,
                     y,
@@ -11809,42 +11496,9 @@ impl PlotWidget {
         // home. The explicit reset verbs (`reset_zoom_to_data`, the context
         // menu, the toolbar) skip this guard so an itemless Reset Zoom gets
         // the silx `_forceResetZoom` defaults.
-        if self.auto_reset_zoom && !self.data_bounds_empty() {
+        if self.auto_reset_zoom && !self.data_extents(false, false).is_empty() {
             self.apply_limits_from_data_bounds();
         }
-    }
-
-    /// The data range silx would report after a log toggle: the per-record
-    /// log-aware contributions ([`record_log_range`], using the CURRENT axis
-    /// scales) merged across items. `want_x` selects `ranges.x`; otherwise
-    /// the left-Y `ranges.y`. `None` when no item survives the log filter.
-    fn positive_data_range(&self, want_x: bool) -> Option<(f64, f64)> {
-        let x_log = self.backend.plot().x_scale() == Scale::Log10;
-        let y_log = self.backend.plot().y_scale() == Scale::Log10;
-        let mut merged: Option<(f64, f64)> = None;
-        for record in &self.item_records {
-            if !self.backend.is_item_visible(record.handle) {
-                continue;
-            }
-            let range = match &record.invisible {
-                // Invisible bounds items carry their own log-aware bounds and
-                // count only while visible.
-                Some(invisible) => self
-                    .backend
-                    .is_item_visible(record.handle)
-                    .then(|| invisible.data_bounds(x_log, y_log))
-                    .and_then(|b| if want_x { b.x } else { b.y_left })
-                    .map(|b| (b.min, b.max)),
-                None => record_log_range(record, x_log, y_log, want_x),
-            };
-            if let Some((lo, hi)) = range {
-                merged = Some(match merged {
-                    None => (lo, hi),
-                    Some((mlo, mhi)) => (mlo.min(lo), mhi.max(hi)),
-                });
-            }
-        }
-        merged
     }
 
     /// Refit ALL axes to the accumulated data regardless of the autoscale
@@ -11852,15 +11506,53 @@ impl PlotWidget {
     /// widget-side extra-axes refit and `LimitsChanged` bookkeeping shared
     /// with [`Self::apply_limits_from_data_bounds`].
     fn force_reset_zoom(&mut self) {
-        let extra = extra_data_ranges(&self.data_bounds);
-        if !extra.is_empty() {
-            self.backend.plot_mut().reset_extra_axes_to(&extra);
-        }
+        self.reset_extra_axes();
         let range = self.reset_data_range();
         self.backend
             .plot_mut()
             .force_reset_zoom_to_data_range(range);
         self.push_limits_changed();
+    }
+
+    /// silx `Item._getResetBounds` for an item and the axis it is drawn on:
+    /// a fixed axis reads as its limits, and the item is dropped when nothing
+    /// of it lies inside them.
+    fn item_reset_bounds(
+        &self,
+        record: &ItemRecord,
+        fixed: &FixedAxes,
+    ) -> Option<(ItemBounds, YAxis)> {
+        let axis = record.source.y_axis();
+        let limits = (fixed.x, fixed.y(axis));
+        let bounds = match record.source.geometry()? {
+            ItemGeometry::Points {
+                x,
+                y,
+                x_error,
+                y_error,
+            } => {
+                let logs = (
+                    self.is_x_logarithmic(),
+                    self.y_axis_log(axis, self.is_y_logarithmic()),
+                );
+                points_reset_bounds(x, y, x_error, y_error, limits, logs)?
+            }
+            ItemGeometry::Histogram { edges, counts } => {
+                histogram_reset_bounds(edges, counts, limits)?
+            }
+            _ => {
+                let (bounds, _) = self.current_bounds(record)?;
+                if outside_limits(bounds.x, limits.0) || outside_limits(bounds.y, limits.1) {
+                    return None;
+                }
+                bounds
+            }
+        };
+        let bounds = ItemBounds {
+            x: limits.0.unwrap_or(bounds.x),
+            y: limits.1.unwrap_or(bounds.y),
+        };
+        Some((bounds, axis))
     }
 
     /// The data range a reset fits, silx `_getResetDataRange`: with every axis
@@ -11878,69 +11570,35 @@ impl PlotWidget {
             y_left: (!y_auto).then_some((plot.limits.2, plot.limits.3)),
             y_right: (!y2_auto).then_some(plot.y2),
         };
+        let (x_log, y_log) = (self.is_x_logarithmic(), self.is_y_logarithmic());
         if !fixed.any() {
-            let mut range = raw_data_range_from_bounds(&self.data_bounds);
-            // silx `getDataRange` drops points a log axis cannot show, from
-            // both coordinates of the point.
-            if self.is_x_logarithmic() || self.is_y_logarithmic() {
-                range.x = self.positive_data_range(true);
-                range.y = self.positive_data_range(false);
-            }
-            return range;
+            return self.data_extents(x_log, y_log).range();
         }
-        let logs = (self.is_x_logarithmic(), self.is_y_logarithmic());
-        let mut merged = DataBounds::default();
+        let mut merged = DataExtents::default();
         for record in &self.item_records {
             if !self.backend.is_item_visible(record.handle) {
                 continue;
             }
-            let item = match (&record.invisible, &record.data, &record.curve_data) {
-                (Some(invisible), _, _) => {
-                    clip_bounds_to_fixed(&invisible.data_bounds(logs.0, logs.1), &fixed)
-                }
-                (None, _, Some(c)) if record.kind != PlotItemKind::Histogram => {
-                    points_reset_bounds(
-                        &c.x,
-                        &c.y,
-                        c.x_error.as_ref(),
-                        c.y_error.as_ref(),
-                        c.y_axis,
-                        &fixed,
-                        logs,
-                    )
-                }
-                (None, Some(RetainedItemData::Scatter { x, y, .. }), _) => {
-                    points_reset_bounds(x, y, None, None, YAxis::Left, &fixed, logs)
-                }
-                (None, Some(RetainedItemData::Histogram { edges, counts, .. }), _) => {
-                    let axis = if record.bounds.y_right.is_some() {
-                        YAxis::Right
-                    } else {
-                        YAxis::Left
-                    };
-                    histogram_reset_bounds(edges, counts, axis, &fixed)
-                }
-                _ => clip_bounds_to_fixed(&record.bounds, &fixed),
-            };
-            if let Some(item) = item {
-                merged.include_bounds(&item);
+            if let Some((bounds, axis)) = self.item_reset_bounds(record, &fixed) {
+                merged.include(bounds, axis);
             }
         }
         // A fixed axis keeps its limits whatever lies inside them (silx
         // `_resetZoom` docstring), including when no item has data there.
-        let mut range = raw_data_range_from_bounds(&merged);
+        let mut range = merged.range();
         range.x = fixed.x.or(range.x);
         range.y = fixed.y_left.or(range.y);
         range.y2 = fixed.y_right.or(range.y2);
         range
     }
 
-    /// Whether no axis has accumulated any data bounds.
-    fn data_bounds_empty(&self) -> bool {
-        self.data_bounds.x.is_none()
-            && self.data_bounds.y_left.is_none()
-            && self.data_bounds.y_right.is_none()
-            && self.data_bounds.extra.iter().all(Option::is_none)
+    /// Refit each autoscale-on extra axis to its own items.
+    fn reset_extra_axes(&mut self) {
+        let extents = self.data_extents(self.is_x_logarithmic(), self.is_y_logarithmic());
+        let extra = extents.extra_ranges();
+        if !extra.is_empty() {
+            self.backend.plot_mut().reset_extra_axes_to(&extra);
+        }
     }
 
     fn apply_limits_from_data_bounds(&mut self) {
@@ -11953,10 +11611,7 @@ impl PlotWidget {
         // axes are not part of the limits-history snapshot (interactive
         // pan/zoom of them is not supported), so this needs no
         // `LimitsChanged` bookkeeping.
-        let extra = extra_data_ranges(&self.data_bounds);
-        if !extra.is_empty() {
-            self.backend.plot_mut().reset_extra_axes_to(&extra);
-        }
+        self.reset_extra_axes();
         // Delegate the per-axis refit decision to the single flag-aware owner
         // (`Plot::reset_zoom_to_data_range`): only autoscale-on axes refit from
         // data, off axes keep their current limits, and log axes force a refit
@@ -14292,7 +13947,7 @@ impl Plot2D {
         if let Some(rgba) = inner
             .item_record(handle)
             .filter(|r| r.complex.is_none())
-            .and_then(|r| r.rgba.as_ref())
+            .and_then(|r| r.source.rgba.as_ref())
         {
             let channels = if rgba.alpha_channel { 4 } else { 3 };
             let bytes: Vec<u8> = rgba
@@ -23070,26 +22725,23 @@ mod tests {
         assert_eq!(colors[0].a(), 100);
     }
 
-    /// Build the `DataBounds` the widget would accumulate, with non-degenerate
+    /// Build the data range the widget would accumulate, with non-degenerate
     /// spans on every axis so the refit-side `checkAxisLimits` repair does not
     /// expand them.
-    fn data_bounds(x: (f64, f64), y_left: (f64, f64), y_right: Option<(f64, f64)>) -> DataBounds {
-        DataBounds {
-            x: Some(Bounds1D::new(x.0, x.1).unwrap()),
-            y_left: Some(Bounds1D::new(y_left.0, y_left.1).unwrap()),
-            y_right: y_right.map(|(lo, hi)| Bounds1D::new(lo, hi).unwrap()),
-            extra: Vec::new(),
+    fn data_range(x: (f64, f64), y: (f64, f64), y2: Option<(f64, f64)>) -> DataRange {
+        DataRange {
+            x: Some(x),
+            y: Some(y),
+            y2,
         }
     }
 
-    /// Reproduce the exact composition `apply_limits_from_data_bounds` now
-    /// performs on its model owner: map widget `DataBounds` -> raw `DataRange`,
-    /// then apply through `Plot::reset_zoom_to_data_range` (which owns the silx
-    /// `checkAxisLimits` repair). `PlotWidget` itself needs a GPU
-    /// `RenderState`, so this asserts the flag-aware behavior via the model
-    /// owner the widget routes through.
-    fn apply_widget_reset(plot: &mut Plot, bounds: DataBounds) {
-        plot.reset_zoom_to_data_range(raw_data_range_from_bounds(&bounds));
+    /// The composition `apply_limits_from_data_bounds` performs on its model
+    /// owner. `PlotWidget` itself needs a GPU `RenderState`, so this asserts
+    /// the flag-aware behavior through `Plot::reset_zoom_to_data_range` (which
+    /// owns the silx `checkAxisLimits` repair).
+    fn apply_widget_reset(plot: &mut Plot, range: DataRange) {
+        plot.reset_zoom_to_data_range(range);
     }
 
     #[test]
@@ -23099,7 +22751,7 @@ mod tests {
         plot.limits = (0.0, 1.0, 0.0, 1.0);
         plot.set_x_autoscale(false);
         plot.set_y_autoscale(true);
-        apply_widget_reset(&mut plot, data_bounds((0.0, 1.0), (-5.0, 5.0), None));
+        apply_widget_reset(&mut plot, data_range((0.0, 1.0), (-5.0, 5.0), None));
         assert_eq!(plot.limits, (0.0, 1.0, -5.0, 5.0));
     }
 
@@ -23115,7 +22767,7 @@ mod tests {
         plot.set_x_autoscale(true);
         plot.set_y_autoscale(true);
         assert!(!plot.reset_scroll_guard, "fresh plot is unarmed");
-        apply_widget_reset(&mut plot, data_bounds((10.0, 20.0), (-5.0, 5.0), None));
+        apply_widget_reset(&mut plot, data_range((10.0, 20.0), (-5.0, 5.0), None));
         assert!(
             !plot.reset_scroll_guard,
             "autoscale refit on content change must not arm the wheel-zoom guard"
@@ -23129,7 +22781,7 @@ mod tests {
         plot.limits = (0.0, 1.0, 0.0, 1.0);
         plot.set_x_autoscale(true);
         plot.set_y_autoscale(false);
-        apply_widget_reset(&mut plot, data_bounds((10.0, 20.0), (0.0, 1.0), None));
+        apply_widget_reset(&mut plot, data_range((10.0, 20.0), (0.0, 1.0), None));
         assert_eq!(plot.limits, (10.0, 20.0, 0.0, 1.0));
     }
 
@@ -23167,7 +22819,7 @@ mod tests {
         plot.set_y2_autoscale(false);
         apply_widget_reset(
             &mut plot,
-            data_bounds((10.0, 20.0), (-5.0, 5.0), Some((-1.0, 1.0))),
+            data_range((10.0, 20.0), (-5.0, 5.0), Some((-1.0, 1.0))),
         );
         assert_eq!(plot.limits, (0.0, 1.0, 0.0, 1.0));
         assert_eq!(plot.y2, (0.0, 2.0));
@@ -23183,51 +22835,13 @@ mod tests {
         let mut plot = Plot::new(0);
         plot.set_x_autoscale(true);
         plot.set_y_autoscale(true);
-        apply_widget_reset(&mut plot, data_bounds((4.0, 4.0), (-1.0, 1.0), None));
+        apply_widget_reset(&mut plot, data_range((4.0, 4.0), (-1.0, 1.0), None));
         let (x0, x1, y0, y1) = plot.limits;
         assert!(
             (x0 - 3.6).abs() <= 1e-12 && (x1 - 4.4).abs() <= 1e-12,
             "{x0} {x1}"
         );
         assert_eq!((y0, y1), (-1.0, 1.0));
-    }
-
-    #[test]
-    fn raw_data_range_from_bounds_keeps_raw_bounds_unpadded() {
-        // The data-range CACHE (silx getDataRange) holds the raw min/max: a
-        // single data point reads as (v, v); the degenerate-span repair is
-        // applied at refit time by the model owner, never stored. An axis
-        // with no data stays None.
-        let bounds = DataBounds {
-            x: Some(Bounds1D::new(4.0, 4.0).unwrap()),
-            y_left: Some(Bounds1D::new(-5.0, 5.0).unwrap()),
-            y_right: None,
-            extra: Vec::new(),
-        };
-        let range = raw_data_range_from_bounds(&bounds);
-        assert_eq!(range.x, Some((4.0, 4.0)), "single point must stay (v, v)");
-        assert_eq!(range.y, Some((-5.0, 5.0)));
-        assert_eq!(range.y2, None);
-    }
-
-    #[test]
-    fn recompute_data_bounds_populates_live_data_range_cache() {
-        // Reproduce the cache write `recompute_data_bounds` now performs on its
-        // model owner (`PlotWidget` itself needs a GPU `RenderState`): every
-        // content change pushes the raw bounds, so `Plot::data_range()` reflects
-        // the data instead of reading as all-`None` (closes row 1028).
-        let mut plot = Plot::new(0);
-        assert_eq!(
-            plot.data_range(),
-            DataRange::default(),
-            "empty before any data"
-        );
-        let bounds = data_bounds((10.0, 20.0), (-5.0, 5.0), Some((-1.0, 1.0)));
-        plot.set_data_range(raw_data_range_from_bounds(&bounds));
-        let range = plot.data_range();
-        assert_eq!(range.x, Some((10.0, 20.0)));
-        assert_eq!(range.y, Some((-5.0, 5.0)));
-        assert_eq!(range.y2, Some((-1.0, 1.0)));
     }
 
     #[test]
@@ -23438,110 +23052,15 @@ mod tests {
     }
 
     #[test]
-    fn finite_bounds_ignores_non_finite_values() {
-        let bounds = finite_bounds(&[f64::NAN, 2.0, -1.0, f64::INFINITY]).unwrap();
-        assert_eq!((bounds.min, bounds.max), (-1.0, 2.0));
-    }
-
-    #[test]
-    fn error_adjusted_bounds_none_falls_back_to_finite_bounds() {
-        // No error ⇒ identical to finite_bounds (silx: error None → min_max).
-        let v = [1.0, 5.0, 3.0];
-        let b = error_adjusted_bounds(&v, None).unwrap();
-        assert_eq!((b.min, b.max), (1.0, 5.0));
-    }
-
-    #[test]
-    fn error_adjusted_bounds_widens_by_lower_and_upper() {
-        // silx __minMaxDataWithError: min = min(v - lower), max = max(v + upper).
-        let v = [1.0, 5.0, 3.0];
-        let err = ErrorBars::Symmetric(0.5);
-        let b = error_adjusted_bounds(&v, Some(&err)).unwrap();
-        // min = 1 - 0.5 = 0.5; max = 5 + 0.5 = 5.5.
-        assert_eq!((b.min, b.max), (0.5, 5.5));
-
-        // Asymmetric: lower widens the min, upper the max, independently.
-        let err = ErrorBars::Asymmetric {
-            lower: vec![2.0, 0.0, 0.0],
-            upper: vec![0.0, 1.0, 0.0],
-        };
-        let b = error_adjusted_bounds(&v, Some(&err)).unwrap();
-        // min = min(1-2, 5-0, 3-0) = -1; max = max(1+0, 5+1, 3+0) = 6.
-        assert_eq!((b.min, b.max), (-1.0, 6.0));
-    }
-
-    #[test]
-    fn error_adjusted_bounds_nan_error_contributes_bare_value() {
-        // silx: dataMinusError[isNanError] = data — a NaN error magnitude leaves
-        // the point at its bare value on that side, so it still bounds the range.
-        let v = [1.0, 5.0];
-        let err = ErrorBars::Asymmetric {
-            lower: vec![f64::NAN, 0.0],
-            upper: vec![0.0, f64::NAN],
-        };
-        let b = error_adjusted_bounds(&v, Some(&err)).unwrap();
-        // min side: point 0 lower is NaN → bare 1.0; point 1 → 5-0=5. min = 1.
-        // max side: point 0 → 1+0=1; point 1 upper NaN → bare 5. max = 5.
-        assert_eq!((b.min, b.max), (1.0, 5.0));
-    }
-
-    #[test]
-    fn error_adjusted_bounds_negative_error_is_clipped() {
-        // Negative magnitudes clip to 0 (R2-44 / silx _filterNegativeValues), so a
-        // negative error never widens the range inward.
-        let v = [2.0, 4.0];
-        let err = ErrorBars::Symmetric(-1.0);
-        let b = error_adjusted_bounds(&v, Some(&err)).unwrap();
-        // Clipped to 0: min = 2, max = 4 (no widening, no inversion).
-        assert_eq!((b.min, b.max), (2.0, 4.0));
-    }
-
-    #[test]
-    fn log_filtered_curve_range_drops_nonpositive_on_log_axes() {
-        // silx _logFilterData: a point survives only with a strictly positive
-        // coordinate on every log axis.
-        let x = [-1.0, 2.0, 3.0, 4.0];
-        let y = [5.0, -1.0, 1.0, 2.0];
-        // X log only: the x=-1 point drops; the y values are unconstrained.
-        assert_eq!(
-            log_filtered_curve_range(&x, &y, true, false, true),
-            Some((2.0, 4.0))
-        );
-        // Y range under the same filter (points x>0): y in {-1, 1, 2}.
-        assert_eq!(
-            log_filtered_curve_range(&x, &y, true, false, false),
-            Some((-1.0, 2.0))
-        );
-        // Both log: only (3,1) and (4,2) survive — the X range shrinks
-        // because the y<=0 point is dropped too (cross-axis filter).
-        assert_eq!(
-            log_filtered_curve_range(&x, &y, true, true, true),
-            Some((3.0, 4.0))
-        );
-        // Nothing survives: all y <= 0 under y log.
-        assert_eq!(
-            log_filtered_curve_range(&[1.0, 2.0], &[-1.0, 0.0], false, true, false),
-            None
-        );
-    }
-
-    #[test]
-    fn data_bounds_tracks_left_and_right_y_separately() {
-        let mut bounds = DataBounds::default();
-        bounds.include(
-            Bounds1D::new(0.0, 10.0).unwrap(),
-            Bounds1D::new(-1.0, 1.0).unwrap(),
-            YAxis::Left,
-        );
-        bounds.include(
-            Bounds1D::new(5.0, 20.0).unwrap(),
-            Bounds1D::new(100.0, 200.0).unwrap(),
-            YAxis::Right,
-        );
-        let raw = |b: Bounds1D| (b.min, b.max);
-        assert_eq!(raw(bounds.x.unwrap()), (0.0, 20.0));
-        assert_eq!(raw(bounds.y_left.unwrap()), (-1.0, 1.0));
-        assert_eq!(raw(bounds.y_right.unwrap()), (100.0, 200.0));
+    fn data_extents_track_left_and_right_y_separately() {
+        let mut extents = DataExtents::default();
+        let bounds = |x, y| ItemBounds { x, y };
+        extents.include(bounds((0.0, 10.0), (-1.0, 1.0)), YAxis::Left);
+        extents.include(bounds((5.0, 20.0), (100.0, 200.0)), YAxis::Right);
+        let range = extents.range();
+        assert_eq!(range.x, Some((0.0, 20.0)));
+        assert_eq!(range.y, Some((-1.0, 1.0)));
+        assert_eq!(range.y2, Some((100.0, 200.0)));
     }
 
     #[test]
