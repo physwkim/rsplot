@@ -770,17 +770,6 @@ pub enum PlotEvent {
         cursor: (f64, f64),
         pixel: (f32, f32),
     },
-    /// A non-indexed overlay item (marker, scatter, or shape) was clicked (silx
-    /// `markerClicked` and the generic item-pick path). Identify its kind with
-    /// [`PlotWidget::item_kind`]; markers report [`Self::MarkerClicked`]
-    /// instead. `cursor` / `pixel` as for
-    /// [`Self::CurveClicked`].
-    ItemClicked {
-        handle: ItemHandle,
-        button: MouseButton,
-        cursor: (f64, f64),
-        pixel: (f32, f32),
-    },
     /// The cursor hovered over a marker with no button held (silx `hover` signal,
     /// `prepareHoverSignal`). Mirrors silx's payload: `kind` is the item type,
     /// `label` its name, `x`/`y` the data-space cursor position, `xpixel`/`ypixel`
@@ -4916,41 +4905,41 @@ impl PlotWidget {
             .collect()
     }
 
-    /// Map a topmost [`PickResult`] to its item-click [`PlotEvent`] (silx
-    /// `curveClicked`/`imageClicked`/`markerClicked`). Pure — depends only on
-    /// its arguments — so it is unit-tested without a GPU backend, which is the
-    /// part of the click path that cannot be exercised headlessly.
+    /// The `curveClicked` / `imageClicked` event for the picked item; `None`
+    /// for every other kind, a histogram or a scatter included (silx
+    /// `_handleClick` tests `Curve` and `ImageBase`, PlotInteraction.py:1243-1274).
+    /// Markers go through [`Self::marker_clicked_event`].
     fn click_event_for_pick(
         handle: ItemHandle,
-        pick: &PickResult,
+        kind: PlotItemKind,
+        pick: PickResult,
         button: MouseButton,
         cursor: (f64, f64),
         pixel: (f32, f32),
-    ) -> PlotEvent {
-        match pick {
-            PickResult::CurvePoints { indices, x, y } => PlotEvent::CurveClicked {
-                handle,
-                indices: indices.clone(),
-                xdata: x.clone(),
-                ydata: y.clone(),
-                button,
-                cursor,
-                pixel,
-            },
-            PickResult::ImagePixel { col, row } => PlotEvent::ImageClicked {
-                handle,
-                col: *col,
-                row: *row,
-                button,
-                cursor,
-                pixel,
-            },
-            PickResult::Item { .. } | PickResult::TrianglePoints { .. } => PlotEvent::ItemClicked {
-                handle,
-                button,
-                cursor,
-                pixel,
-            },
+    ) -> Option<PlotEvent> {
+        match (kind, pick) {
+            (PlotItemKind::Curve, PickResult::CurvePoints { indices, x, y }) => {
+                Some(PlotEvent::CurveClicked {
+                    handle,
+                    indices,
+                    xdata: x,
+                    ydata: y,
+                    button,
+                    cursor,
+                    pixel,
+                })
+            }
+            (PlotItemKind::Image | PlotItemKind::Mask, PickResult::ImagePixel { col, row }) => {
+                Some(PlotEvent::ImageClicked {
+                    handle,
+                    col,
+                    row,
+                    button,
+                    cursor,
+                    pixel,
+                })
+            }
+            _ => None,
         }
     }
 
@@ -5000,16 +4989,18 @@ impl PlotWidget {
                     .next()
                 {
                     let event = match self.backend.marker(handle) {
-                        Some(marker) => Self::marker_clicked_event(
+                        Some(marker) => Some(Self::marker_clicked_event(
                             handle,
                             marker,
                             self.item_legend(handle).unwrap_or_default().to_owned(),
                             button,
                             pixel,
-                        ),
-                        None => Self::click_event_for_pick(handle, &pick, button, data, pixel),
+                        )),
+                        None => self.item_kind(handle).and_then(|kind| {
+                            Self::click_event_for_pick(handle, kind, pick, button, data, pixel)
+                        }),
                     };
-                    self.events.push(event);
+                    self.events.extend(event);
                 }
             }
             PlotPointerEvent::Moved {
@@ -23800,25 +23791,27 @@ mod tests {
     }
 
     #[test]
-    fn click_event_for_pick_maps_each_pick_variant() {
-        // One case per PickResult variant — the pure seam of the click path that
-        // the GPU-bound pick_item cannot exercise headlessly.
+    fn click_event_for_pick_follows_the_item_kind() {
         let handle: ItemHandle = 7;
-
-        // CurvePoints carries every picked vertex.
-        assert_eq!(
+        let points = || PickResult::CurvePoints {
+            indices: vec![4, 5],
+            x: vec![1.5, 1.6],
+            y: vec![-2.0, -2.1],
+        };
+        let click = |kind, pick| {
             PlotWidget::click_event_for_pick(
                 handle,
-                &PickResult::CurvePoints {
-                    indices: vec![4, 5],
-                    x: vec![1.5, 1.6],
-                    y: vec![-2.0, -2.1],
-                },
+                kind,
+                pick,
                 MouseButton::Left,
                 (1.6, -2.1),
                 (40.0, 50.0),
-            ),
-            PlotEvent::CurveClicked {
+            )
+        };
+
+        assert_eq!(
+            click(PlotItemKind::Curve, points()),
+            Some(PlotEvent::CurveClicked {
                 handle,
                 indices: vec![4, 5],
                 xdata: vec![1.5, 1.6],
@@ -23826,43 +23819,28 @@ mod tests {
                 button: MouseButton::Left,
                 cursor: (1.6, -2.1),
                 pixel: (40.0, 50.0),
-            }
+            })
         );
-
-        // ImagePixel carries the pixel (col, row).
         assert_eq!(
-            PlotWidget::click_event_for_pick(
-                handle,
-                &PickResult::ImagePixel { col: 12, row: 9 },
-                MouseButton::Middle,
-                (12.5, 9.5),
-                (7.0, 8.0),
+            click(
+                PlotItemKind::Image,
+                PickResult::ImagePixel { col: 12, row: 9 }
             ),
-            PlotEvent::ImageClicked {
+            Some(PlotEvent::ImageClicked {
                 handle,
                 col: 12,
                 row: 9,
-                button: MouseButton::Middle,
-                cursor: (12.5, 9.5),
-                pixel: (7.0, 8.0),
-            }
+                button: MouseButton::Left,
+                cursor: (1.6, -2.1),
+                pixel: (40.0, 50.0),
+            })
         );
-
-        // A non-indexed overlay item maps to ItemClicked, preserving the button.
+        // The same vertex pick on an item that is no silx `Curve`.
+        assert_eq!(click(PlotItemKind::Histogram, points()), None);
+        assert_eq!(click(PlotItemKind::Scatter, points()), None);
         assert_eq!(
-            PlotWidget::click_event_for_pick(
-                handle,
-                &PickResult::Item { handle: 99 },
-                MouseButton::Right,
-                (0.0, 1.0),
-                (2.0, 3.0),
-            ),
-            PlotEvent::ItemClicked {
-                handle,
-                button: MouseButton::Right,
-                cursor: (0.0, 1.0),
-                pixel: (2.0, 3.0),
-            }
+            click(PlotItemKind::Shape, PickResult::Item { handle }),
+            None
         );
     }
 
