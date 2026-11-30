@@ -26,7 +26,7 @@ use std::sync::Arc;
 use egui::util::undoer::Undoer;
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 
-use crate::widget::detached::{DetachedWindow, show_detached};
+use crate::widget::detached::{DetachedWindow, blocked_by_modal, exec_message_box, show_detached};
 use crate::widget::form::{SpinSpec, spin_box_by};
 use crate::widget::icons::{fusion_scroll_area, push_button, push_button_width};
 use crate::widget::palette::FusionEnabled;
@@ -1540,7 +1540,7 @@ impl PrintPreview {
         };
         let mut open = !(escape_rejects(ui) || enter_presses_default(ui));
         let mut accepted = false;
-        egui::Window::new("ERROR")
+        let window = egui::Window::new("ERROR")
             .open(&mut open)
             .collapsible(false)
             .show(ui.ctx(), |ui| {
@@ -1548,6 +1548,9 @@ impl PrintPreview {
                 ui.label(text);
                 accepted = ui.button("OK").clicked();
             });
+        if let Some(window) = window {
+            exec_message_box(ui.ctx(), &window.response);
+        }
         if !open || accepted {
             self.error = None;
         }
@@ -1656,8 +1659,10 @@ impl PrintPreview {
         self.ctx = Some(ui.ctx().clone());
         // The message box takes the keys before the preview.
         self.error_box_ui(ui);
-        // "Hide" is the default button. An open menu takes the keys.
-        if self.text_menu.is_none() && (escape_rejects(ui) || enter_presses_default(ui)) {
+        // "Hide" is the default button. A modal dialog or an open menu takes
+        // the keys.
+        let keys = !blocked_by_modal(ui) && self.text_menu.is_none();
+        if keys && (escape_rejects(ui) || enter_presses_default(ui)) {
             self.set_open(false);
         }
         ui.spacing_mut().item_spacing.y = 0.0;
