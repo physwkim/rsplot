@@ -1148,6 +1148,8 @@ pub struct PrintPreview {
     drag: Option<Drag>,
     /// The page text holding the keyboard focus.
     editing: Option<Editing>,
+    /// The item and text that last held it (`lastFocusItem`).
+    last_text: Option<(usize, usize)>,
     text_menu: Option<TextMenu>,
     /// Asked as the text menu opens.
     clipboard_has_text: fn() -> bool,
@@ -1320,6 +1322,7 @@ impl PrintPreview {
             win: DetachedWindow::new(egui::Id::new("rsplot_print_preview"), vec2(560.0, 500.0)),
             drag: None,
             editing: None,
+            last_text: None,
             text_menu: None,
             clipboard_has_text: system_clipboard_has_text,
             to_be_cleared: false,
@@ -1453,11 +1456,17 @@ impl PrintPreview {
         self.items.clear();
         self.drag = None;
         self.editing = None;
+        self.last_text = None;
         self.text_menu = None;
     }
 
     /// Remove the selected items (silx `_remove`).
     pub fn remove_selected(&mut self) {
+        self.last_text = self.last_text.and_then(|(item, which)| {
+            let kept = |it: &&PageItem| !it.selected;
+            let before = self.items[..item].iter().filter(kept).count();
+            kept(&&self.items[item]).then_some((before, which))
+        });
         self.items.retain(|it| !it.selected);
         self.drag = None;
         self.editing = None;
@@ -1868,6 +1877,32 @@ impl PrintPreview {
         painter.rect_filled(page, egui::CornerRadius::ZERO, Color32::WHITE);
         painter.add(page_outline(page, scale));
 
+        // `QGraphicsScene::focusInEvent`: a view that takes the keyboard focus
+        // gives it back to the text that last had it.
+        if resp.gained_focus()
+            && self.editing.is_none()
+            && let Some((item, which)) = self.last_text
+        {
+            // The Tab that brought it here is not the text's to insert.
+            let tab = |e: &egui::Event| {
+                matches!(
+                    e,
+                    egui::Event::Key {
+                        key: egui::Key::Tab,
+                        ..
+                    }
+                )
+            };
+            ui.input_mut(|i| i.events.retain(|e| !tab(e)));
+            let focus = Some(Focus::Kept);
+            self.editing = Some(Editing {
+                item,
+                which,
+                focus,
+                action: None,
+            });
+        }
+
         // Before the texts are drawn: the one pressed keeps its focus.
         self.open_text_menu(ui, (resp.rect, origin));
 
@@ -1928,6 +1963,7 @@ impl PrintPreview {
                     painter.add(selection_outline(outline, ppp, painter.clip_rect()));
                     if focused || menu {
                         self.editing = Some(editing);
+                        self.last_text = Some((i, k));
                     }
                     size
                 } else {
@@ -3155,6 +3191,73 @@ mod tests {
             }
             h.run_steps(4);
         }
+    }
+
+    /// `QGraphicsScene` gives the focus back to the text that last had it,
+    /// with its caret, when the view takes the keyboard focus again.
+    #[test]
+    fn tab_back_to_the_page_refocuses_the_last_text() {
+        use egui_kittest::kittest::Queryable;
+        let mut pv = PrintPreview::new();
+        pv.view_scale = 1.0;
+        pv.open = true;
+        for title in ["one", "two"] {
+            add_plot(&mut pv, vec![0; 300 * 200 * 4], 300, 200, title, "");
+        }
+        pv.items[1].rect = pv.items[1].rect.translate(vec2(0.0, 300.0));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(900.0, 1200.0))
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        h.run_steps(4);
+        let corner = page_corner(&h);
+        let click = |h: &mut egui_kittest::Harness<PrintPreview>, pos: Pos2| {
+            h.hover_at(pos);
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            h.run_steps(6);
+        };
+        let tab_back = |h: &mut egui_kittest::Harness<PrintPreview>| {
+            h.get_by_label("Zoom -").focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Tab);
+            h.run_steps(6);
+        };
+        let title = h.state().items[1].title_rect.center();
+        click(&mut h, corner + title.to_vec2());
+        h.key_press(egui::Key::Home);
+        h.run_steps(2);
+        // A click off the texts takes the focus from them.
+        let body = h.state().items[0].rect.center();
+        click(&mut h, corner + body.to_vec2());
+        assert!(h.state().editing.is_none());
+
+        tab_back(&mut h);
+        h.event(egui::Event::Text("x".into()));
+        h.run_steps(2);
+        assert_eq!(h.state().items[1].title, "xtwo");
+
+        // The text stays the last one as the items before it go.
+        click(&mut h, corner + body.to_vec2());
+        h.state_mut().remove_selected();
+        h.run_steps(4);
+        tab_back(&mut h);
+        h.event(egui::Event::Text("y".into()));
+        h.run_steps(2);
+        assert_eq!(h.state().items[0].title, "xytwo");
+
+        // None is left to take it once its item is gone.
+        h.state_mut().items[0].selected = true;
+        h.state_mut().remove_selected();
+        h.run_steps(4);
+        tab_back(&mut h);
+        assert!(h.state().editing.is_none());
     }
 
     /// A right click on a page text opens `QWidgetTextControl`'s menu, which
