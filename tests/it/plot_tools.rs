@@ -1133,3 +1133,26 @@ fn the_standalone_scatter_toolbar_toggles_the_colormap_dialog() {
     h.run();
     assert!(!view.borrow().colormap_dialog_open());
 }
+
+/// silx `StatsWidget._currentItemChanged` hands the clicked row's item to
+/// `_PlotWidgetWrapper.setCurrentItem`, which makes it the plot's active one.
+#[test]
+fn clicking_a_stats_row_makes_that_item_active() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = rsplot::PlotWidget::new(&rs, 0);
+    let red = egui::Color32::RED;
+    let a = plot.add_curve_with_legend(&[0.0, 1.0], &[1.0, 2.0], red, "alpha");
+    let b = plot.add_curve_with_legend(&[0.0, 1.0], &[3.0, 4.0], red, "beta");
+    plot.set_active_curve(Some(b));
+    let mut h = Harness::new_ui_state(
+        |ui, (p, s): &mut (rsplot::PlotWidget, rsplot::StatsWidget)| {
+            p.show_all_stats_widget(ui, s, None);
+        },
+        (plot, rsplot::StatsWidget::new()),
+    );
+    h.run();
+    h.get_by_label("alpha").click();
+    h.run();
+    assert_eq!(h.state().0.active_curve(), Some(a));
+}

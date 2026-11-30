@@ -7757,6 +7757,23 @@ impl PlotWidget {
         stats.set_active_items(&legends);
     }
 
+    /// Make the item of the row clicked in `stats` the active one of its kind
+    /// (silx `StatsWidget._currentItemChanged` -> `_PlotWidgetWrapper.setCurrentItem`,
+    /// StatsWidget.py:941-949, :195-201).
+    fn activate_clicked_stats_row(&mut self, stats: &mut crate::widget::stats_widget::StatsWidget) {
+        let Some(legend) = stats.take_selection_change() else {
+            return;
+        };
+        let target = self
+            .item_records
+            .iter()
+            .find(|r| r.legend == legend)
+            .and_then(|r| Some((r.handle, r.kind.active_kind()?)));
+        if let Some((handle, kind)) = target {
+            self.set_active_slot(kind, Some(handle));
+        }
+    }
+
     /// `(legend, retained data, visible)` of the items a silx `StatsWidget`
     /// knows: with `active_only` the active curve, scatter and image
     /// (`getSelectedItems` over `_ACTIVE_ITEM_KINDS`), else every item
@@ -8182,7 +8199,7 @@ impl PlotWidget {
     /// its table (silx `StatsWidget`). Combines [`Self::feed_active_stats`] with
     /// [`StatsWidget::ui`](crate::StatsWidget::ui); the widget recomputes as the active item changes.
     pub fn show_active_stats_widget(
-        &self,
+        &mut self,
         ui: &mut egui::Ui,
         stats: &mut crate::widget::stats_widget::StatsWidget,
         viewport: Option<((f64, f64), (f64, f64))>,
@@ -8199,6 +8216,7 @@ impl PlotWidget {
             .collect();
         self.tell_stats_active_items(stats);
         stats.ui(ui, &inputs, &hidden, viewport);
+        self.activate_clicked_stats_row(stats);
     }
 
     /// Feed *all* items with retained scalar data into a [`StatsWidget`](crate::StatsWidget) and
@@ -8208,7 +8226,7 @@ impl PlotWidget {
     ///
     /// [`StatsWidget::ui`]: crate::widget::stats_widget::StatsWidget::ui
     pub fn show_all_stats_widget(
-        &self,
+        &mut self,
         ui: &mut egui::Ui,
         stats: &mut crate::widget::stats_widget::StatsWidget,
         viewport: Option<((f64, f64), (f64, f64))>,
@@ -8225,6 +8243,7 @@ impl PlotWidget {
             .collect();
         self.tell_stats_active_items(stats);
         stats.ui(ui, &inputs, &hidden, viewport);
+        self.activate_clicked_stats_row(stats);
     }
 
     /// Draw an egui-native plot toolbar.
@@ -12763,7 +12782,7 @@ impl Plot1D {
                 self.inner.x_limits(),
                 self.inner.y_limits(YAxis::Left).unwrap_or((0.0, 1.0)),
             );
-            let inner = &self.inner;
+            let inner = &mut self.inner;
             let stats = &mut self.stats;
             show_tool_window(
                 &mut self.stats_window,
