@@ -23,35 +23,6 @@ const DIALOG_SIZE: egui::Vec2 = egui::vec2(960.0, 711.0);
 /// The preview's least height, silx `PlotWidget.minimumSizeHint`.
 const PREVIEW_MIN_HEIGHT: f32 = 10.0;
 
-/// A `QSpinBox` of the panel: [`qt_spin_box`], plus one `step` per wheel
-/// notch (`QAbstractSpinBox::wheelEvent`).
-fn wheel_spin_box<T: egui::emath::Numeric>(
-    ui: &mut egui::Ui,
-    value: &mut T,
-    range: std::ops::RangeInclusive<T>,
-    step: fn(T, bool) -> T,
-    caption: egui::Id,
-) {
-    let spin = qt_spin_box(ui, value, range.clone(), step, caption, "");
-    if !ui.is_enabled() || !spin.contains_pointer() {
-        return;
-    }
-    // Raw wheel events: one notch is one step, however egui smooths it.
-    let notches: Vec<bool> = ui.input(|i| {
-        i.events
-            .iter()
-            .filter_map(|e| match e {
-                egui::Event::MouseWheel { delta, .. } if delta.y != 0.0 => Some(delta.y > 0.0),
-                _ => None,
-            })
-            .collect()
-    });
-    for up in notches {
-        let to = step(*value, up).to_f64();
-        *value = T::from_f64(to.clamp(range.start().to_f64(), range.end().to_f64()));
-    }
-}
-
 /// silx's `stripIterValue`: an integer `QLineEdit`, read when the edit ends;
 /// `getParameters` reads an empty text as 0.
 fn strip_iterations_edit(ui: &mut egui::Ui, value: &mut usize, caption: egui::Id) {
@@ -215,12 +186,13 @@ impl BackgroundWidget {
             let strip = p.algorithm == BackgroundAlgorithm::Strip;
             let caption = ui.label("Strip Width").id;
             ui.fusion_enabled_ui(strip, |ui| {
-                wheel_spin_box(
+                qt_spin_box(
                     ui,
                     &mut p.strip_width,
                     STRIP_WIDTH_RANGE.0..=STRIP_WIDTH_RANGE.1,
                     step_by_one,
                     caption,
+                    "",
                 );
             });
             ui.end_row();
@@ -231,12 +203,13 @@ impl BackgroundWidget {
             ui.end_row();
             let caption = ui.label("Snip Width").id;
             ui.fusion_enabled_ui(!strip, |ui| {
-                wheel_spin_box(
+                qt_spin_box(
                     ui,
                     &mut p.snip_width,
                     SNIP_WIDTH_RANGE.0..=SNIP_WIDTH_RANGE.1,
                     step_by_one,
                     caption,
+                    "",
                 );
             });
             ui.end_row();
@@ -244,12 +217,13 @@ impl BackgroundWidget {
                 .checkbox(&mut p.smoothing, "Smoothing Width (Savitsky-Golay)")
                 .id;
             ui.fusion_enabled_ui(p.smoothing, |ui| {
-                wheel_spin_box(
+                qt_spin_box(
                     ui,
                     &mut p.smoothing_width,
                     SMOOTHING_WIDTH_RANGE.0..=SMOOTHING_WIDTH_RANGE.1,
                     step_by_two,
                     caption,
+                    "",
                 );
             });
             ui.end_row();
@@ -269,7 +243,7 @@ impl BackgroundWidget {
                     egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text)
                 });
                 ui.fusion_enabled_ui(p.anchors_enabled, |ui| {
-                    wheel_spin_box(ui, anchor, 0..=ANCHOR_MAX, step_by_one, name.id);
+                    qt_spin_box(ui, anchor, 0..=ANCHOR_MAX, step_by_one, name.id, "");
                 });
             }
         });
