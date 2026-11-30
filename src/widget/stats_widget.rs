@@ -956,7 +956,7 @@ fn body_cell(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
     let (x, galley) = icons::centred_line(ui.ctx(), cell.x_range(), text, &font, color);
     let height = qt_font_metrics::height(ui.ctx(), &font);
     let top = cell.top()
-        + ((cell.height() - height) / 2.0).floor()
+        + qt_font_metrics::aligned_rect_offset(cell.height(), height)
         + qt_font_metrics::galley_shift(ui.ctx(), &font);
     ui.painter().galley(egui::pos2(x, top), galley, color);
     response

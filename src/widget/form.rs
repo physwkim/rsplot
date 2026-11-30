@@ -2226,7 +2226,7 @@ pub(crate) fn tab_widget<R>(
         let rect = rects[i];
         let overlap = if i == last { 0.0 } else { 1.0 };
         if i == current {
-            painter.add(tab_fill(rect, rect.shrink(1.0), bg, true));
+            painter.add(tab_fill(qt_rect(rect), rect.shrink(1.0), bg, true));
             let full = Rect::from_min_max(rect.min, rect.max + egui::vec2(overlap, 0.0));
             painter.rect_stroke(full, round, outline, egui::StrokeKind::Inside);
             if exact {
@@ -2238,9 +2238,9 @@ pub(crate) fn tab_widget<R>(
             }
         } else {
             let wide = rect.max.x + overlap;
-            let (top, shown) = (rect.top() + 2.0, rect.bottom() - 2.0);
+            let (top, shown) = (rect.top() + 2.0, qt_rect(rect).bottom() - 2.0);
             let fill = Rect::from_x_y_ranges(rect.left() + 1.0..=wide - 1.0, top + 1.0..=shown);
-            painter.add(tab_fill(rect, fill, bg, false));
+            painter.add(tab_fill(qt_rect(rect), fill, bg, false));
             // The outline and the line inside it stop where the tab is cut.
             let cut = painter.with_clip_rect(Rect::from_x_y_ranges(
                 rect.left() - 1.0..=wide + 1.0,
@@ -2270,13 +2270,20 @@ pub(crate) fn tab_widget<R>(
             }
         }
     }
-    // `SE_TabBarTabText` is the tab less 6 px above and below, and the text
-    // of the others 2 px lower.
+    // `SE_TabBarTabText` (qcommonstyle.cpp:1206-1211): the tab less 6 px
+    // above and below, an unselected one 2 px lower and so 2 shorter; the line
+    // is centred in it as `drawItemText` does.
     let color = ui.visuals().text_color();
+    let line = qt_font_metrics::height(ui.ctx(), &font);
     for (i, (title, rect)) in titles.iter().zip(&rects).enumerate() {
         let lower = if i == current { 0.0 } else { 2.0 };
+        let cell = qt_rect(*rect).height() - 12.0 - lower;
         let (x, galley) = icons::centred_line(ui.ctx(), rect.x_range(), title, &font, color);
-        let y = rect.top() + 6.0 + lower + qt_font_metrics::galley_shift(ui.ctx(), &font);
+        let y = rect.top()
+            + 6.0
+            + lower
+            + qt_font_metrics::drawn_text_offset(cell, line)
+            + qt_font_metrics::galley_shift(ui.ctx(), &font);
         painter.galley(egui::pos2(x, y), galley, color);
     }
     let pane = egui::Frame::new()
@@ -2424,6 +2431,12 @@ fn pixels(list: &[(egui::Pos2, egui::Color32)]) -> egui::Shape {
         mesh.add_colored_rect(Rect::from_min_size(at, egui::vec2(1.0, 1.0)), color);
     }
     egui::Shape::mesh(mesh)
+}
+
+/// The tab rect Qt shades: `tab_widget` lays out one row less, as the last
+/// lies under the pane.
+fn qt_rect(tab: Rect) -> Rect {
+    tab.with_max_y(tab.bottom() + 1.0)
 }
 
 /// The part `fill` of the Fusion tab `tab`, shaded as `CE_TabBarTabShape`
@@ -2726,6 +2739,73 @@ mod tests {
                 "unselected tab, {height} px"
             );
         }
+    }
+
+    /// `CE_TabBarTabShape` shades a tab's `rect` (qfusionstyle.cpp:1636-1646),
+    /// which is one row taller than the one `tab_widget` lays out: its last row
+    /// lies under the pane. The gradient spans that full rect.
+    #[test]
+    fn the_tab_gradient_spans_qts_full_tab_rect() {
+        let (mut h, rects) = tabs_harness(0);
+        h.run();
+        let tab = rects.borrow()[1];
+        let bg = h.ctx.global_style().visuals.panel_fill;
+        let qt_rows = crate::widget::qt_color::tab_fill_rows(bg, false, tab.height() as u32 + 1);
+        let meshes: Vec<Vec<u8>> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Mesh(m) if m.vertices.len() / 4 > 10 => {
+                    Some(mesh_rows(&egui::Shape::Mesh(m.clone())))
+                }
+                _ => None,
+            })
+            .collect();
+        let other = &meshes[0];
+        let expected: Vec<u8> = (3..3 + other.len()).map(|y| qt_rows(y).r()).collect();
+        assert_eq!(other, &expected);
+    }
+
+    /// `SE_TabBarTabText` of an unselected tab starts `PM_TabBarTabShiftVertical`
+    /// (2) lower and is 2 shorter (qcommonstyle.cpp:1206-1208), so the centred
+    /// line ends up 1 px, not 2, below the selected tab's.
+    #[test]
+    fn an_unselected_tabs_text_sits_one_pixel_below_the_selected_ones() {
+        let (mut h, _) = tabs_harness(0);
+        h.run();
+        let y = |title: &str| {
+            h.output()
+                .shapes
+                .iter()
+                .find_map(|c| match &c.shape {
+                    egui::Shape::Text(t) if t.galley.text() == title => Some(t.pos.y),
+                    _ => None,
+                })
+                .expect("tab text")
+        };
+        assert_eq!(y("Options") - y("Copies"), 1.0);
+    }
+
+    /// An unselected tab's clip is `rect.adjusted(-1, -1, 1, -3)` under the
+    /// 0.5 translate (qfusionstyle.cpp:1650-1651): fill rows run 3..=height-3
+    /// of Qt's rect, whose height is one more than the laid-out tab's.
+    #[test]
+    fn an_unselected_tab_is_filled_down_to_qts_third_row_from_the_bottom() {
+        let (mut h, rects) = tabs_harness(0);
+        h.run();
+        let tab = rects.borrow()[1];
+        let rows = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Mesh(m) if m.vertices.len() / 4 > 10 => Some(m.vertices.len() / 4),
+                _ => None,
+            })
+            .expect("tab fill");
+        let qt_height = tab.height() as usize + 1;
+        assert_eq!(rows, qt_height - 2 - 3);
     }
 
     #[test]
