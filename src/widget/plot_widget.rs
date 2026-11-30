@@ -474,7 +474,9 @@ pub struct PlotView<'a> {
     /// silx `DrawSelectMode`: items keep their own interaction and a press that
     /// lands on one is not the draw's. Only used by [`Self::show_with_draw`].
     select_draw: bool,
-    /// Set by [`Self::show_with_draw`] while it draws a polygon.
+    /// A polygon is being drawn, so the menu offers "Close the polygon": set by
+    /// [`Self::show_with_draw`] for its own draw, or by
+    /// [`Self::with_polygon_draw`] for a draw the caller runs.
     draw_polygon: bool,
     /// Maximum ROI count and validation mode of an ROI-creation session.
     roi_limits: RoiLimits,
@@ -537,6 +539,15 @@ impl<'a> PlotView<'a> {
     /// [`Self::with_draggable_item`]) goes to that item and never to the draw.
     pub fn with_select_draw(mut self) -> Self {
         self.select_draw = true;
+        self
+    }
+
+    /// Tell the view that the caller draws a polygon on it, e.g. the mask
+    /// polygon tool ([`MaskToolsWidget::draws_polygon`](crate::widget::mask_tools::MaskToolsWidget::draws_polygon)),
+    /// so its menu offers "Close the polygon" (silx `contextMenuEvent`,
+    /// PlotWidget.py:686-692).
+    pub fn with_polygon_draw(mut self, polygon: bool) -> Self {
+        self.draw_polygon = polygon;
         self
     }
 
@@ -1060,10 +1071,7 @@ impl<'a> PlotView<'a> {
                 || marker_selectable.is_some_and(|f| f(p))
                 || draggable_item.is_some_and(|f| f(p).is_some())
         };
-        let close_polygon = ui
-            .data_mut(|d| d.remove_temp::<bool>(response.id.with("close-polygon")))
-            .unwrap_or(false);
-        let events = if close_polygon {
+        let events = if take_close_polygon(response) {
             draw.validate().into_iter().collect()
         } else {
             feed_draw_state_yielding(
@@ -1399,6 +1407,22 @@ pub(crate) fn pointer_gesture(response: &egui::Response, area: Rect) -> GestureF
     mem.cached = Some((pass, frame.clone()));
     ctx.data_mut(|d| d.insert_temp(key, mem));
     frame
+}
+
+/// Where the context menu's "Close the polygon" entry leaves its request for
+/// the next frame, which the polygon draw owning the plot consumes.
+fn close_polygon_id(plot: egui::Id) -> egui::Id {
+    plot.with("close-polygon")
+}
+
+/// Take the pending "Close the polygon" request of the plot behind `response`
+/// (silx `ClosePolygonInteractionAction`, actions/control.py:653-680); the
+/// polygon draw then calls [`DrawState::validate`](interaction::DrawState::validate).
+pub(crate) fn take_close_polygon(response: &egui::Response) -> bool {
+    response
+        .ctx
+        .data_mut(|d| d.remove_temp::<bool>(close_polygon_id(response.id)))
+        .unwrap_or(false)
 }
 
 /// Feed this frame's primary-pointer press / move / release / bare-hover from
@@ -2023,9 +2047,7 @@ fn apply_interaction(
         // committed vertices without snapping back to the first point.
         // The context menu's "Close the polygon" entry asks for the same
         // validation on the next frame (the menu is drawn after this point).
-        let close_polygon = ui
-            .data_mut(|d| d.remove_temp::<bool>(id.with("close-polygon")))
-            .unwrap_or(false);
+        let close_polygon = take_close_polygon(response);
         let enter = roi_key == Some(interaction::RoiKeyAction::Validate);
         let events = if enter || close_polygon {
             let closed = draw.validate();
@@ -2209,7 +2231,7 @@ fn apply_interaction(
             Some((i, modes[(at + 1) % modes.len()]))
         });
     let roi_menu_id = response.id.with("roi_context_target");
-    let close_polygon_id = response.id.with("close-polygon");
+    let close_polygon_id = close_polygon_id(response.id);
     if response.secondary_clicked()
         && let Some(p) = response.interact_pointer_pos()
     {
@@ -3029,7 +3051,7 @@ mod tests {
             }
         }
         let id = roi_frame(&ctx, &mut plot, kind, Vec::new()).response.id;
-        ctx.data_mut(|d| d.insert_temp(id.with("close-polygon"), true));
+        ctx.data_mut(|d| d.insert_temp(close_polygon_id(id), true));
         let resp = roi_frame(&ctx, &mut plot, kind, Vec::new());
         assert!(
             resp.draw_events

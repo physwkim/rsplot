@@ -1,5 +1,5 @@
 use crate::core::transform::YAxis;
-use crate::widget::form::{Field, LineEditSpec, float_edit, reset_field};
+use crate::widget::form::{Field, LineEditSpec, float_edit, float_field_value, reset_field};
 use crate::widget::high_level::Plot2D;
 
 /// A widget for interactively setting the plot limits, scaling, and grid options.
@@ -170,12 +170,19 @@ impl LimitsWidget {
         }
     }
 
-    /// Push the staged limits of the edited axes to the plot.
+    /// Push the edited axes' limits to the plot, each pair read from its two
+    /// fields' text (silx `_xFloatEditChanged`, LimitsToolBar.py:108-122).
     fn apply(&mut self, ctx: &egui::Context, plot: &mut Plot2D, x: bool, y: bool) {
+        let win = self.win.id();
+        let read = |salt: &str, staged: f64| float_field_value(ctx, win.with(salt), staged);
         if x {
+            self.x_min = read("x_min", self.x_min);
+            self.x_max = read("x_max", self.x_max);
             plot.set_graph_x_limits(self.x_min, self.x_max);
         }
         if y {
+            self.y_min = read("y_min", self.y_min);
+            self.y_max = read("y_max", self.y_max);
             plot.set_graph_y_limits(self.y_min, self.y_max, YAxis::Left);
         }
         // `Axis.setLimits` emits `limitsChanged` only when its checked limits
@@ -296,7 +303,8 @@ mod tests {
     }
 
     /// `QDoubleValidator` undoes a letter, and holds `-` as Intermediate:
-    /// Enter sets nothing and focus leaving shows the staged limit again.
+    /// Enter and focus leaving set nothing, and the field keeps `-`. The
+    /// next `_xFloatEditChanged` reads it as 0, which the field then shows.
     #[test]
     fn limit_field_rejects_an_invalid_entry() {
         use crate::widget::form::line_edit_keys::{shown, type_into};
@@ -310,9 +318,32 @@ mod tests {
         h.key_press(egui::Key::Tab);
         h.run();
         h.run();
-        assert_eq!(shown(&h, 1), "10");
-        assert_eq!(h.state().0.x_max, 10.0);
+        assert_eq!(shown(&h, 1), "-");
         assert_eq!(h.state().1.get_graph_x_limits(), (0.0, 10.0));
+        type_into(&mut h, 0, "2");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        h.run();
+        assert_eq!(h.state().1.get_graph_x_limits(), (0.0, 2.0));
+        assert_eq!((shown(&h, 0), shown(&h, 1)), ("0".into(), "2".into()));
+    }
+
+    /// `_plotWidgetSlot`'s `setValue` marks each field edited, so focus
+    /// passing through one, untyped, runs `_xFloatEditChanged` on its `%g`
+    /// text (qlineedit_p.cpp:262-266, qlineedit.cpp:1870).
+    #[test]
+    fn focus_passing_through_a_set_field_applies_its_text() {
+        use crate::widget::form::line_edit_keys::{focus, shown};
+        let mut h = fields_harness();
+        h.state_mut().1.set_graph_x_limits(1234567.0, 3e6);
+        h.run();
+        assert_eq!(shown(&h, 0), "1.23457e+06");
+        focus(&mut h, 0);
+        h.key_press(egui::Key::Tab);
+        h.run();
+        h.run();
+        assert_eq!(h.state().1.get_graph_x_limits(), (1234570.0, 3e6));
+        assert_eq!(shown(&h, 0), "1.23457e+06");
     }
 
     #[test]
