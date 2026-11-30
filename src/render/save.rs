@@ -1198,18 +1198,24 @@ fn encode_postscript(rgba: &[u8], width: u32, height: u32, epsf: bool) -> Vec<u8
 }
 
 /// Encode tightly packed `width * height` RGBA8 pixels as a single-page PDF
-/// embedding the raster (alpha dropped).
+/// embedding the raster (alpha dropped): a page of `page` points showing the
+/// image in `placement`, `[x, y, width, height]` in points from the page's
+/// bottom left.
 ///
 /// Like [`encode_eps`], this is the faithful raster-embedding substitute for
 /// silx's matplotlib-only vector PDF (rsplot has no matplotlib dependency): a
-/// minimal PDF-1.4 file with a catalog, one page sized to the image, and a
-/// `/DeviceRGB` `/ASCIIHexDecode` image XObject drawn by a content stream whose
-/// `cm` matrix scales the unit image to the page. PDF image space puts the
-/// first sample row at the top, so feeding top-to-bottom RGB renders upright
-/// (no Y-flip needed). The cross-reference table records each object's byte
-/// offset. Pure over the RGBA pixels (no GPU / filesystem) so it is directly
-/// testable.
-pub fn encode_pdf(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+/// minimal PDF-1.4 file with a catalog, one page, and a `/DeviceRGB`
+/// `/ASCIIHexDecode` image XObject drawn by a content stream whose `cm` matrix
+/// places the unit image on the page. PDF image space puts the first sample row
+/// at the top, so feeding top-to-bottom RGB renders upright (no Y-flip
+/// needed). The cross-reference table records each object's byte offset. Pure
+/// over the RGBA pixels (no GPU / filesystem) so it is directly testable.
+pub fn encode_pdf(
+    rgba: &[u8],
+    (width, height): (u32, u32),
+    (page_width, page_height): (f64, f64),
+    [x, y, image_width, image_height]: [f64; 4],
+) -> Vec<u8> {
     let rgb = rgba_to_rgb(rgba, width, height);
     // Image stream: ASCII-hex samples terminated by the '>' EOD marker.
     let mut hex = String::with_capacity(rgb.len() * 2 + 1);
@@ -1217,8 +1223,8 @@ pub fn encode_pdf(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
     hex.push('>');
     let img_len = hex.len();
 
-    // Content stream: scale the unit image to the page and paint it.
-    let content = format!("q {width} 0 0 {height} 0 0 cm /Im0 Do Q");
+    // Content stream: scale the unit image into its place and paint it.
+    let content = format!("q {image_width} 0 0 {image_height} {x} {y} cm /Im0 Do Q");
     let content_len = content.len();
 
     let mut out: Vec<u8> = Vec::with_capacity(img_len + 600);
@@ -1236,7 +1242,7 @@ pub fn encode_pdf(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
     offsets[3] = out.len();
     out.extend_from_slice(
         format!(
-            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] \
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_width} {page_height}] \
              /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>\nendobj\n"
         )
         .as_bytes(),
@@ -1599,7 +1605,8 @@ pub fn save_graph_with_format(
             std::fs::write(path, bytes)?;
         }
         SaveFormat::Pdf => {
-            let bytes = encode_pdf(&rgba, w, h);
+            let page = (f64::from(w), f64::from(h));
+            let bytes = encode_pdf(&rgba, (w, h), page, [0.0, 0.0, page.0, page.1]);
             std::fs::write(path, bytes)?;
         }
     }
@@ -1862,6 +1869,15 @@ mod tests {
     }
 
     #[test]
+    fn encode_pdf_places_the_image_on_a_page_of_its_own_size() {
+        let pdf = encode_pdf(&[0; 16], (2, 2), (595.0, 842.0), [0.0, 247.0, 595.0, 595.0]);
+        let text = std::str::from_utf8(&pdf).expect("PDF body is ASCII here");
+        assert!(text.contains("/MediaBox [0 0 595 842]"));
+        assert!(text.contains("/Width 2 /Height 2 "));
+        assert!(text.contains("q 595 0 0 595 0 247 cm /Im0 Do Q"));
+    }
+
+    #[test]
     fn encode_pdf_is_well_formed_and_xref_offsets_point_at_objects() {
         let rgba = [
             10, 20, 30, 255, // (0,0)
@@ -1869,7 +1885,7 @@ mod tests {
             70, 80, 90, 255, // (1,0)
             100, 110, 120, 255, // (1,1)
         ];
-        let pdf = encode_pdf(&rgba, 2, 2);
+        let pdf = encode_pdf(&rgba, (2, 2), (2.0, 2.0), [0.0, 0.0, 2.0, 2.0]);
         let text = std::str::from_utf8(&pdf).expect("PDF body is ASCII here");
 
         assert!(text.starts_with("%PDF-1.4\n"));
