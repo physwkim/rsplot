@@ -1551,15 +1551,16 @@ impl PrintPreview {
         let Some(text) = &self.error else {
             return;
         };
-        let mut open = !(escape_rejects(ui) || enter_presses_default(ui));
+        let mut open = true;
         let mut accepted = false;
         let window = egui::Window::new("ERROR")
             .open(&mut open)
             .collapsible(false)
             .show(ui.ctx(), |ui| {
                 crate::widget::palette::qwidget_defaults(ui);
+                let key = escape_rejects(ui) || enter_presses_default(ui);
                 ui.label(text);
-                accepted = ui.button("OK").clicked();
+                accepted = ui.button("OK").clicked() || key;
             });
         if let Some(window) = window {
             exec_message_box(ui.ctx(), &window.response);
