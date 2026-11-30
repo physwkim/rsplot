@@ -20,6 +20,7 @@
 use std::sync::Arc;
 
 use crate::core::stats::{ComCoord, StatScope, Stats};
+use crate::widget::icons::{ButtonText, icon_button_sized, toolbar_line_separator};
 
 /// One tracked input row for the table.
 ///
@@ -569,6 +570,74 @@ impl StatsWidget {
         ui.scope(|ui| self.content(ui, inputs, hidden, viewport));
     }
 
+    /// silx `_OptionsWidget` (StatsWidget.py:1069-1135): two exclusive pairs of
+    /// 16px actions, the update action only in manual mode.
+    fn options_toolbar(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::NONE.inner_margin(4).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 1.0;
+                let button = |ui: &mut egui::Ui, icon, checked, name, tooltip| {
+                    let text = ButtonText {
+                        name,
+                        tooltip: Some(tooltip),
+                    };
+                    icon_button_sized(ui, icon, 16.0, checked, true, text).clicked()
+                };
+                if button(
+                    ui,
+                    "stats-whole-items",
+                    !self.display_only_active,
+                    "All items",
+                    "Display stats for all available items.",
+                ) {
+                    self.set_display_only_active_item(false);
+                }
+                if button(
+                    ui,
+                    "stats-active-items",
+                    self.display_only_active,
+                    "Active items only",
+                    "Display stats for active items only.",
+                ) {
+                    self.set_display_only_active_item(true);
+                }
+                toolbar_line_separator(ui, 16.0);
+                if button(
+                    ui,
+                    "stats-visible-data",
+                    self.on_visible_data,
+                    "Use the visible data range",
+                    "Use the visible data range.\nIf activated the data is filtered to only \
+                     use visible data of the plot. The filtering is a data sub-sampling. \
+                     No interpolation is made to fit data to boundaries.",
+                ) {
+                    self.set_on_visible_data(true);
+                }
+                if button(
+                    ui,
+                    "stats-whole-data",
+                    !self.on_visible_data,
+                    "Use the full data range",
+                    "Use the full data range.",
+                ) {
+                    self.set_on_visible_data(false);
+                }
+                if self.update_mode == UpdateMode::Manual {
+                    toolbar_line_separator(ui, 16.0);
+                    if button(
+                        ui,
+                        "view-refresh",
+                        false,
+                        "update statistics",
+                        "update statistics",
+                    ) {
+                        self.request_update();
+                    }
+                }
+            });
+        });
+    }
+
     fn content(
         &mut self,
         ui: &mut egui::Ui,
@@ -577,48 +646,7 @@ impl StatsWidget {
         viewport: Option<((f64, f64), (f64, f64))>,
     ) {
         crate::widget::palette::qwidget_defaults(ui);
-        ui.horizontal(|ui| {
-            // silx `_OptionsWidget`: two exclusive pairs of choices, the
-            // update action only in manual mode.
-            let all = ui
-                .selectable_label(!self.display_only_active, "All items")
-                .on_hover_text("Display stats for all available items.");
-            let active = ui
-                .selectable_label(self.display_only_active, "Active items only")
-                .on_hover_text("Display stats for active items only.");
-            if all.clicked() {
-                self.set_display_only_active_item(false);
-            }
-            if active.clicked() {
-                self.set_display_only_active_item(true);
-            }
-            ui.separator();
-            let full = ui
-                .selectable_label(!self.on_visible_data, "Use the full data range")
-                .on_hover_text("Use the full data range.");
-            let visible = ui
-                .selectable_label(self.on_visible_data, "Use the visible data range")
-                .on_hover_text(
-                    "Use the visible data range.\nIf activated the data is filtered to only \
-                     use visible data of the plot. The filtering is a data sub-sampling. \
-                     No interpolation is made to fit data to boundaries.",
-                );
-            if full.clicked() {
-                self.set_on_visible_data(false);
-            }
-            if visible.clicked() {
-                self.set_on_visible_data(true);
-            }
-            ui.separator();
-            if self.update_mode == UpdateMode::Manual
-                && ui
-                    .button("update statistics")
-                    .on_hover_text("update statistics")
-                    .clicked()
-            {
-                self.request_update();
-            }
-        });
+        self.options_toolbar(ui);
 
         self.recompute(inputs, hidden, viewport);
 
@@ -2136,6 +2164,33 @@ mod table_tests {
         let vp = Some(((100.0, 101.0), (100.0, 101.0)));
         w.update(&items, &["c"], vp);
         assert_ne!(w.values(), before, "refreshed without a request");
+    }
+
+    /// silx's `_OptionsWidget` is a toolbar of 16 px icon buttons, the visible
+    /// range before the full one, with a 6 px separator between the two pairs
+    /// (StatsWidget.py:1069-1135).
+    #[test]
+    fn the_options_are_silxs_toolbar() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 300.0))
+            .build_ui_state(
+                |ui, widget: &mut StatsWidget| widget.ui(ui, &[], &[], None),
+                StatsWidget::new(),
+            );
+        h.run();
+        let rects = [
+            "All items",
+            "Active items only",
+            "Use the visible data range",
+            "Use the full data range",
+        ]
+        .map(|name| h.get_by_label(name).rect());
+        for rect in rects {
+            assert_eq!(rect.size(), egui::vec2(24.0, 23.0));
+        }
+        let gaps = [1, 2, 3].map(|i| rects[i].left() - rects[i - 1].right());
+        assert_eq!(gaps, [1.0, 8.0, 1.0]);
     }
 
     /// silx names a statistic in a `QLabel` and shows it in a read-only

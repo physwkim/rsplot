@@ -171,6 +171,10 @@ icon_table!(
     "dialog-reset",
     "toolbar-ext-h",
     "toolbar-ext-h-flipped",
+    "stats-active-items",
+    "stats-visible-data",
+    "stats-whole-data",
+    "stats-whole-items",
 );
 
 pub(crate) fn svg_source(name: &str) -> Option<&'static str> {
@@ -976,6 +980,22 @@ pub(crate) fn dropdown_arrow_button(
 /// 1px shadow. Colours are measured from silx and scale with the panel.
 pub(crate) fn toolbar_separator(ui: &mut Ui) {
     toolbar_grip(ui, 15.0);
+}
+
+/// A `QToolBar::addSeparator` as Fusion draws `PE_IndicatorToolBarSeparator`
+/// (qfusionstyle.cpp:449-461): a dark and a light vertical line in a 6px cell,
+/// 6px short of the buttons' top and bottom.
+pub(crate) fn toolbar_line_separator(ui: &mut Ui, icon_px: f32) {
+    let size = vec2(6.0, tool_button_size(icon_px).y);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let bg = ui.visuals().panel_fill;
+    for (dx, color) in [(3.0, scaled(bg, 100, 110)), (4.0, scaled(bg, 110, 100))] {
+        let line = Rect::from_min_max(
+            rect.min + vec2(dx, 6.0),
+            rect.left_bottom() + vec2(dx + 1.0, -6.0),
+        );
+        ui.painter().rect_filled(line, 0.0, color);
+    }
 }
 
 /// A zero-width toolbar item (a hidden widget such as silx's
