@@ -292,6 +292,29 @@ fn plot1d_scale_menus_mark_no_entry() {
     }
 }
 
+/// silx's standalone `CurveToolBar` holds the checkable log actions
+/// (tools/toolbars.py:205-213), whatever window the plot belongs to; the
+/// scale buttons are `Plot1D`'s own toolbar's.
+#[test]
+fn curve_toolbar_on_a_plot1d_holds_the_log_actions() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let plot = Rc::new(RefCell::new(rsplot::Plot1D::new(&rs, 0)));
+    let renderer = WgpuTestRenderer::from_render_state(rs);
+    let p = plot.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1400.0, 100.0))
+        .renderer(renderer)
+        .build_ui(move |ui| {
+            rsplot::CurveToolBar::new().ui(ui, &mut p.borrow_mut());
+        });
+    h.run();
+    h.get_by_label("Logarithmic x-axis when checked").click();
+    h.run();
+    assert!(plot.borrow().is_x_logarithmic());
+    h.get_by_label("Logarithmic y-axis when checked");
+}
+
 #[test]
 fn plot2d_profile_menu_offers_the_cross() {
     let (p, mut h) = plot2d_harness();

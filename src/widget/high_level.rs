@@ -947,6 +947,8 @@ pub(crate) enum ToolbarItem {
     AutoscaleY,
     LogX,
     LogY,
+    ScaleX,
+    ScaleY,
     Grid,
     CurveStyle,
     ShowAxis,
@@ -1021,6 +1023,18 @@ struct ToolChecks {
     profile_method: ProfileOptionToolButton,
 }
 
+/// `Plot1D`'s curve actions: those of `CurveToolBar` with the axis-scale
+/// buttons where `PlotWindow` has the log actions (`PlotWindow.py:962-963`).
+const PLOT1D_CURVE_ITEMS: [ToolbarItem; 7] = [
+    ToolbarItem::Reset,
+    ToolbarItem::AutoscaleX,
+    ToolbarItem::AutoscaleY,
+    ToolbarItem::ScaleX,
+    ToolbarItem::ScaleY,
+    ToolbarItem::Grid,
+    ToolbarItem::CurveStyle,
+];
+
 /// The profile modes of silx `ProfileToolBar` (`_createProfileActions`).
 const IMAGE_PROFILE_MODES: &[ProfileMode] = &[
     ProfileMode::Horizontal,
@@ -1063,17 +1077,6 @@ enum ToolbarKind {
 }
 
 impl ToolbarKind {
-    /// Icons of the Log X / Log Y toggles: silx's X/Y scale-button icons,
-    /// except in `PlotWindow`, whose own log actions use `plot-xlog`/`-ylog`.
-    fn log_icons(self) -> (ToolbarIcon, ToolbarIcon) {
-        match self {
-            Self::Window => (ToolbarIcon::LogX, ToolbarIcon::LogY),
-            Self::Curves | Self::Image | Self::Stack | Self::ImageView | Self::Compare => {
-                (ToolbarIcon::ScaleX, ToolbarIcon::ScaleY)
-            }
-        }
-    }
-
     /// Whether silx builds this window with `control=True` (`Plot1D`), which
     /// adds the right-aligned `PlotOptionButton`.
     fn has_options_button(self) -> bool {
@@ -1092,16 +1095,16 @@ impl ToolbarKind {
                 ZoomIn, ZoomOut, ZoomBack, Select, Cursor, ShowAxis, Colorbar,
             ],
             Self::Image => &[
-                ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY,
-                Grid, CurveStyle, Cursor,
+                ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, ScaleX, ScaleY, AutoscaleX,
+                AutoscaleY, Grid, CurveStyle, Cursor,
             ],
             Self::Stack | Self::ImageView => &[
-                ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY,
-                Grid, CurveStyle, Cursor, ShowAxis,
+                ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, ScaleX, ScaleY, AutoscaleX,
+                AutoscaleY, Grid, CurveStyle, Cursor, ShowAxis,
             ],
             Self::Compare => &[
-                ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY,
-                Grid, CurveStyle, Cursor, ShowAxis, Colorbar, Copy, Save, Print,
+                ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, ScaleX, ScaleY, AutoscaleX,
+                AutoscaleY, Grid, CurveStyle, Cursor, ShowAxis, Colorbar, Copy, Save, Print,
             ],
         }
     }
@@ -8400,7 +8403,9 @@ impl PlotWidget {
                 image.draw_axes(ui, self, out);
             }
             ToolbarKind::Curves => {
-                CurveToolBar::new().draw(ui, self, out);
+                for item in PLOT1D_CURVE_ITEMS {
+                    self.show_toolbar_item(ui, item, out);
+                }
                 image.draw_x_origin(ui, self, out);
                 self.show_toolbar_item(ui, ToolbarItem::Roi, out);
                 self.show_toolbar_item(ui, ToolbarItem::Fit, out);
@@ -8732,35 +8737,31 @@ impl PlotWidget {
             }
             ToolbarItem::ZoomAxes => self.show_zoom_axes(ui, out, false),
             ToolbarItem::LogX => {
-                let icon = self.toolbar_kind.log_icons().0;
-                if icon == ToolbarIcon::ScaleX {
-                    if let Some(scale) = scale_toolbar_button(ui, icon, self.x_scale()) {
-                        self.set_x_scale(scale);
-                        out.x_log_changed = true;
-                    }
-                } else {
-                    let mut x_log = self.is_x_logarithmic();
-                    if toolbar_icon_button(ui, icon, x_log, ToolbarIcon::LogX.tooltip()).clicked() {
-                        x_log = !x_log;
-                        self.set_x_log(x_log);
-                        out.x_log_changed = true;
-                    }
+                let log = self.is_x_logarithmic();
+                let icon = ToolbarIcon::LogX;
+                if toolbar_icon_button(ui, icon, log, icon.tooltip()).clicked() {
+                    self.set_x_log(!log);
+                    out.x_log_changed = true;
                 }
             }
             ToolbarItem::LogY => {
-                let icon = self.toolbar_kind.log_icons().1;
-                if icon == ToolbarIcon::ScaleY {
-                    if let Some(scale) = scale_toolbar_button(ui, icon, self.y_scale()) {
-                        self.set_y_scale(scale);
-                        out.y_log_changed = true;
-                    }
-                } else {
-                    let mut y_log = self.is_y_logarithmic();
-                    if toolbar_icon_button(ui, icon, y_log, ToolbarIcon::LogY.tooltip()).clicked() {
-                        y_log = !y_log;
-                        self.set_y_log(y_log);
-                        out.y_log_changed = true;
-                    }
+                let log = self.is_y_logarithmic();
+                let icon = ToolbarIcon::LogY;
+                if toolbar_icon_button(ui, icon, log, icon.tooltip()).clicked() {
+                    self.set_y_log(!log);
+                    out.y_log_changed = true;
+                }
+            }
+            ToolbarItem::ScaleX => {
+                if let Some(scale) = scale_toolbar_button(ui, ToolbarIcon::ScaleX, self.x_scale()) {
+                    self.set_x_scale(scale);
+                    out.x_log_changed = true;
+                }
+            }
+            ToolbarItem::ScaleY => {
+                if let Some(scale) = scale_toolbar_button(ui, ToolbarIcon::ScaleY, self.y_scale()) {
+                    self.set_y_scale(scale);
+                    out.y_log_changed = true;
                 }
             }
             ToolbarItem::AutoscaleX => {
@@ -22281,7 +22282,7 @@ mod tests {
     }
 
     #[test]
-    fn log_toggles_use_scale_buttons_outside_plot_window() {
+    fn scale_buttons_and_stateless_actions_are_not_checkable() {
         assert!(!ToolbarIcon::ScaleX.is_checkable());
         // silx control.py: these actions are `checkable=False`.
         for icon in [
@@ -22294,13 +22295,6 @@ mod tests {
             assert!(!icon.is_checkable(), "{icon:?}");
         }
         assert!(ToolbarIcon::Grid.is_checkable());
-        for kind in [ToolbarKind::Curves, ToolbarKind::Image] {
-            assert_eq!(kind.log_icons(), (ToolbarIcon::ScaleX, ToolbarIcon::ScaleY));
-        }
-        assert_eq!(
-            ToolbarKind::Window.log_icons(),
-            (ToolbarIcon::LogX, ToolbarIcon::LogY)
-        );
     }
 
     /// Shapes and the allocated height of one `toolbar_row` at the origin of a
