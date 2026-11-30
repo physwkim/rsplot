@@ -234,7 +234,19 @@ impl BackgroundWidget {
         };
         let caption = |ui: &mut egui::Ui, row: usize, text: &str| {
             let mut id = egui::Id::NULL;
-            cell(ui, label_cell(rows[row]), |ui| {
+            // `QLabel` centres its line in the cell with the half pixel
+            // rounded up; egui's centring would round it down.
+            let cell_rect = label_cell(rows[row]);
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let font = crate::widget::qt_font_metrics::text_font(ui.ctx(), &font);
+            let line = ui
+                .painter()
+                .layout_no_wrap(text.to_owned(), font, egui::Color32::BLACK)
+                .size()
+                .y;
+            let down = ((cell_rect.height() - line) / 2.0).round();
+            let top = cell_rect.with_min_y(cell_rect.top() + down);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(top), |ui| {
                 id = icons::qt_label(ui, text).id
             });
             id
@@ -1122,6 +1134,35 @@ pub(crate) mod tests {
             h.run();
             assert_eq!(h.state().parameters().strip_iterations, want, "{typed:?}");
         }
+    }
+
+    /// Qt draws a `QLabel`'s line centred in its grid cell with the half
+    /// pixel rounded up (the silx capture's "Strip Width" row of 26 px puts a
+    /// 17 px line 5 px down): a 14 px line in the 23 px row sits 5 px down.
+    #[test]
+    fn a_field_name_rounds_its_half_pixel_down_the_row() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, widget: &mut BackgroundWidget| {
+                widget.show(ui);
+            },
+            widget(),
+        );
+        h.ctx.all_styles_mut(|s| {
+            for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
+                s.text_styles.get_mut(&style).expect("style").size = 12.0;
+            }
+        });
+        h.run();
+        let name = h
+            .get_by_role_and_label(egui::accesskit::Role::Label, "Strip Width")
+            .rect();
+        let first = h
+            .get_by_role_and_label(egui::accesskit::Role::Label, "Background algorithm")
+            .rect();
+        // The 22 px first row, 6 px of spacing, then the 23 px second row: its
+        // 14 px line sits round(4.5) = 5 px down, the first row's 4.
+        assert_eq!(name.top() - first.top(), 22.0 + 6.0 + 5.0 - 4.0);
     }
 
     /// silx's field names are plain `QLabel`s.
