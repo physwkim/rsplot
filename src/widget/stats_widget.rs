@@ -435,7 +435,8 @@ impl StatsWidget {
     /// Sort the rows by column `col` (`(col, ascending)`), or restore item
     /// order with `None`. The order is kept across [`Self::recompute`], like
     /// Qt's sorting-enabled table. Formatted stat columns (Min, Max, Mean,
-    /// Std) compare by float value, others by text (silx `_FloatItem`).
+    /// Std and custom ones with decimals) compare by float value, others by
+    /// text (silx `_FloatItem`).
     pub fn sort_by_column(&mut self, sort: Option<(usize, bool)>) {
         self.sort = sort;
         self.apply_sort();
@@ -450,16 +451,16 @@ impl StatsWidget {
             .collect();
         let numeric = col
             .checked_sub(2)
-            .and_then(|n| STAT_COLUMNS.get(n))
-            .is_some_and(|name| ["min", "max", "mean", "std"].contains(name));
+            .is_some_and(|n| match n.checked_sub(STAT_COLUMNS.len()) {
+                None => ["min", "max", "mean", "std"].contains(&STAT_COLUMNS[n]),
+                Some(k) => self
+                    .custom_stats
+                    .get(k)
+                    .is_some_and(|s| s.decimals.is_some()),
+            });
         let mut order: Vec<usize> = (0..texts.len()).collect();
         order.sort_by(|&a, &b| {
-            let ord = if numeric {
-                let f = |i: usize| texts[i].parse::<f64>().unwrap_or(f64::NAN);
-                f(a).partial_cmp(&f(b)).unwrap_or(std::cmp::Ordering::Equal)
-            } else {
-                texts[a].cmp(&texts[b])
-            };
+            let ord = cmp_cells(&texts[a], &texts[b], numeric);
             if ascending { ord } else { ord.reverse() }
         });
         self.rows = order.iter().map(|&i| self.rows[i].clone()).collect();
@@ -1067,6 +1068,19 @@ fn py_capitalize(name: &str) -> String {
             .chain(chars.flat_map(char::to_lowercase))
             .collect()
     })
+}
+
+/// Order two cells of a table column. A numeric column compares values, the
+/// cells that are no number after all of them: silx's `_FloatItem` raises on
+/// those, so this order is ours, and it must be total for `sort_by`.
+pub(crate) fn cmp_cells(a: &str, b: &str, numeric: bool) -> std::cmp::Ordering {
+    if numeric {
+        // `+ 0.0` makes "-0.000" equal "0.000".
+        let value = |s: &str| s.parse::<f64>().map_or(f64::NAN, |v| v + 0.0);
+        value(a).total_cmp(&value(b))
+    } else {
+        a.cmp(b)
+    }
 }
 
 /// Format one table row's cells in [`STAT_COLUMNS`] order.
@@ -1956,6 +1970,32 @@ mod table_tests {
         w.recompute(&items(), &[], None);
         assert_eq!(w.row_texts(0).last().unwrap(), "--", "curve");
         assert_eq!(w.row_texts(1).last().unwrap(), "1.000", "image");
+    }
+
+    #[test]
+    fn a_formatted_custom_stat_sorts_by_value() {
+        // silx puts `_FloatItem` in every column that has a formatter
+        // (StatsWidget.py:806-808, statshandler.py:44-60).
+        let ys = |v: &'static [f64]| StatsInput::Curve { xs: &[0.0], ys: v };
+        let mut w = StatsWidget::new();
+        w.add_custom_stat(
+            CustomStat::new("first", |input, _| match input {
+                StatsInput::Curve { ys, .. } => ys.first().copied(),
+                _ => None,
+            })
+            .with_fixed_decimals(3),
+        );
+        let inputs = [
+            ("ten", ys(&[10.0])),
+            ("none", ys(&[])),
+            ("nine", ys(&[9.0])),
+        ];
+        w.sort_by_column(Some((9, true)));
+        w.recompute(&inputs, &[], None);
+        let legends = |w: &StatsWidget| [0, 1, 2].map(|i| w.row_texts(i).swap_remove(0));
+        assert_eq!(legends(&w), ["nine", "ten", "none"]);
+        w.sort_by_column(Some((9, false)));
+        assert_eq!(legends(&w), ["none", "ten", "nine"]);
     }
 
     #[test]
