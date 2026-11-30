@@ -47,11 +47,12 @@ pub struct RoiStats {
     pub integral: f64,
     /// Center of mass in data coordinates (silx `StatCOM`, stats.py:881),
     /// weighting each in-ROI sample's position by its value. Image: `(x, y)`;
-    /// curve: `(x, None)`. NaN on each axis when `sum == 0` (as silx);
-    /// [`ComCoord::NONE`] when `count == 0`.
+    /// curve: `(x, None)`. NaN on each axis when `sum == 0` or the ROI hides
+    /// every sample (as silx); [`ComCoord::NONE`] without samples.
     pub com: ComCoord,
     /// Data coordinates of the first minimum in-ROI sample (silx `StatCoordMin`,
-    /// stats.py:841). Image: `(x, y)`; curve: `(x, None)`.
+    /// stats.py:841). Image: `(x, y)`; curve: `(x, None)`. The first sample's
+    /// position when the ROI hides every sample.
     pub coord_min: ComCoord,
     /// Data coordinates of the first maximum in-ROI sample (silx `StatCoordMax`,
     /// stats.py:860). Image: `(x, y)`; curve: `(x, None)`.
@@ -112,6 +113,8 @@ pub fn image_roi_stats(
             let cx = origin[0] + col as f64 * scale[0];
             if roi.contains((cx, cy)) {
                 acc.push(value as f64, cx, Some(cy));
+            } else {
+                acc.mask(cx, Some(cy));
             }
         }
     }
@@ -137,6 +140,8 @@ pub fn curve_roi_stats(roi: &Roi, x: &[f64], y: &[f64]) -> RoiStats {
         for (&xi, &yi) in x.iter().zip(y.iter()) {
             if xi >= x0 && xi <= x1 {
                 acc.push(yi, xi, None);
+            } else {
+                acc.mask(xi, None);
             }
         }
     }
@@ -152,6 +157,8 @@ pub fn scatter_roi_stats(roi: &Roi, x: &[f64], y: &[f64], values: &[f64]) -> Roi
         for ((&xi, &yi), &vi) in x.iter().zip(y).zip(values) {
             if !(xi < x0 || xi > x1) {
                 acc.push(vi, xi, Some(yi));
+            } else {
+                acc.mask(xi, Some(yi));
             }
         }
     }
@@ -339,6 +346,34 @@ mod tests {
         assert_eq!(s.mean, None);
         assert_eq!(s.sum, 0.0);
         assert_eq!(s.integral, 0.0);
+    }
+
+    #[test]
+    fn roi_selecting_nothing_reports_the_first_position() {
+        // silx ROIStatsWidget, ROI outside the data: image "(0.0, 0.0)" and
+        // "(nan, nan)", curve x=[1,2] "(1.0,)" and "(nan,)".
+        let outside = Roi::Rect {
+            x: (20.0, 21.0),
+            y: (20.0, 21.0),
+        };
+        let image = image_roi_stats(&outside, &ramp_4x4(), 4, 4, [0.0, 0.0], [1.0, 1.0]);
+        let scatter = scatter_roi_stats(&outside, &[1.0, 2.0], &[0.0, 1.0], &[2.0, -2.0]);
+        for (stats, x, y) in [(image, 0.0, 0.0), (scatter, 1.0, 0.0)] {
+            assert_eq!((stats.count, stats.min), (0, None));
+            let at = ComCoord {
+                x: Some(x),
+                y: Some(y),
+            };
+            assert_eq!((stats.coord_min, stats.coord_max), (at, at));
+            assert!(stats.com.x.unwrap().is_nan() && stats.com.y.unwrap().is_nan());
+        }
+        let curve = curve_roi_stats(&outside, &[1.0, 2.0], &[2.0, -2.0]);
+        let at = ComCoord {
+            x: Some(1.0),
+            y: None,
+        };
+        assert_eq!((curve.coord_min, curve.coord_max), (at, at));
+        assert!(curve.com.x.unwrap().is_nan());
     }
 
     #[test]

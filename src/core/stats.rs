@@ -66,7 +66,8 @@ pub enum StatScope {
 /// Result of the full silx statistic set for one item.
 ///
 /// Every field is `Option<f64>` (or a coordinate tuple): `None` means the
-/// statistic is undefined for the input — an empty clip, or `std` over data
+/// statistic is undefined for the input — an empty clip (but see
+/// [`Self::coord_min`]), or `std` over data
 /// containing a non-finite value (`numpy.ma` `masked`). A NaN silx computes
 /// (the mean of NaN-bearing data, the COM of data summing to zero) stays
 /// `Some(NaN)`, mirroring silx displaying `nan`.
@@ -105,7 +106,8 @@ pub struct Stats {
     /// Data coordinates of the first minimum value (silx `StatCoordMin`,
     /// stats.py:841). Curve: `(x, None)`. Image/scatter: `(x, y)`. When any
     /// included value is NaN this is the first NaN's coordinates (numpy
-    /// `argmin` returns the first NaN index).
+    /// `argmin` returns the first NaN index). When a mask hides every sample,
+    /// silx reports the first sample's coordinates and a NaN [`Self::com`].
     pub coord_min: ComCoord,
     /// Data coordinates of the first maximum value (silx `StatCoordMax`,
     /// stats.py:860). Curve: `(x, None)`. Image/scatter: `(x, y)`. Same
@@ -175,6 +177,7 @@ impl Stats {
                 let (lo, hi) = order(from, to);
                 let inside = x >= lo && x <= hi;
                 if !inside {
+                    acc.mask(x, None);
                     continue;
                 }
             }
@@ -183,6 +186,7 @@ impl Stats {
                 let (lo, hi) = order(x_range.0, x_range.1);
                 let inside = x >= lo && x <= hi;
                 if !inside {
+                    acc.mask(x, None);
                     continue;
                 }
             }
@@ -240,6 +244,7 @@ impl Stats {
         for i in 0..count {
             let x = xs[i];
             if x < from || x > to {
+                acc.mask(x, Some(ys[i]));
                 continue;
             }
             acc.push(values[i], x, Some(ys[i]));
@@ -365,12 +370,21 @@ pub(crate) struct Accumulator {
     // Whether the data is 2D (every push carried Some(y)): selects the 2D
     // COM shape even when no extremum position was recorded (all-NaN data).
     two_d: bool,
+    // Position of the first sample a mask hid: silx's argmin/argmax of a
+    // fully masked array is index 0.
+    masked_pos: Option<(f64, Option<f64>)>,
 }
 
 impl Accumulator {
     /// The number of pushed samples.
     pub(crate) fn included(&self) -> usize {
         self.included
+    }
+
+    /// A sample that stays in silx's array but outside the ROI/on-limits
+    /// mask. Not for a clip that removes samples (scatter on-limits).
+    pub(crate) fn mask(&mut self, x: f64, y: Option<f64>) {
+        self.masked_pos.get_or_insert((x, y));
     }
 
     pub(crate) fn push(&mut self, value: f64, x: f64, y: Option<f64>) {
@@ -415,19 +429,23 @@ impl Accumulator {
     }
 
     pub(crate) fn finish(self, count: usize) -> Stats {
+        let coord = |pos: (f64, Option<f64>)| ComCoord {
+            x: Some(pos.0),
+            y: pos.1,
+        };
         if self.included == 0 {
+            let nan = |pos: (f64, Option<f64>)| (f64::NAN, pos.1.map(|_| f64::NAN));
+            let first = self.masked_pos.map_or(ComCoord::NONE, coord);
             return Stats {
                 count,
-                included_count: 0,
+                com: self.masked_pos.map_or(ComCoord::NONE, |p| coord(nan(p))),
+                coord_min: first,
+                coord_max: first,
                 ..Stats::default()
             };
         }
         // numpy.ma.mean = sum / unmasked count; NaN/±inf propagate.
         let mean = self.sum / self.included as f64;
-        let coord = |pos: (f64, Option<f64>)| ComCoord {
-            x: Some(pos.0),
-            y: pos.1,
-        };
         // min/max: all-NaN data leaves combo.min_max at its `data[0]` init,
         // i.e. NaN (combo.pyx:153-170) — not None (None is empty-clip only).
         let (min, max) = if self.inited {
@@ -664,6 +682,51 @@ mod tests {
             assert!(com.x.unwrap().is_nan());
             assert!(com.y.unwrap().is_nan());
         }
+    }
+
+    #[test]
+    fn selection_masking_every_sample_reports_the_first_position() {
+        // silx with ROI (10, 20): x=[0..4] y=[3,nan,1,5,2] shows
+        // "-- | (0.0,) | -- | (0.0,) | (nan,)", x=[1,2] y=[2,-2] "(1.0,)", the
+        // scatter x=[1,2] y=[0,1] "(1.0, 0.0)" and "(nan, nan)".
+        let ys = [3.0, f64::NAN, 1.0, 5.0, 2.0];
+        let xs = [0.0, 1.0, 2.0, 3.0, 4.0];
+        let limits = StatScope::OnLimits {
+            x_range: (10.0, 20.0),
+            y_range: (0.0, 1.0),
+        };
+        for (stats, first) in [
+            (Stats::for_curve_roi(&xs, &ys, 10.0, 20.0), 0.0),
+            (Stats::for_curve(&xs, &ys, limits), 0.0),
+            (
+                Stats::for_curve_roi(&[1.0, 2.0], &[2.0, -2.0], 10.0, 20.0),
+                1.0,
+            ),
+        ] {
+            assert_eq!(stats.included_count, 0);
+            assert_eq!((stats.min, stats.mean, stats.sum), (None, None, None));
+            let at = ComCoord {
+                x: Some(first),
+                y: None,
+            };
+            assert_eq!((stats.coord_min, stats.coord_max), (at, at));
+            assert!(stats.com.x.unwrap().is_nan());
+            assert_eq!(stats.com.y, None);
+        }
+        let scatter = Stats::for_scatter_roi(&[1.0, 2.0], &[0.0, 1.0], &[2.0, -2.0], 10.0, 20.0);
+        let at = ComCoord {
+            x: Some(1.0),
+            y: Some(0.0),
+        };
+        assert_eq!((scatter.coord_min, scatter.coord_max), (at, at));
+        assert!(scatter.com.x.unwrap().is_nan() && scatter.com.y.unwrap().is_nan());
+        // On limits silx compresses a scatter instead: nothing is left to
+        // point at.
+        let scatter = Stats::for_scatter(&[1.0, 2.0], &[0.0, 1.0], &[2.0, -2.0], limits);
+        assert_eq!(
+            (scatter.coord_min, scatter.coord_max, scatter.com),
+            (ComCoord::NONE, ComCoord::NONE, ComCoord::NONE)
+        );
     }
 
     #[test]
