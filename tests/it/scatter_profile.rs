@@ -291,10 +291,11 @@ fn picking_a_scatter_profile_mode_arms_the_tool_for_it() {
     assert_eq!(view.profile_scatter_mode(), ScatterProfileMode::CrossSlice);
 }
 
-/// Dragging in any mode of the menu creates the ROI of that mode (silx's
-/// `ScatterProfileToolBar` actions), placed where the drag ended.
+/// Each mode of the menu creates its ROI (silx's `ScatterProfileToolBar`
+/// actions): the lines where a drag ends, a cross on a click
+/// (plot/tools/roi.py:481-487).
 #[test]
-fn a_drag_creates_the_roi_of_the_selected_scatter_mode() {
+fn the_pointer_creates_the_roi_of_the_selected_scatter_mode() {
     let near = |a: f64, b: f64| (a - b).abs() < 0.1;
     for mode in ScatterProfileMode::ALL {
         let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
@@ -329,6 +330,19 @@ fn a_drag_creates_the_roi_of_the_selected_scatter_mode() {
         harness.drop_at(p1);
         harness.step();
         harness.step();
+        if matches!(
+            mode,
+            ScatterProfileMode::Cross | ScatterProfileMode::CrossSlice
+        ) {
+            assert!(app.borrow().profile_manager().rois().is_empty(), "{mode:?}");
+            harness.hover_at(p1);
+            harness.step();
+            harness.drag_at(p1);
+            harness.step();
+            harness.drop_at(p1);
+            harness.step();
+            harness.step();
+        }
 
         let view = app.borrow();
         let manager = view.profile_manager();

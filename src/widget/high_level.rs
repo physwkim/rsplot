@@ -42,11 +42,15 @@ use crate::render::save::{SaveError, SaveFormat};
 use crate::widget::complex_image_view::{
     ComplexDisplayedData, ComplexImageState, ComplexMode, ComplexRender,
 };
+use crate::widget::detached::DetachedWindow;
 use crate::widget::fusion_slider::FusionSlider;
 use crate::widget::icons;
-use crate::widget::interaction::{DrawEvent, DrawMode, DrawParams, MouseButton, RoiDrawKind};
+use crate::widget::interaction::{
+    DrawEvent, DrawMode, DrawParams, DrawState, MouseButton, RoiDrawKind,
+};
 use crate::widget::plot_widget::{
-    MenuZoom, PlotInteractionMode, PlotResponse, PlotView, mode_hovers_items, pointer_gesture,
+    MenuZoom, PlotInteractionMode, PlotResponse, PlotView, feed_draw_state, mode_hovers_items,
+    pointer_gesture,
 };
 use crate::widget::position_info::{
     SNAP_THRESHOLD_DIST, Snap, SnapItem, SnapItemKind, SnappingMode, pick_filled_histogram,
@@ -79,7 +83,7 @@ pub enum ProfileMode {
     /// Like [`Self::Line`] but profiled start to end as drawn, X being the
     /// distance along the line (silx `ProfileImageDirectedLineROI`).
     DirectedLine,
-    /// Extract the row and the column through the dragged point (silx
+    /// Extract the row and the column through the clicked point (silx
     /// `ProfileImageCrossROI`).
     Cross,
     /// Extract profile averaged/summed over a drawn rectangle.
@@ -143,6 +147,16 @@ impl ScatterProfileMode {
             Self::HorizontalSlice => "Define an horizontal data slice profile",
             Self::VerticalSlice => "Define a vertical data slice profile",
             Self::CrossSlice => "Define a cross data slice profile",
+        }
+    }
+
+    /// silx `getFirstInteractionShape` of the profile ROI class.
+    fn draw_shape(self) -> DrawMode {
+        match self {
+            Self::Horizontal | Self::HorizontalSlice => DrawMode::HLine,
+            Self::Vertical | Self::VerticalSlice => DrawMode::VLine,
+            Self::Line => DrawMode::Line,
+            Self::Cross | Self::CrossSlice => DrawMode::Point,
         }
     }
 
@@ -8393,7 +8407,11 @@ impl PlotWidget {
                     ui.add_space(rest);
                 }
                 let face = icons::popup_icon_button(ui, "mdi6-menu", false, true, "Plot options");
-                egui::Popup::menu(&face).show(|ui| self.options_menu_ui(ui, &mut out, &mut *menu));
+                // A `QMenu` closes on a triggered action, not on a click in a
+                // widget action: `options_menu_ui` closes it for its actions.
+                egui::Popup::menu(&face)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| self.options_menu_ui(ui, &mut out, &mut *menu));
             }
             result
         });
@@ -8407,7 +8425,7 @@ impl PlotWidget {
     /// The menu of silx's `PlotOptionButton` (`_PlotOptionButton.py`):
     /// legends, ROI, stats, then crosshair and pan with arrow keys, followed
     /// by the rsplot buttons silx's toolbars do not show and the caller's
-    /// `menu`.
+    /// `menu` of widgets, which leaves the menu open.
     fn options_menu_ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -8416,30 +8434,36 @@ impl PlotWidget {
     ) {
         let kind = self.toolbar_kind;
         ui.set_max_width(240.0);
-        if kind == ToolbarKind::Curves {
-            let mut legends = self.tool_checked.legends;
-            if ui.checkbox(&mut legends, "Legends").changed() {
-                out.legends_clicked = true;
+        let actions = ui.scope(|ui| {
+            if kind == ToolbarKind::Curves {
+                let mut legends = self.tool_checked.legends;
+                if ui.checkbox(&mut legends, "Legends").changed() {
+                    out.legends_clicked = true;
+                }
+                let mut roi = self.tool_checked.roi;
+                if ui.checkbox(&mut roi, "Regions Of Interest").changed() {
+                    out.roi_clicked = true;
+                }
+                let mut stats = self.tool_checked.stats;
+                if ui.checkbox(&mut stats, "Curves stats").changed() {
+                    out.stats_clicked = true;
+                }
+                ui.separator();
             }
-            let mut roi = self.tool_checked.roi;
-            if ui.checkbox(&mut roi, "Regions Of Interest").changed() {
-                out.roi_clicked = true;
-            }
-            let mut stats = self.tool_checked.stats;
-            if ui.checkbox(&mut stats, "Curves stats").changed() {
-                out.stats_clicked = true;
-            }
-            ui.separator();
-        }
-        ui.horizontal_wrapped(|ui| {
-            for &item in kind.extras() {
-                self.show_toolbar_item(ui, item, out);
+            ui.horizontal_wrapped(|ui| {
+                for &item in kind.extras() {
+                    self.show_toolbar_item(ui, item, out);
+                }
+            });
+            // silx `PanWithArrowKeysAction` (a control-menu entry).
+            let mut pan = self.pan_with_arrow_keys();
+            if ui.checkbox(&mut pan, "Pan with arrow keys").changed() {
+                crate::widget::actions::control::toggle_pan_with_arrow_keys(self);
             }
         });
-        // silx `PanWithArrowKeysAction` (a control-menu entry).
-        let mut pan = self.pan_with_arrow_keys();
-        if ui.checkbox(&mut pan, "Pan with arrow keys").changed() {
-            crate::widget::actions::control::toggle_pan_with_arrow_keys(self);
+        let clicked = ui.input(|i| i.pointer.any_click());
+        if clicked && ui.rect_contains_pointer(actions.response.rect) {
+            ui.close();
         }
         menu(ui);
     }
@@ -11783,8 +11807,32 @@ pub struct Plot1D {
         crate::widget::items_selection_dialog::ItemsSelectionDialog,
         Vec<ItemHandle>,
     )>,
+    fit_picker_window: DetachedWindow,
+    legends_window: DetachedWindow,
+    stats_window: DetachedWindow,
+    curves_roi_window: DetachedWindow,
     /// The X/Y readout below the plot (silx `Plot1D` `position=True`).
     position: PositionBar,
+}
+
+/// Show a tool window that reopens with the geometry it was left with.
+fn show_tool_window(
+    win: &mut DetachedWindow,
+    ctx: &egui::Context,
+    title: &str,
+    open: &mut bool,
+    add_contents: impl FnMut(&mut egui::Ui),
+) {
+    let position = win.position(ctx);
+    let signals = crate::widget::detached::show_detached(
+        ctx,
+        win.id(),
+        title,
+        win.size(),
+        position,
+        add_contents,
+    );
+    win.apply_signals(&signals, open);
 }
 
 /// The plot a `Plot1D` is built on: curve labels, silx's `Plot1D` toolbar.
@@ -11803,6 +11851,9 @@ const FIT_PLOT_ID_BIT: PlotId = 1 << 62;
 impl Plot1D {
     /// Create a 1D plot with default X/Y labels and major grid enabled.
     pub fn new(render_state: &RenderState, id: PlotId) -> Self {
+        let window = |name: &str, width, height| {
+            DetachedWindow::new(egui::Id::new(id).with(name), egui::vec2(width, height))
+        };
         Self {
             inner: curves_plot(render_state, id),
             curves_roi: Default::default(),
@@ -11819,6 +11870,10 @@ impl Plot1D {
             x_range_updated_on_zoom: false,
             fitted_item_updated_from_active_curve: false,
             fit_picker: None,
+            fit_picker_window: window("fit_picker_window", 320.0, 260.0),
+            legends_window: window("legends_window", 220.0, 200.0),
+            stats_window: window("stats_window", 560.0, 220.0),
+            curves_roi_window: window("curves_roi_window", 560.0, 200.0),
             position: PositionBar::new(),
         }
     }
@@ -12452,15 +12507,13 @@ impl Plot1D {
     }
 
     fn show_fit_picker(&mut self, ctx: &egui::Context) {
-        let id = egui::Id::new(self.inner.plot().id).with("fit_picker_window");
-        let (mut ok, mut cancel) = (false, false);
+        let (mut ok, mut cancel, mut open) = (false, false, true);
         let picker = &mut self.fit_picker;
-        let signals = crate::widget::detached::show_detached(
+        show_tool_window(
+            &mut self.fit_picker_window,
             ctx,
-            id,
             "Select item to be fitted",
-            egui::vec2(320.0, 260.0),
-            None,
+            &mut open,
             |ui| {
                 if let Some((dialog, _)) = picker {
                     dialog.ui(ui);
@@ -12473,7 +12526,7 @@ impl Plot1D {
         );
         if ok {
             self.accept_fit_picker();
-        } else if cancel || signals.close_requested {
+        } else if cancel || !open {
             self.cancel_fit_picker();
         }
     }
@@ -12530,42 +12583,32 @@ impl Plot1D {
             self.stats_open = !self.stats_open;
         }
         if self.stats_open {
-            let id = egui::Id::new(self.inner.plot().id).with("stats_window");
             let viewport = (
                 self.inner.x_limits(),
                 self.inner.y_limits(YAxis::Left).unwrap_or((0.0, 1.0)),
             );
             let inner = &self.inner;
             let stats = &mut self.stats;
-            let signals = crate::widget::detached::show_detached(
+            show_tool_window(
+                &mut self.stats_window,
                 ui.ctx(),
-                id,
                 "Curves stats",
-                egui::vec2(560.0, 220.0),
-                None,
+                &mut self.stats_open,
                 |ui| inner.show_all_stats_widget(ui, stats, Some(viewport)),
             );
-            if signals.close_requested {
-                self.stats_open = false;
-            }
         }
         if self.legends_open {
-            let id = egui::Id::new(self.inner.plot().id).with("legends_window");
             let inner = &mut self.inner;
             let selector = &mut self.legend_selector;
-            let signals = crate::widget::detached::show_detached(
+            show_tool_window(
+                &mut self.legends_window,
                 ui.ctx(),
-                id,
                 "Legends",
-                egui::vec2(220.0, 200.0),
-                None,
+                &mut self.legends_open,
                 |ui| {
                     inner.show_legend_selector(ui, selector);
                 },
             );
-            if signals.close_requested {
-                self.legends_open = false;
-            }
         }
         // Events of runs made in code, before the fitted item can change.
         self.apply_fit_events();
@@ -12588,21 +12631,19 @@ impl Plot1D {
                 .map(|(i, r)| (i, r.name.clone(), r.from, r.to))
                 .collect();
             self.inner.feed_curve_spans(&mut self.curves_roi, &spans);
-            let id = egui::Id::new(self.inner.plot().id).with("curves_roi_window");
             let curves_roi = &mut self.curves_roi;
-            let mut action = None;
-            let signals = crate::widget::detached::show_detached(
+            let (mut action, mut open) = (None, true);
+            show_tool_window(
+                &mut self.curves_roi_window,
                 ui.ctx(),
-                id,
                 "Regions Of Interest",
-                egui::vec2(560.0, 200.0),
-                None,
+                &mut open,
                 |ui| action = curves_roi.ui(ui),
             );
             if let Some(action) = action {
                 self.apply_curves_roi_action(action);
             }
-            if signals.close_requested {
+            if !open {
                 self.curves_roi_open = false;
             }
         } else if !self.curves_roi_markers.is_empty() {
@@ -12961,6 +13002,7 @@ impl HistogramWidget {
 struct PixelHistogramWindow {
     widget: HistogramWidget,
     open: bool,
+    window: DetachedWindow,
 }
 
 impl PixelHistogramWindow {
@@ -12968,6 +13010,10 @@ impl PixelHistogramWindow {
         Self {
             widget: HistogramWidget::new(render_state, id),
             open: false,
+            window: DetachedWindow::new(
+                egui::Id::new(id).with("pixel_histogram_window"),
+                egui::vec2(520.0, 480.0),
+            ),
         }
     }
 
@@ -12997,20 +13043,16 @@ impl PixelHistogramWindow {
             feed(&mut self.widget);
             let widget = &mut self.widget;
             let mut changed = false;
-            let signals = crate::widget::detached::show_detached(
+            show_tool_window(
+                &mut self.window,
                 ui.ctx(),
-                egui::Id::new(widget.id).with("pixel_histogram_window"),
                 "Histogram",
-                egui::vec2(520.0, 480.0),
-                None,
+                &mut self.open,
                 |ui| changed = widget.show(ui),
             );
             if changed {
                 feed(&mut self.widget);
                 ui.ctx().request_repaint();
-            }
-            if signals.close_requested {
-                self.open = false;
             }
         }
         self.open
@@ -13071,6 +13113,22 @@ pub enum ProfileWindowBehavior {
 /// callers choose for their plots.
 fn profile_window_plot_id(id: PlotId) -> PlotId {
     (1 << 48) + (id << 8)
+}
+
+/// silx `getFirstInteractionShape` of the ROI class the profile mode `mode`
+/// draws (plot/items/roi.py, plot/tools/profile/rois.py:482); the rectangle,
+/// an rsplot extra, takes two points like the line. `None` for the disabled
+/// mode.
+fn profile_draw_shape(mode: ProfileMode) -> Option<DrawMode> {
+    match mode {
+        ProfileMode::None => None,
+        ProfileMode::Horizontal => Some(DrawMode::HLine),
+        ProfileMode::Vertical => Some(DrawMode::VLine),
+        ProfileMode::Line | ProfileMode::DirectedLine | ProfileMode::Rectangle => {
+            Some(DrawMode::Line)
+        }
+        ProfileMode::Cross => Some(DrawMode::Point),
+    }
 }
 
 /// What the profile mode `mode` creates for a drag from `start` to `end` in
@@ -13146,8 +13204,8 @@ struct ProfileHost {
     windows: ProfileWindows,
     /// The root ROI the draw positions, with its kind.
     roi: Option<(ProfileRoiId, ManagedKind)>,
-    /// Data-space start of the line being drawn.
-    line_start: Option<(f64, f64)>,
+    /// The state machine of the shape being drawn.
+    draw_state: Option<DrawState>,
     /// [`Self::roi`] is not finished: abandoning the draw removes it.
     drawing: bool,
     /// Horizontal, vertical and cross image profiles go to the host's side
@@ -13173,7 +13231,7 @@ impl ProfileHost {
             manager,
             windows: ProfileWindows::new(profile_window_plot_id(id)),
             roi: None,
-            line_start: None,
+            draw_state: None,
             drawing: false,
             embedded: false,
             item_key: None,
@@ -13264,30 +13322,33 @@ impl ProfileHost {
         }
     }
 
-    /// Place the ROI `roi` builds from what the pointer draws this frame. True
-    /// when that finishes the ROI: silx's profile actions are single shot
-    /// (tools/profile/manager.py:601, tools/roi.py:157-162), so the host then
-    /// ends its draw mode.
+    /// Place the ROI `roi` builds from what the pointer draws of `shape` this
+    /// frame. True when that finishes the ROI: silx's profile actions are
+    /// single shot (tools/profile/manager.py:601, tools/roi.py:157-162), so the
+    /// host then ends its draw mode.
     fn draw(
         &mut self,
         response: &PlotResponse,
-        line: bool,
-        roi: impl FnOnce((f64, f64), (f64, f64)) -> Option<(ManagedKind, ManagedGeometry)>,
+        shape: DrawMode,
+        roi: impl Fn((f64, f64), (f64, f64)) -> Option<(ManagedKind, ManagedGeometry)>,
     ) -> bool {
-        let Some((start, end, finished)) = self.drawn_points(response, line) else {
-            return false;
-        };
-        let Some((kind, geometry)) = roi(start, end) else {
-            return false;
-        };
-        self.place(kind, geometry);
-        self.drawing = !finished;
-        finished
+        for (start, end, finished) in self.drawn_points(response, shape) {
+            let Some((kind, geometry)) = roi(start, end) else {
+                continue;
+            };
+            self.place(kind, geometry);
+            self.drawing = !finished;
+            if finished {
+                self.draw_state = None;
+                return true;
+            }
+        }
+        false
     }
 
     /// Abandon the draw in progress (silx tools/roi.py:892-896).
     fn cancel_draw(&mut self) {
-        self.line_start = None;
+        self.draw_state = None;
         if std::mem::take(&mut self.drawing)
             && let Some((id, _)) = self.roi.take()
         {
@@ -13295,50 +13356,35 @@ impl ProfileHost {
         }
     }
 
-    /// The `(start, end)` data-space points the pointer draws the ROI between
-    /// this frame, and whether the draw ends there (silx `Select1Point` /
-    /// `Select2Points`): a click or drag places a one-point ROI at its end; a
-    /// `line` is dragged from the press, or clicked at both ends and follows the
-    /// pointer in between. Every point is in the data area
-    /// ([`pointer_gesture`]).
-    fn drawn_points(&mut self, response: &PlotResponse, line: bool) -> Option<DrawnPoints> {
-        use MouseButton::Left;
-        let t = &response.transform;
-        let data = |p: egui::Pos2| t.pixel_to_data(p);
-        let gesture = pointer_gesture(&response.response, t.area);
-        let clicked = gesture.clicked_by(Left).map(data);
-        let stopped = gesture.drag_stopped_by(Left);
-        let dragged = (gesture.dragged_by(Left) || stopped)
-            .then_some(gesture.pointer)
-            .flatten()
-            .map(data);
-        if !line {
-            let finished = clicked.is_some() || stopped;
-            return clicked.or(dragged).map(|p| (p, p, finished));
+    /// The steps the pointer draws `shape` by this frame, oldest first (silx
+    /// `RegionOfInterestManager._handleInteraction`, tools/roi.py:474-510): a
+    /// point is a left click, and a line shape follows the plot's draw state
+    /// machine from the press ([`feed_draw_state`]).
+    fn drawn_points(&mut self, response: &PlotResponse, shape: DrawMode) -> Vec<DrawnPoints> {
+        let transform = &response.transform;
+        if shape == DrawMode::Point {
+            return pointer_gesture(&response.response, transform.area)
+                .clicked_by(MouseButton::Left)
+                .map(|p| transform.pixel_to_data(p))
+                .map(|p| (p, p, true))
+                .into_iter()
+                .collect();
         }
-        if let Some(end) = clicked {
-            return match self.line_start.take() {
-                Some(start) => Some((start, end, true)),
-                None => {
-                    self.line_start = Some(end);
-                    None
+        let draw = self.draw_state.get_or_insert_with(|| DrawState::new(shape));
+        feed_draw_state(draw, &response.response, transform)
+            .into_iter()
+            .filter_map(|event| match event {
+                DrawEvent::InProgress { shape, .. } => {
+                    Some((*shape.first()?, *shape.last()?, false))
                 }
-            };
-        }
-        if let Some(press) = gesture.drag_started_by(Left) {
-            self.line_start = self.line_start.or(Some(data(press)));
-        }
-        if let Some(end) = dragged {
-            let drawn = self.line_start.map(|start| (start, end, stopped));
-            if stopped {
-                self.line_start = None;
-            }
-            return drawn;
-        }
-        let hover = response.response.hover_pos();
-        self.line_start
-            .zip(hover.filter(|&p| t.area.contains(p)).map(data))
-            .map(|(start, end)| (start, end, false))
+                DrawEvent::Finished { params, .. } => match params {
+                    DrawParams::HLine { y } => Some(((0.0, y), (0.0, y), true)),
+                    DrawParams::VLine { x } => Some(((x, 0.0), (x, 0.0), true)),
+                    DrawParams::Line { start, end } => Some((start, end, true)),
+                    _ => None,
+                },
+            })
+            .collect()
     }
 
     /// Put the ROI being drawn at `geometry`, adding it on the first call of a
@@ -13404,7 +13450,7 @@ impl ProfileHost {
     fn clear(&mut self) {
         self.manager.clear_profile();
         self.roi = None;
-        self.line_start = None;
+        self.draw_state = None;
         self.drawing = false;
         self.windows.sync(&self.manager, &self.render_state, None);
     }
@@ -13750,13 +13796,9 @@ impl ProfileTool {
                 return false;
             };
             let (origin, scale, dims) = (item.origin, item.scale, (item.width, item.height));
-            let line = matches!(
-                self.mode,
-                ProfileMode::Line | ProfileMode::DirectedLine | ProfileMode::Rectangle
-            );
             let mode = self.mode;
-            if mode != ProfileMode::None {
-                finished = self.host.draw(plot_response, line, |start, end| {
+            if let Some(shape) = profile_draw_shape(mode) {
+                finished = self.host.draw(plot_response, shape, |start, end| {
                     image_roi_from_drag(mode, start, end)
                 });
             }
@@ -13855,6 +13897,7 @@ pub struct Plot2D {
     profile: ProfileTool,
     /// The toolbar's pixel-intensity histogram window.
     pixel_histogram: PixelHistogramWindow,
+    median_filter_window: DetachedWindow,
     /// Interaction mode to restore once the colormap dialog's "Selection"
     /// rectangle draw ends.
     selection_draw: SelectionDraw,
@@ -13885,6 +13928,10 @@ impl Plot2D {
             profile: ProfileTool::new(render_state, id),
             selection_draw: SelectionDraw::default(),
             pixel_histogram: PixelHistogramWindow::new(render_state, id),
+            median_filter_window: DetachedWindow::new(
+                egui::Id::new(id).with("median_filter_window"),
+                egui::vec2(320.0, 120.0),
+            ),
             position: PositionBar::new(),
         }
     }
@@ -14640,20 +14687,24 @@ impl Plot2D {
             let mut params = ui
                 .data(|d| d.get_temp::<MedianFilterParams>(params_id))
                 .unwrap_or_default();
+            // The contents borrow all of `self`, the window among it.
+            let position = self.median_filter_window.position(ui.ctx());
+            let (id, size) = (
+                self.median_filter_window.id(),
+                self.median_filter_window.size(),
+            );
             let signals = crate::widget::detached::show_detached(
                 ui.ctx(),
-                open_id.with("window"),
+                id,
                 "Median filter options",
-                egui::vec2(320.0, 120.0),
-                None,
+                size,
+                position,
                 |ui| {
                     applied = self.show_median_filter(ui, &mut params);
                 },
             );
             ui.data_mut(|d| d.insert_temp(params_id, params));
-            if signals.close_requested {
-                open = false;
-            }
+            self.median_filter_window.apply_signals(&signals, &mut open);
         }
 
         ui.data_mut(|d| d.insert_temp(open_id, open));
@@ -14992,10 +15043,10 @@ pub struct CompareImages {
     colormap: Colormap,
     composite_handle: Option<ItemHandle>,
     /// Column of the vertical line and row of the horizontal one (silx
-    /// `__vline` / `__hline`). `None` is the middle of image A; both are fixed
-    /// once a split mode has drawn them, and then outlive the images.
-    vline: Option<u32>,
-    hline: Option<u32>,
+    /// `__vline` / `__hline`): zero until set, dragged or centred, and they
+    /// outlive the images.
+    vline: u32,
+    hline: u32,
     mode: CompareMode,
     /// Alignment of A and B on the common display grid (silx `AlignmentMode`).
     alignment: CompareAlignment,
@@ -15084,8 +15135,8 @@ impl CompareImages {
             // over both images' combined data each rebuild.
             colormap: Colormap::autoscale(ColormapName::Gray),
             composite_handle: None,
-            vline: None,
-            hline: None,
+            vline: 0,
+            hline: 0,
             mode: CompareMode::HalfHalf,
             alignment: CompareAlignment::default(),
             visible_modes: CompareMode::MENU.to_vec(),
@@ -15371,16 +15422,15 @@ impl CompareImages {
 
     /// Vertical-line position, in pixels from the left of the displayed grid:
     /// the columns shown as A in [`CompareMode::HalfHalf`] (silx `__vline`).
-    /// Zero before the first frame unless set.
+    /// Zero until set, dragged or centred by [`Self::center_lines`].
     pub fn vline_position(&self) -> u32 {
-        let (w, _) = self.separator_extent((self.composite_w, self.composite_h));
-        self.vline.unwrap_or(w / 2)
+        self.vline
     }
 
     /// Move the vertical line. A position past the image shows all of A.
     pub fn set_vline_position(&mut self, column: u32) {
-        if self.vline != Some(column) {
-            self.vline = Some(column);
+        if self.vline != column {
+            self.vline = column;
             self.dirty = true;
         }
     }
@@ -15389,26 +15439,31 @@ impl CompareImages {
     /// grid: the rows shown as A in [`CompareMode::SplitHorizontal`] (silx
     /// `__hline`).
     pub fn hline_position(&self) -> u32 {
-        let (_, h) = self.separator_extent((self.composite_w, self.composite_h));
-        self.hline.unwrap_or(h / 2)
+        self.hline
     }
 
     /// Move the horizontal line. A position past the image shows all of A.
     pub fn set_hline_position(&mut self, row: u32) {
-        if self.hline != Some(row) {
-            self.hline = Some(row);
+        if self.hline != row {
+            self.hline = row;
             self.dirty = true;
         }
     }
 
-    /// Centre both lines on the images (silx `centerLines`).
+    /// Move both lines to the middle of the data range, on whole pixels of
+    /// image A (silx `centerLines`). With nothing drawn, as in a new widget in
+    /// a split mode with only image A, they go to zero.
     pub fn center_lines(&mut self) {
-        if self.data_a.is_empty() {
-            return;
+        if self.dirty {
+            self.update_data();
         }
-        self.vline = None;
-        self.hline = None;
-        self.dirty = true;
+        let range = self.inner.data_range();
+        let (w, h) = self.separator_extent((self.composite_w, self.composite_h));
+        let middle = |axis: Option<(f64, f64)>, extent: u32| {
+            axis.map_or(0, |(min, max)| (((min + max) * 0.5) as u32).min(extent))
+        };
+        self.set_vline_position(middle(range.x, w));
+        self.set_hline_position(middle(range.y, h));
     }
 
     /// Current visualization mode.
@@ -15561,8 +15616,9 @@ impl CompareImages {
         &self.colormap_dialog
     }
 
-    /// Render the comparison image in `ui`.
-    pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
+    /// Rebuild the composite and the plot items from the current state (silx
+    /// `__updateData`).
+    fn update_data(&mut self) {
         if self.dirty && self.data_a.is_empty() && self.data_b.is_empty() {
             // Cleared (silx `setData(None, None)`): drop the composite.
             if let Some(handle) = self.composite_handle.take() {
@@ -15595,18 +15651,16 @@ impl CompareImages {
             let (composite, cw, ch) = self.displayed_rgba();
             self.composite_w = cw;
             self.composite_h = ch;
-            // silx `__updateData`: a split mode that has drawn the lines keeps
-            // them where they are (CompareImages.py:648-654).
-            if matches!(
-                self.mode,
-                CompareMode::HalfHalf | CompareMode::SplitHorizontal
-            ) {
-                self.vline = Some(self.vline_position());
-                self.hline = Some(self.hline_position());
-            }
             self.show_composite(&composite, (cw, ch));
             self.sync_keypoint_overlay();
             self.dirty = false;
+        }
+    }
+
+    /// Render the comparison image in `ui`.
+    pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
+        if self.dirty {
+            self.update_data();
             // The toolbar drew the dialog before the new composite.
             if self.colormap_dialog.open {
                 ui.ctx().request_repaint();
@@ -16143,14 +16197,14 @@ impl CompareImages {
                 let rgba_a = shown1();
                 let rgba_b = shown2();
                 let extent = self.separator_extent((cw, ch)).0;
-                let split_col = self.vline.unwrap_or(extent / 2).min(extent) as usize;
+                let split_col = self.vline.min(extent) as usize;
                 split_composite(&rgba_a, &rgba_b, w, h, split_col, false)
             }
             CompareMode::SplitHorizontal => {
                 let rgba_a = shown1();
                 let rgba_b = shown2();
                 let extent = self.separator_extent((cw, ch)).1;
-                let split_row = self.hline.unwrap_or(extent / 2).min(extent) as usize;
+                let split_row = self.hline.min(extent) as usize;
                 split_composite(&rgba_a, &rgba_b, w, h, split_row, true)
             }
             CompareMode::Subtract => {
@@ -17202,7 +17256,7 @@ fn scalar_mask_from_level_buffer(width: u32, height: u32, levels: &[u8]) -> Scal
 
 /// Build the [`ImageSpec`] for an [`ImageView`]'s active image from its retained
 /// colormap and `alpha` (silx `ActiveImageAlphaSlider` propagation,
-/// ImageView.py:513-517). Split out from [`ImageView::upload_image`] so the
+/// AlphaSlider.py:149-193). Split out from [`ImageView::upload_image`] so the
 /// alpha→spec propagation is unit-testable without a GPU backend.
 #[allow(clippy::too_many_arguments)]
 fn image_view_image_spec<'a>(
@@ -17249,8 +17303,8 @@ pub struct ImageView {
     /// (silx `ImageView` `getColorBarWidget`, ImageView.py:501) reflects the
     /// current value limits.
     colormap: Colormap,
-    /// Active-image opacity slider (silx `ImageView` `ActiveImageAlphaSlider`,
-    /// ImageView.py:513-517). Its value propagates to the displayed image.
+    /// Active-image opacity slider (silx `ActiveImageAlphaSlider`,
+    /// AlphaSlider.py:158-193; silx `ImageView` itself has none). Its value propagates to the displayed image.
     alpha: crate::widget::alpha_slider::AlphaSlider,
     /// Data-to-screen interpolation of the active image (silx image
     /// `interpolation`, items/image.py: nearest / linear).
@@ -17294,6 +17348,8 @@ pub struct ImageView {
     /// triggers a recompute (log vs linear binning differ). `None` invalidates
     /// the cache (set when the image data changes).
     histogram_norm: Option<Normalization>,
+    interp_window: DetachedWindow,
+    alpha_window: DetachedWindow,
 }
 
 /// silx `ImageView.HISTOGRAMS_COLOR` (ImageView.py:384): the side-histogram curve colour.
@@ -17517,6 +17573,14 @@ impl ImageView {
             alpha: crate::widget::alpha_slider::AlphaSlider::default()
                 .with_orientation(crate::widget::alpha_slider::AlphaSliderOrientation::Horizontal),
             interpolation: InterpolationMode::default(),
+            interp_window: DetachedWindow::new(
+                egui::Id::new(image_id).with("interp_window"),
+                egui::vec2(200.0, 90.0),
+            ),
+            alpha_window: DetachedWindow::new(
+                egui::Id::new(image_id).with("alpha_window"),
+                egui::vec2(260.0, 80.0),
+            ),
             aggregation: AggregationMode::default(),
             events: Vec::new(),
             cursor: None,
@@ -17776,7 +17840,7 @@ impl ImageView {
     }
 
     /// The current active-image opacity in `[0.0, 1.0]` (silx
-    /// `ActiveImageAlphaSlider`, ImageView.py:513-517).
+    /// `ActiveImageAlphaSlider`, AlphaSlider.py:158-193).
     pub fn alpha(&self) -> f32 {
         self.alpha.alpha()
     }
@@ -17935,13 +17999,12 @@ impl ImageView {
         if !ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false) {
             return;
         }
-        let mut interp = self.interpolation;
-        let signals = crate::widget::detached::show_detached(
+        let (mut interp, mut open) = (self.interpolation, true);
+        show_tool_window(
+            &mut self.interp_window,
             ui.ctx(),
-            open_id.with("win"),
             "Interpolation",
-            egui::vec2(200.0, 90.0),
-            None,
+            &mut open,
             |ui| {
                 ui.radio_value(&mut interp, InterpolationMode::Nearest, "nearest");
                 ui.radio_value(&mut interp, InterpolationMode::Linear, "linear");
@@ -17950,7 +18013,7 @@ impl ImageView {
         if interp != self.interpolation {
             self.set_interpolation(interp);
         }
-        if signals.close_requested {
+        if !open {
             ui.data_mut(|d| d.insert_temp(open_id, false));
         }
     }
@@ -17962,21 +18025,15 @@ impl ImageView {
         if !ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false) {
             return;
         }
-        let mut changed = false;
-        let signals = crate::widget::detached::show_detached(
-            ui.ctx(),
-            open_id.with("win"),
-            "Alpha",
-            egui::vec2(260.0, 80.0),
-            None,
-            |ui| {
-                changed = self.alpha.ui(ui).changed();
-            },
-        );
+        let (mut changed, mut open) = (false, true);
+        let alpha = &mut self.alpha;
+        show_tool_window(&mut self.alpha_window, ui.ctx(), "Alpha", &mut open, |ui| {
+            changed = alpha.ui(ui).changed();
+        });
         if changed {
             self.upload_image();
         }
-        if signals.close_requested {
+        if !open {
             ui.data_mut(|d| d.insert_temp(open_id, false));
         }
     }
@@ -19367,10 +19424,12 @@ impl ScatterView {
         );
         if self.profile_mode && self.points.is_some() {
             let mode = self.profile_scatter_mode;
-            let line = mode == ScatterProfileMode::Line;
-            if self.profile.draw(plot_response, line, |start, end| {
-                Some(mode.roi_from_drag(start, end))
-            }) {
+            if self
+                .profile
+                .draw(plot_response, mode.draw_shape(), |start, end| {
+                    Some(mode.roi_from_drag(start, end))
+                })
+            {
                 self.set_profile_mode(false);
             }
         } else {
@@ -21220,13 +21279,11 @@ impl StackView {
                 y: (t.y.min, t.y.max),
             },
         );
-        if self.profile_mode != ProfileMode::None && !self.frames.is_empty() {
-            let line = matches!(
-                self.profile_mode,
-                ProfileMode::Line | ProfileMode::DirectedLine
-            );
-            let mode = self.profile_mode;
-            if self.profile.draw(plot_response, line, |start, end| {
+        let mode = self.profile_mode;
+        if let Some(shape) = profile_draw_shape(mode)
+            && !self.frames.is_empty()
+        {
+            if self.profile.draw(plot_response, shape, |start, end| {
                 stack_roi_from_drag(mode, start, end)
             }) {
                 self.set_profile_mode(ProfileMode::None);

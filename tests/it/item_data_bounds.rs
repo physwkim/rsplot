@@ -1,13 +1,14 @@
 //! Item data bounds follow the current axis scales as silx's do
 //! (`_getBounds` / `_computeResetBounds` of items/core.py, histogram.py and
-//! shape.py). The expected values are silx's own. Needs a GPU (real or
-//! software).
+//! shape.py). The expected values are silx's own unless a test says otherwise.
+//! Needs a GPU (real or software).
 
 use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
-    CurveData, ErrorBars, ItemHandle, LineStyle, PlotWidget, ShapeKind, ShapeSpec, YAxis,
+    Colormap, CurveData, ErrorBars, ImageGeometry, ItemHandle, LineStyle, PlotWidget, ShapeKind,
+    ShapeSpec, YAxis,
 };
 
 const NAN: f64 = f64::NAN;
@@ -136,6 +137,51 @@ fn an_all_nan_axis_leaves_the_other_one() {
     p.add_curve(&[NAN, NAN], &[1.0, 2.0], Color32::RED);
     assert_eq!(range(&p), [None, Some((1.0, 2.0)), None]);
     assert_eq!(reset(&mut p), ((1.0, 100.0), (1.0, 2.0)));
+    let mut p = plot();
+    p.add_scatter(&[NAN, NAN], &[1.0, 2.0], &[1.0, 2.0], None);
+    assert_eq!(range(&p), [None, Some((1.0, 2.0)), None]);
+}
+
+/// rsplot draws an image on a log axis, so its bounds cover the pixels past
+/// the first positive edge (silx, which draws none there, has no bounds).
+#[test]
+fn an_image_on_a_log_axis_bounds_what_is_drawn() {
+    for log_first in [true, false] {
+        let mut p = plot();
+        if log_first {
+            p.set_x_log(true);
+        }
+        let h = p
+            .add_image_with_geometry(
+                5,
+                3,
+                &[1.0; 15],
+                Colormap::viridis(0.0, 1.0),
+                ImageGeometry {
+                    origin: (-2.0, 1.0),
+                    scale: (1.0, 1.0),
+                    alpha: 1.0,
+                },
+            )
+            .unwrap();
+        p.set_x_log(true);
+        assert_eq!(p.item_bounds(h), Some((1.0, 3.0, 1.0, 4.0)));
+        assert_eq!(reset(&mut p), ((1.0, 3.0), (1.0, 4.0)));
+    }
+}
+
+/// An infinite count is left out, where silx lets it stretch Y to the float32
+/// limit.
+#[test]
+fn an_infinite_histogram_count_stays_out_of_the_range() {
+    let mut p = plot();
+    p.add_histogram(
+        &[1.0, 2.0, 3.0, 4.0],
+        &[1.0, f64::INFINITY, 3.0],
+        Color32::RED,
+    )
+    .unwrap();
+    assert_eq!(reset(&mut p), ((1.0, 4.0), (0.0, 3.0)));
 }
 
 #[test]
