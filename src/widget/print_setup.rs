@@ -710,49 +710,56 @@ impl Default for PrintOptions {
 
 impl PrintOptions {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            for (tab, title) in [
-                (OptionsTab::Copies, "Copies"),
-                (OptionsTab::Options, "Options"),
-            ] {
-                let button = ui.selectable_value(&mut self.tab, tab, title);
-                ui.ctx().accesskit_node_builder(button.id, |node| {
-                    node.set_role(egui::accesskit::Role::Tab);
-                });
-            }
-        });
         // A `QTabWidget` is as high as its highest page.
         let page = ui.id().with("print_setup_page");
         let height = ui.data(|data| data.get_temp::<f32>(page));
-        let shown = form::group(ui, |ui| {
-            ui.set_min_height(height.unwrap_or(0.0));
-            match self.tab {
-                OptionsTab::Copies => two_groups(
-                    ui,
-                    RANGE_SHARE,
-                    ["Print range", "Output Settings"],
-                    |ui, side| match side {
-                        0 => self.range_ui(ui),
-                        _ => self.output_ui(ui),
-                    },
-                ),
-                OptionsTab::Options => two_groups(
-                    ui,
-                    0.5,
-                    ["Double Sided Printing", "Color Mode"],
-                    |ui, side| match side {
-                        0 => duplex_ui(ui),
-                        _ => {
-                            ui.radio_value(&mut self.grayscale, false, "Color");
-                            ui.radio_value(&mut self.grayscale, true, "Grayscale");
-                        }
-                    },
-                ),
-            }
-            ui.min_rect().height()
-        });
+        let tabs = [OptionsTab::Copies, OptionsTab::Options];
+        let mut current = tabs.iter().position(|&tab| tab == self.tab).unwrap_or(0);
+        let shown = form::tab_widget(
+            ui,
+            ui.id().with("print_setup_tabs"),
+            &["Copies", "Options"],
+            &mut current,
+            |ui, shown| {
+                self.tab = tabs[shown];
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin::same(6))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.set_min_height(height.unwrap_or(0.0));
+                        self.page_ui(ui);
+                        ui.min_rect().height()
+                    })
+            },
+        );
         let shown = shown.inner;
         ui.data_mut(|data| data.insert_temp(page, shown.max(height.unwrap_or(0.0))));
+    }
+
+    fn page_ui(&mut self, ui: &mut egui::Ui) {
+        match self.tab {
+            OptionsTab::Copies => two_groups(
+                ui,
+                RANGE_SHARE,
+                ["Print range", "Output Settings"],
+                |ui, side| match side {
+                    0 => self.range_ui(ui),
+                    _ => self.output_ui(ui),
+                },
+            ),
+            OptionsTab::Options => two_groups(
+                ui,
+                0.5,
+                ["Double Sided Printing", "Color Mode"],
+                |ui, side| match side {
+                    0 => duplex_ui(ui),
+                    _ => {
+                        ui.radio_value(&mut self.grayscale, false, "Color");
+                        ui.radio_value(&mut self.grayscale, true, "Grayscale");
+                    }
+                },
+            ),
+        }
     }
 
     fn range_ui(&mut self, ui: &mut egui::Ui) {

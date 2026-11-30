@@ -1491,19 +1491,26 @@ impl PrintPreview {
     /// filling it from the top left with its aspect ratio kept, as silx
     /// `_print` renders the scene.
     fn page_pdf(&self) -> Vec<u8> {
-        let (mut page, pw, ph) = self.compose();
-        if self.grayscale {
-            for pixel in page.as_chunks_mut::<4>().0 {
-                let [r, g, b] = [0, 1, 2].map(|c| u16::from(pixel[c]));
-                // `qGray`.
-                pixel[..3].fill(((r * 11 + g * 16 + b * 5) / 32) as u8);
-            }
-        }
+        let (page, pw, ph) = self.compose();
         let (w, h) = self.layout.points();
         let (w, h) = (f64::from(w), f64::from(h));
         let scale = (w / f64::from(pw)).min(h / f64::from(ph));
         let (iw, ih) = (f64::from(pw) * scale, f64::from(ph) * scale);
-        crate::render::save::encode_pdf(&page, (pw, ph), (w, h), [0.0, h - ih, iw, ih])
+        let (size, place) = ((pw, ph), [0.0, h - ih, iw, ih]);
+        if self.grayscale {
+            let gray: Vec<u8> = page
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| {
+                    let [r, g, b] = [0, 1, 2].map(|c| u16::from(p[c]));
+                    // `qGray`.
+                    ((r * 11 + g * 16 + b * 5) / 32) as u8
+                })
+                .collect();
+            return crate::render::save::encode_pdf_gray(&gray, size, (w, h), place);
+        }
+        crate::render::save::encode_pdf(&page, size, (w, h), place)
     }
 
     /// The page's RGBA pixels with every item on it, and its size.
@@ -4449,8 +4456,12 @@ mod tests {
             let (_, stream) = pdf.split_once("stream\n").expect("the image");
             let (hex, _) = stream.split_once('>').expect("its end");
             let hex: Vec<u8> = hex.bytes().filter(u8::is_ascii_hexdigit).collect();
-            let [red, gray] = [b"FF0000", b"575757"].map(|c| hex.chunks(6).any(|p| p == c));
-            assert_eq!((red, gray), (!accept, accept), "accepted: {accept}");
+            // qpdf.cpp:2616-2622: a gray image is one byte a pixel in `DeviceGray`.
+            let space = if accept { "/DeviceGray" } else { "/DeviceRGB" };
+            assert!(pdf.contains(&format!("/ColorSpace {space}")), "{space}");
+            let (size, color): (usize, &[u8]) = if accept { (2, b"57") } else { (6, b"FF0000") };
+            assert!(hex.chunks(size).any(|p| p == color), "accepted: {accept}");
+            assert_eq!(hex.len() % size, 0);
         }
         let png = h.state().take_page_png().expect("encode the page");
         let mut reader = png::Decoder::new(std::io::Cursor::new(png))

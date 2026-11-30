@@ -2141,6 +2141,213 @@ fn group_box_frame(rect: egui::Rect, bg: egui::Color32) -> egui::Shape {
     egui::Shape::mesh(mesh)
 }
 
+/// A Fusion `QTabWidget` with its tab bar on top: the tabs `titles` side by
+/// side from the pane's left, the `current` one selected by a press, and
+/// `add`'s contents in the pane under them, given the selected tab's index.
+///
+/// A tab is as wide as its title plus `PM_TabBarTabHSpace` 24 and as high as
+/// the font plus `PM_TabBarTabVSpace` 12 (`QTabBar::tabSizeHint`,
+/// qtabbar.cpp:1598-1641; qcommonstyle.cpp:4655, qfusionstyle.cpp:2618).
+/// The last of those rows lies under the pane, whose outline is also the
+/// selected tab's base (`PM_TabBarBaseOverlap`, qfusionstyle.cpp:2624).
+/// `CE_TabBarTabShape` (qfusionstyle.cpp:1580-1667) draws the selected tab as
+/// a box over `lighter(104)` to `tabFrameColor`, and every other tab two rows
+/// lower, `darker(108)` fading to `darker(116)` at 0.85, in an outline
+/// `lighter(110)`. A tab but the last reaches `PM_TabBarTabOverlap` 1 px into
+/// the next. `CE_TabBarTabLabel` sets the text `PM_TabBarTabShiftVertical` 2
+/// px lower in the other tabs (qcommonstyle.cpp:1195-1212, 4663).
+pub(crate) fn tab_widget<R>(
+    ui: &mut Ui,
+    id: egui::Id,
+    titles: &[&str],
+    current: &mut usize,
+    add: impl FnOnce(&mut Ui, usize) -> R,
+) -> R {
+    use crate::widget::{icons, qt_font_metrics};
+    let bg = ui.visuals().panel_fill;
+    let outline = egui::Stroke::new(1.0, icons::scaled(bg, 100, 140));
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let widths: Vec<f32> = titles
+        .iter()
+        .map(|title| qt_font_metrics::text_width(ui.ctx(), &font, title) + 24.0)
+        .collect();
+    // `QTabBar::tabSizeHint` is 12 rows over the font; the last lies under
+    // the pane.
+    let height = qt_font_metrics::height(ui.ctx(), &font) + 11.0;
+    let spacing = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let (bar, _) = ui.allocate_exact_size(
+        egui::vec2(widths.iter().sum(), height),
+        egui::Sense::hover(),
+    );
+    // The pane's outline starts on the tab's base row.
+    ui.add_space(-1.0);
+    ui.spacing_mut().item_spacing.y = spacing;
+    let mut rects = Vec::with_capacity(titles.len());
+    let mut left = bar.left();
+    for (i, (title, width)) in titles.iter().zip(&widths).enumerate() {
+        let rect = Rect::from_min_size(egui::pos2(left, bar.top()), egui::vec2(*width, height));
+        left += width;
+        let response = ui.interact(rect, id.with(i), egui::Sense::click());
+        // `QTabBar::mousePressEvent` selects on the press.
+        if response.is_pointer_button_down_on() {
+            *current = i;
+        }
+        rects.push(rect);
+        let selected = *current == i;
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_role(egui::accesskit::Role::Tab);
+            node.set_label(*title);
+            node.set_selected(selected);
+        });
+    }
+    let current = (*current).min(titles.len().saturating_sub(1));
+    let tab_frame = icons::scaled(bg, 251, 239);
+    let painter = ui.painter().clone();
+    let last = titles.len().saturating_sub(1);
+    // The selected tab is drawn last, over its neighbours' overlap.
+    let order = (0..titles.len())
+        .filter(|&i| i != current)
+        .chain((!titles.is_empty()).then_some(current));
+    for i in order {
+        let rect = rects[i];
+        let overlap = if i == last { 0.0 } else { 1.0 };
+        if i == current {
+            painter.add(tab_fill(rect, bg));
+            let top_round = egui::CornerRadius {
+                nw: 3,
+                ne: 3,
+                sw: 0,
+                se: 0,
+            };
+            painter.rect_stroke(
+                Rect::from_min_max(rect.min, rect.max + egui::vec2(overlap, 0.0)),
+                top_round,
+                outline,
+                egui::StrokeKind::Inside,
+            );
+        } else {
+            let wide = rect.max.x + overlap;
+            let (top, shown) = (rect.top() + 2.0, rect.bottom() - 2.0);
+            let (base, end) = (
+                icons::scaled(tab_frame, 100, 108),
+                icons::scaled(tab_frame, 100, 116),
+            );
+            let span = height;
+            let fill = Rect::from_x_y_ranges(rect.left() + 1.0..=wide - 1.0, top + 1.0..=shown);
+            painter.add(icons::row_gradient(fill, |row| {
+                let t = (3.0 + row as f32) / span;
+                if t <= 0.85 {
+                    base
+                } else {
+                    icons::mix(base, end, (t - 0.85) / 0.15)
+                }
+            }));
+            // The outline and the line inside it stop where the tab is cut.
+            let cut = painter.with_clip_rect(Rect::from_x_y_ranges(
+                rect.left() - 1.0..=wide + 1.0,
+                rect.top() - 1.0..=shown,
+            ));
+            let round = egui::CornerRadius {
+                nw: 3,
+                ne: 3,
+                sw: 0,
+                se: 0,
+            };
+            let tall = |rect: Rect| Rect::from_min_max(rect.min, rect.max + egui::vec2(0.0, 8.0));
+            let tab = Rect::from_x_y_ranges(rect.left()..=wide, top..=rect.bottom());
+            cut.rect_stroke(
+                tall(tab),
+                round,
+                egui::Stroke::new(1.0, icons::scaled(outline.color, 110, 100)),
+                egui::StrokeKind::Inside,
+            );
+            let white = egui::Color32::from_rgba_unmultiplied(255, 255, 255, 30);
+            cut.rect_stroke(
+                tall(tab.shrink2(egui::vec2(1.0, 0.0)).with_min_y(top + 1.0)),
+                round,
+                egui::Stroke::new(1.0, white),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+    // `SE_TabBarTabText` is the tab less 6 px above and below, and the text
+    // of the others 2 px lower.
+    let color = ui.visuals().text_color();
+    for (i, (title, rect)) in titles.iter().zip(&rects).enumerate() {
+        let lower = if i == current { 0.0 } else { 2.0 };
+        let (x, galley) = icons::centred_line(ui.ctx(), rect.x_range(), title, &font, color);
+        let y = rect.top() + 6.0 + lower + qt_font_metrics::galley_shift(ui.ctx(), &font);
+        painter.galley(egui::pos2(x, y), galley, color);
+    }
+    let pane = egui::Frame::new()
+        .stroke(outline)
+        .inner_margin(egui::Margin {
+            left: 1,
+            right: 1,
+            top: 1,
+            bottom: 0,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui, current)
+        });
+    let (pane_rect, out) = (pane.response.rect, pane.inner);
+    let painter = ui.painter();
+    // The line inside the outline runs along the left, top and right only.
+    let (l, t, r, b) = (
+        pane_rect.left() + 1.5,
+        pane_rect.top() + 1.5,
+        pane_rect.right() - 1.5,
+        pane_rect.bottom() - 1.0,
+    );
+    painter.line(
+        vec![
+            egui::pos2(l, b),
+            egui::pos2(l, t),
+            egui::pos2(r, t),
+            egui::pos2(r, b),
+        ],
+        egui::Stroke::new(1.0, tab_frame),
+    );
+    let shadow = pane_rect.bottom() + 0.5;
+    painter.line_segment(
+        [
+            egui::pos2(pane_rect.left() + 1.0, shadow),
+            egui::pos2(pane_rect.right() - 1.0, shadow),
+        ],
+        egui::Stroke::new(1.0, icons::scaled(bg, 225, 239)),
+    );
+    // The selected tab is open towards the pane: wipe the pane's outline
+    // under it.
+    if let Some(rect) = rects.get(current) {
+        let y = pane_rect.top() + 0.5;
+        painter.line_segment(
+            [
+                egui::pos2(rect.left() + 1.0, y),
+                egui::pos2(rect.right() - 1.0, y),
+            ],
+            egui::Stroke::new(1.0, tab_frame),
+        );
+    }
+    ui.add_space(1.0);
+    out
+}
+
+/// The selected tab's fill inside the outline of `rect`: its gradient runs
+/// from the tab's top row to the row above the one under the pane.
+fn tab_fill(rect: Rect, window: egui::Color32) -> egui::Shape {
+    use crate::widget::icons;
+    let (top, bottom) = (
+        icons::scaled(window, 255, 239),
+        icons::scaled(window, 251, 239),
+    );
+    let span = rect.height() - 2.0;
+    icons::row_gradient(rect.shrink(1.0), |row| {
+        icons::mix(top, bottom, (row + 1) as f32 / span)
+    })
+}
+
 /// Typing into the line edits of a kittest harness.
 #[cfg(test)]
 pub(crate) mod line_edit_keys {
@@ -2201,6 +2408,99 @@ mod tests {
         history.step(&mut text, false);
         assert_eq!(text, "a");
         assert!(!history.has_undo(&text) && history.has_redo(&text));
+    }
+
+    /// A tab harness: two tabs over a pane, and the `Rect` of each tab.
+    fn tabs_harness(
+        current: usize,
+    ) -> (
+        egui_kittest::Harness<'static, usize>,
+        std::rc::Rc<std::cell::RefCell<Vec<Rect>>>,
+    ) {
+        use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+        let rs = create_render_state(default_wgpu_setup(), Default::default());
+        let rects = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = rects.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(200.0, 90.0))
+            .with_pixels_per_point(1.0)
+            .renderer(WgpuTestRenderer::from_render_state(rs))
+            .build_ui_state(
+                move |ui, current: &mut usize| {
+                    let id = ui.id().with("tabs");
+                    tab_widget(ui, id, &["Copies", "Options"], current, |ui, _| {
+                        ui.label("page");
+                    });
+                    *seen.borrow_mut() = (0..2)
+                        .map(|i| ui.ctx().read_response(id.with(i)).unwrap().rect)
+                        .collect();
+                },
+                current,
+            );
+        h.ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        h.run();
+        (h, rects)
+    }
+
+    /// `CE_TabBarTabShape` (qfusionstyle.cpp:1580-1667): the selected tab
+    /// starts at its top row with the outline and `lighter(104)`, the other
+    /// tab two rows lower, in the `lighter(110)` outline over `darker(108)`.
+    #[test]
+    fn the_selected_tab_is_raised_over_the_others() {
+        use crate::widget::icons::scaled;
+        let (mut h, rects) = tabs_harness(0);
+        let img = h.render().expect("headless wgpu render");
+        let bg = h.ctx.global_style().visuals.panel_fill;
+        let (sel, other) = (rects.borrow()[0], rects.borrow()[1]);
+        // Each tab starts where the previous one's title width ends; the
+        // painted overlap is the next tab's first column.
+        assert_eq!(other.left(), sel.right());
+        let at = |x: f32| img.get_pixel(x as u32, (other.top() + 8.0) as u32).0;
+        assert_eq!(at(sel.right()), at(other.left()));
+        assert_ne!(at(sel.right() - 1.0), at(sel.right()));
+        let px = |x: f32, y: f32| {
+            let c = img.get_pixel(x as u32, y as u32).0;
+            [c[0], c[1], c[2]]
+        };
+        let rgb = |c: egui::Color32| [c.r(), c.g(), c.b()];
+        let outline = scaled(bg, 100, 140);
+        let mid = |r: Rect| r.center().x.floor() - 7.0;
+        assert_eq!(px(mid(sel), sel.top()), rgb(outline), "selected top row");
+        assert_eq!(px(mid(other), other.top()), rgb(bg), "other: nothing above");
+        assert_eq!(px(mid(other), other.top() + 1.0), rgb(bg));
+        assert_eq!(
+            px(mid(other), other.top() + 2.0),
+            rgb(scaled(outline, 110, 100)),
+            "other's outline two rows lower"
+        );
+        let frame = scaled(bg, 251, 239);
+        let want = rgb(scaled(frame, 100, 108));
+        let got = px(other.left() + 3.0, other.top() + 6.0);
+        for (g, w) in got.iter().zip(want) {
+            assert!(g.abs_diff(w) <= 1, "other's fill {got:?} vs {want:?}");
+        }
+        let got = px(sel.left() + 3.0, sel.top() + 3.0);
+        assert!(got[0] > want[0], "the selected tab is lighter: {got:?}");
+    }
+
+    /// `QTabBar::mousePressEvent` selects the tab pressed.
+    #[test]
+    fn a_pressed_tab_becomes_the_selected_one() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let (mut h, _) = tabs_harness(0);
+        let selected = |h: &egui_kittest::Harness<'static, usize>, label| {
+            h.get_by_role_and_label(Role::Tab, label)
+                .accesskit_node()
+                .is_selected()
+        };
+        assert_eq!(selected(&h, "Copies"), Some(true));
+        assert_eq!(selected(&h, "Options"), Some(false));
+        h.get_by_role_and_label(Role::Tab, "Options").click();
+        h.run();
+        assert_eq!(*h.state(), 1);
+        assert_eq!(selected(&h, "Copies"), Some(false));
+        assert_eq!(selected(&h, "Options"), Some(true));
     }
 
     /// `QSpinBox::sizeHint` for the percentile range 0..100 in Noto Sans under
