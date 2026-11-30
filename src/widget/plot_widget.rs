@@ -49,6 +49,8 @@ struct RoiDrag {
     /// Data position last frame, used to compute the per-frame translate delta.
     /// Unused for [`RoiGrab::Edge`] (which moves to the absolute cursor).
     last_data: (f64, f64),
+    /// An arc's control points when the drag began; `None` for other ROIs.
+    arc_press: Option<interaction::ArcControlPoints>,
 }
 
 /// A drag in progress on a plot, one per button, stashed in egui temp memory
@@ -162,7 +164,7 @@ struct Interaction {
 }
 use crate::core::plot::BaseEntry;
 use crate::render::backend_wgpu::{ClearCallback, DataCallback};
-use crate::widget::{chrome, interaction};
+use crate::widget::{chrome, detached, interaction};
 
 /// Primary pointer behavior used by [`PlotView`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1686,6 +1688,7 @@ fn drag_owner(
             roi,
             grab,
             last_data: view.pixel_to_data(press),
+            arc_press: interaction::arc_control_points(&plot.rois[roi].roi),
         }));
     }
     if mode_hovers_items(mode)
@@ -1895,9 +1898,13 @@ fn apply_interaction(
                         // Edge resize: move the grabbed handle to the absolute
                         // cursor, mode-gated (ThreePointMode Arc reshapes via
                         // the circumcircle; everything else uses `move_edge`).
-                        RoiGrab::Edge(edge) => {
-                            interaction::roi_apply_edge_drag(managed, edge, cur_data)
-                        }
+                        RoiGrab::Edge(edge) => interaction::roi_apply_edge_drag(
+                            managed,
+                            rd.arc_press,
+                            view,
+                            edge,
+                            cur_data,
+                        ),
                         // Whole-ROI translate: shift by this frame's delta, then
                         // advance the anchor (silx body drag).
                         RoiGrab::Translate => {
@@ -1911,6 +1918,12 @@ fn apply_interaction(
                     roi_changed = Some(rd.roi);
                 }
                 if ended {
+                    if let RoiGrab::Edge(edge) = rd.grab
+                        && let Some(managed) = plot.rois.get_mut(rd.roi)
+                        && interaction::roi_finish_edge_drag(managed, edge)
+                    {
+                        roi_changed = Some(rd.roi);
+                    }
                     roi_editing_finished = Some(rd.roi);
                 } else if let RoiGrab::Edge(edge) = rd.grab
                     && plot.rois.get(rd.roi).is_some_and(|m| is_range(&m.roi))
@@ -2048,7 +2061,9 @@ fn apply_interaction(
     // other widgets. Enter validates the in-progress polygon; Delete/Backspace/
     // Ctrl+Z (⌘Z on macOS) undo the last ROI. Active only while an ROI session is
     // armed (`RoiCreate`), matching silx installing the filter on the manager.
-    let roi_key = if matches!(mode, PlotInteractionMode::RoiCreate(_)) {
+    let roi_keys =
+        matches!(mode, PlotInteractionMode::RoiCreate(_)) && !detached::blocked_by_modal(ui);
+    let roi_key = if roi_keys {
         ui.input_mut(|i| {
             let mut action = None;
             i.events.retain(|e| {
@@ -5583,6 +5598,61 @@ mod tests {
         }
     }
 
+    // The keys are read from the raw input, which the modal shield over the
+    // widgets does not cover.
+    #[test]
+    fn a_modal_dialog_keeps_the_roi_keys() {
+        for (key, modifiers) in [
+            (egui::Key::Enter, egui::Modifiers::NONE),
+            (egui::Key::Delete, egui::Modifiers::NONE),
+            (egui::Key::Backspace, egui::Modifiers::NONE),
+            (egui::Key::Z, egui::Modifiers::COMMAND),
+        ] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            plot.add_roi(ManagedRoi::new(Roi::Point { x: 1.0, y: 1.0 }));
+            let mode = PlotInteractionMode::RoiCreate(RoiDrawKind::Point);
+            let limits = RoiLimits::default().with_validation_mode(RoiValidationMode::Enter);
+            let mut frame = |events: Vec<egui::Event>| {
+                let raw = egui::RawInput {
+                    events,
+                    ..screen_input(egui::vec2(400.0, 300.0))
+                };
+                let mut out = None;
+                let _ = ctx.run_headless(raw, |ui| {
+                    let response = PlotView::new()
+                        .with_roi_limits(limits)
+                        .show_with_interaction(ui, &mut plot, mode);
+                    let id = egui::Id::new("dialog");
+                    let size = egui::vec2(100.0, 50.0);
+                    crate::widget::detached::show_modal_detached(
+                        ui.ctx(),
+                        id,
+                        "Dialog",
+                        size,
+                        None,
+                        |_| {},
+                    );
+                    let kept = ui.input(|i| i.key_pressed(key));
+                    out = Some((response, kept));
+                });
+                out.expect("ui ran")
+            };
+            frame(Vec::new());
+            let (resp, kept) = frame(vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }]);
+            assert!(!resp.roi_session_finished, "{key:?}");
+            assert_eq!(resp.roi_removed, None, "{key:?}");
+            assert!(kept, "{key:?} is left to the dialog");
+        }
+    }
+
     #[test]
     fn creation_message_follows_max_rois_and_enter_prompt() {
         // silx `__updateMessage` (tools/roi.py:1156-1170).
@@ -6739,6 +6809,43 @@ mod tests {
             assert_eq!(rig.plot.limits, limits);
             assert_eq!(during, rig.size_cursor());
         }
+    }
+
+    #[test]
+    fn three_point_arc_drag_ends_with_normalized_thickness() {
+        use crate::core::roi::Roi;
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        // Thicker than its radius: half the weight 6 against radius 2.
+        plot.add_roi(ManagedRoi::new(Roi::Arc {
+            center: (5.0, 5.0),
+            radius: 2.0,
+            weight: 6.0,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::PI,
+        }));
+        plot.rois[0].editable = true;
+        let screen = egui::vec2(200.0, 200.0);
+        let input = screen_input(screen);
+        let _ = run_mode_frame(&ctx, &mut plot, PlotInteractionMode::Pan, input.clone());
+        let (resp, _) = run_mode_frame(&ctx, &mut plot, PlotInteractionMode::Pan, input);
+        let from = resp.transform.data_to_pixel(5.0, 7.0);
+        let to = resp.transform.data_to_pixel(5.0, 7.5);
+        for raw in [
+            press_at(screen, from),
+            move_to(screen, from.lerp(to, 0.5)),
+            move_to(screen, to),
+            release_at(screen, to),
+        ] {
+            let _ = run_mode_frame(&ctx, &mut plot, PlotInteractionMode::Pan, raw);
+        }
+        let Roi::Arc { radius, weight, .. } = plot.rois[0].roi else {
+            panic!("not an arc");
+        };
+        // silx `_normalizeGeometry`: the inner radius becomes 0.
+        assert!((weight - 2.0 * radius).abs() < 1e-9, "{radius} {weight}");
+        assert!(radius > 2.2, "{radius}");
     }
 
     #[test]
