@@ -13190,19 +13190,15 @@ impl PixelHistogramWindow {
     fn toolbar_button(
         &mut self,
         ui: &mut egui::Ui,
-        enabled: bool,
         mut feed: impl FnMut(&mut HistogramWidget),
     ) -> bool {
-        let button = ui
-            .fusion_enabled_ui(enabled, |ui| {
-                toolbar_icon_button(
-                    ui,
-                    ToolbarIcon::PixelHistogram,
-                    self.open,
-                    ToolbarIcon::PixelHistogram.tooltip(),
-                )
-            })
-            .inner;
+        // silx `PixelIntensitiesHistoAction` is never disabled.
+        let button = toolbar_icon_button(
+            ui,
+            ToolbarIcon::PixelHistogram,
+            self.open,
+            ToolbarIcon::PixelHistogram.tooltip(),
+        );
         if button.clicked() {
             self.open = !self.open;
         }
@@ -14589,7 +14585,7 @@ impl Plot2D {
         // silx `StackView` shows `PixelIntensitiesHistoAction` after the mask.
         let histogram = &mut self.pixel_histogram;
         let out = self.inner.show_toolbar_stacked(ui, &mut |ui, plot| {
-            histogram.toolbar_button(ui, true, |widget| widget.set_selected_item(plot));
+            histogram.toolbar_button(ui, |widget| widget.set_selected_item(plot));
             plot_tools(ui);
         });
         self.finish_toolbar(ui, &out);
@@ -14943,10 +14939,9 @@ impl Plot2D {
     /// `PixelIntensitiesHistoAction` / `HistogramWidget`). Returns `true`
     /// while the window is open.
     pub fn show_pixel_histogram_toolbar(&mut self, ui: &mut egui::Ui) -> bool {
-        // silx `PixelIntensitiesHistoAction` is never disabled.
         let inner = &self.inner;
         self.pixel_histogram
-            .toolbar_button(ui, true, |widget| widget.set_selected_item(inner))
+            .toolbar_button(ui, |widget| widget.set_selected_item(inner))
     }
 
     /// silx `PixelIntensitiesHistoAction.getHistogramWidget`.
@@ -20307,7 +20302,7 @@ impl ScatterView {
             {
                 toggle_mask = true;
             }
-            pixel_histogram.toolbar_button(ui, points.is_some(), |widget| {
+            pixel_histogram.toolbar_button(ui, |widget| {
                 widget.set_values(
                     Some(scatter_handle),
                     points.as_ref().map(|(_, _, values)| &values[..]),

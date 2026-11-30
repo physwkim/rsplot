@@ -1076,3 +1076,25 @@ fn the_median_filter_button_is_enabled_without_an_image() {
         "{button:?}"
     );
 }
+
+/// silx `ScatterView` adds a `PixelIntensitiesHistoAction`, which is never
+/// disabled (ScatterView.py:128).
+#[test]
+fn the_scatter_view_histogram_button_is_enabled_without_data() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut view = rsplot::ScatterView::new(&rs, 0);
+    let renderer = WgpuTestRenderer::from_render_state(rs);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1400.0, 130.0))
+        .renderer(renderer)
+        .build_ui(move |ui| {
+            view.show_toolbar(ui);
+        });
+    h.run();
+    let button = h.get_by_label("Compute image intensity distribution");
+    assert!(
+        format!("{button:?}").contains("disabled: false"),
+        "{button:?}"
+    );
+}
