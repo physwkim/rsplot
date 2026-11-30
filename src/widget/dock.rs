@@ -36,6 +36,40 @@ impl DockSide {
     }
 }
 
+/// `QDockWidget::DockWidgetFeatures`: the title bar shows the close and float
+/// buttons only for their feature (`QDockWidgetPrivate::updateButtons`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DockFeatures {
+    /// `DockWidgetClosable`: the close button.
+    pub closable: bool,
+    /// `DockWidgetMovable`. The docks do not move, so nothing reads it yet.
+    pub movable: bool,
+    /// `DockWidgetFloatable`: the float button.
+    pub floatable: bool,
+}
+
+impl DockFeatures {
+    /// Qt's default: closable, movable and floatable.
+    pub const ALL: Self = Self {
+        closable: true,
+        movable: true,
+        floatable: true,
+    };
+    /// `DockWidgetMovable` alone, as silx's `ImageStack` docks
+    /// (ImageStack.py:185, 192).
+    pub const MOVABLE: Self = Self {
+        closable: false,
+        movable: true,
+        floatable: false,
+    };
+}
+
+impl Default for DockFeatures {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
 /// What the user did to the title bar this frame.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DockResponse {
@@ -43,17 +77,7 @@ pub struct DockResponse {
     pub close_clicked: bool,
 }
 
-/// Show `add_contents` in silx's `QDockWidget` frame: title bar with its close
-/// button, splitter handle and contents margins. `side` of `None` picks the
-/// right side when the free area is wider than 1.25 times its height, else the
-/// bottom, the first time and keeps it. Call it before the central widget,
-/// which gets the space that is left.
-///
-/// `hint` is the content's `sizeHint`, which already includes the content's own
-/// layout margins: like `QMainWindow`, the dock first opens that wide (right) or
-/// high (bottom) plus the splitter handle and title bar; the user can resize it
-/// afterwards. The contents start at the dock's left edge, directly under the
-/// title bar, and draw their own margins.
+/// [`dock_widget_with_features`] with Qt's default [`DockFeatures::ALL`].
 ///
 /// ```no_run
 /// # use rsplot::{Plot2D, widget::dock::dock_widget};
@@ -72,6 +96,31 @@ pub fn dock_widget(
     title: &str,
     side: Option<DockSide>,
     hint: egui::Vec2,
+    add_contents: impl FnOnce(&mut Ui),
+) -> DockResponse {
+    dock_widget_with_features(ui, id, title, side, hint, DockFeatures::ALL, add_contents)
+}
+
+/// Show `add_contents` in silx's `QDockWidget` frame: title bar with the
+/// buttons `features` allows, splitter handle and contents margins. The title
+/// bar keeps its height without buttons, since Qt measures it from their size
+/// hints either way (`QDockWidgetLayout::titleHeight`). `side` of `None` picks the
+/// right side when the free area is wider than 1.25 times its height, else the
+/// bottom, the first time and keeps it. Call it before the central widget,
+/// which gets the space that is left.
+///
+/// `hint` is the content's `sizeHint`, which already includes the content's own
+/// layout margins: like `QMainWindow`, the dock first opens that wide (right) or
+/// high (bottom) plus the splitter handle and title bar; the user can resize it
+/// afterwards. The contents start at the dock's left edge, directly under the
+/// title bar, and draw their own margins.
+pub fn dock_widget_with_features(
+    ui: &mut Ui,
+    id: Id,
+    title: &str,
+    side: Option<DockSide>,
+    hint: egui::Vec2,
+    features: DockFeatures,
     add_contents: impl FnOnce(&mut Ui),
 ) -> DockResponse {
     crate::widget::qt_font_metrics::whole_ppem(ui, |ui| {
@@ -113,7 +162,7 @@ pub fn dock_widget(
                 // The panel shrinks to what its ui covers; the title bar spans the
                 // dock whatever the contents' width.
                 ui.expand_to_include_rect(bar);
-                let response = title_bar(ui, bar, &font, title);
+                let response = title_bar(ui, bar, &font, title, features);
                 ui.scope_builder(UiBuilder::new().max_rect(content), add_contents);
                 response
             })
@@ -127,13 +176,23 @@ fn title_height(font_height: f32) -> f32 {
     (BUTTON.y + 2.0).max(font_height + 2.0 * TITLE_MARGIN)
 }
 
-/// The float and close button rects in the title bar `bar`: the close button
-/// 1 px from the right edge, the float button 1 px left of it, both at
-/// `(title height - 1 - 14) / 2` rounded down.
-fn title_buttons(bar: Rect) -> (Rect, Rect) {
+/// The float and close button rects in the title bar `bar`, each only for its
+/// feature, laid out right to left (`SE_DockWidgetCloseButton` /
+/// `SE_DockWidgetFloatButton`, qcommonstyle.cpp:3043-3074): the close button
+/// 1 px from the right edge, the float button 1 px left of what precedes it,
+/// both at `(title height - 1 - 14) / 2` rounded down.
+fn title_buttons(bar: Rect, features: DockFeatures) -> (Option<Rect>, Option<Rect>) {
     let y = bar.min.y + ((bar.height() - 1.0 - BUTTON.y) / 2.0).floor();
-    let close = Rect::from_min_size(Pos2::new(bar.max.x - 1.0 - BUTTON.x, y), BUTTON);
-    (close.translate(vec2(-(BUTTON.x + 1.0), 0.0)), close)
+    let mut right = bar.max.x - 1.0;
+    let mut next = |shown: bool| {
+        shown.then(|| {
+            let button = Rect::from_min_size(Pos2::new(right - BUTTON.x, y), BUTTON);
+            right = button.min.x - 1.0;
+            button
+        })
+    };
+    let close = next(features.closable);
+    (next(features.floatable), close)
 }
 
 /// One exactly-covered pixel. `rect_filled` turns a rect at most two pixels
@@ -178,8 +237,15 @@ fn paint_handle(ui: &Ui, rect: Rect, side: DockSide) {
     }
 }
 
-/// The title text and the float and close buttons in the title bar `bar`.
-fn title_bar(ui: &mut Ui, bar: Rect, font: &egui::FontId, title: &str) -> DockResponse {
+/// The title text and the float and close buttons `features` allows in the
+/// title bar `bar`.
+fn title_bar(
+    ui: &mut Ui,
+    bar: Rect,
+    font: &egui::FontId,
+    title: &str,
+    features: DockFeatures,
+) -> DockResponse {
     // Qt centres the font-height box in the title bar (integer division) and
     // puts the baseline one integer ascent below the box top.
     let qt = crate::widget::qt_font_metrics::height(ui.ctx(), font);
@@ -196,11 +262,13 @@ fn title_bar(ui: &mut Ui, bar: Rect, font: &egui::FontId, title: &str) -> DockRe
     ui.painter().galley(text.min, galley, color);
     ui.interact(text, ui.id().with("dock_title"), Sense::hover())
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, title));
-    let (float, close) = title_buttons(bar);
-    title_button(ui, float, "dock_float", "Float", TitleIcon::Float);
-    let close = title_button(ui, close, "dock_close", "Close", TitleIcon::Close);
+    let (float, close) = title_buttons(bar, features);
+    if let Some(float) = float {
+        title_button(ui, float, "dock_float", "Float", TitleIcon::Float);
+    }
     DockResponse {
-        close_clicked: close,
+        close_clicked: close
+            .is_some_and(|close| title_button(ui, close, "dock_close", "Close", TitleIcon::Close)),
     }
 }
 
@@ -358,12 +426,65 @@ mod tests {
             assert_eq!(title_h, qt.content_y, "fm.height {}", qt.font_height);
             let bar = Rect::from_min_size(Pos2::ZERO, vec2(qt.width, title_h));
             assert_eq!(
-                title_buttons(bar),
-                (button(qt.float), button(qt.close)),
+                title_buttons(bar, DockFeatures::ALL),
+                (Some(button(qt.float)), Some(button(qt.close))),
                 "fm.height {}",
                 qt.font_height
             );
         }
+    }
+
+    /// Each button only for its feature, and the float button takes the
+    /// close button's place without it (qcommonstyle.cpp:3043-3074).
+    #[test]
+    fn the_title_buttons_follow_the_features() {
+        let bar = Rect::from_min_size(Pos2::ZERO, vec2(52.0, 19.0));
+        let close = Some(Rect::from_min_size(Pos2::new(33.0, 2.0), vec2(18.0, 14.0)));
+        let features = |closable, floatable| DockFeatures {
+            closable,
+            movable: true,
+            floatable,
+        };
+        assert_eq!(title_buttons(bar, features(true, false)), (None, close));
+        assert_eq!(title_buttons(bar, features(false, true)), (close, None));
+        assert_eq!(title_buttons(bar, DockFeatures::MOVABLE), (None, None));
+    }
+
+    /// silx's `ImageStack` docks, `DockWidgetMovable` alone with no title:
+    /// no buttons, and the contents start where they do with both buttons
+    /// (`QDockWidgetLayout::titleHeight` measures the hidden buttons too).
+    #[test]
+    fn a_movable_only_dock_has_no_buttons_and_keeps_its_title_height() {
+        let content_y = |features: DockFeatures| {
+            let seen = Rc::new(Cell::new(Rect::NOTHING));
+            let s = seen.clone();
+            let mut h = Harness::builder()
+                .with_size(vec2(1000.0, 620.0))
+                .build_ui(move |ui| {
+                    let mut content = Rect::NOTHING;
+                    let response = dock_widget_with_features(
+                        ui,
+                        Id::new("d"),
+                        "",
+                        Some(DockSide::Right),
+                        vec2(325.0, 31.0),
+                        features,
+                        |ui| content = ui.max_rect(),
+                    );
+                    assert!(!response.close_clicked);
+                    s.set(content);
+                });
+            h.run();
+            let buttons = ["Close", "Float"].map(|label| h.query_by_label(label).is_some());
+            (seen.get().min.y, buttons)
+        };
+        let (all, buttons) = content_y(DockFeatures::ALL);
+        assert_eq!(buttons, [true, true]);
+        assert_eq!(
+            content_y(DockFeatures::MOVABLE),
+            (all, [false, false]),
+            "Movable"
+        );
     }
 
     /// silx's capture: in the dock at x 770 the "Mask" title's first ink
