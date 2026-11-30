@@ -233,6 +233,16 @@ impl TextHistory {
         self.0.feed_state(time, text);
     }
 
+    /// Whether Undo has a change to take back from `text`.
+    pub(crate) fn has_undo(&self, text: &String) -> bool {
+        self.0.has_undo(text)
+    }
+
+    /// Whether Redo has a change to restore on `text`.
+    pub(crate) fn has_redo(&self, text: &String) -> bool {
+        self.0.has_redo(text)
+    }
+
     /// Undo, or `redo`, on `text`. Returns the caret after the change, where
     /// Qt leaves it after undoing a typed or Backspaced run and after
     /// redoing a typed one (qwidgetlinecontrol.cpp:1326, 1357).
@@ -2176,6 +2186,22 @@ pub(crate) mod line_edit_keys {
 mod tests {
     use super::*;
     use crate::test_util::HeadlessRun;
+
+    /// Undo is available once the text differs from the recorded one, and
+    /// Redo once an undo has left the later text behind.
+    #[test]
+    fn text_history_reports_undo_and_redo() {
+        let mut history = TextHistory::default();
+        let mut text = String::from("a");
+        history.feed(0.0, &text);
+        assert!(!history.has_undo(&text) && !history.has_redo(&text));
+        text.push('b');
+        history.feed(10.0, &text);
+        assert!(history.has_undo(&text) && !history.has_redo(&text));
+        history.step(&mut text, false);
+        assert_eq!(text, "a");
+        assert!(!history.has_undo(&text) && history.has_redo(&text));
+    }
 
     /// `QSpinBox::sizeHint` for the percentile range 0..100 in Noto Sans under
     /// Fusion, measured offscreen: 7, 9, 11 and 14 pt are 42, 48, 54 and 62 px
