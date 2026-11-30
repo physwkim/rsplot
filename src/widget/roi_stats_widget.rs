@@ -189,13 +189,15 @@ impl RoiStat {
     }
 
     fn cell(self, stats: &RoiStats) -> String {
+        // silx's sum of a fully masked selection is `masked`, not zero.
+        let summed = |v: f64| format_stat((stats.count > 0).then_some(v));
         match self {
             RoiStat::N => stats.count.to_string(),
             RoiStat::Min => format_stat(stats.min),
             RoiStat::Max => format_stat(stats.max),
             RoiStat::Mean => format_stat(stats.mean),
-            RoiStat::Sum => format_stat(Some(stats.sum)),
-            RoiStat::Integral => format_stat(Some(stats.integral)),
+            RoiStat::Sum => summed(stats.sum),
+            RoiStat::Integral => summed(stats.integral),
             RoiStat::Com => format_coord(stats.com),
             RoiStat::CoordMin => format_coord(stats.coord_min),
             RoiStat::CoordMax => format_coord(stats.coord_max),
@@ -864,6 +866,22 @@ mod tests {
             },
         }]);
         assert_eq!(w.row_texts(0), ["", "", "r", "4.000", "2", "None"]);
+    }
+
+    #[test]
+    fn an_empty_selection_has_no_sum() {
+        // silx ROIStatsWidget, ROI outside the data: the sum column is "--"
+        // (`numpy.ma.masked`), with and without a formatter.
+        let mut w = RoiStatsWidget::new();
+        w.set_stats(vec![RoiStat::N, RoiStat::Sum, RoiStat::Integral]);
+        let outside = Roi::VRange { x: (10.0, 20.0) };
+        w.set_rows(vec![RoiStatsRow {
+            legend: String::new(),
+            kind: String::new(),
+            label: "r".to_owned(),
+            stats: crate::widget::roi_stats::curve_roi_stats(&outside, &[1.0], &[2.0]),
+        }]);
+        assert_eq!(w.row_texts(0), ["", "", "r", "0", "--", "--"]);
     }
 
     #[test]
