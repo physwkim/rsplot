@@ -2090,7 +2090,9 @@ fn apply_interaction(
             roi_session_finished = enter && closed.is_none() && roi_limits.enter_ends();
             closed.into_iter().collect()
         } else {
-            feed_draw_state(&mut draw, response, view)
+            // The view this frame's pan and wheel zoom left, which is the one
+            // drawn (silx pans before the draw handler sees the move).
+            feed_draw_state(&mut draw, response, &plot.transform(area))
         };
 
         // silx `RegionOfInterestManager._handleInteraction`: the ROI is created
@@ -4784,6 +4786,41 @@ mod tests {
                 resp.pointer_event
             );
         }
+    }
+
+    #[test]
+    fn a_roi_being_drawn_follows_the_pointer_through_a_pan() {
+        // silx `_FocusManagerWithMiddlePan` hands a move to the pan first, so
+        // the draw reads the pointer in the panned view.
+        let screen = egui::vec2(200.0, 200.0);
+        let mode = PlotInteractionMode::RoiCreate(RoiDrawKind::Line);
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let (_, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let c = area.center();
+        let far = c + egui::vec2(20.0, 10.0);
+        let moved = far + egui::vec2(15.0, 5.0);
+        let middle = egui::PointerButton::Middle;
+        for raw in [
+            press_at(screen, c),
+            release_at(screen, c),
+            move_to(screen, far),
+            press_button_at(screen, far, middle),
+        ] {
+            let _ = run_mode_frame(&ctx, &mut plot, mode, raw);
+        }
+        let before = plot.limits;
+        let (resp, _) = run_mode_frame(&ctx, &mut plot, mode, move_to(screen, moved));
+        assert_ne!(plot.limits, before, "panned");
+        let Roi::Line { end, .. } = plot.rois[0].roi else {
+            panic!("a line");
+        };
+        let under = resp.transform.pixel_to_data(moved);
+        assert!(
+            (end.0 - under.0).abs() < 1e-9 && (end.1 - under.1).abs() < 1e-9,
+            "{end:?} is not {under:?}"
+        );
     }
 
     #[test]
