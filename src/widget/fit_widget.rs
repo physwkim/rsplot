@@ -1140,7 +1140,7 @@ const CONFIG_TABS: [(ConfigTab, &str); 3] = [
 
 /// The room inside the dialog's page frame at silx's size hint (a 330x326
 /// dialog); a page that needs more widens it.
-const CONFIG_PAGE: egui::Vec2 = egui::vec2(304.0, 242.0);
+const CONFIG_PAGE: egui::Vec2 = egui::vec2(304.0, 245.0);
 
 /// The body of silx `FitConfig`'s dialog. `opened` is what "Undo changes"
 /// restores. Returns `Some(true)` on OK and `Some(false)` on Cancel.
@@ -1184,15 +1184,20 @@ fn config_dialog_layout(
     }
     ui.allocate_ui(egui::vec2(CONFIG_PAGE.x + 4.0, 25.0), |ui| {
         ui.horizontal(|ui| {
-            if ui.button("Undo changes").clicked() {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let button = |ui: &mut egui::Ui, text, default| {
+                icons::push_button(ui, text, None, false, default).clicked()
+            };
+            // The first auto-default button is the dialog's default.
+            if button(ui, "Undo changes", true) {
                 *draft = opened.clone();
                 reset_entries(ui.ctx());
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Cancel").clicked() {
+                if button(ui, "Cancel", false) {
                     return Some(false);
                 }
-                ui.button("OK").clicked().then_some(true)
+                button(ui, "OK", false).then_some(true)
             })
             .inner
         })
@@ -4789,6 +4794,31 @@ mod tests {
             .rect();
         assert_eq!(tab.min.x - window.min.x, 12.0, "stroke and margin");
         assert_eq!(window.width(), 332.0);
+    }
+
+    /// silx `TabsDialog` ends in a `QHBoxLayout` of push buttons: "Undo
+    /// changes" at the left, then OK and Cancel 6 px apart at the right
+    /// (FitConfig.py:37).
+    #[test]
+    fn the_fit_config_buttons_are_qt_push_buttons() {
+        use egui_kittest::kittest::Queryable;
+        let opened = config_draft();
+        let mut draft = opened.clone();
+        let mut tab = ConfigTab::Constraints;
+        let h = labels_of(move |ui| {
+            fit_config_dialog_ui(ui, &mut tab, &mut draft, &opened);
+        });
+        let rect = |label| h.get_by_label(label).rect();
+        let tab = h
+            .get_by_role_and_label(egui::accesskit::Role::Tab, "Constraints")
+            .rect();
+        let [undo, ok, cancel] = ["Undo changes", "OK", "Cancel"].map(rect);
+        assert_eq!(undo.size(), egui::vec2(96.0, 25.0));
+        assert_eq!(ok.size(), egui::vec2(80.0, 25.0));
+        assert_eq!(cancel.size(), egui::vec2(80.0, 25.0));
+        assert_eq!(cancel.min.x - ok.max.x, 6.0);
+        assert_eq!(cancel.max.x - undo.min.x, 308.0);
+        assert_eq!(undo.min.y - tab.min.y, 279.0);
     }
 
     /// silx `BackgroundPage`: a checkable group titled "Subtract strip
