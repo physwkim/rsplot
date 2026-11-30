@@ -66,8 +66,8 @@ impl AxisRef {
 ///
 /// Call [`SyncAxes::sync`] once per frame, **before** calling
 /// [`crate::PlotView::show`] for each plot. Per aspect, the first plot whose
-/// state differs from the last-seen value is taken as the *source*; all
-/// other plots are updated to match.
+/// state differs from what the last call left it with is taken as the
+/// *source*; all other plots are updated to match.
 ///
 /// # Example
 ///
@@ -257,7 +257,7 @@ impl SyncAxes {
     ///   aspect is copied from the first plot to all others (silx
     ///   `synchronize()` with the first axis as `mainAxis`, axis.py:238-241).
     /// - Otherwise, per aspect, the first plot whose current state differs
-    ///   from the previously seen value is used as the source.
+    ///   from its own previously seen one is used as the source.
     /// - A no-op for empty slices or when nothing is enabled.
     ///
     /// The plots carry no pixel size or visibility here, so
@@ -339,15 +339,24 @@ impl SyncAxes {
             .collect();
         let groups = self.groups(plots.len());
         self.state.resize_with(groups.len(), GroupState::default);
+        let observe = |plots: &[SyncPlot], members: &[AxisRef]| -> Vec<AxisState> {
+            members
+                .iter()
+                .map(|m| plots[m.plot].state(m.axis))
+                .collect()
+        };
+        // All taken before any write: what one group does to a plot (its
+        // aspect ratio, say) is not a change to propagate in another.
+        let before: Vec<_> = groups.iter().map(|g| observe(plots, g)).collect();
         let mut source = None;
-        for (members, state) in groups.iter().zip(&mut self.state) {
+        for ((members, state), now) in groups.iter().zip(&self.state).zip(&before) {
+            let frame = (now.as_slice(), state.seen.as_slice());
             // A forced source counts only inside a group it belongs to.
             let main = main.and_then(|m| members.iter().position(|r| r.plot == m));
             let mut found = None;
             if self.sync_center {
                 let zoom = self.sync_zoom;
-                found =
-                    sync_center(plots, &live, members, main, &mut state.centers, zoom)?.or(found);
+                found = sync_center(plots, &live, members, main, frame, zoom)?.or(found);
             }
             if self.sync_limits {
                 found = sync_aspect(
@@ -355,8 +364,8 @@ impl SyncAxes {
                     &live,
                     members,
                     main,
-                    &mut state.limits,
-                    |p, a| p.limits(a),
+                    frame,
+                    |s| s.limits,
                     |p, a, v| p.set_limits(a, v),
                 )
                 .or(found);
@@ -367,8 +376,8 @@ impl SyncAxes {
                     &live,
                     members,
                     main,
-                    &mut state.scale,
-                    |p, a| p.scale(a),
+                    frame,
+                    |s| s.scale,
                     |p, a, v| p.set_scale(a, v),
                 )
                 .or(found);
@@ -379,13 +388,18 @@ impl SyncAxes {
                     &live,
                     members,
                     main,
-                    &mut state.inverted,
-                    |p, a| p.inverted(a),
+                    frame,
+                    |s| s.inverted,
                     |p, a, v| p.set_inverted(a, v),
                 )
                 .or(found);
             }
             source = found.map(|k| members[k].plot).or(source);
+        }
+        // Read back after every write, so that what a follower made of a value
+        // stays its own.
+        for (members, state) in groups.iter().zip(&mut self.state) {
+            state.seen = observe(plots, members);
         }
         // silx `__lastMainAxis`: the plot a change came from, kept so a plot
         // shown later can be re-synchronized from it.
@@ -438,6 +452,14 @@ impl<'a> SyncPlot<'a> {
         })
     }
 
+    fn state(&self, axis: SyncAxis) -> AxisState {
+        AxisState {
+            limits: self.limits(axis),
+            scale: self.scale(axis),
+            inverted: self.inverted(axis),
+        }
+    }
+
     fn limits(&self, axis: SyncAxis) -> (f64, f64) {
         let l = self.plot.limits;
         match axis {
@@ -483,50 +505,60 @@ impl<'a> SyncPlot<'a> {
     }
 }
 
-/// What a group last saw, per aspect (silx keeps no such state; its
-/// per-axis callbacks fire on the change itself).
-#[derive(Clone, Debug, Default)]
-struct GroupState {
-    limits: Option<(f64, f64)>,
-    scale: Option<Scale>,
-    inverted: Option<bool>,
-    /// Per member, as the plots keep their own ranges.
-    centers: Vec<(f64, f64)>,
+/// The aspects of one member axis.
+#[derive(Clone, Copy, Debug)]
+struct AxisState {
+    limits: (f64, f64),
+    scale: Scale,
+    inverted: bool,
 }
 
-/// One aspect's per-frame sync over a group: pick the source member (`main`,
-/// else the first whose state differs from `prev`, or the first when `prev`
-/// is unset), write it to every live member, and remember it. Returns the
+/// What a group's members were left with, each its own (silx keeps no such
+/// state; its callbacks fire on the change itself, and are inhibited while it
+/// is propagated).
+#[derive(Clone, Debug, Default)]
+struct GroupState {
+    seen: Vec<AxisState>,
+}
+
+/// The member a change comes from: `main`, else the first whose `now` differs
+/// from its own `seen` one (the first when nothing was seen).
+fn source_of<T: PartialEq>(
+    main: Option<usize>,
+    now: &[AxisState],
+    seen: &[AxisState],
+    get: impl Fn(&AxisState) -> T,
+) -> Option<usize> {
+    if main.is_some() || seen.is_empty() {
+        return main.or(Some(0));
+    }
+    (0..now.len()).find(|&k| seen.get(k).map(&get) != Some(get(&now[k])))
+}
+
+/// One aspect's per-frame sync over a group: write the source's value, as it
+/// was before this frame's writes, to every other live member. Returns the
 /// source member's index.
 fn sync_aspect<T: Copy + PartialEq>(
     plots: &mut [SyncPlot],
     live: &[bool],
     members: &[AxisRef],
     main: Option<usize>,
-    prev: &mut Option<T>,
-    get: impl Fn(&SyncPlot, SyncAxis) -> T,
+    (now, seen): (&[AxisState], &[AxisState]),
+    get: impl Fn(&AxisState) -> T,
     mut set: impl FnMut(&mut SyncPlot, SyncAxis, T),
 ) -> Option<usize> {
-    let source = match (main, *prev) {
-        (Some(m), _) => Some(m),
-        (None, None) => Some(0),
-        (None, Some(p)) => {
-            (0..members.len()).find(|&k| get(&plots[members[k].plot], members[k].axis) != p)
-        }
-    }?;
-    let value = get(&plots[members[source].plot], members[source].axis);
-    for m in members {
-        if live[m.plot] {
+    let source = source_of(main, now, seen, &get)?;
+    let value = get(&now[source]);
+    for (k, m) in members.iter().enumerate() {
+        if k != source && live[m.plot] {
             set(&mut plots[m.plot], m.axis, value);
         }
     }
-    *prev = Some(value);
     Some(source)
 }
 
 /// Center sync over a group (silx `__axisCenterChanged`): the source is
-/// `main`, else the first member whose limits differ from its own last-seen
-/// ones (the first on the first call); every other live member is moved so
+/// picked by [`source_of`] its limits; every other live member is moved so
 /// its center matches, keeping its own range. With `zoom` (silx
 /// `__axisCenterAndZoomChanged`) the others instead take the source's size
 /// per pixel; a member without a pixel size is skipped, as silx skips a
@@ -537,23 +569,17 @@ fn sync_center(
     live: &[bool],
     members: &[AxisRef],
     main: Option<usize>,
-    prev: &mut Vec<(f64, f64)>,
+    (now, seen): (&[AxisState], &[AxisState]),
     zoom: bool,
 ) -> Result<Option<usize>, SyncAxesError> {
-    let limits = |plots: &[SyncPlot], k: usize| plots[members[k].plot].limits(members[k].axis);
-    let source = match main {
-        Some(m) => Some(m),
-        None if prev.len() != members.len() => Some(0),
-        None => (0..members.len()).find(|&k| limits(plots, k) != prev[k]),
-    };
-    let Some(source) = source else {
+    let Some(source) = source_of(main, now, seen, |s| s.limits) else {
         return Ok(None);
     };
     let src = members[source];
-    if plots[src.plot].scale(src.axis) != Scale::Linear {
+    if now[source].scale != Scale::Linear {
         return Err(SyncAxesError::LogScaleNotImplemented);
     }
-    let (lo, hi) = limits(plots, source);
+    let (lo, hi) = now[source].limits;
     let center = (lo + hi) * 0.5;
     let source_pixels = plots[src.plot].pixel_range(src.axis);
     let pixel_size = (hi - lo) / source_pixels;
@@ -580,7 +606,6 @@ fn sync_center(
             plot.set_limits(m.axis, if a > b { (b, a) } else { (a, b) });
         }
     }
-    *prev = (0..members.len()).map(|k| limits(plots, k)).collect();
     Ok(Some(source))
 }
 
@@ -936,6 +961,26 @@ mod tests {
         assert_eq!(b.limits.0, 0.0); // hidden: untouched
         frame(&mut sync, &mut a, &mut b, true);
         assert_eq!((b.limits.0, b.limits.1), (1.0, 2.0));
+    }
+
+    // silx callbacks fire on the axis that changed, so a plot left hidden and
+    // out of date is never the source.
+    #[test]
+    fn an_out_of_date_hidden_plot_does_not_drive_the_others() {
+        let mut sync = SyncAxes::new().with_filter_hidden_plots(true);
+        let mut a = plot_with_limits(0.0, 5.0, 0.0, 1.0);
+        let mut b = plot_with_limits(0.0, 5.0, 0.0, 1.0);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
+        a.limits = (1.0, 2.0, 0.0, 1.0);
+        for _ in 0..3 {
+            sync.sync_with(&mut [
+                SyncPlot::new(&mut a),
+                SyncPlot::new(&mut b).with_visible(false),
+            ])
+            .unwrap();
+            assert_eq!(a.limits, (1.0, 2.0, 0.0, 1.0));
+            assert_eq!(b.limits, (0.0, 5.0, 0.0, 1.0));
+        }
     }
 
     // silx `__axesToUpdate` filters only the plots to update: a hidden plot
