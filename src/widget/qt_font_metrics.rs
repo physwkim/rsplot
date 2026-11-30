@@ -86,6 +86,14 @@ pub(crate) fn horizontal_advance_f(ctx: &egui::Context, font_id: &egui::FontId, 
     natural_width(ctx, font_id, text).0
 }
 
+/// `QTextLine::naturalTextWidth`, the width a `QTextDocument` lays a line out
+/// by: the float advance plus the overhang of the last glyph's ink past it
+/// (qtextlayout.cpp:2131, the negative right bearing), not `ceil`ed.
+pub(crate) fn natural_text_width(ctx: &egui::Context, font_id: &egui::FontId, text: &str) -> f32 {
+    let (width, overhang) = natural_width(ctx, font_id, text);
+    width + overhang
+}
+
 /// `QFontMetrics::boundingRect(rect, flags, text).width()`, the width `QLabel`,
 /// `QPushButton` and `QCheckBox` size their text with: the float advance, plus
 /// how far the last glyph's pixel bitmap reaches past its rounded advance,

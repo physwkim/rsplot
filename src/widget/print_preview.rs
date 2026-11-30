@@ -34,7 +34,7 @@ use crate::widget::print_dialog::{
     PrintGeometry, enter_presses_default, escape_rejects, print_view_box,
 };
 use crate::widget::print_setup::{PageLayout, Paper, PrintOptions, PrintSetup, PrinterSetup};
-use crate::widget::qt_font_metrics::{text_font, text_width};
+use crate::widget::qt_font_metrics::{natural_text_width, text_font, text_width};
 
 /// Comment-text alignment under a page item (silx `commentPosition`). An
 /// image added at its own size ([`PrintPreview::add_image`]) knows only left
@@ -679,11 +679,12 @@ enum TextLayout {
 const TEXT_PX: f32 = 12.0;
 const TEXT_MARGIN: f32 = 4.0;
 
-/// The width of `text`'s widest line in the 12 px font.
+/// The width of `text`'s widest line in the 12 px font: the float advance
+/// `QTextLine::naturalTextWidth` lays a `QTextDocument` out by.
 fn text_block_width(ctx: &egui::Context, text: &str) -> f32 {
     let font = egui::FontId::proportional(TEXT_PX);
     text.lines()
-        .map(|line| text_width(ctx, &font, line))
+        .map(|line| natural_text_width(ctx, &font, line))
         .fold(0.0, f32::max)
 }
 
@@ -2453,6 +2454,32 @@ mod tests {
         ] {
             let got = at(600, y);
             assert!(got.abs_diff(want) <= 2, "y {y}: {got} {want}");
+        }
+    }
+
+    /// `QGraphicsTextItem.boundingRect().width()` less the document's two
+    /// 4 px margins is `QTextLine::naturalTextWidth`, a float: silx centres a
+    /// title and a comment by half of it, not of a whole pixel count. Noto
+    /// Sans at 12 px under Fusion, measured offscreen: 65.703125 and 23.953125.
+    #[test]
+    fn a_text_block_is_as_wide_as_qts_natural_text_width() {
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+            eprintln!("Noto Sans is not installed; skipped");
+            return;
+        };
+        let mut h = egui_kittest::Harness::new_ui(|_| {});
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data
+            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        defs.families
+            .get_mut(&egui::FontFamily::Proportional)
+            .unwrap()
+            .insert(0, "noto".into());
+        h.ctx.set_fonts(defs);
+        h.run();
+        h.run();
+        for (text, want) in [("A comment", 65.703125), ("Title", 23.953125)] {
+            assert_eq!(text_block_width(&h.ctx, text), want, "{text}");
         }
     }
 
