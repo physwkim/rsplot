@@ -1490,7 +1490,10 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
             pos2(rect.min.x, rect.min.y + ((height - BOX) / 2.0).floor()),
             vec2(BOX, BOX),
         );
-        fusion_check_indicator(ui, indicator, *value, false);
+        // `QAbstractButton::down`: set by a press and cleared while the pointer
+        // is off the button (qabstractbutton.cpp:434-438, 1237); `State_Sunken`.
+        let sunken = response.is_pointer_button_down_on() && response.hovered();
+        fusion_check_indicator(ui, indicator, *value, sunken);
         let painter = ui.painter();
         let text_top = rect.min.y
             + crate::widget::qt_font_metrics::drawn_text_offset(height, font_height)
@@ -2474,6 +2477,54 @@ mod tests {
             _ => None,
         });
         assert_eq!(box_radius, Some(egui::CornerRadius::ZERO));
+    }
+
+    /// A `QCheckBox` is sunken while pressed with the pointer over it
+    /// (qabstractbutton.cpp:434-438); released, or dragged off, it shows the
+    /// gradient.
+    #[test]
+    fn a_checkbox_is_sunken_only_while_pressed_over_it() {
+        use egui::{Event, PointerButton, Pos2};
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(200.0, 100.0));
+        let inside = egui::pos2(8.0, 8.0);
+        let outside = egui::pos2(150.0, 80.0);
+        let frame = |events: Vec<Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                ui.visuals_mut().dark_mode = false;
+                ui.visuals_mut().extreme_bg_color = Color32::from_gray(255);
+                ui.visuals_mut().override_text_color = Some(Color32::BLACK);
+                fusion_checkbox(ui, &mut false, "Force");
+            });
+            out.textures_delta.clear();
+            // The first rect is the box fill.
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::epaint::Shape::Rect(r) if r.fill != Color32::TRANSPARENT => Some(r.fill),
+                    _ => None,
+                })
+                .expect("fill")
+        };
+        let press = |pressed| Event::PointerButton {
+            pos: inside,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let gradient = Color32::from_gray(255);
+        let sunken = Color32::from_gray(216);
+        frame(vec![Event::PointerMoved(inside)]);
+        assert_eq!(frame(vec![Event::PointerMoved(inside)]), gradient);
+        frame(vec![press(true)]);
+        assert_eq!(frame(vec![]), sunken);
+        assert_eq!(frame(vec![Event::PointerMoved(outside)]), gradient);
+        assert_eq!(frame(vec![press(false)]), gradient);
     }
 
     /// The tick's pen is 1.5 until 0.13 h passes it (h = 11.54), and never
