@@ -1147,6 +1147,19 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
         up_label,
         down_label,
     } = spec;
+    // `QAbstractSpinBox::stepEnabled`, and one arrow press or wheel notch
+    // clamped to the range.
+    let step_enabled = |v: T, up: bool| {
+        if up {
+            v.to_f64() < range.end().to_f64()
+        } else {
+            v.to_f64() > range.start().to_f64()
+        }
+    };
+    let step_once = |v: T, up: bool| {
+        let to = step(v, up).to_f64();
+        T::from_f64(to.clamp(range.start().to_f64(), range.end().to_f64()))
+    };
     let mut changed = false;
     // An exact `QSpinBox::sizeHint` slot, whatever the parent layout's
     // available height. Every part sits at Fusion's fixed rects in it, so no
@@ -1234,11 +1247,7 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
                     r.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
                     });
-                    let enabled = if up {
-                        value.to_f64() < range.end().to_f64()
-                    } else {
-                        value.to_f64() > range.start().to_f64()
-                    };
+                    let enabled = step_enabled(*value, up);
                     // Fusion paints the arrow in the window text colour at
                     // alpha 160, or 80 when the step is unavailable.
                     let [red, green, blue, _] = ui.visuals().text_color().to_array();
@@ -1253,19 +1262,69 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
                     };
                     crate::widget::icons::qt_fusion_draw_arrow(ui.painter(), arrow_rect, up, color);
                     if r.clicked() && enabled {
-                        let to = step(*value, up).to_f64();
-                        let to = to.clamp(range.start().to_f64(), range.end().to_f64());
-                        *value = T::from_f64(to);
+                        *value = step_once(*value, up);
                         changed = true;
                     }
                 }
             },
         )
         .response;
+    // A disabled box takes no wheel event, which then scrolls its parent.
+    if ui.is_enabled() && response.contains_pointer() {
+        let before = value.to_f64();
+        let steps = take_wheel_steps(ui, *caption);
+        let up = steps > 0;
+        for _ in 0..steps.unsigned_abs() {
+            if !step_enabled(*value, up) {
+                break;
+            }
+            *value = step_once(*value, up);
+        }
+        changed |= value.to_f64() != before;
+    }
     if changed {
         response.mark_changed();
     }
     response
+}
+
+/// The steps this pass's wheel events ask of the spin box `caption` names
+/// (`QAbstractSpinBox::wheelEvent`, qabstractspinbox.cpp:1098-1120): one per
+/// notch, ten with Ctrl, what is left of a notch kept for the next event. The
+/// scroll is spent on the box.
+fn take_wheel_steps(ui: &mut Ui, caption: egui::Id) -> i32 {
+    /// `QWheelEvent::angleDelta` of one notch.
+    const NOTCH: f32 = 120.0;
+    let points_per_line = ui.ctx().options(|o| o.input_options.line_scroll_speed);
+    let id = caption.with("wheel_remainder");
+    let mut rest: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+    let steps = ui.input_mut(|i| {
+        i.smooth_scroll_delta = egui::Vec2::ZERO;
+        let mut steps = 0;
+        // Raw events: egui spreads its own scroll over later passes.
+        for event in &i.events {
+            let egui::Event::MouseWheel {
+                unit,
+                delta,
+                modifiers,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            rest += delta.y
+                * match unit {
+                    egui::MouseWheelUnit::Point => NOTCH / points_per_line,
+                    egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => NOTCH,
+                };
+            let notches = (rest / NOTCH) as i32;
+            rest -= notches as f32 * NOTCH;
+            steps += notches * if modifiers.command { 10 } else { 1 };
+        }
+        steps
+    });
+    ui.data_mut(|d| d.insert_temp(id, rest));
+    steps
 }
 
 /// Fusion's `SC_SpinBoxUp` and `SC_SpinBoxDown` in a spin box at `rect`: a
@@ -1982,6 +2041,52 @@ mod tests {
             );
         }
         assert_eq!(got, [[3.0, 5.0, 2.0, 4.0]; 2]);
+    }
+
+    /// Every spin box steps on the wheel (`QAbstractSpinBox::wheelEvent`,
+    /// qabstractspinbox.cpp:1098-1120): a step per notch, ten with Ctrl,
+    /// clamped to its range.
+    #[test]
+    fn the_wheel_steps_every_spin_box() {
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(200.0, 60.0))
+            .build_ui_state(
+                |ui, value: &mut u8| {
+                    let spec = SpinSpec {
+                        range: 0..=30u8,
+                        decimals: None,
+                        step: |v: u8, up| if up { v + 2 } else { v - 2 },
+                        caption: egui::Id::new("cap"),
+                        tooltip: "",
+                        up_label: "up",
+                        down_label: "down",
+                    };
+                    spin_box_by(ui, value, &spec);
+                },
+                10,
+            );
+        h.run();
+        use egui_kittest::kittest::Queryable;
+        let at = h
+            .get_by_role(egui::accesskit::Role::SpinButton)
+            .rect()
+            .center();
+        h.hover_at(at);
+        let mut wheel = |y, modifiers| {
+            h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                phase: egui::TouchPhase::Move,
+                delta: egui::vec2(0.0, y),
+                modifiers,
+            });
+            h.run();
+            *h.state()
+        };
+        assert_eq!(wheel(1.0, egui::Modifiers::NONE), 12);
+        assert_eq!(wheel(-2.0, egui::Modifiers::NONE), 8);
+        assert_eq!(wheel(1.0, egui::Modifiers::COMMAND), 28);
+        assert_eq!(wheel(-1.0, egui::Modifiers::COMMAND), 8);
+        assert_eq!(wheel(-1.0, egui::Modifiers::COMMAND), 0);
     }
 
     /// silx `levelSpinBox` tooltip and `_initTransparencyWidget` captions.
