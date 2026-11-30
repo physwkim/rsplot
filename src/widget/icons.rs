@@ -1377,51 +1377,82 @@ pub(crate) fn clicked_without_enter(ui: &Ui, response: &egui::Response) -> bool 
     response.clicked() && !(response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
 }
 
-/// `PE_IndicatorCheckBox` (qfusionstyle.cpp:568-629) on the 14 px `rect`: the
-/// box, filled `pressed` while `sunken`, and the tick when `checked`.
+/// The tick's pen width: `max(dpiScaled(1.5), 0.13 h)` capped at `0.20 h`, for
+/// the 96 dpi Qt runs at (qfusionstyle.cpp:610-613).
+fn check_pen_width(side: f32) -> f32 {
+    (0.13 * side).max(1.5).min(0.20 * side)
+}
+
+/// `mergedColors(a, b, factor)` (qfusionstyle.cpp:101-109), integer maths.
+fn merged_colors(a: Color32, b: Color32, factor: u32) -> Color32 {
+    let m = |x: u8, y: u8| {
+        ((u32::from(x) * factor) / 100 + (u32::from(y) * (100 - factor)) / 100) as u8
+    };
+    Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
+}
+
+/// `PE_IndicatorCheckBox` (qfusionstyle.cpp:568-629) on the 14 px `rect`
+/// (Qt's 13 px `option->rect.adjusted(0, 0, -1, -1)`, pen on pixel centres).
+/// The box is filled `pressed` while `sunken`, else with the gradient of
+/// :581-586; the tick is drawn when `checked`.
 pub(crate) fn fusion_check_indicator(ui: &Ui, rect: Rect, checked: bool, sunken: bool) {
+    use crate::widget::qt_color::{Hsv, gradient, rgb16};
     let visuals = ui.visuals();
-    let bg = visuals.panel_fill;
+    let window = visuals.panel_fill;
     let base = visuals.extreme_bg_color;
-    let color = fusion_text_color(ui, ui.is_enabled());
+    let text = fusion_text_color(ui, ui.is_enabled());
+    let rgb = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
     let painter = ui.painter();
     if sunken {
-        // `mergedColors(base, windowText, 85)`.
-        let merge = |b: u8, t: u8| ((u32::from(b) * 85) / 100 + (u32::from(t) * 15) / 100) as u8;
-        let text = visuals.text_color();
-        let pressed = egui::Color32::from_rgb(
-            merge(base.r(), text.r()),
-            merge(base.g(), text.g()),
-            merge(base.b(), text.b()),
-        );
-        painter.rect_filled(rect, 0.0, pressed);
+        // :576, :582-584.
+        painter.rect_filled(rect, 0.0, merged_colors(base, text, 85));
     } else {
+        // :581-585: base.darker(115) at 0, base from 0.15 on, over the
+        // 12 px from `rect.topLeft()` to `rect.bottomLeft()`; a pixel row k
+        // is sampled at k.
         painter.rect_filled(rect, 0.0, base);
-        painter.rect_filled(
-            Rect::from_min_size(rect.min + vec2(1.0, 1.0), vec2(rect.width() - 2.0, 1.0)),
-            0.0,
-            scaled(bg, 240, 239),
-        );
+        let top = Hsv::of(base).darker(115).rgb16();
+        for k in 1..(rect.height() as u32 - 1) {
+            let t = k as f64 / (f64::from(rect.height()) - 2.0) / 0.15;
+            if t < 1.0 {
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        rect.min + vec2(1.0, k as f32),
+                        vec2(rect.width() - 2.0, 1.0),
+                    ),
+                    0.0,
+                    rgb(gradient(top, rgb16(base), t)),
+                );
+            }
+        }
     }
+    // :591-592, with `outline` = window.darker(140) (qfusionstyle_p_p.h:77).
+    let outline = Hsv::of(window).darker(140);
+    let outline = if visuals.dark_mode {
+        outline.lighter(240)
+    } else {
+        outline.lighter(110)
+    };
     painter.rect_stroke(
         rect,
         0.0,
-        egui::Stroke::new(1.0, scaled(bg, 100, 127)),
+        egui::Stroke::new(1.0, rgb(outline.rgb8())),
         egui::StrokeKind::Inside,
     );
     if checked {
-        // The 13 px `rect`: padding 1 + 0.13 w, pen 0.13 h, shifted by
-        // (-0.3, 1) (qfusionstyle.cpp:595-626).
+        // :595-626. The pen takes `text.darker(120)` at full alpha:
+        // `setAlpha(210)` (:615) comes after the `QPen` copied the colour.
         let side = rect.width() - 1.0;
         let pad = 1.0 + side * 0.13;
         let at = |x: f32, y: f32| rect.min + vec2(x - 0.3, y + 1.0);
+        let color = rgb(Hsv::of(text).darker(120).rgb8());
         painter.add(egui::Shape::line(
             vec![
                 at(pad + side * 0.11, side * 0.47),
                 at(side * 0.5, side - pad),
                 at(side - pad, pad),
             ],
-            egui::Stroke::new((0.13 * side).clamp(1.5, 0.2 * side), color),
+            egui::Stroke::new(check_pen_width(side), color),
         ));
     }
 }
@@ -2443,6 +2474,62 @@ mod tests {
             _ => None,
         });
         assert_eq!(box_radius, Some(egui::CornerRadius::ZERO));
+    }
+
+    /// The tick's pen is 1.5 until 0.13 h passes it (h = 11.54), and never
+    /// more than 0.20 h (qfusionstyle.cpp:611-613).
+    #[test]
+    fn the_check_pen_width_follows_qts_bounds() {
+        assert_eq!(check_pen_width(11.0), 1.5);
+        assert!((check_pen_width(12.0) - 1.56).abs() < 1e-6);
+        assert!((check_pen_width(13.0) - 1.69).abs() < 1e-6);
+        assert!((check_pen_width(5.0) - 1.0).abs() < 1e-6);
+    }
+
+    /// Qt's pen is `window.darker(140).lighter(110)`, the top gradient row
+    /// `base.darker(115)` mixed 0.56 of the way to base, and a sunken box
+    /// `mergedColors(base, text, 85)`, on silx's 239 window and 255 base.
+    #[test]
+    fn the_indicator_colours_are_qts_formulas() {
+        let ctx = Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(100.0, 100.0))),
+            ..Default::default()
+        };
+        let shapes = |sunken: bool| {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                ui.visuals_mut().dark_mode = false;
+                ui.visuals_mut().panel_fill = Color32::from_gray(239);
+                ui.visuals_mut().extreme_bg_color = Color32::from_gray(255);
+                ui.visuals_mut().override_text_color = Some(Color32::BLACK);
+                let rect = Rect::from_min_size(egui::pos2(10.0, 10.0), vec2(14.0, 14.0));
+                fusion_check_indicator(ui, rect, false, sunken);
+            });
+            out.textures_delta.clear();
+            out.shapes
+        };
+        let fills = |shapes: &[egui::epaint::ClippedShape]| -> Vec<Color32> {
+            shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::epaint::Shape::Rect(r) if r.fill != Color32::TRANSPARENT => Some(r.fill),
+                    _ => None,
+                })
+                .collect()
+        };
+        let released = shapes(false);
+        assert_eq!(fills(&released)[0], Color32::from_gray(255));
+        assert_eq!(fills(&released)[1], Color32::from_gray(240));
+        let stroke = released
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::epaint::Shape::Rect(r) if r.stroke.width > 0.0 => Some(r.stroke.color),
+                _ => None,
+            })
+            .expect("outline");
+        assert_eq!(stroke, Color32::from_gray(188));
+        let sunk = shapes(true);
+        assert_eq!(fills(&sunk), vec![Color32::from_gray(216)]);
     }
 
     /// A sunken combo (popup open) draws its edit field 1 px down and right
