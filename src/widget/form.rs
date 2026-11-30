@@ -459,8 +459,8 @@ impl LineEditValidator for DoubleValidator {
                 Ok(parsed) => parsed,
                 Err(state) => return state,
             };
-        match locale_number(text, &parsed.buff, c_to_double) {
-            Some(v) if v >= self.bottom => ValidatorState::Acceptable,
+        match locale_double(text, &parsed.buff) {
+            ToDouble { value, ok: true } if value >= self.bottom => ValidatorState::Acceptable,
             _ => ValidatorState::Intermediate,
         }
     }
@@ -469,8 +469,9 @@ impl LineEditValidator for DoubleValidator {
     /// `QLocale::toString(v, 'E', FloatingPointShortest)`, in `e` when `text`
     /// has one.
     fn fixup(&self, text: &str) -> String {
-        let Some(v) =
-            validate_chars(text, NumberMode::Scientific).and_then(|p| c_to_double(&p.buff))
+        let Some(v) = validate_chars(text, NumberMode::Scientific)
+            .map(|p| c_to_double(&p.buff))
+            .and_then(ToDouble::checked)
         else {
             return text.to_owned();
         };
@@ -483,7 +484,28 @@ impl LineEditValidator for DoubleValidator {
     }
 
     fn value(&self, text: &str) -> Option<f64> {
-        locale_to_double(text)
+        locale_to_double(text).checked()
+    }
+}
+
+/// `QLocale::toDouble`'s value and `ok`: no number reads as 0, an overflow
+/// as signed infinity and an underflow as signed zero, none of them ok
+/// (`qt_asciiToDouble`, qlocale_tools.cpp:256-368).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ToDouble {
+    pub value: f64,
+    pub ok: bool,
+}
+
+impl ToDouble {
+    const NONE: Self = Self {
+        value: 0.0,
+        ok: false,
+    };
+
+    /// The value when it is ok.
+    fn checked(self) -> Option<f64> {
+        self.ok.then_some(self.value)
     }
 }
 
@@ -491,17 +513,24 @@ impl LineEditValidator for DoubleValidator {
 /// (`numberToCLocale`, qlocale.cpp:4860-5014, and `qt_asciiToDouble`,
 /// qlocale_tools.cpp:256-295): `text` trimmed, then a number as
 /// [`DoubleValidator`] reads one, or `inf` or `nan` in any case, `inf` signed.
-pub(crate) fn locale_to_double(text: &str) -> Option<f64> {
+pub(crate) fn locale_to_double(text: &str) -> ToDouble {
     let text = text.trim();
-    match text.to_ascii_lowercase().as_str() {
-        "inf" | "+inf" => return Some(f64::INFINITY),
-        "-inf" => return Some(f64::NEG_INFINITY),
-        "nan" => return Some(f64::NAN),
-        _ => {}
-    }
-    let parsed = validate_chars(text, NumberMode::Scientific)
-        .filter(|p| p.complete && !p.buff.is_empty())?;
-    locale_number(text, &parsed.buff, c_to_double)
+    let value = match text.to_ascii_lowercase().as_str() {
+        "inf" | "+inf" => f64::INFINITY,
+        "-inf" => f64::NEG_INFINITY,
+        "nan" => f64::NAN,
+        _ => {
+            return validate_chars(text, NumberMode::Scientific)
+                .filter(|p| p.complete && !p.buff.is_empty())
+                .map_or(ToDouble::NONE, |p| locale_double(text, &p.buff));
+        }
+    };
+    ToDouble { value, ok: true }
+}
+
+/// [`locale_number`] of a double.
+fn locale_double(text: &str, buff: &str) -> ToDouble {
+    locale_number(text, buff, |buff| Some(c_to_double(buff))).unwrap_or(ToDouble::NONE)
 }
 
 /// `QIntValidator(bottom, top)`: silx `FrameBrowser`'s index field
@@ -670,13 +699,18 @@ fn locale_number<T>(text: &str, buff: &str, parse: impl FnOnce(&str) -> Option<T
 }
 
 /// `qt_asciiToDouble` (qlocale_tools.cpp:256-368) over a C-locale number:
-/// `None` on garbage, on overflow, and on underflow to zero of a number with
+/// not ok on garbage, on overflow, and on underflow to zero of a number with
 /// a non-zero digit before its exponent.
-fn c_to_double(buff: &str) -> Option<f64> {
-    let v: f64 = buff.parse().ok()?;
+fn c_to_double(buff: &str) -> ToDouble {
+    let Ok(value) = buff.parse::<f64>() else {
+        return ToDouble::NONE;
+    };
     let mantissa = buff.split(['e', 'E']).next().unwrap_or_default();
-    let underflow = v == 0.0 && mantissa.bytes().any(|b| matches!(b, b'1'..=b'9'));
-    (v.is_finite() && !underflow).then_some(v)
+    let underflow = value == 0.0 && mantissa.bytes().any(|b| matches!(b, b'1'..=b'9'));
+    ToDouble {
+        value,
+        ok: value.is_finite() && !underflow,
+    }
 }
 
 /// The text and value `editingFinished` commits: `text` when Acceptable,
@@ -801,14 +835,15 @@ fn held_text(ctx: &egui::Context, id: egui::Id) -> Option<String> {
     })
 }
 
-/// silx `FloatEdit.value()` over a field's `text`: the number it reads as in
-/// en_US, or 0 when it reads as none, which the field then shows
-/// (`setValue(0)`, FloatEdit.py:64-69).
+/// silx `FloatEdit.value()` over a field's `text`: the value en_US
+/// `toDouble` reads, which the field then shows when it is not ok
+/// (FloatEdit.py:62-68): 0 for no number, infinity for an overflow.
 pub(crate) fn float_edit_value(text: &mut String) -> f64 {
-    locale_to_double(text).unwrap_or_else(|| {
-        *text = float_edit_text(0.0);
-        0.0
-    })
+    let ToDouble { value, ok } = locale_to_double(text);
+    if !ok {
+        *text = float_edit_text(value);
+    }
+    value
 }
 
 /// [`float_edit_value`] of the [`float_edit`] `id` whose model is `value`,
@@ -2157,26 +2192,33 @@ mod tests {
     /// en_US `QLocale::toDouble` measured with offscreen PySide6 6.12.0.
     #[test]
     fn locale_to_double_reads_as_qlocale_to_double() {
-        for (text, v) in [
-            (" 1 ", Some(1.0)),
-            ("1,000", Some(1000.0)),
-            ("\u{2212}1", Some(-1.0)),
-            ("1.", Some(1.0)),
-            ("1e3", Some(1000.0)),
-            ("\u{200e}1", Some(1.0)),
-            ("Inf", Some(f64::INFINITY)),
-            (" +inf", Some(f64::INFINITY)),
-            ("-INF", Some(f64::NEG_INFINITY)),
-            ("1,00", None),
-            (".", None),
-            ("1e", None),
-            ("", None),
-            ("-nan", None),
-            ("infinity", None),
+        let inf = f64::INFINITY;
+        for (text, value, ok) in [
+            (" 1 ", 1.0, true),
+            ("1,000", 1000.0, true),
+            ("\u{2212}1", -1.0, true),
+            ("1.", 1.0, true),
+            ("1e3", 1000.0, true),
+            ("\u{200e}1", 1.0, true),
+            ("Inf", inf, true),
+            (" +inf", inf, true),
+            ("-INF", -inf, true),
+            ("1e308", 1e308, true),
+            ("1e999", inf, false),
+            ("-1e999", -inf, false),
+            ("1e-999", 0.0, false),
+            ("1,00", 0.0, false),
+            (".", 0.0, false),
+            ("1e", 0.0, false),
+            ("", 0.0, false),
+            ("-nan", 0.0, false),
+            ("infinity", 0.0, false),
         ] {
-            assert_eq!(locale_to_double(text), v, "{text:?}");
+            assert_eq!(locale_to_double(text), ToDouble { value, ok }, "{text:?}");
         }
-        assert!(locale_to_double("NaN").is_some_and(f64::is_nan));
+        assert!(locale_to_double("-1e-999").value.is_sign_negative());
+        let nan = locale_to_double("NaN");
+        assert!(nan.ok && nan.value.is_nan());
     }
 
     /// `FloatEdit.setValue` measured with offscreen PySide6 6.12.0 in en_US.
@@ -2378,8 +2420,9 @@ mod tests {
         assert_eq!(line_edit_keys::shown(&h, 0), "4");
     }
 
-    /// `FloatEdit.value()` reads what the field shows, 0 for none, and the
-    /// field then shows 0.
+    /// `FloatEdit.value()` reads what the field shows, 0 for none and
+    /// infinity for an overflow, which the field then shows; measured with
+    /// offscreen PySide6 6.12.0.
     #[test]
     fn a_float_field_reads_its_text() {
         let ctx = egui::Context::default();
@@ -2402,6 +2445,16 @@ mod tests {
         assert_eq!(float_field_text(&ctx, id, 3.0), "-");
         assert_eq!(float_field_value(&ctx, id, 3.0), 0.0);
         assert_eq!(float_field_text(&ctx, id, 0.0), "0");
+        for (typed, value, shown) in [
+            ("1e999", f64::INFINITY, "inf"),
+            ("-1e999", f64::NEG_INFINITY, "-inf"),
+            ("-1e-999", 0.0, "0"),
+            ("1e308", 1e308, "1e308"),
+        ] {
+            let mut text = typed.to_owned();
+            assert_eq!(float_edit_value(&mut text), value, "{typed:?}");
+            assert_eq!(text, shown, "{typed:?}");
+        }
     }
 
     /// Only a new edit drops Redo (`QWidgetLineControl::addCommand`,
