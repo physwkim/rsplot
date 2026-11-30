@@ -1371,6 +1371,10 @@ pub(crate) fn clicked_without_enter(ui: &Ui, response: &egui::Response) -> bool 
 pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui::Response {
     const BOX: f32 = 14.0;
     const GAP: f32 = 6.0;
+    // `CT_CheckBox` widens by `4 + PM_CheckBoxLabelSpacing` past the box
+    // (qcommonstyle.cpp:4881-4887); the label still starts `GAP` after the box,
+    // so these 4 px trail the text.
+    const LABEL_MARGINS: f32 = 4.0;
     let enabled = ui.is_enabled();
     let color = fusion_text_color(ui, enabled);
     let font = egui::TextStyle::Body.resolve(ui.style());
@@ -1384,7 +1388,7 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
     // 14 pt), the box centred in that rounded down, the text rounded half up.
     let height = font_height + 5.0;
     let advance = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text);
-    let size = vec2(BOX + GAP + advance, height);
+    let size = vec2(BOX + LABEL_MARGINS + GAP + advance, height);
     let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click());
     if clicked_without_enter(ui, &response) {
         *value = !*value;
@@ -2437,12 +2441,61 @@ mod tests {
         }
     }
 
+    /// `QCheckBox::sizeHint` (qcheckbox.cpp:266-281): the bounding width plus
+    /// the 14 px box, `CT_CheckBox`'s 4 px label margins and the 6 px spacing.
     #[test]
-    fn a_checkbox_is_box_gap_and_bounding_width() {
+    fn a_checkbox_is_box_label_margins_spacing_and_bounding_width() {
         for text in CAPTIONS {
             let (width, body, _) = text_widths(text, |ui, t| fusion_checkbox(ui, &mut false, t));
-            assert_eq!(width, 14.0 + 6.0 + body, "{text}");
+            assert_eq!(width, 14.0 + 4.0 + 6.0 + body, "{text}");
         }
+    }
+
+    /// `QCheckBox(text).sizeHint()` probed under Fusion in Noto Sans at 96 dpi:
+    /// `(pt, text, width, height)`.
+    #[test]
+    fn a_checkbox_is_as_big_as_the_qt_fusion_size_hint() {
+        use crate::test_util::HeadlessRun;
+        const ROWS: [(f32, &str, f32, f32); 12] = [
+            (8.0, "conditional", 82.0, 20.0),
+            (8.0, "Weighted fit", 87.0, 20.0),
+            (8.0, "Use anchors", 88.0, 20.0),
+            (9.0, "conditional", 87.0, 22.0),
+            (9.0, "Weighted fit", 94.0, 22.0),
+            (9.0, "AV", 40.0, 22.0),
+            (10.0, "conditional", 92.0, 23.0),
+            (10.0, "Use anchors", 100.0, 23.0),
+            (10.0, "AV", 40.0, 23.0),
+            (12.0, "conditional", 108.0, 27.0),
+            (12.0, "Weighted fit", 116.0, 27.0),
+            (12.0, "Use anchors", 117.0, 27.0),
+        ];
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+            return;
+        };
+        let ctx = Context::default();
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data
+            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        defs.families
+            .insert(egui::FontFamily::Name("noto".into()), vec!["noto".into()]);
+        ctx.set_fonts(defs);
+        let mut wrong = Vec::new();
+        for (pt, text, width, height) in ROWS {
+            let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+                ui.style_mut().text_styles.insert(
+                    egui::TextStyle::Body,
+                    egui::FontId::new(pt * 96.0 / 72.0, egui::FontFamily::Name("noto".into())),
+                );
+                let got = fusion_checkbox(ui, &mut false, text).rect.size();
+                if got != vec2(width, height) {
+                    wrong.push(format!(
+                        "{pt} pt {text:?}: got {got:?}, Qt {width}x{height}"
+                    ));
+                }
+            });
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// A read-only line edit is `QLineEdit::sizeHint` high and starts its text
