@@ -23,7 +23,9 @@ use std::num::NonZeroU64;
 use egui_wgpu::wgpu;
 
 use crate::core::colormap::Colormap;
-use crate::core::transform::{DataOffset, GL_TIE_SHIFT, OrthoMatrix, Scale, scale_codes};
+use crate::core::transform::{
+    DataOffset, GL_TIE_SHIFT, IMAGE_TIE_BIAS, OrthoMatrix, Scale, scale_codes,
+};
 
 /// How an image's data is resampled to screen pixels (silx image
 /// `interpolation`). [`Nearest`](InterpolationMode::Nearest) is the silx default
@@ -253,6 +255,23 @@ struct ImageParams {
     /// [`GL_TIE_SHIFT`] in physical pixels, which the texel lookup undoes.
     tie_shift_px: f32,
     _tail_pad: [f32; 3],
+}
+
+/// The shift the texel lookup undoes: [`GL_TIE_SHIFT`] plus or minus
+/// [`IMAGE_TIE_BIAS`]. A quad whose edges at `ndc_y0` and `ndc_y1` (shifted down by
+/// [`GL_TIE_SHIFT`] already) lie on the bottom and top of a viewport `height_px`
+/// high takes the lower texel on a tie, as silx's GL does; any other quad the
+/// upper one.
+fn image_tie_shift_px(ndc_y0: f32, ndc_y1: f32, height_px: f32) -> f32 {
+    let edge = |ndc: f32| f64::from(ndc + 1.0) * 0.5 * f64::from(height_px) + GL_TIE_SHIFT;
+    let at = |ndc: f32, px: f64| (edge(ndc) - px).abs() < 0.5 / 256.0;
+    let fills_viewport = at(ndc_y0, 0.0) && at(ndc_y1, f64::from(height_px));
+    let bias = if fills_viewport {
+        IMAGE_TIE_BIAS
+    } else {
+        -IMAGE_TIE_BIAS
+    };
+    (GL_TIE_SHIFT + bias) as f32
 }
 
 /// Params block for the RGBA (direct) image shader (read-only storage, as
@@ -1082,7 +1101,7 @@ impl GpuImage {
             origin: DataOffset::new(ox, oy),
         };
         // Seed each tile's params; the per-frame transform overwrites `ortho`.
-        gpu.write_uniforms(queue, IDENTITY, [Scale::Linear; 2]);
+        gpu.write_uniforms(queue, IDENTITY, [Scale::Linear; 2], 1.0);
         gpu
     }
 
@@ -1163,6 +1182,7 @@ impl GpuImage {
         queue: &wgpu::Queue,
         ortho: OrthoMatrix,
         axis_scale: [Scale; 2],
+        viewport_height_px: f32,
     ) {
         let offset = self.origin.for_axes(axis_scale);
         let ortho = offset.compose(&ortho);
@@ -1171,6 +1191,13 @@ impl GpuImage {
             let [x0, y0] = offset.relative(r[0], r[1]);
             let [x1, y1] = offset.relative(r[2], r[3]);
             let rect = [x0, y0, x1, y1];
+            let tie_shift_px = if axis_scale[1] == Scale::Linear {
+                let ndc_y0 = ortho[1][1] * y0 + ortho[3][1];
+                let ndc_y1 = ortho[1][1] * y1 + ortho[3][1];
+                image_tie_shift_px(ndc_y0, ndc_y1, viewport_height_px)
+            } else {
+                GL_TIE_SHIFT as f32
+            };
             match self.kind {
                 GpuImageKind::Scalar {
                     cmap_min,
@@ -1194,7 +1221,7 @@ impl GpuImage {
                         has_alpha_map,
                         _pad: [0; 3],
                         nan_color,
-                        tie_shift_px: GL_TIE_SHIFT as f32,
+                        tie_shift_px,
                         _tail_pad: [0.0; 3],
                     };
                     queue.write_buffer(&tile.params, 0, bytemuck::bytes_of(&params));
@@ -1205,7 +1232,7 @@ impl GpuImage {
                         rect,
                         axis_scale: scale_codes(axis_scale),
                         alpha: self.alpha,
-                        tie_shift_px: GL_TIE_SHIFT as f32,
+                        tie_shift_px,
                     };
                     queue.write_buffer(&tile.params, 0, bytemuck::bytes_of(&params));
                 }
@@ -1229,6 +1256,23 @@ impl GpuImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// NDC of a pixel-grid edge `px` in a viewport `h` high, shifted down as the
+    /// ortho matrix does.
+    fn ndc_of_edge(px: f64, h: f64) -> f32 {
+        ((px - GL_TIE_SHIFT) / h * 2.0 - 1.0) as f32
+    }
+
+    #[test]
+    fn full_viewport_image_takes_the_lower_texel_and_a_partial_one_the_upper() {
+        let h = 637.0;
+        let full = image_tie_shift_px(ndc_of_edge(0.0, h), ndc_of_edge(h, h), h as f32);
+        let partial = image_tie_shift_px(ndc_of_edge(0.0, h), ndc_of_edge(412.0, h), h as f32);
+        let inset = image_tie_shift_px(ndc_of_edge(0.5, h), ndc_of_edge(h, h), h as f32);
+        assert_eq!(full, (GL_TIE_SHIFT + IMAGE_TIE_BIAS) as f32);
+        assert_eq!(partial, (GL_TIE_SHIFT - IMAGE_TIE_BIAS) as f32);
+        assert_eq!(inset, (GL_TIE_SHIFT - IMAGE_TIE_BIAS) as f32);
+    }
 
     #[test]
     fn small_image_is_a_single_tile() {

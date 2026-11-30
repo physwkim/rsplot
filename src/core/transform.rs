@@ -451,6 +451,14 @@ impl Transform {
 /// rasterizer's 1/256 px snapping and far below a visible offset.
 pub(crate) const GL_TIE_SHIFT: f64 = 1.0 / 128.0;
 
+/// Offset, in physical pixels, added to or taken from [`GL_TIE_SHIFT`] where an
+/// image samples its texels. A texel edge exactly through a pixel centre is a
+/// tie that the GPU settles by float noise. Measured on silx's GL, an image that
+/// fills the viewport takes the lower texel and a partial one the upper; a
+/// quarter of the 1/256 px snapping step makes ours do the same and stays below
+/// the half step at which snapped geometry stops being a tie.
+pub(crate) const IMAGE_TIE_BIAS: f64 = 1.0 / 1024.0;
+
 /// Column-major data→NDC matrix in f64 (see [`Transform::ortho_matrix_f64`]).
 pub type OrthoMatrix = [[f64; 4]; 4];
 
