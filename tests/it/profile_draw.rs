@@ -1,6 +1,6 @@
-//! silx draws a profile ROI with `Select1Point` / `Select2Points`
-//! (plot/PlotInteraction.py:833-875,614-660): one click places a row, column
-//! or cross profile; a line also takes a click at each end.
+//! silx draws a row, column or line profile ROI with `Select1Point` /
+//! `Select2Points` (plot/PlotInteraction.py:833-875,614-660), from the press,
+//! and places a cross on a click (plot/tools/roi.py:481-487).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -120,6 +120,63 @@ fn drag(app: &Rc<RefCell<Plot2D>>, h: &mut Harness<'static>, from: (f64, f64), t
     h.drop_at(b);
     h.step();
     h.step();
+}
+
+#[test]
+fn a_row_profile_starts_at_the_press_and_follows_until_the_release() {
+    let (app, mut h) = harness(ProfileMode::Horizontal);
+    let row = |app: &Rc<RefCell<Plot2D>>| match geometries(app)[..] {
+        [(_, ManagedGeometry::Position(y))] => y,
+        ref other => panic!("one row profile, got {other:?}"),
+    };
+    let at = px(&app, 3.0, 6.0);
+    h.hover_at(at);
+    h.step();
+    h.drag_at(at);
+    h.step();
+    assert!((row(&app) - 6.0).abs() < 0.1);
+    h.hover_at(at + egui::vec2(0.0, 2.0));
+    h.step();
+    assert!(row(&app) < 6.0, "a move under the click threshold");
+    assert_eq!(app.borrow().profile_mode(), ProfileMode::Horizontal);
+    h.drop_at(px(&app, 3.0, 4.0));
+    h.step();
+    h.step();
+    assert!((row(&app) - 4.0).abs() < 0.1);
+    assert_eq!(app.borrow().profile_mode(), ProfileMode::None);
+}
+
+#[test]
+fn a_held_line_profile_follows_its_first_move() {
+    let (app, mut h) = harness(ProfileMode::Line);
+    let at = px(&app, 2.0, 2.0);
+    h.hover_at(at);
+    h.step();
+    h.drag_at(at);
+    h.step();
+    assert!(geometries(&app).is_empty(), "no line from the press alone");
+    h.hover_at(at + egui::vec2(3.0, 0.0));
+    h.step();
+    match geometries(&app)[..] {
+        [(_, ManagedGeometry::Segment { start, end })] => {
+            assert!(
+                near(start, (2.0, 2.0)) && end.0 > start.0,
+                "{start:?} {end:?}"
+            )
+        }
+        ref other => panic!("one line profile, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_drag_places_no_cross_profile_and_a_click_does() {
+    let (app, mut h) = harness(ProfileMode::Cross);
+    drag(&app, &mut h, (2.0, 2.0), (6.0, 5.0));
+    assert!(geometries(&app).is_empty());
+    assert_eq!(app.borrow().profile_mode(), ProfileMode::Cross);
+    click(&app, &mut h, 3.5, 6.5);
+    assert_eq!(app.borrow().profile_mode(), ProfileMode::None);
+    assert!(!geometries(&app).is_empty());
 }
 
 /// silx's profile actions are single shot (plot/tools/profile/manager.py:601,
