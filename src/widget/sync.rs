@@ -388,7 +388,17 @@ impl SyncAxes {
             let mut found = None;
             if self.sync_center {
                 let zoom = self.sync_zoom;
-                found = sync_center(plots, &live, members, main, frame, zoom)?.or(found);
+                let waiting = || {
+                    keys.iter()
+                        .position(|&key| Some(key) == state.unsized_source)
+                };
+                let source = main
+                    .or_else(|| source_of(None, now, &seen, |s| s.limits))
+                    .or_else(waiting);
+                found = sync_center(plots, &live, members, source, frame, zoom)?.or(found);
+                state.unsized_source = source
+                    .filter(|&k| zoom && plots[members[k].plot].pixel_range(members[k].axis) == 0.0)
+                    .map(|k| keys[k]);
             }
             if self.sync_limits {
                 found = sync_aspect(
@@ -567,6 +577,8 @@ struct GroupState {
     /// silx `__lastMainAxis`: the member the last change came from, from which
     /// a plot shown later is re-synchronized.
     last_main: Option<MemberKey>,
+    /// The source of a zoom synchronization still waiting for its pixel size.
+    unsized_source: Option<MemberKey>,
 }
 
 impl GroupState {
@@ -625,8 +637,9 @@ fn sync_aspect<T: Copy + PartialEq>(
 /// its center matches, keeping its own range. With `zoom` (silx
 /// `__axisCenterAndZoomChanged`) the others instead take the source's size
 /// per pixel; a member without a pixel size is skipped, as silx skips a
-/// source of 0 pixels. A non-linear scale on the source or on a target is
-/// an error, as silx's `NotImplementedError("Log scale not implemented")`.
+/// source of 0 pixels (the caller retries it). A non-linear scale on the source
+/// or on a target is an error, as silx's
+/// `NotImplementedError("Log scale not implemented")`.
 fn sync_center(
     plots: &mut [SyncPlot],
     live: &[bool],
@@ -990,6 +1003,23 @@ mod tests {
         let mut b = plot_with_limits(0.0, 2.0, 0.0, 1.0);
         sync.sync(&mut [&mut a, &mut b]).unwrap();
         assert_eq!((b.limits.0, b.limits.1), (0.0, 2.0));
+    }
+
+    // A plot has a pixel size only once laid out; silx's widgets always have
+    // one, so the first synchronization must not be lost.
+    #[test]
+    fn sync_zoom_synchronizes_once_the_source_has_a_pixel_size() {
+        let mut sync = SyncAxes::new().with_sync_center(true).with_sync_zoom(true);
+        let mut a = plot_with_limits(0.0, 10.0, 0.0, 1.0);
+        let mut b = plot_with_limits(0.0, 2.0, 0.0, 1.0);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
+        sync.sync_with(&mut [
+            SyncPlot::new(&mut a).with_pixel_size(100.0, 50.0),
+            SyncPlot::new(&mut b).with_pixel_size(400.0, 50.0),
+        ])
+        .unwrap();
+        assert_eq!((b.limits.0, b.limits.1), (-15.0, 25.0));
+        assert_eq!((a.limits.0, a.limits.1), (0.0, 10.0));
     }
 
     #[test]
