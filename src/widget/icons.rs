@@ -1412,7 +1412,7 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
             vec2(BOX, BOX),
         );
         let painter = ui.painter();
-        painter.rect_filled(indicator, 2.0, ui.visuals().extreme_bg_color);
+        painter.rect_filled(indicator, 0.0, ui.visuals().extreme_bg_color);
         painter.rect_filled(
             Rect::from_min_size(indicator.min + vec2(1.0, 1.0), vec2(BOX - 2.0, 1.0)),
             0.0,
@@ -1420,19 +1420,23 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
         );
         painter.rect_stroke(
             indicator,
-            2.0,
+            0.0,
             egui::Stroke::new(1.0, scaled(bg, 100, 127)),
             egui::StrokeKind::Inside,
         );
         if *value {
-            let c = indicator.center();
+            // `PE_IndicatorCheckBox` (qfusionstyle.cpp:595-626) on the 13 px
+            // `rect`: padding 1 + 0.13 w, pen 0.13 h, shifted by (-0.3, 1).
+            let side = BOX - 1.0;
+            let pad = 1.0 + side * 0.13;
+            let at = |x: f32, y: f32| indicator.min + vec2(x - 0.3, y + 1.0);
             painter.add(egui::Shape::line(
                 vec![
-                    c + vec2(-3.0, 0.0),
-                    c + vec2(-1.0, 3.0),
-                    c + vec2(3.5, -3.5),
+                    at(pad + side * 0.11, side * 0.47),
+                    at(side * 0.5, side - pad),
+                    at(side - pad, pad),
                 ],
-                egui::Stroke::new(1.8, color),
+                egui::Stroke::new((0.13 * side).clamp(1.5, 0.2 * side), color),
             ));
         }
         let text_top = rect.min.y
@@ -2381,6 +2385,42 @@ mod tests {
             );
         }
         assert!(odd_button && odd_combo, "no size leaves an odd gap");
+    }
+
+    /// `PE_IndicatorCheckBox` (qfusionstyle.cpp:595-626) strokes its tick
+    /// from (pad + 0.11 h, 0.47 h) through (0.5 h, h - pad) to (h - pad, pad)
+    /// on the 13 px rect, shifted by (-0.3, 1), and draws the box square.
+    #[test]
+    fn a_checked_box_draws_qts_tick_path() {
+        let ctx = Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 200.0))),
+            ..Default::default()
+        };
+        let mut frame = Rect::NOTHING;
+        let mut out = ctx.run_ui(input, |ui| {
+            frame = fusion_checkbox(ui, &mut true, "Force").rect;
+        });
+        out.textures_delta.clear();
+        let tick = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::epaint::Shape::Path(p) if p.points.len() == 3 => Some(p.clone()),
+                _ => None,
+            })
+            .expect("tick");
+        let top = tick.points[1].y - frame.min.y;
+        let pad = 1.0 + 13.0 * 0.13;
+        let want = ((frame.height() - 14.0) / 2.0).floor() + 13.0 - pad + 1.0;
+        assert!((top - want).abs() < 1e-3, "{top} {want}");
+        assert!((tick.points[1].x - frame.min.x - (6.5 - 0.3)).abs() < 1e-3);
+        assert!((tick.stroke.width - 1.69).abs() < 1e-3);
+        let box_radius = out.shapes.iter().find_map(|s| match &s.shape {
+            egui::epaint::Shape::Rect(r) => Some(r.corner_radius),
+            _ => None,
+        });
+        assert_eq!(box_radius, Some(egui::CornerRadius::ZERO));
     }
 
     /// A sunken combo (popup open) draws its edit field 1 px down and right
