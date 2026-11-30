@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
@@ -264,7 +264,8 @@ fn scatter_level_and_pencil_size_are_spin_boxes() {
     h.run();
     h.get_by_label("Increase pencil size").click();
     h.run();
-    assert!(h.query_by_value("2").is_some());
+    let pencil = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Pencil size:");
+    assert_eq!(pencil.accesskit_node().value().as_deref(), Some("2"));
 }
 
 /// The `transparencySlider` and `pencilSlider` are Fusion `QSlider`s: the groove
