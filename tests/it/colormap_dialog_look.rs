@@ -351,7 +351,7 @@ fn the_dialog_has_no_separator_lines() {
 fn the_histogram_plot_has_left_tick_marks() {
     let mut h = open_dialog();
     let img = image(&mut h);
-    let plot_top = bounds(&h, "NaN color:").y1.round() as usize + 4;
+    let plot_top = bounds(&h, "Gamma:").y1.round() as usize + 4;
     let rows = |x: usize, c: rsplot::egui::Color32| -> Vec<usize> {
         (plot_top..img.height())
             .filter(|&y| img.pixels[y * img.width() + x] == c)
@@ -874,18 +874,16 @@ fn the_combo_arrow_is_fusions_small_triangle() {
 }
 
 /// silx's Min/Max frames start 230 px under the Gamma spin box, whose bottom
-/// moves with the font (capture: box top 72, 26 px high, frames at 328); this
-/// dialog's kept NaN color row adds 21.
+/// moves with the font (capture: box top 72, 26 px high, frames at 328).
 #[test]
 fn the_min_and_max_frames_sit_below_the_gamma_row_as_in_silx() {
     let Some(h) = open_noto_dialog() else {
         return;
     };
     let [min, _] = min_max_fields(&h);
-    // The value fields sit 3 px inside their frames.
     assert_eq!(
-        min.y0 - 3.0 - spin_box_top(&h, "Increase gamma"),
-        spin_box_hint_height(&h) + 230.0 + 21.0
+        min.y0 - spin_box_top(&h, "Increase gamma"),
+        spin_box_hint_height(&h) + 230.0
     );
 }
 
@@ -931,21 +929,17 @@ fn the_normalization_combo_is_the_shared_fusion_combo() {
 
 /// silx's `FormGridLayout` holds a 1 x 1 fixed `QSpacerItem` row before the
 /// histogram, so the 6 px grid spacing gives 7 px (qtgeom: Gamma ends at 98,
-/// the histogram starts at 105). Here the kept NaN color row ends the form.
+/// the histogram starts at 105). silx's form ends at the Gamma row.
 #[test]
 fn the_histogram_starts_7_px_below_the_form_rows() {
     let h = open_dialog();
-    let nan = h
-        .get_by_role(rsplot::egui::accesskit::Role::ColorWell)
-        .accesskit_node()
-        .raw_bounds()
-        .unwrap();
+    let gamma_bottom = spin_box_top(&h, "Increase gamma") + spin_box_hint_height(&h);
     let plot = h
         .get_all_by_role(rsplot::egui::accesskit::Role::Unknown)
         .map(|n| n.accesskit_node().raw_bounds().unwrap())
         .find(|b| b.x1 - b.x0 == 310.0)
         .expect("histogram plot");
-    assert_eq!(plot.y0 - nan.y1, 7.0, "{nan:?} {plot:?}");
+    assert_eq!(plot.y0 - gamma_bottom, 7.0, "{plot:?}");
 }
 
 /// The rows under the Scale row follow from Qt's hints and the 6 px spacing
@@ -1128,4 +1122,17 @@ fn the_fixed_scale_label_ink_starts_140_px_below_the_histogram() {
         .find(|&y| (7..90).any(|x| img.pixels[y * img.width() + x].r() < 180))
         .unwrap();
     assert_eq!(ink as f64 - plot.y1, 140.0, "{label:?} {plot:?}");
+}
+
+/// silx's `ColormapDialog` form ends at the Gamma row: its NaN colour is set
+/// through `Colormap.setNaNColor`, with no widget in the dialog.
+#[test]
+fn the_dialog_has_no_nan_color_row() {
+    let h = open_dialog();
+    assert_eq!(h.query_all_by_label("NaN color:").count(), 0);
+    assert_eq!(
+        h.query_all_by_role(rsplot::egui::accesskit::Role::ColorWell)
+            .count(),
+        0
+    );
 }
