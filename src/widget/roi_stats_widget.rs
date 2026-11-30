@@ -22,7 +22,7 @@ use crate::widget::roi_stats::RoiStats;
 // one coordinate formatter (`(x,)` / `(x, y)`, Python `repr` components,
 // `None` without values) rather than the divergent `{:.3}`/bare-1-tuple copy this crate
 // used to carry.
-use crate::widget::stats_widget::{UpdateMode, format_coord, format_stat};
+use crate::widget::stats_widget::{UpdateMode, cmp_cells, format_coord, format_stat};
 
 /// One ROI's row in the ROI-stats table: a display label plus the statistics
 /// reduced over the item inside that ROI.
@@ -186,6 +186,11 @@ impl RoiStat {
             RoiStat::CoordMax => Some("Coordinates of the first maximum value of the data"),
             _ => None,
         }
+    }
+
+    /// Whether silx's cell has a formatter, hence sorts by value.
+    fn is_numeric(self) -> bool {
+        !matches!(self, RoiStat::Com | RoiStat::CoordMin | RoiStat::CoordMax)
     }
 
     fn cell(self, stats: &RoiStats) -> String {
@@ -378,17 +383,21 @@ impl RoiStatsWidget {
             .collect()
     }
 
-    /// Data-row indices in display order: sorted by the header's column cell text,
-    /// column 0 descending until a header is clicked (silx
-    /// `QTableWidgetItem` comparison; stable).
+    /// Data-row indices in display order, column 0 descending until a header is
+    /// clicked (stable): numeric stat columns by value (silx `_FloatItem`),
+    /// the others by cell text (`QTableWidgetItem`).
     pub fn display_order(&self) -> Vec<usize> {
         let mut order: Vec<usize> = (0..self.rows.len()).collect();
         if let Some((col, ascending)) = self.sort {
+            let numeric = col
+                .checked_sub(3)
+                .and_then(|i| self.stats.get(i))
+                .is_some_and(|s| s.is_numeric());
             let texts: Vec<String> = (0..self.rows.len())
                 .map(|i| self.row_texts(i).swap_remove(col))
                 .collect();
             order.sort_by(|&a, &b| {
-                let ord = texts[a].cmp(&texts[b]);
+                let ord = cmp_cells(&texts[a], &texts[b], numeric);
                 if ascending { ord } else { ord.reverse() }
             });
         }
@@ -882,6 +891,31 @@ mod tests {
             stats: crate::widget::roi_stats::curve_roi_stats(&outside, &[1.0], &[2.0]),
         }]);
         assert_eq!(w.row_texts(0), ["", "", "r", "0", "--", "--"]);
+    }
+
+    #[test]
+    fn a_numeric_column_sorts_by_value() {
+        // silx puts `_FloatItem` in every column that has a formatter
+        // (ROIStatsWidget.py:323-327, statshandler.py:44-60).
+        let row = |label: &str, ys: &[f64]| RoiStatsRow {
+            legend: String::new(),
+            kind: String::new(),
+            label: label.to_owned(),
+            stats: crate::widget::roi_stats::curve_roi_stats(
+                &Roi::VRange { x: (0.0, 1.0) },
+                &[0.0],
+                ys,
+            ),
+        };
+        let mut w = RoiStatsWidget::new();
+        w.set_stats(vec![RoiStat::Max]);
+        w.set_rows(vec![
+            row("ten", &[10.0]),
+            row("none", &[]),
+            row("nine", &[9.0]),
+        ]);
+        w.sort_by_column(3);
+        assert_eq!(w.display_order(), [2, 0, 1], "9, 10, --");
     }
 
     #[test]
