@@ -403,6 +403,18 @@ struct TextMenu {
     /// Where on screen the menu opens, once the button is released.
     screen: Pos2,
     open: bool,
+    /// `QWidgetTextControl::canPaste` as the menu opened.
+    can_paste: bool,
+}
+
+/// `canInsertFromMimeData` (qwidgettextcontrol.cpp:2681-2691) for the plain
+/// text a page text takes: whether the clipboard holds some. A clipboard that
+/// cannot be asked is left to the paste itself.
+fn system_clipboard_has_text() -> bool {
+    match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()) {
+        Ok(text) => !text.is_empty(),
+        Err(e) => !matches!(e, arboard::Error::ContentNotAvailable),
+    }
 }
 
 /// The `TextEdit` of the text being edited in the page `ui`.
@@ -826,6 +838,8 @@ pub struct PrintPreview {
     /// The page text holding the keyboard focus.
     editing: Option<Editing>,
     text_menu: Option<TextMenu>,
+    /// Asked as the text menu opens.
+    clipboard_has_text: fn() -> bool,
     /// Set once the page was printed: the items are cleared the next time the
     /// preview is opened or an item is added (silx `_toBeCleared`).
     to_be_cleared: bool,
@@ -994,6 +1008,7 @@ impl PrintPreview {
             drag: None,
             editing: None,
             text_menu: None,
+            clipboard_has_text: system_clipboard_has_text,
             to_be_cleared: false,
         }
     }
@@ -1627,6 +1642,7 @@ impl PrintPreview {
                 which: text.which,
                 screen,
                 open: false,
+                can_paste: false,
             });
             if let Some(text) = text {
                 let focus = Some(Focus::Kept);
@@ -1638,6 +1654,7 @@ impl PrintPreview {
         {
             if clicked {
                 menu.open = true;
+                menu.can_paste = (self.clipboard_has_text)();
             } else if !down {
                 self.text_menu = None;
             }
@@ -1650,6 +1667,7 @@ impl PrintPreview {
             return;
         };
         let (item, which, screen) = (menu.item, menu.which, menu.screen);
+        let can_paste = menu.can_paste;
         let Some(it) = self.items.get(item) else {
             self.text_menu = None;
             return;
@@ -1664,8 +1682,8 @@ impl PrintPreview {
             TextAction::Undo => undo,
             TextAction::Redo => redo,
             TextAction::Cut | TextAction::Copy | TextAction::Delete => selected,
-            // The clipboard cannot be asked whether it holds text.
-            TextAction::Paste | TextAction::SelectAll => true,
+            TextAction::Paste => can_paste,
+            TextAction::SelectAll => true,
         };
         let mut open = true;
         let mut chosen = None;
@@ -2665,6 +2683,7 @@ mod tests {
         let mut pv = PrintPreview::new();
         pv.view_scale = 1.0;
         pv.open = true;
+        pv.clipboard_has_text = || true;
         add_plot(&mut pv, vec![0; 300 * 200 * 4], 300, 200, "Title", "");
         let mut h = egui_kittest::Harness::builder()
             .with_size(vec2(900.0, 1200.0))
@@ -2766,6 +2785,39 @@ mod tests {
         assert_eq!(h.state().items[0].title, "new");
     }
 
+    /// `canPaste`: without text on the clipboard the menu greys Paste.
+    #[test]
+    fn the_text_menu_enables_paste_only_with_text_on_the_clipboard() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        for (clipboard, has_text) in [((|| false) as fn() -> bool, false), (|| true, true)] {
+            let mut pv = PrintPreview::new();
+            pv.view_scale = 1.0;
+            pv.open = true;
+            pv.clipboard_has_text = clipboard;
+            add_plot(&mut pv, vec![0; 300 * 200 * 4], 300, 200, "Title", "");
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(vec2(900.0, 1200.0))
+                .with_step_dt(1.0 / 60.0)
+                .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+            h.run_steps(4);
+            let title = h.state().items[0].title_rect.center().to_vec2();
+            let pos = page_corner(&h) + title;
+            h.hover_at(pos);
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                h.run_steps(2);
+            }
+            h.run_steps(4);
+            let paste = h.get_by_label_contains("Paste");
+            assert_eq!(!paste.accesskit_node().is_disabled(), has_text);
+        }
+    }
+
     /// Each `QGraphicsTextItem` keeps its `QTextCursor` and history: a right
     /// press focuses the text with them, a new text's caret at 0, and the
     /// menu, taken or dismissed, leaves it focused.
@@ -2775,6 +2827,7 @@ mod tests {
         let mut pv = PrintPreview::new();
         pv.view_scale = 1.0;
         pv.open = true;
+        pv.clipboard_has_text = || true;
         add_plot(
             &mut pv,
             vec![0; 300 * 200 * 4],
