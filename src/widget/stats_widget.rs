@@ -20,8 +20,10 @@
 use std::sync::Arc;
 
 use crate::core::stats::{ComCoord, StatScope, Stats};
+use crate::widget::form::{LineEditSpec, body_line_edit_height};
 use crate::widget::icons::{
-    ButtonText, icon_button_sized, icon_push_button, toolbar_line_separator,
+    ButtonText, icon_button_sized, icon_push_button, qt_label, read_only_line_edit,
+    toolbar_line_separator,
 };
 
 /// One tracked input row for the table.
@@ -834,6 +836,24 @@ impl LineStats {
 
 type Viewport = Option<((f64, f64), (f64, f64))>;
 
+/// silx `_addItemForStatistic`'s layout margins and, in the grid, its spacing.
+const STAT_MARGIN: i8 = 2;
+
+/// The width of a statistic's `QLabel`.
+fn stat_label_width(ui: &egui::Ui, label: &str) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, label)
+}
+
+/// A statistic's `QLabel` in a cell `width` x `height`, centred vertically.
+fn stat_label(ui: &mut egui::Ui, label: &str, width: f32, height: f32) {
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(egui::vec2(width, height), layout, |ui| {
+        ui.set_min_width(width);
+        qt_label(ui, label);
+    });
+}
+
 fn stat_labels() -> Vec<String> {
     STAT_COLUMNS.iter().map(|n| format!("{n}:")).collect()
 }
@@ -961,13 +981,43 @@ impl BasicGridStatsWidget {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
             self.core.control_ui(ui, inputs, active, viewport);
         });
-        egui::Grid::new("basic_grid_stats").show(ui, |ui| {
-            for (i, label) in self.labels().iter().enumerate() {
-                ui.label(label);
-                ui.add(egui::Label::new(&self.core.values[i]).selectable(true));
-                if (i + 1) % self.stats_per_line == 0 {
-                    ui.end_row();
-                }
+        self.grid(ui);
+    }
+}
+
+impl BasicGridStatsWidget {
+    /// silx `_BasicGridStatsWidget`'s `QGridLayout`: each label column as wide
+    /// as its widest label, the field columns sharing the rest.
+    fn grid(&self, ui: &mut egui::Ui) {
+        let labels = self.labels();
+        let columns = self.stats_per_line.min(labels.len());
+        let label_widths: Vec<f32> = (0..columns)
+            .map(|column| {
+                labels
+                    .iter()
+                    .skip(column)
+                    .step_by(self.stats_per_line)
+                    .map(|label| stat_label_width(ui, label))
+                    .fold(0.0, f32::max)
+            })
+            .collect();
+        let height = body_line_edit_height(ui);
+        let margin = f32::from(STAT_MARGIN);
+        egui::Frame::NONE.inner_margin(STAT_MARGIN).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::splat(margin);
+            let gaps = margin * (2 * columns - 1) as f32;
+            let fields = ui.available_width() - gaps - label_widths.iter().sum::<f32>();
+            let fields = fields.max(0.0).floor() as usize;
+            let rows = labels.chunks(self.stats_per_line);
+            for (row, values) in rows.zip(self.core.values.chunks(self.stats_per_line)) {
+                ui.horizontal(|ui| {
+                    for (column, (label, value)) in row.iter().zip(values).enumerate() {
+                        stat_label(ui, label, label_widths[column], height);
+                        // The first columns take the pixels left over.
+                        let width = fields / columns + usize::from(column < fields % columns);
+                        read_only_line_edit(ui, value, width as f32);
+                    }
+                });
             }
         });
     }
@@ -1078,12 +1128,7 @@ impl BasicLineStatsWidget {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
             self.core.control_ui(ui, inputs, active, viewport);
             let line = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true);
-            ui.with_layout(line, |ui| {
-                for (label, value) in self.labels().iter().zip(&self.core.values) {
-                    ui.label(label);
-                    ui.add(egui::Label::new(value).selectable(true));
-                }
-            });
+            ui.with_layout(line, |ui| self.line(ui));
         });
     }
 }
@@ -1322,6 +1367,30 @@ fn trim_exponential(s: &str) -> String {
         None => ('+', exp.strip_prefix('+').unwrap_or(exp)),
     };
     format!("{mantissa}e{sign}{digits:0>2}")
+}
+
+impl BasicLineStatsWidget {
+    /// silx `_BasicLineStatsWidget`'s `FlowLayout`: a label against its field
+    /// at the size hint, the pairs 6 px apart (`layoutSpacing` of Fusion).
+    fn line(&self, ui: &mut egui::Ui) {
+        let spec = LineEditSpec::FLOAT_EDIT.at_size_hint(ui);
+        let size = spec.size.unwrap_or_default();
+        egui::Frame::NONE.inner_margin(STAT_MARGIN).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::splat(6.0);
+                for (label, value) in self.labels().iter().zip(&self.core.values) {
+                    let width = stat_label_width(ui, label);
+                    let pair = egui::vec2(width + size.x, size.y);
+                    let layout = egui::Layout::left_to_right(egui::Align::Center);
+                    ui.allocate_ui_with_layout(pair, layout, |ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        stat_label(ui, label, width, size.y);
+                        read_only_line_edit(ui, value, size.x);
+                    });
+                }
+            });
+        });
+    }
 }
 
 #[cfg(test)]
@@ -2231,6 +2300,70 @@ mod table_tests {
             let rect = h.get_by_label("update statistics").rect();
             assert_eq!(rect.size(), egui::vec2(34.0, 24.0), "grid {grid}");
             assert_eq!(h.state().2 - rect.right(), 9.0, "grid {grid}");
+        }
+    }
+
+    /// silx `_addItemForStatistic` (StatsWidget.py:1380-1382): a `QLabel` and
+    /// a read-only `QLineEdit` per statistic, 2 px margins and spacing in the
+    /// grid with the fields sharing the width, size hints in the flow line.
+    #[test]
+    fn the_values_are_read_only_line_edits() {
+        use egui_kittest::kittest::Queryable;
+        #[derive(Default)]
+        struct Seen {
+            right: f32,
+            hint: egui::Vec2,
+        }
+        for grid in [true, false] {
+            let mut widgets = (
+                BasicGridStatsWidget::new("curve"),
+                BasicLineStatsWidget::new("curve"),
+            );
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(900.0, 300.0))
+                .build_ui_state(
+                    move |ui, seen: &mut Seen| {
+                        seen.right = ui.max_rect().right();
+                        let spec = crate::widget::form::LineEditSpec::FLOAT_EDIT;
+                        seen.hint = spec.at_size_hint(ui).size.expect("sized");
+                        if grid {
+                            widgets.0.ui(ui, &[], &[], None);
+                        } else {
+                            widgets.1.ui(ui, &[], &[], None);
+                        }
+                    },
+                    Seen::default(),
+                );
+            h.run();
+            let (right, hint) = (h.state().right, h.state().hint);
+            let fields: Vec<egui::Rect> = h
+                .get_all_by_role(egui::accesskit::Role::TextInput)
+                .map(|n| n.rect())
+                .collect();
+            assert_eq!(fields.len(), STAT_COLUMNS.len(), "grid {grid}");
+            let min = h.get_by_label("min:").rect();
+            if grid {
+                // The first column is as wide as "COM:", under "min:".
+                let com = h.get_by_label("COM:").rect();
+                assert_eq!(fields[0].left() - com.left(), com.width() + 2.0);
+                assert_eq!(com.left(), min.left());
+                assert_eq!(fields[4].left(), fields[0].left());
+                assert_eq!(fields[4].top() - fields[0].top(), hint.y + 2.0);
+                assert_eq!(right - fields[3].right(), 2.0);
+                for field in &fields {
+                    assert!(
+                        (field.width() - fields[0].width()).abs() <= 1.0,
+                        "{field:?}"
+                    );
+                }
+            } else {
+                assert_eq!(fields[0].left(), min.right());
+                for field in &fields {
+                    assert_eq!(field.width(), hint.x);
+                }
+                let next = h.get_by_label("coords min:").rect();
+                assert_eq!(next.left() - fields[0].right(), 6.0);
+            }
         }
     }
 
