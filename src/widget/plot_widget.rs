@@ -1898,9 +1898,13 @@ fn apply_interaction(
                         // Edge resize: move the grabbed handle to the absolute
                         // cursor, mode-gated (ThreePointMode Arc reshapes via
                         // the circumcircle; everything else uses `move_edge`).
-                        RoiGrab::Edge(edge) => {
-                            interaction::roi_apply_edge_drag(managed, rd.arc_press, edge, cur_data)
-                        }
+                        RoiGrab::Edge(edge) => interaction::roi_apply_edge_drag(
+                            managed,
+                            rd.arc_press,
+                            view,
+                            edge,
+                            cur_data,
+                        ),
                         // Whole-ROI translate: shift by this frame's delta, then
                         // advance the anchor (silx body drag).
                         RoiGrab::Translate => {

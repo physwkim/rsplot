@@ -1888,6 +1888,12 @@ pub fn arc_three_point_handles(arc: &Roi) -> Option<[RoiHandle; 5]> {
     ])
 }
 
+/// The start handle's [`RoiEdge::Vertex`] index in the polar layout.
+const ARC_POLAR_START: usize = 2;
+
+/// The end handle's [`RoiEdge::Vertex`] index in the polar layout.
+const ARC_POLAR_END: usize = 3;
+
 /// The mid handle's [`RoiEdge::Vertex`] index in the polar layout.
 const ARC_POLAR_MID: usize = 0;
 
@@ -1920,6 +1926,39 @@ pub fn arc_three_point_grab(arc: &Roi, transform: &Transform, cursor: Pos2) -> O
     best.map(|(i, _)| RoiEdge::Vertex(i))
 }
 
+/// Whether two data points are close enough on screen for an arc's ends to join
+/// (silx `ArcROI._isCloseInPixel`).
+fn closes_arc(transform: &Transform, a: (f64, f64), b: (f64, f64)) -> bool {
+    let gap = transform.data_to_pixel(a.0, a.1) - transform.data_to_pixel(b.0, b.1);
+    gap.x.abs() + gap.y.abs() < 15.0
+}
+
+/// Join a PolarMode arc whose swept end `edge` came back to the other one (silx
+/// `ArcROI._updateCloseInAngle`).
+fn close_polar_arc(roi: &mut Roi, transform: &Transform, edge: RoiEdge) {
+    let Some((start, _, end)) = arc_control_points(roi) else {
+        return;
+    };
+    let Roi::Arc {
+        start_angle,
+        end_angle,
+        ..
+    } = roi
+    else {
+        return;
+    };
+    let (pi, sweep) = (std::f64::consts::PI, *end_angle - *start_angle);
+    if !(pi < sweep.abs() && sweep.abs() < 3.0 * pi && closes_arc(transform, start, end)) {
+        return;
+    }
+    let turn = std::f64::consts::TAU.copysign(sweep);
+    match edge {
+        RoiEdge::Vertex(ARC_POLAR_START) => *start_angle = *end_angle - turn,
+        RoiEdge::Vertex(ARC_POLAR_END) => *end_angle = *start_angle + turn,
+        _ => {}
+    }
+}
+
 /// Apply a handle drag to a managed ROI, mode-gated (silx
 /// `HandleBasedROI.handleDragUpdated` dispatched by `InteractionModeMixIn`): a
 /// ThreePointMode Arc ([`arc_is_three_point`]) reshapes via
@@ -1935,6 +1974,7 @@ pub fn arc_three_point_grab(arc: &Roi, transform: &Transform, cursor: Pos2) -> O
 pub fn roi_apply_edge_drag(
     managed: &mut ManagedRoi,
     press: Option<ArcControlPoints>,
+    transform: &Transform,
     edge: RoiEdge,
     to: (f64, f64),
 ) {
@@ -1945,13 +1985,23 @@ pub fn roi_apply_edge_drag(
             }
             RoiEdge::Vertex(i) => {
                 if let Some(points) = press {
-                    managed.roi = arc_refit(&managed.roi, points, arc_control_point_for(i), to);
+                    let point = arc_control_point_for(i);
+                    let (start, _, end) = points;
+                    let to = match point {
+                        ArcControlPoint::Start if closes_arc(transform, to, end) => end,
+                        ArcControlPoint::End if closes_arc(transform, start, to) => start,
+                        _ => to,
+                    };
+                    managed.roi = arc_refit(&managed.roi, points, point, to);
                 }
             }
             _ => {}
         }
     } else {
         managed.drag_edge(edge, to);
+        if managed.interaction_mode() == Some(RoiInteractionMode::ArcPolar) {
+            close_polar_arc(&mut managed.roi, transform, edge);
+        }
     }
 }
 
@@ -4441,7 +4491,13 @@ mod tests {
     fn roi_apply_edge_drag_three_point_weight_handle_sets_the_weight() {
         let mut m = managed_arc(RoiInteractionMode::ArcThreePoint);
         // Distance 3.5 from the centre along the mid angle: weight 2·1.5.
-        roi_apply_edge_drag(&mut m, None, RoiEdge::Vertex(3), (6.0, 8.5));
+        roi_apply_edge_drag(
+            &mut m,
+            None,
+            &pick_transform(),
+            RoiEdge::Vertex(3),
+            (6.0, 8.5),
+        );
         match m.roi {
             Roi::Arc {
                 center,
@@ -4481,8 +4537,20 @@ mod tests {
     fn roi_apply_edge_drag_three_point_keeps_the_other_press_points() {
         let mut m = managed_arc(RoiInteractionMode::ArcThreePoint);
         let press = arc_control_points(&m.roi);
-        roi_apply_edge_drag(&mut m, press, RoiEdge::Vertex(0), (8.0, 6.0));
-        roi_apply_edge_drag(&mut m, press, RoiEdge::Vertex(0), (7.0, 3.0));
+        roi_apply_edge_drag(
+            &mut m,
+            press,
+            &pick_transform(),
+            RoiEdge::Vertex(0),
+            (8.0, 6.0),
+        );
+        roi_apply_edge_drag(
+            &mut m,
+            press,
+            &pick_transform(),
+            RoiEdge::Vertex(0),
+            (7.0, 3.0),
+        );
         // The arc still passes through the mid and end of the press.
         let Roi::Arc { center, radius, .. } = m.roi else {
             panic!("not an arc");
@@ -4490,6 +4558,40 @@ mod tests {
         for p in [(7.0, 3.0), (5.0, 7.0), (3.0, 5.0)] {
             let d = (p.0 - center.0).hypot(p.1 - center.1);
             assert!((d - radius).abs() < 1e-9, "{p:?} at {d}, radius {radius}");
+        }
+    }
+
+    #[test]
+    fn roi_apply_edge_drag_closes_an_arc_whose_ends_meet() {
+        // 10 px per data unit: the dragged end lands 10 px from the other one,
+        // inside silx's 15 px.
+        let t = pick_transform();
+        for (mode, start, end) in [
+            (RoiInteractionMode::ArcThreePoint, 0, 2),
+            (RoiInteractionMode::ArcPolar, 2, 3),
+        ] {
+            for (edge, to) in [(start, (3.0, 4.0)), (end, (7.0, 4.0))] {
+                let mut m = managed_arc(mode);
+                // Polar angles are accumulated, so travel below the center.
+                for step in [(5.0, 3.0), to] {
+                    let press = arc_control_points(&managed_arc(mode).roi);
+                    roi_apply_edge_drag(&mut m, press, &t, RoiEdge::Vertex(edge), step);
+                }
+                let Roi::Arc {
+                    center,
+                    radius,
+                    start_angle,
+                    end_angle,
+                    ..
+                } = m.roi
+                else {
+                    panic!("not an arc");
+                };
+                assert!(
+                    arc_is_closed(start_angle, end_angle),
+                    "{mode:?} {edge}: {start_angle} {end_angle} {center:?} {radius}"
+                );
+            }
         }
     }
 
@@ -4570,7 +4672,7 @@ mod tests {
         let mut tp = managed_arc(RoiInteractionMode::ArcThreePoint);
         let base = tp.roi.clone();
         let press = arc_control_points(&tp.roi);
-        roi_apply_edge_drag(&mut tp, press, RoiEdge::Vertex(1), to);
+        roi_apply_edge_drag(&mut tp, press, &pick_transform(), RoiEdge::Vertex(1), to);
         assert_eq!(
             tp.roi,
             arc_three_point_drag(&base, ArcControlPoint::Mid, to),
@@ -4581,7 +4683,7 @@ mod tests {
         // `move_edge` (changes the band thickness, fixed center).
         let mut polar = managed_arc(RoiInteractionMode::ArcPolar);
         let mut expected = polar.roi.clone();
-        roi_apply_edge_drag(&mut polar, None, RoiEdge::Vertex(1), to);
+        roi_apply_edge_drag(&mut polar, None, &pick_transform(), RoiEdge::Vertex(1), to);
         expected.move_edge(RoiEdge::Vertex(1), to);
         assert_eq!(polar.roi, expected, "PolarMode edits via move_edge");
 
