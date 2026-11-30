@@ -8,8 +8,10 @@ use std::num::NonZeroUsize;
 use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::{self, Pos2};
 use rsplot::egui_wgpu::RendererOptions;
+use rsplot::widget::high_level::MaxRoisError;
 use rsplot::{
-    PlotEvent, PlotInteractionMode, PlotWidget, RoiDrawKind, RoiLimits, RoiValidationMode, YAxis,
+    PlotEvent, PlotInteractionMode, PlotWidget, Roi, RoiDrawKind, RoiLimits, RoiValidationMode,
+    YAxis,
 };
 
 fn frame(ctx: &egui::Context, plot: &mut PlotWidget, time: f64, events: Vec<egui::Event>) {
@@ -60,7 +62,9 @@ fn setup(limits: RoiLimits) -> (egui::Context, PlotWidget, f64) {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
-    plot.set_roi_limits(limits);
+    plot.set_max_rois(limits.max_rois().map(NonZeroUsize::get))
+        .unwrap();
+    plot.set_validation_mode(limits.validation_mode());
     plot.set_graph_x_limits(0.0, 20.0);
     plot.set_graph_y_limits(0.0, 10.0, YAxis::Left);
     plot.set_roi_create_mode(RoiDrawKind::Rect);
@@ -118,6 +122,27 @@ fn the_creation_message_follows_the_limits() {
         plot.roi_creation_message(),
         PlotInteractionMode::RoiCreate(RoiDrawKind::Rect).roi_creation_message_with(0, max(2))
     );
+}
+
+#[test]
+fn a_limit_silx_rejects_changes_nothing() {
+    let (_ctx, mut plot, _) = setup(max(3));
+    for x0 in [1.0, 4.0] {
+        plot.add_roi(Roi::Rect {
+            x: (x0, x0 + 1.0),
+            y: (1.0, 2.0),
+        });
+    }
+    assert_eq!(plot.set_max_rois(Some(0)), Err(MaxRoisError::NotPositive));
+    assert_eq!(
+        plot.set_max_rois(Some(1)),
+        Err(MaxRoisError::TooManyRois { count: 2, max: 1 })
+    );
+    assert_eq!(plot.roi_limits(), max(3));
+    assert_eq!(plot.set_max_rois(Some(2)), Ok(()));
+    assert_eq!(plot.roi_limits(), max(2));
+    assert_eq!(plot.set_max_rois(None), Ok(()));
+    assert_eq!(plot.roi_limits(), RoiLimits::default());
 }
 
 #[test]

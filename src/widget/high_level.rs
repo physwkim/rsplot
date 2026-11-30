@@ -210,6 +210,30 @@ impl Default for MedianFilterParams {
     }
 }
 
+/// A rejected [`PlotWidget::set_max_rois`] (silx `setMaxRois` raises
+/// `ValueError`, `tools/roi.py:996-1009`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaxRoisError {
+    /// The limit is not strictly positive.
+    NotPositive,
+    /// The plot already holds more ROIs than the limit.
+    TooManyRois { count: usize, max: usize },
+}
+
+impl std::fmt::Display for MaxRoisError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotPositive => f.write_str("Max limit must be strictly positive"),
+            Self::TooManyRois { count, max } => write!(
+                f,
+                "Cannot set max limit {max}: Already too many ROIs ({count})"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for MaxRoisError {}
+
 /// Data validation failures returned by helper APIs that build derived items.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PlotDataError {
@@ -4418,11 +4442,32 @@ impl PlotWidget {
         self.roi_limits
     }
 
-    /// Limit the ROI creation session (silx `setMaxRois` /
-    /// `setValidationMode`): [`Self::show`] leaves the creation mode when the
-    /// limits end the session.
-    pub fn set_roi_limits(&mut self, limits: crate::widget::plot_widget::RoiLimits) {
-        self.roi_limits = limits;
+    /// Set the maximum number of ROIs, `None` for no limit (silx
+    /// `setMaxRois`, `tools/roi.py:996-1009`). A rejected limit changes
+    /// nothing.
+    pub fn set_max_rois(&mut self, max: Option<usize>) -> Result<(), MaxRoisError> {
+        let max = match max {
+            None => None,
+            Some(max) => {
+                let max = std::num::NonZeroUsize::new(max).ok_or(MaxRoisError::NotPositive)?;
+                let count = self.backend.plot().rois.len();
+                if count > max.get() {
+                    return Err(MaxRoisError::TooManyRois {
+                        count,
+                        max: max.get(),
+                    });
+                }
+                Some(max)
+            }
+        };
+        self.roi_limits = self.roi_limits.with_max_rois(max);
+        Ok(())
+    }
+
+    /// Set how the ROI creation session ends (silx `setValidationMode`):
+    /// [`Self::show`] leaves the creation mode when the limits end the session.
+    pub fn set_validation_mode(&mut self, mode: crate::widget::plot_widget::RoiValidationMode) {
+        self.roi_limits = self.roi_limits.with_validation_mode(mode);
     }
 
     /// Queued plot events since the last drain.
