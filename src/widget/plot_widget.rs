@@ -38,13 +38,12 @@ fn is_range(roi: &Roi) -> bool {
 /// data position at the *previous* frame is carried in `last_data` so each
 /// frame's delta is `cursor_data - last_data`.
 ///
-/// `roi` is the index into `plot.rois`: that vector is the source of truth and
-/// `sync_plot_items` never rebuilds or reorders it (unlike the per-frame
-/// z-sorted marker mirror), so an index is a stable identity for the duration of
-/// a drag and the Wave-11 handle-keying does not apply here.
+/// `roi` is the ROI's [`DrawSeq`](crate::core::shape::DrawSeq) stamp: removing
+/// a ROI shifts the indices, so each step looks the index up again and the drag
+/// ends when its ROI is gone.
 #[derive(Clone, Copy)]
 struct RoiDrag {
-    roi: usize,
+    roi: u64,
     grab: RoiGrab,
     /// Data position last frame, used to compute the per-frame translate delta.
     /// Unused for [`RoiGrab::Edge`] (which moves to the absolute cursor).
@@ -127,9 +126,9 @@ struct Interaction {
     /// (`high_level.rs`) performs the removal through its owning API so the
     /// `RoiAboutToBeRemoved` event fires; the menu only signals intent.
     roi_removed: Option<usize>,
-    /// Index of the ROI a right-click context-menu "Make current" targeted this
-    /// frame, or `None`. Applied by the caller via `set_current_roi` so the
-    /// `CurrentRoiChanged` event fires.
+    /// Index of the ROI a click or drag made current this frame, or `None`.
+    /// Applied by the caller via `set_current_roi` so the `CurrentRoiChanged`
+    /// event fires.
     roi_make_current: Option<usize>,
     /// `(index, mode)` chosen this frame from a ROI's right-click interaction-mode
     /// submenu (silx `createMenuForInteractionMode`), or `None`. Applied by the
@@ -372,7 +371,8 @@ pub struct PlotResponse {
     pub roi_creation_started: Option<usize>,
     /// The [`PlotInteractionMode::RoiCreate`] session reached its end this frame
     /// per [`RoiLimits`] (silx `quit()`): the maximum was reached in an `Auto`
-    /// mode, or Enter was pressed in an `Enter` mode. The host leaves the mode.
+    /// mode, or Enter was pressed in an `Enter` mode. The host leaves the mode,
+    /// removing [`Plot::drawn_roi`]: Enter abandons the draw in progress.
     pub roi_session_finished: bool,
     /// Indices into `Plot::rois` (valid right after `roi_created`'s ROI was
     /// appended), newest first, of the ROIs a finished draw displaces because
@@ -385,8 +385,8 @@ pub struct PlotResponse {
     /// performs the removal via [`crate::PlotWidget::remove_roi`] (emitting
     /// [`crate::PlotEvent::RoiAboutToBeRemoved`]); the menu only signals intent.
     pub roi_removed: Option<usize>,
-    /// Index of the ROI a right-click context-menu "Make current" targeted this
-    /// frame, or `None`. `PlotWidget::show` applies it via
+    /// Index of the ROI a click or drag made current this frame (silx
+    /// `_plotSignals`), or `None`. `PlotWidget::show` applies it via
     /// [`crate::PlotWidget::set_current_roi`] (emitting
     /// [`crate::PlotEvent::CurrentRoiChanged`]).
     pub roi_make_current: Option<usize>,
@@ -662,7 +662,7 @@ impl<'a> PlotView<'a> {
                 }
             }
         }
-        cancel_on_mode_change(&response, interaction_mode);
+        cancel_on_mode_change(&response, plot, interaction_mode);
         let middle_pans = !mode_hovers_items(interaction_mode) || self.select_draw;
         ui.data_mut(|d| d.insert_temp(middle_pans_id(response.id), middle_pans));
         plot.pixels_per_point = ui.ctx().pixels_per_point();
@@ -1371,22 +1371,35 @@ impl GestureFrame {
     }
 }
 
+/// Every drag leaves the plot's drag list through here, released or cancelled.
+fn drag_over(plot: &mut Plot, owner: &DragOwner) {
+    if let DragOwner::Roi(rd) = owner
+        && let Some(index) = plot.roi_index(rd.roi)
+    {
+        plot.rois[index].release_center();
+    }
+}
+
 /// silx `setInteractiveMode` cancels the old handler: when the mode differs from
 /// the previous frame's, drop every in-progress gesture of this plot (marker /
 /// ROI / box-zoom drags, the `RoiCreate` draw, the click-or-drag machine).
-fn cancel_on_mode_change(response: &egui::Response, mode: PlotInteractionMode) {
+fn cancel_on_mode_change(response: &egui::Response, plot: &mut Plot, mode: PlotInteractionMode) {
     let id = response.id;
     let mode_key = id.with("last-mode");
-    response.ctx.data_mut(|d| {
+    let cancelled = response.ctx.data_mut(|d| {
         let previous = d.get_temp::<PlotInteractionMode>(mode_key);
         d.insert_temp(mode_key, mode);
-        if previous.is_some_and(|p| p != mode) {
-            d.remove::<Vec<PointerDrag>>(id.with("drag"));
-            d.remove::<interaction::DrawState>(id.with("roi-draw"));
-            d.remove::<GestureMemory>(id.with("gesture"));
-            d.remove::<interaction::LastClick>(id.with("last-left-click"));
+        if previous.is_none_or(|p| p == mode) {
+            return None;
         }
+        d.remove::<interaction::DrawState>(id.with("roi-draw"));
+        d.remove::<GestureMemory>(id.with("gesture"));
+        d.remove::<interaction::LastClick>(id.with("last-left-click"));
+        d.remove_temp::<Vec<PointerDrag>>(id.with("drag"))
     });
+    for drag in cancelled.into_iter().flatten() {
+        drag_over(plot, &drag.owner);
+    }
 }
 
 /// Advance the plot's [`interaction::ClickOrDrag`] with this pass's raw pointer
@@ -1685,7 +1698,7 @@ fn drag_owner(
         && let Some((roi, grab)) = interaction::roi_grab_at(&plot.rois, view, press, |r| r.editable)
     {
         return Some(DragOwner::Roi(RoiDrag {
-            roi,
+            roi: plot.rois[roi].seq.order(),
             grab,
             last_data: view.pixel_to_data(press),
             arc_press: interaction::arc_control_points(&plot.rois[roi].roi),
@@ -1775,13 +1788,19 @@ fn apply_interaction(
     let mut marker_drag_started = None;
     let mut roi_editing_started = None;
     for (button, press) in gesture.drags_started() {
-        drags.retain(|d| d.button != button);
+        drags.retain(|d| {
+            let replaced = d.button == button;
+            if replaced {
+                drag_over(plot, &d.owner);
+            }
+            !replaced
+        });
         let Some(owner) = drag_owner(plot, view, mode, draggable_item, button, press) else {
             continue;
         };
         match owner {
             DragOwner::Marker(handle) => marker_drag_started = Some(handle),
-            DragOwner::Roi(rd) => roi_editing_started = Some(rd.roi),
+            DragOwner::Roi(rd) => roi_editing_started = plot.roi_index(rd.roi),
             _ => {}
         }
         drags.push(PointerDrag { button, owner });
@@ -1855,6 +1874,11 @@ fn apply_interaction(
     let mut selection = None;
     let mut zoomed_area = None;
     drags.retain_mut(|PointerDrag { button, owner }| {
+        if let DragOwner::Roi(rd) = owner
+            && plot.roi_index(rd.roi).is_none()
+        {
+            return false;
+        }
         // Where this frame's drag step ends; `None` on the release frame.
         let step = gesture.pointer.filter(|_| gesture.dragged_by(*button));
         let ended = gesture.drag_stopped_by(*button);
@@ -1890,9 +1914,12 @@ fn apply_interaction(
                 }
             }
             DragOwner::Roi(rd) => {
-                if let Some(cur) = step
-                    && let Some(managed) = plot.rois.get_mut(rd.roi)
-                {
+                // Present: a drag whose ROI is gone returned above.
+                let Some(index) = plot.roi_index(rd.roi) else {
+                    return false;
+                };
+                if let Some(cur) = step {
+                    let managed = &mut plot.rois[index];
                     let cur_data = view.pixel_to_data(cur);
                     match rd.grab {
                         // Edge resize: move the grabbed handle to the absolute
@@ -1904,6 +1931,7 @@ fn apply_interaction(
                             view,
                             edge,
                             cur_data,
+                            ui.input(|i| i.modifiers.shift),
                         ),
                         // Whole-ROI translate: shift by this frame's delta, then
                         // advance the anchor (silx body drag).
@@ -1915,18 +1943,17 @@ fn apply_interaction(
                             rd.last_data = cur_data;
                         }
                     }
-                    roi_changed = Some(rd.roi);
+                    roi_changed = Some(index);
                 }
                 if ended {
                     if let RoiGrab::Edge(edge) = rd.grab
-                        && let Some(managed) = plot.rois.get_mut(rd.roi)
-                        && interaction::roi_finish_edge_drag(managed, edge)
+                        && interaction::roi_finish_edge_drag(&mut plot.rois[index], edge)
                     {
-                        roi_changed = Some(rd.roi);
+                        roi_changed = Some(index);
                     }
-                    roi_editing_finished = Some(rd.roi);
+                    roi_editing_finished = Some(index);
                 } else if let RoiGrab::Edge(edge) = rd.grab
-                    && plot.rois.get(rd.roi).is_some_and(|m| is_range(&m.roi))
+                    && is_range(&plot.rois[index].roi)
                 {
                     // silx keeps the marker's cursor for the length of its drag.
                     ui.ctx()
@@ -2024,6 +2051,9 @@ fn apply_interaction(
                 }
             }
         }
+        if ended {
+            drag_over(plot, owner);
+        }
         !ended
     });
     ui.data_mut(|d| d.insert_temp(drag_id, drags));
@@ -2058,9 +2088,10 @@ fn apply_interaction(
     // ROI keyboard shortcut for this frame (silx
     // `InteractiveRegionOfInterestManager.eventFilter`): scan the key events,
     // consuming the first one `roi_key_action` recognizes so it does not leak to
-    // other widgets. Enter validates the in-progress polygon; Delete/Backspace/
-    // Ctrl+Z (⌘Z on macOS) undo the last ROI. Active only while an ROI session is
-    // armed (`RoiCreate`), matching silx installing the filter on the manager.
+    // other widgets. Enter ends the session, bound only in the `ENTER` /
+    // `AUTO_ENTER` validation modes; Delete/Backspace/Ctrl+Z (⌘Z on macOS) undo
+    // the last ROI. Active only while an ROI session is armed (`RoiCreate`),
+    // matching silx installing the filter on the manager.
     let roi_keys =
         matches!(mode, PlotInteractionMode::RoiCreate(_)) && !detached::blocked_by_modal(ui);
     let roi_key = if roi_keys {
@@ -2075,6 +2106,7 @@ fn apply_interaction(
                         ..
                     } = e
                     && let Some(a) = interaction::roi_key_action(*key, modifiers.command)
+                    && (a != interaction::RoiKeyAction::Validate || roi_limits.enter_ends())
                 {
                     action = Some(a);
                     return false; // consume this key event
@@ -2088,22 +2120,23 @@ fn apply_interaction(
     };
     if let PlotInteractionMode::RoiCreate(kind) = mode {
         let draw_id = id.with("roi-draw");
+        if plot.take_roi_draw_restart() {
+            ui.data_mut(|d| d.remove::<interaction::DrawState>(draw_id));
+        }
         let mut draw = ui
             .data_mut(|d| d.get_temp::<interaction::DrawState>(draw_id))
             .unwrap_or_else(|| interaction::DrawState::new(interaction::roi_draw_mode(kind)));
-        // Close-polygon action (silx `ClosePolygonInteractionAction` →
-        // `interaction()._validate()`): Enter finishes the polygon at its
-        // committed vertices without snapping back to the first point.
-        // The context menu's "Close the polygon" entry asks for the same
-        // validation on the next frame (the menu is drawn after this point).
+        // The context menu's "Close the polygon" (silx
+        // `ClosePolygonInteractionAction` → `interaction()._validate()`) asks
+        // on the previous frame, the menu being drawn after this point.
         let close_polygon = take_close_polygon(response);
-        let enter = roi_key == Some(interaction::RoiKeyAction::Validate);
-        let events = if enter || close_polygon {
-            let closed = draw.validate();
-            // Enter with no polygon to close is silx's `quit()` in the
-            // `ENTER` / `AUTO_ENTER` validation modes.
-            roi_session_finished = enter && closed.is_none() && roi_limits.enter_ends();
-            closed.into_iter().collect()
+        let events = if roi_key == Some(interaction::RoiKeyAction::Validate) {
+            // silx `quit()`: the draw in progress is abandoned, not finished.
+            roi_session_finished = true;
+            draw = interaction::DrawState::new(interaction::roi_draw_mode(kind));
+            Vec::new()
+        } else if close_polygon {
+            draw.validate().into_iter().collect()
         } else {
             // The view this frame's pan and wheel zoom left, which is the one
             // drawn (silx pans before the draw handler sees the move).
@@ -2237,11 +2270,6 @@ fn apply_interaction(
         }
     }
 
-    // ROI under the right-click, captured when the menu opens and held for the
-    // menu's lifetime so a later move/redraw doesn't change the target (silx
-    // `_isMouseHoverRoi`: the ROI submenu is built for the hovered ROI). The
-    // menu only *signals* the choice; `high_level.rs` performs the mutation
-    // through its owning API so the ROI events fire.
     // Undo-last-ROI keyboard shortcut (silx `removeRoi(rois[-1])`): signal the
     // last ROI's index for removal; the high-level owner performs the mutation +
     // event, like the context-menu Remove path, keeping one removal owner.
@@ -2254,7 +2282,7 @@ fn apply_interaction(
     // silx `_plotSignals`: grabbing or clicking a selectable ROI makes it
     // current; a click that hits no ROI changes nothing.
     let clicked_roi = clicked_roi.filter(|i| !roi_redo_removals.contains(i));
-    let mut roi_make_current = roi_editing_started
+    let roi_make_current = roi_editing_started
         .or(clicked_roi)
         .filter(|&i| plot.rois[i].selectable);
     // silx `_plotSignals` / `__updateMode`: a click on the already-current ROI
@@ -2274,8 +2302,17 @@ fn apply_interaction(
     if response.secondary_clicked()
         && let Some(p) = response.interact_pointer_pos()
     {
-        // silx offers the ROI menu only for an editable ROI (tools/roi.py:603).
-        let target = interaction::roi_grab_at(&plot.rois, view, p, |r| r.editable).map(|(i, _)| i);
+        // silx `_feedContextMenu`: only the current ROI, editable and under
+        // the cursor by a handle or by its `contains` (`_isMouseHoverRoi`).
+        // Held by draw order, which a removal under the open menu keeps.
+        let target = plot.current_roi().and_then(|i| {
+            let managed = &plot.rois[i];
+            let hovered = managed.editable
+                && (interaction::roi_grab_at(std::slice::from_ref(managed), view, p, |_| true)
+                    .is_some()
+                    || managed.roi.contains(view.pixel_to_data(p)));
+            hovered.then(|| managed.seq.order())
+        });
         ui.data_mut(|d| d.insert_temp(roi_menu_id, target));
     }
 
@@ -2289,16 +2326,13 @@ fn apply_interaction(
     let mut menu_zoom = None;
     response.context_menu(|ui| {
         crate::widget::palette::qwidget_defaults(ui);
-        // ROI submenu (silx `_createMenuForRoi`): when the right-click landed on a
-        // ROI, offer make-current + remove above the zoom items, plus — for ROI
-        // kinds that mix in silx's `InteractionModeMixIn` (Arc, Band) — a nested
-        // interaction-mode submenu (silx `createMenuForInteractionMode`). The menu
-        // only signals intent; `high_level.rs` applies it through the owning APIs
-        // so the ROI events fire.
-        let target: Option<usize> = ui.data(|d| d.get_temp(roi_menu_id)).flatten();
-        if let Some(index) = target
-            && index < plot.rois.len()
-        {
+        // ROI entries (silx `_createMenuForRoi`): remove above the zoom items,
+        // plus, for the kinds that mix in silx's `InteractionModeMixIn` (Arc,
+        // Band), an interaction-mode submenu (`createMenuForInteractionMode`).
+        // The menu only signals intent; `high_level.rs` applies it through the
+        // owning APIs so the ROI events fire.
+        let target: Option<u64> = ui.data(|d| d.get_temp(roi_menu_id)).flatten();
+        if let Some(index) = target.and_then(|order| plot.roi_index(order)) {
             let name = &plot.rois[index].name;
             let title = if name.is_empty() {
                 format!("ROI #{index}")
@@ -2306,15 +2340,11 @@ fn apply_interaction(
                 name.clone()
             };
             ui.label(title);
-            if ui.button("Make current").clicked() {
-                roi_make_current = Some(index);
-                ui.close();
-            }
             // Interaction-mode submenu for InteractionModeMixIn ROIs (silx
             // `createMenuForInteractionMode`): one exclusive entry per available
             // mode, the current one checked. Hidden for kinds with no modes.
             let managed = &plot.rois[index];
-            let modes = managed.roi.available_interaction_modes();
+            let modes = managed.available_interaction_modes();
             if !modes.is_empty() {
                 let current = managed.interaction_mode();
                 ui.menu_button("Interaction mode", |ui| {
@@ -2646,6 +2676,7 @@ mod tests {
 
     use super::*;
     use crate::core::plot::Plot;
+    use crate::core::roi::ArcGeometry;
     use crate::test_util::HeadlessRun;
 
     /// Drive a headless egui frame with the given raw input, run `show`, and
@@ -3237,6 +3268,32 @@ mod tests {
         shapes.iter().find_map(|c| find(&c.shape, label))
     }
 
+    /// silx `removeRoi` of the ROI being drawn restarts the draw (`_restart`).
+    #[test]
+    fn removing_the_roi_being_drawn_restarts_the_draw() {
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let kind = RoiDrawKind::Polygon;
+        let _ = roi_frame(&ctx, &mut plot, kind, Vec::new());
+        for pos in [egui::pos2(100.0, 100.0), egui::pos2(250.0, 100.0)] {
+            for events in click_events(pos) {
+                let _ = roi_frame(&ctx, &mut plot, kind, events);
+            }
+        }
+        plot.remove_roi(plot.drawn_roi().expect("a polygon in progress"));
+        for events in click_events(egui::pos2(250.0, 200.0)) {
+            let _ = roi_frame(&ctx, &mut plot, kind, events);
+        }
+        let moved = egui::Event::PointerMoved(egui::pos2(150.0, 200.0));
+        let _ = roi_frame(&ctx, &mut plot, kind, vec![moved]);
+        let index = plot.drawn_roi().expect("a new polygon");
+        let crate::core::roi::Roi::Polygon { vertices } = &plot.rois[index].roi else {
+            panic!("{:?}", plot.rois[index].roi);
+        };
+        assert_eq!(vertices.len(), 2, "{vertices:?}");
+    }
+
     /// silx adds `ClosePolygonInteractionAction` to the default menu in any
     /// polygon draw mode (`contextMenuEvent`, PlotWidget.py:686-692).
     #[test]
@@ -3279,6 +3336,98 @@ mod tests {
         assert!(finished, "{events:?}");
     }
 
+    /// Right-click `at` data `(x, y)` and return the open menu's frame.
+    fn roi_context_menu(
+        ctx: &egui::Context,
+        plot: &mut Plot,
+        at: (f64, f64),
+        offset: egui::Vec2,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let screen = egui::vec2(400.0, 300.0);
+        let mut transform = None;
+        let mut frame = |plot: &mut Plot, raw| {
+            ctx.run_headless(raw, |ui| {
+                transform = Some(PlotView::new().show(ui, plot).transform);
+            })
+            .shapes
+        };
+        let _ = frame(plot, screen_input(screen));
+        let _ = frame(plot, screen_input(screen));
+        let view = transform.expect("ui ran");
+        let pos = view.data_to_pixel(at.0, at.1) + offset;
+        let right = egui::PointerButton::Secondary;
+        let frame = |plot: &mut Plot, raw| {
+            ctx.run_headless(raw, |ui| {
+                let _ = PlotView::new().show(ui, plot);
+            })
+            .shapes
+        };
+        let _ = frame(plot, press_button_at(screen, pos, right));
+        let _ = frame(plot, release_button_at(screen, pos, right));
+        frame(plot, screen_input(screen))
+    }
+
+    /// silx `_feedContextMenu` (tools/roi.py:598-606): the ROI entries are the
+    /// current ROI's, offered where it is editable and under the cursor, by a
+    /// handle or its `contains`; there is no entry to make a ROI current.
+    #[test]
+    fn the_context_menu_offers_only_the_current_roi_under_the_cursor() {
+        let rect = |x| {
+            let mut roi = ManagedRoi::new(crate::core::roi::Roi::Rect { x, y: (2.0, 8.0) });
+            roi.editable = true;
+            roi.selectable = true;
+            roi
+        };
+        let on_handle = egui::vec2(-3.0, 0.0);
+        for (current, editable, at, offset, offered) in [
+            (Some(0), true, (2.0, 5.0), egui::Vec2::ZERO, true),
+            (Some(0), true, (5.0, 5.0), egui::Vec2::ZERO, false),
+            (Some(0), true, (7.0, 5.0), egui::Vec2::ZERO, false),
+            (Some(0), true, (1.0, 8.0), on_handle, true),
+            (Some(0), false, (2.0, 5.0), egui::Vec2::ZERO, false),
+            (None, true, (2.0, 5.0), egui::Vec2::ZERO, false),
+        ] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            let mut first = rect((1.0, 4.0));
+            first.editable = editable;
+            plot.add_roi(first);
+            plot.add_roi(rect((6.0, 9.0)));
+            plot.set_current_roi(current);
+            let shapes = roi_context_menu(&ctx, &mut plot, at, offset);
+            let case = format!("{current:?} editable={editable} at {at:?}");
+            assert!(text_center(&shapes, "Reset Zoom").is_some(), "{case}");
+            assert_eq!(text_center(&shapes, "Remove").is_some(), offered, "{case}");
+            assert_eq!(text_center(&shapes, "Make current"), None, "{case}");
+        }
+    }
+
+    /// The open menu keeps its ROI when an earlier one is removed under it.
+    #[test]
+    fn the_context_menu_keeps_its_roi_across_a_removal() {
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        for (name, x) in [("first", (1.0, 4.0)), ("second", (6.0, 9.0))] {
+            let mut roi = ManagedRoi::new(crate::core::roi::Roi::Rect { x, y: (2.0, 8.0) });
+            roi.editable = true;
+            roi.name = name.to_owned();
+            plot.add_roi(roi);
+        }
+        plot.set_current_roi(Some(1));
+        let shapes = roi_context_menu(&ctx, &mut plot, (7.0, 5.0), egui::Vec2::ZERO);
+        assert!(text_center(&shapes, "second").is_some());
+        plot.remove_roi(0);
+        let shapes = ctx
+            .run_headless(screen_input(egui::vec2(400.0, 300.0)), |ui| {
+                let _ = PlotView::new().show(ui, &mut plot);
+            })
+            .shapes;
+        assert!(text_center(&shapes, "second").is_some(), "same ROI");
+        assert!(text_center(&shapes, "Remove").is_some());
+    }
+
     /// The ROI title of the context menu is text no pointer can select.
     #[test]
     fn the_context_menu_roi_title_is_not_selectable() {
@@ -3292,6 +3441,7 @@ mod tests {
         roi.editable = true;
         roi.name = "the title".to_owned();
         plot.add_roi(roi);
+        plot.set_current_roi(Some(0));
         let screen = egui::vec2(400.0, 300.0);
         let mut frame = |raw| {
             ctx.run_headless(raw, |ui| {
@@ -3312,6 +3462,57 @@ mod tests {
             hovered.platform_output.cursor_icon,
             egui::CursorIcon::Default
         );
+    }
+
+    /// silx `createMenuForInteractionMode` lists the modes of this ROI, which
+    /// `setAvailableInteractionModes` restricts, not every mode of its kind.
+    #[test]
+    fn the_context_menu_lists_only_the_roi_s_available_interaction_modes() {
+        use crate::core::roi::RoiInteractionMode;
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let mut roi = ManagedRoi::new(crate::core::roi::Roi::Band {
+            begin: (0.0, 5.0),
+            end: (10.0, 5.0),
+            width: 4.0,
+        });
+        roi.editable = true;
+        assert!(roi.set_available_interaction_modes(&[RoiInteractionMode::BandUnbounded]));
+        plot.add_roi(roi);
+        plot.set_current_roi(Some(0));
+        let screen = egui::vec2(400.0, 300.0);
+        let mut frame = |raw| {
+            ctx.run_headless(raw, |ui| {
+                let _ = PlotView::new().show(ui, &mut plot);
+            })
+        };
+        let right = egui::PointerButton::Secondary;
+        let left = egui::PointerButton::Primary;
+        let at = egui::pos2(200.0, 150.0);
+        let _ = frame(screen_input(screen));
+        let _ = frame(press_button_at(screen, at, right));
+        let _ = frame(release_button_at(screen, at, right));
+        let open = frame(screen_input(screen));
+        let submenu = open
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("Interaction mode") => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .expect("the submenu button");
+        let _ = frame(move_to(screen, submenu));
+        let _ = frame(press_button_at(screen, submenu, left));
+        let _ = frame(release_button_at(screen, submenu, left));
+        let _ = frame(screen_input(screen));
+        let listed = frame(screen_input(screen));
+        let unbounded = RoiInteractionMode::BandUnbounded.label();
+        let bounded = RoiInteractionMode::BandBounded.label();
+        assert!(text_center(&listed.shapes, unbounded).is_some());
+        assert!(text_center(&listed.shapes, bounded).is_none());
     }
 
     /// silx re-sends the pointer position when the context menu hides
@@ -4389,13 +4590,13 @@ mod tests {
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
-        let mut arc = ManagedRoi::new(crate::core::roi::Roi::Arc {
+        let mut arc = ManagedRoi::new(crate::core::roi::Roi::Arc(ArcGeometry::Circle {
             center: (2.0, 2.0),
             radius: 5.0,
             weight: 1.0,
             start_angle: 0.0,
             end_angle: std::f64::consts::FRAC_PI_2,
-        });
+        }));
         assert!(arc.set_interaction_mode(crate::core::roi::RoiInteractionMode::ArcTranslation));
         arc.editable = true;
         plot.add_roi(arc);
@@ -5275,6 +5476,87 @@ mod tests {
         let _ = run_mode_frame(ctx, plot, mode, release_at(screen, to));
     }
 
+    /// An editable triangle over [`settled_plot`] and the pixel of its second
+    /// vertex.
+    fn triangle_plot() -> (egui::Context, Plot, Transform, Pos2) {
+        let (ctx, mut plot, t) = settled_plot(PlotInteractionMode::Zoom);
+        let mut roi = ManagedRoi::new(crate::core::roi::Roi::Polygon {
+            vertices: vec![(1.0, 1.0), (5.0, 1.0), (3.0, 5.0)],
+        });
+        roi.editable = true;
+        plot.add_roi(roi);
+        let vertex = t.data_to_pixel(5.0, 1.0);
+        (ctx, plot, t, vertex)
+    }
+
+    /// Whether the polygon's centre handle sits on its shape.
+    fn centre_released(managed: &ManagedRoi) -> bool {
+        let fresh = ManagedRoi::new(managed.roi.clone());
+        managed.handles().last().map(|h| h.pos) == fresh.handles().last().map(|h| h.pos)
+    }
+
+    #[test]
+    fn a_mode_change_mid_drag_releases_the_polygon_centre() {
+        let (ctx, mut plot, t, vertex) = triangle_plot();
+        let screen = egui::vec2(200.0, 200.0);
+        let zoom = PlotInteractionMode::Zoom;
+        let _ = run_mode_frame(&ctx, &mut plot, zoom, press_at(screen, vertex));
+        let to = t.data_to_pixel(9.0, 1.0);
+        let _ = run_mode_frame(&ctx, &mut plot, zoom, move_to(screen, to));
+        assert!(!centre_released(&plot.rois[0]), "held while dragged");
+        let pan = PlotInteractionMode::Pan;
+        let _ = run_mode_frame(&ctx, &mut plot, pan, screen_input(screen));
+        assert!(centre_released(&plot.rois[0]));
+    }
+
+    #[test]
+    fn a_drag_replaced_in_one_frame_releases_the_polygon_centre() {
+        let (ctx, mut plot, t, vertex) = triangle_plot();
+        let screen = egui::vec2(200.0, 200.0);
+        let zoom = PlotInteractionMode::Zoom;
+        let _ = run_mode_frame(&ctx, &mut plot, zoom, press_at(screen, vertex));
+        let to = t.data_to_pixel(9.0, 1.0);
+        let _ = run_mode_frame(&ctx, &mut plot, zoom, move_to(screen, to));
+        // Release, press on empty plot and drag again before the next frame.
+        let empty = t.data_to_pixel(8.0, 8.0);
+        let mut raw = release_at(screen, to);
+        raw.events.extend(press_at(screen, empty).events);
+        let far = t.data_to_pixel(6.0, 6.0);
+        raw.events.extend(move_to(screen, far).events);
+        let _ = run_mode_frame(&ctx, &mut plot, zoom, raw);
+        assert!(centre_released(&plot.rois[0]));
+    }
+
+    /// A ROI removed mid-drag takes its drag with it: the ROI that moves into
+    /// its index stays put, and the removed one comes back released.
+    #[test]
+    fn removing_the_dragged_roi_ends_its_drag() {
+        let (ctx, mut plot, t, vertex) = triangle_plot();
+        let mut other = plot.rois[0].clone();
+        other.roi = crate::core::roi::Roi::Polygon {
+            vertices: vec![(6.0, 6.0), (8.0, 6.0), (7.0, 8.0)],
+        };
+        let kept = other.roi.clone();
+        plot.add_roi(other);
+        // The first ROI is on top of the pick order only if alone at the press.
+        let screen = egui::vec2(200.0, 200.0);
+        let zoom = PlotInteractionMode::Zoom;
+        let _ = run_mode_frame(&ctx, &mut plot, zoom, press_at(screen, vertex));
+        let to = t.data_to_pixel(9.0, 1.0);
+        let _ = run_mode_frame(&ctx, &mut plot, zoom, move_to(screen, to));
+        let removed = plot.rois[0].clone();
+        assert!(!centre_released(&removed), "held while dragged");
+        plot.remove_roi(0);
+        let to = t.data_to_pixel(9.0, 3.0);
+        let (resp, _) = run_mode_frame(&ctx, &mut plot, zoom, move_to(screen, to));
+        assert_eq!(resp.roi_changed, None);
+        assert_eq!(plot.rois[0].roi, kept);
+        let (resp, _) = run_mode_frame(&ctx, &mut plot, zoom, release_at(screen, to));
+        assert_eq!(resp.roi_editing_finished, None);
+        plot.add_roi(removed);
+        assert!(centre_released(&plot.rois[1]));
+    }
+
     #[test]
     fn a_box_zoom_released_outside_the_data_area_stops_at_its_edge() {
         // silx `onMouseMove` / `onMouseRelease` project the pointer onto the
@@ -5598,6 +5880,74 @@ mod tests {
         }
     }
 
+    // silx `eventFilter` binds Return/Enter to `quit()` alone, in the `ENTER` /
+    // `AUTO_ENTER` modes (tools/roi.py:1074-1087): it never closes the polygon.
+    #[test]
+    fn enter_abandons_the_polygon_in_progress() {
+        for (mode, ends) in [
+            (RoiValidationMode::Enter, true),
+            (RoiValidationMode::AutoEnter, true),
+            (RoiValidationMode::Auto, false),
+            (RoiValidationMode::None, false),
+        ] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            let limits = RoiLimits::default().with_validation_mode(mode);
+            let frame = |plot: &mut Plot, events: Vec<egui::Event>| {
+                let raw = egui::RawInput {
+                    events,
+                    ..screen_input(egui::vec2(400.0, 300.0))
+                };
+                let mut out = None;
+                let _ = ctx.run_headless(raw, |ui| {
+                    let resp = PlotView::new()
+                        .with_roi_limits(limits)
+                        .show_with_interaction(
+                            ui,
+                            plot,
+                            PlotInteractionMode::RoiCreate(RoiDrawKind::Polygon),
+                        );
+                    let enter_left = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    out = Some((resp, enter_left));
+                });
+                out.expect("ui ran")
+            };
+            let _ = frame(&mut plot, Vec::new());
+            for pos in [
+                egui::pos2(100.0, 100.0),
+                egui::pos2(250.0, 100.0),
+                egui::pos2(250.0, 200.0),
+            ] {
+                for events in click_events(pos) {
+                    let _ = frame(&mut plot, events);
+                }
+            }
+            let enter = egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let (resp, enter_left) = frame(&mut plot, vec![enter]);
+            let finished = resp
+                .draw_events
+                .iter()
+                .any(|e| matches!(e, interaction::DrawEvent::Finished { .. }));
+            assert!(!finished, "{mode:?}: {:?}", resp.draw_events);
+            assert_eq!(resp.roi_created, None, "{mode:?}");
+            assert_eq!(resp.roi_session_finished, ends, "{mode:?}");
+            assert_eq!(enter_left, !ends, "{mode:?}: only a bound key is consumed");
+
+            // The polygon is still there to close only where Enter is not bound.
+            let id = resp.response.id;
+            ctx.data_mut(|d| d.insert_temp(close_polygon_id(id), true));
+            let (resp, _) = frame(&mut plot, Vec::new());
+            assert_eq!(resp.roi_created.is_some(), !ends, "{mode:?}");
+        }
+    }
+
     // The keys are read from the raw input, which the modal shield over the
     // widgets does not cover.
     #[test]
@@ -5614,6 +5964,7 @@ mod tests {
             plot.add_roi(ManagedRoi::new(Roi::Point { x: 1.0, y: 1.0 }));
             let mode = PlotInteractionMode::RoiCreate(RoiDrawKind::Point);
             let limits = RoiLimits::default().with_validation_mode(RoiValidationMode::Enter);
+            let dialog = crate::widget::detached::Modal::open();
             let mut frame = |events: Vec<egui::Event>| {
                 let raw = egui::RawInput {
                     events,
@@ -5628,6 +5979,7 @@ mod tests {
                     let size = egui::vec2(100.0, 50.0);
                     crate::widget::detached::show_modal_detached(
                         ui.ctx(),
+                        dialog.id(),
                         id,
                         "Dialog",
                         size,
@@ -6818,13 +7170,13 @@ mod tests {
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
         // Thicker than its radius: half the weight 6 against radius 2.
-        plot.add_roi(ManagedRoi::new(Roi::Arc {
+        plot.add_roi(ManagedRoi::new(Roi::Arc(ArcGeometry::Circle {
             center: (5.0, 5.0),
             radius: 2.0,
             weight: 6.0,
             start_angle: 0.0,
             end_angle: std::f64::consts::PI,
-        }));
+        })));
         plot.rois[0].editable = true;
         let screen = egui::vec2(200.0, 200.0);
         let input = screen_input(screen);
@@ -6840,12 +7192,60 @@ mod tests {
         ] {
             let _ = run_mode_frame(&ctx, &mut plot, PlotInteractionMode::Pan, raw);
         }
-        let Roi::Arc { radius, weight, .. } = plot.rois[0].roi else {
+        let Roi::Arc(ArcGeometry::Circle { radius, weight, .. }) = plot.rois[0].roi else {
             panic!("not an arc");
         };
         // silx `_normalizeGeometry`: the inner radius becomes 0.
         assert!((weight - 2.0 * radius).abs() < 1e-9, "{radius} {weight}");
         assert!(radius > 2.2, "{radius}");
+    }
+
+    #[test]
+    fn shift_drag_snaps_a_band_end_to_45_degrees() {
+        use crate::core::roi::Roi;
+        // Dragged end, the other one, and where the drag goes.
+        for (grab, other, to) in [
+            ((6.0, 5.0), (3.0, 5.0), (6.0, 6.0)),
+            ((3.0, 5.0), (6.0, 5.0), (3.0, 6.0)),
+        ] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            plot.add_roi(ManagedRoi::new(Roi::Band {
+                begin: (3.0, 5.0),
+                end: (6.0, 5.0),
+                width: 0.5,
+            }));
+            plot.rois[0].editable = true;
+            let screen = egui::vec2(200.0, 200.0);
+            let input = screen_input(screen);
+            let _ = run_mode_frame(&ctx, &mut plot, PlotInteractionMode::Pan, input.clone());
+            let (resp, _) = run_mode_frame(&ctx, &mut plot, PlotInteractionMode::Pan, input);
+            let from = resp.transform.data_to_pixel(grab.0, grab.1);
+            let at = resp.transform.data_to_pixel(to.0, to.1);
+            let mut shift = screen_input(screen);
+            shift
+                .events
+                .push(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+            for raw in [
+                press_at(screen, from),
+                shift,
+                move_to(screen, from.lerp(at, 0.5)),
+                move_to(screen, at),
+                release_at(screen, at),
+            ] {
+                let _ = run_mode_frame(&ctx, &mut plot, PlotInteractionMode::Pan, raw);
+            }
+            let Roi::Band { begin, end, .. } = plot.rois[0].roi else {
+                panic!("not a band");
+            };
+            let moved = if grab.0 > other.0 { end } else { begin };
+            // 18 degrees off the axis snaps to it, keeping the length.
+            let length = f64::hypot(to.0 - other.0, to.1 - other.1);
+            let x = other.0 + length.copysign(to.0 - other.0 + grab.0 - other.0);
+            assert!((moved.1 - 5.0).abs() < 1e-4, "{grab:?}: {moved:?}");
+            assert!((moved.0 - x).abs() < 1e-4, "{grab:?}: {moved:?} {x}");
+        }
     }
 
     #[test]

@@ -11,7 +11,7 @@ use crate::core::fitting::{
 use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
 use crate::widget::background_widget::{ANCHOR_MAX, SNIP_WIDTH_RANGE};
-use crate::widget::detached::exec_message_box;
+use crate::widget::detached::{Modal, exec_message_box};
 use crate::widget::form::{self, DoubleValidator, LineEditSpec, committed_line_edit};
 use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
@@ -991,9 +991,27 @@ enum ConfigTab {
     Background,
 }
 
+/// An open `QMessageBox`.
+struct MessageBox {
+    title: &'static str,
+    text: String,
+    modal: Modal,
+}
+
+impl MessageBox {
+    fn open(title: &'static str, text: String) -> Self {
+        Self {
+            title,
+            text,
+            modal: Modal::open(),
+        }
+    }
+}
+
 /// An open `FitConfig` dialog: the page shown, the values it opened with
 /// ("Undo changes") and the edits so far.
 struct ConfigDialogState {
+    modal: Modal,
     tab: ConfigTab,
     opened: FitConfigDraft,
     draft: FitConfigDraft,
@@ -1859,8 +1877,8 @@ pub struct FitWidget {
     /// Optional fit range `[xmin, xmax]`; `None` fits the whole curve
     /// (silx `FitWidget` xmin/xmax).
     fit_range: Option<(f64, f64)>,
-    /// Background theory subtracted before an iterative peak fit (silx
-    /// `FitWidget` background combo). `None` fits the raw data unchanged.
+    /// Background theory fitted together with the function (silx `FitWidget`
+    /// background combo).
     background: Background,
     /// Strip/Snip parameter dialog opened by the Background "Configure" button.
     background_dialog: crate::widget::background_widget::BackgroundDialog,
@@ -1870,7 +1888,7 @@ pub struct FitWidget {
     /// is written only where Estimate and Start Fit run (silx `fitStatus`).
     chisq: Option<f64>,
     /// silx `QMessageBox` raised by Estimate / Start Fit: window title and text.
-    message: Option<(&'static str, String)>,
+    message: Option<MessageBox>,
     /// silx `FitConfig` dialog while open (`Some`); edits a draft until OK.
     config_dialog: Option<ConfigDialogState>,
     /// Per-parameter constraints for the current single-peak model (silx
@@ -2059,16 +2077,14 @@ impl FitWidget {
         }
     }
 
-    /// The background theory subtracted before an iterative peak fit (silx
+    /// The background theory fitted together with the function (silx
     /// `FitWidget` background combo).
     pub fn fit_background(&self) -> Background {
         self.background
     }
 
-    /// Set the background theory subtracted before an iterative peak fit. The
-    /// analytical Linear / Gaussian-estimate choices ignore it; iterative peak
-    /// models fit the background-subtracted residual and display the
-    /// reconstructed total curve.
+    /// Set the background theory. Its parameters are fitted together with the
+    /// function's and the displayed curve is their sum.
     pub fn set_fit_background(&mut self, background: Background) {
         if background != self.background {
             self.background = background;
@@ -2277,23 +2293,6 @@ impl FitWidget {
         )
     }
 
-    /// The data the selected function is estimated on: the fit-range finite
-    /// samples, minus the background theory for the peak models (silx
-    /// `FitManager.estimate` estimates the function on `y - background`).
-    fn function_data(&self) -> (Vec<f64>, Vec<f64>) {
-        let (xs, mut ys) = self.ranged_data();
-        if self.selected_choice.peak_model().is_some() && self.background != Background::None {
-            let bg = self
-                .background
-                .with(&self.background_config)
-                .compute(&xs, &ys);
-            for (y, b) in ys.iter_mut().zip(bg) {
-                *y -= b;
-            }
-        }
-        (xs, ys)
-    }
-
     /// silx `FitWidget.estimate`: fill the estimation column and the
     /// constraints from the selected function's estimator, without fitting. A
     /// failure opens silx's "Estimate Error" message box.
@@ -2305,7 +2304,8 @@ impl FitWidget {
         match self.run_estimate(true) {
             Ok(()) => self.events.push(FitWidgetEvent::EstimateFinished),
             Err(e) => {
-                self.message = Some(("Estimate Error", format!("Error on estimate: {e}")));
+                let text = format!("Error on estimate: {e}");
+                self.message = Some(MessageBox::open("Estimate Error", text));
                 self.events.push(FitWidgetEvent::EstimateFailed);
             }
         }
@@ -2319,7 +2319,9 @@ impl FitWidget {
             return Ok(());
         }
         self.begin_run("Estimate in progress");
-        let (xs, ys) = self.function_data();
+        // silx `FitManager.estimate` hands the background and the function
+        // estimators the same data.
+        let (xs, ys) = self.ranged_data();
         let model = self
             .selected_choice
             .peak_model()
@@ -2333,7 +2335,6 @@ impl FitWidget {
                 &self.estimator_flags(),
             )
             .map(|(p0, constraints)| {
-                let (x, y) = self.ranged_data();
                 FitSeed {
                     names: model.param_names_for(p0.len()),
                     p0,
@@ -2341,8 +2342,8 @@ impl FitWidget {
                 }
                 .over_background(
                     self.background.with(&self.background_config),
-                    &x,
-                    &y,
+                    &xs,
+                    &ys,
                 )
             });
         match seed {
@@ -2419,7 +2420,8 @@ impl FitWidget {
         match self.run_fit() {
             Ok(()) => self.events.push(FitWidgetEvent::FitFinished),
             Err(e) => {
-                self.message = Some(("Fit Error", format!("Error on Fit: {e}")));
+                let text = format!("Error on Fit: {e}");
+                self.message = Some(MessageBox::open("Fit Error", text));
                 self.events.push(FitWidgetEvent::FitFailed);
             }
         }
@@ -2480,7 +2482,7 @@ impl FitWidget {
                 self.chisq = self
                     .iterative_result
                     .as_ref()
-                    .and_then(IterativeFitResult::reduced_chisq);
+                    .map(IterativeFitResult::reduced_chisq);
                 self.show_fit(fit);
                 Ok(())
             }
@@ -2564,7 +2566,10 @@ impl FitWidget {
             flags: self.fit_flags,
             background: self.background_config.clone(),
         };
+        // Opening the open dialog again keeps its place in the modal stack.
+        let modal = self.config_dialog.take().map(|open| open.modal);
         self.config_dialog = Some(ConfigDialogState {
+            modal: modal.unwrap_or_else(Modal::open),
             tab,
             opened: current.clone(),
             draft: current,
@@ -2598,11 +2603,8 @@ impl FitWidget {
                     outcome = Some(false);
                 }
             });
-        // A message box opens over this dialog.
-        if let Some(window) = window
-            && self.message.is_none()
-        {
-            exec_message_box(ctx, &window.response);
+        if let Some(window) = window {
+            exec_message_box(ctx, state.modal.id(), &window.response);
         }
         // The title-bar close button is QDialog's reject.
         if !open {
@@ -2628,38 +2630,37 @@ impl FitWidget {
 
     /// Draw the open message box; OK or the close button dismisses it.
     fn show_message(&mut self, ctx: &egui::Context) {
-        let Some((title, text)) = self.message.clone() else {
+        let Some(message) = &self.message else {
             return;
         };
         let mut open = true;
-        let window = egui::Window::new(title)
+        let mut accepted = false;
+        let window = egui::Window::new(message.title)
             .open(&mut open)
             .collapsible(false)
             .show(ctx, |ui| {
                 crate::widget::palette::qwidget_defaults(ui);
                 let key = escape_rejects(ui) || enter_presses_default(ui);
-                ui.label(text);
+                ui.label(&message.text);
                 // `QMessageBox`: its one button is both default and escape.
-                if ui.button("OK").clicked() || key {
-                    self.message = None;
-                }
+                accepted = ui.button("OK").clicked() || key;
             });
         if let Some(window) = window {
-            exec_message_box(ctx, &window.response);
+            exec_message_box(ctx, message.modal.id(), &window.response);
         }
-        if !open {
+        if !open || accepted {
             self.message = None;
         }
     }
 
     /// The text of the message box left by a failed Estimate or Start Fit.
     pub fn message(&self) -> Option<&str> {
-        self.message.as_ref().map(|(_, text)| text.as_str())
+        self.message.as_ref().map(|message| message.text.as_str())
     }
 
     /// The title of the message box [`Self::message`] is shown in.
     pub fn message_title(&self) -> Option<&'static str> {
-        self.message.as_ref().map(|(title, _)| *title)
+        self.message.as_ref().map(|message| message.title)
     }
 
     /// The strip/snip parameter dialog.
@@ -2675,8 +2676,7 @@ impl FitWidget {
     /// Draw the dialog and adopt its parameters when accepted.
     fn show_background_dialog(&mut self, ctx: &egui::Context) {
         use crate::widget::background_widget::BackgroundDialogResult;
-        let covered = self.config_dialog.is_some() || self.message.is_some();
-        match self.background_dialog.show_covered(ctx, covered) {
+        match self.background_dialog.show(ctx) {
             Some(BackgroundDialogResult::Accepted(p)) => {
                 self.background = adopt_background_params(p, &mut self.background_config);
                 self.clear_estimate();
@@ -4822,7 +4822,7 @@ mod tests {
             covariance: vec![vec![9.0, 0.0], vec![0.0, 25.0]],
             uncertainties: vec![3.0, 5.0],
             chisq: 0.0,
-            reduced_chisq: Some(0.0),
+            reduced_chisq: 0.0,
             niter: 1,
             nfev: 1,
         };
@@ -4855,7 +4855,7 @@ mod tests {
                 // propagated uncertainty is the parameter value itself.
                 uncertainties: vec![3.0, 2.0],
                 chisq: 0.0,
-                reduced_chisq: Some(0.0),
+                reduced_chisq: 0.0,
                 niter: 1,
                 nfev: 1,
             },
@@ -5178,7 +5178,9 @@ mod tests {
         h.run();
         h.get_by_label("Start Fit").click();
         h.run();
-        let chisq = format_reduced_chisq(fit.borrow().iterative_result().unwrap().reduced_chisq());
+        let chisq = format_reduced_chisq(Some(
+            fit.borrow().iterative_result().unwrap().reduced_chisq(),
+        ));
         assert!(shows(&h, "Ready") && shows(&h, &chisq), "{chisq:?}");
 
         fit.borrow_mut()
@@ -5510,7 +5512,7 @@ mod tests {
     fn escape_rejects_the_config_dialog_and_the_message_box() {
         let mut fit = gaussian_fit_widget();
         fit.open_config_dialog(ConfigTab::Constraints);
-        fit.message = Some(("Fit Error", "Error on Fit: x".to_owned()));
+        fit.message = Some(MessageBox::open("Fit Error", "Error on Fit: x".to_owned()));
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(900.0, 700.0))
             .build_ui_state(|ui, w: &mut FitWidget| w.ui(ui), fit);
@@ -5535,7 +5537,7 @@ mod tests {
         for message in [false, true] {
             let mut fit = gaussian_fit_widget();
             if message {
-                fit.message = Some(("Fit Error", "Error on Fit: x".to_owned()));
+                fit.message = Some(MessageBox::open("Fit Error", "Error on Fit: x".to_owned()));
             } else {
                 fit.open_config_dialog(ConfigTab::Constraints);
             }
@@ -5550,21 +5552,90 @@ mod tests {
         }
     }
 
+    /// Qt's application-modal stack: the dialog opened last takes the input,
+    /// the one under it takes it back, and the rest only once both are closed.
     #[test]
-    fn escape_rejects_the_config_dialog_over_the_background_dialog_first() {
-        let mut fit = gaussian_fit_widget();
-        fit.open_background_dialog();
-        fit.open_config_dialog(ConfigTab::Constraints);
-        let mut h = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(900.0, 700.0))
-            .build_ui_state(|ui, w: &mut FitWidget| w.ui(ui), fit);
-        h.run();
-        h.key_press(egui::Key::Escape);
-        h.run();
-        assert!(!h.state().config_dialog_is_open() && h.state().background_dialog_is_open());
-        h.key_press(egui::Key::Escape);
-        h.run();
-        assert!(!h.state().background_dialog_is_open());
+    fn stacked_dialogs_take_input_from_the_top_down() {
+        use crate::widget::background_widget::tests::other_window_takes_text;
+        use egui_kittest::kittest::Queryable;
+        for background_on_top in [false, true] {
+            let fit = std::rc::Rc::new(std::cell::RefCell::new(gaussian_fit_widget()));
+            let host = fit.clone();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(900.0, 700.0))
+                .build_ui(move |ui| {
+                    // The widget in the corner, clear of the centred dialogs.
+                    let rect = egui::Rect::from_min_size(
+                        egui::pos2(460.0, 290.0),
+                        egui::vec2(430.0, 393.0),
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                        host.borrow_mut().ui(ui)
+                    });
+                });
+            for background in [!background_on_top, background_on_top] {
+                if background {
+                    fit.borrow_mut().open_background_dialog();
+                } else {
+                    fit.borrow_mut().open_config_dialog(ConfigTab::Constraints);
+                }
+                h.run();
+            }
+            let open =
+                |fit: &FitWidget| (fit.background_dialog_is_open(), fit.config_dialog_is_open());
+            h.key_press(egui::Key::Escape);
+            h.run();
+            let under = (!background_on_top, background_on_top);
+            assert_eq!(open(&fit.borrow()), under);
+            assert!(!other_window_takes_text(&h.ctx));
+            h.get_by_label("Estimate").click();
+            h.run();
+            assert_eq!(fit.borrow_mut().drain_events(), []);
+            h.get_by_label("Cancel").click();
+            h.run_steps(2);
+            assert_eq!(open(&fit.borrow()), (false, false));
+            assert!(other_window_takes_text(&h.ctx));
+            h.get_by_label("Estimate").click();
+            h.run();
+            assert!(!fit.borrow_mut().drain_events().is_empty());
+        }
+    }
+
+    /// `QDialog::exec` puts a dialog on the modal stack as it opens: of two
+    /// opened before a pass the second is on top, and the first pass of a new
+    /// one already keeps the keys from the dialog under it.
+    #[test]
+    fn a_dialog_is_on_top_of_the_modal_stack_from_its_opening() {
+        let open = |fit: &mut FitWidget, background: bool| {
+            if background {
+                fit.open_background_dialog();
+            } else {
+                fit.open_config_dialog(ConfigTab::Constraints);
+            }
+        };
+        for same_pass in [true, false] {
+            for background_on_top in [false, true] {
+                let mut h = egui_kittest::Harness::builder()
+                    .with_size(egui::vec2(900.0, 700.0))
+                    .build_ui_state(|ui, w: &mut FitWidget| w.ui(ui), gaussian_fit_widget());
+                open(h.state_mut(), !background_on_top);
+                if !same_pass {
+                    h.run();
+                }
+                open(h.state_mut(), background_on_top);
+                if same_pass {
+                    h.run();
+                }
+                h.key_press(egui::Key::Escape);
+                h.run();
+                let fit = h.state();
+                let open = (fit.background_dialog_is_open(), fit.config_dialog_is_open());
+                let under = (!background_on_top, background_on_top);
+                // The new dialog's first pass hands its keys to nobody.
+                let expected = if same_pass { under } else { (true, true) };
+                assert_eq!(open, expected, "same pass {same_pass}, {background_on_top}");
+            }
+        }
     }
 
     /// Enter presses a `QMessageBox`'s only button; silx's `FitConfig` ignores
@@ -5574,7 +5645,7 @@ mod tests {
         for message in [false, true] {
             let mut fit = gaussian_fit_widget();
             if message {
-                fit.message = Some(("Fit Error", "Error on Fit: x".to_owned()));
+                fit.message = Some(MessageBox::open("Fit Error", "Error on Fit: x".to_owned()));
             } else {
                 fit.open_config_dialog(ConfigTab::Constraints);
             }
@@ -5597,7 +5668,7 @@ mod tests {
         for message in [false, true] {
             let mut fit = gaussian_fit_widget();
             if message {
-                fit.message = Some(("Fit Error", "Error on Fit: x".to_owned()));
+                fit.message = Some(MessageBox::open("Fit Error", "Error on Fit: x".to_owned()));
             } else {
                 fit.open_config_dialog(ConfigTab::Constraints);
             }
@@ -5693,6 +5764,30 @@ mod tests {
             .collect();
         assert_eq!(references.len(), 1);
         assert!(fit.parameter_names()[references[0]].starts_with("FWHM"));
+    }
+
+    /// silx `estimate_fun` hands the function estimator the data itself, not
+    /// the data minus the background (fitmanager.py:993).
+    #[test]
+    fn the_function_is_estimated_on_the_data_under_a_background() {
+        let x: Vec<f64> = (0..101).map(f64::from).collect();
+        let y: Vec<f64> = x
+            .iter()
+            .map(|&x| 100.0 + 2.0 * x + 50.0 * (-0.5 * ((x - 40.0) / 4.0).powi(2)).exp())
+            .collect();
+        let mut fit = new_fit(1);
+        fit.set_data(&x, &y);
+        fit.set_selected_choice(FitModelChoice::StepUp);
+        fit.set_fit_background(Background::Linear);
+        fit.estimate();
+        let p0 = fit.initial_params().expect("estimated");
+        // silx FitManager.estimate, "Step Up" over "Linear".
+        for (p, silx) in p0
+            .iter()
+            .zip([100.0, 2.0, 402.571_672, 34.789_002, 9.773_343])
+        {
+            assert!((p - silx).abs() < 1e-3, "{p0:?}");
+        }
     }
 
     /// silx `addGroup` clones a function group; the background rows (group 0)
@@ -6196,7 +6291,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut widget = new_fit(1);
         widget.set_open(true);
-        widget.message = Some(("Estimate Error", "boom".to_owned()));
+        widget.message = Some(MessageBox::open("Estimate Error", "boom".to_owned()));
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(700.0, 600.0))
             .build_ui_state(|ui, w: &mut FitWidget| w.show(ui.ctx()), widget);

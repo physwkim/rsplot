@@ -187,7 +187,7 @@ pub fn hit_handle(pointer_frac: f64, vmin_frac: f64, vmax_frac: f64, tol: f64) -
     }
 }
 
-/// The level pair the context menu's "Auto range" resets to (pyqtgraph
+/// The level pair the context menu's "Auto range" resets to off a log axis (pyqtgraph
 /// `HistogramLUTItem.imageChanged(autoLevel=True)`: the data extremes): the
 /// data range, swapped if reversed; `None` when degenerate or non-finite
 /// (there is no sensible pair to set).
@@ -197,6 +197,33 @@ pub fn auto_range_levels(data_range: (f64, f64)) -> Option<(f64, f64)> {
         std::mem::swap(&mut lo, &mut hi);
     }
     (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
+}
+
+/// "Auto range" under `norm`. Under log it never picks a level `<= 0`: silx
+/// `LogarithmicNormalization.autoscale_minmax` (math/colormap.py:421-422) takes
+/// the smallest `positive` value, and without one the minimum is
+/// `DEFAULT_RANGE`'s and the maximum no lower (math/colormap.py:290-297).
+fn auto_levels(
+    data_range: (f64, f64),
+    positive: Option<f64>,
+    norm: Normalization,
+) -> Option<(f64, f64)> {
+    if norm != Normalization::Log {
+        return auto_range_levels(data_range);
+    }
+    let lo = data_range.0.min(data_range.1);
+    let hi = data_range.0.max(data_range.1);
+    if lo > 0.0 {
+        return auto_range_levels((lo, hi));
+    }
+    match positive {
+        Some(positive) => auto_range_levels((positive.min(hi), hi)),
+        None => {
+            let (min, max) = (1.0, 10.0);
+            let hi = if hi.is_finite() { hi } else { max };
+            Some((min, hi.max(min)))
+        }
+    }
 }
 
 /// Apply a dragged `handle` to `value` and return the new `(vmin, vmax)` pair
@@ -364,13 +391,14 @@ impl HistogramColorBar {
         let held = dragging
             .then(|| ui.data(|d| d.get_temp::<(f64, f64)>(axis_id)))
             .flatten();
+        // silx's histogram is binned from the smallest positive value under
+        // log, so its first positive edge is that value.
+        let positive = self
+            .histogram
+            .as_ref()
+            .and_then(|(_, edges)| first_valid_bin(edges, Normalization::Log).map(|i| edges[i]));
         let (lo, hi) = held.unwrap_or_else(|| {
             let levels = [self.vmin, self.vmax];
-            // silx's histogram is binned from the smallest positive value
-            // under log, so its first edge the axis can hold is that value.
-            let positive = self.histogram.as_ref().and_then(|(_, edges)| {
-                first_valid_bin(edges, Normalization::Log).map(|i| edges[i])
-            });
             let span = axis_span(self.data_range, positive, levels, norm);
             axis_range(span, norm)
         });
@@ -465,7 +493,7 @@ impl HistogramColorBar {
         // level change reaches the owner through one apply path.
         response.context_menu(|ui| {
             if ui.button("Auto range").clicked() {
-                if let Some(levels) = auto_range_levels(self.data_range) {
+                if let Some(levels) = auto_levels(self.data_range, positive, norm) {
                     dragged_levels = Some(levels);
                 }
                 ui.close();
@@ -1163,6 +1191,75 @@ mod tests {
         }
         let (vmin, _) = last.expect("drag reported");
         assert!((vmin / lo - 1.0).abs() < 1e-9, "{vmin} vs {lo}");
+    }
+
+    /// The levels "Auto range" picked from the context menu sets under Log.
+    fn log_auto_range(data: &[f64], data_range: (f64, f64)) -> Option<(f64, f64)> {
+        use egui_kittest::{Harness, kittest::Queryable};
+        // No samples: a bar given a data range and no histogram.
+        let histogram = crate::core::histogram::compute_histogram(data, None, true);
+        let mut cm = Colormap::viridis(10.0, 100.0);
+        cm.normalization = Normalization::Log;
+        let mut harness = Harness::builder().build_ui_state(
+            move |ui, picked: &mut Option<(f64, f64)>| {
+                let bar = HistogramColorBar::new(cm.clone())
+                    .with_data_range(data_range)
+                    .with_histogram(histogram.clone());
+                let response = bar.ui(ui, egui::vec2(60.0, 220.0));
+                *picked = response.dragged_levels.or(*picked);
+            },
+            None,
+        );
+        harness.run();
+        // Clear of both level handles on each axis tested.
+        let at = pos2(30.0, 60.0);
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerMoved(at));
+            harness.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: Default::default(),
+            });
+        }
+        harness.run();
+        harness.get_by_label("Auto range").click();
+        harness.run();
+        *harness.state()
+    }
+
+    #[test]
+    fn auto_range_on_a_log_axis_starts_at_the_smallest_positive() {
+        let (vmin, vmax) =
+            log_auto_range(&[-5.0, 0.0, 0.5, 1000.0], (-5.0, 1000.0)).expect("levels set");
+        assert!((vmin / 0.5 - 1.0).abs() < 1e-9, "{vmin}");
+        assert_eq!(vmax, 1000.0);
+        assert_eq!(
+            log_auto_range(&[0.5, 1000.0], (0.5, 1000.0)),
+            Some((0.5, 1000.0))
+        );
+        // silx `Normalization.autoscale` with no positive value: DEFAULT_RANGE's
+        // minimum, and a maximum no lower.
+        assert_eq!(
+            log_auto_range(&[-5.0, -1.0], (-5.0, -1.0)),
+            Some((1.0, 1.0))
+        );
+    }
+
+    /// silx `Normalization.autoscale` falls back bound by bound
+    /// (math/colormap.py:290-297): with no positive minimum known, the minimum
+    /// is `DEFAULT_RANGE`'s and the maximum the data's, no lower than it.
+    #[test]
+    fn auto_range_on_a_log_axis_without_a_positive_minimum_takes_the_default_one() {
+        for (range, levels) in [
+            ((-5.0, 1000.0), (1.0, 1000.0)),
+            ((0.0, 1000.0), (1.0, 1000.0)),
+            ((-5.0, 0.5), (1.0, 1.0)),
+            ((-5.0, 0.0), (1.0, 1.0)),
+        ] {
+            assert_eq!(log_auto_range(&[], range), Some(levels), "{range:?}");
+        }
+        assert_eq!(log_auto_range(&[], (0.5, 1000.0)), Some((0.5, 1000.0)));
     }
 
     #[test]

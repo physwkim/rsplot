@@ -142,6 +142,104 @@ fn plot1d_keeps_the_fit_curve_through_new_data() {
     assert!(plot.borrow().is_item_visible(overlay));
 }
 
+/// silx `_FitItemSelector`: the following fit takes the only curve and its new
+/// data, drops it once a second curve makes the choice ambiguous (the fit curve
+/// counts), and takes whichever curve is active.
+#[test]
+fn plot1d_fit_follows_the_plots_item_and_its_data() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let (mut plot, line) = zoomed_line_plot(&rs);
+    plot.set_active_curve(None);
+    plot.set_fitted_item_updated_from_active_curve(true);
+    plot.set_fit_open(true);
+    assert_eq!(plot.fit_target(), Some(line));
+    let plot = std::rc::Rc::new(std::cell::RefCell::new(plot));
+    let ui_plot = plot.clone();
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(rsplot::egui::vec2(900.0, 900.0))
+        .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            ui_plot.borrow_mut().show_with_toolbar(ui);
+        });
+    h.step();
+    let range = plot.borrow().fit_widget().fit_range();
+
+    let x: Vec<f64> = (0..50).map(f64::from).collect();
+    let y: Vec<f64> = x.iter().map(|v| 0.02 * v * v + v + 3.0).collect();
+    let curve = rsplot::CurveData::new(x.clone(), y.clone(), rsplot::egui::Color32::BLUE);
+    plot.borrow_mut().update_curve_data(line, &curve);
+    h.step();
+    assert_eq!(plot.borrow().fit_widget().y_data(), Some(y.as_slice()));
+    assert_eq!(plot.borrow().fit_widget().fit_range(), range);
+
+    {
+        let mut p = plot.borrow_mut();
+        let fit = p.fit_widget_mut();
+        fit.set_selected_choice(rsplot::FitModelChoice::Polynomial2);
+        fit.estimate();
+        fit.start_fit();
+    }
+    h.step();
+    h.step();
+    let overlay = plot
+        .borrow()
+        .curve_by_legend("Fit <line>")
+        .expect("fit curve");
+    assert!(plot.borrow().is_item_visible(overlay));
+    assert_eq!(plot.borrow().fit_target(), None);
+    assert_eq!(plot.borrow().fit_widget().y_data(), None);
+
+    for active in [Some(line), Some(overlay), None] {
+        plot.borrow_mut().set_active_curve(active);
+        h.step();
+        assert_eq!(plot.borrow().fit_target(), active);
+    }
+
+    plot.borrow_mut().set_active_curve(Some(line));
+    h.step();
+    plot.borrow_mut()
+        .set_fitted_item_updated_from_active_curve(false);
+    h.step();
+    assert_eq!(plot.borrow().fit_target(), None);
+    assert!(plot.borrow().is_item_visible(overlay));
+}
+
+/// silx keeps the fitted legend and data (actions/fit.py:364-375): removing the
+/// item leaves the fit window titled and a later fit still draws its curve.
+#[test]
+fn plot1d_fit_outlives_its_removed_item() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let (mut plot, line) = zoomed_line_plot(&rs);
+    plot.set_active_curve(Some(line));
+    plot.set_fit_open(true);
+    let plot = std::rc::Rc::new(std::cell::RefCell::new(plot));
+    let ui_plot = plot.clone();
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(rsplot::egui::vec2(900.0, 900.0))
+        .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            ui_plot.borrow_mut().show_with_toolbar(ui);
+        });
+    h.step();
+    assert!(plot.borrow_mut().remove(line));
+    h.step();
+    {
+        let mut p = plot.borrow_mut();
+        let fit = p.fit_widget_mut();
+        fit.set_selected_choice(rsplot::FitModelChoice::Polynomial2);
+        fit.estimate();
+        fit.start_fit();
+    }
+    h.step();
+    let overlay = plot
+        .borrow()
+        .curve_by_legend("Fit <line>")
+        .expect("fit curve");
+    assert!(plot.borrow().is_item_visible(overlay));
+}
+
 /// The `ref1.py` curve (silx FitManager reference): a Gaussian (height 20,
 /// centre 5, FWHM 0.8) on `3 + 0.4 x` with deterministic noise.
 fn silx_reference_curve() -> (Vec<f64>, Vec<f64>) {
@@ -222,7 +320,7 @@ fn weighted_fit_without_background_reaches_the_same_minimum_as_silx() {
     for (got, want) in r.fit.parameters.iter().zip(silx) {
         assert!((got - want).abs() <= 1e-5 * want, "{got} vs silx {want}");
     }
-    let rc = r.reduced_chisq().unwrap();
+    let rc = r.reduced_chisq();
     assert!((rc - 1.0473019540932293).abs() <= 1e-5 * 1.05, "chisq {rc}");
 }
 
@@ -384,7 +482,7 @@ fn fit_manager_estimator_runs_without_smoothing_like_silx() {
     for (got, want) in r.fit.parameters.iter().zip(silx) {
         assert!((got - want).abs() <= 1e-5 * want, "{got} vs silx {want}");
     }
-    let rc = r.reduced_chisq().unwrap();
+    let rc = r.reduced_chisq();
     assert!((rc - 1.507814834082093).abs() <= 1e-5 * 1.51, "chisq {rc}");
 }
 
@@ -558,7 +656,7 @@ fn estimate_fills_the_table_then_start_fit_reports_chisq() {
     h.run();
     assert!(fit.borrow().fit_curve().is_some(), "fit ran");
     let chisq = fit.borrow().iterative_result().unwrap().reduced_chisq();
-    let text = rsplot::format_reduced_chisq(chisq);
+    let text = rsplot::format_reduced_chisq(Some(chisq));
     assert!(h.query_all_by_value(&text).next().is_some(), "{text:?}");
     assert!(h.query_all_by_value("Ready").next().is_some());
 }

@@ -36,6 +36,7 @@ pub mod plot_widget;
 pub mod position_info;
 pub mod print_dialog;
 pub mod print_preview;
+pub(crate) mod print_setup;
 pub mod profile_manager;
 pub mod profile_window;
 #[doc(hidden)]

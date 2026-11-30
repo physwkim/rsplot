@@ -116,26 +116,38 @@ fn the_curve_tool_windows_reopen_where_they_were_left() {
         |_, p, open| p.set_curves_roi_open(open),
         show,
     );
+}
+
+/// silx `FitAction._initFit` makes a new picker each time
+/// (actions/fit.py:237).
+#[test]
+fn a_reopened_fit_picker_does_not_keep_its_geometry() {
+    let rs = render_state();
+    let (ctx, asked) = native_windows();
+    let mut plot = Plot1D::new(&rs, 2);
     // Two curves and none active: the fit asks which one.
     plot.add_curve(&[0.0, 1.0], &[0.0, 1.0], Color32::RED);
     plot.add_curve(&[0.0, 1.0], &[1.0, 0.0], Color32::BLUE);
     plot.set_active_curve(None);
-    reopens(
-        &ctx,
-        &asked,
-        "Select item to be fitted",
-        &mut plot,
-        |_, p, open| {
-            if open {
-                p.set_fit_open(true);
-                assert!(p.fit_picker_open());
-            } else {
-                p.cancel_fit_picker();
-                p.set_fit_open(false);
-            }
-        },
-        show,
-    );
+    for _ in 0..2 {
+        plot.set_fit_open(true);
+        assert!(plot.fit_picker_open());
+        asked.borrow_mut().clear();
+        pass(&ctx, Default::default(), |ui| {
+            plot.show_with_toolbar(ui);
+        });
+        let picker = asked
+            .borrow()
+            .iter()
+            .find(|(t, ..)| t == "Select item to be fitted")
+            .map(|&(_, position, size)| (position, size));
+        assert_eq!(picker, Some((None, Some(egui::vec2(320.0, 260.0)))));
+        plot.cancel_fit_picker();
+        plot.set_fit_open(false);
+        pass(&ctx, Default::default(), |ui| {
+            plot.show_with_toolbar(ui);
+        });
+    }
 }
 
 /// Set a window's open flag, which its toolbar button keeps in egui memory.

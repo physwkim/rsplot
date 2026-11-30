@@ -11,7 +11,7 @@
 //! [`PlotWidget`](crate::PlotWidget) performs the print / save (the same
 //! single-owner pattern as the plot context menu and the colorbar drag).
 
-use crate::widget::detached::{blocked_by_modal, show_modal_detached};
+use crate::widget::detached::{Modal, blocked_by_modal, exec_message_box, show_modal_detached};
 use crate::widget::form::{DoubleValidator, LineEditSpec, committed_line_edit, float_edit_value};
 use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
@@ -180,7 +180,8 @@ pub fn preselected_printer_index(count: usize, default_index: Option<usize>) -> 
 /// [`PlotWidget`](crate::PlotWidget); opened by the toolbar Print button via
 /// [`Self::open_with_system_printers`].
 pub struct PrintDialog {
-    open: bool,
+    /// Held while the dialog is open.
+    modal: Option<Modal>,
     title: String,
     /// System printer names captured when the dialog opened (a native
     /// enumeration; not refreshed per frame).
@@ -206,7 +207,7 @@ impl PrintDialog {
     /// [`Self::new`] under another window title.
     pub fn with_title(title: impl Into<String>) -> Self {
         Self {
-            open: false,
+            modal: None,
             title: title.into(),
             printer_names: Vec::new(),
             selected: 0,
@@ -219,7 +220,7 @@ impl PrintDialog {
 
     /// Whether the dialog is currently open.
     pub fn is_open(&self) -> bool {
-        self.open
+        self.modal.is_some()
     }
 
     /// Open the dialog over the given printer list, preselecting
@@ -228,7 +229,7 @@ impl PrintDialog {
     pub fn open_with(&mut self, printer_names: Vec<String>, default_index: Option<usize>) {
         self.selected = preselected_printer_index(printer_names.len(), default_index);
         self.printer_names = printer_names;
-        self.open = true;
+        self.modal.get_or_insert_with(Modal::open);
     }
 
     /// Open the dialog over the live system printer list (`lpstat` enumeration,
@@ -244,19 +245,18 @@ impl PrintDialog {
     /// Print and "Save to file…" both close the dialog; so do Cancel and the
     /// window close button.
     pub fn show(&mut self, ctx: &egui::Context) -> Option<PrintDialogAction> {
-        if !self.open {
-            return None;
-        }
+        let modal = self.modal.as_ref()?.id();
         let mut action = None;
+        let mut open = true;
         let pos = self.win.position(ctx);
         let id = self.win.id();
         let size = self.win.size();
 
         let title = self.title.clone();
-        let signals = show_modal_detached(ctx, id, &title, size, pos, |ui| {
+        let signals = show_modal_detached(ctx, modal, id, &title, size, pos, |ui| {
             crate::widget::palette::qwidget_defaults(ui);
             if escape_rejects(ui) {
-                self.open = false;
+                open = false;
             }
             let enter = enter_presses_default(ui);
             ui.horizontal(|ui| {
@@ -301,17 +301,15 @@ impl PrintDialog {
                 }
                 if ui.button("Cancel").clicked() {
                     action = None;
-                    self.open = false;
+                    open = false;
                 }
             });
         });
 
-        if action.is_some() {
-            self.open = false;
-        }
-        let mut open = self.open;
         self.win.apply_signals(&signals, &mut open);
-        self.open = open;
+        if action.is_some() || !open {
+            self.modal = None;
+        }
         action
     }
 }
@@ -330,7 +328,8 @@ pub enum PrintGeometryAction {
 /// check box, with Accept / Dismiss. The dialog only reports the choice; the
 /// owner validates and stores the geometry (silx `_setPrintConfiguration`).
 pub struct PrintGeometryDialog {
-    open: bool,
+    /// Held while the dialog is open.
+    modal: Option<Modal>,
     /// Counts [`Self::set_print_geometry`]: a field's editing state is keyed on
     /// it, so text typed before does not commit over the new geometry.
     set_count: u64,
@@ -359,7 +358,7 @@ impl PrintGeometryDialog {
     /// A closed dialog holding silx's default geometry.
     pub fn new() -> Self {
         let mut dlg = Self {
-            open: false,
+            modal: None,
             set_count: 0,
             units: PrintUnits::Page,
             x_offset: String::new(),
@@ -378,13 +377,13 @@ impl PrintGeometryDialog {
 
     /// Whether the dialog is open.
     pub fn is_open(&self) -> bool {
-        self.open
+        self.modal.is_some()
     }
 
     /// Open the dialog on `geometry` (silx `setPrintGeometry` then `exec`).
     pub fn open_with(&mut self, geometry: &PrintGeometry) {
         self.set_print_geometry(geometry);
-        self.open = true;
+        self.modal.get_or_insert_with(Modal::open);
     }
 
     /// silx `setPrintGeometry`; a missing width or height shows 0.0.
@@ -459,22 +458,22 @@ impl PrintGeometryDialog {
     /// Render the dialog (when open) and report the choice this frame.
     /// Accept, Dismiss and the window close button all close it.
     pub fn show(&mut self, ctx: &egui::Context) -> Option<PrintGeometryAction> {
-        if !self.open {
-            return None;
-        }
+        let modal = self.modal.as_ref()?.id();
         let mut action = None;
         let pos = self.win.position(ctx);
         let id = self.win.id();
         let size = self.win.size();
-        let signals = show_modal_detached(ctx, id, "Set print size preferences", size, pos, |ui| {
-            action = self.ui(ui)
-        });
-        let mut open = self.open;
+        let title = "Set print size preferences";
+        let signals =
+            show_modal_detached(ctx, modal, id, title, size, pos, |ui| action = self.ui(ui));
+        let mut open = true;
         self.win.apply_signals(&signals, &mut open);
         if !open && action.is_none() {
             action = Some(PrintGeometryAction::Dismiss);
         }
-        self.open = open && action.is_none();
+        if action.is_some() {
+            self.modal = None;
+        }
         action
     }
 }
@@ -497,7 +496,7 @@ thread_local! {
 /// every such button feeds one shared preview.
 ///
 /// The page is the preview's own; silx's `ensurePrinterIsSet` (a Qt printer
-/// chooser) has no analogue, the preview's page preset plays that part.
+/// chooser) is not run, the preview's Setup button opens that dialog.
 pub struct PrintPreviewToolButton {
     preview: SharedPrintPreview,
     geometry: PrintGeometry,
@@ -505,7 +504,7 @@ pub struct PrintPreviewToolButton {
     title: Option<String>,
     comment: Option<(String, crate::CommentPosition)>,
     /// The "Invalid print size" message box, while shown.
-    warning: Option<(&'static str, String)>,
+    warning: Option<(&'static str, String, Modal)>,
 }
 
 impl Default for PrintPreviewToolButton {
@@ -558,21 +557,27 @@ impl PrintPreviewToolButton {
 
     /// The text of the "Invalid print size" message box, while it is shown.
     pub fn warning(&self) -> Option<&str> {
-        self.warning.as_ref().map(|(_, text)| text.as_str())
+        self.warning.as_ref().map(|(_, text, _)| text.as_str())
     }
 
     /// The title of the message box [`Self::warning`] is shown in.
     pub fn warning_title(&self) -> Option<&'static str> {
-        self.warning.as_ref().map(|(title, _)| *title)
+        self.warning.as_ref().map(|(title, ..)| *title)
     }
 
     /// The tail of silx `_setPrintConfiguration`: keep `geometry` only when
     /// the page fits it, else show the "Invalid print size" warning.
     pub fn apply_print_geometry(&mut self, geometry: PrintGeometry) {
-        match self.preview.borrow().check_print_geometry(&geometry) {
+        let checked = self.preview.borrow().check_print_geometry(&geometry);
+        match checked {
             Ok(()) => self.geometry = geometry,
-            Err(e) => self.warning = Some((INVALID_PRINT_SIZE, e)),
+            Err(e) => self.warn(INVALID_PRINT_SIZE, e),
         }
+    }
+
+    /// Open the message box titled `title`.
+    fn warn(&mut self, title: &'static str, text: String) {
+        self.warning = Some((title, text, Modal::open()));
     }
 
     /// silx `_plotToPrintPreview`: snapshot `plot`, add it to the preview in
@@ -582,7 +587,7 @@ impl PrintPreviewToolButton {
         let (w, h, rgba) = match plot.grab_rgba(plot.snapshot_size()) {
             Ok(img) => img,
             Err(e) => {
-                self.warning = Some((GRAB_FAILED, format!("Unable to grab the plot: {e}")));
+                self.warn(GRAB_FAILED, format!("Unable to grab the plot: {e}"));
                 return;
             }
         };
@@ -600,7 +605,10 @@ impl PrintPreviewToolButton {
         );
         match sent {
             Ok(()) => preview.set_open(true),
-            Err(e) => self.warning = Some((INVALID_PRINT_SIZE, e)),
+            Err(e) => {
+                drop(preview);
+                self.warn(INVALID_PRINT_SIZE, e);
+            }
         }
     }
 
@@ -627,22 +635,20 @@ impl PrintPreviewToolButton {
         if let Some(PrintGeometryAction::Accept(g)) = self.geometry_dialog.show(ui.ctx()) {
             self.apply_print_geometry(g);
         }
-        if let Some((title, text)) = self.warning.clone() {
+        if let Some((title, text, modal)) = &self.warning {
             let mut open = true;
             let mut pressed = false;
-            let window = egui::Window::new(title)
+            let window = egui::Window::new(*title)
                 .open(&mut open)
                 .collapsible(false)
                 .show(ui.ctx(), |ui| {
                     crate::widget::palette::qwidget_defaults(ui);
                     pressed = escape_rejects(ui) || enter_presses_default(ui);
                     ui.label(text);
-                    if ui.button("OK").clicked() {
-                        self.warning = None;
-                    }
+                    pressed |= ui.button("OK").clicked();
                 });
             if let Some(window) = window {
-                crate::widget::detached::exec_message_box(ui.ctx(), &window.response);
+                exec_message_box(ui.ctx(), modal.id(), &window.response);
             }
             if !open || pressed {
                 self.warning = None;
@@ -879,7 +885,7 @@ mod tests {
     fn print_dialog_labels_are_not_selectable() {
         use egui_kittest::kittest::Queryable;
         let mut d = PrintDialog::new();
-        d.open = true;
+        d.open_with(Vec::new(), None);
         let mut h = egui_kittest::Harness::new_ui_state(
             |ui, d: &mut PrintDialog| {
                 d.show(ui.ctx());
@@ -904,7 +910,7 @@ mod tests {
         type_into(&mut h, 2, "5");
         // Closed without the field losing focus, as by the window's close
         // button, then opened again.
-        h.state_mut().open = false;
+        h.state_mut().modal = None;
         h.run();
         h.state_mut().open_with(&PrintGeometry::default());
         h.run();
@@ -1042,7 +1048,7 @@ mod tests {
             if dialog == "geometry" {
                 b.geometry_dialog.open_with(&PrintGeometry::default());
             } else {
-                b.warning = Some((INVALID_PRINT_SIZE, "too large".into()));
+                b.warn(INVALID_PRINT_SIZE, "too large".into());
             }
             let mut h = egui_kittest::Harness::builder()
                 .with_size(egui::vec2(1400.0, 900.0))

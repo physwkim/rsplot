@@ -6,6 +6,7 @@ use crate::core::plot::{DataMargins, PlotId};
 use crate::core::roi::Roi;
 use crate::core::transform::YAxis;
 use crate::render::gpu_curve::CurveData;
+use crate::widget::detached::{DetachedWindow, show_detached};
 use crate::widget::high_level::{
     Plot1D, ProfileMethod, aligned_profile_values, free_line_profile, line_profile_band,
     rect_profile_values,
@@ -433,19 +434,6 @@ struct ProfileSource {
     roi: Roi,
 }
 
-/// The geometry of the viewport being drawn: its outer position and client
-/// size. `None` for an embedded window, whose viewport info is its parent's.
-pub(crate) fn live_geometry(ctx: &egui::Context, class: egui::ViewportClass) -> Option<egui::Rect> {
-    if class == egui::ViewportClass::EmbeddedWindow {
-        return None;
-    }
-    ctx.input(|i| {
-        let vp = i.viewport();
-        let (outer, inner) = (vp.outer_rect?, vp.inner_rect?);
-        Some(egui::Rect::from_min_size(outer.min, inner.size()))
-    })
-}
-
 /// A window widget to display the 1D profile of an image based on an ROI.
 pub struct ProfileWindow {
     plot: Plot1D,
@@ -456,7 +444,7 @@ pub struct ProfileWindow {
     /// for a cross ROI (the horizontal and vertical sub-profiles). Rebuilt when
     /// the curve count changes between updates (silx `ProfileImageCrossROI`).
     curve_handles: Vec<ItemHandle>,
-    window_id: egui::Id,
+    window: DetachedWindow,
     open: bool,
     /// Band width in pixels for the profile integration (silx
     /// `ProfileToolButton` line width); `1` is a single-pixel line.
@@ -464,18 +452,6 @@ pub struct ProfileWindow {
     /// Band reduction: average (silx default) or sum (silx
     /// `ProfileOptionToolButton` method).
     method: ProfileMethod,
-    /// Initial size of the profile viewport, in points (silx: Qt's default
-    /// 640x536 for the window's Plot1D). Reused for both
-    /// the viewport builder and the "beside the main window" placement maths.
-    size: egui::Vec2,
-    /// Position chosen for the *current* open session. Computed once when the
-    /// window opens and then left untouched so the user can freely drag it
-    /// (re-passing an unchanged position never re-issues `OuterPosition`).
-    placement: Option<egui::Rect>,
-    /// Last observed geometry of the profile viewport (see [`live_geometry`]),
-    /// restored on the next open — silx
-    /// `ProfileManager._previousWindowGeometry`.
-    remembered: Option<egui::Rect>,
     /// The source plot's X/Y axis labels, threaded in by [`update_profile`] so
     /// the computed title/axis labels relabel `{xlabel}`/`{ylabel}` from the
     /// originating image plot (silx `_relabelAxes`). Default `"Columns"`/
@@ -490,13 +466,7 @@ pub struct ProfileWindow {
 }
 
 /// silx `ProfileWindow.__init__` titles every profile window "Profile window".
-const WINDOW_TITLE: &str = "Profile window";
-
-fn viewport_builder(size: egui::Vec2) -> egui::ViewportBuilder {
-    egui::ViewportBuilder::default()
-        .with_title(WINDOW_TITLE)
-        .with_inner_size(size)
-}
+pub(crate) const WINDOW_TITLE: &str = "Profile window";
 
 impl ProfileWindow {
     /// Create a new ProfileWindow with a backing Plot1D.
@@ -514,13 +484,14 @@ impl ProfileWindow {
             plot,
             source: None,
             curve_handles: Vec::new(),
-            window_id: egui::Id::new(plot_id).with("profile_window"),
+            // silx: Qt's default size for the window's `Plot1D`.
+            window: DetachedWindow::new(
+                egui::Id::new(plot_id).with("profile_window"),
+                egui::vec2(640.0, 536.0),
+            ),
             open: false,
             line_width: 1,
             method: ProfileMethod::Mean,
-            size: egui::vec2(640.0, 536.0),
-            placement: None,
-            remembered: None,
             src_x_label: "Columns".to_string(),
             src_y_label: "Rows".to_string(),
             options_shown: true,
@@ -616,23 +587,18 @@ impl ProfileWindow {
     /// Where the user last left the window, as its outer position and client
     /// size (silx `ProfileManager._previousWindowGeometry`).
     pub fn remembered_geometry(&self) -> Option<egui::Rect> {
-        self.remembered
+        self.window.remembered_geometry()
     }
 
     /// Reopen with `geometry` instead of at the default size beside the main
     /// window; a manager hands the last closed window's geometry to the next
     /// one (silx `initProfileWindow`, tools/profile/manager.py:1025-1028).
     pub fn set_remembered_geometry(&mut self, geometry: Option<egui::Rect>) {
-        self.remembered = geometry;
+        self.window.set_remembered_geometry(geometry);
     }
 
     /// Open or close the window.
     pub fn set_open(&mut self, open: bool) {
-        // Closing forgets the current placement so the next open re-runs the
-        // beside-the-main-window logic against the latest window position.
-        if !open {
-            self.placement = None;
-        }
         self.open = open;
     }
 
@@ -826,7 +792,10 @@ impl ProfileWindow {
     /// the profile at once from the retained source (silx
     /// `setProfileLineWidth`/`setProfileMethod` -> `invalidateProfile`).
     pub fn ui(&mut self, ui: &mut egui::Ui) {
-        let mut width = self.line_width;
+        // silx's `QSpinBox` shows a wider width set from code limited to its
+        // range and leaves it set (tools/profile/editors.py:100-102).
+        let shown = self.line_width.min(1000);
+        let mut width = shown;
         let mut method = self.method;
         let options_shown = self.options_shown;
         self.plot.show_toolbar_menu_with(ui, &mut |ui| {
@@ -866,7 +835,7 @@ impl ProfileWindow {
                 ui.radio_value(&mut method, ProfileMethod::Sum, "Sum");
             });
         });
-        if width != self.line_width {
+        if width != shown {
             self.set_line_width(width);
         }
         if method != self.method {
@@ -893,36 +862,16 @@ impl ProfileWindow {
             return;
         }
 
-        // Choose the initial position once per open session: restore the last
-        // place the user left it, else sit beside the main window.
-        if self.placement.is_none() {
-            self.placement = self.remembered.or_else(|| {
-                crate::widget::detached::beside_main_window(ctx, self.size)
-                    .map(|pos| egui::Rect::from_min_size(pos, self.size))
-            });
-        }
-
-        let viewport_id = egui::ViewportId::from_hash_of(self.window_id);
-        let mut builder = viewport_builder(self.placement.map_or(self.size, |r| r.size()));
-        if let Some(rect) = self.placement {
-            builder = builder.with_position(rect.min);
-        }
-
-        let mut close_requested = false;
-        let mut live = None;
-        ctx.show_viewport_immediate(viewport_id, builder, |ui, class| {
-            self.ui(ui);
-            close_requested = ui.ctx().input(|i| i.viewport().close_requested());
-            live = live_geometry(ui.ctx(), class);
-        });
-
-        if live.is_some() {
-            self.remembered = live;
-        }
-        if close_requested {
-            self.open = false;
-            self.placement = None;
-        }
+        let position = self.window.position(ctx);
+        let signals = show_detached(
+            ctx,
+            self.window.id(),
+            WINDOW_TITLE,
+            self.window.size(),
+            position,
+            |ui| self.ui(ui),
+        );
+        self.window.apply_signals(&signals, &mut self.open);
     }
 }
 
@@ -942,7 +891,7 @@ mod tests {
     #[test]
     fn window_opens_at_silx_default_size() {
         let w = window();
-        assert_eq!(w.size, egui::vec2(640.0, 536.0));
+        assert_eq!(w.window.size(), egui::vec2(640.0, 536.0));
     }
 
     #[test]
@@ -1023,6 +972,27 @@ mod tests {
     }
 
     #[test]
+    fn a_width_over_1000_from_code_stays_until_the_user_steps_it() {
+        use egui_kittest::kittest::Queryable;
+        let mut w = window();
+        w.set_line_width(5000);
+        let width = std::cell::Cell::new(0);
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            w.ui(ui);
+            width.set(w.line_width());
+        });
+        h.run();
+        h.get_by_label("Plot options").click();
+        h.run();
+        h.get_by_label("Increase value").click();
+        h.run();
+        assert_eq!(width.get(), 5000);
+        h.get_by_label("Decrease value").click();
+        h.run();
+        assert_eq!(width.get(), 999);
+    }
+
+    #[test]
     fn the_content_fills_the_640_by_536_client_area() {
         let mut w = window();
         let used = std::cell::Cell::new(egui::Rect::NOTHING);
@@ -1037,12 +1007,6 @@ mod tests {
         h.run();
         let r = used.get();
         assert_eq!((r.min, r.max), (client.min, client.max), "{r:?}");
-    }
-
-    #[test]
-    fn window_is_titled_like_silx_profile_window() {
-        let builder = viewport_builder(egui::vec2(10.0, 10.0));
-        assert_eq!(builder.title.as_deref(), Some("Profile window"));
     }
 
     // A 3×3 ramp where value == row*10 + col, so band reductions are easy to

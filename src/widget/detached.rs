@@ -15,6 +15,11 @@
 //! [`egui::Context::embed_viewports`]); the placement maths is then skipped
 //! because the window position is not exposed.
 
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread::ThreadId;
+
 use egui::{Pos2, Vec2};
 
 /// Signals read back from a viewport after its frame, so the caller can react
@@ -64,27 +69,28 @@ pub fn show_detached(
     position: Option<Pos2>,
     add_contents: impl FnMut(&mut egui::Ui),
 ) -> ViewportSignals {
-    show_window(ctx, id, (title, size, position), false, add_contents)
+    show_window(ctx, id, (title, size, position), None, add_contents)
 }
 
-/// [`show_detached`] for a dialog run as `QDialog::exec`: while it is shown no
-/// other window takes input.
+/// [`show_detached`] for a dialog run as `QDialog::exec`: while `modal` is the
+/// top of the stack no other window takes input.
 pub(crate) fn show_modal_detached(
     ctx: &egui::Context,
+    modal: ModalId,
     id: egui::Id,
     title: &str,
     size: Vec2,
     position: Option<Pos2>,
     add_contents: impl FnMut(&mut egui::Ui),
 ) -> ViewportSignals {
-    show_window(ctx, id, (title, size, position), true, add_contents)
+    show_window(ctx, id, (title, size, position), Some(modal), add_contents)
 }
 
 fn show_window(
     ctx: &egui::Context,
     id: egui::Id,
     (title, size, position): (&str, Vec2, Option<Pos2>),
-    modal: bool,
+    modal: Option<ModalId>,
     mut add_contents: impl FnMut(&mut egui::Ui),
 ) -> ViewportSignals {
     let viewport_id = egui::ViewportId::from_hash_of(id);
@@ -99,10 +105,10 @@ fn show_window(
     ctx.show_viewport_immediate(viewport_id, builder, |ui, class| {
         crate::widget::palette::qwidget_defaults(ui);
         let embedded = class == egui::ViewportClass::EmbeddedWindow;
-        if modal {
+        if let Some(modal) = modal {
             // An embedded dialog shares its viewport: its layer sets it apart.
             let layer = embedded.then(|| ui.layer_id());
-            mark_app_modal(ui.ctx(), layer);
+            modal.show(ui.ctx(), layer);
         }
         add_contents(ui);
         signals = ViewportSignals::read(ui.ctx(), class);
@@ -111,35 +117,145 @@ fn show_window(
     signals
 }
 
-/// The application modal dialog, from the pass showing it to the next.
+/// A dialog's place in Qt's application modal stack: taken when the dialog is
+/// opened, above every dialog opened before, and held until the handle drops.
+#[derive(Debug)]
+pub(crate) struct Modal(ModalId);
+
+/// Names an open [`Modal`] to the pass drawing it, which borrows the dialog
+/// holding the handle. Naming one that has dropped does nothing.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) struct ModalId(u64);
+
+/// The open [`Modal`]s, in opening order. Process-wide, as a dialog opens
+/// without a context.
+static MODALS: Mutex<BTreeMap<ModalId, Place>> = Mutex::new(BTreeMap::new());
+
+/// Names [`Modal`]s and contexts, from 1.
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Where an open dialog is.
 #[derive(Clone, Copy)]
-struct AppModal {
+enum Place {
+    /// Opened on this thread, drawn nowhere yet.
+    Opening(ThreadId),
+    Shown(Shown),
+}
+
+/// The last pass that drew a dialog.
+#[derive(Clone, Copy)]
+struct Shown {
+    context: u64,
     viewport: egui::ViewportId,
     /// The dialog's layer, when its viewport holds other widgets too.
     layer: Option<egui::LayerId>,
-    /// The root viewport's pass that last showed it.
+    /// The root viewport's pass.
     pass: u64,
 }
 
-fn app_modal(ctx: &egui::Context) -> Option<AppModal> {
-    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
-    let modal: Option<AppModal> = ctx.data(|d| d.get_temp(egui::Id::NULL));
-    modal.filter(|m| pass <= m.pass + 1)
+/// What a context keeps about the stack.
+#[derive(Clone, Default)]
+struct ContextModals {
+    /// This context's name in [`Shown`]; 0 until it has one.
+    context: u64,
+    /// The root viewport's pass in which each dialog not drawn yet was first
+    /// met.
+    opening: BTreeMap<ModalId, u64>,
 }
 
-fn mark_app_modal(ctx: &egui::Context, layer: Option<egui::LayerId>) {
-    ctx.add_plugin(ModalGate);
-    let modal = AppModal {
-        viewport: ctx.viewport_id(),
-        layer,
-        pass: ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT),
-    };
-    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL, modal));
+fn modals() -> MutexGuard<'static, BTreeMap<ModalId, Place>> {
+    MODALS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Modal {
+    /// Open a dialog: it is on top of the stack from now on.
+    pub(crate) fn open() -> Self {
+        // Named under the lock, so the names are in opening order.
+        let mut modals = modals();
+        let id = ModalId(NEXT_ID.fetch_add(1, Ordering::Relaxed));
+        modals.insert(id, Place::Opening(std::thread::current().id()));
+        Self(id)
+    }
+
+    pub(crate) fn id(&self) -> ModalId {
+        self.0
+    }
+}
+
+impl ModalId {
+    /// Record the pass drawing the dialog.
+    fn show(self, ctx: &egui::Context, layer: Option<egui::LayerId>) {
+        ctx.add_plugin(ModalGate);
+        let shown = Shown {
+            context: context_modals(ctx, |own| own.context),
+            viewport: ctx.viewport_id(),
+            layer,
+            pass: ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT),
+        };
+        if let Some(place) = modals().get_mut(&self) {
+            *place = Place::Shown(shown);
+        }
+    }
+}
+
+impl Drop for Modal {
+    fn drop(&mut self) {
+        modals().remove(&self.0);
+    }
+}
+
+fn context_modals<R>(ctx: &egui::Context, with: impl FnOnce(&mut ContextModals) -> R) -> R {
+    ctx.data_mut(|d| {
+        let own = d.get_temp_mut_or_default::<ContextModals>(egui::Id::NULL);
+        if own.context == 0 {
+            own.context = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        }
+        with(own)
+    })
+}
+
+/// The top of a context's modal stack.
+#[derive(Clone, Copy)]
+enum Top {
+    /// A dialog opened but not drawn yet: no window takes input.
+    Opening,
+    /// The dialog that takes input.
+    Shown(Shown),
+}
+
+/// The newest open dialog that is `ctx`'s: one it drew in this or the last
+/// root pass, or one opening on this thread, for this and the next root pass
+/// at most.
+fn app_modal(ctx: &egui::Context) -> Option<Top> {
+    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    let thread = std::thread::current().id();
+    let open = modals().clone();
+    if open.is_empty() {
+        return None;
+    }
+    context_modals(ctx, |own| {
+        own.opening.retain(|id, _| open.contains_key(id));
+        let mut top = None;
+        for (&id, &place) in &open {
+            match place {
+                Place::Opening(by) if by == thread => {
+                    if pass <= *own.opening.entry(id).or_insert(pass) + 1 {
+                        top = Some(Top::Opening);
+                    }
+                }
+                Place::Shown(shown) if shown.context == own.context && pass <= shown.pass + 1 => {
+                    top = Some(Top::Shown(shown));
+                }
+                Place::Opening(_) | Place::Shown(_) => {}
+            }
+        }
+        top
+    })
 }
 
 /// Qt's application modality between viewports: while a dialog is modal, no
-/// other viewport is handed user input, whoever shows it and however it reads
-/// its input.
+/// viewport but the top one's is handed user input, whoever shows it and however
+/// it reads its input; while the top one is still opening, none is.
 struct ModalGate;
 
 impl egui::Plugin for ModalGate {
@@ -149,9 +265,13 @@ impl egui::Plugin for ModalGate {
 
     fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         let viewport = input.viewport_id;
-        if app_modal(ctx).is_none_or(|m| m.viewport == viewport) {
-            return;
-        }
+        let top = app_modal(ctx);
+        let elsewhere = match top {
+            None => return,
+            Some(Top::Shown(m)) if m.viewport == viewport => return,
+            Some(Top::Shown(_)) => true,
+            Some(Top::Opening) => false,
+        };
         // What ends a press made before the dialog still arrives.
         input.events.retain(|event| !starts_input(event));
         // Once: an event in every pass would repaint for ever.
@@ -159,7 +279,9 @@ impl egui::Plugin for ModalGate {
             .events
             .iter()
             .any(|e| matches!(e, egui::Event::PointerButton { .. }));
-        if released || ctx.input_for(viewport, |i| i.pointer.latest_pos().is_some()) {
+        // The pointer stays over a window whose dialog has yet to be placed.
+        if elsewhere && (released || ctx.input_for(viewport, |i| i.pointer.latest_pos().is_some()))
+        {
             input.events.push(egui::Event::PointerGone);
         }
         input.hovered_files.clear();
@@ -198,9 +320,10 @@ fn starts_input(event: &egui::Event) -> bool {
 
 /// The modal dialog sharing the current viewport with other widgets.
 fn dialog_here(ctx: &egui::Context) -> Option<egui::LayerId> {
-    app_modal(ctx)
-        .filter(|m| m.viewport == ctx.viewport_id())?
-        .layer
+    match app_modal(ctx)? {
+        Top::Shown(m) if m.viewport == ctx.viewport_id() => m.layer,
+        Top::Shown(_) | Top::Opening => None,
+    }
 }
 
 /// Whether a modal dialog keeps input from `ui`. Another viewport is handed
@@ -208,14 +331,18 @@ fn dialog_here(ctx: &egui::Context) -> Option<egui::LayerId> {
 /// whatever reads input without a widget's response or focus has to ask about
 /// here.
 pub(crate) fn blocked_by_modal(ui: &egui::Ui) -> bool {
-    app_modal(ui.ctx())
-        .is_some_and(|m| m.viewport != ui.ctx().viewport_id() || m.layer != Some(ui.layer_id()))
+    app_modal(ui.ctx()).is_some_and(|top| match top {
+        Top::Opening => true,
+        Top::Shown(m) => {
+            m.viewport != ui.ctx().viewport_id() || m.layer.is_some_and(|l| l != ui.layer_id())
+        }
+    })
 }
 
 /// `QDialog::exec` for a dialog drawn as the [`egui::Window`] `window`: to be
 /// called on each pass showing it.
-pub(crate) fn exec_message_box(ctx: &egui::Context, window: &egui::Response) {
-    mark_app_modal(ctx, Some(window.layer_id));
+pub(crate) fn exec_message_box(ctx: &egui::Context, modal: ModalId, window: &egui::Response) {
+    modal.show(ctx, Some(window.layer_id));
     block_under_modal(ctx);
 }
 
@@ -225,7 +352,9 @@ fn block_under_modal(ctx: &egui::Context) {
     let Some(dialog) = dialog_here(ctx) else {
         return;
     };
-    let id = egui::Id::new(("rsplot_modal_shield", ctx.viewport_id()));
+    // A shield of the dialog's own: the one under the top dialog is above every
+    // other dialog and its shield.
+    let id = egui::Id::new(("rsplot_modal_shield", ctx.viewport_id(), dialog.id));
     let shield = egui::LayerId::new(egui::Order::Middle, id);
     // One area a pass, however many windows ask.
     let pass = ctx.cumulative_pass_nr();
@@ -419,7 +548,27 @@ pub(crate) fn placement_beside(
 #[cfg(test)]
 mod tests {
     use super::placement_beside;
+    use crate::widget::print_dialog::escape_rejects;
     use egui::{Rect, pos2, vec2};
+
+    fn escape(pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn press(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
 
     const MARGIN: f32 = 5.0;
     const SIZE: egui::Vec2 = vec2(200.0, 100.0);
@@ -435,13 +584,7 @@ mod tests {
     fn a_modal_window_keeps_raw_input_from_every_other_viewport() {
         let events = Other::default();
         let ctx = native_viewports(events.clone());
-        let escape = |pressed| egui::Event::Key {
-            key: egui::Key::Escape,
-            physical_key: None,
-            pressed,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        };
+        let dialog = super::Modal::open();
         let input = || vec![escape(true), egui::Event::Text("a".into()), escape(false)];
         let pass = |modal: bool| {
             *events.0.borrow_mut() = input();
@@ -468,7 +611,8 @@ mod tests {
                 root = Some(seen(ui.ctx()));
                 if modal {
                     let id = egui::Id::new("dialog");
-                    super::show_modal_detached(ui.ctx(), id, "Dialog", SIZE, None, |_| {});
+                    let modal = dialog.id();
+                    super::show_modal_detached(ui.ctx(), modal, id, "Dialog", SIZE, None, |_| {});
                 }
                 let builder = egui::ViewportBuilder::default().with_title("Other");
                 let id = egui::ViewportId::from_hash_of("other");
@@ -490,7 +634,8 @@ mod tests {
         assert_eq!(pass(false), (all, all, false));
     }
 
-    /// Events for the next frame of the native viewport titled `Other`.
+    /// Events for the next frame of a native viewport; the one titled `Other` is
+    /// also asked to close.
     #[derive(Clone, Default)]
     struct Other(std::rc::Rc<std::cell::RefCell<Vec<egui::Event>>>);
 
@@ -510,7 +655,7 @@ mod tests {
             let input = egui::RawInput {
                 viewport_id: id,
                 viewports: std::iter::once((id, info)).collect(),
-                events: if is_other { other.0.take() } else { Vec::new() },
+                events: other.0.take(),
                 ..Default::default()
             };
             let mut run = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
@@ -526,13 +671,15 @@ mod tests {
         let events = Other::default();
         let ctx = native_viewports(events.clone());
         let mut button = Rect::NOTHING;
+        let dialog = super::Modal::open();
         let mut pass = |modal: bool, input: Vec<egui::Event>| {
             *events.0.borrow_mut() = input;
             let (mut clicked, mut close) = (false, false);
             let mut run = ctx.run_ui(Default::default(), |ui| {
                 if modal {
                     let id = egui::Id::new("dialog");
-                    super::show_modal_detached(ui.ctx(), id, "Dialog", SIZE, None, |_| {});
+                    let modal = dialog.id();
+                    super::show_modal_detached(ui.ctx(), modal, id, "Dialog", SIZE, None, |_| {});
                 }
                 let id = egui::Id::new("other");
                 let signals = super::show_detached(ui.ctx(), id, "Other", SIZE, None, |ui| {
@@ -548,17 +695,244 @@ mod tests {
         for modal in [true, false] {
             // The shield, and its end, take a pass each to show.
             let at = (0..3).map(|_| pass(modal, Vec::new()).2).last().unwrap();
-            let press = |pressed| egui::Event::PointerButton {
-                pos: at,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
             pass(modal, vec![egui::Event::PointerMoved(at)]);
-            pass(modal, vec![press(true)]);
-            let (clicked, close, _) = pass(modal, vec![press(false)]);
+            pass(modal, vec![press(at, true)]);
+            let (clicked, close, _) = pass(modal, vec![press(at, false)]);
             assert_eq!((clicked, close), (!modal, !modal), "modal {modal}");
         }
+    }
+
+    /// What two open dialogs, each asking for Escape and holding a button, saw
+    /// in a pass.
+    #[derive(Clone, Copy, Default, PartialEq, Debug)]
+    struct Seen {
+        escape: [bool; 2],
+        clicked: [bool; 2],
+    }
+
+    /// Qt stacks application modal dialogs: the one opened last takes Escape and
+    /// the clicks, whichever is drawn first, and the one beneath takes neither
+    /// until it is on its own again.
+    #[test]
+    fn only_the_dialog_opened_last_takes_input() {
+        for upper_first in [false, true] {
+            let ctx = egui::Context::default();
+            let mut rects = [Rect::NOTHING; 2];
+            let mut dialogs: [Option<super::Modal>; 2] = [None, None];
+            let mut pass = |open: [bool; 2], events: Vec<egui::Event>| {
+                let mut seen = Seen::default();
+                for (k, dialog) in dialogs.iter_mut().enumerate() {
+                    if open[k] {
+                        dialog.get_or_insert_with(super::Modal::open);
+                    } else {
+                        *dialog = None;
+                    }
+                }
+                let raw = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                ctx.run_ui(raw, |ui| {
+                    let order = if upper_first { [1, 0] } else { [0, 1] };
+                    for k in order.into_iter().filter(|&k| open[k]) {
+                        let window = egui::Window::new(["Lower", "Upper"][k])
+                            .fixed_pos(pos2(20.0 + 200.0 * k as f32, 20.0))
+                            .show(ui.ctx(), |ui| {
+                                seen.escape[k] = escape_rejects(ui);
+                                let button = ui.button("press");
+                                rects[k] = button.rect;
+                                seen.clicked[k] = button.clicked();
+                            })
+                            .expect("an open window");
+                        let modal = dialogs[k].as_ref().expect("an open dialog").id();
+                        super::exec_message_box(ui.ctx(), modal, &window.response);
+                    }
+                })
+                .textures_delta
+                .clear();
+                (seen, rects.map(|r| r.center()))
+            };
+            let settle = |pass: &mut dyn FnMut([bool; 2], Vec<egui::Event>) -> _, open| {
+                (0..3).map(|_| pass(open, Vec::new())).last().unwrap()
+            };
+            settle(&mut pass, [true, false]);
+            let (_, at): (Seen, [egui::Pos2; 2]) = settle(&mut pass, [true, true]);
+            for (open, top) in [([true, true], 1), ([true, false], 0)] {
+                settle(&mut pass, open);
+                let expected = [top == 0, top == 1];
+                let (seen, _) = pass(open, vec![escape(true)]);
+                assert_eq!(seen.escape, expected, "upper first {upper_first}");
+                pass(open, vec![escape(false)]);
+                for k in (0..2).filter(|&k| open[k]) {
+                    pass(open, vec![egui::Event::PointerMoved(at[k])]);
+                    pass(open, vec![press(at[k], true)]);
+                    let (seen, _) = pass(open, vec![press(at[k], false)]);
+                    let mut clicked = [false; 2];
+                    clicked[k] = k == top;
+                    assert_eq!(seen.clicked, clicked, "{k}, upper first {upper_first}");
+                }
+            }
+        }
+    }
+
+    /// The same between two native windows: the modal one takes its own Escape,
+    /// and of two the one opened last does.
+    #[test]
+    fn only_the_native_dialog_opened_last_takes_escape() {
+        let events = Other::default();
+        let ctx = native_viewports(events.clone());
+        let mut dialogs: [Option<super::Modal>; 2] = [None, None];
+        for (open, expected) in [
+            ([false, true], [false, true]),
+            ([true, false], [true, false]),
+            ([true, true], [false, true]),
+            ([true, false], [true, false]),
+        ] {
+            for (k, dialog) in dialogs.iter_mut().enumerate() {
+                if open[k] {
+                    dialog.get_or_insert_with(super::Modal::open);
+                } else {
+                    *dialog = None;
+                }
+            }
+            let pass = |key: bool| {
+                let mut seen = [false; 2];
+                ctx.run_ui(Default::default(), |ui| {
+                    for k in (0..2).filter(|&k| open[k]) {
+                        // Whichever window is asked for Escape is handed it.
+                        events
+                            .0
+                            .replace(key.then(|| escape(true)).into_iter().collect());
+                        let (id, title) = [("lower", "Lower"), ("upper", "Other")][k];
+                        let id = egui::Id::new(id);
+                        let modal = dialogs[k].as_ref().expect("an open dialog").id();
+                        super::show_modal_detached(ui.ctx(), modal, id, title, SIZE, None, |ui| {
+                            seen[k] = escape_rejects(ui);
+                        });
+                    }
+                })
+                .textures_delta
+                .clear();
+                seen
+            };
+            for _ in 0..3 {
+                pass(false);
+            }
+            assert_eq!(pass(true), expected, "{open:?}");
+        }
+    }
+
+    /// One pass drawing `lower`, with a focused text field, and then `upper`:
+    /// whether `lower` saw Escape.
+    fn pass_over(
+        ctx: &egui::Context,
+        text: &mut String,
+        lower: &super::Modal,
+        upper: Option<&super::Modal>,
+        events: Vec<egui::Event>,
+    ) -> bool {
+        let raw = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let mut seen = false;
+        ctx.run_ui(raw, |ui| {
+            let window = egui::Window::new("Lower")
+                .show(ui.ctx(), |ui| {
+                    seen = escape_rejects(ui);
+                    ui.text_edit_singleline(text).request_focus();
+                })
+                .expect("an open window");
+            super::exec_message_box(ui.ctx(), lower.id(), &window.response);
+            if let Some(upper) = upper {
+                let window = egui::Window::new("Upper")
+                    .show(ui.ctx(), |ui| ui.label("upper"))
+                    .expect("an open window");
+                super::exec_message_box(ui.ctx(), upper.id(), &window.response);
+            }
+        })
+        .textures_delta
+        .clear();
+        seen
+    }
+
+    /// A context in which `lower` has been up for some passes.
+    fn settled(text: &mut String, lower: &super::Modal) -> egui::Context {
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            pass_over(&ctx, text, lower, None, Vec::new());
+        }
+        assert!(pass_over(&ctx, text, lower, None, vec![escape(true)]));
+        pass_over(&ctx, text, lower, None, vec![escape(false)]);
+        ctx
+    }
+
+    /// A new dialog has the keys from its opening: the one under it gets none
+    /// in the pass first drawing both, whether it reads raw input or holds the
+    /// keyboard focus.
+    #[test]
+    fn an_opening_dialog_keeps_the_keys_from_the_one_below() {
+        let mut text = String::new();
+        let lower = super::Modal::open();
+        let ctx = settled(&mut text, &lower);
+        let upper = super::Modal::open();
+        let events = vec![egui::Event::Text("a".into()), escape(true)];
+        assert!(!pass_over(&ctx, &mut text, &lower, Some(&upper), events));
+        assert_eq!(text, "");
+    }
+
+    /// A dialog leaves the stack as its handle drops, drawn or not.
+    #[test]
+    fn a_dialog_dropped_without_closing_leaves_the_stack() {
+        for drawn in [false, true] {
+            let mut text = String::new();
+            let lower = super::Modal::open();
+            let ctx = settled(&mut text, &lower);
+            let upper = super::Modal::open();
+            if drawn {
+                for _ in 0..2 {
+                    pass_over(&ctx, &mut text, &lower, Some(&upper), Vec::new());
+                }
+                let key = vec![escape(true)];
+                assert!(!pass_over(&ctx, &mut text, &lower, Some(&upper), key));
+                pass_over(&ctx, &mut text, &lower, Some(&upper), vec![escape(false)]);
+            }
+            drop(upper);
+            let key = vec![escape(true)];
+            assert!(
+                pass_over(&ctx, &mut text, &lower, None, key),
+                "drawn {drawn}"
+            );
+        }
+    }
+
+    /// A dialog opened by a widget that is not on screen holds the others back
+    /// for the pass it could have been drawn in and no longer.
+    #[test]
+    fn a_dialog_that_is_never_drawn_does_not_hold_the_stack() {
+        let mut text = String::new();
+        let lower = super::Modal::open();
+        let ctx = settled(&mut text, &lower);
+        let _hidden = super::Modal::open();
+        let seen: Vec<bool> = (0..4)
+            .map(|_| {
+                let seen = pass_over(&ctx, &mut text, &lower, None, vec![escape(true)]);
+                pass_over(&ctx, &mut text, &lower, None, vec![escape(false)]);
+                seen
+            })
+            .collect();
+        assert_eq!(seen, [false, true, true, true]);
+    }
+
+    /// A dialog drawn in one context is not on another's stack.
+    #[test]
+    fn each_context_stacks_the_dialogs_it_draws() {
+        let (mut text, mut other_text) = (String::new(), String::new());
+        let lower = super::Modal::open();
+        let ctx = settled(&mut text, &lower);
+        let other = super::Modal::open();
+        let _other_ctx = settled(&mut other_text, &other);
+        assert!(pass_over(&ctx, &mut text, &lower, None, vec![escape(true)]));
     }
 
     #[test]

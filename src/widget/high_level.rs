@@ -42,7 +42,7 @@ use crate::render::save::{SaveError, SaveFormat};
 use crate::widget::complex_image_view::{
     ComplexDisplayedData, ComplexImageState, ComplexMode, ComplexRender,
 };
-use crate::widget::detached::DetachedWindow;
+use crate::widget::detached::{DetachedWindow, blocked_by_modal};
 use crate::widget::fusion_slider::FusionSlider;
 use crate::widget::icons;
 use crate::widget::interaction::{
@@ -209,6 +209,30 @@ impl Default for MedianFilterParams {
         }
     }
 }
+
+/// A rejected [`PlotWidget::set_max_rois`] (silx `setMaxRois` raises
+/// `ValueError`, `tools/roi.py:996-1009`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaxRoisError {
+    /// The limit is not strictly positive.
+    NotPositive,
+    /// The plot already holds more ROIs than the limit.
+    TooManyRois { count: usize, max: usize },
+}
+
+impl std::fmt::Display for MaxRoisError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotPositive => f.write_str("Max limit must be strictly positive"),
+            Self::TooManyRois { count, max } => write!(
+                f,
+                "Cannot set max limit {max}: Already too many ROIs ({count})"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for MaxRoisError {}
 
 /// Data validation failures returned by helper APIs that build derived items.
 #[derive(Clone, Debug, PartialEq)]
@@ -1462,7 +1486,10 @@ fn samples_editor(ui: &mut egui::Ui, mut count: usize) -> Option<usize> {
     .inner
 }
 
-/// A silx `QSpinBox` over `value` of the Qt size for its range.
+/// A silx `QSpinBox` over `value` of the Qt size for its range. As
+/// `QSpinBox.setValue` under `blockSignals` (tools/profile/editors.py:100-102),
+/// a `value` outside the range is only shown limited to it: `value` changes
+/// when the user picks another one.
 fn qt_spin_box<T: egui::emath::Numeric>(
     ui: &mut egui::Ui,
     value: &mut T,
@@ -1478,9 +1505,12 @@ fn qt_spin_box<T: egui::emath::Numeric>(
         &range.start().to_f64().to_string(),
         &range.end().to_f64().to_string(),
     );
-    crate::widget::form::spin_box_by_width(
+    let (lo, hi) = (range.start().to_f64(), range.end().to_f64());
+    let shown = T::from_f64(value.to_f64().clamp(lo, hi));
+    let mut edited = shown;
+    let response = crate::widget::form::spin_box_by_width(
         ui,
-        value,
+        &mut edited,
         &crate::widget::form::SpinSpec {
             range,
             decimals: None,
@@ -1491,7 +1521,11 @@ fn qt_spin_box<T: egui::emath::Numeric>(
             down_label: "Decrease value",
         },
         width,
-    )
+    );
+    if edited != shown {
+        *value = edited;
+    }
+    response
 }
 
 /// Lay `add`, `size.y` high, into a toolbar row where a `QBoxLayout` centres
@@ -2769,6 +2803,14 @@ fn retained_curve_xy(data: &RetainedItemData) -> Option<(&[f64], &[f64])> {
         } => Some((centers, counts)),
         RetainedItemData::Scatter { .. } | RetainedItemData::Image { .. } => None,
     }
+}
+
+/// What the fit keeps of the item it was given (silx `FitAction.__legend` and
+/// `__curveParams`, actions/fit.py:364-375): the fit curve is drawn from it
+/// whether or not the item is still on the plot.
+struct FitSource {
+    legend: String,
+    y_axis: YAxis,
 }
 
 /// The label a ROI row carries: its name, or `ROI {index}` when unnamed.
@@ -4273,7 +4315,7 @@ impl PlotWidget {
     /// Entering Zoom mode clears the limits history, mirroring silx:
     /// `_setInteractiveMode` re-instantiates the zoom handler on every
     /// switch, and `Zoom.__init__` runs `getLimitsHistory().clear()`
-    /// (`PlotInteraction.py:365-370`) — so Zoom Back only steps through the
+    /// (`PlotInteraction.py:332`) — so Zoom Back only steps through the
     /// current zoom session, never a stale one.
     pub fn set_interaction_mode(&mut self, mode: PlotInteractionMode) {
         if mode == PlotInteractionMode::Zoom {
@@ -4400,11 +4442,40 @@ impl PlotWidget {
         self.roi_limits
     }
 
-    /// Limit the ROI creation session (silx `setMaxRois` /
-    /// `setValidationMode`): [`Self::show`] leaves the creation mode when the
-    /// limits end the session.
-    pub fn set_roi_limits(&mut self, limits: crate::widget::plot_widget::RoiLimits) {
-        self.roi_limits = limits;
+    /// Set the maximum number of ROIs, `None` for no limit (silx
+    /// `setMaxRois`, `tools/roi.py:996-1009`). A rejected limit changes
+    /// nothing.
+    pub fn set_max_rois(&mut self, max: Option<usize>) -> Result<(), MaxRoisError> {
+        let max = match max {
+            None => None,
+            Some(max) => {
+                let max = std::num::NonZeroUsize::new(max).ok_or(MaxRoisError::NotPositive)?;
+                let count = self.backend.plot().rois.len();
+                if count > max.get() {
+                    return Err(MaxRoisError::TooManyRois {
+                        count,
+                        max: max.get(),
+                    });
+                }
+                Some(max)
+            }
+        };
+        self.roi_limits = self.roi_limits.with_max_rois(max);
+        Ok(())
+    }
+
+    /// Set how the ROI creation session ends (silx `setValidationMode`,
+    /// `tools/roi.py:1050-1068`): in an `Auto` mode a running session already at
+    /// the maximum ends at once.
+    pub fn set_validation_mode(&mut self, mode: crate::widget::plot_widget::RoiValidationMode) {
+        use crate::widget::plot_widget::RoiValidationMode as Mode;
+        self.roi_limits = self.roi_limits.with_validation_mode(mode);
+        if matches!(self.interaction_mode, PlotInteractionMode::RoiCreate(_))
+            && matches!(mode, Mode::Auto | Mode::AutoEnter)
+            && self.roi_limits.is_max(self.backend.plot().rois.len())
+        {
+            self.reset_interactive_mode();
+        }
     }
 
     /// Queued plot events since the last drain.
@@ -6602,22 +6673,25 @@ impl PlotWidget {
 
     /// Move the marker `handle` to data position `(x, y)`, applying the marker's
     /// drag constraint (silx `MarkerBase.setPosition`), and emit
-    /// [`PlotEvent::MarkerMoved`]. Returns `false` if no marker with that handle
-    /// exists (no event is emitted in that case).
+    /// [`PlotEvent::MarkerMoved`] if the position changed. Returns `false` if no
+    /// marker with that handle exists.
     ///
     /// The constraint is applied via [`Marker::set_position`] anchored at the
     /// marker's current position, so a `'horizontal'` / `'vertical'` preset pins
     /// the constrained coordinate exactly as an on-screen drag would. The marker
     /// moves whether or not it is draggable, as in silx.
     pub fn set_marker_position(&mut self, handle: ItemHandle, x: f64, y: f64) -> bool {
+        let before = self.marker_position(handle);
         if !self.edit_marker(handle, |m| m.set_position(x, y)) {
             return false;
         }
-        self.events.push(PlotEvent::MarkerMoved {
-            handle,
-            cursor: None,
-            pixel: None,
-        });
+        if self.marker_position(handle) != before {
+            self.events.push(PlotEvent::MarkerMoved {
+                handle,
+                cursor: None,
+                pixel: None,
+            });
+        }
         true
     }
 
@@ -8028,15 +8102,35 @@ impl PlotWidget {
         fit: &mut crate::widget::fit_widget::FitWidget,
         source: ItemHandle,
     ) -> Option<ItemHandle> {
+        let Some(source) = self.fit_source(source) else {
+            fit.drain_events();
+            return None;
+        };
+        self.apply_fit_overlay(fit, &source)
+    }
+
+    /// The [`FitSource`] of `item`, `None` for an unknown handle.
+    fn fit_source(&self, item: ItemHandle) -> Option<FitSource> {
+        let record = self.item_record(item)?;
+        Some(FitSource {
+            legend: record.legend.clone(),
+            y_axis: match &record.stats {
+                Some(ItemStats::Curve(stats)) => stats.y_axis,
+                _ => YAxis::Left,
+            },
+        })
+    }
+
+    /// [`Self::sync_fit_overlay`] for a source that may have left the plot.
+    fn apply_fit_overlay(
+        &mut self,
+        fit: &mut crate::widget::fit_widget::FitWidget,
+        source: &FitSource,
+    ) -> Option<ItemHandle> {
         use crate::widget::fit_widget::FitWidgetEvent as Event;
         let events = fit.drain_events();
-        let record = self.item_record(source)?;
-        let legend = format!("Fit <{}>", record.legend.clone());
-        // The source's Y axis (silx curveParams["yaxis"], fit.py:369-375).
-        let y_axis = match &record.stats {
-            Some(ItemStats::Curve(stats)) => stats.y_axis,
-            _ => YAxis::Left,
-        };
+        let legend = format!("Fit <{}>", source.legend);
+        let y_axis = source.y_axis;
         let mut overlay = self.curve_by_legend(&legend);
         for event in events {
             match event {
@@ -11791,22 +11885,33 @@ pub struct Plot1D {
     fit: crate::widget::fit_widget::FitWidget,
     /// The curve the fit window fits (silx `FitAction` fitted item).
     fit_item: Option<ItemHandle>,
+    /// The last item given to the fit window.
+    fit_source: Option<FitSource>,
     /// silx `FitAction.isXRangeUpdatedOnZoom` (off by default).
     x_range_updated_on_zoom: bool,
     /// silx `FitAction.isFittedItemUpdatedFromActiveCurve` (off by default).
     fitted_item_updated_from_active_curve: bool,
+    /// `None` until the fit follows the plot.
+    fit_follow: Option<FitFollow>,
     /// The item picker silx `FitAction._initFit` shows when no curve is
     /// unambiguous, with the plot item behind each of its rows.
     fit_picker: Option<(
         crate::widget::items_selection_dialog::ItemsSelectionDialog,
         Vec<ItemHandle>,
     )>,
-    fit_picker_window: DetachedWindow,
     legends_window: DetachedWindow,
     stats_window: DetachedWindow,
     curves_roi_window: DetachedWindow,
     /// The X/Y readout below the plot (silx `Plot1D` `position=True`).
     position: PositionBar,
+}
+
+/// What silx `_FitItemSelector` last saw while the fit follows the plot.
+struct FitFollow {
+    items: Vec<ItemHandle>,
+    active: Option<ItemHandle>,
+    /// The fitted item's data revision.
+    revision: Option<u64>,
 }
 
 /// Show a tool window that reopens with the geometry it was left with.
@@ -11861,10 +11966,11 @@ impl Plot1D {
             stats: crate::widget::stats_widget::StatsWidget::new(),
             fit: crate::widget::fit_widget::FitWidget::new(render_state, id | FIT_PLOT_ID_BIT),
             fit_item: None,
+            fit_source: None,
             x_range_updated_on_zoom: false,
             fitted_item_updated_from_active_curve: false,
+            fit_follow: None,
             fit_picker: None,
-            fit_picker_window: window("fit_picker_window", 320.0, 260.0),
             legends_window: window("legends_window", 220.0, 200.0),
             stats_window: window("stats_window", 560.0, 220.0),
             curves_roi_window: window("curves_roi_window", 560.0, 200.0),
@@ -11907,13 +12013,13 @@ impl Plot1D {
         self.x_range_updated_on_zoom = enabled;
     }
 
-    /// Whether the fitted curve follows the plot's active curve (silx
-    /// `isFittedItemUpdatedFromActiveCurve`).
+    /// Whether the fitted item follows the plot's active or only curve or
+    /// histogram, and its data (silx `isFittedItemUpdatedFromActiveCurve`).
     pub fn is_fitted_item_updated_from_active_curve(&self) -> bool {
         self.fitted_item_updated_from_active_curve
     }
 
-    /// Set whether the fitted curve follows the plot's active curve (silx
+    /// Set whether the fitted item follows the plot (silx
     /// `setFittedItemUpdatedFromActiveCurve`).
     pub fn set_fitted_item_updated_from_active_curve(&mut self, enabled: bool) {
         self.fitted_item_updated_from_active_curve = enabled;
@@ -11924,15 +12030,21 @@ impl Plot1D {
         self.fit.is_open()
     }
 
-    /// Show or hide the fit window; showing it targets the active curve.
+    /// Show or hide the fit window; showing it targets the active or only
+    /// curve or histogram, asking which when the fit does not follow the plot.
     pub fn set_fit_open(&mut self, open: bool) {
         if open && !self.fit.is_open() {
-            self.fit_item = self.initial_fit_item();
-            match self.fit_item {
-                Some(item) => {
-                    self.inner.set_fit_target(&mut self.fit, item);
-                }
+            self.fit_follow = None;
+        }
+        if open && !self.fit.is_open() && self.fitted_item_updated_from_active_curve {
+            // silx `FitAction._connectPlot` (actions/fit.py:154-171).
+            self.fit.set_fit_range(Some(self.inner.x_limits()));
+            self.follow_fit_item();
+        } else if open && !self.fit.is_open() {
+            match self.initial_fit_item() {
+                Some(item) => self.target_fit_item(item),
                 None => {
+                    self.fit_item = None;
                     self.open_fit_picker();
                     return;
                 }
@@ -11945,10 +12057,8 @@ impl Plot1D {
     /// silx `FitAction.__updateFitWidget`: the window title names the fitted
     /// item and the X range it is fitted on.
     fn refresh_fit_title(&mut self) {
-        let title = match (
-            self.fit_item.and_then(|h| self.inner.item_legend(h)),
-            self.fit.fit_range(),
-        ) {
+        let source = self.fit_item.and(self.fit_source.as_ref());
+        let title = match (source.map(|s| &s.legend), self.fit.fit_range()) {
             (Some(legend), Some((xmin, xmax))) => {
                 format!("Fitting {legend} on x range {xmin:.6}-{xmax:.6}")
             }
@@ -12015,9 +12125,7 @@ impl Plot1D {
             .filter_map(|(i, item)| item.selected.then_some(i))
             .collect();
         if let [index] = selected.as_slice() {
-            let item = handles[*index];
-            self.fit_item = Some(item);
-            self.inner.set_fit_target(&mut self.fit, item);
+            self.target_fit_item(handles[*index]);
             self.refresh_fit_title();
             self.fit.set_open(true);
         }
@@ -12501,13 +12609,17 @@ impl Plot1D {
     }
 
     fn show_fit_picker(&mut self, ctx: &egui::Context) {
-        let (mut ok, mut cancel, mut open) = (false, false, true);
+        let id = egui::Id::new(self.inner.plot().id).with("fit_picker_window");
+        let (mut ok, mut cancel) = (false, false);
         let picker = &mut self.fit_picker;
-        show_tool_window(
-            &mut self.fit_picker_window,
+        // silx `FitAction._initFit` makes a new dialog each time
+        // (actions/fit.py:237), so no geometry is kept.
+        let signals = crate::widget::detached::show_detached(
             ctx,
+            id,
             "Select item to be fitted",
-            &mut open,
+            egui::vec2(320.0, 260.0),
+            None,
             |ui| {
                 if let Some((dialog, _)) = picker {
                     dialog.ui(ui);
@@ -12520,7 +12632,7 @@ impl Plot1D {
         );
         if ok {
             self.accept_fit_picker();
-        } else if cancel || !open {
+        } else if cancel || signals.close_requested {
             self.cancel_fit_picker();
         }
     }
@@ -12528,32 +12640,72 @@ impl Plot1D {
     /// silx `FitAction.handle_signal`: the fit window's events act on the
     /// `Fit <legend>` curve of the item fitted when they were emitted.
     fn apply_fit_events(&mut self) {
-        if let Some(item) = self.fit_item {
-            self.inner.sync_fit_overlay(&mut self.fit, item);
+        if let Some(source) = &self.fit_source {
+            self.inner.apply_fit_overlay(&mut self.fit, source);
         }
     }
 
-    /// Keep the open fit on the active
-    /// curve and the visible X window when the silx `FitAction` options
-    /// `setFittedItemUpdatedFromActiveCurve` / `setXRangeUpdatedOnZoom` are on.
-    fn sync_fit(&mut self) {
-        let active = self.inner.active_curve().filter(|h| {
-            !self
-                .inner
-                .item_legend(*h)
-                .is_some_and(|legend| legend.starts_with("Fit <"))
-        });
-        if self.fitted_item_updated_from_active_curve
-            && let Some(active) = active
-            && self.fit_item != Some(active)
+    /// silx `_FitItemSelector` (actions/fit.py:77-151): the item is chosen
+    /// again only when items are added or removed or the active curve changes,
+    /// and fed again when its data changes.
+    fn follow_fit_item(&mut self) {
+        let items = self.inner.handles_by_predicate(|_| true);
+        let active = self.inner.active_curve();
+        let chosen = match &self.fit_follow {
+            Some(seen) if seen.items == items && seen.active == active => self.fit_item,
+            _ => self.initial_fit_item(),
+        };
+        let revision = chosen.and_then(|h| self.inner.item_data_revision(h));
+        if self
+            .fit_follow
+            .as_ref()
+            .is_none_or(|seen| chosen != self.fit_item || seen.revision != revision)
         {
-            let range = self.fit.fit_range();
-            self.fit_item = Some(active);
-            self.inner.set_fit_target(&mut self.fit, active);
-            if !self.x_range_updated_on_zoom {
-                self.fit.set_fit_range(range);
+            self.feed_fit_item(chosen);
+        }
+        self.fit_follow = Some(FitFollow {
+            items,
+            active,
+            revision,
+        });
+    }
+
+    /// Give `item` to the fit window, on the visible X range.
+    fn target_fit_item(&mut self, item: ItemHandle) {
+        self.fit_item = Some(item);
+        self.fit_source = self.inner.fit_source(item);
+        self.inner.set_fit_target(&mut self.fit, item);
+    }
+
+    /// silx `FitAction._setFittedItem`: new data on the same fit range; no
+    /// item leaves nothing to estimate or fit.
+    fn feed_fit_item(&mut self, item: Option<ItemHandle>) {
+        let range = self.fit.fit_range();
+        match item {
+            Some(item) => {
+                self.target_fit_item(item);
+                if range.is_some() {
+                    self.fit.set_fit_range(range);
+                }
             }
-        } else if self.fit_item.is_some() && self.x_range_updated_on_zoom {
+            None => {
+                self.fit_item = None;
+                self.fit.set_data(&[], &[]);
+            }
+        }
+    }
+
+    /// Keep the open fit on the plot's item and visible X window when the silx
+    /// `FitAction` options `setFittedItemUpdatedFromActiveCurve` /
+    /// `setXRangeUpdatedOnZoom` are on.
+    fn sync_fit(&mut self) {
+        if self.fitted_item_updated_from_active_curve {
+            self.follow_fit_item();
+        } else if self.fit_follow.take().is_some() {
+            // silx drops the item when the following stops (fit.py:392-401).
+            self.feed_fit_item(None);
+        }
+        if self.x_range_updated_on_zoom {
             let limits = self.inner.x_limits();
             if self.fit.fit_range() != Some(limits) {
                 self.fit.set_fit_range(Some(limits));
@@ -13236,9 +13388,17 @@ impl ProfileHost {
     }
 
     /// Apply this frame's step of a handle drag, and give `plot` the handles the
-    /// next frame can grab: none unless the ROIs are `editable`, that is drawn
-    /// with no draw mode armed (a silx draw mode has no item interaction).
-    fn edit(&mut self, plot: &mut PlotWidget, response: &PlotResponse, editable: bool) {
+    /// next frame can grab: none without a profiled item (`has_item`), nor
+    /// while `armed` is a draw mode, which in silx has no item interaction. A
+    /// point ROI is placed in the select mode, which keeps it
+    /// (tools/roi.py:871-872).
+    fn edit(
+        &mut self,
+        plot: &mut PlotWidget,
+        response: &PlotResponse,
+        armed: Option<DrawMode>,
+        has_item: bool,
+    ) {
         let gesture = pointer_gesture(&response.response, response.transform.area);
         if gesture.drag_started_by(MouseButton::Left).is_some() {
             self.handle_drag = None;
@@ -13263,6 +13423,7 @@ impl ProfileHost {
                 self.manager.set_current_roi(Some(id));
             }
         }
+        let editable = has_item && armed.is_none_or(|shape| shape == DrawMode::Point);
         if editable && self.has_profile() {
             plot.profile_handles = Some(ProfileHandles::of(&self.manager, response.transform));
             self.owns_handles = true;
@@ -14259,8 +14420,12 @@ impl Plot2D {
             .host
             .apply_item_changes(&changes, watched.and_then(|h| self.inner.image_colormap(h)));
         let active = self.inner.active_image_handle();
-        let editable = self.profile.mode == ProfileMode::None && image.is_some();
-        self.profile.host.edit(&mut self.inner, response, editable);
+        self.profile.host.edit(
+            &mut self.inner,
+            response,
+            profile_draw_shape(self.profile.mode),
+            image.is_some(),
+        );
         let finished = self.profile.show(
             ui,
             response,
@@ -14722,28 +14887,34 @@ impl Plot2D {
         let size_id = egui::Id::new(plot_id).with("symbol_tool_size");
         let mut size = symbol_tool_size(ui.data(|d| d.get_temp::<f32>(size_id)));
 
-        ui.menu_button("Symbol", |ui| {
-            // silx `_addSizeSliderToMenu`: a bare `QSlider` over 1..20.
-            let mut step = size.round() as i32;
-            if ui
-                .add(
-                    FusionSlider::new(&mut step, 1..=20)
-                        .name("Symbol size")
-                        .length(ui.available_width().max(84.0)),
-                )
-                .changed()
-            {
-                size = step as f32;
-                self.set_all_symbol_sizes(size);
-            }
-            ui.separator();
-            for symbol in Symbol::MENU {
-                if ui.button(Symbol::menu_name(symbol)).clicked() {
-                    self.set_all_symbols(symbol);
-                    ui.close();
+        // A `QMenu` closes on a triggered action, not on a click in its slider
+        // widget action.
+        let menu = egui::containers::menu::MenuConfig::new()
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        egui::containers::menu::MenuButton::new("Symbol")
+            .config(menu)
+            .ui(ui, |ui| {
+                // silx `_addSizeSliderToMenu`: a bare `QSlider` over 1..20.
+                let mut step = size.round() as i32;
+                if ui
+                    .add(
+                        FusionSlider::new(&mut step, 1..=20)
+                            .name("Symbol size")
+                            .length(ui.available_width().max(84.0)),
+                    )
+                    .changed()
+                {
+                    size = step as f32;
+                    self.set_all_symbol_sizes(size);
                 }
-            }
-        });
+                ui.separator();
+                for symbol in Symbol::MENU {
+                    if ui.button(Symbol::menu_name(symbol)).clicked() {
+                        self.set_all_symbols(symbol);
+                        ui.close();
+                    }
+                }
+            });
 
         ui.data_mut(|d| d.insert_temp(size_id, size));
     }
@@ -15501,7 +15672,7 @@ impl CompareImages {
         let mut mode = self.mode;
         let mut alignment = self.alignment;
         let mut keypoints = self.keypoints_visible;
-        if !ui.ctx().egui_wants_keyboard_input() {
+        if !blocked_by_modal(ui) && !ui.ctx().egui_wants_keyboard_input() {
             for &m in &self.visible_modes {
                 if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, m.shortcut())) {
                     mode = m;
@@ -16932,8 +17103,8 @@ fn draw_profile_line(
         let shape = shape
             .with_color(color)
             .with_line_width(width)
-            .with_line_style(line_style.clone());
-        // `Shape` is an overlay item by default.
+            .with_line_style(line_style.clone())
+            .with_overlay(true);
         crate::widget::chrome::draw_shapes_from(painter, frame, t, &[shape], true);
     };
     match *roi {
@@ -17103,6 +17274,7 @@ fn scatter_slice_area_shapes(
                 .with_color(color)
                 .with_fill(true)
                 .with_line_style(LineStyle::Dashed)
+                .with_overlay(true)
             })
         })
         .collect()
@@ -17138,6 +17310,7 @@ fn profile_area_shapes(
             .with_color(color)
             .with_fill(true)
             .with_line_style(LineStyle::Dashed)
+            .with_overlay(true)
         })
         .collect()
 }
@@ -17224,9 +17397,9 @@ fn draw_profile_roi_marks(
         }],
         other => other.handles(),
     };
-    let overrides: &[(usize, crate::widget::chrome::HandleSymbol)] =
+    let overrides: &[(usize, Symbol)] =
         if style.mode == ProfileMode::DirectedLine && matches!(roi, Roi::Line { .. }) {
-            &[(0, crate::widget::chrome::HandleSymbol::Circle)]
+            &[(0, Symbol::Circle)]
         } else {
             &[]
         };
@@ -19429,8 +19602,11 @@ impl ScatterView {
         } else {
             self.profile.cancel_draw();
         }
-        let editable = !self.profile_mode && self.points.is_some();
-        self.profile.edit(&mut self.inner, plot_response, editable);
+        let armed = self
+            .profile_mode
+            .then(|| self.profile_scatter_mode.draw_shape());
+        self.profile
+            .edit(&mut self.inner, plot_response, armed, self.points.is_some());
         if self.points.is_some() {
             self.profile
                 .draw_rois(ui, plot_response, OverlayImage::PLAIN);
@@ -21262,8 +21438,12 @@ impl StackView {
         } else {
             self.profile.cancel_draw();
         }
-        let editable = self.profile_mode == ProfileMode::None && !self.frames.is_empty();
-        self.profile.edit(&mut self.inner, plot_response, editable);
+        self.profile.edit(
+            &mut self.inner,
+            plot_response,
+            profile_draw_shape(self.profile_mode),
+            !self.frames.is_empty(),
+        );
         if !self.frames.is_empty() {
             let (origin, scale) = calibrated_image_geometry(self.perspective, &self.calibrations);
             self.profile.draw_rois(

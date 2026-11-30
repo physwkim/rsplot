@@ -20,6 +20,11 @@
 use std::sync::Arc;
 
 use crate::core::stats::{ComCoord, StatScope, Stats};
+use crate::widget::form::{LineEditSpec, body_line_edit_height};
+use crate::widget::icons::{
+    ButtonText, icon_button_sized, icon_push_button, qt_label, read_only_line_edit,
+    toolbar_line_separator,
+};
 
 /// One tracked input row for the table.
 ///
@@ -304,12 +309,28 @@ impl StatsWidget {
     /// Tell the table which items (by legend) are the plot's active ones: one
     /// per kind (silx `getSelectedItems`, StatsWidget.py:185-193).
     pub fn set_active_items(&mut self, legends: &[&str]) {
-        if self.active != legends {
-            self.active = legends.iter().map(|l| (*l).to_owned()).collect();
-            // Only the active-only table follows the current item
-            // (`_updateCurrentItem`); the all-items one just moves its selection.
-            self.needs_update |= self.display_only_active;
+        if self.active == legends {
+            return;
         }
+        // Only the active-only table follows the current item with its rows
+        // (`_updateCurrentItem`); the all-items one moves its selection to it
+        // (`_plotCurrentChanged`, StatsWidget.py:702-712).
+        if self.display_only_active {
+            self.needs_update = true;
+        } else {
+            let became = legends
+                .iter()
+                .rfind(|l| !self.active.iter().any(|old| old == **l));
+            let left = self
+                .active
+                .iter()
+                .any(|old| !legends.contains(&old.as_str()));
+            if became.is_some() || left {
+                self.set_selected(became.copied());
+                self.selection_changed = false;
+            }
+        }
+        self.active = legends.iter().map(|l| (*l).to_owned()).collect();
     }
 
     /// The legend of the selected row.
@@ -569,6 +590,74 @@ impl StatsWidget {
         ui.scope(|ui| self.content(ui, inputs, hidden, viewport));
     }
 
+    /// silx `_OptionsWidget` (StatsWidget.py:1069-1135): two exclusive pairs of
+    /// 16px actions, the update action only in manual mode.
+    fn options_toolbar(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::NONE.inner_margin(4).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 1.0;
+                let button = |ui: &mut egui::Ui, icon, checked, name, tooltip| {
+                    let text = ButtonText {
+                        name,
+                        tooltip: Some(tooltip),
+                    };
+                    icon_button_sized(ui, icon, 16.0, checked, true, text).clicked()
+                };
+                if button(
+                    ui,
+                    "stats-whole-items",
+                    !self.display_only_active,
+                    "All items",
+                    "Display stats for all available items.",
+                ) {
+                    self.set_display_only_active_item(false);
+                }
+                if button(
+                    ui,
+                    "stats-active-items",
+                    self.display_only_active,
+                    "Active items only",
+                    "Display stats for active items only.",
+                ) {
+                    self.set_display_only_active_item(true);
+                }
+                toolbar_line_separator(ui, 16.0);
+                if button(
+                    ui,
+                    "stats-visible-data",
+                    self.on_visible_data,
+                    "Use the visible data range",
+                    "Use the visible data range.\nIf activated the data is filtered to only \
+                     use visible data of the plot. The filtering is a data sub-sampling. \
+                     No interpolation is made to fit data to boundaries.",
+                ) {
+                    self.set_on_visible_data(true);
+                }
+                if button(
+                    ui,
+                    "stats-whole-data",
+                    !self.on_visible_data,
+                    "Use the full data range",
+                    "Use the full data range.",
+                ) {
+                    self.set_on_visible_data(false);
+                }
+                if self.update_mode == UpdateMode::Manual {
+                    toolbar_line_separator(ui, 16.0);
+                    if button(
+                        ui,
+                        "view-refresh",
+                        false,
+                        "update statistics",
+                        "update statistics",
+                    ) {
+                        self.request_update();
+                    }
+                }
+            });
+        });
+    }
+
     fn content(
         &mut self,
         ui: &mut egui::Ui,
@@ -577,48 +666,7 @@ impl StatsWidget {
         viewport: Option<((f64, f64), (f64, f64))>,
     ) {
         crate::widget::palette::qwidget_defaults(ui);
-        ui.horizontal(|ui| {
-            // silx `_OptionsWidget`: two exclusive pairs of choices, the
-            // update action only in manual mode.
-            let all = ui
-                .selectable_label(!self.display_only_active, "All items")
-                .on_hover_text("Display stats for all available items.");
-            let active = ui
-                .selectable_label(self.display_only_active, "Active items only")
-                .on_hover_text("Display stats for active items only.");
-            if all.clicked() {
-                self.set_display_only_active_item(false);
-            }
-            if active.clicked() {
-                self.set_display_only_active_item(true);
-            }
-            ui.separator();
-            let full = ui
-                .selectable_label(!self.on_visible_data, "Use the full data range")
-                .on_hover_text("Use the full data range.");
-            let visible = ui
-                .selectable_label(self.on_visible_data, "Use the visible data range")
-                .on_hover_text(
-                    "Use the visible data range.\nIf activated the data is filtered to only \
-                     use visible data of the plot. The filtering is a data sub-sampling. \
-                     No interpolation is made to fit data to boundaries.",
-                );
-            if full.clicked() {
-                self.set_on_visible_data(false);
-            }
-            if visible.clicked() {
-                self.set_on_visible_data(true);
-            }
-            ui.separator();
-            if self.update_mode == UpdateMode::Manual
-                && ui
-                    .button("update statistics")
-                    .on_hover_text("update statistics")
-                    .clicked()
-            {
-                self.request_update();
-            }
-        });
+        self.options_toolbar(ui);
 
         self.recompute(inputs, hidden, viewport);
 
@@ -732,8 +780,9 @@ impl LineStats {
         }
     }
 
-    /// silx `UpdateModeWidget`: optional auto / manual radio buttons and the
-    /// refresh button, which acts only in manual mode.
+    /// silx `UpdateModeWidget` (StatsWidget.py:986-1008): optional auto /
+    /// manual radio buttons and the refresh button, which acts only in manual
+    /// mode. Laid out from the right of a right-to-left `ui`.
     fn control_ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -744,21 +793,24 @@ impl LineStats {
         if !self.control_visible {
             return;
         }
-        ui.horizontal(|ui| {
-            if self.radio_visible {
-                let mode = self.table.update_mode();
-                if ui.radio(mode == UpdateMode::Auto, "auto").clicked() {
-                    self.table.set_update_mode(UpdateMode::Auto);
+        egui::Frame::NONE.inner_margin(9).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if icon_push_button(ui, "view-refresh", "update statistics").clicked()
+                    && self.table.update_mode() == UpdateMode::Manual
+                {
+                    self.update_all(inputs, active, vp);
                 }
-                if ui.radio(mode == UpdateMode::Manual, "manual").clicked() {
-                    self.table.set_update_mode(UpdateMode::Manual);
+                if self.radio_visible {
+                    let mode = self.table.update_mode();
+                    if ui.radio(mode == UpdateMode::Manual, "manual").clicked() {
+                        self.table.set_update_mode(UpdateMode::Manual);
+                    }
+                    if ui.radio(mode == UpdateMode::Auto, "auto").clicked() {
+                        self.table.set_update_mode(UpdateMode::Auto);
+                    }
                 }
-            }
-            if ui.button("↻").on_hover_text("update statistics").clicked()
-                && self.table.update_mode() == UpdateMode::Manual
-            {
-                self.update_all(inputs, active, vp);
-            }
+            });
         });
     }
 
@@ -799,6 +851,24 @@ impl LineStats {
 }
 
 type Viewport = Option<((f64, f64), (f64, f64))>;
+
+/// silx `_addItemForStatistic`'s layout margins and, in the grid, its spacing.
+const STAT_MARGIN: i8 = 2;
+
+/// The width of a statistic's `QLabel`.
+fn stat_label_width(ui: &egui::Ui, label: &str) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, label)
+}
+
+/// A statistic's `QLabel` in a cell `width` x `height`, centred vertically.
+fn stat_label(ui: &mut egui::Ui, label: &str, width: f32, height: f32) {
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(egui::vec2(width, height), layout, |ui| {
+        ui.set_min_width(width);
+        qt_label(ui, label);
+    });
+}
 
 fn stat_labels() -> Vec<String> {
     STAT_COLUMNS.iter().map(|n| format!("{n}:")).collect()
@@ -924,14 +994,46 @@ impl BasicGridStatsWidget {
     ) {
         crate::widget::palette::qwidget_defaults(ui);
         self.core.observe(inputs, active, viewport);
-        self.core.control_ui(ui, inputs, active, viewport);
-        egui::Grid::new("basic_grid_stats").show(ui, |ui| {
-            for (i, label) in self.labels().iter().enumerate() {
-                ui.label(label);
-                ui.add(egui::Label::new(&self.core.values[i]).selectable(true));
-                if (i + 1) % self.stats_per_line == 0 {
-                    ui.end_row();
-                }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            self.core.control_ui(ui, inputs, active, viewport);
+        });
+        self.grid(ui);
+    }
+}
+
+impl BasicGridStatsWidget {
+    /// silx `_BasicGridStatsWidget`'s `QGridLayout`: each label column as wide
+    /// as its widest label, the field columns sharing the rest.
+    fn grid(&self, ui: &mut egui::Ui) {
+        let labels = self.labels();
+        let columns = self.stats_per_line.min(labels.len());
+        let label_widths: Vec<f32> = (0..columns)
+            .map(|column| {
+                labels
+                    .iter()
+                    .skip(column)
+                    .step_by(self.stats_per_line)
+                    .map(|label| stat_label_width(ui, label))
+                    .fold(0.0, f32::max)
+            })
+            .collect();
+        let height = body_line_edit_height(ui);
+        let margin = f32::from(STAT_MARGIN);
+        egui::Frame::NONE.inner_margin(STAT_MARGIN).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::splat(margin);
+            let gaps = margin * (2 * columns - 1) as f32;
+            let fields = ui.available_width() - gaps - label_widths.iter().sum::<f32>();
+            let fields = fields.max(0.0).floor() as usize;
+            let rows = labels.chunks(self.stats_per_line);
+            for (row, values) in rows.zip(self.core.values.chunks(self.stats_per_line)) {
+                ui.horizontal(|ui| {
+                    for (column, (label, value)) in row.iter().zip(values).enumerate() {
+                        stat_label(ui, label, label_widths[column], height);
+                        // The first columns take the pixels left over.
+                        let width = fields / columns + usize::from(column < fields % columns);
+                        read_only_line_edit(ui, value, width as f32);
+                    }
+                });
             }
         });
     }
@@ -1039,12 +1141,10 @@ impl BasicLineStatsWidget {
     ) {
         crate::widget::palette::qwidget_defaults(ui);
         self.core.observe(inputs, active, viewport);
-        ui.horizontal_wrapped(|ui| {
-            for (label, value) in self.labels().iter().zip(&self.core.values) {
-                ui.label(label);
-                ui.add(egui::Label::new(value).selectable(true));
-            }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
             self.core.control_ui(ui, inputs, active, viewport);
+            let line = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true);
+            ui.with_layout(line, |ui| self.line(ui));
         });
     }
 }
@@ -1283,6 +1383,30 @@ fn trim_exponential(s: &str) -> String {
         None => ('+', exp.strip_prefix('+').unwrap_or(exp)),
     };
     format!("{mantissa}e{sign}{digits:0>2}")
+}
+
+impl BasicLineStatsWidget {
+    /// silx `_BasicLineStatsWidget`'s `FlowLayout`: a label against its field
+    /// at the size hint, the pairs 6 px apart (`layoutSpacing` of Fusion).
+    fn line(&self, ui: &mut egui::Ui) {
+        let spec = LineEditSpec::FLOAT_EDIT.at_size_hint(ui);
+        let size = spec.size.unwrap_or_default();
+        egui::Frame::NONE.inner_margin(STAT_MARGIN).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::splat(6.0);
+                for (label, value) in self.labels().iter().zip(&self.core.values) {
+                    let width = stat_label_width(ui, label);
+                    let pair = egui::vec2(width + size.x, size.y);
+                    let layout = egui::Layout::left_to_right(egui::Align::Center);
+                    ui.allocate_ui_with_layout(pair, layout, |ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        stat_label(ui, label, width, size.y);
+                        read_only_line_edit(ui, value, size.x);
+                    });
+                }
+            });
+        });
+    }
 }
 
 #[cfg(test)]
@@ -1894,6 +2018,27 @@ mod table_tests {
         assert_eq!(w.take_selection_change(), None, "already selected");
     }
 
+    /// silx `_plotCurrentChanged` (StatsWidget.py:702-712): in the all-items
+    /// table the item the plot makes current takes the selection, and no
+    /// current item clears it.
+    #[test]
+    fn the_selection_follows_the_plots_active_item() {
+        let mut w = StatsWidget::new();
+        w.set_active_items(&["c"]);
+        assert_eq!(w.selected(), Some("c"));
+        w.set_active_items(&["c", "i"]);
+        assert_eq!(w.selected(), Some("i"));
+        w.select_row("c");
+        w.set_active_items(&["c", "i"]);
+        assert_eq!(w.selected(), Some("c"), "nothing changed in the plot");
+        w.set_active_items(&["i"]);
+        assert_eq!(w.selected(), None);
+        assert_eq!(w.take_selection_change(), None, "the plot moved on");
+        w.set_display_only_active_item(true);
+        w.set_active_items(&["c"]);
+        assert_eq!(w.selected(), None);
+    }
+
     #[test]
     fn headers_are_python_capitalized_stat_names() {
         // StatsTable.setStats: `QTableWidgetItem(stat.name.capitalize())`
@@ -2136,6 +2281,127 @@ mod table_tests {
         let vp = Some(((100.0, 101.0), (100.0, 101.0)));
         w.update(&items, &["c"], vp);
         assert_ne!(w.values(), before, "refreshed without a request");
+    }
+
+    /// silx's `_OptionsWidget` is a toolbar of 16 px icon buttons, the visible
+    /// range before the full one, with a 6 px separator between the two pairs
+    /// (StatsWidget.py:1069-1135).
+    #[test]
+    fn the_options_are_silxs_toolbar() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 300.0))
+            .build_ui_state(
+                |ui, widget: &mut StatsWidget| widget.ui(ui, &[], &[], None),
+                StatsWidget::new(),
+            );
+        h.run();
+        let rects = [
+            "All items",
+            "Active items only",
+            "Use the visible data range",
+            "Use the full data range",
+        ]
+        .map(|name| h.get_by_label(name).rect());
+        for rect in rects {
+            assert_eq!(rect.size(), egui::vec2(24.0, 23.0));
+        }
+        let gaps = [1, 2, 3].map(|i| rects[i].left() - rects[i - 1].right());
+        assert_eq!(gaps, [1.0, 8.0, 1.0]);
+    }
+
+    /// silx `UpdateModeWidget` (StatsWidget.py:986-1008): an icon-only
+    /// `QPushButton` at the right, inside the layout's 9px margin.
+    #[test]
+    fn the_refresh_button_is_an_icon_push_button_at_the_right() {
+        use egui_kittest::kittest::Queryable;
+        for grid in [true, false] {
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(900.0, 200.0))
+                .build_ui_state(
+                    move |ui, state: &mut (BasicGridStatsWidget, BasicLineStatsWidget, f32)| {
+                        state.2 = ui.max_rect().right();
+                        if grid {
+                            state.0.ui(ui, &[], &[], None);
+                        } else {
+                            state.1.ui(ui, &[], &[], None);
+                        }
+                    },
+                    (
+                        BasicGridStatsWidget::new("curve"),
+                        BasicLineStatsWidget::new("curve"),
+                        0.0,
+                    ),
+                );
+            h.run();
+            let rect = h.get_by_label("update statistics").rect();
+            assert_eq!(rect.size(), egui::vec2(34.0, 24.0), "grid {grid}");
+            assert_eq!(h.state().2 - rect.right(), 9.0, "grid {grid}");
+        }
+    }
+
+    /// silx `_addItemForStatistic` (StatsWidget.py:1380-1382): a `QLabel` and
+    /// a read-only `QLineEdit` per statistic, 2 px margins and spacing in the
+    /// grid with the fields sharing the width, size hints in the flow line.
+    #[test]
+    fn the_values_are_read_only_line_edits() {
+        use egui_kittest::kittest::Queryable;
+        #[derive(Default)]
+        struct Seen {
+            right: f32,
+            hint: egui::Vec2,
+        }
+        for grid in [true, false] {
+            let mut widgets = (
+                BasicGridStatsWidget::new("curve"),
+                BasicLineStatsWidget::new("curve"),
+            );
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(900.0, 300.0))
+                .build_ui_state(
+                    move |ui, seen: &mut Seen| {
+                        seen.right = ui.max_rect().right();
+                        let spec = crate::widget::form::LineEditSpec::FLOAT_EDIT;
+                        seen.hint = spec.at_size_hint(ui).size.expect("sized");
+                        if grid {
+                            widgets.0.ui(ui, &[], &[], None);
+                        } else {
+                            widgets.1.ui(ui, &[], &[], None);
+                        }
+                    },
+                    Seen::default(),
+                );
+            h.run();
+            let (right, hint) = (h.state().right, h.state().hint);
+            let fields: Vec<egui::Rect> = h
+                .get_all_by_role(egui::accesskit::Role::TextInput)
+                .map(|n| n.rect())
+                .collect();
+            assert_eq!(fields.len(), STAT_COLUMNS.len(), "grid {grid}");
+            let min = h.get_by_label("min:").rect();
+            if grid {
+                // The first column is as wide as "COM:", under "min:".
+                let com = h.get_by_label("COM:").rect();
+                assert_eq!(fields[0].left() - com.left(), com.width() + 2.0);
+                assert_eq!(com.left(), min.left());
+                assert_eq!(fields[4].left(), fields[0].left());
+                assert_eq!(fields[4].top() - fields[0].top(), hint.y + 2.0);
+                assert_eq!(right - fields[3].right(), 2.0);
+                for field in &fields {
+                    assert!(
+                        (field.width() - fields[0].width()).abs() <= 1.0,
+                        "{field:?}"
+                    );
+                }
+            } else {
+                assert_eq!(fields[0].left(), min.right());
+                for field in &fields {
+                    assert_eq!(field.width(), hint.x);
+                }
+                let next = h.get_by_label("coords min:").rect();
+                assert_eq!(next.left() - fields[0].right(), 6.0);
+            }
+        }
     }
 
     /// silx names a statistic in a `QLabel` and shows it in a read-only

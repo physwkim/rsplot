@@ -10,15 +10,15 @@
 //! [`PrintPreview::add_plot_image`] (or [`PrintPreview::add_image`] at its own size). Each item can be dragged to reposition and
 //! resized from its bottom-right handle (keep-aspect by default, silx
 //! `_GraphicsResizeRectItem`); a toolbar offers Clear All, Remove,
-//! Zoom +/- (silx `_zoomPlus`/`_zoomMinus`), Save Page, and a Setup menu with
-//! the paper size, orientation and a per-item keep-aspect toggle.
+//! Zoom +/- (silx `_zoomPlus`/`_zoomMinus`), Print, and Setup, which opens
+//! silx's printer dialog for the page and the output file, plus rsplot's
+//! keep-aspect toggle for the selected items.
 //! A click on an item's title or comment edits it there.
 //!
-//! Deviation: silx's final step renders the scene to a `QPrinter` (a native
-//! print dialog + device). That OS print path is not portable, so the no-dep
-//! analogue is **Save Page** — compose the arranged page to a PNG
-//! ([`compose_page`]), mirroring silx's own print-to-file (`setOutputFileName`)
-//! path. System-printer submission stays with the separate
+//! Deviation: silx's final step renders the scene to a `QPrinter` device.
+//! That OS print path is not portable, so rsplot's one printer is Qt's "Print to
+//! File (PDF)": "Print" composes the arranged page ([`compose_page`]) and writes
+//! it to the output file as a PDF. System-printer submission stays with the separate
 //! [`crate::widget::print_dialog::PrintDialog`] (silx `PrintAction`).
 
 use std::sync::Arc;
@@ -26,13 +26,14 @@ use std::sync::Arc;
 use egui::util::undoer::Undoer;
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 
-use crate::widget::detached::{DetachedWindow, blocked_by_modal, exec_message_box, show_detached};
-use crate::widget::form::{SpinSpec, spin_box_by};
+use crate::widget::detached::{
+    DetachedWindow, Modal, blocked_by_modal, exec_message_box, show_detached,
+};
 use crate::widget::icons::{fusion_scroll_area, push_button, push_button_width};
-use crate::widget::palette::FusionEnabled;
 use crate::widget::print_dialog::{
     PrintGeometry, enter_presses_default, escape_rejects, print_view_box,
 };
+use crate::widget::print_setup::{PageLayout, Paper, PrintSetup, PrinterSetup};
 use crate::widget::qt_font_metrics::{text_font, text_width};
 
 /// Comment-text alignment under a page item (silx `commentPosition`). An
@@ -51,7 +52,7 @@ pub enum CommentPosition {
 
 macro_rules! page_presets {
     ($($name:ident $label:literal $width:literal $height:literal
-        $width_in:literal $height_in:literal,)*) => {
+        $width_in:literal $height_in:literal $width_mm:literal $height_mm:literal,)*) => {
         /// Paper sizes offered by the page setup: `QPageSize`'s, in the order of
         /// the combo in the `QPrintDialog` silx `Setup` opens.
         #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -68,15 +69,22 @@ macro_rules! page_presets {
                 }
             }
 
+            /// `QPageSize::size(QPageSize::Millimeter)`.
+            pub(crate) fn millimeters(self) -> [f64; 2] {
+                match self {
+                    $(Self::$name => [$width_mm, $height_mm],)*
+                }
+            }
+
             /// `QPageSize::size(QPageSize::Inch)`.
-            fn inches(self) -> [f64; 2] {
+            pub(crate) fn inches(self) -> [f64; 2] {
                 match self {
                     $(Self::$name => [$width_in, $height_in],)*
                 }
             }
 
             /// `QPageSize::sizePoints`.
-            fn points(self) -> (u32, u32) {
+            pub(crate) fn points(self) -> (u32, u32) {
                 match self {
                     $(Self::$name => ($width, $height),)*
                 }
@@ -87,129 +95,129 @@ macro_rules! page_presets {
 
 #[rustfmt::skip]
 page_presets! {
-    Letter "Letter / ANSI A" 612 792 8.5 11.0,
-    Legal "Legal" 612 1008 8.5 14.0,
-    Executive "Executive (7.5 x 10 in)" 540 720 7.5 10.0,
-    A0 "A0" 2384 3370 33.11 46.81,
-    A1 "A1" 1684 2384 23.39 33.11,
-    A2 "A2" 1191 1684 16.54 23.39,
-    A3 "A3" 842 1191 11.69 16.54,
-    A4 "A4" 595 842 8.27 11.69,
-    A5 "A5" 420 595 5.83 8.27,
-    A6 "A6" 297 420 4.13 5.83,
-    A7 "A7" 210 297 2.91 4.13,
-    A8 "A8" 148 210 2.05 2.91,
-    A9 "A9" 105 148 1.46 2.05,
-    A10 "A10" 73 105 1.02 1.46,
-    B0 "B0" 2835 4008 39.37 55.67,
-    B1 "B1" 2004 2835 27.83 39.37,
-    B2 "B2" 1417 2004 19.68 27.83,
-    B3 "B3" 1001 1417 13.9 19.68,
-    B4 "B4" 709 1001 9.84 13.9,
-    B5 "B5" 499 709 6.9 9.8,
-    B6 "B6" 354 499 4.92 6.93,
-    B7 "B7" 249 354 3.46 4.92,
-    B8 "B8" 176 249 2.44 3.46,
-    B9 "B9" 125 176 1.73 2.44,
-    B10 "B10" 88 125 1.22 1.73,
-    C5e "Envelope C5" 459 649 6.38 9.02,
-    Comm10e "Envelope US 10" 297 684 4.12 9.5,
-    Dle "Envelope DL" 312 624 4.33 8.66,
-    Folio "Folio (8.27 x 13 in)" 595 935 8.27 13.0,
-    Ledger "Ledger / ANSI B" 1224 792 17.0 11.0,
-    Tabloid "Tabloid / ANSI B" 792 1224 11.0 17.0,
-    A3Extra "A3 Extra" 913 1262 12.67 17.52,
-    A4Extra "A4 Extra" 667 914 9.27 12.69,
-    A4Plus "A4 Plus" 595 936 8.27 13.0,
-    A4Small "A4 Small" 595 842 8.27 11.69,
-    A5Extra "A5 Extra" 492 668 6.85 9.25,
-    B5Extra "B5 Extra" 570 782 7.9 10.8,
-    JisB0 "JIS B0" 2920 4127 40.55 57.32,
-    JisB1 "JIS B1" 2064 2920 28.66 40.55,
-    JisB2 "JIS B2" 1460 2064 20.28 28.66,
-    JisB3 "JIS B3" 1032 1460 14.33 20.28,
-    JisB4 "JIS B4" 729 1032 10.12 14.33,
-    JisB5 "JIS B5" 516 729 7.17 10.12,
-    JisB6 "JIS B6" 363 516 5.04 7.17,
-    JisB7 "JIS B7" 258 363 3.58 5.04,
-    JisB8 "JIS B8" 181 258 2.52 3.58,
-    JisB9 "JIS B9" 127 181 1.77 2.52,
-    JisB10 "JIS B10" 91 127 1.26 1.77,
-    AnsiC "ANSI C" 1224 1584 17.0 22.0,
-    AnsiD "ANSI D" 1584 2448 22.0 34.0,
-    AnsiE "ANSI E" 2448 3168 34.0 44.0,
-    LegalExtra "Legal Extra" 684 1080 9.5 15.0,
-    LetterExtra "Letter Extra" 684 864 9.5 12.0,
-    LetterPlus "Letter Plus" 612 914 8.5 12.69,
-    LetterSmall "Letter Small" 612 792 8.5 11.0,
-    TabloidExtra "Tabloid Extra" 864 1296 12.0 18.0,
-    ArchA "Architect A" 648 864 9.0 12.0,
-    ArchB "Architect B" 864 1296 12.0 18.0,
-    ArchC "Architect C" 1296 1728 18.0 24.0,
-    ArchD "Architect D" 1728 2592 24.0 36.0,
-    ArchE "Architect E" 2592 3456 36.0 48.0,
-    Imperial7x9 "7 x 9 in" 504 648 7.0 9.0,
-    Imperial8x10 "8 x 10 in" 576 720 8.0 10.0,
-    Imperial9x11 "9 x 11 in" 648 792 9.0 11.0,
-    Imperial9x12 "9 x 12 in" 648 864 9.0 12.0,
-    Imperial10x11 "10 x 11 in" 720 792 10.0 11.0,
-    Imperial10x13 "10 x 13 in" 720 936 10.0 13.0,
-    Imperial10x14 "10 x 14 in" 720 1008 10.0 14.0,
-    Imperial12x11 "12 x 11 in" 864 792 12.0 11.0,
-    Imperial15x11 "15 x 11 in" 1080 792 15.0 11.0,
-    ExecutiveStandard "Executive (7.25 x 10.5 in)" 522 756 7.25 10.5,
-    Note "Note" 612 792 8.5 11.0,
-    Quarto "Quarto" 610 780 8.5 10.83,
-    Statement "Statement" 396 612 5.5 8.5,
-    SuperA "Super A" 643 1009 8.94 14.0,
-    SuperB "Super B" 864 1380 12.0 19.17,
-    Postcard "Postcard" 284 419 3.94 5.83,
-    DoublePostcard "Double Postcard" 567 419 7.87 5.83,
-    Prc16K "PRC 16K" 414 610 5.75 8.5,
-    Prc32K "PRC 32K" 275 428 3.82 5.95,
-    Prc32KBig "PRC 32K Big" 275 428 3.82 5.95,
-    FanFoldUS "Fan-fold US (14.875 x 11 in)" 1071 792 14.875 11.0,
-    FanFoldGerman "Fan-fold German (8.5 x 12 in)" 612 864 8.5 12.0,
-    FanFoldGermanLegal "Fan-fold German Legal (8.5 x 13 in)" 612 936 8.5 13.0,
-    EnvelopeB4 "Envelope B4" 708 1001 9.84 13.9,
-    EnvelopeB5 "Envelope B5" 499 709 6.9 9.8,
-    EnvelopeB6 "Envelope B6" 499 354 6.9 4.9,
-    EnvelopeC0 "Envelope C0" 2599 3676 36.1 51.06,
-    EnvelopeC1 "Envelope C1" 1837 2599 25.51 36.1,
-    EnvelopeC2 "Envelope C2" 1298 1837 18.03 25.51,
-    EnvelopeC3 "Envelope C3" 918 1296 12.75 18.03,
-    EnvelopeC4 "Envelope C4" 649 918 9.02 12.75,
-    EnvelopeC6 "Envelope C6" 323 459 4.49 6.38,
-    EnvelopeC65 "Envelope C65" 324 648 4.5 9.0,
-    EnvelopeC7 "Envelope C7" 230 323 3.19 4.49,
-    Envelope9 "Envelope US 9" 279 639 3.875 8.875,
-    Envelope11 "Envelope US 11" 324 747 4.5 10.375,
-    Envelope12 "Envelope US 12" 342 792 4.75 11.0,
-    Envelope14 "Envelope US 14" 360 828 5.0 11.5,
-    EnvelopeMonarch "Envelope Monarch" 279 540 3.875 7.5,
-    EnvelopePersonal "Envelope Personal" 261 468 3.625 6.5,
-    EnvelopeChou3 "Envelope Chou 3" 340 666 4.72 9.25,
-    EnvelopeChou4 "Envelope Chou 4" 255 581 3.54 8.0,
-    EnvelopeInvite "Envelope Invite" 624 624 8.66 8.66,
-    EnvelopeItalian "Envelope Italian" 312 652 4.33 9.0,
-    EnvelopeKaku2 "Envelope Kaku 2" 680 941 9.45 13.0,
-    EnvelopeKaku3 "Envelope Kaku 3" 612 785 8.5 10.9,
-    EnvelopePrc1 "Envelope PRC 1" 289 468 4.0 6.5,
-    EnvelopePrc2 "Envelope PRC 2" 289 499 4.0 6.9,
-    EnvelopePrc3 "Envelope PRC 3" 354 499 4.9 6.9,
-    EnvelopePrc4 "Envelope PRC 4" 312 590 4.33 8.2,
-    EnvelopePrc5 "Envelope PRC 5" 312 624 4.33 8.66,
-    EnvelopePrc6 "Envelope PRC 6" 340 652 4.7 9.0,
-    EnvelopePrc7 "Envelope PRC 7" 454 652 6.3 9.0,
-    EnvelopePrc8 "Envelope PRC 8" 340 876 4.7 12.2,
-    EnvelopePrc9 "Envelope PRC 9" 649 918 9.0 12.75,
-    EnvelopePrc10 "Envelope PRC 10" 918 1298 12.75 18.0,
+    Letter "Letter / ANSI A" 612 792 8.5 11.0 215.9 279.4,
+    Legal "Legal" 612 1008 8.5 14.0 215.9 355.6,
+    Executive "Executive (7.5 x 10 in)" 540 720 7.5 10.0 190.5 254.0,
+    A0 "A0" 2384 3370 33.11 46.81 841.0 1189.0,
+    A1 "A1" 1684 2384 23.39 33.11 594.0 841.0,
+    A2 "A2" 1191 1684 16.54 23.39 420.0 594.0,
+    A3 "A3" 842 1191 11.69 16.54 297.0 420.0,
+    A4 "A4" 595 842 8.27 11.69 210.0 297.0,
+    A5 "A5" 420 595 5.83 8.27 148.0 210.0,
+    A6 "A6" 297 420 4.13 5.83 105.0 148.0,
+    A7 "A7" 210 297 2.91 4.13 74.0 105.0,
+    A8 "A8" 148 210 2.05 2.91 52.0 74.0,
+    A9 "A9" 105 148 1.46 2.05 37.0 52.0,
+    A10 "A10" 73 105 1.02 1.46 26.0 37.0,
+    B0 "B0" 2835 4008 39.37 55.67 1000.0 1414.0,
+    B1 "B1" 2004 2835 27.83 39.37 707.0 1000.0,
+    B2 "B2" 1417 2004 19.68 27.83 500.0 707.0,
+    B3 "B3" 1001 1417 13.9 19.68 353.0 500.0,
+    B4 "B4" 709 1001 9.84 13.9 250.0 353.0,
+    B5 "B5" 499 709 6.9 9.8 176.0 250.0,
+    B6 "B6" 354 499 4.92 6.93 125.0 176.0,
+    B7 "B7" 249 354 3.46 4.92 88.0 125.0,
+    B8 "B8" 176 249 2.44 3.46 62.0 88.0,
+    B9 "B9" 125 176 1.73 2.44 44.0 62.0,
+    B10 "B10" 88 125 1.22 1.73 31.0 44.0,
+    C5e "Envelope C5" 459 649 6.38 9.02 162.0 229.0,
+    Comm10e "Envelope US 10" 297 684 4.12 9.5 104.8 241.3,
+    Dle "Envelope DL" 312 624 4.33 8.66 110.0 220.0,
+    Folio "Folio (8.27 x 13 in)" 595 935 8.27 13.0 210.0 330.0,
+    Ledger "Ledger / ANSI B" 1224 792 17.0 11.0 431.8 279.4,
+    Tabloid "Tabloid / ANSI B" 792 1224 11.0 17.0 279.4 431.8,
+    A3Extra "A3 Extra" 913 1262 12.67 17.52 322.0 445.0,
+    A4Extra "A4 Extra" 667 914 9.27 12.69 235.5 322.3,
+    A4Plus "A4 Plus" 595 936 8.27 13.0 210.0 330.0,
+    A4Small "A4 Small" 595 842 8.27 11.69 210.0 297.0,
+    A5Extra "A5 Extra" 492 668 6.85 9.25 174.0 235.0,
+    B5Extra "B5 Extra" 570 782 7.9 10.8 201.0 276.0,
+    JisB0 "JIS B0" 2920 4127 40.55 57.32 1030.0 1456.0,
+    JisB1 "JIS B1" 2064 2920 28.66 40.55 728.0 1030.0,
+    JisB2 "JIS B2" 1460 2064 20.28 28.66 515.0 728.0,
+    JisB3 "JIS B3" 1032 1460 14.33 20.28 364.0 515.0,
+    JisB4 "JIS B4" 729 1032 10.12 14.33 257.0 364.0,
+    JisB5 "JIS B5" 516 729 7.17 10.12 182.0 257.0,
+    JisB6 "JIS B6" 363 516 5.04 7.17 128.0 182.0,
+    JisB7 "JIS B7" 258 363 3.58 5.04 91.0 128.0,
+    JisB8 "JIS B8" 181 258 2.52 3.58 64.0 91.0,
+    JisB9 "JIS B9" 127 181 1.77 2.52 45.0 64.0,
+    JisB10 "JIS B10" 91 127 1.26 1.77 32.0 45.0,
+    AnsiC "ANSI C" 1224 1584 17.0 22.0 431.8 558.8,
+    AnsiD "ANSI D" 1584 2448 22.0 34.0 558.8 863.6,
+    AnsiE "ANSI E" 2448 3168 34.0 44.0 863.6 1118.0,
+    LegalExtra "Legal Extra" 684 1080 9.5 15.0 241.3 381.0,
+    LetterExtra "Letter Extra" 684 864 9.5 12.0 241.3 304.8,
+    LetterPlus "Letter Plus" 612 914 8.5 12.69 215.9 322.3,
+    LetterSmall "Letter Small" 612 792 8.5 11.0 215.9 279.4,
+    TabloidExtra "Tabloid Extra" 864 1296 12.0 18.0 304.8 457.2,
+    ArchA "Architect A" 648 864 9.0 12.0 228.6 304.8,
+    ArchB "Architect B" 864 1296 12.0 18.0 304.8 457.2,
+    ArchC "Architect C" 1296 1728 18.0 24.0 457.2 609.6,
+    ArchD "Architect D" 1728 2592 24.0 36.0 609.6 914.4,
+    ArchE "Architect E" 2592 3456 36.0 48.0 914.4 1219.0,
+    Imperial7x9 "7 x 9 in" 504 648 7.0 9.0 177.8 228.6,
+    Imperial8x10 "8 x 10 in" 576 720 8.0 10.0 203.2 254.0,
+    Imperial9x11 "9 x 11 in" 648 792 9.0 11.0 228.6 279.4,
+    Imperial9x12 "9 x 12 in" 648 864 9.0 12.0 228.6 304.8,
+    Imperial10x11 "10 x 11 in" 720 792 10.0 11.0 254.0 279.4,
+    Imperial10x13 "10 x 13 in" 720 936 10.0 13.0 254.0 330.2,
+    Imperial10x14 "10 x 14 in" 720 1008 10.0 14.0 254.0 355.6,
+    Imperial12x11 "12 x 11 in" 864 792 12.0 11.0 304.8 279.4,
+    Imperial15x11 "15 x 11 in" 1080 792 15.0 11.0 381.0 279.4,
+    ExecutiveStandard "Executive (7.25 x 10.5 in)" 522 756 7.25 10.5 184.2 266.7,
+    Note "Note" 612 792 8.5 11.0 215.9 279.4,
+    Quarto "Quarto" 610 780 8.5 10.83 215.9 275.1,
+    Statement "Statement" 396 612 5.5 8.5 139.7 215.9,
+    SuperA "Super A" 643 1009 8.94 14.0 227.0 356.0,
+    SuperB "Super B" 864 1380 12.0 19.17 305.0 487.0,
+    Postcard "Postcard" 284 419 3.94 5.83 100.0 148.0,
+    DoublePostcard "Double Postcard" 567 419 7.87 5.83 200.0 148.0,
+    Prc16K "PRC 16K" 414 610 5.75 8.5 146.0 215.0,
+    Prc32K "PRC 32K" 275 428 3.82 5.95 97.0 151.0,
+    Prc32KBig "PRC 32K Big" 275 428 3.82 5.95 97.0 151.0,
+    FanFoldUS "Fan-fold US (14.875 x 11 in)" 1071 792 14.875 11.0 377.8 279.4,
+    FanFoldGerman "Fan-fold German (8.5 x 12 in)" 612 864 8.5 12.0 215.9 304.8,
+    FanFoldGermanLegal "Fan-fold German Legal (8.5 x 13 in)" 612 936 8.5 13.0 215.9 330.0,
+    EnvelopeB4 "Envelope B4" 708 1001 9.84 13.9 250.0 353.0,
+    EnvelopeB5 "Envelope B5" 499 709 6.9 9.8 176.0 250.0,
+    EnvelopeB6 "Envelope B6" 499 354 6.9 4.9 176.0 125.0,
+    EnvelopeC0 "Envelope C0" 2599 3676 36.1 51.06 917.0 1297.0,
+    EnvelopeC1 "Envelope C1" 1837 2599 25.51 36.1 648.0 917.0,
+    EnvelopeC2 "Envelope C2" 1298 1837 18.03 25.51 458.0 648.0,
+    EnvelopeC3 "Envelope C3" 918 1296 12.75 18.03 324.0 458.0,
+    EnvelopeC4 "Envelope C4" 649 918 9.02 12.75 229.0 324.0,
+    EnvelopeC6 "Envelope C6" 323 459 4.49 6.38 114.0 162.0,
+    EnvelopeC65 "Envelope C65" 324 648 4.5 9.0 114.0 229.0,
+    EnvelopeC7 "Envelope C7" 230 323 3.19 4.49 81.0 114.0,
+    Envelope9 "Envelope US 9" 279 639 3.875 8.875 98.4 225.4,
+    Envelope11 "Envelope US 11" 324 747 4.5 10.375 114.3 263.5,
+    Envelope12 "Envelope US 12" 342 792 4.75 11.0 120.7 279.4,
+    Envelope14 "Envelope US 14" 360 828 5.0 11.5 127.0 292.1,
+    EnvelopeMonarch "Envelope Monarch" 279 540 3.875 7.5 98.43 190.5,
+    EnvelopePersonal "Envelope Personal" 261 468 3.625 6.5 92.08 165.1,
+    EnvelopeChou3 "Envelope Chou 3" 340 666 4.72 9.25 120.0 235.0,
+    EnvelopeChou4 "Envelope Chou 4" 255 581 3.54 8.0 90.0 205.0,
+    EnvelopeInvite "Envelope Invite" 624 624 8.66 8.66 220.0 220.0,
+    EnvelopeItalian "Envelope Italian" 312 652 4.33 9.0 110.0 230.0,
+    EnvelopeKaku2 "Envelope Kaku 2" 680 941 9.45 13.0 240.0 332.0,
+    EnvelopeKaku3 "Envelope Kaku 3" 612 785 8.5 10.9 216.0 277.0,
+    EnvelopePrc1 "Envelope PRC 1" 289 468 4.0 6.5 102.0 165.0,
+    EnvelopePrc2 "Envelope PRC 2" 289 499 4.0 6.9 102.0 176.0,
+    EnvelopePrc3 "Envelope PRC 3" 354 499 4.9 6.9 125.0 176.0,
+    EnvelopePrc4 "Envelope PRC 4" 312 590 4.33 8.2 110.0 208.0,
+    EnvelopePrc5 "Envelope PRC 5" 312 624 4.33 8.66 110.0 220.0,
+    EnvelopePrc6 "Envelope PRC 6" 340 652 4.7 9.0 120.0 230.0,
+    EnvelopePrc7 "Envelope PRC 7" 454 652 6.3 9.0 160.0 230.0,
+    EnvelopePrc8 "Envelope PRC 8" 340 876 4.7 12.2 120.0 309.0,
+    EnvelopePrc9 "Envelope PRC 9" 649 918 9.0 12.75 229.0 324.0,
+    EnvelopePrc10 "Envelope PRC 10" 918 1298 12.75 18.0 324.0 458.0,
 }
 
 impl PagePreset {
     /// Where `QPageSetupDialog`'s combo lists "Custom", after this many sizes:
     /// at `QPageSize::Custom`'s place among the ids.
-    const BEFORE_CUSTOM: usize = 31;
+    pub(crate) const BEFORE_CUSTOM: usize = 31;
 
     /// Page size in pixels at 96 dpi, portrait or landscape (the size's own
     /// sides, or those swapped): Qt's size in points scaled and floored
@@ -218,49 +226,6 @@ impl PagePreset {
         let (w, h) = self.points();
         let (w, h) = (w * 96 / 72, h * 96 / 72);
         if landscape { (h, w) } else { (w, h) }
-    }
-}
-
-/// The page setup's paper: a listed size, or "Custom" with its width and
-/// height in inches.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Paper {
-    Preset(PagePreset),
-    Custom([f64; 2]),
-}
-
-impl Paper {
-    /// The listed size, as it is or turned, that makes a page of `size` px,
-    /// else a custom one; and whether it is turned.
-    fn of(size: (u32, u32)) -> (Self, bool) {
-        let listed = [false, true].into_iter().find_map(|landscape| {
-            let mut all = PagePreset::ALL.into_iter();
-            all.find(|p| p.size_px(landscape) == size)
-                .map(|p| (Self::Preset(p), landscape))
-        });
-        let inches = |px: u32| f64::from(px) / 96.0;
-        let custom = Self::Custom([inches(size.0), inches(size.1)]);
-        listed.unwrap_or((custom, false))
-    }
-
-    /// The width and height "Custom" starts from.
-    fn inches(self) -> [f64; 2] {
-        match self {
-            Self::Preset(preset) => preset.inches(),
-            Self::Custom(inches) => inches,
-        }
-    }
-
-    /// The page in pixels at 96 dpi, as [`PagePreset::size_px`].
-    fn size_px(self, landscape: bool) -> (u32, u32) {
-        match self {
-            Self::Preset(preset) => preset.size_px(landscape),
-            Self::Custom(inches) => {
-                // Qt holds a custom size in whole points.
-                let [w, h] = inches.map(|v| (v * 72.0).round() as u32 * 96 / 72);
-                if landscape { (h, w) } else { (w, h) }
-            }
-        }
     }
 }
 
@@ -280,8 +245,6 @@ const FIT_AREA: Vec2 = vec2(620.0, 460.0);
 /// 2^24, past which `f32` skips whole pixels: how far a zoom takes the longer
 /// side of the page, and the inverse of the smallest scale. silx sets no limit.
 const ZOOM_REACH: f32 = 16_777_216.0;
-/// The height of the Setup menu's paper list.
-const PAPER_LIST_HEIGHT: f32 = 300.0;
 /// The largest font a page text is laid out in; a larger one is scaled up, so
 /// the glyph atlas holds it.
 const TEXT_PX_MAX: f32 = 256.0;
@@ -1110,9 +1073,10 @@ struct PageItem {
 
 /// Print-preview page editor; see the module docs.
 pub struct PrintPreview {
-    /// What the page setup shows as the page's size and orientation.
-    paper: Paper,
-    landscape: bool,
+    /// The printer's page layout.
+    layout: PageLayout,
+    /// silx's `QPrintDialog`, while open.
+    setup: Option<PrintSetup>,
     /// Printable page size in page pixels.
     page_size: Vec2,
     /// Placed items, drawn bottom (first) to top (last).
@@ -1124,8 +1088,10 @@ pub struct PrintPreview {
     view_scale: f32,
     /// The file the page was last saved to (silx `printer.outputFileName()`).
     output_file: Option<std::path::PathBuf>,
+    /// "Print" opened the print dialog, to print once it is accepted.
+    print_after_setup: bool,
     /// The text of the "ERROR" message box, while it is shown.
-    error: Option<String>,
+    error: Option<(String, Modal)>,
     /// Centre the view on the page on the next draw (`fitInView`).
     recentre: bool,
     /// The page point at the viewport's centre
@@ -1305,12 +1271,13 @@ impl PrintPreview {
     pub fn new() -> Self {
         Self {
             page_size: DEFAULT_PAGE,
-            paper: Paper::Preset(PagePreset::A4),
-            landscape: false,
+            layout: PageLayout::new(Paper::Preset(PagePreset::A4), false),
+            setup: None,
             items: Vec::new(),
             hovered_handle: None,
             view_scale: fit_scale(DEFAULT_PAGE),
             output_file: None,
+            print_after_setup: false,
             error: None,
             recentre: true,
             view_centre: Pos2::ZERO,
@@ -1339,16 +1306,59 @@ impl PrintPreview {
     /// items keep their rectangles and the view is fitted to the new page.
     pub fn set_page_size(&mut self, width: u32, height: u32) {
         let (paper, landscape) = Paper::of((width.max(1), height.max(1)));
-        self.paper = paper;
-        self.landscape = landscape;
+        self.layout = PageLayout::new(paper, landscape);
         self.resize_page((width, height));
     }
 
-    /// The page setup's `paper`, turned if `landscape`.
-    fn set_paper(&mut self, paper: Paper, landscape: bool) {
-        self.paper = paper;
-        self.landscape = landscape;
-        self.resize_page(paper.size_px(landscape));
+    /// Take the accepted print dialog's state: silx `setup` then makes the
+    /// page the whole paper (`setFullPage`), whatever the margins.
+    fn apply_setup(&mut self, setup: PrinterSetup) {
+        self.layout = setup.layout;
+        self.layout.set_full_page();
+        self.output_file = Some(setup.output);
+        if let Some(keep) = setup.keep_ratio {
+            for it in self.items.iter_mut().filter(|it| it.selected) {
+                it.keep_ratio = keep;
+            }
+        }
+        self.resize_page(self.layout.size_px());
+    }
+
+    /// The print dialog, while open.
+    fn setup_dialog_ui(&mut self, ctx: &egui::Context) {
+        let Some(result) = self.setup.as_mut().and_then(|setup| setup.show(ctx)) else {
+            return;
+        };
+        self.setup = None;
+        let print = std::mem::take(&mut self.print_after_setup);
+        if let Some(setup) = result {
+            self.apply_setup(setup);
+            if print {
+                self.print();
+            }
+        }
+    }
+
+    /// silx `_print`: render to the printer's file. "If the printer is not
+    /// setup, do it first."
+    fn print(&mut self) {
+        match self.output_file.clone() {
+            Some(path) => self.save_page_reporting(&path),
+            None => {
+                self.open_setup();
+                self.print_after_setup = true;
+            }
+        }
+    }
+
+    /// silx `setup`: open the print dialog on the printer as it is.
+    fn open_setup(&mut self) {
+        let selected = || self.items.iter().filter(|it| it.selected);
+        let keep = selected()
+            .next()
+            .map(|_| selected().all(|it| it.keep_ratio));
+        let output = self.output_file.as_deref();
+        self.setup = Some(PrintSetup::new(self.layout, output, keep));
     }
 
     fn resize_page(&mut self, (width, height): (u32, u32)) {
@@ -1491,6 +1501,24 @@ impl PrintPreview {
     /// Compose the arranged page to a PNG byte stream — the no-dep substitute for
     /// silx's `QPrinter` render (its print-to-file path).
     pub fn take_page_png(&self) -> Result<Vec<u8>, png::EncodingError> {
+        let (page, pw, ph) = self.compose();
+        crate::render::save::encode_png(&page, pw, ph)
+    }
+
+    /// The composed page as a single-page PDF of the paper's size, the page
+    /// filling it from the top left with its aspect ratio kept, as silx
+    /// `_print` renders the scene.
+    fn page_pdf(&self) -> Vec<u8> {
+        let (page, pw, ph) = self.compose();
+        let (w, h) = self.layout.points();
+        let (w, h) = (f64::from(w), f64::from(h));
+        let scale = (w / f64::from(pw)).min(h / f64::from(ph));
+        let (iw, ih) = (f64::from(pw) * scale, f64::from(ph) * scale);
+        crate::render::save::encode_pdf(&page, (pw, ph), (w, h), [0.0, h - ih, iw, ih])
+    }
+
+    /// The page's RGBA pixels with every item on it, and its size.
+    fn compose(&self) -> (Vec<u8>, u32, u32) {
         let (pw, ph) = self.page_size();
         // The fonts of the last draw; a preview never shown lays out in a
         // context of its own.
@@ -1524,31 +1552,20 @@ impl PrintPreview {
                 blit_text(&mut page, (pw, ph), &ctx, (place, it.text(k)));
             }
         }
-        crate::render::save::encode_png(&page, pw, ph)
-    }
-
-    /// Open a native save dialog and write the composed page PNG (the Save Page
-    /// button).
-    fn save_page_dialog(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("PNG page", &["png"])
-            .save_file()
-        {
-            self.save_page_reporting(&path);
-        }
+        (page, pw, ph)
     }
 
     /// [`Self::save_page_to`], keeping a failure for the message box silx
     /// `_print` shows.
     fn save_page_reporting(&mut self, path: &std::path::Path) {
         if let Err(e) = self.save_page_to(path) {
-            self.error = Some(format!("Printing problem:\n {e}"));
+            self.error = Some((format!("Printing problem:\n {e}"), Modal::open()));
         }
     }
 
     /// The "ERROR" message box, while there is a failure to show.
     fn error_box_ui(&mut self, ui: &egui::Ui) {
-        let Some(text) = &self.error else {
+        let Some((text, modal)) = &self.error else {
             return;
         };
         let mut open = true;
@@ -1563,21 +1580,18 @@ impl PrintPreview {
                 accepted = ui.button("OK").clicked() || key;
             });
         if let Some(window) = window {
-            exec_message_box(ui.ctx(), &window.response);
+            exec_message_box(ui.ctx(), modal.id(), &window.response);
         }
         if !open || accepted {
             self.error = None;
         }
     }
 
-    /// Write the composed page PNG to `path`, then hide the preview and mark it
-    /// to be cleared on next use, as silx `_print` does after rendering to the
+    /// Print the composed page to the PDF file `path`, whatever its name, then
+    /// hide the preview and mark it to be cleared on next use, as silx `_print` does after rendering to the
     /// printer.
     pub fn save_page_to(&mut self, path: &std::path::Path) -> std::io::Result<()> {
-        let png = self
-            .take_page_png()
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
-        std::fs::write(path, png)?;
+        std::fs::write(path, self.page_pdf())?;
         self.output_file = Some(path.to_owned());
         self.open = false;
         self.to_be_cleared = true;
@@ -1673,6 +1687,7 @@ impl PrintPreview {
         self.ctx = Some(ui.ctx().clone());
         // The message box takes the keys before the preview.
         self.error_box_ui(ui);
+        self.setup_dialog_ui(ui.ctx());
         // "Hide" is the default button. A modal dialog or an open menu takes
         // the keys.
         let keys = !blocked_by_modal(ui) && self.text_menu.is_none();
@@ -1690,8 +1705,8 @@ impl PrintPreview {
         self.status_ui(ui);
     }
 
-    /// silx `_buildStatusBar`: the label naming the print output, here the
-    /// last saved file, and the status bar's size grip.
+    /// silx `_buildStatusBar`: the label naming the print output, the file
+    /// set up or last saved, and the status bar's size grip.
     fn status_ui(&self, ui: &mut egui::Ui) {
         let (bar, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), STATUS_BAR), egui::Sense::hover());
@@ -1706,7 +1721,7 @@ impl PrintPreview {
     }
 
     /// silx `_buildToolbar`: `QPushButton`s without spacing, the zoom pair at
-    /// the right edge. "Save…" (Save Page) stands where silx has "Print".
+    /// the right edge.
     fn toolbar_ui(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.x = 0.0;
         let button = |ui: &mut egui::Ui, text| push_button(ui, text, None, false, false);
@@ -1717,11 +1732,11 @@ impl PrintPreview {
         {
             self.set_open(false);
         }
-        if button(ui, "Save…")
-            .on_hover_text("Save the arranged page as PNG")
+        if button(ui, "Print")
+            .on_hover_text("Print page and close print preview")
             .clicked()
         {
-            self.save_page_dialog();
+            self.print();
         }
         if button(ui, "Clear All")
             .on_hover_text("Remove all items")
@@ -1734,86 +1749,18 @@ impl PrintPreview {
         if remove.clicked() {
             self.remove_selected();
         }
-        let setup = button(ui, "Setup").on_hover_text("Select the page size and orientation");
-        // A setup panel: it stays up while its entries are worked.
-        egui::Popup::menu(&setup)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| self.setup_ui(ui));
+        if button(ui, "Setup")
+            .on_hover_text("Select and configure a printer")
+            .clicked()
+        {
+            self.open_setup();
+        }
         ui.add_space((ui.available_width() - 2.0 * push_button_width(0.0)).max(0.0));
         if button(ui, "Zoom +").clicked() {
             self.zoom_in();
         }
         if button(ui, "Zoom -").clicked() {
             self.zoom_out();
-        }
-    }
-
-    /// The Setup menu: paper and orientation (silx opens a printer dialog)
-    /// and the selected items' keep-aspect flag (silx `PrintGeometryDialog`
-    /// keepAspectRatio).
-    fn setup_ui(&mut self, ui: &mut egui::Ui) {
-        let mut paper = self.paper;
-        let mut landscape = self.landscape;
-        // The list is scrolled to the paper in use when the menu opens.
-        let opened = ui.is_sizing_pass();
-        egui::ScrollArea::vertical()
-            .id_salt("print_preview_paper")
-            .max_height(PAPER_LIST_HEIGHT)
-            .show(ui, |ui| {
-                let (before, after) = PagePreset::ALL.split_at(PagePreset::BEFORE_CUSTOM);
-                let listed = |p: &PagePreset| Some(*p);
-                let entries = before.iter().map(listed).chain([None]);
-                for entry in entries.chain(after.iter().map(listed)) {
-                    let current = match self.paper {
-                        Paper::Preset(p) => entry == Some(p),
-                        Paper::Custom(_) => entry.is_none(),
-                    };
-                    let label = entry.map_or("Custom", PagePreset::label);
-                    let row = ui.selectable_label(current, label);
-                    if current && opened {
-                        row.scroll_to_me(Some(egui::Align::Center));
-                    }
-                    if row.clicked() {
-                        paper = match entry {
-                            Some(preset) => Paper::Preset(preset),
-                            // Starting from the size on show.
-                            None => Paper::Custom(self.paper.inches()),
-                        };
-                    }
-                }
-            });
-        if let Paper::Custom(inches) = &mut paper {
-            for (k, name) in ["Width (in)", "Height (in)"].into_iter().enumerate() {
-                ui.horizontal(|ui| {
-                    let caption = ui.label(name).id;
-                    let spec = SpinSpec {
-                        range: 0.0..=9999.99,
-                        decimals: Some(2),
-                        step: |v: f64, up| if up { v + 1.0 } else { v - 1.0 },
-                        caption,
-                        tooltip: "",
-                        up_label: "Increase",
-                        down_label: "Decrease",
-                    };
-                    spin_box_by(ui, &mut inches[k], &spec);
-                });
-            }
-        }
-        ui.checkbox(&mut landscape, "Landscape");
-        if (paper, landscape) != (self.paper, self.landscape) {
-            self.set_paper(paper, landscape);
-        }
-        ui.separator();
-        let selected = || self.items.iter().filter(|it| it.selected);
-        let has_sel = selected().next().is_some();
-        let mut keep = selected().all(|it| it.keep_ratio);
-        if ui
-            .fusion_enabled(has_sel, egui::Checkbox::new(&mut keep, "Keep aspect"))
-            .changed()
-        {
-            for it in self.items.iter_mut().filter(|it| it.selected) {
-                it.keep_ratio = keep;
-            }
         }
     }
 
@@ -2279,7 +2226,7 @@ mod tests {
     fn the_error_box_text_is_not_selectable() {
         use egui_kittest::kittest::Queryable;
         let mut preview = PrintPreview::new();
-        preview.error = Some("Printing problem".to_owned());
+        preview.error = Some(("Printing problem".to_owned(), Modal::open()));
         let mut h = egui_kittest::Harness::new_ui_state(
             |ui, preview: &mut PrintPreview| preview.error_box_ui(ui),
             preview,
@@ -4343,37 +4290,6 @@ mod tests {
         assert_eq!(PagePreset::A4.inches(), [8.27, 11.69]);
     }
 
-    /// Sizes shared by several papers keep the one picked, and "Custom" takes
-    /// the size on show.
-    #[test]
-    fn the_setup_menu_keeps_the_picked_paper_and_offers_a_custom_one() {
-        use egui_kittest::kittest::Queryable;
-        let mut pv = PrintPreview::new();
-        pv.set_open(true);
-        let mut h = egui_kittest::Harness::builder()
-            .with_size(vec2(576.0, 516.0))
-            // The list scrolls and the new page recentres over several frames.
-            .with_max_steps(60)
-            .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
-        h.get_by_label("Setup").click();
-        h.run();
-        for (label, paper) in [
-            ("Letter Small", Paper::Preset(PagePreset::LetterSmall)),
-            ("Custom", Paper::Custom([8.5, 11.0])),
-        ] {
-            h.get_by_label(label).scroll_to_me();
-            h.run();
-            h.get_by_label(label).click();
-            h.run();
-            assert_eq!(h.state().paper, paper);
-            assert_eq!(h.state().page_size(), (816, 1056), "{label}");
-        }
-        h.get_by_label("Landscape").click();
-        h.run();
-        assert_eq!(h.state().page_size(), (1056, 816));
-        assert!(h.query_by_label("Width (in)").is_some());
-    }
-
     #[test]
     fn set_page_size_keeps_items_and_replaces_the_page() {
         let mut pv = PrintPreview::new();
@@ -4403,7 +4319,7 @@ mod tests {
         let right = area.get().width();
         for (label, x) in [
             ("Hide", 0.0),
-            ("Save…", 80.0),
+            ("Print", 80.0),
             ("Clear All", 160.0),
             ("Remove", 240.0),
             ("Setup", 320.0),
@@ -4432,18 +4348,166 @@ mod tests {
         assert_eq!(pv.item_count(), 1);
     }
 
-    /// The page setup sits in the Setup button's menu.
-    #[test]
-    fn the_setup_menu_sets_the_page() {
-        use egui_kittest::kittest::Queryable;
+    /// A preview in a harness large enough for the print dialog in it.
+    fn setup_harness() -> egui_kittest::Harness<'static, PrintPreview> {
         let mut pv = PrintPreview::new();
-        let mut h = egui_kittest::Harness::new_ui(|ui| pv.ui(ui));
+        pv.set_open(true);
+        add_plot(&mut pv, vec![255; 16], 2, 2, "t", "c");
+        egui_kittest::Harness::builder()
+            .with_size(vec2(700.0, 800.0))
+            .with_max_steps(60)
+            .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv)
+    }
+
+    /// silx `setup` opens a `QPrintDialog`; rsplot prints only to a file.
+    #[test]
+    fn setup_opens_the_print_dialog_and_cancel_changes_nothing() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut h = setup_harness();
         h.get_by_label("Setup").click();
         h.run();
+        for label in ["Local file", "Write PDF file"] {
+            h.get_by_role_and_label(Role::Label, label);
+        }
+        open_properties(&mut h);
+        for label in ["Page size:", "Margins"] {
+            h.get_by_role_and_label(Role::Label, label);
+        }
+        for margin in ["top margin", "left margin", "right margin", "bottom margin"] {
+            h.get_by_role_and_label(Role::SpinButton, margin);
+        }
         h.get_by_label("Landscape").click();
         h.run();
-        drop(h);
-        assert_eq!(pv.page_size(), (1122, 793));
+        h.get_by_label("OK").click();
+        h.run();
+        assert_eq!(h.state().page_size(), (793, 1122), "before Print");
+        h.get_by_label("Cancel").click();
+        h.run();
+        assert!(h.query_by_label("Local file").is_none());
+        assert_eq!(h.state().page_size(), (793, 1122));
+        assert!(h.query_by_label_contains("File:").is_none());
+        // Reopened, the dialog shows the printer as it was.
+        h.get_by_label("Setup").click();
+        h.run();
+        dialog_print(&h).click();
+        h.run();
+        assert_eq!(h.state().page_size(), (793, 1122));
+    }
+
+    #[test]
+    fn the_print_dialog_sets_the_page_and_the_output_file() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = setup_harness();
+        h.state_mut().items[0].selected = true;
+        h.get_by_label("Setup").click();
+        h.run();
+        open_properties(&mut h);
+        h.get_by_label("Landscape").click();
+        h.run();
+        h.get_by_label("OK").click();
+        h.run();
+        h.get_by_label("Keep aspect").click();
+        h.run();
+        dialog_print(&h).click();
+        h.run();
+        assert!(!h.state().items[0].keep_ratio);
+        assert!(h.query_by_label("Local file").is_none());
+        assert_eq!(h.state().page_size(), (1122, 793));
+        h.get_by_label_contains("print.pdf");
+        assert!(h.state().is_open());
+        assert_eq!(h.state().item_count(), 1);
+    }
+
+    #[test]
+    fn a_pdf_output_file_is_written_at_the_paper_size() {
+        let mut pv = PrintPreview::new();
+        add_plot(&mut pv, vec![255; 16], 2, 2, "t", "c");
+        let path = std::env::temp_dir().join(format!("rsplot-page-{}.PDF", std::process::id()));
+        pv.save_page_to(&path).expect("write the page");
+        let pdf = std::fs::read(&path).expect("read it back");
+        std::fs::remove_file(&path).expect("remove it");
+        assert!(pdf.starts_with(b"%PDF-1.4\n"));
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/MediaBox [0 0 595 842]"));
+        assert!(text.contains("/Width 793 /Height 1122"));
+    }
+
+    /// silx `_print` renders to the printer, whose format its choice sets:
+    /// "Print to File (PDF)" writes a PDF under any name, with no file dialog.
+    #[test]
+    fn print_writes_the_printers_file_as_pdf_whatever_its_name() {
+        use egui_kittest::kittest::Queryable;
+        let path = std::env::temp_dir().join(format!("rsplot-print-{}.v2", std::process::id()));
+        let mut h = setup_harness();
+        h.state_mut().output_file = Some(path.clone());
+        h.run();
+        h.get_by_label("Print").click();
+        h.run();
+        let page = std::fs::read(&path).expect("the printed file");
+        std::fs::remove_file(&path).expect("remove it");
+        assert!(page.starts_with(b"%PDF-1.4\n"));
+        assert!(!h.state().is_open());
+    }
+
+    /// silx `_print`: "If the printer is not setup, do it first."
+    #[test]
+    fn print_without_a_printer_sets_it_up_first() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = setup_harness();
+        h.get_by_label("Print").click();
+        h.run();
+        h.get_by_label("Local file");
+        h.get_by_label("Cancel").click();
+        h.run();
+        assert!(h.state().is_open());
+        // Cancelled, a later Setup does not print.
+        h.get_by_label("Setup").click();
+        h.run();
+        dialog_print(&h).click();
+        h.run();
+        assert!(h.state().is_open());
+    }
+
+    fn open_properties(h: &mut egui_kittest::Harness<'static, PrintPreview>) {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_label("Properties").click();
+        h.run();
+    }
+
+    /// silx `setup` calls `setFullPage(True)` on an accepted printer, and
+    /// `QPageSetupWidget::updateWidget` then bounds no margin by the page.
+    #[test]
+    fn an_accepted_setup_leaves_the_margins_unbounded_by_the_page() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let top_max = |h: &mut egui_kittest::Harness<'static, PrintPreview>| {
+            h.get_by_label("Setup").click();
+            h.run();
+            open_properties(h);
+            let spin = h.get_by_role_and_label(Role::SpinButton, "top margin");
+            spin.accesskit_node().max_numeric_value()
+        };
+        let mut h = setup_harness();
+        let path = std::env::temp_dir().join(format!("rsplot-full-{}", std::process::id()));
+        h.state_mut().output_file = Some(path);
+        assert!(top_max(&mut h).is_some_and(|max| max < 1000.0));
+        h.key_press(egui::Key::Escape);
+        h.run();
+        dialog_print(&h).click();
+        h.run();
+        assert_eq!(top_max(&mut h), Some(9999.9999));
+    }
+
+    /// The print dialog's "Print", below the toolbar's.
+    fn dialog_print<'h>(
+        h: &'h egui_kittest::Harness<'static, PrintPreview>,
+    ) -> egui_kittest::Node<'h> {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        h.get_all_by_role_and_label(Role::Button, "Print")
+            .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+            .expect("a Print button")
     }
 
     /// silx `_buildToolbar`: a "Hide" button (tooltip "Hide print preview
@@ -4463,16 +4527,14 @@ mod tests {
     }
 
     #[test]
-    fn escape_hides_the_preview_once_its_setup_menu_is_closed() {
+    fn escape_hides_the_preview_once_its_print_dialog_is_closed() {
         use egui_kittest::kittest::Queryable;
-        let mut pv = PrintPreview::new();
-        pv.set_open(true);
-        let mut h = egui_kittest::Harness::new_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        let mut h = setup_harness();
         h.get_by_label("Setup").click();
         h.run();
         h.key_press(egui::Key::Escape);
         h.run();
-        assert!(h.query_by_label("Landscape").is_none());
+        assert!(h.query_by_label("Local file").is_none());
         assert!(h.state().is_open());
         h.key_press(egui::Key::Escape);
         h.run();
