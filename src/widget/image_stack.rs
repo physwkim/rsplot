@@ -43,7 +43,9 @@ use crate::core::backend::ItemHandle;
 use crate::core::colormap::{Colormap, ColormapName};
 use crate::core::plot::PlotId;
 use crate::widget::dock::{DockFeatures, DockSide, dock_widget_with_features};
-use crate::widget::form::{IntValidator, LineEditSpec, SpinSpec, committed_line_edit, spin_box_by};
+use crate::widget::form::{
+    IntValidator, LineEditSpec, SpinSpec, committed_line_edit, reset_field, spin_box_by,
+};
 use crate::widget::fusion_slider::{self, FusionSlider};
 use crate::widget::high_level::Plot2D;
 use crate::widget::icons;
@@ -556,6 +558,15 @@ impl PlayState {
         ((1.0 / f64::from(self.fps.max(1)) * 1e3) as u32) as f32 / 1e3
     }
 
+    /// Change the frame rate, which restarts the interval as
+    /// `QTimer.setInterval` does (silx `_frameRateChanged`).
+    pub fn set_fps(&mut self, fps: u32) {
+        if fps != self.fps {
+            self.fps = fps;
+            self.elapsed = 0.0;
+        }
+    }
+
     /// Start or stop the movie (silx `_playButtonToggled`).
     pub fn set_playing(&mut self, playing: bool) {
         self.playing = playing;
@@ -750,19 +761,21 @@ fn qt_body(ui: &egui::Ui) -> egui::FontId {
     crate::widget::qt_font_metrics::text_font(ui.ctx(), &egui::TextStyle::Body.resolve(ui.style()))
 }
 
-/// The width of the [`index_edit`] box: `"%05d" % last` (`setFixedWidth(boundingRect(..).width())`).
-fn index_width(ui: &egui::Ui, last: usize) -> f32 {
+/// The width of the [`index_edit`] box: that of `"%05d" % 99`, the default
+/// slider's last index, which `FrameBrowser` fixes once for every range
+/// (FrameBrowser.py:93-101).
+fn index_width(ui: &egui::Ui) -> f32 {
     let font = qt_body(ui);
-    crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, &format!("{last:05}"))
+    crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, "00099")
 }
 
 /// silx `FrameBrowser._lineEdit` (FrameBrowser.py:76-114): a Fusion
-/// `QLineEdit` fixed to the width of `"%05d" % last`, showing `"%d" % current`
+/// `QLineEdit` fixed to [`index_width`], showing `"%d" % current`
 /// under `QIntValidator(0, last)`. `_textChangedSlot` reads it on
 /// `editingFinished` and goes to the index it reads unless that is `current`.
 fn index_edit(ui: &mut egui::Ui, current: usize, last: usize) -> Option<usize> {
     let spec = LineEditSpec {
-        size: Some(egui::vec2(index_width(ui, last), row_height(ui))),
+        size: Some(egui::vec2(index_width(ui), row_height(ui))),
         align: egui::Align::LEFT,
         ..LineEditSpec::FLOAT_EDIT
     };
@@ -770,7 +783,7 @@ fn index_edit(ui: &mut egui::Ui, current: usize, last: usize) -> Option<usize> {
         bottom: 0,
         top: i32::try_from(last).unwrap_or(i32::MAX),
     };
-    let id = ui.make_persistent_id("frame_index");
+    let id = frame_index_field(ui, Some((current, last)));
     let (_, committed) = committed_line_edit(ui, id, &current.to_string(), &validator, spec);
     committed
         .and_then(|(_, index)| index)
@@ -782,7 +795,7 @@ fn index_edit(ui: &mut egui::Ui, current: usize, last: usize) -> Option<usize> {
 /// `QIntValidator(-1, -1)`, with nowhere to go.
 fn empty_index_edit(ui: &mut egui::Ui) {
     let spec = LineEditSpec {
-        size: Some(egui::vec2(index_width(ui, 0), row_height(ui))),
+        size: Some(egui::vec2(index_width(ui), row_height(ui))),
         align: egui::Align::LEFT,
         ..LineEditSpec::FLOAT_EDIT
     };
@@ -790,8 +803,23 @@ fn empty_index_edit(ui: &mut egui::Ui) {
         bottom: -1,
         top: -1,
     };
-    let id = ui.make_persistent_id("frame_index");
+    let id = frame_index_field(ui, None);
     committed_line_edit(ui, id, "-1", &validator, spec);
+}
+
+/// The id of the index edit showing the frame and last index `shown`, `None`
+/// for an empty stack. When either changed since its last draw, the field takes
+/// the new text, focused or not: silx `FrameBrowser.setValue` and `setRange`
+/// call `setText` (FrameBrowser.py:172-221).
+fn frame_index_field(ui: &mut egui::Ui, shown: Option<(usize, usize)>) -> egui::Id {
+    let id = ui.make_persistent_id("frame_index");
+    let key = id.with("shown");
+    let before = ui.data(|d| d.get_temp::<Option<(usize, usize)>>(key));
+    if before.is_some_and(|before| before != shown) {
+        reset_field(ui.ctx(), id);
+    }
+    ui.data_mut(|d| d.insert_temp(key, shown));
+    id
 }
 
 fn navigation_toolbar_ui(
@@ -896,12 +924,14 @@ fn browser_row(
     let menu =
         egui::Popup::menu(&arrow).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
     menu.show(|ui| {
+        let mut fps = play.fps;
         play_option(
             ui,
-            &mut play.fps,
+            &mut fps,
             ("FPS:", "Display speed in frames per second"),
             ("Increase FPS", "Decrease FPS"),
         );
+        play.set_fps(fps);
         play_option(
             ui,
             &mut play.step,
@@ -1016,7 +1046,7 @@ fn limits_text(last: Option<usize>) -> String {
 fn browser_width(ui: &egui::Ui, last: Option<usize>) -> f32 {
     const GAPS: f32 = 2.0; // slider|browser, browser|play
     4.0 * nav_button_size(ui).x
-        + index_width(ui, last.unwrap_or(0))
+        + index_width(ui)
         + limits_width(ui, last)
         + play_button_size(ui).x
         + PLAY_ARROW_WIDTH
@@ -2714,6 +2744,55 @@ mod tests {
         assert!(h.state().is_empty(), "{:?}", h.state());
     }
 
+    /// `FrameBrowser` fixes the edit's width once, from the default slider's
+    /// last index 99, and `setRange` leaves it (FrameBrowser.py:93-101,
+    /// :172-187; offscreen probe: 35 px for ranges 0..4 and 0..100000).
+    #[test]
+    fn the_index_edit_keeps_its_width_over_a_long_stack() {
+        use egui_kittest::kittest::Queryable;
+        let width = |len: usize| {
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(600.0, 60.0))
+                .build_ui(move |ui| {
+                    let _ = navigation_toolbar_ui(ui, 0, len, &mut PlayState::default());
+                });
+            h.run();
+            h.get_by_role(egui::accesskit::Role::TextInput)
+                .rect()
+                .width()
+        };
+        assert_eq!(width(5), width(100_001));
+    }
+
+    /// A frame change from elsewhere replaces the edit's text, focused or not
+    /// (`FrameBrowser.setValue` calls `setText`, FrameBrowser.py:205-221), so
+    /// leaving the edit afterwards goes nowhere.
+    #[test]
+    fn a_frame_change_replaces_the_focused_index_text() {
+        use crate::widget::form::line_edit_keys::{focus, shown, type_into};
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 60.0))
+            .build_ui_state(
+                |ui, (current, actions): &mut (usize, Vec<NavAction>)| {
+                    let play = &mut PlayState::default();
+                    actions.extend(navigation_toolbar_ui(ui, *current, 5, play));
+                },
+                (1, Vec::new()),
+            );
+        h.run();
+        focus(&mut h, 0);
+        h.state_mut().0 = 3;
+        h.run();
+        assert_eq!(shown(&h, 0), "3");
+        type_into(&mut h, 0, "4");
+        h.state_mut().0 = 2;
+        h.run();
+        assert_eq!(shown(&h, 0), "2");
+        h.key_press(egui::Key::Tab);
+        h.run();
+        assert!(h.state().1.is_empty(), "{:?}", h.state().1);
+    }
+
     /// silx `reset` leaves the browser at the range -1..-1 and the table an
     /// empty list (ImageStack.py:240-249, FrameBrowser.py:366-375, :188-201);
     /// the play button unchecks on its first tick (`_updateState`).
@@ -2808,6 +2887,34 @@ mod tests {
         h.get_by_label("outside").click();
         h.run();
         assert!(h.query_by_label("FPS:").is_none(), "after a click outside");
+    }
+
+    /// silx `_frameRateChanged` sets the timer's interval, which restarts a
+    /// running `QTimer`: the next frame is a whole new interval away
+    /// (FrameBrowser.py:421-423; offscreen probe, 500 ms set to 300 ms at
+    /// 400 ms fires at 700 ms). The step leaves the clock alone.
+    #[test]
+    fn a_new_frame_rate_restarts_the_movie_interval() {
+        use egui_kittest::kittest::Queryable;
+        for (arrow, next) in [("Increase FPS", None), ("Increase step", Some(2))] {
+            let mut h = egui_kittest::Harness::new_ui_state(
+                |ui, play: &mut PlayState| {
+                    let _ = navigation_toolbar_ui(ui, 0, 3, play);
+                    ui.add_space(200.0);
+                },
+                PlayState::default(),
+            );
+            h.run();
+            h.get_by_label("Play options").click();
+            h.run();
+            h.state_mut().set_playing(true);
+            assert_eq!(h.state_mut().tick(0.095, 0, 2), None);
+            h.get_by_label(arrow).click();
+            h.run();
+            let step = h.state().step as usize;
+            let tick = h.state_mut().tick(0.01, 0, 2);
+            assert_eq!(tick, next.map(|_| step), "{arrow}");
+        }
     }
 
     #[test]
