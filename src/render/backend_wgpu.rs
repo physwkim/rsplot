@@ -896,7 +896,11 @@ impl Backend for WgpuBackend {
         // silx scales the right axis with the left Y log state (`setLimits`
         // takes `getYAxis(axis="right")`, whose `_isLogarithmic` tracks left).
         let y2 = y2.map_or(self.plot.y2, |(lo, hi)| clamp_axis_limits(lo, hi, y_log));
-        self.plot.set_view((xmin, xmax, ymin, ymax), y2, keep);
+        let limits = (xmin, xmax, ymin, ymax);
+        match keep {
+            None => self.plot.set_limits(limits, y2),
+            Some(keep) => self.plot.set_axis_limits(limits, y2, keep),
+        }
     }
 
     fn x_limits(&self) -> (f64, f64) {

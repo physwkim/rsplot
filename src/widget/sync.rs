@@ -511,10 +511,8 @@ impl<'a> SyncPlot<'a> {
         }
     }
 
-    /// silx `Axis.setLimits`: checked against the plot's own scale and pinned
-    /// under its aspect lock. The view constraints also bind it, as every
-    /// [`Plot::set_view`] write; silx applies them in `PlotWidget.setLimits`
-    /// only.
+    /// silx `Axis.setLimits`: checked against the plot's own scale, pinned
+    /// under its aspect lock, and not bound by its view constraints.
     fn set_limits(&mut self, axis: SyncAxis, (a, b): (f64, f64)) {
         let (a, b) = clamp_axis_limits(a, b, self.scale(axis) == Scale::Log10);
         if self.limits(axis) == (a, b) {
@@ -525,7 +523,7 @@ impl<'a> SyncPlot<'a> {
             SyncAxis::X => ((a, b, l.2, l.3), KeepDim::X),
             SyncAxis::Y => ((l.0, l.1, a, b), KeepDim::Y),
         };
-        self.plot.set_view(limits, self.plot.y2, Some(keep));
+        self.plot.set_axis_limits(limits, self.plot.y2, keep);
     }
 
     fn set_scale(&mut self, axis: SyncAxis, scale: Scale) {
@@ -1085,10 +1083,10 @@ mod tests {
         }
     }
 
-    // A follower's own view constraints bind it, and what they make of the
-    // value stays on the follower. silx's `Axis.setLimits` skips them.
+    // silx moves a follower through `Axis.setLimits`, which skips the view
+    // constraints.
     #[test]
-    fn a_follower_keeps_its_view_constraints() {
+    fn a_follower_is_not_bound_by_its_view_constraints() {
         let mut sync = SyncAxes::new();
         let mut a = plot_with_limits(0.0, 5.0, 0.0, 1.0);
         let mut b = plot_with_limits(0.0, 5.0, 0.0, 1.0);
@@ -1097,7 +1095,7 @@ mod tests {
         a.limits = (8.0, 12.0, 0.0, 1.0);
         for _ in 0..2 {
             sync.sync(&mut [&mut a, &mut b]).unwrap();
-            assert_eq!(b.limits, (6.0, 10.0, 0.0, 1.0));
+            assert_eq!(b.limits, (8.0, 12.0, 0.0, 1.0));
             assert_eq!(a.limits, (8.0, 12.0, 0.0, 1.0));
         }
     }
@@ -1142,17 +1140,20 @@ mod tests {
     // still compared with its own state although its index moved.
     #[test]
     fn removing_a_plot_leaves_the_others_alone() {
-        let mut sync = SyncAxes::new();
+        let mut sync = SyncAxes::new().with_sync_scale(false);
         let mut a = plot_with_id(1);
         let mut b = plot_with_id(2);
         let mut c = plot_with_id(3);
-        c.x_constraints.max_pos = Some(10.0);
+        // A log follower holds its own repair of a negative bound.
+        c.x_scale = Scale::Log10;
+        c.limits = (1.0, 5.0, 0.0, 1.0);
+        let repaired = clamp_axis_limits(-1.0, 12.0, true);
         sync.sync(&mut [&mut a, &mut b, &mut c]).unwrap();
-        a.limits = (8.0, 12.0, 0.0, 1.0);
+        a.limits = (-1.0, 12.0, 0.0, 1.0);
         sync.sync(&mut [&mut a, &mut b, &mut c]).unwrap();
         sync.sync(&mut [&mut a, &mut c]).unwrap();
-        assert_eq!(a.limits, (8.0, 12.0, 0.0, 1.0));
-        assert_eq!(c.limits, (6.0, 10.0, 0.0, 1.0));
+        assert_eq!(a.limits, (-1.0, 12.0, 0.0, 1.0));
+        assert_eq!((c.limits.0, c.limits.1), repaired);
     }
 
     // silx `addAxis`/`removeAxis`.
@@ -1187,11 +1188,16 @@ mod tests {
     // `__lastMainAxis`.
     #[test]
     fn a_plot_shown_again_catches_up_with_each_groups_last_changed_plot() {
-        let mut sync = SyncAxes::new().with_filter_hidden_plots(true);
+        let mut sync = SyncAxes::new()
+            .with_filter_hidden_plots(true)
+            .with_sync_scale(false);
         let mut a = plot_with_id(1);
         let mut b = plot_with_id(2);
         let mut c = plot_with_id(3);
-        b.x_constraints.max_pos = Some(10.0);
+        // A log follower holds its own repair of a negative bound.
+        b.x_scale = Scale::Log10;
+        b.limits = (1.0, 5.0, 0.0, 1.0);
+        let repaired = clamp_axis_limits(-1.0, 12.0, true);
         let frame = |sync: &mut SyncAxes, a: &mut Plot, b: &mut Plot, c: &mut Plot, shown| {
             sync.sync_with(&mut [
                 SyncPlot::new(a),
@@ -1201,12 +1207,12 @@ mod tests {
             .unwrap();
         };
         frame(&mut sync, &mut a, &mut b, &mut c, true);
-        a.limits = (8.0, 12.0, 0.0, 1.0);
+        a.limits = (-1.0, 12.0, 0.0, 1.0);
         frame(&mut sync, &mut a, &mut b, &mut c, false);
-        b.limits = (6.0, 10.0, 2.0, 3.0);
+        b.limits = (repaired.0, repaired.1, 2.0, 3.0);
         frame(&mut sync, &mut a, &mut b, &mut c, false);
         frame(&mut sync, &mut a, &mut b, &mut c, true);
-        assert_eq!(c.limits, (8.0, 12.0, 2.0, 3.0));
+        assert_eq!(c.limits, (-1.0, 12.0, 2.0, 3.0));
     }
 
     // silx `__axesToUpdate` filters only the plots to update: a hidden plot

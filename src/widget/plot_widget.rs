@@ -2516,7 +2516,7 @@ fn arrow_pan(plot: &mut Plot, dir: interaction::PanDirection) {
 /// range `next_y2` — only if it is non-degenerate, otherwise keep the current
 /// one (guards against a collapsed/inverted view). Clamps into the
 /// float32-safe range (silx `checkAxisLimits` after pan/zoom) and hands the
-/// result to [`Plot::set_view`].
+/// result to [`Plot::set_limits`].
 ///
 /// The single owner through which every gesture (drag-pan, wheel zoom, box
 /// zoom, arrow-key pan) writes the view, so the left, right, and X axes can
@@ -2540,7 +2540,7 @@ fn commit(plot: &mut Plot, next: interaction::Limits, next_y2: (f64, f64)) {
     // the left-Y log flag drives its log lower bound as in silx.
     let next_y2 =
         interaction::clamp_axis_limits(next_y2.0, next_y2.1, plot.y_scale == Scale::Log10);
-    plot.set_view(next, next_y2, None);
+    plot.set_limits(next, next_y2);
 }
 
 #[cfg(test)]

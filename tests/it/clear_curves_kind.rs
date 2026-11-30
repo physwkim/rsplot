@@ -82,6 +82,19 @@ fn set_item_legend_replaces_across_silx_item_kind() {
     assert!(p.get_items().contains(&r));
 }
 
+/// silx `Axis.setLimits` skips the view constraints, which only
+/// `PlotWidget.setLimits` runs (PlotWidget.py:2807).
+#[test]
+fn per_axis_limits_are_set_as_given_despite_constraints() {
+    let mut p = plot();
+    p.set_x_min_range(Some(5.0));
+    p.set_y_max_pos(Some(4.0));
+    p.set_graph_x_limits(0.0, 1.0);
+    p.set_graph_y_limits(0.0, 9.0, rsplot::YAxis::Left);
+    assert_eq!(p.x_limits(), (0.0, 1.0));
+    assert_eq!(p.y_limits(rsplot::YAxis::Left), Some((0.0, 9.0)));
+}
+
 /// silx `setLimitsConstraints` / `setRangeConstraints` re-apply the current
 /// limits when the constraint changes (items/axis.py:299-340).
 #[test]
