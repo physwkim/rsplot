@@ -179,9 +179,8 @@ fn the_controls_row_follows_the_qt_box_layout() {
         .expect("the N. bins edit")
         .rect();
     assert_eq!(edit.min.x - x0, 126.0, "{edit:?}");
-    // silx measures five italic zeros (34 px); only the regular face is loaded here.
-    assert!((34.0..=35.0).contains(&edit.width()), "{edit:?}");
-    assert!((bounds("Range:").min.x - x0 - 166.0).abs() <= 1.0);
+    assert_eq!(edit.width(), 34.0, "{edit:?}");
+    assert_eq!(bounds("Range:").min.x - x0, 166.0);
     // The harness leaves 8 px on each side, so the 200 px slider shrinks and
     // the check box ends inside the window instead of past it.
     let weights = bounds("Use weights");

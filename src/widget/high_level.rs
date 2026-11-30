@@ -13204,10 +13204,13 @@ impl HistogramWidget {
             ui.set_min_height(crate::widget::form::body_line_edit_height(ui));
             qt_bold_label(ui, "Histogram:");
             crate::widget::icons::qt_label(ui, "N. bins:");
-            // silx `IntEdit.__updateSize`: at most five italic "0" wide
-            // (four digits of its 2..9999 range and one more).
+            // silx `IntEdit.__updateSize` (IntEdit.py:30-34): at most five italic
+            // "0" wide (four digits of its 2..9999 range and one more). Italic
+            // zeros have no overhang, so the advance, not `text_width`, is the
+            // width Qt measures (34 px at 12 px Noto Sans).
             let font = crate::widget::form::body_text_font(ui);
-            let digits = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, "00000");
+            let digits =
+                crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, "00000");
             let spec = crate::widget::form::LineEditSpec {
                 size: Some(egui::vec2(
                     digits,
