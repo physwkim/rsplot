@@ -353,8 +353,8 @@ impl SyncAxes {
             return Ok(());
         }
 
-        // silx `__axesToUpdate`: hidden plots are neither updated nor used as
-        // the source.
+        // silx `__axesToUpdate`: hidden plots are not updated, though a change
+        // on one still drives the others.
         let live: Vec<bool> = plots
             .iter()
             .map(|p| !self.filter_hidden_plots || p.visible)
