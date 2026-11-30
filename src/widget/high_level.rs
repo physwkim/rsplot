@@ -6728,9 +6728,9 @@ impl PlotWidget {
         self.remove_if_kind(handle, PlotItemKind::is_overlay_item)
     }
 
-    /// Return every backend item handle in draw order.
+    /// Return every backend item handle in order of addition (silx `getItems`).
     pub fn get_items(&self) -> Vec<ItemHandle> {
-        self.backend.items_back_to_front()
+        self.backend.items_in_insertion_order()
     }
 
     /// Return the visible `Curve` handles in draw order (silx `getAllCurves`).
