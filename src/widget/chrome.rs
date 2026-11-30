@@ -1530,7 +1530,7 @@ fn draw_rois_from(
         let mode = r.interaction_mode();
         // A non-editable ROI draws no handles (silx `__updateEditable`).
         let handles = if r.editable {
-            displayed_handles(&r.roi, mode, r.handles())
+            displayed_handles(&r.roi, interaction::shown_handles(r))
         } else {
             Vec::new()
         };
@@ -1546,23 +1546,13 @@ fn draw_rois_from(
     }
 }
 
-/// The handles to draw: an Arc in ThreePointMode shows its three control points
-/// (silx `ArcROI._interactiveModeUpdated`), a range none (its lines are silx's
-/// handles), every other ROI `managed_handles`.
-fn displayed_handles(
-    roi: &Roi,
-    mode: Option<RoiInteractionMode>,
-    managed_handles: Vec<RoiHandle>,
-) -> Vec<RoiHandle> {
+/// The handles to draw: `shown`, but none for a range (its lines are silx's
+/// handles).
+fn displayed_handles(roi: &Roi, shown: Vec<RoiHandle>) -> Vec<RoiHandle> {
     if matches!(roi, Roi::HRange { .. } | Roi::VRange { .. }) {
         return Vec::new();
     }
-    if mode == Some(RoiInteractionMode::ArcThreePoint)
-        && let Some(h) = interaction::arc_three_point_handles(roi)
-    {
-        return h.to_vec();
-    }
-    managed_handles
+    shown
 }
 
 /// The handles of `roi` that silx gives another symbol than their kind's, as
@@ -1723,7 +1713,13 @@ pub fn draw_roi(
     style: &Style,
     mode: Option<RoiInteractionMode>,
 ) {
-    let handles = displayed_handles(roi, mode, roi.handles());
+    // An Arc in ThreePointMode shows its three control points (silx
+    // `ArcROI._interactiveModeUpdated`).
+    let three_point = (mode == Some(RoiInteractionMode::ArcThreePoint))
+        .then(|| interaction::arc_three_point_handles(roi))
+        .flatten();
+    let shown = three_point.map_or_else(|| roi.handles(), |h| h.to_vec());
+    let handles = displayed_handles(roi, shown);
     let view = View {
         origin: t.area.min,
         t,

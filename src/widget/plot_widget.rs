@@ -1398,7 +1398,7 @@ fn drag_over(plot: &mut Plot, owner: &DragOwner) {
     if let DragOwner::Roi(rd) = owner
         && let Some(index) = plot.roi_index(rd.roi)
     {
-        plot.rois[index].release_center();
+        plot.rois[index].release_handles();
     }
 }
 

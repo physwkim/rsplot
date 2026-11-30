@@ -1470,7 +1470,7 @@ impl Plot {
         }
         roi.focus_proxy = None;
         // A drag held on the ROI ended when it left a plot.
-        roi.release_center();
+        roi.release_handles();
         self.rois.insert(index, roi);
         for r in self.rois.iter_mut() {
             if let Some(p) = r.focus_proxy.as_mut()
