@@ -1,7 +1,7 @@
 use crate::widget::palette::FusionEnabled;
 use std::io::{self, Read, Write};
 
-use crate::widget::detached::{blocked_by_modal, exec_message_box};
+use crate::widget::detached::{Modal, blocked_by_modal, exec_message_box};
 use crate::widget::form::{
     DoubleValidator, LineEditSpec, SpinSpec, committed_line_edit, float_edit_value, spin_box,
     spin_box_by_width,
@@ -310,7 +310,7 @@ pub(crate) enum H5PickerMode {
 /// ([`for_load`](Self::for_load)/[`for_save`](Self::for_save)/
 /// [`resolved_path`](Self::resolved_path)); only the modal that drives it is an
 /// egui UI shim (rendered by [`MaskToolsWidget::show_toolbar`]).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 pub(crate) struct H5DatasetPicker {
     /// The HDF5 file the dataset choice applies to.
     path: std::path::PathBuf,
@@ -321,6 +321,7 @@ pub(crate) struct H5DatasetPicker {
     /// The chosen (load) or typed (save) dataset path. Load seeds it to the
     /// first existing dataset; save seeds it to silx's default `mask`.
     name: String,
+    modal: Modal,
 }
 
 impl H5DatasetPicker {
@@ -333,6 +334,7 @@ impl H5DatasetPicker {
             datasets,
             mode: H5PickerMode::Load,
             name,
+            modal: Modal::open(),
         }
     }
 
@@ -344,6 +346,7 @@ impl H5DatasetPicker {
             datasets,
             mode: H5PickerMode::Save,
             name: "mask".to_string(),
+            modal: Modal::open(),
         }
     }
 
@@ -364,7 +367,7 @@ impl H5DatasetPicker {
 }
 
 /// The HDF5 step of a load or save that waits on the user across frames.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 pub(crate) enum H5Pending {
     /// silx `_selectDataset`'s "Select a 2D dataset" dialog.
     Pick(H5DatasetPicker),
@@ -373,6 +376,7 @@ pub(crate) enum H5Pending {
     ConfirmOverwrite {
         path: std::path::PathBuf,
         data_path: String,
+        modal: Modal,
     },
 }
 
@@ -1232,11 +1236,13 @@ pub(crate) fn strerror(e: &io::Error) -> String {
 }
 
 /// The `QMessageBox` a silx mask widget raises from Load or Save.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 pub(crate) struct MaskMessage {
     /// silx sets a window title on the save boxes only.
     pub(crate) title: &'static str,
     pub(crate) text: String,
+    /// Raised when built, as silx execs the box where it builds it.
+    modal: Modal,
 }
 
 impl MaskMessage {
@@ -1246,6 +1252,7 @@ impl MaskMessage {
         Self {
             title: "",
             text: format!("Cannot load mask from file. {reason}"),
+            modal: Modal::open(),
         }
     }
 
@@ -1254,6 +1261,7 @@ impl MaskMessage {
         Self {
             title: "",
             text: format!("Mask loaded but an operation was applied.\n{resize}"),
+            modal: Modal::open(),
         }
     }
 
@@ -1263,6 +1271,7 @@ impl MaskMessage {
         Self {
             title: "Saving mask file",
             text: format!("Cannot save file {}\n{}", path.display(), strerror(e)),
+            modal: Modal::open(),
         }
     }
 }
@@ -1277,6 +1286,7 @@ pub(crate) fn remove_existing(path: &std::path::Path) -> Result<(), MaskMessage>
     std::fs::remove_file(path).map_err(|e| MaskMessage {
         title: "Removing existing file",
         text: format!("Cannot save.\nInput Output Error: {}", strerror(&e)),
+        modal: Modal::open(),
     })
 }
 
@@ -1302,7 +1312,7 @@ pub(crate) fn show_mask_message(ctx: &egui::Context, message: &mut Option<MaskMe
             ok |= ui.button("OK").clicked();
         });
     if let Some(window) = window {
-        exec_message_box(ctx, &window.response);
+        exec_message_box(ctx, shown.modal.id(), &window.response);
     }
     if ok || !open {
         *message = None;
@@ -3013,6 +3023,7 @@ impl MaskToolsWidget {
                     self.pending_h5 = Some(H5Pending::ConfirmOverwrite {
                         path: picker.path.clone(),
                         data_path,
+                        modal: Modal::open(),
                     });
                 }
                 Ok(false) => {
@@ -3032,6 +3043,7 @@ impl MaskToolsWidget {
         ctx: &egui::Context,
         path: std::path::PathBuf,
         data_path: String,
+        modal: Modal,
     ) {
         let mut open = true;
         let mut answer = None;
@@ -3058,7 +3070,7 @@ impl MaskToolsWidget {
                 });
             });
         if let Some(window) = window {
-            exec_message_box(ctx, &window.response);
+            exec_message_box(ctx, modal.id(), &window.response);
         }
         match answer {
             Some(true) => {
@@ -3066,7 +3078,13 @@ impl MaskToolsWidget {
                 self.report_save(&path, saved);
             }
             Some(false) => {}
-            None if open => self.pending_h5 = Some(H5Pending::ConfirmOverwrite { path, data_path }),
+            None if open => {
+                self.pending_h5 = Some(H5Pending::ConfirmOverwrite {
+                    path,
+                    data_path,
+                    modal,
+                })
+            }
             None => {}
         }
     }
@@ -3095,8 +3113,12 @@ impl MaskToolsWidget {
     fn show_h5_picker(&mut self, ctx: &egui::Context) {
         let mut picker = match self.pending_h5.take() {
             Some(H5Pending::Pick(picker)) => picker,
-            Some(H5Pending::ConfirmOverwrite { path, data_path }) => {
-                return self.show_confirm_overwrite(ctx, path, data_path);
+            Some(H5Pending::ConfirmOverwrite {
+                path,
+                data_path,
+                modal,
+            }) => {
+                return self.show_confirm_overwrite(ctx, path, data_path, modal);
             }
             None => return,
         };
@@ -3142,7 +3164,7 @@ impl MaskToolsWidget {
             });
         if let Some(window) = window {
             // silx `_selectDataset`'s `dialog.exec()` (MaskToolsWidget.py:76).
-            exec_message_box(ctx, &window.response);
+            exec_message_box(ctx, picker.modal.id(), &window.response);
         }
         match action {
             Some(true) => self.apply_h5_pick(&picker),
@@ -4160,7 +4182,7 @@ mod tests {
         h.get_by_label("OK").click();
         h.run();
         assert!(h.query_by_label(text).is_none());
-        assert_eq!(w.borrow().message, None);
+        assert!(w.borrow().message.is_none());
     }
 
     /// silx `_loadMask`'s Critical box (MaskToolsWidget.py:675-680) for an
@@ -4175,7 +4197,7 @@ mod tests {
         h.get_by_label("Cannot load mask from file. Extension 'txt' is not supported.");
         h.key_press(egui::Key::Escape);
         h.run();
-        assert_eq!(w.borrow().message, None);
+        assert!(w.borrow().message.is_none());
 
         let path = h5_temp_path("cancelled");
         MaskToolsWidget::new(2, 2).save_h5(&path).unwrap();
@@ -4208,7 +4230,7 @@ mod tests {
         ));
         h.get_by_label("Close window").click();
         h.run();
-        assert_eq!(w.borrow().message, None);
+        assert!(w.borrow().message.is_none());
 
         let npy = dir.join("x.npy");
         w.borrow_mut().save_mask_file(npy.clone());
@@ -4234,7 +4256,7 @@ mod tests {
         w.borrow_mut().save_mask_file(path.clone());
         let (kept, written) = (std::fs::read(&other), std::fs::read(&path));
         let _ = (std::fs::remove_file(&other), std::fs::remove_file(&path));
-        assert_eq!(w.borrow().message, None);
+        assert!(w.borrow().message.is_none());
         assert_eq!(kept.unwrap(), b"old");
         assert!(written.unwrap().starts_with(b"{"), "an EDF header");
 
@@ -4254,7 +4276,7 @@ mod tests {
         ));
         h.get_by_label("OK").click();
         h.run();
-        assert_eq!(w.borrow().message, None);
+        assert!(w.borrow().message.is_none());
 
         let h5 = h5_temp_path("appended");
         MaskToolsWidget::new(2, 2).save_h5(&h5).unwrap();
@@ -4262,7 +4284,7 @@ mod tests {
         let exists = std::path::Path::new(&h5).exists();
         let _ = std::fs::remove_file(&h5);
         assert!(exists);
-        assert_eq!(w.borrow().message, None);
+        assert!(w.borrow().message.is_none());
     }
 
     /// The mask shortcuts whose press changed the widget: Ctrl+I, Ctrl+Z, P,
@@ -4530,7 +4552,7 @@ mod tests {
         w.save_mask_file(chosen.clone());
         let written = std::fs::read(&edf);
         let _ = std::fs::remove_file(&edf);
-        assert_eq!(w.message, None);
+        assert!(w.message.is_none());
         assert!(!chosen.exists());
         assert!(written.unwrap().starts_with(b"{"), "an EDF header");
         assert_eq!(w.drain_events().last(), Some(&MaskEvent::Saved(edf)),);
@@ -5880,7 +5902,7 @@ mod tests {
 
         let mut w = MaskToolsWidget::new(2, 2);
         w.begin_h5_load(pathbuf.clone()).expect("begin load");
-        let Some(H5Pending::Pick(picker)) = w.pending_h5.clone() else {
+        let Some(H5Pending::Pick(picker)) = w.pending_h5.take() else {
             panic!("a load pick is pending");
         };
         assert_eq!(picker.mode, H5PickerMode::Load);
@@ -5897,7 +5919,7 @@ mod tests {
         let mut choose = picker;
         choose.name = "other".to_string();
         w.apply_h5_pick(&choose);
-        assert_eq!(w.message, None);
+        assert!(w.message.is_none());
         assert_eq!(w.mask, vec![9, 9, 9, 9]);
         let _ = std::fs::remove_file(&path);
     }
@@ -5913,7 +5935,7 @@ mod tests {
         let mut w = MaskToolsWidget::new(2, 2);
         w.mask = vec![7, 7, 7, 7];
         w.begin_h5_save(pathbuf.clone()).expect("begin save");
-        let Some(H5Pending::Pick(mut picker)) = w.pending_h5.clone() else {
+        let Some(H5Pending::Pick(mut picker)) = w.pending_h5.take() else {
             panic!("a save pick is pending");
         };
         assert_eq!(picker.mode, H5PickerMode::Save);
@@ -5922,7 +5944,7 @@ mod tests {
 
         picker.name = "/custom".to_string();
         w.apply_h5_pick(&picker);
-        assert_eq!(w.message, None);
+        assert!(w.message.is_none());
 
         let (_, _, data) =
             crate::render::save::read_mask_hdf5(&pathbuf, "custom").expect("read named dataset");
@@ -5965,8 +5987,8 @@ mod tests {
             }
             h.run();
             assert!(h.query_by_label(question).is_none(), "{refuse}");
-            assert_eq!(w.borrow().pending_h5, None, "{refuse}");
-            assert_eq!(w.borrow().message, None, "{refuse}");
+            assert!(w.borrow().pending_h5.is_none(), "{refuse}");
+            assert!(w.borrow().message.is_none(), "{refuse}");
             assert_eq!(stored(), vec![1, 0, 0, 0], "{refuse}");
         }
         w.borrow_mut().begin_h5_save(pathbuf.clone()).unwrap();
@@ -5975,7 +5997,7 @@ mod tests {
         h.run();
         h.get_by_label("Yes").click();
         h.run();
-        assert_eq!(w.borrow().message, None);
+        assert!(w.borrow().message.is_none());
         assert_eq!(stored(), vec![0, 0, 0, 2]);
 
         w.borrow_mut().begin_h5_save(pathbuf.clone()).unwrap();
@@ -5986,7 +6008,7 @@ mod tests {
         w.borrow_mut().apply_h5_pick(&picker);
         let fresh = crate::render::save::read_mask_hdf5(&pathbuf, "fresh").map(|m| m.2);
         let _ = std::fs::remove_file(&path);
-        assert_eq!(w.borrow().pending_h5, None);
+        assert!(w.borrow().pending_h5.is_none());
         assert_eq!(fresh.unwrap(), vec![0, 0, 0, 2]);
     }
 

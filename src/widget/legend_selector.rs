@@ -6,6 +6,7 @@ use egui::{Color32, Rect, Sense, pos2, vec2};
 use crate::core::items::{LineStyle, Symbol};
 use crate::core::transform::YAxis;
 use crate::widget::curve_legends_widget::{CurveLegendEntry, legend_icon_shapes};
+use crate::widget::detached::Modal;
 
 /// One curve as the list shows it (silx `LegendModel` row).
 #[derive(Clone, Debug)]
@@ -71,6 +72,7 @@ struct RenameState {
     old: String,
     text: String,
     error: Option<String>,
+    modal: Modal,
 }
 
 /// The legend list: a row per curve with icon, name and a visibility check box;
@@ -261,6 +263,7 @@ impl LegendSelector {
                         old: name.clone(),
                         text: name,
                         error: None,
+                        modal: Modal::open(),
                     });
                     ui.close();
                 }
@@ -304,7 +307,7 @@ impl LegendSelector {
             });
         if let Some(window) = window {
             // silx `RenameCurveDialog.exec()` (LegendSelector.py:973-974).
-            crate::widget::detached::exec_message_box(ctx, &window.response);
+            crate::widget::detached::exec_message_box(ctx, state.modal.id(), &window.response);
         }
         if accepted {
             actions.push(LegendSelectorAction::Rename {
@@ -430,6 +433,7 @@ mod tests {
             old: "first".into(),
             text: "first".into(),
             error: None,
+            modal: Modal::open(),
         });
         blocked(&mut w);
         assert!(blocked(&mut w));

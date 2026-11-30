@@ -2094,7 +2094,7 @@ mod tests {
         h.get_by_label("Cannot load mask from file. Extension 'edf' is not supported.");
         h.get_by_label("OK").click();
         h.run();
-        assert_eq!(m.borrow().message, None);
+        assert!(m.borrow().message.is_none());
 
         let npy = dir.join("x.npy");
         m.borrow_mut().save_mask_file(npy.clone());
@@ -2106,7 +2106,7 @@ mod tests {
         ));
         h.get_by_label("OK").click();
         h.run();
-        assert_eq!(m.borrow().message, None);
+        assert!(m.borrow().message.is_none());
     }
 
     /// silx `_saveMask`'s naming (ScatterMaskToolsWidget.py:486-492) under
@@ -2122,7 +2122,7 @@ mod tests {
             m.save_mask_file(dir.join(format!("{tag}_{chosen}")));
             let bytes = std::fs::read(dir.join(format!("{tag}_{written}")));
             let _ = std::fs::remove_file(dir.join(format!("{tag}_{written}")));
-            assert_eq!(m.message, None, "{chosen}");
+            assert!(m.message.is_none(), "{chosen}");
             bytes.unwrap()
         };
         assert!(saved(&mut m, "m", "m.npy").starts_with(b"\x93NUMPY"));
@@ -2148,7 +2148,7 @@ mod tests {
         m.borrow_mut().save_mask_file(path.clone());
         let (kept, written) = (std::fs::read(&other), std::fs::read(&path));
         let _ = (std::fs::remove_file(&other), std::fs::remove_file(&path));
-        assert_eq!(m.borrow().message, None);
+        assert!(m.borrow().message.is_none());
         assert_eq!(kept.unwrap(), b"old");
         assert!(written.unwrap().starts_with(b"\x93NUMPY"));
 
@@ -2168,7 +2168,7 @@ mod tests {
         ));
         h.get_by_label("OK").click();
         h.run();
-        assert_eq!(m.borrow().message, None);
+        assert!(m.borrow().message.is_none());
     }
 
     #[test]

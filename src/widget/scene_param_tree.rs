@@ -29,6 +29,14 @@ use crate::widget::colormap_dialog::{ColormapDialog, ColormapSource};
 use crate::widget::form::{Field, LineEditSpec, float_edit, float_edit_text};
 use crate::widget::scene_widget::{FogMode, LightMode, SceneWidget};
 
+/// An open [`colour_dialog_button`] dialog, kept in the context's data.
+#[derive(Clone)]
+struct ColourDialog {
+    /// The colour it opened with, which Cancel restores.
+    original: Color32,
+    modal: std::sync::Arc<crate::widget::detached::Modal>,
+}
+
 /// silx `ColorEditor`: a swatch that opens a modal `QColorDialog`. The colour
 /// applies while the dialog is open (the caller sees `true` on each change),
 /// OK keeps it and Cancel or Escape restores the colour it opened with.
@@ -40,7 +48,7 @@ pub(crate) fn colour_dialog_button(
     alpha: egui::color_picker::Alpha,
 ) -> bool {
     let open_id = id.with("colour_dialog");
-    let original: Option<Color32> = ui.data(|d| d.get_temp(open_id));
+    let opened = ui.data(|d| d.get_temp::<ColourDialog>(open_id)).is_some();
     let swatch = ui.add(
         egui::Button::new("")
             .fill(*color)
@@ -53,10 +61,14 @@ pub(crate) fn colour_dialog_button(
             format!("Select {name}"),
         )
     });
-    if swatch.clicked() && original.is_none() {
-        ui.data_mut(|d| d.insert_temp(open_id, *color));
+    if swatch.clicked() && !opened {
+        let dialog = ColourDialog {
+            original: *color,
+            modal: std::sync::Arc::new(crate::widget::detached::Modal::open()),
+        };
+        ui.data_mut(|d| d.insert_temp(open_id, dialog));
     }
-    let Some(original) = ui.data(|d| d.get_temp::<Color32>(open_id)) else {
+    let Some(ColourDialog { original, modal }) = ui.data(|d| d.get_temp(open_id)) else {
         return false;
     };
     let mut changed = false;
@@ -81,14 +93,14 @@ pub(crate) fn colour_dialog_button(
             });
         });
     if let Some(window) = window {
-        crate::widget::detached::exec_message_box(ui.ctx(), &window.response);
+        crate::widget::detached::exec_message_box(ui.ctx(), modal.id(), &window.response);
     }
     if outcome == Some(false) {
         changed |= *color != original;
         *color = original;
     }
     if outcome.is_some() {
-        ui.data_mut(|d| d.remove::<Color32>(open_id));
+        ui.data_mut(|d| d.remove::<ColourDialog>(open_id));
     }
     changed
 }

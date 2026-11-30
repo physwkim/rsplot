@@ -23,7 +23,7 @@
 
 use crate::core::scene3d::mat4::Vec3;
 use crate::render::gpu_scene3d::ImageInterpolation;
-use crate::widget::detached::{blocked_by_modal, exec_message_box};
+use crate::widget::detached::{Modal, blocked_by_modal, exec_message_box};
 use crate::widget::form::{Field, LineEditSpec, float_edit, float_edit_text};
 use crate::widget::palette::FusionEnabled;
 use crate::widget::scene_param_tree::colour_dialog_button;
@@ -163,11 +163,11 @@ fn data_rows(ui: &mut egui::Ui, view: &ScalarFieldView) {
 /// each frame with the view to control.
 pub struct ScalarFieldProperties {
     /// The iso-surface a "Remove" click asked about, until OK or Cancel.
-    confirm_remove: Option<usize>,
+    confirm_remove: Option<(usize, Modal)>,
     /// The row last clicked, the target of the Delete key.
     selected: Option<usize>,
     /// Show silx's "Select an iso-surface to remove it" notice.
-    select_notice: bool,
+    select_notice: Option<Modal>,
 }
 
 impl Default for ScalarFieldProperties {
@@ -183,7 +183,7 @@ impl ScalarFieldProperties {
         Self {
             confirm_remove: None,
             selected: None,
-            select_notice: false,
+            select_notice: None,
         }
     }
 
@@ -505,7 +505,7 @@ impl ScalarFieldProperties {
                 ui.label("0");
                 ui.label("1");
                 if ui.button("Remove").clicked() {
-                    self.confirm_remove = Some(i);
+                    self.confirm_remove = Some((i, Modal::open()));
                 }
             });
             ui.horizontal(|ui| {
@@ -531,15 +531,15 @@ impl ScalarFieldProperties {
         let delete = !ui.ctx().egui_wants_keyboard_input()
             && !blocked_by_modal(ui)
             && self.confirm_remove.is_none()
-            && !self.select_notice
+            && self.select_notice.is_none()
             && ui.input(|i| i.key_pressed(egui::Key::Delete) && i.modifiers.is_none());
         if delete {
             match self.selected.filter(|&i| i < isos.len()) {
-                Some(i) => self.confirm_remove = Some(i),
-                None => self.select_notice = true,
+                Some(i) => self.confirm_remove = Some((i, Modal::open())),
+                None => self.select_notice = Some(Modal::open()),
             }
         }
-        if self.select_notice {
+        if let Some(modal) = self.select_notice.as_ref().map(Modal::id) {
             // `QMessageBox.information` (SFViewParamTree.py:1822-1825).
             let window = egui::Window::new("Remove isosurface")
                 .id(egui::Id::new("select_isosurface_notice"))
@@ -549,11 +549,11 @@ impl ScalarFieldProperties {
                     crate::widget::palette::qwidget_defaults(ui);
                     ui.label("Select an iso-surface to remove it");
                     if ui.button("OK").clicked() {
-                        self.select_notice = false;
+                        self.select_notice = None;
                     }
                 });
             if let Some(window) = window {
-                exec_message_box(ui.ctx(), &window.response);
+                exec_message_box(ui.ctx(), modal, &window.response);
             }
         }
 
@@ -573,7 +573,7 @@ impl ScalarFieldProperties {
                 changed = true;
             }
         }
-        if let Some(i) = self.confirm_remove {
+        if let Some((i, modal)) = self.confirm_remove.as_ref().map(|(i, m)| (*i, m.id())) {
             // silx `IsoSurfaceRootItem.queryRemove`: a modal Ok/Cancel question.
             let mut answer = None;
             let window = egui::Window::new("Remove isosurface")
@@ -592,7 +592,7 @@ impl ScalarFieldProperties {
                     });
                 });
             if let Some(window) = window {
-                exec_message_box(ui.ctx(), &window.response);
+                exec_message_box(ui.ctx(), modal, &window.response);
             }
             if let Some(ok) = answer {
                 self.confirm_remove = None;
@@ -610,8 +610,8 @@ impl ScalarFieldProperties {
             .inner;
         if remove {
             match self.selected.filter(|&i| i < isos.len()) {
-                Some(i) => self.confirm_remove = Some(i),
-                None => self.select_notice = true,
+                Some(i) => self.confirm_remove = Some((i, Modal::open())),
+                None => self.select_notice = Some(Modal::open()),
             }
         }
         if add {
@@ -920,7 +920,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut h = panel_harness();
         let asked = |h: &egui_kittest::Harness<'_, PanelRun>| {
-            h.state().0.select_notice || h.state().0.confirm_remove.is_some()
+            h.state().0.select_notice.is_some() || h.state().0.confirm_remove.is_some()
         };
         h.get_all_by_role(egui::accesskit::Role::ColorWell)
             .next()
