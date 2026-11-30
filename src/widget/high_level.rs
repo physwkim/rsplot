@@ -879,11 +879,12 @@ pub struct ToolbarResponse {
     pub profile_mode: Option<ProfileMode>,
     /// The profile clear button was clicked; `Plot2D` clears the profile.
     pub profile_clear_clicked: bool,
-    /// The line width (pixels) the profile editor asked for.
+    /// The line width (pixels) the profile editor shows after an edit: any
+    /// edit reports the width, the method and, for a stack, the dimension.
     pub profile_width: Option<u32>,
-    /// The band method the profile editor asked for.
+    /// The band method the profile editor shows after an edit.
     pub profile_method: Option<ProfileMethod>,
-    /// The 1D/2D profile type the stack profile editor asked for.
+    /// The 1D/2D profile type the stack profile editor shows after an edit.
     pub profile_dimension: Option<StackProfileDimension>,
     /// Curve-style cycle button was clicked (silx `CurveStyleAction`).
     pub curve_style_changed: bool,
@@ -8959,7 +8960,8 @@ impl PlotWidget {
                         })
                         .on_hover_text("Line width in pixels")
                         .id;
-                        let mut width = self.tool_checked.profile_width;
+                        // The value the spin box shows.
+                        let mut width = self.tool_checked.profile_width.clamp(1, 1000);
                         let size = egui::vec2(
                             crate::widget::form::spin_box_width(ui.ctx(), &font, "1", "1000"),
                             crate::widget::form::spin_box_height(font_height),
@@ -8980,23 +8982,26 @@ impl PlotWidget {
                                 "Line width in pixels",
                             )
                         });
-                        if spin.changed() {
-                            out.profile_width = Some(width);
-                        }
                         let mut button = self.tool_checked.profile_method;
-                        if let Some(method) = button.ui(ui) {
-                            out.profile_method = Some(method);
-                        }
-                        if let Some(dimension) = self.tool_checked.profile_dimension {
+                        let method = button.ui(ui);
+                        let dimension = self.tool_checked.profile_dimension;
+                        let picked_dimension = dimension.and_then(|dimension| {
                             let mut button = ProfileToolButton::new();
                             button.set_dimension(match dimension {
                                 StackProfileDimension::OneD => 1,
                                 StackProfileDimension::TwoD => 2,
                             });
-                            out.profile_dimension = button.ui(ui).map(|dim| match dim {
+                            button.ui(ui).map(|dim| match dim {
                                 2 => StackProfileDimension::TwoD,
                                 _ => StackProfileDimension::OneD,
-                            });
+                            })
+                        });
+                        // silx `setRoiData` (tools/profile/editors.py:90-94,
+                        // 111-115) writes every editor value on any edit.
+                        if spin.changed() || method.is_some() || picked_dimension.is_some() {
+                            out.profile_width = Some(width);
+                            out.profile_method = Some(button.method());
+                            out.profile_dimension = picked_dimension.or(dimension);
                         }
                     });
                 } else {

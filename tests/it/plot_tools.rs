@@ -128,6 +128,44 @@ fn plot2d_profile_editor_sets_the_profile_method() {
     assert_eq!(p.borrow().profile_params().method, ProfileMethod::Sum);
 }
 
+/// silx `setRoiData` writes the width the spin box shows with a method pick:
+/// a width set from code beyond its 1..1000 range comes back limited to it.
+#[test]
+fn plot2d_profile_editor_writes_the_shown_width_with_the_method() {
+    let (p, mut h) = plot2d_harness();
+    p.borrow_mut()
+        .try_add_default_image(4, 3, &[0.0; 12])
+        .unwrap();
+    p.borrow_mut().set_profile_mode(ProfileMode::Line);
+    {
+        let mut p = p.borrow_mut();
+        let manager = p.profile_manager_mut();
+        let id = manager.add_interactive_roi(
+            ManagedKind::Roi(ProfileRoiKind::ImageLine),
+            ManagedGeometry::Segment {
+                start: (0.0, 0.0),
+                end: (3.0, 2.0),
+            },
+        );
+        manager.set_line_width(id, 1500);
+    }
+    h.run();
+    assert_eq!(p.borrow().profile_params().line_width, 1500);
+    h.get_by_label("Compute profile mean").focus();
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    h.get_by_label("Compute profile sum").focus();
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    let params = p.borrow().profile_params();
+    assert_eq!(
+        (params.line_width, params.method),
+        (1000, ProfileMethod::Sum)
+    );
+}
+
 #[test]
 fn plot2d_profile_menu_offers_the_cross() {
     let (p, mut h) = plot2d_harness();
