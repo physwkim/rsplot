@@ -204,52 +204,94 @@ struct ActionClicks {
     dismiss: bool,
 }
 
-/// silx `ParametersTab` (a `QTabWidget` under Fusion, measured over window
-/// 239): the selected tab `title` is a box on the top-left of a pane that
-/// holds `add`'s contents. Both are outlined at `darker(140)` (171); the
-/// tab's fill runs 255 to 251, the pane has a 251 line inside its outline and
-/// a 225 shadow row under it.
+/// silx `ParametersTab`: a [`tab_widget`] of the one tab `title`.
 fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    tab_widget(ui, &[title], 0, None, add).1
+}
+
+/// A `QTabWidget` under Fusion (measured over window 239): the tabs `titles`
+/// on the top-left of a pane that holds the `current` page's `add`, filled with
+/// `pane_fill`. All are outlined at `darker(140)` (171) but the unselected
+/// tabs (188), which are 2 px lower; the selected tab's fill runs 255 to 251,
+/// the pane has a 251 line inside its outline and a 225 shadow row under it.
+/// Returns the tab clicked.
+fn tab_widget<R>(
+    ui: &mut egui::Ui,
+    titles: &[&str],
+    current: usize,
+    pane_fill: Option<egui::Color32>,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> (Option<usize>, R) {
     let bg = ui.visuals().panel_fill;
     let outline = egui::Stroke::new(1.0, icons::scaled(bg, 100, 140));
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let label = qt_font_metrics::text_width(ui.ctx(), &font, title);
     // `QTabBar::tabSizeHint` (`qtabbar.cpp:1640`) is the font height plus
     // `PM_TabBarTabVSpace` (`qfusionstyle.cpp:2618`); the last of those rows
     // lies under the pane.
     let height = qt_font_metrics::height(ui.ctx(), &font) + 11.0;
+    // The label plus `PM_TabBarTabHSpace`; neighbours share a border column.
+    let widths: Vec<f32> = titles
+        .iter()
+        .map(|title| qt_font_metrics::text_width(ui.ctx(), &font, title) + 24.0)
+        .collect();
+    let total = widths.iter().map(|w| w - 1.0).sum::<f32>() + 1.0;
     let spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 0.0;
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(label + 24.0, height), egui::Sense::click());
+    let (bar, _) = ui.allocate_exact_size(egui::vec2(total, height), egui::Sense::hover());
     // The pane's outline starts on the tab's base row.
     ui.add_space(-1.0);
     ui.spacing_mut().item_spacing.y = spacing;
-    ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_role(egui::accesskit::Role::Tab);
-        node.set_label(title);
-        node.set_selected(true);
-    });
+    let mut x = bar.left();
+    let mut rects = Vec::with_capacity(titles.len());
+    let mut clicked = None;
+    for (i, (title, width)) in titles.iter().zip(widths).enumerate() {
+        let rect = egui::Rect::from_min_size(egui::pos2(x, bar.top()), egui::vec2(width, height));
+        x += width - 1.0;
+        let response = ui.interact(rect, ui.id().with(("tab", title)), egui::Sense::click());
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_role(egui::accesskit::Role::Tab);
+            node.set_label(*title);
+            node.set_selected(i == current);
+        });
+        if response.clicked() {
+            clicked = Some(i);
+        }
+        rects.push(rect);
+    }
     let top_round = egui::CornerRadius {
         nw: 3,
         ne: 3,
         sw: 0,
         se: 0,
     };
-    let bottom = icons::scaled(bg, 251, 239);
+    let color = ui.visuals().text_color();
+    // `SE_TabBarTabText` is the tab less 6 px above and below.
+    let caption = |ui: &egui::Ui, rect: egui::Rect, title: &str, top: f32| {
+        let (text_x, galley) = icons::centred_line(ui.ctx(), rect.x_range(), title, &font, color);
+        let y = rect.top() + top + qt_font_metrics::galley_shift(ui.ctx(), &font);
+        ui.painter().galley(egui::pos2(text_x, y), galley, color);
+    };
+    // The selected tab last: its outline covers the columns it shares.
+    for (i, &rect) in rects.iter().enumerate().filter(|&(i, _)| i != current) {
+        let low = rect.with_min_y(rect.top() + 2.0);
+        ui.painter().add(unselected_tab_fill(low, bg));
+        // Its bottom line is the row the pane's outline paints over.
+        ui.painter().rect_stroke(
+            low,
+            top_round,
+            egui::Stroke::new(1.0, icons::scaled(bg, 188, 239)),
+            egui::StrokeKind::Inside,
+        );
+        caption(ui, rect, titles[i], 7.0);
+    }
+    let rect = rects[current];
     ui.painter().add(tab_fill(rect, bg));
     ui.painter()
         .rect_stroke(rect, top_round, outline, egui::StrokeKind::Inside);
-    // `SE_TabBarTabText` is the tab less 6 px above and below.
-    let color = ui.visuals().text_color();
-    let (text_x, galley) = icons::centred_line(ui.ctx(), rect.x_range(), title, &font, color);
-    let text_pos = egui::pos2(
-        text_x,
-        rect.top() + 6.0 + qt_font_metrics::galley_shift(ui.ctx(), &font),
-    );
-    ui.painter()
-        .galley(text_pos, galley, ui.visuals().text_color());
+    caption(ui, rect, titles[current], 6.0);
+    let bottom = icons::scaled(bg, 251, 239);
     let pane = egui::Frame::new()
+        .fill(pane_fill.unwrap_or(egui::Color32::TRANSPARENT))
         .stroke(outline)
         .inner_margin(egui::Margin {
             left: 1,
@@ -298,7 +340,27 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
         egui::Stroke::new(1.0, bottom),
     );
     ui.add_space(PANE_SHADOW);
-    out
+    (clicked, out)
+}
+
+/// An unselected tab's fill inside the outline of `rect`, whose last row lies
+/// under the pane: a 235 line below the outline, then 232 darkening to 224.
+fn unselected_tab_fill(rect: egui::Rect, window: egui::Color32) -> egui::Shape {
+    let inner = egui::Rect::from_min_max(
+        rect.min + egui::vec2(1.0, 1.0),
+        egui::pos2(rect.max.x - 1.0, rect.max.y),
+    );
+    let rows = inner.height().round() as usize;
+    icons::row_gradient(inner, |row| {
+        let value = match (row, rows.saturating_sub(row)) {
+            (0, _) => 235,
+            (_, 1) => 224,
+            (_, 2) => 228,
+            (_, 3) => 231,
+            _ => 232,
+        };
+        icons::scaled(window, value, 239)
+    })
 }
 
 /// The selected tab's fill inside the outline of `rect`: its gradient runs
@@ -1076,6 +1138,10 @@ const CONFIG_TABS: [(ConfigTab, &str); 3] = [
     (ConfigTab::Background, "Background"),
 ];
 
+/// The room inside the dialog's page frame at silx's size hint (a 330x326
+/// dialog); a page that needs more widens it.
+const CONFIG_PAGE: egui::Vec2 = egui::vec2(304.0, 242.0);
+
 /// The body of silx `FitConfig`'s dialog. `opened` is what "Undo changes"
 /// restores. Returns `Some(true)` on OK and `Some(false)` on Cancel.
 fn fit_config_dialog_ui(
@@ -1084,13 +1150,59 @@ fn fit_config_dialog_ui(
     draft: &mut FitConfigDraft,
     opened: &FitConfigDraft,
 ) -> Option<bool> {
-    ui.horizontal(|ui| {
-        for (t, label) in CONFIG_TABS {
-            ui.selectable_value(tab, t, label);
-        }
+    // The window's own margin is part of the dialog's.
+    let margin = egui::Margin::same(LAYOUT_MARGIN) - ui.spacing().window_margin;
+    egui::Frame::NONE
+        .inner_margin(margin)
+        .show(ui, |ui| config_dialog_layout(ui, tab, draft, opened))
+        .inner
+}
+
+/// The tab widget over the button row, in silx `TabsDialog`'s layout.
+fn config_dialog_layout(
+    ui: &mut egui::Ui,
+    tab: &mut ConfigTab,
+    draft: &mut FitConfigDraft,
+    opened: &FitConfigDraft,
+) -> Option<bool> {
+    ui.spacing_mut().item_spacing.y = FORM_ROW_SPACING;
+    let titles = CONFIG_TABS.map(|(_, label)| label);
+    let current = CONFIG_TABS
+        .iter()
+        .position(|(t, _)| t == tab)
+        .unwrap_or_default();
+    let fill = icons::scaled(ui.visuals().panel_fill, 251, 239);
+    // The pane takes the width it is given; a window offers more than silx's.
+    ui.set_max_width(CONFIG_PAGE.x + 4.0);
+    let (clicked, ()) = tab_widget(ui, &titles, current, Some(fill), |ui| {
+        ui.set_min_size(CONFIG_PAGE);
+        config_page(ui, *tab, draft);
     });
-    ui.separator();
-    match *tab {
+    if let Some(i) = clicked {
+        *tab = CONFIG_TABS[i].0;
+        ui.ctx().request_repaint();
+    }
+    ui.allocate_ui(egui::vec2(CONFIG_PAGE.x + 4.0, 25.0), |ui| {
+        ui.horizontal(|ui| {
+            if ui.button("Undo changes").clicked() {
+                *draft = opened.clone();
+                reset_entries(ui.ctx());
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Cancel").clicked() {
+                    return Some(false);
+                }
+                ui.button("OK").clicked().then_some(true)
+            })
+            .inner
+        })
+        .inner
+    })
+    .inner
+}
+
+fn config_page(ui: &mut egui::Ui, tab: ConfigTab, draft: &mut FitConfigDraft) {
+    match tab {
         ConfigTab::Constraints => constraints_group(ui, &mut draft.flags),
         ConfigTab::PeakSearch => {
             peak_search_group(
@@ -1108,21 +1220,6 @@ fn fit_config_dialog_ui(
             &mut draft.texts.strip_threshold,
         ),
     }
-    ui.separator();
-    ui.horizontal(|ui| {
-        if ui.button("Undo changes").clicked() {
-            *draft = opened.clone();
-            reset_entries(ui.ctx());
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Cancel").clicked() {
-                return Some(false);
-            }
-            ui.button("OK").clicked().then_some(true)
-        })
-        .inner
-    })
-    .inner
 }
 
 /// The editors for every [`BackgroundConfig`] field. silx `BackgroundPage`
@@ -2645,6 +2742,7 @@ impl FitWidget {
         let window = egui::Window::new("Fit configuration")
             .open(&mut open)
             .collapsible(false)
+            .auto_sized()
             .show(ctx, |ui| {
                 crate::widget::palette::qwidget_defaults(ui);
                 let rejected = escape_rejects(ui);
@@ -4281,7 +4379,7 @@ mod tests {
         h.run();
         h.query_all_by_label("Configure").next().unwrap().click();
         h.run();
-        h.get_by_role_and_label(egui::accesskit::Role::Button, tab)
+        h.get_by_role_and_label(egui::accesskit::Role::Tab, tab)
             .click();
         h.run();
         h
@@ -4594,6 +4692,16 @@ mod tests {
         }
     }
 
+    fn config_draft() -> FitConfigDraft {
+        FitConfigDraft {
+            yscaling: 1.0,
+            texts: EntryTexts::new(1.0, 1.0, 1.0),
+            peak_search: PeakSearchConfig::default(),
+            flags: FitConstraintFlags::default(),
+            background: BackgroundConfig::default(),
+        }
+    }
+
     /// silx `FitConfigDialog`: tabs Constraints / Peak search / Background and
     /// the buttons "Undo changes" (back to the values the dialog opened with),
     /// "OK" and "Cancel".
@@ -4602,13 +4710,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         use std::cell::{Cell, RefCell};
         use std::rc::Rc;
-        let opened = FitConfigDraft {
-            yscaling: 1.0,
-            texts: EntryTexts::new(1.0, 1.0, 1.0),
-            peak_search: PeakSearchConfig::default(),
-            flags: FitConstraintFlags::default(),
-            background: BackgroundConfig::default(),
-        };
+        let opened = config_draft();
         let draft = Rc::new(RefCell::new(opened.clone()));
         let outcome = Rc::new(Cell::new(None));
         let (d, o) = (draft.clone(), outcome.clone());
@@ -4639,6 +4741,54 @@ mod tests {
         h.get_by_label("OK").click();
         h.run();
         assert_eq!(outcome.get(), Some(true));
+    }
+
+    /// silx `TabsDialog` is a `QTabWidget` under 11 px margins: tabs of the
+    /// label plus 24, sharing a border column, the unselected ones 2 px lower,
+    /// over a 308 px pane.
+    #[test]
+    fn the_fit_config_pages_are_qt_tabs() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let opened = config_draft();
+        let mut draft = opened.clone();
+        let mut tab = ConfigTab::Constraints;
+        let mut h = labels_of(move |ui| {
+            ui.ctx()
+                .set_visuals(crate::widget::palette::fusion_visuals());
+            fit_config_dialog_ui(ui, &mut tab, &mut draft, &opened);
+        });
+        let tab = |h: &egui_kittest::Harness<'_>, label: &str| {
+            let node = h.get_by_role_and_label(egui::accesskit::Role::Tab, label);
+            (node.rect(), node.accesskit_node().is_selected())
+        };
+        let labels = ["Constraints", "Peak search", "Background"];
+        let [a, b, c] = labels.map(|label| tab(&h, label).0);
+        assert_eq!(b.min.x, a.max.x - 1.0);
+        assert_eq!(c.min.x, b.max.x - 1.0);
+        assert_eq!([a.min.y, b.min.y], [c.min.y; 2]);
+        assert_eq!(a.min.x, h.get_by_label("Undo changes").rect().min.x);
+        assert_eq!(tab(&h, "Constraints").1, Some(true));
+        h.get_by_role_and_label(egui::accesskit::Role::Tab, "Peak search")
+            .click();
+        h.run();
+        assert_eq!(tab(&h, "Constraints").1, Some(false));
+        assert_eq!(tab(&h, "Peak search").1, Some(true));
+    }
+
+    /// The window is silx's 330 px dialog.
+    #[test]
+    fn the_fit_config_window_wraps_the_silx_dialog() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = config_dialog_harness("Constraints");
+        h.run();
+        let window = h
+            .get_by_role_and_label(egui::accesskit::Role::Window, "Fit configuration")
+            .rect();
+        let tab = h
+            .get_by_role_and_label(egui::accesskit::Role::Tab, "Constraints")
+            .rect();
+        assert_eq!(tab.min.x - window.min.x, 12.0, "stroke and margin");
+        assert_eq!(window.width(), 332.0);
     }
 
     /// silx `BackgroundPage`: a checkable group titled "Subtract strip
