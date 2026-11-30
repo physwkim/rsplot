@@ -17,17 +17,15 @@ use egui::Color32;
 use crate::core::colormap::Colormap;
 use crate::core::scatter_viz::min_max_with_inf;
 
-use crate::widget::interaction::{DrawEvent, DrawParams, DrawState, FillMode, SelectionStyle};
+use crate::widget::interaction::{DrawEvent, DrawParams, FillMode, SelectionStyle};
 use crate::widget::mask_tools::{
     MaskAction, MaskColors, MaskEvent, MaskFilter, MaskHistory, MaskMessage, MaskPanel, MaskTool,
-    MultipleMasks, PENCIL_PREVIEW_SEGMENTS, Threshold, ThresholdMode, ThresholdState,
+    MultipleMasks, PENCIL_PREVIEW_SEGMENTS, ShapeDraw, Threshold, ThresholdMode, ThresholdState,
     column_push_button, display_rows, draw_tool_rows, level_row, mask_action_row,
     pencil_preview_circle, pencil_preview_cursor, pencil_rows, pencil_steps, remove_existing,
     save_name, show_mask_message, strerror, threshold_group, unwritable,
 };
-use crate::widget::plot_widget::{
-    PlotResponse, feed_draw_state, paint_draw_preview, preview_outline_shapes, take_close_polygon,
-};
+use crate::widget::plot_widget::{PlotResponse, paint_draw_preview, preview_outline_shapes};
 
 /// The scatter data the mask panel works on (silx `_data_scatter`): the
 /// item's own point coordinates and values (`getXData(copy=False)`), and its
@@ -151,7 +149,7 @@ pub struct ScatterMaskWidget {
     colors: MaskColors,
     threshold: ThresholdState,
     mask_file_dir: Option<std::path::PathBuf>,
-    shape_draw: Option<DrawState>,
+    shape_draw: Option<ShapeDraw>,
     /// Whether a pencil stroke runs. The direction is re-read from Ctrl on
     /// every event (silx `_isMasking()`, ScatterMaskToolsWidget.py:588).
     stroke_active: bool,
@@ -719,17 +717,8 @@ impl ScatterMaskWidget {
             }
             MaskTool::Rectangle | MaskTool::Polygon | MaskTool::Ellipse => {
                 let mode = self.tool.draw_mode().expect("shape tool");
-                if !matches!(&self.shape_draw, Some(d) if d.mode() == mode) {
-                    self.shape_draw = Some(DrawState::new(mode));
-                }
-                let draw = self.shape_draw.as_mut().expect("armed above");
-                // The menu's "Close the polygon" (silx `ClosePolygonInteractionAction`
-                // -> `interaction()._validate()`, actions/control.py:653-680).
-                let events = if take_close_polygon(&plot_response.response) {
-                    draw.validate().into_iter().collect()
-                } else {
-                    feed_draw_state(draw, &plot_response.response, &plot_response.transform)
-                };
+                let arming = (mode, self.level, self.alpha, self.current_mask_color());
+                let events = ShapeDraw::drive(&mut self.shape_draw, arming, plot_response);
                 for event in &events {
                     let DrawEvent::Finished { params, .. } = event else {
                         continue;
@@ -737,7 +726,6 @@ impl ScatterMaskWidget {
                     let ctrl = ui.input(|i| i.modifiers.command);
                     let do_mask = self.mask_state ^ ctrl;
                     self.apply_shape(params, points.x, points.y, do_mask);
-                    self.shape_draw = Some(DrawState::new(mode));
                 }
                 if let Some(draw) = &self.shape_draw {
                     let painter = ui
@@ -752,7 +740,7 @@ impl ScatterMaskWidget {
                         &painter,
                         plot_response.response.rect,
                         &plot_response.transform,
-                        draw,
+                        draw.state(),
                         events.last(),
                         style,
                     );
@@ -1248,25 +1236,88 @@ mod tests {
             let (area, _) = frame(&mut w, vec![]);
             let a = area.center() - egui::vec2(40.0, 40.0);
             let b = area.center() + egui::vec2(40.0, 40.0);
-            frame(
-                &mut w,
-                vec![
-                    egui::Event::PointerMoved(a),
-                    egui::Event::PointerButton {
-                        pos: a,
-                        button: egui::PointerButton::Primary,
-                        pressed: true,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
             for (level, colour) in [(2, own), (1, base)] {
+                // A level change re-arms the draw, so each level starts its own.
                 w.level = level;
+                frame(&mut w, vec![egui::Event::PointerMoved(a), button(a, true)]);
                 let (_, colours) = frame(&mut w, vec![egui::Event::PointerMoved(b)]);
                 assert!(colours.contains(&colour), "{tool:?} at level {level}");
                 let other = if colour == own { base } else { own };
                 assert!(!colours.contains(&other), "{tool:?} at level {level}");
+                frame(&mut w, vec![button(b, false)]);
             }
+        }
+    }
+
+    fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// silx re-arms the draw mode on `_updateColors`, that is on a level,
+    /// transparency or colour change (_BaseMaskToolsWidget.py:1054-1088), and
+    /// re-arming cancels the polygon in progress (PlotInteraction.py:1863-1866).
+    #[test]
+    fn a_level_transparency_or_colour_change_drops_the_polygon_in_progress() {
+        use crate::test_util::HeadlessRun;
+        use crate::widget::mask_tools::tests::stroke_colours;
+        use crate::widget::plot_widget::{PlotInteractionMode, PlotView};
+        let base = Color32::from_rgb(200, 30, 180);
+        let own = Color32::from_rgb(12, 200, 34);
+        let points = ScatterPoints {
+            x: &[2.0, 18.0],
+            y: &[2.0, 18.0],
+            values: &[0.0, 1.0],
+            colormap: None,
+        };
+        type Change = fn(&mut ScatterMaskWidget);
+        let changes: [(&str, Change); 4] = [
+            ("none", |_| {}),
+            ("level", |w| w.level = 2),
+            ("transparency", |w| w.set_transparency(0.5)),
+            ("colour", |w| w.set_mask_colors([12, 200, 34], Some(1))),
+        ];
+        for (name, change) in changes {
+            let ctx = egui::Context::default();
+            let mut plot = crate::core::plot::Plot::new(0);
+            plot.limits = (0.0, 20.0, 0.0, 20.0);
+            let mut w = ScatterMaskWidget::new(2);
+            w.tool = MaskTool::Polygon;
+            w.color = base;
+            let mut frame = |w: &mut ScatterMaskWidget, events: Vec<egui::Event>| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(300.0, 300.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let mut area = egui::Rect::NOTHING;
+                let out = ctx.run_headless(raw, |ui| {
+                    let mode = PlotInteractionMode::MaskDraw;
+                    let resp = PlotView::new().show_with_interaction(ui, &mut plot, mode);
+                    area = resp.transform.area;
+                    w.handle_draw(ui, &resp, &points);
+                });
+                (area, stroke_colours(&out.shapes))
+            };
+            let (area, _) = frame(&mut w, vec![]);
+            let at = |dx: f32, dy: f32| area.center() + egui::vec2(dx, dy);
+            for p in [at(-40.0, -40.0), at(40.0, -40.0)] {
+                frame(&mut w, vec![egui::Event::PointerMoved(p), button(p, true)]);
+                frame(&mut w, vec![button(p, false)]);
+            }
+            let (_, colours) = frame(&mut w, vec![egui::Event::PointerMoved(at(40.0, 40.0))]);
+            assert!(colours.contains(&base), "{name}: the polygon is drawn");
+            change(&mut w);
+            let (_, colours) = frame(&mut w, vec![egui::Event::PointerMoved(at(-40.0, 40.0))]);
+            let drawn = colours.contains(&base) || colours.contains(&own);
+            assert_eq!(drawn, name == "none", "{name}");
         }
     }
 

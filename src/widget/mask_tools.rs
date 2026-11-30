@@ -484,7 +484,7 @@ pub struct MaskToolsWidget {
     /// `MaskToolsWidget` draw mode is active; the finished shape masks the
     /// current level via [`Self::fill_from_draw`]. Cleared on a geometry change
     /// (the old draw refers to stale coordinates) and when leaving a shape tool.
-    shape_draw: Option<DrawState>,
+    shape_draw: Option<ShapeDraw>,
 
     /// Cross-frame state for the HDF5 "Select a 2D dataset" picker (silx
     /// `DatasetDialog`, opened by `_selectDataset`). The rfd file dialog resolves
@@ -1035,6 +1035,59 @@ impl MaskColors {
             level,
             alpha,
         )
+    }
+}
+
+/// The draw a mask widget's shape tool runs, with what it was armed with.
+/// silx re-arms it through `setInteractiveMode` on every `_updateColors`, that
+/// is on a level, transparency or colour change
+/// (_BaseMaskToolsWidget.py:1054-1088), which cancels a draw in progress
+/// (PlotInteraction.py:1863-1866).
+pub(crate) struct ShapeDraw {
+    /// Shape, level, transparency bits and current mask colour.
+    arming: (DrawMode, u8, u32, Color32),
+    state: DrawState,
+}
+
+impl ShapeDraw {
+    /// Feed this frame's pointer to the draw in `slot`, armed afresh when it
+    /// was armed with other arguments, and again after each finished shape
+    /// (silx draws continuously until the mode is left).
+    pub(crate) fn drive(
+        slot: &mut Option<ShapeDraw>,
+        (mode, level, alpha, color): (DrawMode, u8, f32, Color32),
+        plot_response: &PlotResponse,
+    ) -> Vec<DrawEvent> {
+        let arming = (mode, level, alpha.to_bits(), color);
+        let draw = match slot {
+            Some(draw) if draw.arming == arming => draw,
+            _ => slot.insert(ShapeDraw {
+                arming,
+                state: DrawState::new(mode),
+            }),
+        };
+        // The menu's "Close the polygon" (silx `ClosePolygonInteractionAction`
+        // -> `interaction()._validate()`, actions/control.py:653-680).
+        let events: Vec<DrawEvent> = if take_close_polygon(&plot_response.response) {
+            draw.state.validate().into_iter().collect()
+        } else {
+            feed_draw_state(
+                &mut draw.state,
+                &plot_response.response,
+                &plot_response.transform,
+            )
+        };
+        if events
+            .iter()
+            .any(|event| matches!(event, DrawEvent::Finished { .. }))
+        {
+            draw.state = DrawState::new(mode);
+        }
+        events
+    }
+
+    pub(crate) fn state(&self) -> &DrawState {
+        &self.state
     }
 }
 
@@ -1948,7 +2001,7 @@ impl MaskToolsWidget {
     /// The in-progress shape-draw state machine, for rubber-band preview
     /// rendering by the caller, or `None` when no shape draw is armed.
     pub(crate) fn shape_draw(&self) -> Option<&DrawState> {
-        self.shape_draw.as_ref()
+        self.shape_draw.as_ref().map(ShapeDraw::state)
     }
 
     /// Drive the on-plot shape draw (rectangle / ellipse / polygon) from the
@@ -1965,19 +2018,8 @@ impl MaskToolsWidget {
             self.shape_draw = None;
             return Vec::new();
         };
-        // (Re)arm the machine for the active shape; reset if the tool changed
-        // mode mid-draw so the preview/finish matches the current tool.
-        if !matches!(&self.shape_draw, Some(d) if d.mode() == mode) {
-            self.shape_draw = Some(DrawState::new(mode));
-        }
-        let draw = self.shape_draw.as_mut().expect("armed above");
-        // The menu's "Close the polygon" (silx `ClosePolygonInteractionAction`
-        // -> `interaction()._validate()`, actions/control.py:653-680).
-        let events = if take_close_polygon(&plot_response.response) {
-            draw.validate().into_iter().collect()
-        } else {
-            feed_draw_state(draw, &plot_response.response, &plot_response.transform)
-        };
+        let arming = (mode, self.level, self.alpha, self.current_mask_color());
+        let events = ShapeDraw::drive(&mut self.shape_draw, arming, plot_response);
         for event in &events {
             let DrawEvent::Finished { params, .. } = event else {
                 continue;
@@ -1988,9 +2030,6 @@ impl MaskToolsWidget {
             let ctrl = plot_response.response.ctx.input(|i| i.modifiers.command);
             let do_mask = Self::effective_do_mask(self.mask_state, ctrl);
             self.fill_from_draw(params, do_mask);
-            // Re-arm for the next shape (silx draws continuously until the mode
-            // is left).
-            self.shape_draw = Some(DrawState::new(mode));
         }
         events
     }
@@ -4354,25 +4393,81 @@ pub(crate) mod tests {
             let (area, _) = frame(&mut w, vec![]);
             let a = area.center() - egui::vec2(40.0, 40.0);
             let b = area.center() + egui::vec2(40.0, 40.0);
-            frame(
-                &mut w,
-                vec![
-                    egui::Event::PointerMoved(a),
-                    egui::Event::PointerButton {
-                        pos: a,
-                        button: egui::PointerButton::Primary,
-                        pressed: true,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
             for (level, colour) in [(2, own), (1, base)] {
+                // A level change re-arms the draw, so each level starts its own.
                 w.level = level;
+                frame(&mut w, vec![egui::Event::PointerMoved(a), button(a, true)]);
                 let (_, colours) = frame(&mut w, vec![egui::Event::PointerMoved(b)]);
                 assert!(colours.contains(&colour), "{tool:?} at level {level}");
                 let other = if colour == own { base } else { own };
                 assert!(!colours.contains(&other), "{tool:?} at level {level}");
+                frame(&mut w, vec![button(b, false)]);
             }
+        }
+    }
+
+    fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// silx re-arms the draw mode on `_updateColors`, that is on a level,
+    /// transparency or colour change (_BaseMaskToolsWidget.py:1054-1088), and
+    /// re-arming cancels the polygon in progress (PlotInteraction.py:1863-1866).
+    #[test]
+    fn a_level_transparency_or_colour_change_drops_the_polygon_in_progress() {
+        use crate::test_util::HeadlessRun;
+        use crate::widget::plot_widget::{PlotInteractionMode, PlotView};
+        let base = Color32::from_rgb(200, 30, 180);
+        let own = Color32::from_rgb(12, 200, 34);
+        type Change = fn(&mut MaskToolsWidget);
+        let changes: [(&str, Change); 4] = [
+            ("none", |_| {}),
+            ("level", |w| w.level = 2),
+            ("transparency", |w| w.set_transparency(0.5)),
+            ("colour", |w| w.set_mask_colors([12, 200, 34], Some(1))),
+        ];
+        for (name, change) in changes {
+            let ctx = egui::Context::default();
+            let mut plot = crate::core::plot::Plot::new(0);
+            plot.limits = (0.0, 20.0, 0.0, 20.0);
+            let mut w = MaskToolsWidget::new(20, 20);
+            w.active_tool = MaskTool::Polygon;
+            w.color = base;
+            let mut frame = |w: &mut MaskToolsWidget, events: Vec<egui::Event>| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(300.0, 300.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let mut area = egui::Rect::NOTHING;
+                let out = ctx.run_headless(raw, |ui| {
+                    let mode = PlotInteractionMode::MaskDraw;
+                    let resp = PlotView::new().show_with_interaction(ui, &mut plot, mode);
+                    area = resp.transform.area;
+                    w.handle_draw(ui, &resp);
+                });
+                (area, stroke_colours(&out.shapes))
+            };
+            let (area, _) = frame(&mut w, vec![]);
+            let at = |dx: f32, dy: f32| area.center() + egui::vec2(dx, dy);
+            for p in [at(-40.0, -40.0), at(40.0, -40.0)] {
+                frame(&mut w, vec![egui::Event::PointerMoved(p), button(p, true)]);
+                frame(&mut w, vec![button(p, false)]);
+            }
+            let (_, colours) = frame(&mut w, vec![egui::Event::PointerMoved(at(40.0, 40.0))]);
+            assert!(colours.contains(&base), "{name}: the polygon is drawn");
+            change(&mut w);
+            let (_, colours) = frame(&mut w, vec![egui::Event::PointerMoved(at(-40.0, 40.0))]);
+            let drawn = colours.contains(&base) || colours.contains(&own);
+            assert_eq!(drawn, name == "none", "{name}");
         }
     }
 
