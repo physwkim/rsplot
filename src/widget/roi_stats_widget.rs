@@ -412,6 +412,11 @@ impl RoiStatsWidget {
     /// the shared [`format_stat`] formatting (silx-style significant digits, `-`
     /// for an empty selection), coordinate cells use `format_coord`.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.scope(|ui| self.content(ui));
+    }
+
+    fn content(&mut self, ui: &mut egui::Ui) {
+        crate::widget::palette::qwidget_defaults(ui);
         let mut clicked = None;
         let mut sort_clicked = None;
         let order = self.display_order();
@@ -579,6 +584,11 @@ impl RoiItemCoupleDialog {
 
     /// Draw the three combo boxes and the OK / Cancel buttons.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<CoupleDialogResult> {
+        ui.scope(|ui| self.content(ui)).inner
+    }
+
+    fn content(&mut self, ui: &mut egui::Ui) -> Option<CoupleDialogResult> {
+        crate::widget::palette::qwidget_defaults(ui);
         let mut kind = self.kind;
         let (mut item, mut roi) = (self.item, self.roi);
         ui.horizontal(|ui| {
@@ -886,6 +896,23 @@ mod tests {
                 "img", "image", "r", "2", "1.000", "3.000", "2.000", "4.000", "4.000", "(0.5,)",
                 "--", "--"
             ]
+        );
+    }
+
+    /// silx's headers are `QTableWidgetItem`s, whose text cannot be selected.
+    #[test]
+    fn the_header_text_is_not_selectable() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, widget: &mut RoiStatsWidget| widget.ui(ui),
+            RoiStatsWidget::new(),
+        );
+        h.run();
+        h.get_by_label("Legend").hover();
+        h.run();
+        assert_eq!(
+            h.output().platform_output.cursor_icon,
+            egui::CursorIcon::Default
         );
     }
 }

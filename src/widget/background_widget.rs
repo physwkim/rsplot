@@ -123,6 +123,11 @@ impl BackgroundWidget {
 
     /// Draw the panel and preview; returns whether a parameter changed.
     pub fn show(&mut self, ui: &mut egui::Ui) -> bool {
+        ui.scope(|ui| self.content(ui)).inner
+    }
+
+    fn content(&mut self, ui: &mut egui::Ui) -> bool {
+        crate::widget::palette::qwidget_defaults(ui);
         let mut p = self.params;
         egui::Grid::new("background_params").show(ui, |ui| {
             ui.label("Background algorithm");
@@ -641,5 +646,24 @@ mod tests {
             assert!(d.show(ui.ctx()).is_none());
         });
         assert!(d.is_open());
+    }
+
+    /// silx's field names are plain `QLabel`s.
+    #[test]
+    fn the_field_names_are_not_selectable() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, widget: &mut BackgroundWidget| {
+                widget.show(ui);
+            },
+            BackgroundWidget::new(),
+        );
+        h.run();
+        h.get_by_label("Strip Width").hover();
+        h.run();
+        assert_eq!(
+            h.output().platform_output.cursor_icon,
+            egui::CursorIcon::Default
+        );
     }
 }

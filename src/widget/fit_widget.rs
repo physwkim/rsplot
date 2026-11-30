@@ -2562,6 +2562,7 @@ impl FitWidget {
             .open(&mut open)
             .collapsible(false)
             .show(ctx, |ui| {
+                crate::widget::palette::qwidget_defaults(ui);
                 outcome = fit_config_dialog_ui(ui, &mut state.tab, &mut state.draft, &state.opened);
             });
         if let Some(window) = window {
@@ -2599,6 +2600,7 @@ impl FitWidget {
             .open(&mut open)
             .collapsible(false)
             .show(ctx, |ui| {
+                crate::widget::palette::qwidget_defaults(ui);
                 ui.label(text);
                 if ui.button("OK").clicked() {
                     self.message = None;
@@ -2672,6 +2674,7 @@ impl FitWidget {
     }
 
     fn content(&mut self, ui: &mut egui::Ui) {
+        crate::widget::palette::qwidget_defaults(ui);
         ui.spacing_mut().item_spacing.y = FORM_ROW_SPACING;
         let mut choice = self.selected_choice;
         let mut background = self.background;
@@ -5869,5 +5872,24 @@ mod tests {
         };
         assert_eq!(low.search_fwhm(&y), 3.0);
         assert_eq!(low.search_sensitivity(), 1.0);
+    }
+
+    /// A `QMessageBox`'s text cannot be selected.
+    #[test]
+    fn the_message_box_text_is_not_selectable() {
+        use egui_kittest::kittest::Queryable;
+        let mut widget = FitWidget::new(1);
+        widget.set_open(true);
+        widget.message = Some(("Estimate Error", "boom".to_owned()));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(700.0, 600.0))
+            .build_ui_state(|ui, w: &mut FitWidget| w.show(ui.ctx()), widget);
+        h.run();
+        h.get_by_label("boom").hover();
+        h.run();
+        assert_eq!(
+            h.output().platform_output.cursor_icon,
+            egui::CursorIcon::Default
+        );
     }
 }

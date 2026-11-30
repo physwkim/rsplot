@@ -562,6 +562,17 @@ impl StatsWidget {
         hidden: &[&str],
         viewport: Option<((f64, f64), (f64, f64))>,
     ) {
+        ui.scope(|ui| self.content(ui, inputs, hidden, viewport));
+    }
+
+    fn content(
+        &mut self,
+        ui: &mut egui::Ui,
+        inputs: &[(&str, StatsInput<'_>)],
+        hidden: &[&str],
+        viewport: Option<((f64, f64), (f64, f64))>,
+    ) {
+        crate::widget::palette::qwidget_defaults(ui);
         ui.horizontal(|ui| {
             // silx `_OptionsWidget`: two exclusive pairs of choices, the
             // update action only in manual mode.
@@ -897,12 +908,23 @@ impl BasicGridStatsWidget {
         active: &[&str],
         viewport: Option<((f64, f64), (f64, f64))>,
     ) {
+        ui.scope(|ui| self.content(ui, inputs, active, viewport));
+    }
+
+    fn content(
+        &mut self,
+        ui: &mut egui::Ui,
+        inputs: &[(&str, StatsInput<'_>)],
+        active: &[&str],
+        viewport: Option<((f64, f64), (f64, f64))>,
+    ) {
+        crate::widget::palette::qwidget_defaults(ui);
         self.core.observe(inputs, active, viewport);
         self.core.control_ui(ui, inputs, active, viewport);
         egui::Grid::new("basic_grid_stats").show(ui, |ui| {
             for (i, label) in self.labels().iter().enumerate() {
                 ui.label(label);
-                ui.label(&self.core.values[i]);
+                ui.add(egui::Label::new(&self.core.values[i]).selectable(true));
                 if (i + 1) % self.stats_per_line == 0 {
                     ui.end_row();
                 }
@@ -1001,11 +1023,22 @@ impl BasicLineStatsWidget {
         active: &[&str],
         viewport: Option<((f64, f64), (f64, f64))>,
     ) {
+        ui.scope(|ui| self.content(ui, inputs, active, viewport));
+    }
+
+    fn content(
+        &mut self,
+        ui: &mut egui::Ui,
+        inputs: &[(&str, StatsInput<'_>)],
+        active: &[&str],
+        viewport: Option<((f64, f64), (f64, f64))>,
+    ) {
+        crate::widget::palette::qwidget_defaults(ui);
         self.core.observe(inputs, active, viewport);
         ui.horizontal_wrapped(|ui| {
             for (label, value) in self.labels().iter().zip(&self.core.values) {
                 ui.label(label);
-                ui.label(value);
+                ui.add(egui::Label::new(value).selectable(true));
             }
             self.core.control_ui(ui, inputs, active, viewport);
         });
@@ -2004,5 +2037,29 @@ mod table_tests {
         let vp = Some(((100.0, 101.0), (100.0, 101.0)));
         w.update(&items, &["c"], vp);
         assert_ne!(w.values(), before, "refreshed without a request");
+    }
+
+    /// silx names a statistic in a `QLabel` and shows it in a read-only
+    /// `QLineEdit` (StatsWidget.py:1380-1382); the host's labels keep egui's
+    /// selection.
+    #[test]
+    fn only_the_statistic_values_are_selectable() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, widget: &mut BasicLineStatsWidget| {
+                widget.ui(ui, &[], &[], None);
+                ui.label("host");
+            },
+            BasicLineStatsWidget::new("curve"),
+        );
+        h.run();
+        let name = h.state().labels()[0].clone();
+        let mut cursor_over = |label: &str| {
+            h.get_by_label(label).hover();
+            h.run();
+            h.output().platform_output.cursor_icon
+        };
+        assert_eq!(cursor_over(&name), egui::CursorIcon::Default);
+        assert_eq!(cursor_over("host"), egui::CursorIcon::Text);
     }
 }
