@@ -87,6 +87,7 @@ pub struct FusionSlider<'a, N: Numeric> {
     vertical: bool,
     length: Option<f32>,
     name: Option<&'a str>,
+    tracking: bool,
 }
 
 impl<'a, N: Numeric> FusionSlider<'a, N> {
@@ -100,6 +101,7 @@ impl<'a, N: Numeric> FusionSlider<'a, N> {
             vertical: false,
             length: None,
             name: None,
+            tracking: true,
         }
     }
 
@@ -127,6 +129,14 @@ impl<'a, N: Numeric> FusionSlider<'a, N> {
     /// The length along the track (default: `QSlider::sizeHint`'s 84).
     pub fn length(mut self, length: f32) -> Self {
         self.length = Some(length);
+        self
+    }
+
+    /// `QAbstractSlider::setTracking` (default `true`). Without it a dragged
+    /// handle moves alone and the value changes on release; a groove page, the
+    /// middle button's jump, a key and the wheel still change it at once.
+    pub fn tracking(mut self, tracking: bool) -> Self {
+        self.tracking = tracking;
         self
     }
 
@@ -398,7 +408,12 @@ impl<N: Numeric> Widget for FusionSlider<'_, N> {
         let (rect, mut response) = ui.allocate_exact_size(size, Sense::click_and_drag());
         let (lo, hi) = self.bounds();
         let before = self.value.to_f64();
-        let mut now = before;
+        // `sliderPosition`: apart from the value only while an untracked
+        // handle is dragged.
+        let position_id = response.id.with("position");
+        let mut position = ui.data(|d| d.get_temp(position_id)).unwrap_or(before);
+        // The held handle moves the position alone.
+        let mut dragging = false;
         let frame = Frame {
             rect,
             vertical: self.vertical,
@@ -412,15 +427,17 @@ impl<N: Numeric> Widget for FusionSlider<'_, N> {
                     // A drag is only reported past the click threshold.
                     let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(p);
                     let (press, value) = self.press(ui, origin, &frame, len, cross);
-                    now = value;
+                    position = value;
                     press
                 }
             };
             match &mut press {
                 Press::Handle { offset, at } => {
+                    // A jump (`at` unset) is a `SliderMove` action.
+                    dragging = !self.tracking && at.is_some();
                     let pos = frame.local(p).0;
                     if *at != Some(pos) {
-                        now = self.value_at(pos - *offset, len);
+                        position = self.value_at(pos - *offset, len);
                         *at = Some(pos);
                     }
                 }
@@ -429,13 +446,13 @@ impl<N: Numeric> Widget for FusionSlider<'_, N> {
                     if due.is_some_and(|due| due <= time) {
                         // `setAdjustedSliderPosition`: Fusion stops the slider
                         // at the pointer (`SH_Slider_StopMouseOverSlider`).
-                        let next = now + *page;
+                        let next = position + *page;
                         let near = 2.0 * page.abs();
                         if next > *target - near && next < *target + near {
-                            now = *target;
+                            position = *target;
                             *due = None;
                         } else {
-                            now = self.snap(next);
+                            position = self.snap(next);
                             *due = Some(time + REPEAT_EVERY);
                         }
                     }
@@ -451,7 +468,12 @@ impl<N: Numeric> Widget for FusionSlider<'_, N> {
         }
         if !response.is_pointer_button_down_on() {
             ui.data_mut(|d| d.remove::<Press>(press_id));
+            dragging = false;
         }
+        // The value after this pass; keys and the wheel step from it
+        // (`overflowSafeAdd`) and take the position along.
+        let mut now = if dragging { before } else { position };
+        let mut acted = false;
         if response.hovered() {
             let wheel_id = response.id.with("wheel");
             let mut wheel: Wheel = ui.data(|d| d.get_temp(wheel_id)).unwrap_or_default();
@@ -475,6 +497,7 @@ impl<N: Numeric> Widget for FusionSlider<'_, N> {
                     };
                     let by_page = modifiers.ctrl || modifiers.shift || modifiers.command;
                     now = self.scroll(now, f64::from(notches), by_page, &mut wheel);
+                    acted |= wheel.taken;
                 }
             });
             if wheel.taken {
@@ -524,16 +547,27 @@ impl<N: Numeric> Widget for FusionSlider<'_, N> {
             if end {
                 now = hi;
             }
+            acted |= down || up || page_down || page_up || home || end;
+        }
+        if acted || !dragging {
+            position = now;
         }
         if now != before {
             *self.value = N::from_f64(now);
             response.mark_changed();
         }
-        let shown = self.value.to_f64();
+        let value = self.value.to_f64();
+        ui.data_mut(|d| {
+            if position != value {
+                d.insert_temp(position_id, position);
+            } else {
+                d.remove::<f64>(position_id);
+            }
+        });
         let enabled = ui.is_enabled();
-        response.widget_info(|| egui::WidgetInfo::slider(enabled, shown, self.name.unwrap_or("")));
+        response.widget_info(|| egui::WidgetInfo::slider(enabled, value, self.name.unwrap_or("")));
         if ui.is_rect_visible(rect) {
-            let frac = self.fraction(shown);
+            let frac = self.fraction(position);
             let ticks = self
                 .tick_interval
                 .map(|i| tick_offsets(len, hi - lo, i))
@@ -1286,6 +1320,108 @@ mod tests {
         h.hover_at(at(82.0, -6.0));
         h.run_steps(2);
         assert_eq!(*h.state(), 75);
+    }
+
+    /// `setTracking(false)` over [`pixel_slider`]'s geometry. The state is
+    /// the value and the values the response reported.
+    fn untracked_slider(value: i32) -> (egui_kittest::Harness<'static, (i32, Vec<i32>)>, Pos2) {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_step_dt(0.02)
+            .build_ui_state(
+                |ui, state: &mut (i32, Vec<i32>)| {
+                    let slider = FusionSlider::new(&mut state.0, 0..=99)
+                        .tracking(false)
+                        .length(114.0)
+                        .name("px");
+                    if ui.add(slider).changed() {
+                        state.1.push(state.0);
+                    }
+                },
+                (value, Vec::new()),
+            );
+        h.run();
+        let left = h.get_by_label("px").rect().left_center();
+        (h, left)
+    }
+
+    fn button<S>(
+        h: &mut egui_kittest::Harness<'static, S>,
+        pos: Pos2,
+        button: egui::PointerButton,
+        pressed: bool,
+    ) {
+        h.hover_at(pos);
+        h.event(egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+    }
+
+    /// Without tracking a held handle changes the value on release only
+    /// (qabstractslider.cpp:456-461, :418-433), and not at all when it is
+    /// brought back.
+    #[test]
+    fn an_untracked_handle_drag_changes_the_value_on_release() {
+        use egui::PointerButton::Primary;
+        let (mut h, left) = untracked_slider(10);
+        let at = |x: f32| left + Vec2::new(x, 0.0);
+        for (to, want) in [(52.0, vec![40]), (22.0, vec![40])] {
+            let from = h.state().0 as f32 + 12.0;
+            button(&mut h, at(from), Primary, true);
+            h.hover_at(at(82.0));
+            h.run_steps(2);
+            h.hover_at(at(if to == 22.0 { from } else { to }));
+            h.run_steps(2);
+            assert_eq!(h.state().1.len(), usize::from(to == 22.0), "dragging");
+            button(
+                &mut h,
+                at(if to == 22.0 { from } else { to }),
+                Primary,
+                false,
+            );
+            assert_eq!(h.state().1, want);
+        }
+    }
+
+    /// Paging along the groove and the middle button's jump are slider actions
+    /// and change the value at once (qslider.cpp:338-340, 359-361); the drag
+    /// that follows the jump does not.
+    #[test]
+    fn an_untracked_slider_pages_and_jumps_at_once() {
+        use egui::PointerButton::{Middle, Primary};
+        let (mut h, left) = untracked_slider(0);
+        let at = |x: f32| left + Vec2::new(x, 0.0);
+        button(&mut h, at(62.0), Primary, true);
+        assert_eq!(h.state().1, [10], "page");
+        button(&mut h, at(62.0), Primary, false);
+        button(&mut h, at(62.0), Middle, true);
+        assert_eq!(h.state().1, [10, 55], "jump");
+        h.hover_at(at(82.0));
+        h.run_steps(2);
+        assert_eq!(h.state().1, [10, 55], "dragging");
+        button(&mut h, at(82.0), Middle, false);
+        assert_eq!(h.state().1, [10, 55, 75]);
+    }
+
+    /// A key steps from the value, not the dragged position, and applies at
+    /// once (qabstractslider_p.h:66-68, qabstractslider.cpp:572-601).
+    #[test]
+    fn a_key_during_an_untracked_drag_steps_from_the_value() {
+        use egui::PointerButton::Primary;
+        let (mut h, left) = untracked_slider(10);
+        let at = |x: f32| left + Vec2::new(x, 0.0);
+        button(&mut h, at(22.0), Primary, true);
+        h.hover_at(at(52.0));
+        h.run_steps(2);
+        h.key_press(egui::Key::ArrowRight);
+        h.run_steps(2);
+        assert_eq!(h.state().1, [11]);
+        button(&mut h, at(52.0), Primary, false);
+        assert_eq!(h.state().1, [11]);
     }
 
     fn wheel(
