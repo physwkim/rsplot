@@ -3,7 +3,7 @@
 use crate::core::background::{
     BackgroundAlgorithm, BackgroundCurves, BackgroundParams, compute_backgrounds,
 };
-use crate::widget::fit_widget::{qt_spin_box, step_by_two};
+use crate::widget::fit_widget::{qt_spin_box, step_by_one, step_by_two};
 use crate::widget::form::{IntValidator, LineEditSpec, committed_line_edit};
 use crate::widget::palette::FusionEnabled;
 use crate::widget::print_dialog::escape_rejects;
@@ -151,24 +151,32 @@ impl BackgroundWidget {
                 });
             ui.end_row();
             let strip = p.algorithm == BackgroundAlgorithm::Strip;
-            ui.label("Strip Width");
-            ui.fusion_enabled(
-                strip,
-                egui::DragValue::new(&mut p.strip_width)
-                    .range(STRIP_WIDTH_RANGE.0..=STRIP_WIDTH_RANGE.1),
-            );
+            let caption = ui.label("Strip Width").id;
+            ui.fusion_enabled_ui(strip, |ui| {
+                wheel_spin_box(
+                    ui,
+                    &mut p.strip_width,
+                    STRIP_WIDTH_RANGE.0..=STRIP_WIDTH_RANGE.1,
+                    step_by_one,
+                    caption,
+                );
+            });
             ui.end_row();
             let caption = ui.label("Strip Iterations").id;
             ui.fusion_enabled_ui(strip, |ui| {
                 strip_iterations_edit(ui, &mut p.strip_iterations, caption);
             });
             ui.end_row();
-            ui.label("Snip Width");
-            ui.fusion_enabled(
-                !strip,
-                egui::DragValue::new(&mut p.snip_width)
-                    .range(SNIP_WIDTH_RANGE.0..=SNIP_WIDTH_RANGE.1),
-            );
+            let caption = ui.label("Snip Width").id;
+            ui.fusion_enabled_ui(!strip, |ui| {
+                wheel_spin_box(
+                    ui,
+                    &mut p.snip_width,
+                    SNIP_WIDTH_RANGE.0..=SNIP_WIDTH_RANGE.1,
+                    step_by_one,
+                    caption,
+                );
+            });
             ui.end_row();
             let caption = ui
                 .checkbox(&mut p.smoothing, "Smoothing Width (Savitsky-Golay)")
@@ -185,13 +193,22 @@ impl BackgroundWidget {
             ui.end_row();
         });
         ui.horizontal(|ui| {
-            ui.checkbox(&mut p.anchors_enabled, "Use anchors")
+            // silx's `anchorsLayout.setSpacing(2)`.
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let flag = ui
+                .checkbox(&mut p.anchors_enabled, "Use anchors")
                 .on_hover_text("Define X coordinates of points that must remain fixed");
-            for a in &mut p.anchors {
-                ui.fusion_enabled(
-                    p.anchors_enabled,
-                    egui::DragValue::new(a).range(0..=ANCHOR_MAX),
-                );
+            for (i, anchor) in p.anchors.iter_mut().enumerate() {
+                // The spin box's ids and accessible name need a node of its own.
+                let rect = egui::Rect::from_min_size(ui.cursor().min, egui::Vec2::ZERO);
+                let name = ui.interact(rect, flag.id.with(i), egui::Sense::hover());
+                name.widget_info(|| {
+                    let text = format!("Anchor {}", i + 1);
+                    egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text)
+                });
+                ui.fusion_enabled_ui(p.anchors_enabled, |ui| {
+                    wheel_spin_box(ui, anchor, 0..=ANCHOR_MAX, step_by_one, name.id);
+                });
             }
         });
         let changed = p != self.params;
@@ -445,13 +462,12 @@ mod tests {
 
     #[test]
     fn the_smoothing_spin_arrows_step_by_two() {
-        use egui_kittest::kittest::Queryable;
         let (w, mut h) = smoothing_harness(3);
-        h.get_by_label("Increase value").click();
+        arrow(&h, "Increase value", SMOOTHING_ARROW).click();
         h.run();
         assert_eq!(w.borrow().parameters().smoothing_width, 5);
         for _ in 0..2 {
-            h.get_by_label("Decrease value").click();
+            arrow(&h, "Decrease value", SMOOTHING_ARROW).click();
             h.run();
         }
         assert_eq!(
@@ -484,6 +500,72 @@ mod tests {
         (w, h)
     }
 
+    /// The spin boxes in panel order: strip, SNIP, smoothing, four anchors.
+    const SMOOTHING_ARROW: usize = 2;
+
+    fn arrow<'a, S>(
+        h: &'a egui_kittest::Harness<'_, S>,
+        label: &'a str,
+        spin: usize,
+    ) -> egui_kittest::Node<'a> {
+        use egui_kittest::kittest::Queryable;
+        h.query_all_by_label(label)
+            .nth(spin)
+            .expect("spin box arrow")
+    }
+
+    /// silx's widths and anchors are `QSpinBox`es (BackgroundWidget.py):
+    /// arrows, and one step per wheel notch while enabled.
+    #[test]
+    fn the_widths_and_anchors_are_spin_boxes() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut w = BackgroundWidget::new();
+        w.set_parameters(BackgroundParams {
+            strip_width: 10,
+            anchors_enabled: true,
+            anchors: [11, 12, 13, 14],
+            ..Default::default()
+        });
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(700.0, 500.0))
+            .build_ui_state(
+                |ui, w: &mut BackgroundWidget| {
+                    w.show(ui);
+                },
+                w,
+            );
+        h.run();
+        assert_eq!(h.query_all_by_label("Increase value").count(), 7);
+        arrow(&h, "Increase value", 0).click();
+        h.run();
+        assert_eq!(h.state().parameters().strip_width, 11);
+        // SNIP is disabled while Strip is chosen.
+        let snip = h.state().parameters().snip_width;
+        arrow(&h, "Increase value", 1).click();
+        h.run();
+        assert_eq!(h.state().parameters().snip_width, snip);
+        arrow(&h, "Decrease value", 5).click();
+        h.run();
+        assert_eq!(h.state().parameters().anchors, [11, 12, 12, 14]);
+        let at = {
+            let spin = h
+                .query_all_by_role(egui::accesskit::Role::SpinButton)
+                .find(|n| n.accesskit_node().value().as_deref() == Some("14"))
+                .expect("last anchor");
+            let r = spin.accesskit_node().raw_bounds().unwrap();
+            egui::pos2(((r.x0 + r.x1) / 2.0) as f32, ((r.y0 + r.y1) / 2.0) as f32)
+        };
+        h.hover_at(at);
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            phase: egui::TouchPhase::Move,
+            delta: egui::vec2(0.0, 1.0),
+            modifiers: Default::default(),
+        });
+        h.run();
+        assert_eq!(h.state().parameters().anchors, [11, 12, 12, 15]);
+    }
+
     fn spin_center(h: &egui_kittest::Harness<'_>) -> egui::Pos2 {
         use egui_kittest::kittest::{NodeT, Queryable};
         let spin = h
@@ -498,10 +580,9 @@ mod tests {
     /// step up holds 10, and typing 12 holds 12.
     #[test]
     fn the_smoothing_width_keeps_an_even_value() {
-        use egui_kittest::kittest::Queryable;
         let (w, mut h) = smoothing_harness(8);
         assert_eq!(w.borrow().parameters().smoothing_width, 8);
-        h.get_by_label("Increase value").click();
+        arrow(&h, "Increase value", SMOOTHING_ARROW).click();
         h.run();
         assert_eq!(w.borrow().parameters().smoothing_width, 10);
 
@@ -762,7 +843,9 @@ mod tests {
             BackgroundWidget::new(),
         );
         h.run();
-        h.get_by_label("Strip Width").hover();
+        // The spin box takes the same name: hover the label itself.
+        h.get_by_role_and_label(egui::accesskit::Role::Label, "Strip Width")
+            .hover();
         h.run();
         assert_eq!(
             h.output().platform_output.cursor_icon,

@@ -368,7 +368,7 @@ fn weight_checkbox(ui: &mut egui::Ui, flag: &mut bool) {
 }
 
 /// One arrow press of a `QSpinBox` with a single step of 1.
-fn step_by_one<T: egui::emath::Numeric>(value: T, up: bool) -> T {
+pub(crate) fn step_by_one<T: egui::emath::Numeric>(value: T, up: bool) -> T {
     T::from_f64(value.to_f64() + if up { 1.0 } else { -1.0 })
 }
 
