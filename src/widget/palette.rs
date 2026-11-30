@@ -17,6 +17,10 @@ pub fn fusion_visuals() -> Visuals {
     // Qt draws text unhinted: glyph outlines keep their fractional heights.
     v.text_options.font_hinting = false;
     v.weak_text_color = Some(Color32::from_gray(190));
+    // Qt draws no grip: `QDialog::sizeGripEnabled` is off by default and only
+    // setSizeGripEnabled() creates the `QSizeGrip` (qdialog.cpp:1042-1056).
+    // Edge resizing stays, through `resize_grab_radius_*`.
+    v.resize_corner_size = 0.0;
     v.hyperlink_color = Color32::from_rgb(0, 0, 255);
     v.selection.bg_fill = Color32::from_rgb(48, 140, 198);
     v.selection.stroke = egui::Stroke::new(1.0, Color32::WHITE);
@@ -136,6 +140,83 @@ impl FusionEnabled for egui::Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A resizable `Window` on `visuals`, run through `frames` of input; its
+    /// rect and the line segments painted in its bottom-right 12 px.
+    fn window_frames(visuals: Visuals, frames: &[Vec<egui::Event>]) -> (egui::Rect, usize) {
+        use crate::test_util::HeadlessRun;
+        let ctx = egui::Context::default();
+        ctx.set_visuals(visuals);
+        let (mut rect, mut lines) = (egui::Rect::NOTHING, 0);
+        for events in frames {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(300.0, 200.0),
+                )),
+                events: events.clone(),
+                ..Default::default()
+            };
+            let out = ctx.run_headless(raw, |ui| {
+                let shown = egui::Window::new("w")
+                    .fixed_pos(egui::pos2(20.0, 20.0))
+                    .default_size(egui::vec2(120.0, 80.0))
+                    .resizable(true)
+                    .show(ui.ctx(), |ui| {
+                        ui.label("contents");
+                    });
+                rect = shown.unwrap().response.rect;
+            });
+            let corner = egui::Rect::from_min_max(rect.max - egui::vec2(12.0, 12.0), rect.max);
+            fn count(shape: &egui::Shape, corner: egui::Rect) -> usize {
+                match shape {
+                    egui::Shape::Vec(v) => v.iter().map(|s| count(s, corner)).sum(),
+                    egui::Shape::LineSegment { points, .. } => {
+                        points.iter().all(|p| corner.expand(1.0).contains(*p)) as usize
+                    }
+                    _ => 0,
+                }
+            }
+            lines = out.shapes.iter().map(|s| count(&s.shape, corner)).sum();
+        }
+        (rect, lines)
+    }
+
+    /// The resize corner is egui's, not Qt's: Fusion paints none, and the
+    /// window still resizes by its right edge.
+    #[test]
+    fn a_resizable_window_paints_no_corner_and_resizes_by_its_edge() {
+        let (_, egui_lines) = window_frames(Visuals::light(), &[vec![], vec![]]);
+        assert!(egui_lines > 0, "egui draws its grip: {egui_lines}");
+        let (rect, lines) = window_frames(fusion_visuals(), &[vec![], vec![]]);
+        assert_eq!(lines, 0, "no grip lines in the corner");
+        let grab = egui::pos2(rect.right(), rect.center().y);
+        let to = grab + egui::vec2(30.0, 0.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (resized, _) = window_frames(
+            fusion_visuals(),
+            &[
+                vec![],
+                vec![],
+                vec![egui::Event::PointerMoved(grab)],
+                vec![button(grab, true)],
+                vec![egui::Event::PointerMoved(to)],
+                vec![egui::Event::PointerMoved(to)],
+                vec![button(to, false)],
+            ],
+        );
+        assert!(
+            resized.width() >= rect.width() + 25.0,
+            "{} -> {}",
+            rect.width(),
+            resized.width()
+        );
+    }
 
     #[test]
     fn a_qwidget_label_is_not_selectable() {
