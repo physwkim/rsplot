@@ -14730,28 +14730,34 @@ impl Plot2D {
         let size_id = egui::Id::new(plot_id).with("symbol_tool_size");
         let mut size = symbol_tool_size(ui.data(|d| d.get_temp::<f32>(size_id)));
 
-        ui.menu_button("Symbol", |ui| {
-            // silx `_addSizeSliderToMenu`: a bare `QSlider` over 1..20.
-            let mut step = size.round() as i32;
-            if ui
-                .add(
-                    FusionSlider::new(&mut step, 1..=20)
-                        .name("Symbol size")
-                        .length(ui.available_width().max(84.0)),
-                )
-                .changed()
-            {
-                size = step as f32;
-                self.set_all_symbol_sizes(size);
-            }
-            ui.separator();
-            for symbol in Symbol::MENU {
-                if ui.button(Symbol::menu_name(symbol)).clicked() {
-                    self.set_all_symbols(symbol);
-                    ui.close();
+        // A `QMenu` closes on a triggered action, not on a click in its slider
+        // widget action.
+        let menu = egui::containers::menu::MenuConfig::new()
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        egui::containers::menu::MenuButton::new("Symbol")
+            .config(menu)
+            .ui(ui, |ui| {
+                // silx `_addSizeSliderToMenu`: a bare `QSlider` over 1..20.
+                let mut step = size.round() as i32;
+                if ui
+                    .add(
+                        FusionSlider::new(&mut step, 1..=20)
+                            .name("Symbol size")
+                            .length(ui.available_width().max(84.0)),
+                    )
+                    .changed()
+                {
+                    size = step as f32;
+                    self.set_all_symbol_sizes(size);
                 }
-            }
-        });
+                ui.separator();
+                for symbol in Symbol::MENU {
+                    if ui.button(Symbol::menu_name(symbol)).clicked() {
+                        self.set_all_symbols(symbol);
+                        ui.close();
+                    }
+                }
+            });
 
         ui.data_mut(|d| d.insert_temp(size_id, size));
     }
