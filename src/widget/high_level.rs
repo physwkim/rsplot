@@ -15395,14 +15395,7 @@ impl CompareImages {
                 self.vline = Some(self.vline_position());
                 self.hline = Some(self.hline_position());
             }
-            if let Some(handle) = self.composite_handle {
-                self.inner
-                    .try_update_rgba_image(handle, cw, ch, &composite)
-                    .ok();
-            } else {
-                let handle = self.inner.add_rgba_image(cw, ch, &composite);
-                self.composite_handle = Some(handle);
-            }
+            self.show_composite(&composite, (cw, ch));
             self.sync_keypoint_overlay();
             self.dirty = false;
             // The toolbar drew the dialog before the new composite.
@@ -15436,6 +15429,52 @@ impl CompareImages {
         // A drag of the separator updates `split` (silx `__separatorMoved`).
         self.read_separator_drag(&response);
         response
+    }
+
+    /// Upload the part of the composite that silx's image items hold, so the
+    /// data range covers that part only; the image is hidden while there is
+    /// none.
+    fn show_composite(&mut self, composite: &[[u8; 4]], (cw, ch): (u32, u32)) {
+        let (w, h) = self.drawn_extent((cw, ch));
+        let drawn = w > 0 && h > 0;
+        let cropped: Vec<[u8; 4]>;
+        let (pixels, w, h) = if !drawn || (w, h) == (cw, ch) {
+            (composite, cw, ch)
+        } else {
+            cropped = composite
+                .chunks(cw as usize)
+                .take(h as usize)
+                .flat_map(|row| &row[..w as usize])
+                .copied()
+                .collect();
+            (cropped.as_slice(), w, h)
+        };
+        let handle = match self.composite_handle {
+            Some(handle) => {
+                self.inner.try_update_rgba_image(handle, w, h, pixels).ok();
+                handle
+            }
+            None => {
+                let handle = self.inner.add_rgba_image(w, h, pixels);
+                self.composite_handle = Some(handle);
+                handle
+            }
+        };
+        self.inner.set_item_visible(handle, drawn);
+    }
+
+    /// The columns and rows of the grid, from its origin, that hold an image
+    /// (silx `__separatorMoved` and `__updateData`: a missing image is empty).
+    fn drawn_extent(&self, (cw, ch): (u32, u32)) -> (u32, u32) {
+        let no_a = self.data_a.is_empty();
+        let no_b = self.data_b.is_empty();
+        match self.mode {
+            CompareMode::OnlyA if no_a => (0, 0),
+            CompareMode::OnlyB if no_b => (0, 0),
+            CompareMode::HalfHalf if no_b => (self.vline_position().min(cw), ch),
+            CompareMode::SplitHorizontal if no_b => (cw, self.hline_position().min(ch)),
+            _ => (cw, ch),
+        }
     }
 
     /// Ensure the on-plot split separator matches the current mode and line

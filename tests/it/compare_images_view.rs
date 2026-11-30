@@ -207,3 +207,60 @@ fn new_images_keep_the_separator_pixel() {
     harness.step();
     assert_eq!(app.borrow().vline_position(), 4);
 }
+
+fn limits(app: &App) -> ((f64, f64), (f64, f64)) {
+    let view = app.borrow();
+    let y = view.get_graph_y_limits(YAxis::Left).expect("left axis");
+    (view.get_graph_x_limits(), y)
+}
+
+/// The view with only one 8 wide x 4 high image set, aspect free.
+fn one_image(first: bool, mode: CompareMode) -> (App, Harness<'static>) {
+    harness_with(|view| {
+        view.set_keep_data_aspect_ratio(false);
+        view.set_mode(mode);
+        let data = [0.5; 32];
+        if first {
+            view.set_image1((8, 4), &data).expect("image A");
+        } else {
+            view.set_image2((8, 4), &data).expect("image B");
+        }
+    })
+}
+
+/// silx fits the image items it draws (CompareImages.py:405-441, 557-567): a
+/// missing image is empty, so a line leaves only A's side of it.
+#[test]
+fn reset_zoom_fits_what_one_image_draws() {
+    let (half, _h) = one_image(true, CompareMode::HalfHalf);
+    assert_eq!(limits(&half), ((0.0, 4.0), (0.0, 4.0)));
+    let (split, _h) = one_image(true, CompareMode::SplitHorizontal);
+    assert_eq!(limits(&split), ((0.0, 8.0), (0.0, 2.0)));
+    for (first, mode) in [
+        (true, CompareMode::OnlyA),
+        (true, CompareMode::Subtract),
+        (false, CompareMode::OnlyB),
+        (false, CompareMode::HalfHalf),
+    ] {
+        let (app, _h) = one_image(first, mode);
+        assert_eq!(limits(&app), ((0.0, 8.0), (0.0, 4.0)), "{first} {mode:?}");
+    }
+    for (first, mode) in [(true, CompareMode::OnlyB), (false, CompareMode::OnlyA)] {
+        let (app, _h) = one_image(first, mode);
+        assert_eq!(
+            limits(&app),
+            ((1.0, 100.0), (1.0, 100.0)),
+            "{first} {mode:?}"
+        );
+    }
+}
+
+/// The image shows again once a mode has something to draw.
+#[test]
+fn a_mode_with_nothing_to_draw_gives_way_to_the_next() {
+    let (app, mut harness) = one_image(true, CompareMode::OnlyB);
+    app.borrow_mut().set_mode(CompareMode::OnlyA);
+    harness.step();
+    app.borrow_mut().reset_zoom_to_data();
+    assert_eq!(limits(&app), ((0.0, 8.0), (0.0, 4.0)));
+}
