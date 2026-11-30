@@ -7,7 +7,7 @@ use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_set
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::widget::profile_manager::{ManagedGeometry, ManagedKind, ProfileData, ProfileRoiKind};
-use rsplot::{Plot2D, ProfileMethod, ProfileMode};
+use rsplot::{Plot2D, ProfileMethod, ProfileMode, ScatterVisualizationToolButton};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -164,6 +164,39 @@ fn plot2d_profile_editor_writes_the_shown_width_with_the_method() {
         (params.line_width, params.method),
         (1000, ProfileMethod::Sum)
     );
+}
+
+/// A `QMenu` closes on a triggered action, not on its slider widget actions
+/// (silx PlotToolButtons.py:687-702).
+#[test]
+fn the_scatter_visualization_sliders_leave_the_menu_open() {
+    let mut button = ScatterVisualizationToolButton::new();
+    let changes = RefCell::new(Vec::new());
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(700.0, 600.0))
+        .build_ui(|ui| changes.borrow_mut().extend(button.ui(ui)));
+    h.get_by_label(ScatterVisualizationToolButton::TOOLTIP)
+        .click();
+    h.run();
+    for path in [&["Binned Statistic", "N Bins"][..], &["Symbol Size"]] {
+        for entry in path {
+            h.get_by_label_contains(entry).click();
+            h.run();
+        }
+        let reported = changes.borrow().len();
+        h.get_by_role(egui::accesskit::Role::Slider).click();
+        h.run();
+        assert_eq!(changes.borrow().len(), reported + 1, "{path:?}");
+        assert!(
+            h.query_by_role(egui::accesskit::Role::Slider).is_some(),
+            "{path:?}"
+        );
+    }
+    h.get_by_label_contains("Binned Statistic").click();
+    h.run();
+    h.get_by_label("Count").click();
+    h.run();
+    assert!(h.query_by_label("Points").is_none());
 }
 
 #[test]
