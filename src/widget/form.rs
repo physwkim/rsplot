@@ -2243,16 +2243,8 @@ pub(crate) fn tab_widget<R>(
                 icons::scaled(tab_frame, 100, 108),
                 icons::scaled(tab_frame, 100, 116),
             );
-            let span = height;
             let fill = Rect::from_x_y_ranges(rect.left() + 1.0..=wide - 1.0, top + 1.0..=shown);
-            painter.add(icons::row_gradient(fill, |row| {
-                let t = (3.0 + row as f32) / span;
-                if t <= 0.85 {
-                    base
-                } else {
-                    icons::mix(base, end, (t - 0.85) / 0.15)
-                }
-            }));
+            painter.add(other_tab_fill(rect, fill, base, end));
             // The outline and the line inside it stop where the tab is cut.
             let cut = painter.with_clip_rect(Rect::from_x_y_ranges(
                 rect.left() - 1.0..=wide + 1.0,
@@ -2439,16 +2431,33 @@ fn pixels(list: &[(egui::Pos2, egui::Color32)]) -> egui::Shape {
 }
 
 /// The selected tab's fill inside the outline of `rect`: its gradient runs
-/// from the tab's top row to the row above the one under the pane.
+/// from the tab's top row to the row above the one under the pane. The span
+/// (`height - 3`) is the one that reproduces Qt's measured rows; the unselected
+/// fill below has the same fit.
 fn tab_fill(rect: Rect, window: egui::Color32) -> egui::Shape {
     use crate::widget::icons;
     let (top, bottom) = (
         icons::scaled(window, 255, 239),
         icons::scaled(window, 251, 239),
     );
-    let span = rect.height() - 2.0;
+    let span = rect.height() - 3.0;
     icons::row_gradient(rect.shrink(1.0), |row| {
         icons::mix(top, bottom, (row + 1) as f32 / span)
+    })
+}
+
+/// The unselected tab's fill: `base` down to 0.85 of the tab, then to `end`.
+/// `fill` is the part of `tab` that shows.
+fn other_tab_fill(tab: Rect, fill: Rect, base: egui::Color32, end: egui::Color32) -> egui::Shape {
+    let first = fill.top() - tab.top() - 0.25;
+    let span = tab.height() - 1.25;
+    crate::widget::icons::row_gradient(fill, |row| {
+        let t = (first + row as f32) / span;
+        if t <= 0.85 {
+            base
+        } else {
+            crate::widget::icons::mix(base, end, (t - 0.85) / 0.15)
+        }
     })
 }
 
@@ -2497,6 +2506,7 @@ pub(crate) mod line_edit_keys {
 mod tests {
     use super::*;
     use crate::test_util::HeadlessRun;
+    use crate::widget::icons;
 
     /// Undo is available once the text differs from the recorded one, and
     /// Redo once an undo has left the later text behind.
@@ -2692,6 +2702,48 @@ mod tests {
 
     /// `SE_TabWidgetTabContents` is the pane inset by 2 on every side
     /// (qcommonstyle.cpp:2785-2786), the outline being one of those rows.
+    /// The red channel of each row of a `row_gradient` shape.
+    fn mesh_rows(shape: &egui::Shape) -> Vec<u8> {
+        let egui::Shape::Mesh(mesh) = shape else {
+            panic!("a gradient is a mesh")
+        };
+        mesh.vertices
+            .chunks(4)
+            .map(|quad| quad[0].color.r())
+            .collect()
+    }
+
+    /// Qt 6.12 Fusion, a 29 px tab (`QTabWidget` probe, `grab()` at dpr 1):
+    /// the red channel down a column of the selected tab, rows 1..=27.
+    const QT_SELECTED_TAB: [u8; 27] = [
+        0xff, 0xff, 0xff, 0xfe, 0xfe, 0xfe, 0xfe, 0xfe, 0xfe, 0xfd, 0xfd, 0xfd, 0xfd, 0xfd, 0xfd,
+        0xfd, 0xfc, 0xfc, 0xfc, 0xfc, 0xfc, 0xfc, 0xfb, 0xfb, 0xfb, 0xfb, 0xfb,
+    ];
+
+    /// The same for an unselected tab, rows 4..=26 (below its outline and the
+    /// inner line), `darker(108)` flat, then towards `darker(116)`.
+    const QT_OTHER_TAB: [u8; 23] = [
+        0xe8, 0xe8, 0xe8, 0xe8, 0xe8, 0xe8, 0xe8, 0xe8, 0xe8, 0xe8, 0xe8, 0xe8, 0xe8, 0xe8, 0xe8,
+        0xe8, 0xe8, 0xe8, 0xe8, 0xe8, 0xe7, 0xe4, 0xe0,
+    ];
+
+    #[test]
+    fn the_tab_fills_run_through_the_rows_qt_paints() {
+        let bg = egui::Color32::from_gray(239);
+        let tab = Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(62.0, 29.0));
+        let rows = mesh_rows(&tab_fill(tab, bg));
+        assert_eq!(rows[..27], QT_SELECTED_TAB, "selected tab, rows 1..=27");
+        let frame = icons::scaled(bg, 251, 239);
+        let (base, end) = (
+            icons::scaled(frame, 100, 108),
+            icons::scaled(frame, 100, 116),
+        );
+        assert_eq!((base.r(), end.r()), (0xe8, 0xd8));
+        let fill = Rect::from_x_y_ranges(11.0..=71.0, tab.top() + 3.0..=tab.top() + 27.0);
+        let rows = mesh_rows(&other_tab_fill(tab, fill, base, end));
+        assert_eq!(rows[1..], QT_OTHER_TAB, "unselected tab, rows 4..=26");
+    }
+
     #[test]
     fn the_pane_contents_are_inset_by_two() {
         use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
