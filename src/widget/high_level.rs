@@ -11814,6 +11814,8 @@ pub struct Plot1D {
     x_range_updated_on_zoom: bool,
     /// silx `FitAction.isFittedItemUpdatedFromActiveCurve` (off by default).
     fitted_item_updated_from_active_curve: bool,
+    /// `None` until the fit follows the plot.
+    fit_follow: Option<FitFollow>,
     /// The item picker silx `FitAction._initFit` shows when no curve is
     /// unambiguous, with the plot item behind each of its rows.
     fit_picker: Option<(
@@ -11825,6 +11827,14 @@ pub struct Plot1D {
     curves_roi_window: DetachedWindow,
     /// The X/Y readout below the plot (silx `Plot1D` `position=True`).
     position: PositionBar,
+}
+
+/// What silx `_FitItemSelector` last saw while the fit follows the plot.
+struct FitFollow {
+    items: Vec<ItemHandle>,
+    active: Option<ItemHandle>,
+    /// The fitted item's data revision.
+    revision: Option<u64>,
 }
 
 /// Show a tool window that reopens with the geometry it was left with.
@@ -11881,6 +11891,7 @@ impl Plot1D {
             fit_item: None,
             x_range_updated_on_zoom: false,
             fitted_item_updated_from_active_curve: false,
+            fit_follow: None,
             fit_picker: None,
             legends_window: window("legends_window", 220.0, 200.0),
             stats_window: window("stats_window", 560.0, 220.0),
@@ -11924,13 +11935,13 @@ impl Plot1D {
         self.x_range_updated_on_zoom = enabled;
     }
 
-    /// Whether the fitted curve follows the plot's active curve (silx
-    /// `isFittedItemUpdatedFromActiveCurve`).
+    /// Whether the fitted item follows the plot's active or only curve or
+    /// histogram, and its data (silx `isFittedItemUpdatedFromActiveCurve`).
     pub fn is_fitted_item_updated_from_active_curve(&self) -> bool {
         self.fitted_item_updated_from_active_curve
     }
 
-    /// Set whether the fitted curve follows the plot's active curve (silx
+    /// Set whether the fitted item follows the plot (silx
     /// `setFittedItemUpdatedFromActiveCurve`).
     pub fn set_fitted_item_updated_from_active_curve(&mut self, enabled: bool) {
         self.fitted_item_updated_from_active_curve = enabled;
@@ -11941,9 +11952,17 @@ impl Plot1D {
         self.fit.is_open()
     }
 
-    /// Show or hide the fit window; showing it targets the active curve.
+    /// Show or hide the fit window; showing it targets the active or only
+    /// curve or histogram, asking which when the fit does not follow the plot.
     pub fn set_fit_open(&mut self, open: bool) {
         if open && !self.fit.is_open() {
+            self.fit_follow = None;
+        }
+        if open && !self.fit.is_open() && self.fitted_item_updated_from_active_curve {
+            // silx `FitAction._connectPlot` (actions/fit.py:154-171).
+            self.fit.set_fit_range(Some(self.inner.x_limits()));
+            self.follow_fit_item();
+        } else if open && !self.fit.is_open() {
             self.fit_item = self.initial_fit_item();
             match self.fit_item {
                 Some(item) => {
@@ -12554,27 +12573,58 @@ impl Plot1D {
         }
     }
 
-    /// Keep the open fit on the active
-    /// curve and the visible X window when the silx `FitAction` options
-    /// `setFittedItemUpdatedFromActiveCurve` / `setXRangeUpdatedOnZoom` are on.
-    fn sync_fit(&mut self) {
-        let active = self.inner.active_curve().filter(|h| {
-            !self
-                .inner
-                .item_legend(*h)
-                .is_some_and(|legend| legend.starts_with("Fit <"))
-        });
-        if self.fitted_item_updated_from_active_curve
-            && let Some(active) = active
-            && self.fit_item != Some(active)
+    /// silx `_FitItemSelector` (actions/fit.py:77-151): the item is chosen
+    /// again only when items are added or removed or the active curve changes,
+    /// and fed again when its data changes.
+    fn follow_fit_item(&mut self) {
+        let items = self.inner.handles_by_predicate(|_| true);
+        let active = self.inner.active_curve();
+        let chosen = match &self.fit_follow {
+            Some(seen) if seen.items == items && seen.active == active => self.fit_item,
+            _ => self.initial_fit_item(),
+        };
+        let revision = chosen.and_then(|h| self.inner.item_data_revision(h));
+        if self
+            .fit_follow
+            .as_ref()
+            .is_none_or(|seen| chosen != self.fit_item || seen.revision != revision)
         {
-            let range = self.fit.fit_range();
-            self.fit_item = Some(active);
-            self.inner.set_fit_target(&mut self.fit, active);
-            if !self.x_range_updated_on_zoom {
-                self.fit.set_fit_range(range);
+            self.feed_fit_item(chosen);
+        }
+        self.fit_follow = Some(FitFollow {
+            items,
+            active,
+            revision,
+        });
+    }
+
+    /// silx `FitAction._setFittedItem`: new data on the same fit range; no
+    /// item leaves nothing to estimate or fit.
+    fn feed_fit_item(&mut self, item: Option<ItemHandle>) {
+        self.fit_item = item;
+        let range = self.fit.fit_range();
+        match item {
+            Some(item) => {
+                self.inner.set_fit_target(&mut self.fit, item);
+                if range.is_some() {
+                    self.fit.set_fit_range(range);
+                }
             }
-        } else if self.fit_item.is_some() && self.x_range_updated_on_zoom {
+            None => self.fit.set_data(&[], &[]),
+        }
+    }
+
+    /// Keep the open fit on the plot's item and visible X window when the silx
+    /// `FitAction` options `setFittedItemUpdatedFromActiveCurve` /
+    /// `setXRangeUpdatedOnZoom` are on.
+    fn sync_fit(&mut self) {
+        if self.fitted_item_updated_from_active_curve {
+            self.follow_fit_item();
+        } else if self.fit_follow.take().is_some() {
+            // silx drops the item when the following stops (fit.py:392-401).
+            self.feed_fit_item(None);
+        }
+        if self.x_range_updated_on_zoom {
             let limits = self.inner.x_limits();
             if self.fit.fit_range() != Some(limits) {
                 self.fit.set_fit_range(Some(limits));
