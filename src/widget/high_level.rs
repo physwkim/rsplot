@@ -45,9 +45,12 @@ use crate::widget::complex_image_view::{
 use crate::widget::detached::DetachedWindow;
 use crate::widget::fusion_slider::FusionSlider;
 use crate::widget::icons;
-use crate::widget::interaction::{DrawEvent, DrawMode, DrawParams, MouseButton, RoiDrawKind};
+use crate::widget::interaction::{
+    DrawEvent, DrawMode, DrawParams, DrawState, MouseButton, RoiDrawKind,
+};
 use crate::widget::plot_widget::{
-    MenuZoom, PlotInteractionMode, PlotResponse, PlotView, mode_hovers_items, pointer_gesture,
+    MenuZoom, PlotInteractionMode, PlotResponse, PlotView, feed_draw_state, mode_hovers_items,
+    pointer_gesture,
 };
 use crate::widget::position_info::{
     SNAP_THRESHOLD_DIST, Snap, SnapItem, SnapItemKind, SnappingMode, pick_filled_histogram,
@@ -80,7 +83,7 @@ pub enum ProfileMode {
     /// Like [`Self::Line`] but profiled start to end as drawn, X being the
     /// distance along the line (silx `ProfileImageDirectedLineROI`).
     DirectedLine,
-    /// Extract the row and the column through the dragged point (silx
+    /// Extract the row and the column through the clicked point (silx
     /// `ProfileImageCrossROI`).
     Cross,
     /// Extract profile averaged/summed over a drawn rectangle.
@@ -144,6 +147,16 @@ impl ScatterProfileMode {
             Self::HorizontalSlice => "Define an horizontal data slice profile",
             Self::VerticalSlice => "Define a vertical data slice profile",
             Self::CrossSlice => "Define a cross data slice profile",
+        }
+    }
+
+    /// silx `getFirstInteractionShape` of the profile ROI class.
+    fn draw_shape(self) -> DrawMode {
+        match self {
+            Self::Horizontal | Self::HorizontalSlice => DrawMode::HLine,
+            Self::Vertical | Self::VerticalSlice => DrawMode::VLine,
+            Self::Line => DrawMode::Line,
+            Self::Cross | Self::CrossSlice => DrawMode::Point,
         }
     }
 
@@ -13092,6 +13105,22 @@ fn profile_window_plot_id(id: PlotId) -> PlotId {
     (1 << 48) + (id << 8)
 }
 
+/// silx `getFirstInteractionShape` of the ROI class the profile mode `mode`
+/// draws (plot/items/roi.py, plot/tools/profile/rois.py:482); the rectangle,
+/// an rsplot extra, takes two points like the line. `None` for the disabled
+/// mode.
+fn profile_draw_shape(mode: ProfileMode) -> Option<DrawMode> {
+    match mode {
+        ProfileMode::None => None,
+        ProfileMode::Horizontal => Some(DrawMode::HLine),
+        ProfileMode::Vertical => Some(DrawMode::VLine),
+        ProfileMode::Line | ProfileMode::DirectedLine | ProfileMode::Rectangle => {
+            Some(DrawMode::Line)
+        }
+        ProfileMode::Cross => Some(DrawMode::Point),
+    }
+}
+
 /// What the profile mode `mode` creates for a drag from `start` to `end` in
 /// data space (silx `ProfileToolBar` ROI class per mode; the rectangle is an
 /// rsplot extra, [`ProfileRoiKind::ImageRect`]). `None` for the disabled mode.
@@ -13165,8 +13194,8 @@ struct ProfileHost {
     windows: ProfileWindows,
     /// The root ROI the draw positions, with its kind.
     roi: Option<(ProfileRoiId, ManagedKind)>,
-    /// Data-space start of the line being drawn.
-    line_start: Option<(f64, f64)>,
+    /// The state machine of the shape being drawn.
+    draw_state: Option<DrawState>,
     /// [`Self::roi`] is not finished: abandoning the draw removes it.
     drawing: bool,
     /// Horizontal, vertical and cross image profiles go to the host's side
@@ -13192,7 +13221,7 @@ impl ProfileHost {
             manager,
             windows: ProfileWindows::new(profile_window_plot_id(id)),
             roi: None,
-            line_start: None,
+            draw_state: None,
             drawing: false,
             embedded: false,
             item_key: None,
@@ -13283,30 +13312,33 @@ impl ProfileHost {
         }
     }
 
-    /// Place the ROI `roi` builds from what the pointer draws this frame. True
-    /// when that finishes the ROI: silx's profile actions are single shot
-    /// (tools/profile/manager.py:601, tools/roi.py:157-162), so the host then
-    /// ends its draw mode.
+    /// Place the ROI `roi` builds from what the pointer draws of `shape` this
+    /// frame. True when that finishes the ROI: silx's profile actions are
+    /// single shot (tools/profile/manager.py:601, tools/roi.py:157-162), so the
+    /// host then ends its draw mode.
     fn draw(
         &mut self,
         response: &PlotResponse,
-        line: bool,
-        roi: impl FnOnce((f64, f64), (f64, f64)) -> Option<(ManagedKind, ManagedGeometry)>,
+        shape: DrawMode,
+        roi: impl Fn((f64, f64), (f64, f64)) -> Option<(ManagedKind, ManagedGeometry)>,
     ) -> bool {
-        let Some((start, end, finished)) = self.drawn_points(response, line) else {
-            return false;
-        };
-        let Some((kind, geometry)) = roi(start, end) else {
-            return false;
-        };
-        self.place(kind, geometry);
-        self.drawing = !finished;
-        finished
+        for (start, end, finished) in self.drawn_points(response, shape) {
+            let Some((kind, geometry)) = roi(start, end) else {
+                continue;
+            };
+            self.place(kind, geometry);
+            self.drawing = !finished;
+            if finished {
+                self.draw_state = None;
+                return true;
+            }
+        }
+        false
     }
 
     /// Abandon the draw in progress (silx tools/roi.py:892-896).
     fn cancel_draw(&mut self) {
-        self.line_start = None;
+        self.draw_state = None;
         if std::mem::take(&mut self.drawing)
             && let Some((id, _)) = self.roi.take()
         {
@@ -13314,50 +13346,35 @@ impl ProfileHost {
         }
     }
 
-    /// The `(start, end)` data-space points the pointer draws the ROI between
-    /// this frame, and whether the draw ends there (silx `Select1Point` /
-    /// `Select2Points`): a click or drag places a one-point ROI at its end; a
-    /// `line` is dragged from the press, or clicked at both ends and follows the
-    /// pointer in between. Every point is in the data area
-    /// ([`pointer_gesture`]).
-    fn drawn_points(&mut self, response: &PlotResponse, line: bool) -> Option<DrawnPoints> {
-        use MouseButton::Left;
-        let t = &response.transform;
-        let data = |p: egui::Pos2| t.pixel_to_data(p);
-        let gesture = pointer_gesture(&response.response, t.area);
-        let clicked = gesture.clicked_by(Left).map(data);
-        let stopped = gesture.drag_stopped_by(Left);
-        let dragged = (gesture.dragged_by(Left) || stopped)
-            .then_some(gesture.pointer)
-            .flatten()
-            .map(data);
-        if !line {
-            let finished = clicked.is_some() || stopped;
-            return clicked.or(dragged).map(|p| (p, p, finished));
+    /// The steps the pointer draws `shape` by this frame, oldest first (silx
+    /// `RegionOfInterestManager._handleInteraction`, tools/roi.py:474-510): a
+    /// point is a left click, and a line shape follows the plot's draw state
+    /// machine from the press ([`feed_draw_state`]).
+    fn drawn_points(&mut self, response: &PlotResponse, shape: DrawMode) -> Vec<DrawnPoints> {
+        let transform = &response.transform;
+        if shape == DrawMode::Point {
+            return pointer_gesture(&response.response, transform.area)
+                .clicked_by(MouseButton::Left)
+                .map(|p| transform.pixel_to_data(p))
+                .map(|p| (p, p, true))
+                .into_iter()
+                .collect();
         }
-        if let Some(end) = clicked {
-            return match self.line_start.take() {
-                Some(start) => Some((start, end, true)),
-                None => {
-                    self.line_start = Some(end);
-                    None
+        let draw = self.draw_state.get_or_insert_with(|| DrawState::new(shape));
+        feed_draw_state(draw, &response.response, transform)
+            .into_iter()
+            .filter_map(|event| match event {
+                DrawEvent::InProgress { shape, .. } => {
+                    Some((*shape.first()?, *shape.last()?, false))
                 }
-            };
-        }
-        if let Some(press) = gesture.drag_started_by(Left) {
-            self.line_start = self.line_start.or(Some(data(press)));
-        }
-        if let Some(end) = dragged {
-            let drawn = self.line_start.map(|start| (start, end, stopped));
-            if stopped {
-                self.line_start = None;
-            }
-            return drawn;
-        }
-        let hover = response.response.hover_pos();
-        self.line_start
-            .zip(hover.filter(|&p| t.area.contains(p)).map(data))
-            .map(|(start, end)| (start, end, false))
+                DrawEvent::Finished { params, .. } => match params {
+                    DrawParams::HLine { y } => Some(((0.0, y), (0.0, y), true)),
+                    DrawParams::VLine { x } => Some(((x, 0.0), (x, 0.0), true)),
+                    DrawParams::Line { start, end } => Some((start, end, true)),
+                    _ => None,
+                },
+            })
+            .collect()
     }
 
     /// Put the ROI being drawn at `geometry`, adding it on the first call of a
@@ -13423,7 +13440,7 @@ impl ProfileHost {
     fn clear(&mut self) {
         self.manager.clear_profile();
         self.roi = None;
-        self.line_start = None;
+        self.draw_state = None;
         self.drawing = false;
         self.windows.sync(&self.manager, &self.render_state, None);
     }
@@ -13769,13 +13786,9 @@ impl ProfileTool {
                 return false;
             };
             let (origin, scale, dims) = (item.origin, item.scale, (item.width, item.height));
-            let line = matches!(
-                self.mode,
-                ProfileMode::Line | ProfileMode::DirectedLine | ProfileMode::Rectangle
-            );
             let mode = self.mode;
-            if mode != ProfileMode::None {
-                finished = self.host.draw(plot_response, line, |start, end| {
+            if let Some(shape) = profile_draw_shape(mode) {
+                finished = self.host.draw(plot_response, shape, |start, end| {
                     image_roi_from_drag(mode, start, end)
                 });
             }
@@ -19401,10 +19414,12 @@ impl ScatterView {
         );
         if self.profile_mode && self.points.is_some() {
             let mode = self.profile_scatter_mode;
-            let line = mode == ScatterProfileMode::Line;
-            if self.profile.draw(plot_response, line, |start, end| {
-                Some(mode.roi_from_drag(start, end))
-            }) {
+            if self
+                .profile
+                .draw(plot_response, mode.draw_shape(), |start, end| {
+                    Some(mode.roi_from_drag(start, end))
+                })
+            {
                 self.set_profile_mode(false);
             }
         } else {
@@ -21254,13 +21269,11 @@ impl StackView {
                 y: (t.y.min, t.y.max),
             },
         );
-        if self.profile_mode != ProfileMode::None && !self.frames.is_empty() {
-            let line = matches!(
-                self.profile_mode,
-                ProfileMode::Line | ProfileMode::DirectedLine
-            );
-            let mode = self.profile_mode;
-            if self.profile.draw(plot_response, line, |start, end| {
+        let mode = self.profile_mode;
+        if let Some(shape) = profile_draw_shape(mode)
+            && !self.frames.is_empty()
+        {
+            if self.profile.draw(plot_response, shape, |start, end| {
                 stack_roi_from_drag(mode, start, end)
             }) {
                 self.set_profile_mode(ProfileMode::None);
