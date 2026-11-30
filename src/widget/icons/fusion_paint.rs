@@ -997,12 +997,14 @@ fn top_shadow(pixmap: &mut Pixmap, top: f64, width: f64) {
 /// `window` colour, row major: `PE_PanelLineEdit` fills the rect 1 px in with
 /// `base` (`qcommonstyle.cpp:602-610`, Fusion's frame width 1), then
 /// `PE_FrameLineEdit` draws the outline and the inner shadow
-/// (`qfusionstyle.cpp:542-566`), without focus.
+/// (`qfusionstyle.cpp:542-566`): with `focus` the outline is
+/// `highlightedOutline`, with a second ring of it at alpha 40 one pixel in.
 fn line_edit_frame_pixels(
     window: [u8; 3],
     base: [u8; 3],
     width: usize,
     height: usize,
+    focus: bool,
 ) -> Vec<[u8; 3]> {
     let (w, h) = (width as f64, height as f64);
     let mut pixmap = Pixmap::new(width, height);
@@ -1011,13 +1013,26 @@ fn line_edit_frame_pixels(
             pixmap.blend(x as i64, y as i64, base, 255, 255);
         }
     }
-    let pen = outline_color(window).paint8();
+    let pen = if focus {
+        highlighted_outline()
+    } else {
+        outline_color(window)
+    }
+    .paint8();
     stroke_rounded_rect(
         &mut |x, y, c| pixmap.blend(x, y, pen, 255, c),
         (0.0, 0.0, w - 1.0, h - 1.0),
         2.0,
         (0.5, 0.5),
     );
+    if focus {
+        stroke_rounded_rect(
+            &mut |x, y, c| pixmap.blend(x, y, pen, 40, c),
+            (1.0, 1.0, w - 3.0, h - 3.0),
+            1.7,
+            (0.5, 0.5),
+        );
+    }
     top_shadow(&mut pixmap, 0.0, w);
     pixmap.over(window)
 }
@@ -1602,11 +1617,21 @@ fn rgb(c: Color32) -> [u8; 3] {
 /// A framed `QLineEdit`'s panel and frame filling `rect` over `window`, for
 /// its text to be drawn on.
 pub(crate) fn line_edit_frame(rect: Rect, window: Color32, base: Color32) -> Shape {
+    focusable_line_edit_frame(rect, window, base, false)
+}
+
+/// [`line_edit_frame`] of a line edit that has keyboard focus or not.
+pub(crate) fn focusable_line_edit_frame(
+    rect: Rect,
+    window: Color32,
+    base: Color32,
+    focus: bool,
+) -> Shape {
     let (w, h) = (
         rect.width().round() as usize,
         rect.height().round() as usize,
     );
-    let pixels = line_edit_frame_pixels(rgb(window), rgb(base), w, h);
+    let pixels = line_edit_frame_pixels(rgb(window), rgb(base), w, h, focus);
     pixel_grid_shape(rect.min, w, &pixels)
 }
 
@@ -1715,7 +1740,7 @@ mod tests {
     #[test]
     fn line_edit_frame_is_qts_pixel_for_pixel() {
         for (w, h) in [(108, 25), (176, 34)] {
-            let px = line_edit_frame_pixels(WINDOW, [255; 3], w, h);
+            let px = line_edit_frame_pixels(WINDOW, [255; 3], w, h, false);
             assert_eq!(
                 corners(&px, w, h),
                 [
@@ -1751,6 +1776,90 @@ mod tests {
                 vec![row(171), row(237), row(255)]
             });
             assert_eq!(column(&px, w, 0, 4..h - 4), gray(&vec![171; h - 8]));
+        }
+    }
+
+    // `grab()` of the same line edit with keyboard focus.
+    #[test]
+    fn focused_line_edit_frame_is_qts_pixel_for_pixel() {
+        const OUT: [u8; 3] = [38, 112, 158];
+        const IN: [u8; 3] = [221, 233, 240];
+        const BASE: [u8; 3] = [255; 3];
+        for (w, h) in [(108, 25), (176, 34)] {
+            let px = line_edit_frame_pixels(WINDOW, BASE, w, h, true);
+            let corner = |x: usize, y: usize| -> Vec<Vec<[u8; 3]>> {
+                (y..y + 4)
+                    .map(|y| (x..x + 4).map(|x| px[y * w + x]).collect())
+                    .collect()
+            };
+            assert_eq!(
+                corner(0, 0),
+                [
+                    [WINDOW, [130, 170, 195], [89, 144, 179], OUT],
+                    [
+                        [130, 170, 195],
+                        [123, 169, 196],
+                        [214, 222, 227],
+                        [208, 218, 224]
+                    ],
+                    [[89, 144, 179], [230, 239, 244], [237, 243, 247], BASE],
+                    [OUT, [224, 235, 241], BASE, BASE],
+                ],
+                "top left, {w} x {h}"
+            );
+            assert_eq!(
+                corner(w - 4, 0),
+                [
+                    [OUT, [89, 144, 179], [132, 171, 196], WINDOW],
+                    [
+                        [207, 217, 223],
+                        [214, 222, 227],
+                        [122, 168, 196],
+                        [131, 171, 196]
+                    ],
+                    [BASE, [237, 243, 247], [230, 239, 244], [89, 144, 179]],
+                    [BASE, BASE, [224, 235, 241], OUT],
+                ],
+                "top right, {w} x {h}"
+            );
+            assert_eq!(
+                corner(0, h - 4),
+                [
+                    [OUT, [223, 233, 240], BASE, BASE],
+                    [[89, 144, 179], [230, 239, 244], [237, 243, 247], BASE],
+                    [
+                        [132, 171, 196],
+                        [122, 168, 196],
+                        [230, 239, 244],
+                        [224, 235, 241]
+                    ],
+                    [WINDOW, [131, 171, 196], [89, 144, 179], OUT],
+                ],
+                "bottom left, {w} x {h}"
+            );
+            assert_eq!(
+                corner(w - 4, h - 4),
+                [
+                    [BASE, BASE, [223, 233, 240], OUT],
+                    [BASE, [235, 241, 245], [231, 240, 245], [89, 144, 179]],
+                    [
+                        [223, 233, 240],
+                        [231, 240, 245],
+                        [121, 168, 195],
+                        [134, 172, 196]
+                    ],
+                    [OUT, [89, 144, 179], [134, 172, 196], WINDOW],
+                ],
+                "bottom right, {w} x {h}"
+            );
+            let rows = [0, 1, 2, h - 3, h - 2, h - 1].map(|y| px[y * w + 4]);
+            assert_eq!(
+                rows,
+                [OUT, [205, 217, 223], BASE, BASE, [221, 233, 240], OUT]
+            );
+            for (x, color) in [(0, OUT), (1, IN), (2, BASE), (w - 2, IN), (w - 1, OUT)] {
+                assert!((4..h - 4).all(|y| px[y * w + x] == color), "column {x}");
+            }
         }
     }
 

@@ -507,16 +507,38 @@ pub(crate) fn paint_frame(ui: &Ui, rect: Rect, checked: bool, hovered: bool, pre
     }
 }
 
-/// `rect` filled with a gradient from `top` to `bottom`.
+/// `rect` filled with a gradient from `top` to `bottom`, sampled at the middle
+/// of each row.
 pub(crate) fn vertical_gradient(rect: Rect, top: Color32, bottom: Color32) -> egui::Shape {
+    row_gradient(rect, |row| {
+        mix(top, bottom, (row as f32 + 0.5) / rect.height())
+    })
+}
+
+/// `rect` filled one flat row at a time, as Qt's raster engine shades a
+/// vertical gradient; egui dithers a colour interpolated across a mesh.
+pub(crate) fn row_gradient(rect: Rect, color: impl Fn(usize) -> Color32) -> egui::Shape {
     let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(rect.left_top(), top);
-    mesh.colored_vertex(rect.right_top(), top);
-    mesh.colored_vertex(rect.right_bottom(), bottom);
-    mesh.colored_vertex(rect.left_bottom(), bottom);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
+    for row in 0..rect.height().ceil() as usize {
+        let top = rect.top() + row as f32;
+        let bottom = (top + 1.0).min(rect.bottom());
+        mesh.add_colored_rect(
+            Rect::from_x_y_ranges(rect.x_range(), top..=bottom),
+            color(row),
+        );
+    }
     egui::Shape::mesh(mesh)
+}
+
+/// The opaque colour `t` of the way from `from` to `to`.
+pub(crate) fn mix(from: Color32, to: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let channel = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
+    Color32::from_rgb(
+        channel(from.r(), to.r()),
+        channel(from.g(), to.g()),
+        channel(from.b(), to.b()),
+    )
 }
 
 /// Text colour of a Fusion widget: the disabled palette's 190 when `enabled`
@@ -1296,6 +1318,12 @@ pub(crate) fn fusion_combo_sized(
         .show(popup);
 }
 
+/// A click that is not Enter on the focused widget: Qt presses only an
+/// auto-default `QPushButton` with Enter, where egui clicks any focused widget.
+pub(crate) fn clicked_without_enter(ui: &Ui, response: &egui::Response) -> bool {
+    response.clicked() && !(response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+}
+
 /// A `QCheckBox` in Qt Fusion, measured over window 239: a 14 px box outlined
 /// at `darker(140)` (the window colour times 100/127), white with a one pixel
 /// lighter top row, the label 6 px to its right.
@@ -1317,7 +1345,7 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
     let advance = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text);
     let size = vec2(BOX + GAP + advance, height);
     let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click());
-    if response.clicked() {
+    if clicked_without_enter(ui, &response) {
         *value = !*value;
         response.mark_changed();
     }
@@ -1367,6 +1395,7 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
 /// in as a `QLineEdit`'s, selectable and under the arrow cursor
 /// (qlineedit.cpp:1349).
 pub(crate) fn read_only_line_edit(ui: &mut Ui, text: &str, width: f32) -> egui::Response {
+    use crate::widget::palette::FusionEnabled;
     use egui::text::{CCursor, CCursorRange};
     let font = crate::widget::form::body_text_font(ui);
     let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
@@ -1374,6 +1403,9 @@ pub(crate) fn read_only_line_edit(ui: &mut Ui, text: &str, width: f32) -> egui::
     let top = crate::widget::form::line_edit_text_top(height, font_height)
         + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
     let id = ui.next_auto_id().with("read_only_line_edit");
+    let selection = |ctx: &egui::Context| {
+        egui::TextEdit::load_state(ctx, id).and_then(|state| state.cursor.char_range())
+    };
     let select = |ctx: &egui::Context, range: Option<CCursorRange>| {
         let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
         state.cursor.set_char_range(range);
@@ -1392,6 +1424,7 @@ pub(crate) fn read_only_line_edit(ui: &mut Ui, text: &str, width: f32) -> egui::
     // An immutable buffer takes selection and copy but no edit.
     let mut shown = text;
     let inset = crate::widget::form::LINE_EDIT_TEXT_INSET;
+    let selected = selection(ui.ctx());
     let response = ui.add_sized(
         vec2(width, height),
         egui::TextEdit::singleline(&mut shown)
@@ -1407,21 +1440,74 @@ pub(crate) fn read_only_line_edit(ui: &mut Ui, text: &str, width: f32) -> egui::
             .desired_width(f32::INFINITY)
             .min_size(vec2(0.0, height)),
     );
+    let all = CCursorRange::two(CCursor::new(0), CCursor::new(text.chars().count()));
     // Focus from the keyboard selects all (`QLineEdit::focusInEvent`).
     if response.gained_focus() && !response.clicked() && !response.is_pointer_button_down_on() {
-        let end = CCursor::new(text.chars().count());
-        select(ui.ctx(), Some(CCursorRange::two(CCursor::new(0), end)));
+        select(ui.ctx(), Some(all));
         ui.ctx().request_repaint();
+    }
+    // Only the left button moves the cursor, where `TextEdit` takes any.
+    let secondary = egui::PointerButton::Secondary;
+    if ui.input(|i| i.pointer.button_down(secondary) || i.pointer.button_released(secondary))
+        && response.contains_pointer()
+    {
+        select(ui.ctx(), selected);
+        ui.ctx().request_repaint();
+    }
+    // `QLineEdit::createStandardContextMenu` of a read-only line edit.
+    let mut chosen = false;
+    response.context_menu(|ui| {
+        crate::widget::palette::qwidget_defaults(ui);
+        let range = selection(ui.ctx()).filter(|range| !range.is_empty());
+        let copy = egui::Button::new("Copy").shortcut_text("Ctrl+C");
+        if ui.fusion_enabled(range.is_some(), copy).clicked()
+            && let Some(range) = range
+        {
+            ui.ctx().copy_text(range.slice_str(text).to_owned());
+            chosen = true;
+            ui.close();
+        }
+        ui.separator();
+        let whole = range.is_some_and(|range| range.sorted_cursors() == all.sorted_cursors());
+        let select_all = egui::Button::new("Select All").shortcut_text("Ctrl+A");
+        if ui
+            .fusion_enabled(!text.is_empty() && !whole, select_all)
+            .clicked()
+        {
+            select(ui.ctx(), Some(all));
+            chosen = true;
+            ui.close();
+        }
+    });
+    // The popup leaves the field its focus, and with it the selection.
+    if chosen || response.context_menu_opened() {
+        response.request_focus();
     }
     if response.hovered() {
         ui.set_cursor_icon(egui::CursorIcon::Default);
     }
+    // `QLineEdit` leaves Escape to its dialog and keeps focus; the rest is
+    // `TextEdit`'s own filter.
+    ui.memory_mut(|m| {
+        let filter = egui::EventFilter {
+            horizontal_arrows: true,
+            vertical_arrows: true,
+            escape: true,
+            tab: false,
+        };
+        m.set_focus_lock_filter(id, filter);
+    });
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_read_only());
     let visuals = ui.visuals();
     ui.painter().set(
         panel,
-        fusion_paint::line_edit_frame(response.rect, visuals.panel_fill, visuals.extreme_bg_color),
+        fusion_paint::focusable_line_edit_frame(
+            response.rect,
+            visuals.panel_fill,
+            visuals.extreme_bg_color,
+            response.has_focus(),
+        ),
     );
     response
 }
@@ -2410,6 +2496,122 @@ mod tests {
             field.accesskit_node().value().as_deref(),
             Some("Fit in progress")
         );
+    }
+
+    /// A read-only `QLineEdit`'s menu holds Copy, for a selection, and
+    /// Select All, while some text is unselected; opening it keeps the
+    /// selection (`QLineEdit::createStandardContextMenu`).
+    #[test]
+    fn a_read_only_line_edit_has_the_qt_context_menu() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        fn copied(h: &egui_kittest::Harness<'_>) -> Option<String> {
+            h.output()
+                .platform_output
+                .commands
+                .iter()
+                .find_map(|c| match c {
+                    egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                    _ => None,
+                })
+        }
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(400.0, 300.0))
+            .build_ui(|ui| {
+                read_only_line_edit(ui, "Ready to Fit", 200.0);
+            });
+        h.run();
+        let rect = h.get_by_role(egui::accesskit::Role::TextInput).rect();
+        let open = |h: &mut egui_kittest::Harness<'_>| {
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos: rect.left_center() + vec2(2.0, 0.0),
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                h.step();
+            }
+            h.run();
+        };
+        let enabled = |h: &egui_kittest::Harness<'_>, label| {
+            !h.get_by_label_contains(label)
+                .accesskit_node()
+                .is_disabled()
+        };
+        h.hover_at(rect.left_center() + vec2(2.0, 0.0));
+        h.run();
+        open(&mut h);
+        assert!(!enabled(&h, "Copy"));
+        assert!(enabled(&h, "Select All"));
+        h.key_press(egui::Key::Escape);
+        h.run();
+        // A right click keeps the dragged selection it would copy.
+        let start = rect.left_center() + vec2(20.0, 0.0);
+        h.drag_at(start);
+        h.step();
+        h.hover_at(start + vec2(30.0, 0.0));
+        h.step();
+        h.drop_at(start + vec2(30.0, 0.0));
+        h.run();
+        open(&mut h);
+        h.get_by_label_contains("Copy").click();
+        h.step();
+        let dragged = copied(&h).expect("the dragged text");
+        assert!(!dragged.is_empty() && dragged.len() < "Ready to Fit".len());
+        h.run();
+        open(&mut h);
+        h.get_by_label_contains("Select All").click();
+        h.run();
+        open(&mut h);
+        assert!(enabled(&h, "Copy"));
+        assert!(!enabled(&h, "Select All"));
+        h.get_by_label_contains("Copy").click();
+        h.step();
+        assert_eq!(copied(&h).as_deref(), Some("Ready to Fit"));
+        // The field is focused again, its selection kept.
+        h.run();
+        assert!(h.get_by_role(egui::accesskit::Role::TextInput).is_focused());
+        h.event(egui::Event::Copy);
+        h.step();
+        assert_eq!(copied(&h).as_deref(), Some("Ready to Fit"));
+    }
+
+    /// A focused line edit's outline is Fusion's `highlightedOutline`.
+    #[test]
+    fn a_focused_read_only_line_edit_has_the_highlight_outline() {
+        let outlined = |h: &egui_kittest::Harness<'_>| {
+            h.output().shapes.iter().any(|c| match &c.shape {
+                egui::Shape::Mesh(m) => m
+                    .vertices
+                    .iter()
+                    .any(|v| v.color == Color32::from_rgb(38, 112, 158)),
+                _ => false,
+            })
+        };
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            read_only_line_edit(ui, "Ready", 200.0);
+        });
+        h.run();
+        assert!(!outlined(&h));
+        h.key_press(egui::Key::Tab);
+        h.run();
+        assert!(outlined(&h));
+    }
+
+    /// Escape is not a `QLineEdit`'s key, so the field keeps focus.
+    #[test]
+    fn escape_leaves_a_read_only_line_edit_focused() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            read_only_line_edit(ui, "Ready", 200.0);
+        });
+        h.run();
+        h.key_press(egui::Key::Tab);
+        h.run();
+        h.key_press(egui::Key::Escape);
+        h.run();
+        let field = h.get_by_role(egui::accesskit::Role::TextInput);
+        assert!(field.is_focused());
     }
 
     /// A button's accessible name and its hover tooltip are separate: a

@@ -917,10 +917,11 @@ impl RulerToolButton {
     /// `QToolButton`). Returns `Some(new_active)` when the user toggles it this
     /// frame (silx `toggled`), else `None`. GPU/UI — not covered by the tests.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<bool> {
-        let resp = ui
-            .selectable_label(self.active, "Ruler")
-            .on_hover_text("Measure the distance between two points of the plot");
-        if resp.clicked() {
+        let name = icons::ButtonText {
+            name: "Ruler",
+            tooltip: None,
+        };
+        if icons::icon_button(ui, "ruler", self.active, true, name).clicked() {
             return Some(self.toggle());
         }
         None
@@ -1523,6 +1524,36 @@ mod tests {
         assert!(!b.is_active());
         b.set_active(true);
         assert!(b.is_active());
+    }
+
+    /// silx `RulerToolButton`: a checkable toolbar button with the ruler
+    /// icon and no tooltip (`RulerToolButton.py:104-109`).
+    #[test]
+    fn the_ruler_button_is_an_icon_without_tooltip() {
+        use egui_kittest::kittest::Queryable;
+        let mut button = RulerToolButton::new();
+        let mut size = egui::Vec2::ZERO;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_step_dt(1.0)
+            .build_ui(|ui| {
+                let before = ui.cursor().min;
+                let _ = button.ui(ui);
+                size = ui.min_rect().max - before;
+            });
+        harness.get_by_label("Ruler").hover();
+        harness.run_steps(4);
+        let tooltip = harness.ctx.memory(|m| {
+            m.areas()
+                .visible_layer_ids()
+                .iter()
+                .any(|layer| layer.order == egui::Order::Tooltip)
+        });
+        assert!(!tooltip);
+        harness.get_by_label("Ruler").click_accesskit();
+        harness.run_steps(2);
+        drop(harness);
+        assert_eq!(size, icons::tool_button_size(icons::TOOLBAR_ICON_PX));
+        assert!(button.is_active());
     }
 
     #[test]
