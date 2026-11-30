@@ -401,6 +401,9 @@ pub struct RadarView {
     /// `itemsBoundingRect` the scene has had, so it only grows. The view
     /// centres this rect, not the current items.
     scene_rect: DataRect,
+    /// silx `_DraggableRectItem._constraint`: the rect a drag is held to,
+    /// empty at the origin until a data extent is set.
+    constraint: DataRect,
     /// Where the visible rect was grabbed, relative to its top-left, while dragged.
     grab: Option<(f64, f64)>,
     /// The pixel rect [`Self::ui`] last allocated (silx `QWidget.geometry`).
@@ -422,6 +425,7 @@ impl Default for RadarView {
             }; 3],
             // Inside the first items' bounds, which it then grows to.
             scene_rect: DataRect::new(0.0, 0.0, 1.0, 1.0),
+            constraint: DataRect::new(0.0, 0.0, 0.0, 0.0),
             grab: None,
             rect: Rect::ZERO,
         };
@@ -523,6 +527,7 @@ impl RadarView {
     /// Set the data extent (silx `setDataRect`, `RadarView.py:226-233`).
     pub fn set_data_extent(&mut self, data_extent: DataRect) {
         self.data_extent = data_extent;
+        self.constraint = data_extent;
         self.grow_scene_rect();
     }
 
@@ -627,7 +632,7 @@ impl RadarView {
                 width: self.viewport.width,
                 height: self.viewport.height,
             };
-            let clamped = clamp_viewport(moved, &self.data_extent);
+            let clamped = clamp_viewport(moved, &self.constraint);
             if clamped != self.viewport {
                 self.set_viewport(clamped);
                 dragged_limits = Some(clamped.limits());
@@ -1282,10 +1287,15 @@ mod tests {
     /// A 200x200 radar over data `0..100` x `0..height` with the visible rect at
     /// `0..side` square, run headless: each call is one frame.
     fn headless_radar(height: f64, side: f64) -> impl FnMut(RadarInput) -> RadarFrame {
-        use crate::test_util::HeadlessRun;
         let mut view = RadarView::default();
         view.set_data_bounds(0.0, 100.0, 0.0, height);
         view.set_viewport(DataRect::new(0.0, 0.0, side, side));
+        headless(view)
+    }
+
+    /// `view` as a 200x200 widget run headless: each call is one frame.
+    fn headless(mut view: RadarView) -> impl FnMut(RadarInput) -> RadarFrame {
+        use crate::test_util::HeadlessRun;
         let ctx = egui::Context::default();
         let mut run = move |events: Vec<egui::Event>| {
             let raw = egui::RawInput {
@@ -1331,6 +1341,20 @@ mod tests {
             let dragged = frame(Some(((40.0, 10.0), None))).1;
             assert_eq!(dragged.is_some(), moves, "{button:?}");
         }
+    }
+
+    /// silx's constraint rect is (0, 0, 0, 0) until `setDataRect`, so only
+    /// the origin is kept inside the visible rect.
+    #[test]
+    fn a_drag_before_any_data_rect_is_held_to_the_origin() {
+        let primary = egui::PointerButton::Primary;
+        let mut view = RadarView::default();
+        view.set_viewport(DataRect::new(0.0, 0.0, 50.0, 50.0));
+        let mut frame = headless(view);
+        frame(Some(((49.0, 25.0), None)));
+        frame(Some(((49.0, 25.0), Some((primary, true)))));
+        let (x0, x1, ..) = frame(Some(((-8.0, 25.0), None))).1.expect("dragged");
+        assert_eq!((x0, x1), (-50.0, 0.0));
     }
 
     /// The shape of silx's rect item includes its 2-wide pen, one data unit
