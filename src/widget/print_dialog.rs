@@ -11,7 +11,9 @@
 //! [`PlotWidget`](crate::PlotWidget) performs the print / save (the same
 //! single-owner pattern as the plot context menu and the colorbar drag).
 
-use crate::widget::form::{DoubleValidator, LineEditSpec, committed_line_edit, locale_to_double};
+use crate::widget::form::{
+    DoubleValidator, LineEditSpec, committed_line_edit, float_edit_text, float_edit_value,
+};
 use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
 use egui::{Rect, pos2, vec2};
@@ -350,14 +352,15 @@ fn float_text(v: f32) -> String {
     format!("{v:?}")
 }
 
-/// silx `FloatEdit.value`: unparsable text is 0.0 (and is rewritten as such).
+/// [`float_edit_value`] as a print length, which is finite: a field reading as
+/// infinite or not a number is 0 too.
 fn float_value(text: &mut String) -> f32 {
-    let read = locale_to_double(text).map(|v| v as f32);
-    let v = read.filter(|v| v.is_finite()).unwrap_or(0.0);
-    if read != Some(v) {
-        *text = float_text(v);
+    let v = float_edit_value(text) as f32;
+    if v.is_finite() {
+        return v;
     }
-    v
+    *text = float_edit_text(0.0);
+    0.0
 }
 
 impl PrintGeometryDialog {
@@ -783,7 +786,7 @@ mod tests {
         assert_eq!(d.print_geometry(), g);
         d.width = "abc".into();
         assert_eq!(d.print_geometry().width, Some(0.0));
-        assert_eq!(d.width, "0.0");
+        assert_eq!(d.width, "0");
         // A missing size shows as 0.0, which print_view_box treats as unset.
         d.set_print_geometry(&PrintGeometry { width: None, ..g });
         assert_eq!(d.print_geometry().width, Some(0.0));
