@@ -1914,6 +1914,12 @@ fn apply_interaction(
                     roi_changed = Some(rd.roi);
                 }
                 if ended {
+                    if let RoiGrab::Edge(edge) = rd.grab
+                        && let Some(managed) = plot.rois.get_mut(rd.roi)
+                        && interaction::roi_finish_edge_drag(managed, edge)
+                    {
+                        roi_changed = Some(rd.roi);
+                    }
                     roi_editing_finished = Some(rd.roi);
                 } else if let RoiGrab::Edge(edge) = rd.grab
                     && plot.rois.get(rd.roi).is_some_and(|m| is_range(&m.roi))
@@ -6799,6 +6805,43 @@ mod tests {
             assert_eq!(rig.plot.limits, limits);
             assert_eq!(during, rig.size_cursor());
         }
+    }
+
+    #[test]
+    fn three_point_arc_drag_ends_with_normalized_thickness() {
+        use crate::core::roi::Roi;
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        // Thicker than its radius: half the weight 6 against radius 2.
+        plot.add_roi(ManagedRoi::new(Roi::Arc {
+            center: (5.0, 5.0),
+            radius: 2.0,
+            weight: 6.0,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::PI,
+        }));
+        plot.rois[0].editable = true;
+        let screen = egui::vec2(200.0, 200.0);
+        let input = screen_input(screen);
+        let _ = run_mode_frame(&ctx, &mut plot, PlotInteractionMode::Pan, input.clone());
+        let (resp, _) = run_mode_frame(&ctx, &mut plot, PlotInteractionMode::Pan, input);
+        let from = resp.transform.data_to_pixel(5.0, 7.0);
+        let to = resp.transform.data_to_pixel(5.0, 7.5);
+        for raw in [
+            press_at(screen, from),
+            move_to(screen, from.lerp(to, 0.5)),
+            move_to(screen, to),
+            release_at(screen, to),
+        ] {
+            let _ = run_mode_frame(&ctx, &mut plot, PlotInteractionMode::Pan, raw);
+        }
+        let Roi::Arc { radius, weight, .. } = plot.rois[0].roi else {
+            panic!("not an arc");
+        };
+        // silx `_normalizeGeometry`: the inner radius becomes 0.
+        assert!((weight - 2.0 * radius).abs() < 1e-9, "{radius} {weight}");
+        assert!(radius > 2.2, "{radius}");
     }
 
     #[test]

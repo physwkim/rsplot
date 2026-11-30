@@ -1955,6 +1955,25 @@ pub fn roi_apply_edge_drag(
     }
 }
 
+/// End a handle drag (silx `ArcROI.handleDragFinished`): a ThreePointMode
+/// start/mid/end drag that left half the weight at or beyond the radius settles
+/// on their average, with an inner radius of 0 (silx `_normalizeGeometry`).
+/// Returns whether the shape changed.
+pub fn roi_finish_edge_drag(managed: &mut ManagedRoi, edge: RoiEdge) -> bool {
+    if !arc_is_three_point(managed) || edge == RoiEdge::Vertex(ARC_THREE_POINT_WEIGHT) {
+        return false;
+    }
+    let Roi::Arc { radius, weight, .. } = &mut managed.roi else {
+        return false;
+    };
+    if *weight * 0.5 < *radius {
+        return false;
+    }
+    *radius = (*weight * 0.5 + *radius) * 0.5;
+    *weight = *radius * 2.0;
+    true
+}
+
 /// Center and radius of the circle through three points, porting silx
 /// `ArcROI._circleEquation` (`items/_arc_roi.py:986-996`). silx uses complex
 /// arithmetic:
