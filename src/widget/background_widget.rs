@@ -244,7 +244,7 @@ impl BackgroundWidget {
                 .layout_no_wrap(text.to_owned(), font, egui::Color32::BLACK)
                 .size()
                 .y;
-            let down = ((cell_rect.height() - line) / 2.0).round();
+            let down = crate::widget::qt_font_metrics::drawn_text_offset(cell_rect.height(), line);
             let top = cell_rect.with_min_y(cell_rect.top() + down);
             ui.scope_builder(egui::UiBuilder::new().max_rect(top), |ui| {
                 id = icons::qt_label(ui, text).id

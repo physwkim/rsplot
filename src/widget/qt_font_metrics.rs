@@ -227,8 +227,25 @@ pub fn point_size_body(style: &egui::Style) -> egui::FontId {
         .unwrap_or_else(|| egui::TextStyle::Body.resolve(style))
 }
 
+/// Where Qt puts a text line of height `line` in a cell of height `cell`,
+/// from the cell's top: `QStyle::drawItemText` (a `QLabel`, a header
+/// section, a check box label) goes through `qt_format_text`, whose
+/// `yoff = (r.height() - height)/2` is a float (qpainter.cpp:7424) and whose
+/// glyphs are placed at `qRound` of their y (qpaintengine_raster.cpp:2812).
+pub(crate) fn drawn_text_offset(cell: f32, line: f32) -> f32 {
+    q_round((cell - line) / 2.0)
+}
+
+/// Where Qt puts a box of height `size` in a cell of height `cell`, from the
+/// cell's top: `QStyle::alignedRect` halves each height as an integer
+/// (qstyle.cpp:2236). Pixmaps (`drawItemPixmap`, qstyle.cpp:652) and item-view
+/// text (`viewItemDrawText`, qcommonstyle.cpp:872) take this path.
+pub(crate) fn aligned_rect_offset(cell: f32, size: f32) -> f32 {
+    (cell / 2.0).floor() - (size / 2.0).floor()
+}
+
 /// `qRound`: halves go away from zero.
-fn q_round(x: f32) -> f32 {
+pub(crate) fn q_round(x: f32) -> f32 {
     x.round()
 }
 
@@ -386,6 +403,26 @@ mod tests {
                 }
             });
         }
+    }
+
+    /// An even gap is split exactly by both rules; an odd gap is where they
+    /// part when the line is even: `drawItemText` rounds the half up,
+    /// `alignedRect` halves each height as an integer and drops it.
+    #[test]
+    fn the_two_centring_rules_part_at_an_odd_gap() {
+        // Even gaps: silx's 25 and 26 px rows around a 17 px line, 24 and 16.
+        for (cell, line, at) in [(25.0, 17.0, 4.0), (26.0, 16.0, 5.0), (24.0, 16.0, 4.0)] {
+            assert_eq!(drawn_text_offset(cell, line), at, "{cell} {line}");
+            assert_eq!(aligned_rect_offset(cell, line), at, "{cell} {line}");
+        }
+        // Odd gaps, 23 and 25 px rows around a 14 px line.
+        assert_eq!(drawn_text_offset(23.0, 14.0), 5.0);
+        assert_eq!(aligned_rect_offset(23.0, 14.0), 4.0);
+        assert_eq!(drawn_text_offset(25.0, 14.0), 6.0);
+        assert_eq!(aligned_rect_offset(25.0, 14.0), 5.0);
+        // Both heights odd, so the integer halves cancel the half pixel.
+        assert_eq!(drawn_text_offset(26.0, 15.0), 6.0);
+        assert_eq!(aligned_rect_offset(26.0, 15.0), 6.0);
     }
 
     #[test]

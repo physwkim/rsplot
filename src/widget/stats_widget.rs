@@ -926,7 +926,11 @@ fn header_section(ui: &mut egui::Ui, title: &str, indicator: Option<bool>) -> eg
         ));
     }
     let (x, galley) = icons::centred_line(ui.ctx(), span, title, &font, color);
-    let pos = egui::pos2(x, cell.center().y - galley.size().y / 2.0);
+    let line = qt_font_metrics::height(ui.ctx(), &font);
+    let top = cell.top()
+        + qt_font_metrics::drawn_text_offset(cell.height(), line)
+        + qt_font_metrics::galley_shift(ui.ctx(), &font);
+    let pos = egui::pos2(x, top);
     ui.painter().galley(pos, galley, color);
     response
 }
