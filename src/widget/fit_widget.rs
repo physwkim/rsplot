@@ -462,6 +462,19 @@ pub(crate) fn qt_spin_box<T: egui::emath::Numeric>(
     let font = egui::TextStyle::Body.resolve(ui.style());
     let text = |v: T| format!("{}", v.to_f64());
     let width = form::spin_box_width(ui.ctx(), &font, &text(*range.start()), &text(*range.end()));
+    qt_spin_box_sized(ui, value, range, step, caption, tooltip, width)
+}
+
+/// [`qt_spin_box`] stretched by its layout to `width`.
+pub(crate) fn qt_spin_box_sized<T: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    range: std::ops::RangeInclusive<T>,
+    step: fn(T, bool) -> T,
+    caption: egui::Id,
+    tooltip: &str,
+    width: f32,
+) -> egui::Response {
     let mut spin = form::spin_box_by_width(
         ui,
         value,
