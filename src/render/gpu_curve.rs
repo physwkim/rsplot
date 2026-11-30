@@ -1700,7 +1700,7 @@ impl GpuCurve {
             // Per-point marker color when the curve carries per-vertex colors
             // (silx scatter cloud), shared with the line pipeline's flag.
             use_vertex_color: if self.vertex_color { 1.0 } else { 0.0 },
-            tie_shift_px: GL_TIE_SHIFT as f32 * pixels_per_point,
+            tie_shift_px: GL_TIE_SHIFT as f32,
             _pad: [0.0; 2],
         };
         queue.write_buffer(&self.marker_params, 0, bytemuck::bytes_of(&marker));
@@ -2148,7 +2148,7 @@ mod tests {
         // of `data_to_pixel` distances (the on-screen length the dashes span).
         let area = Rect::from_min_max(pos2(50.0, 30.0), pos2(450.0, 230.0));
         let t = Transform::with_axes(Axis::linear(-2.0, 6.0), Axis::linear(1.0, 9.0), area);
-        let ortho = t.ortho_matrix_f64();
+        let ortho = t.ortho_matrix_f64(1.0);
         let viewport = [area.width(), area.height()];
 
         let x = [-2.0, 0.0, 3.0, 6.0];
@@ -2185,7 +2185,7 @@ mod tests {
         // [0, 5, 10, nan, 0, 5, 10]: the distance restarts after each gap.
         let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(16.0, 8.0));
         let t = Transform::with_axes(Axis::linear(0.0, 16.0), Axis::linear(0.0, 8.0), area);
-        let ortho = t.ortho_matrix_f64();
+        let ortho = t.ortho_matrix_f64(1.0);
         let x = [0.0, 3.0, 6.0, f32::NAN, 10.0, 13.0, 16.0];
         let y = [0.0, 4.0, 8.0, 1.0, 0.0, 4.0, 8.0];
         let positions: Vec<[f32; 2]> = x.iter().zip(&y).map(|(&x, &y)| [x, y]).collect();
