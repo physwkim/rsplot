@@ -1839,21 +1839,41 @@ pub fn arc_is_three_point(managed: &ManagedRoi) -> bool {
         && managed.interaction_mode() == Some(RoiInteractionMode::ArcThreePoint)
 }
 
-/// The three ThreePointMode handles of an arc as [`RoiHandle`]s (data-space
-/// vertex handles at the `start`/`mid`/`end` control points, in that order), for
-/// drawing and hit-testing. `None` for a non-arc.
+/// The ThreePointMode handles of an arc as [`RoiHandle`]s, for drawing and
+/// hit-testing (silx `ArcROI._interactiveModeUpdated`): the vertex handles
+/// `start`, `mid`, `end` and weight, whose order is the [`RoiEdge::Vertex`]
+/// index of a grab, then the translate handle at the center. `None` for a
+/// non-arc.
 #[must_use]
-pub fn arc_three_point_handles(arc: &Roi) -> Option<[RoiHandle; 3]> {
+pub fn arc_three_point_handles(arc: &Roi) -> Option<[RoiHandle; 5]> {
     let (start, mid, end) = arc_control_points(arc)?;
-    let h = |p: (f64, f64)| RoiHandle {
-        pos: [p.0, p.1],
-        kind: HandleKind::Vertex,
+    let Roi::Arc { center, .. } = arc else {
+        return None;
     };
-    Some([h(start), h(mid), h(end)])
+    let weight = arc.handles()[ARC_POLAR_WEIGHT];
+    let h = |p: (f64, f64), kind| RoiHandle {
+        pos: [p.0, p.1],
+        kind,
+    };
+    Some([
+        h(start, HandleKind::Vertex),
+        h(mid, HandleKind::Vertex),
+        h(end, HandleKind::Vertex),
+        weight,
+        h(*center, HandleKind::Translate),
+    ])
 }
 
-/// Index of the ThreePointMode control-point handle picked at `cursor` (screen
-/// pixels), as a [`RoiEdge::Vertex`] (`0=start, 1=mid, 2=end`), or `None`. The closest handle within range wins, mirroring
+/// The weight handle's [`RoiEdge::Vertex`] index (and place in [`Roi::handles`])
+/// in the polar layout.
+const ARC_POLAR_WEIGHT: usize = 1;
+
+/// The weight handle's [`RoiEdge::Vertex`] index in ThreePointMode.
+const ARC_THREE_POINT_WEIGHT: usize = 3;
+
+/// Index of the ThreePointMode vertex handle picked at `cursor` (screen
+/// pixels), as a [`RoiEdge::Vertex`] (`0=start, 1=mid, 2=end, 3=weight`), or
+/// `None`. The closest handle within range wins, mirroring
 /// [`Roi::edge_at`]'s nearest-handle rule. Pure (geometry only).
 #[must_use]
 pub fn arc_three_point_grab(arc: &Roi, transform: &Transform, cursor: Pos2) -> Option<RoiEdge> {
@@ -1862,7 +1882,8 @@ pub fn arc_three_point_grab(arc: &Roi, transform: &Transform, cursor: Pos2) -> O
     }
     let handles = arc_three_point_handles(arc)?;
     let mut best: Option<(usize, f32)> = None;
-    for (i, handle) in handles.iter().enumerate() {
+    let vertices = handles.iter().filter(|h| h.kind == HandleKind::Vertex);
+    for (i, handle) in vertices.enumerate() {
         let p = transform.data_to_pixel(handle.pos[0], handle.pos[1]);
         let dist = cursor.distance(p);
         if picks_point(cursor, p) && best.is_none_or(|(_, d)| dist < d) {
@@ -1876,15 +1897,22 @@ pub fn arc_three_point_grab(arc: &Roi, transform: &Transform, cursor: Pos2) -> O
 /// `HandleBasedROI.handleDragUpdated` dispatched by `InteractionModeMixIn`): a
 /// ThreePointMode Arc ([`arc_is_three_point`]) reshapes via
 /// [`arc_three_point_drag`] — the grabbed `Vertex(i)` is control point
-/// start/mid/end — re-fitting the circumcircle; every other ROI and mode (Arc
+/// start/mid/end — re-fitting the circumcircle, and sets its thickness from the
+/// weight handle as PolarMode does; every other ROI and mode (Arc
 /// PolarMode, Band, Rect, …) goes through [`ManagedRoi::drag_edge`] (polar/default
 /// [`Roi::move_edge`], or the Arc translation-mode move). This
 /// is the single owner of "how a grabbed handle edits the shape", so the live
 /// drag path never has to branch on the mode itself.
 pub fn roi_apply_edge_drag(managed: &mut ManagedRoi, edge: RoiEdge, to: (f64, f64)) {
     if arc_is_three_point(managed) {
-        if let RoiEdge::Vertex(i) = edge {
-            managed.roi = arc_three_point_drag(&managed.roi, arc_control_point_for(i), to);
+        match edge {
+            RoiEdge::Vertex(ARC_THREE_POINT_WEIGHT) => {
+                managed.drag_edge(RoiEdge::Vertex(ARC_POLAR_WEIGHT), to);
+            }
+            RoiEdge::Vertex(i) => {
+                managed.roi = arc_three_point_drag(&managed.roi, arc_control_point_for(i), to);
+            }
+            _ => {}
         }
     } else {
         managed.drag_edge(edge, to);
@@ -4355,6 +4383,25 @@ mod tests {
     }
 
     #[test]
+    fn roi_apply_edge_drag_three_point_weight_handle_sets_the_weight() {
+        let mut m = managed_arc(RoiInteractionMode::ArcThreePoint);
+        // Distance 3.5 from the centre along the mid angle: weight 2·1.5.
+        roi_apply_edge_drag(&mut m, RoiEdge::Vertex(3), (6.0, 8.5));
+        match m.roi {
+            Roi::Arc {
+                center,
+                radius,
+                weight,
+                ..
+            } => {
+                assert_eq!((center, radius), ((5.0, 5.0), 2.0));
+                assert!((weight - 3.0).abs() < 1e-9, "weight {weight}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
     fn arc_is_three_point_only_for_threepoint_arc() {
         assert!(arc_is_three_point(&managed_arc(
             RoiInteractionMode::ArcThreePoint
@@ -4378,12 +4425,15 @@ mod tests {
             end_angle: std::f64::consts::PI,
         };
         let h = arc_three_point_handles(&arc).expect("arc has three-point handles");
-        assert!(h.iter().all(|h| h.kind == HandleKind::Vertex));
+        assert!(h[..4].iter().all(|h| h.kind == HandleKind::Vertex));
+        assert_eq!(h[4].kind, HandleKind::Translate);
         let near =
             |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9;
         assert!(near(h[0].pos, [7.0, 5.0]), "start {:?}", h[0].pos);
         assert!(near(h[1].pos, [5.0, 7.0]), "mid {:?}", h[1].pos);
         assert!(near(h[2].pos, [3.0, 5.0]), "end {:?}", h[2].pos);
+        assert!(near(h[3].pos, [5.0, 8.0]), "weight {:?}", h[3].pos);
+        assert!(near(h[4].pos, [5.0, 5.0]), "move {:?}", h[4].pos);
         assert!(
             arc_three_point_handles(&Roi::Rect {
                 x: (0.0, 1.0),
@@ -4403,13 +4453,12 @@ mod tests {
             Some((0, RoiGrab::Edge(RoiEdge::Vertex(1)))),
             "ThreePointMode grabs the mid control point"
         );
-        // The polar weight handle (outer radius, mid angle) at data (5,8) ->
-        // pixel (50,20) is NOT a ThreePoint handle: the cursor falls through to
-        // a body translate.
+        // The weight handle (outer radius, mid angle) at data (5,8) -> pixel
+        // (50,20) is shown in ThreePointMode too.
         assert_eq!(
             roi_grab_at(&tp, &t, pos2(50.0, 20.0), |_| true),
-            Some((0, RoiGrab::Translate)),
-            "ThreePointMode does not expose the polar weight handle"
+            Some((0, RoiGrab::Edge(RoiEdge::Vertex(3)))),
+            "ThreePointMode grabs the weight handle"
         );
         // PolarMode grabs the weight handle at that same pixel.
         let polar = vec![managed_arc(RoiInteractionMode::ArcPolar)];
