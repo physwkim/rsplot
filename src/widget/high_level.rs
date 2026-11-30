@@ -1392,6 +1392,26 @@ const TOOLBAR_AREA_HEIGHT: f32 = 39.0;
 /// Where the buttons start inside that area (frame rows 4..34 on silx).
 pub(crate) const TOOLBAR_BUTTON_TOP: f32 = 4.0;
 
+/// A `QLabel` whose text is bold (silx `<b>...</b>`), as wide as Qt measures it.
+fn qt_bold_label(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let font = crate::widget::plot_font::bold_font_id(ui.ctx(), body.size);
+    let width = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text);
+    let color = ui.visuals().text_color();
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        crate::widget::qt_font_metrics::text_font(ui.ctx(), &font),
+        color,
+    );
+    let height = crate::widget::qt_font_metrics::height(ui.ctx(), &body);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+    if ui.is_rect_visible(rect) {
+        ui.painter().galley(rect.min, galley, color);
+    }
+    response
+}
+
 /// A silx `FloatEdit`/`IntEdit`: a `QLineEdit` at its size hint. The text is
 /// kept while focused; `value` takes it whenever `parse` accepts it.
 fn qt_line_edit<T: PartialEq>(
@@ -1401,15 +1421,26 @@ fn qt_line_edit<T: PartialEq>(
     show: impl Fn(&T) -> String,
     parse: impl Fn(&str) -> Option<T>,
 ) -> egui::Response {
+    let spec = crate::widget::form::LineEditSpec::FLOAT_EDIT.at_size_hint(ui);
+    qt_line_edit_with(ui, salt, value, show, parse, spec)
+}
+
+/// [`qt_line_edit`] drawn as `spec` says.
+fn qt_line_edit_with<T: PartialEq>(
+    ui: &mut egui::Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    value: &mut T,
+    show: impl Fn(&T) -> String,
+    parse: impl Fn(&str) -> Option<T>,
+    spec: crate::widget::form::LineEditSpec,
+) -> egui::Response {
     let id = ui.make_persistent_id(salt);
     let editing = ui.memory(|m| m.has_focus(id));
     let mut text = ui
         .data_mut(|d| d.get_temp::<String>(id))
         .filter(|_| editing)
         .unwrap_or_else(|| show(value));
-    use crate::widget::form::{LineEditSpec, line_edit_with};
-    let spec = LineEditSpec::FLOAT_EDIT.at_size_hint(ui);
-    let mut response = line_edit_with(ui, id, &mut text, spec);
+    let mut response = crate::widget::form::line_edit_with(ui, id, &mut text, spec);
     if response.changed() {
         match parse(text.trim()) {
             Some(v) if v != *value => *value = v,
@@ -13167,22 +13198,48 @@ impl HistogramWidget {
         let mut bins = self.n_bins.or(resolved).unwrap_or(2).max(2);
         ui.horizontal(|ui| {
             crate::widget::palette::qwidget_defaults(ui);
-            ui.label(egui::RichText::new("Histogram:").strong());
-            ui.label("N. bins:");
-            if qt_line_edit(
+            // `QHBoxLayout`: 6 px spacing, each widget at its size hint, the
+            // controls row's widgets centred in its 25 px.
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.set_min_height(crate::widget::form::body_line_edit_height(ui));
+            qt_bold_label(ui, "Histogram:");
+            crate::widget::icons::qt_label(ui, "N. bins:");
+            // silx `IntEdit.__updateSize`: at most five italic "0" wide
+            // (four digits of its 2..9999 range and one more).
+            let font = crate::widget::form::body_text_font(ui);
+            let digits = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, "00000");
+            let spec = crate::widget::form::LineEditSpec {
+                size: Some(egui::vec2(
+                    digits,
+                    crate::widget::form::body_line_edit_height(ui),
+                )),
+                ..crate::widget::form::LineEditSpec::FLOAT_EDIT
+            };
+            if qt_line_edit_with(
                 ui,
                 "histogram_n_bins",
                 &mut bins,
                 |v| v.to_string(),
                 |t| t.parse::<usize>().ok(),
+                spec,
             )
             .changed()
             {
                 self.n_bins = Some(bins.max(2));
                 changed = true;
             }
-            let range_label = ui.label("Range:");
-            let slider = self.range_slider.show(ui);
+            let range_label = crate::widget::icons::qt_label(ui, "Range:");
+            // The slider takes its 200 px size hint, less what the checkbox
+            // after it needs when the row is narrower.
+            let body = egui::TextStyle::Body.resolve(ui.style());
+            let weights_width =
+                20.0 + crate::widget::qt_font_metrics::text_width(ui.ctx(), &body, "Use weights");
+            let slider_width = (ui.available_width() - weights_width - 6.0).clamp(50.0, 200.0);
+            let slider = ui
+                .allocate_ui(egui::vec2(slider_width, 20.0), |ui| {
+                    self.range_slider.show(ui)
+                })
+                .inner;
             changed |= slider.changed();
             let (first, second) = self.range_slider.values();
             let tooltip = format!(
@@ -13192,7 +13249,9 @@ impl HistogramWidget {
             );
             range_label.on_hover_text(tooltip.clone());
             slider.on_hover_text(tooltip);
-            changed |= ui.checkbox(&mut self.use_weights, "Use weights").changed();
+            changed |=
+                crate::widget::icons::fusion_checkbox(ui, &mut self.use_weights, "Use weights")
+                    .changed();
         });
         changed
     }
