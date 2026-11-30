@@ -219,10 +219,14 @@ fn a_hosted_window_is_drawn_by_ui_and_not_popped_up() {
     h.run();
     assert!(!app.borrow().windows.popup());
     assert_eq!(app.borrow().windows.rois(), vec![id]);
-    assert!(h.query_by_label("Open a fit dialog").is_none(), "popped up");
+    assert!(
+        h.query_all_by_label("Open a fit dialog").next().is_none(),
+        "popped up"
+    );
 
     app.borrow_mut().hosted = Some((id, false));
     h.run();
     assert_eq!(app.borrow().hosted, Some((id, true)));
-    assert!(h.query_by_label("Open a fit dialog").is_some());
+    // An overflowing toolbar row lays out once per toolbar: it may be found twice.
+    assert!(h.query_all_by_label("Open a fit dialog").next().is_some());
 }

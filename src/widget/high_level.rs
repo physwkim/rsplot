@@ -1971,7 +1971,9 @@ pub(crate) fn toolbar_row<R: Default + PartialEq>(
     mut add: impl FnMut(&mut egui::Ui) -> R,
 ) -> R {
     let add: &mut dyn FnMut(&mut egui::Ui) -> R = &mut add;
-    let state_id = ui.id().with("toolbar_row_overflow");
+    // Several rows can share a `Ui` (a profile window has two): the next
+    // auto id keeps each one's measurement apart.
+    let state_id = ui.next_auto_id().with("toolbar_row_overflow");
     let origin = ui.next_widget_position();
     let width = ui.available_width();
     let prev: Option<Vec<MeasuredToolbar>> = ui.data(|d| d.get_temp(state_id));
@@ -2040,7 +2042,21 @@ pub(crate) fn toolbar_row<R: Default + PartialEq>(
         Some(prev) if plan.is_some() && now.len() != prev.len() => prev.clone(),
         _ => now,
     };
-    if prev.as_ref() != Some(&now) {
+    // Only what `plan_toolbar_row` reads decides a repaint: where an item sits
+    // moves with the room a run was given (the options toolbar's spacer).
+    let same_plan = |a: &[MeasuredToolbar], b: &[MeasuredToolbar]| {
+        a.len() == b.len()
+            && a.iter().zip(b).all(|(a, b)| {
+                a.has_handle == b.has_handle
+                    && (a.start - b.start).abs() < 0.5
+                    && a.items.len() == b.items.len()
+                    && a.items
+                        .iter()
+                        .zip(&b.items)
+                        .all(|(x, y)| (x.1 - y.1).abs() < 0.5)
+            })
+    };
+    if !prev.as_deref().is_some_and(|prev| same_plan(prev, &now)) {
         ui.ctx().request_repaint();
     }
     ui.data_mut(|d| d.insert_temp(state_id, now.clone()));
