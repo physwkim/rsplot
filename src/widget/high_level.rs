@@ -3689,6 +3689,8 @@ pub struct PlotWidget {
     data_revisions: u64,
     /// The view the last [`PlotEvent::LimitsChanged`] carried.
     reported_limits: LimitsSnapshot,
+    /// The handles of the hosting widget's profile ROIs ([`ProfileHost::edit`]).
+    profile_handles: Option<ProfileHandles>,
     default_colormap: Colormap,
     auto_reset_zoom: bool,
     /// Owns the creation actions `show_roi_manager` draws (and their single-shot
@@ -3860,6 +3862,7 @@ impl PlotWidget {
         Self {
             backend,
             item_records: Vec::new(),
+            profile_handles: None,
             data_revisions: 0,
             reported_limits,
             // silx's plot default colormap is autoscale linear gray, vmin and
@@ -4871,11 +4874,17 @@ impl PlotWidget {
                 .into_iter()
                 .next()
                 .is_some();
+            // The handles of the profile ROIs are markers above the items.
             let draggable_item = self
-                .pick_items_where(p.x, p.y, |h| self.is_item_draggable(h) == Some(true))
-                .into_iter()
-                .next()
-                .map(|(h, _)| h);
+                .profile_handles
+                .as_ref()
+                .and_then(|handles| handles.pick(p))
+                .or_else(|| {
+                    self.pick_items_where(p.x, p.y, |h| self.is_item_draggable(h) == Some(true))
+                        .into_iter()
+                        .next()
+                        .map(|(h, _)| h)
+                });
             probes.push((
                 p,
                 ItemHits {
@@ -13148,6 +13157,11 @@ struct ProfileHost {
     /// [`Self::follow_item`]; the manager owns the data.
     item_key: Option<(ItemHandle, u64)>,
     plot: Option<(AxisLabels, PlotLimits)>,
+    /// The handles on the plot are this host's. A wrapped widget's own host
+    /// shares the plot and has none.
+    owns_handles: bool,
+    /// The handle drag in progress, with what its handle stood for at the grab.
+    handle_drag: Option<(ItemHandle, ProfileRoiId, ProfileHandle)>,
 }
 
 impl ProfileHost {
@@ -13164,6 +13178,44 @@ impl ProfileHost {
             embedded: false,
             item_key: None,
             plot: None,
+            owns_handles: false,
+            handle_drag: None,
+        }
+    }
+
+    /// Apply this frame's step of a handle drag, and give `plot` the handles the
+    /// next frame can grab: none unless the ROIs are `editable`, that is drawn
+    /// with no draw mode armed (a silx draw mode has no item interaction).
+    fn edit(&mut self, plot: &mut PlotWidget, response: &PlotResponse, editable: bool) {
+        let gesture = pointer_gesture(&response.response, response.transform.area);
+        if gesture.drag_started_by(MouseButton::Left).is_some() {
+            self.handle_drag = None;
+        }
+        if let Some(step) = response.item_drag
+            && self.owns_handles
+        {
+            if self.handle_drag.is_none_or(|(h, ..)| h != step.handle) {
+                self.handle_drag = plot
+                    .profile_handles
+                    .as_ref()
+                    .and_then(|handles| handles.get(step.handle))
+                    .map(|(id, handle)| (step.handle, id, handle));
+            }
+            if let Some((h, id, handle)) = self.handle_drag
+                && h == step.handle
+                && let Some(geometry) = self.manager.geometry(id)
+            {
+                let geometry = handle.dragged(geometry, step.from, step.to);
+                self.manager.set_geometry(id, geometry);
+                // silx `markerMoving` selects the ROI of the handle.
+                self.manager.set_current_roi(Some(id));
+            }
+        }
+        if editable && self.has_profile() {
+            plot.profile_handles = Some(ProfileHandles::of(&self.manager, response.transform));
+            self.owns_handles = true;
+        } else if std::mem::take(&mut self.owns_handles) {
+            plot.profile_handles = None;
         }
     }
 
@@ -13461,6 +13513,145 @@ impl ProfileHost {
             embedded_root.map(|(root, _)| root),
         );
         self.windows.show(ctx);
+    }
+}
+
+/// What dragging one handle of a profile ROI does, per the silx ROI class
+/// behind its kind (`handleDragUpdated`, items/roi.py).
+#[derive(Clone, Copy)]
+enum ProfileHandle {
+    /// The line marker of a row profile.
+    Row,
+    /// The line marker of a column profile.
+    Column,
+    /// The start of a segment.
+    Start,
+    /// The end of a segment.
+    End,
+    /// The centre of a segment: both ends move with it.
+    Segment,
+    /// A rectangle corner; `anchor` is the opposite one.
+    Corner { anchor: (f64, f64) },
+    /// The centre of a rectangle.
+    Rectangle,
+    /// The horizontal line of a cross.
+    CrossRow,
+    /// The vertical line of a cross.
+    CrossColumn,
+    /// The centre of a cross.
+    Cross,
+}
+
+impl ProfileHandle {
+    /// `geometry` after the pointer dragged this handle from `from` to `to`.
+    fn dragged(
+        self,
+        geometry: ManagedGeometry,
+        from: (f64, f64),
+        to: (f64, f64),
+    ) -> ManagedGeometry {
+        use ManagedGeometry as G;
+        let delta = (to.0 - from.0, to.1 - from.1);
+        let moved = |p: (f64, f64)| (p.0 + delta.0, p.1 + delta.1);
+        match (self, geometry) {
+            (Self::Row, G::Position(_)) => G::Position(to.1),
+            (Self::Column, G::Position(_)) => G::Position(to.0),
+            (Self::Start, G::Segment { end, .. }) => G::Segment { start: to, end },
+            (Self::End, G::Segment { start, .. }) => G::Segment { start, end: to },
+            (Self::Segment, G::Segment { start, end }) => G::Segment {
+                start: moved(start),
+                end: moved(end),
+            },
+            (Self::Corner { anchor }, G::Segment { .. }) => G::Segment {
+                start: anchor,
+                end: to,
+            },
+            (Self::Rectangle, G::Segment { start, end }) => {
+                let half = ((end.0 - start.0) * 0.5, (end.1 - start.1) * 0.5);
+                G::Segment {
+                    start: (to.0 - half.0, to.1 - half.1),
+                    end: (to.0 + half.0, to.1 + half.1),
+                }
+            }
+            (Self::CrossRow, G::Cross(x, _)) => G::Cross(x, to.1),
+            (Self::CrossColumn, G::Cross(_, y)) => G::Cross(to.0, y),
+            (Self::Cross, G::Cross(..)) => G::Cross(to.0, to.1),
+            (_, other) => other,
+        }
+    }
+}
+
+/// The handles of the profile ROIs on screen, each picked as the marker silx
+/// makes it. The plot reports a drag of one as an item drag under a handle of
+/// its own, counted down from the top of the range no item reaches.
+struct ProfileHandles {
+    transform: Transform,
+    /// Bottom to top.
+    handles: Vec<(Marker, ProfileRoiId, ProfileHandle)>,
+}
+
+impl ProfileHandles {
+    fn of(manager: &ProfileManager, transform: Transform) -> Self {
+        use ManagedGeometry as G;
+        use ProfileHandle as H;
+        use ProfileRoiKind as K;
+        let mut handles = Vec::new();
+        for id in manager.rois() {
+            // The lines of a cross are handles of the cross.
+            if manager.focus_proxy(id).is_some() {
+                continue;
+            }
+            let (Some(kind), Some(geometry)) = (manager.kind(id), manager.geometry(id)) else {
+                continue;
+            };
+            let mut add = |marker, handle| handles.push((marker, id, handle));
+            let point = |(x, y): (f64, f64)| Marker::point(x, y);
+            let middle = |a: (f64, f64), b: (f64, f64)| ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5);
+            match geometry {
+                G::Position(p) => match kind {
+                    ManagedKind::Roi(
+                        K::ImageHLine | K::StackHLine | K::ScatterHLine | K::ScatterSliceH,
+                    ) => add(Marker::hline(p), H::Row),
+                    _ => add(Marker::vline(p), H::Column),
+                },
+                G::Segment { start, end } if kind == ManagedKind::Roi(K::ImageRect) => {
+                    for (corner, anchor) in [
+                        (start, end),
+                        (end, start),
+                        ((start.0, end.1), (end.0, start.1)),
+                        ((end.0, start.1), (start.0, end.1)),
+                    ] {
+                        add(point(corner), H::Corner { anchor });
+                    }
+                    add(point(middle(start, end)), H::Rectangle);
+                }
+                G::Segment { start, end } => {
+                    add(point(start), H::Start);
+                    add(point(end), H::End);
+                    add(point(middle(start, end)), H::Segment);
+                }
+                G::Cross(x, y) => {
+                    add(Marker::hline(y), H::CrossRow);
+                    add(Marker::vline(x), H::CrossColumn);
+                    add(point((x, y)), H::Cross);
+                }
+            }
+        }
+        Self { transform, handles }
+    }
+
+    /// The plot handle of the topmost handle at the pixel `p`.
+    fn pick(&self, p: egui::Pos2) -> Option<ItemHandle> {
+        self.handles
+            .iter()
+            .rposition(|(marker, ..)| marker.pick(&self.transform, p))
+            .map(|index| ItemHandle::MAX - index as ItemHandle)
+    }
+
+    /// The ROI and handle the plot handle `handle` stands for.
+    fn get(&self, handle: ItemHandle) -> Option<(ProfileRoiId, ProfileHandle)> {
+        let index = usize::try_from(ItemHandle::MAX - handle).ok()?;
+        self.handles.get(index).map(|&(_, id, h)| (id, h))
     }
 }
 
@@ -14027,6 +14218,8 @@ impl Plot2D {
             .host
             .apply_item_changes(&changes, watched.and_then(|h| self.inner.image_colormap(h)));
         let active = self.inner.active_image_handle();
+        let editable = self.profile.mode == ProfileMode::None && image.is_some();
+        self.profile.host.edit(&mut self.inner, response, editable);
         let finished = self.profile.show(
             ui,
             response,
@@ -19183,6 +19376,8 @@ impl ScatterView {
         } else {
             self.profile.cancel_draw();
         }
+        let editable = !self.profile_mode && self.points.is_some();
+        self.profile.edit(&mut self.inner, plot_response, editable);
         if self.points.is_some() {
             self.profile
                 .draw_rois(ui, plot_response, OverlayImage::PLAIN);
@@ -21039,6 +21234,8 @@ impl StackView {
         } else {
             self.profile.cancel_draw();
         }
+        let editable = self.profile_mode == ProfileMode::None && !self.frames.is_empty();
+        self.profile.edit(&mut self.inner, plot_response, editable);
         if !self.frames.is_empty() {
             let (origin, scale) = calibrated_image_geometry(self.perspective, &self.calibrations);
             self.profile.draw_rois(

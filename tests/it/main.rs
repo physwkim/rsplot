@@ -136,6 +136,7 @@ mod position_bar_silx;
 mod position_info_snap;
 mod profile_draw;
 mod profile_editor_layout;
+mod profile_handle_drag;
 mod profile_item_revision;
 mod profile_roi_drawn;
 mod profile_toolbar_state;
