@@ -2,13 +2,14 @@
 //! limited to what rsplot acts on. Its printer is "Print to File (PDF)"
 //! (qprintdialog_unix.cpp:1117, 1171-1172). Its "Properties" button opens the
 //! `QPrintPropertiesDialog`, of which `QPageSetupWidget` (qpagesetupwidget.ui)
-//! is the page rsplot acts on.
+//! is the page rsplot shows.
 
 use std::path::{Path, PathBuf};
 
 use egui::vec2;
 
 use crate::widget::detached::{DetachedWindow, Modal, exec_message_box, show_modal_detached};
+use crate::widget::fit_widget::{qt_spin_box, step_by_one};
 use crate::widget::form::{self, LineEditSpec, SpinSpec, spin_box_by};
 use crate::widget::icons::push_button;
 use crate::widget::palette::FusionEnabled;
@@ -17,6 +18,15 @@ use crate::widget::print_preview::PagePreset;
 
 /// The print dialog's size.
 const SIZE: egui::Vec2 = vec2(400.0, 230.0);
+/// What "Options >>" adds: the width of the pane's two columns, which the
+/// dialog keeps once it has shown them, and the pane's height.
+const OPTIONS_SIZE: egui::Vec2 = vec2(514.0, 160.0);
+/// "Print range"'s share of the two columns (252 and 221 px in Qt).
+const RANGE_SHARE: f32 = 252.0 / 473.0;
+/// The largest page number (`updateWidgets` of an unbounded document) and
+/// copy count (qprintsettingsoutput.ui).
+const MAX_PAGE: u32 = 9999;
+const MAX_COPIES: u32 = 999;
 /// The properties dialog's size.
 const PROPERTIES_SIZE: egui::Vec2 = vec2(472.0, 480.0);
 /// `QComboBox::maxVisibleItems`.
@@ -415,6 +425,8 @@ impl PageLayout {
             });
             self.preview_ui(ui, vec2(column, fields.response.rect.height()));
         });
+        // `updateWidget` enables the group for a native printer alone.
+        ui.fusion_enabled_ui(false, page_layout_ui);
     }
 
     /// The `QPagePreview`, at least 50x50.
@@ -507,19 +519,50 @@ impl PageLayout {
                 self.margins[k] = value;
             }
         };
-        egui::Grid::new("print_setup_margins").show(ui, |ui| {
-            ui.label("");
-            field(ui, 1, "top margin");
-            ui.end_row();
+        // Top and bottom centred, left and right at the box's two ends.
+        ui.horizontal(|ui| placed(ui, 0.5, |ui| field(ui, 1, "top margin")));
+        ui.horizontal_top(|ui| {
             field(ui, 0, "left margin");
-            ui.label("");
-            field(ui, 2, "right margin");
-            ui.end_row();
-            ui.label("");
-            field(ui, 3, "bottom margin");
-            ui.end_row();
+            placed(ui, 1.0, |ui| field(ui, 2, "right margin"));
         });
+        ui.horizontal(|ui| placed(ui, 0.5, |ui| field(ui, 3, "bottom margin")));
     }
+}
+
+/// `row`, pushed along the rest of its line by `share` of the room beside it,
+/// by its width of the pass before.
+fn placed(ui: &mut egui::Ui, share: f32, row: impl FnOnce(&mut egui::Ui)) {
+    let id = ui.next_auto_id();
+    let width = ui.data(|data| data.get_temp::<f32>(id)).unwrap_or(0.0);
+    ui.add_space(((ui.available_width() - width) * share).max(0.0));
+    let start = ui.cursor().left();
+    row(ui);
+    let shown = ui.min_rect().right() - start;
+    if shown != width {
+        ui.data_mut(|data| data.insert_temp(id, shown));
+        ui.ctx().request_discard("a margin field's width");
+    }
+}
+
+/// qpagesetupwidget.ui's "Page Layout" group as `initPagesPerSheet` fills it.
+fn page_layout_ui(ui: &mut egui::Ui) {
+    ui.label("Page Layout");
+    form::group(ui, |ui| {
+        egui::Grid::new("print_setup_page_layout").show(ui, |ui| {
+            for (name, value) in [
+                ("Pages per sheet:", "1 (1x1)"),
+                ("Page order:", "Left to Right, Top to Bottom"),
+            ] {
+                let caption = ui.label(name).id;
+                egui::ComboBox::from_id_salt(name)
+                    .selected_text(value)
+                    .show_ui(ui, |_| {})
+                    .response
+                    .labelled_by(caption);
+                ui.end_row();
+            }
+        });
+    });
 }
 
 /// A `QDoubleSpinBox` of 2 decimals with the unit's suffix after it.
@@ -563,6 +606,20 @@ fn output_path(text: &str, home: &Path) -> PathBuf {
     home.join(text)
 }
 
+/// The folder and file name the "..." file dialog starts with. Qt gives
+/// `getSaveFileName` the name as typed (qprintdialog_unix.cpp:1219), which
+/// looks a relative one up from the current directory, and stays there for a
+/// folder that does not exist.
+fn browse_start(text: &str, cwd: &Path) -> (PathBuf, Option<String>) {
+    let path = cwd.join(text);
+    if path.is_dir() {
+        return (path, None);
+    }
+    let dir = path.parent().filter(|dir| dir.is_dir()).unwrap_or(cwd);
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+    (dir.to_path_buf(), name)
+}
+
 /// What `checkFields` (qprintdialog_unix.cpp:1231-1262) says about the output
 /// file before "Print" is accepted.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -574,25 +631,24 @@ enum OutputCheck {
 }
 
 impl OutputCheck {
-    /// The check of the file [`output_path`] names, so a relative name is
-    /// looked up where it is written. Writability is tried by opening it, which
-    /// leaves no file behind.
-    fn of(text: &str, home: &Path) -> Option<Self> {
-        if text.is_empty() {
-            return Some(Self::NotWritable);
-        }
-        let path = output_path(text, home);
+    /// The check of the name as typed, so a relative one is looked up from
+    /// the current directory although [`output_path`] writes it under home:
+    /// Qt's `QFile f(file)` (qprintdialog_unix.cpp:1234-1235) against its
+    /// `setupPrinter` (:1337-1338). Writability is tried by opening the file,
+    /// which leaves none behind.
+    fn of(text: &str) -> Option<Self> {
+        let path = Path::new(text);
         if path.is_dir() {
             return Some(Self::Directory);
         }
         let exists = path.exists();
         let mut options = std::fs::OpenOptions::new();
-        if options.append(true).create(true).open(&path).is_err() {
+        if options.append(true).create(true).open(path).is_err() {
             return Some(Self::NotWritable);
         }
         if !exists {
             // A probe that cannot be removed is overwritten by the page.
-            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(path);
         }
         exists.then_some(Self::Exists)
     }
@@ -610,12 +666,197 @@ impl OutputCheck {
     }
 }
 
+/// A tab of the "Options" pane (qprintsettingsoutput.ui).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum OptionsTab {
+    Copies,
+    Options,
+}
+
+/// What the "Options" pane's widgets are left at. silx keeps one
+/// `QPrintDialog`, so they are there again at its next opening. Only
+/// "Grayscale" changes the file: a PDF `QPrinter` leaves copies and pages to
+/// the application, and silx `_print` renders its page once.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct PrintOptions {
+    shown: bool,
+    /// The dialog has shown the pane, and so is as wide.
+    widened: bool,
+    tab: OptionsTab,
+    grayscale: bool,
+    copies: u32,
+    collate: bool,
+    reverse: bool,
+    /// "Pages from" instead of "Print all", and its two page numbers.
+    ranged: bool,
+    pages: [u32; 2],
+}
+
+impl Default for PrintOptions {
+    fn default() -> Self {
+        Self {
+            shown: false,
+            widened: false,
+            tab: OptionsTab::Copies,
+            grayscale: false,
+            copies: 1,
+            collate: true,
+            reverse: false,
+            ranged: false,
+            pages: [1; 2],
+        }
+    }
+}
+
+impl PrintOptions {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        // A `QTabWidget` is as high as its highest page.
+        let page = ui.id().with("print_setup_page");
+        let height = ui.data(|data| data.get_temp::<f32>(page));
+        let tabs = [OptionsTab::Copies, OptionsTab::Options];
+        let mut current = tabs.iter().position(|&tab| tab == self.tab).unwrap_or(0);
+        let shown = form::tab_widget(
+            ui,
+            ui.id().with("print_setup_tabs"),
+            &["Copies", "Options"],
+            &mut current,
+            |ui, shown| {
+                self.tab = tabs[shown];
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin::same(6))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.set_min_height(height.unwrap_or(0.0));
+                        self.page_ui(ui);
+                        ui.min_rect().height()
+                    })
+            },
+        );
+        let shown = shown.inner;
+        ui.data_mut(|data| data.insert_temp(page, shown.max(height.unwrap_or(0.0))));
+    }
+
+    fn page_ui(&mut self, ui: &mut egui::Ui) {
+        match self.tab {
+            OptionsTab::Copies => two_groups(
+                ui,
+                RANGE_SHARE,
+                ["Print range", "Output Settings"],
+                |ui, side| match side {
+                    0 => self.range_ui(ui),
+                    _ => self.output_ui(ui),
+                },
+            ),
+            OptionsTab::Options => two_groups(
+                ui,
+                0.5,
+                ["Double Sided Printing", "Color Mode"],
+                |ui, side| match side {
+                    0 => duplex_ui(ui),
+                    _ => {
+                        ui.radio_value(&mut self.grayscale, false, "Color");
+                        ui.radio_value(&mut self.grayscale, true, "Grayscale");
+                    }
+                },
+            ),
+        }
+    }
+
+    fn range_ui(&mut self, ui: &mut egui::Ui) {
+        ui.radio_value(&mut self.ranged, false, "Print all");
+        ui.horizontal(|ui| {
+            let from = ui.radio_value(&mut self.ranged, true, "Pages from").id;
+            let [first, last] = &mut self.pages;
+            ui.fusion_enabled_ui(self.ranged, |ui| page_spin(ui, first, MAX_PAGE, from));
+            let to = ui.label("to").id;
+            ui.fusion_enabled_ui(self.ranged, |ui| page_spin(ui, last, MAX_PAGE, to));
+        });
+        // `selectPrinter`: a PDF printer takes no page list and no page set.
+        ui.horizontal(|ui| {
+            ui.fusion_enabled_ui(false, |ui| {
+                let caption = ui.radio(false, "Pages").id;
+                let size = vec2(ui.available_width(), form::body_line_edit_height(ui));
+                let spec = LineEditSpec {
+                    size: Some(size),
+                    align: egui::Align::Min,
+                    ..LineEditSpec::FLOAT_EDIT
+                };
+                let id = ui.make_persistent_id("print_setup_pages");
+                form::line_edit_with(ui, id, &mut String::new(), spec).labelled_by(caption);
+            });
+        });
+        ui.horizontal(|ui| {
+            let caption = ui.label("Page Set:").id;
+            ui.fusion_enabled_ui(false, |ui| {
+                egui::ComboBox::from_id_salt("print_setup_page_set")
+                    .selected_text("All Pages")
+                    .width(ui.available_width())
+                    .show_ui(ui, |_| {})
+                    .response
+                    .labelled_by(caption);
+            });
+        });
+    }
+
+    fn output_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let caption = ui.label("Copies:").id;
+            page_spin(ui, &mut self.copies, MAX_COPIES, caption);
+        });
+        ui.checkbox(&mut self.collate, "Collate");
+        ui.checkbox(&mut self.reverse, "Reverse");
+    }
+}
+
+/// A tab's two titled groups, the first `share` of the width; `contents`
+/// fills group 0 and then group 1.
+fn two_groups(
+    ui: &mut egui::Ui,
+    share: f32,
+    [left, right]: [&str; 2],
+    mut contents: impl FnMut(&mut egui::Ui, usize),
+) {
+    ui.horizontal_top(|ui| {
+        let spacing = ui.spacing().item_spacing.x;
+        let width = (ui.available_width() - spacing) * share;
+        ui.allocate_ui_with_layout(
+            vec2(width, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(width);
+                ui.label(left);
+                form::group(ui, |ui| contents(ui, 0));
+            },
+        );
+        ui.vertical(|ui| {
+            ui.label(right);
+            form::group(ui, |ui| contents(ui, 1));
+        });
+    });
+}
+
+/// "Double Sided Printing": `selectPrinter` finds a PDF printer one-sided.
+fn duplex_ui(ui: &mut egui::Ui) {
+    let _ = ui.radio(true, "Off");
+    ui.fusion_enabled_ui(false, |ui| {
+        let _ = ui.radio(false, "Long side binding");
+        let _ = ui.radio(false, "Short side binding");
+    });
+}
+
+/// A `QSpinBox` from 1 to `max`.
+fn page_spin(ui: &mut egui::Ui, value: &mut u32, max: u32, caption: egui::Id) {
+    qt_spin_box(ui, value, 1..=max, step_by_one, caption, "").labelled_by(caption);
+}
+
 /// What the dialog hands the printer on "Print".
 pub(crate) struct PrinterSetup {
     pub layout: PageLayout,
     pub output: PathBuf,
     /// The "Keep aspect" the selected items are to take, if it was changed.
     pub keep_ratio: Option<bool>,
+    /// "Color Mode" was left at "Grayscale".
+    pub grayscale: bool,
 }
 
 /// What is open over the print dialog.
@@ -633,6 +874,8 @@ enum Press {
     /// "Cancel" or Escape.
     Cancel,
     Properties,
+    /// "Options >>" or "Options <<".
+    Options,
 }
 
 /// The open dialog, editing a copy of the printer's state.
@@ -643,12 +886,20 @@ pub(crate) struct PrintSetup {
     /// The selected items' keep-aspect flag; `None` without a selection.
     selected: Option<bool>,
     keep_ratio: Option<bool>,
+    options: PrintOptions,
+    /// The options the dialog opened with.
+    opened_with: PrintOptions,
     child: Option<Child>,
     win: DetachedWindow,
 }
 
 impl PrintSetup {
-    pub(crate) fn new(layout: PageLayout, output: Option<&Path>, selected: Option<bool>) -> Self {
+    pub(crate) fn new(
+        layout: PageLayout,
+        output: Option<&Path>,
+        selected: Option<bool>,
+        options: PrintOptions,
+    ) -> Self {
         let output = match output {
             Some(path) => path.to_owned(),
             None => default_output(&std::env::current_dir().unwrap_or_default(), &home_dir()),
@@ -659,16 +910,46 @@ impl PrintSetup {
             output: output.display().to_string(),
             selected,
             keep_ratio: None,
+            options,
+            opened_with: options,
             child: None,
             win: DetachedWindow::new(egui::Id::new("rsplot_print_setup"), SIZE),
         }
+    }
+
+    /// The options to open the next dialog with, this one having ended
+    /// `accepted` or not: the printer takes a page range only on "Print".
+    pub(crate) fn options_left(&self, accepted: bool) -> PrintOptions {
+        let mut options = self.options;
+        if accepted {
+            let [from, to] = options.pages;
+            options.pages = [from, to.max(from)];
+        } else {
+            options.ranged = self.opened_with.ranged;
+            options.pages = self.opened_with.pages;
+        }
+        options
+    }
+
+    fn size(&self) -> egui::Vec2 {
+        let width = if self.options.widened {
+            OPTIONS_SIZE.x
+        } else {
+            self.win.size().x
+        };
+        let pane = if self.options.shown {
+            OPTIONS_SIZE.y
+        } else {
+            0.0
+        };
+        vec2(width, self.win.size().y + pane)
     }
 
     /// Show the modal dialog: `Some(Some(_))` once "Print" accepts it,
     /// `Some(None)` once it is rejected.
     pub(crate) fn show(&mut self, ctx: &egui::Context) -> Option<Option<PrinterSetup>> {
         let pos = self.win.position(ctx);
-        let (id, size) = (self.win.id(), self.win.size());
+        let (id, size) = (self.win.id(), self.size());
         // A child is drawn from the pass after a button raised it, so that the
         // key doing so is not its answer; under it the buttons do nothing.
         let under = self.child.is_some();
@@ -688,12 +969,17 @@ impl PrintSetup {
         }
         match pressed {
             Some(Press::Print) => {
-                self.child = OutputCheck::of(&self.output, &home_dir())
-                    .map(|check| Child::Check(check, Modal::open()));
+                self.child =
+                    OutputCheck::of(&self.output).map(|check| Child::Check(check, Modal::open()));
                 accepted = self.child.is_none().then_some(true);
             }
             Some(Press::Cancel) => accepted = Some(false),
             Some(Press::Properties) => self.open_properties(),
+            Some(Press::Options) => {
+                self.options.shown = !self.options.shown;
+                self.options.widened = true;
+                ctx.request_repaint();
+            }
             None => {}
         }
         if self.child.is_some() && !under {
@@ -704,6 +990,7 @@ impl PrintSetup {
                 layout: self.layout,
                 output: output_path(&self.output, &home_dir()),
                 keep_ratio: self.keep_ratio,
+                grayscale: self.options.grayscale,
             })),
             None if open => None,
             _ => Some(None),
@@ -813,15 +1100,28 @@ impl PrintSetup {
         {
             self.keep_ratio = Some(keep);
         }
-        let mut cancel = false;
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-            cancel = push_button(ui, "Cancel", None, false, false).clicked();
-            accept |= push_button(ui, "Print", None, false, true).clicked();
+        if self.options.shown {
+            self.options.ui(ui);
+        }
+        let label = if self.options.shown {
+            "Options <<"
+        } else {
+            "Options >>"
+        };
+        let (mut cancel, mut options) = (false, false);
+        ui.horizontal(|ui| {
+            options = push_button(ui, label, None, false, false).clicked();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                cancel = push_button(ui, "Cancel", None, false, false).clicked();
+                accept |= push_button(ui, "Print", None, false, true).clicked();
+            });
         });
         if reject || cancel {
             Some(Press::Cancel)
         } else if properties {
             Some(Press::Properties)
+        } else if options {
+            Some(Press::Options)
         } else {
             accept.then_some(Press::Print)
         }
@@ -880,13 +1180,13 @@ impl PrintSetup {
 
     /// The "..." button's "Print To File ..." file dialog.
     fn browse(&mut self) {
-        let current = home_dir().join(&self.output);
-        let mut dialog = rfd::FileDialog::new().set_title("Print To File ...");
-        if let Some(dir) = current.parent() {
-            dialog = dialog.set_directory(dir);
-        }
-        if let Some(name) = current.file_name() {
-            dialog = dialog.set_file_name(name.to_string_lossy());
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let (dir, name) = browse_start(&self.output, &cwd);
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Print To File ...")
+            .set_directory(dir);
+        if let Some(name) = name {
+            dialog = dialog.set_file_name(name);
         }
         if let Some(path) = dialog.save_file() {
             self.output = path.display().to_string();
@@ -988,7 +1288,7 @@ mod tests {
 
     /// The dialog on `output`, with what it last reported.
     fn dialog(output: &Path) -> egui_kittest::Harness<'static, Dialog> {
-        let setup = PrintSetup::new(a4(), Some(output), None);
+        let setup = PrintSetup::new(a4(), Some(output), None, PrintOptions::default());
         egui_kittest::Harness::builder()
             .with_size(vec2(700.0, 800.0))
             .with_max_steps(60)
@@ -1086,9 +1386,155 @@ mod tests {
         assert!(!path.exists());
     }
 
+    /// `checkFields`' `QFile` looks a relative name up from the current
+    /// directory, here the crate's root.
+    #[test]
+    fn the_file_dialog_starts_where_the_name_points_from_the_current_directory() {
+        let cwd = std::env::current_dir().unwrap();
+        let start = |text: &str| browse_start(text, &cwd);
+        assert_eq!(start("page.pdf"), (cwd.clone(), Some("page.pdf".into())));
+        assert_eq!(
+            start("src/page.pdf"),
+            (cwd.join("src"), Some("page.pdf".into()))
+        );
+        assert_eq!(start("src"), (cwd.join("src"), None));
+        assert_eq!(start(""), (cwd.clone(), None));
+        assert_eq!(
+            start("nowhere/page.pdf"),
+            (cwd.clone(), Some("page.pdf".into()))
+        );
+    }
+
+    #[test]
+    fn a_relative_output_is_checked_against_the_current_directory() {
+        use egui_kittest::kittest::Queryable;
+        for (output, says) in [
+            ("src/widget", "src/widget is a directory."),
+            (
+                "src/widget/print_setup.rs",
+                "print_setup.rs already exists.",
+            ),
+        ] {
+            let mut h = dialog(Path::new(output));
+            press(&mut h, "Print");
+            h.get_by_label_contains(says);
+            assert!(h.state().1.is_none(), "{output}");
+        }
+    }
+
     fn shows(h: &egui_kittest::Harness<'static, Dialog>, label: &str) -> bool {
         use egui_kittest::kittest::Queryable;
-        h.query_by_label(label).is_some()
+        h.query_all_by_label(label).next().is_some()
+    }
+
+    /// `_q_collapseOrExpandDialog` (qprintdialog_unix.cpp): "Options >>" shows
+    /// qprintsettingsoutput.ui's "Copies" tab, and "Options <<" hides it.
+    #[test]
+    fn the_options_button_shows_and_hides_the_copies_tab() {
+        let mut h = dialog(&temp("options"));
+        assert!(!shows(&h, "Copies:") && !shows(&h, "Reverse"));
+        press(&mut h, "Options >>");
+        for label in [
+            "Copies",
+            "Print range",
+            "Print all",
+            "Pages from",
+            "Pages",
+            "Page Set:",
+            "Output Settings",
+            "Copies:",
+            "Collate",
+            "Reverse",
+        ] {
+            assert!(shows(&h, label), "{label}");
+        }
+        press(&mut h, "Options <<");
+        assert!(!shows(&h, "Reverse") && shows(&h, "Options >>"));
+        assert!(h.state().1.is_none(), "the print dialog stays");
+    }
+
+    /// qprintsettingsoutput.ui's "Options" tab; `selectPrinter` leaves a PDF
+    /// printer no side to bind.
+    #[test]
+    fn the_options_tab_offers_colour_but_no_second_side() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut h = dialog(&temp("tabs"));
+        press(&mut h, "Options >>");
+        assert!(!shows(&h, "Grayscale"));
+        h.get_by_role_and_label(Role::Tab, "Options").click();
+        h.run();
+        assert!(!shows(&h, "Copies:"));
+        for label in ["Double Sided Printing", "Color Mode", "Color", "Grayscale"] {
+            assert!(shows(&h, label), "{label}");
+        }
+        for (label, disabled) in [
+            ("Off", false),
+            ("Long side binding", true),
+            ("Short side binding", true),
+        ] {
+            let node = h.get_by_role_and_label(Role::RadioButton, label);
+            assert_eq!(node.accesskit_node().is_disabled(), disabled, "{label}");
+        }
+        h.get_by_role_and_label(Role::Tab, "Copies").click();
+        h.run();
+        assert!(shows(&h, "Copies:"));
+    }
+
+    /// qprintsettingsoutput.ui's connections, and `selectPrinter`: a PDF
+    /// printer takes no page list.
+    #[test]
+    fn the_page_numbers_are_enabled_by_pages_from_alone() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut h = dialog(&temp("range"));
+        press(&mut h, "Options >>");
+        let disabled = |h: &egui_kittest::Harness<'static, Dialog>, role, label| {
+            h.get_by_role_and_label(role, label)
+                .accesskit_node()
+                .is_disabled()
+        };
+        assert!(disabled(&h, Role::RadioButton, "Pages"));
+        assert!(disabled(&h, Role::SpinButton, "Pages from"));
+        assert!(disabled(&h, Role::SpinButton, "to"));
+        h.get_by_role_and_label(Role::RadioButton, "Pages from")
+            .click();
+        h.run();
+        assert!(!disabled(&h, Role::SpinButton, "Pages from"));
+        assert!(!disabled(&h, Role::SpinButton, "to"));
+        assert!(!disabled(&h, Role::SpinButton, "Copies:"));
+    }
+
+    #[test]
+    fn the_dialog_is_large_enough_for_its_widgets() {
+        for (shown, tab) in [
+            (false, OptionsTab::Copies),
+            (true, OptionsTab::Copies),
+            (true, OptionsTab::Options),
+        ] {
+            let mut setup = PrintSetup::new(a4(), None, None, PrintOptions::default());
+            setup.options.tab = tab;
+            setup.options.shown = shown;
+            setup.options.widened = shown;
+            let size = setup.size();
+            let used = std::rc::Rc::new(std::cell::Cell::new(egui::Vec2::ZERO));
+            let out = used.clone();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(vec2(900.0, 900.0))
+                .build_ui(move |ui| {
+                    crate::widget::palette::qwidget_defaults(ui);
+                    let inner = size - egui::Vec2::splat(16.0);
+                    let area = egui::Rect::from_min_size(ui.cursor().min, inner);
+                    let child = egui::UiBuilder::new().max_rect(area);
+                    ui.scope_builder(child, |ui| {
+                        setup.ui(ui);
+                        out.set(ui.min_rect().size() - inner);
+                    });
+                });
+            h.run();
+            let over = used.get();
+            assert!(over.x <= 0.5 && over.y <= 0.5, "{shown}: over by {over}");
+        }
     }
 
     /// qprintwidget.ui: the page settings are in the "Properties" button's
@@ -1201,5 +1647,61 @@ mod tests {
         let margins = h.get_by_label_contains("bottom margin").rect();
         assert!(preview.left() > orientation.right() && preview.left() > margins.right());
         assert!(preview.top() <= orientation.top() && preview.bottom() >= margins.bottom());
+    }
+
+    /// `updateWidget`: only a native printer takes several pages per sheet.
+    #[test]
+    fn a_pdf_printer_leaves_the_pages_per_sheet_disabled() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut h = dialog(&temp("sheet"));
+        press(&mut h, "Properties");
+        let margins = h.get_by_label_contains("bottom margin").rect();
+        assert!(h.get_by_label("Page Layout").rect().top() > margins.bottom());
+        for (label, value) in [
+            ("Pages per sheet:", "1 (1x1)"),
+            ("Page order:", "Left to Right, Top to Bottom"),
+        ] {
+            let combo = h.get_by_role_and_label(Role::ComboBox, label);
+            assert!(combo.accesskit_node().is_disabled(), "{label}");
+            assert_eq!(combo.accesskit_node().value().as_deref(), Some(value));
+        }
+    }
+
+    #[test]
+    fn the_properties_dialog_is_large_enough_for_its_widgets() {
+        let used = std::rc::Rc::new(std::cell::Cell::new(egui::Vec2::ZERO));
+        let out = used.clone();
+        let mut layout = a4();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(900.0, 900.0))
+            .build_ui(move |ui| {
+                crate::widget::palette::qwidget_defaults(ui);
+                let inner = PROPERTIES_SIZE - egui::Vec2::splat(16.0);
+                let area = egui::Rect::from_min_size(ui.cursor().min, inner);
+                let child = egui::UiBuilder::new().max_rect(area);
+                ui.scope_builder(child, |ui| {
+                    layout.ui(ui);
+                    // The button row under the page.
+                    ui.add_space(ui.spacing().item_spacing.y);
+                    let _ = push_button(ui, "OK", None, false, true);
+                    out.set(ui.min_rect().size() - inner);
+                });
+            });
+        h.run();
+        let over = used.get();
+        assert!(over.x <= 0.5 && over.y <= 0.5, "over by {over}");
+        // The top and bottom margins stand between the left and right ones.
+        use egui_kittest::kittest::Queryable;
+        let [top, left, right, bottom] =
+            ["top margin", "left margin", "right margin", "bottom margin"].map(|name| {
+                h.get_by_role_and_label(egui::accesskit::Role::SpinButton, name)
+                    .rect()
+            });
+        assert!(left.right() < top.left() && top.right() < right.left());
+        assert_eq!(left.top(), right.top());
+        assert!((top.center().x - bottom.center().x).abs() <= 1.0);
+        let between = (left.left() + right.right()) / 2.0;
+        assert!((top.center().x - between).abs() <= 30.0, "{top} {between}");
     }
 }
