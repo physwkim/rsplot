@@ -649,7 +649,7 @@ impl StatsWidget {
                                 self.sort_by_column(Some((n, ascending)));
                             }
                             if let Some(d) = self.header_tooltip(n) {
-                                response.on_hover_text(d);
+                                crate::widget::icons::qt_tool_tip(response, d);
                             }
                         }
                         ui.end_row();
@@ -1974,6 +1974,31 @@ mod table_tests {
         // No formatter: silx `StatsHandler.format` returns `str(val)`.
         assert_eq!(w.row_texts(0).last().unwrap(), "6.0");
         assert_eq!(w.row_texts(1).last().unwrap(), "None");
+    }
+
+    #[test]
+    fn an_empty_description_shows_no_header_tooltip() {
+        use egui_kittest::kittest::Queryable;
+        for (description, shown) in [("what", true), ("", false)] {
+            let mut widget = StatsWidget::new();
+            widget
+                .add_custom_stat(CustomStat::new("own", |_, _| None).with_description(description));
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(1600.0, 400.0))
+                .build_ui(move |ui| widget.ui(ui, &items(), &[], None));
+            h.get_by_label("Own").hover();
+            // Past egui's tooltip delay.
+            for _ in 0..8 {
+                h.step();
+            }
+            let tooltip = h.ctx.memory(|m| {
+                m.areas()
+                    .visible_layer_ids()
+                    .iter()
+                    .any(|layer| layer.order == egui::Order::Tooltip)
+            });
+            assert_eq!(tooltip, shown, "{description:?}");
+        }
     }
 
     #[test]
