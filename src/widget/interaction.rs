@@ -1958,13 +1958,14 @@ pub enum MouseButton {
 }
 
 impl MouseButton {
-    /// Map an egui [`egui::PointerButton`] to the silx button identity. egui's
-    /// extra buttons collapse to the nearest silx button (silx has only three).
-    pub fn from_egui(button: egui::PointerButton) -> Self {
+    /// Map an egui [`egui::PointerButton`] to the silx button identity, `None`
+    /// for the buttons silx ignores (`BackendOpenGL._MOUSE_BTNS`).
+    pub fn from_egui(button: egui::PointerButton) -> Option<Self> {
         match button {
-            egui::PointerButton::Primary => MouseButton::Left,
-            egui::PointerButton::Middle => MouseButton::Middle,
-            _ => MouseButton::Right,
+            egui::PointerButton::Primary => Some(MouseButton::Left),
+            egui::PointerButton::Secondary => Some(MouseButton::Right),
+            egui::PointerButton::Middle => Some(MouseButton::Middle),
+            egui::PointerButton::Extra1 | egui::PointerButton::Extra2 => None,
         }
     }
 }
@@ -3523,23 +3524,15 @@ mod tests {
 
     #[test]
     fn mouse_button_maps_from_egui() {
-        assert_eq!(
-            MouseButton::from_egui(egui::PointerButton::Primary),
-            MouseButton::Left
-        );
-        assert_eq!(
-            MouseButton::from_egui(egui::PointerButton::Middle),
-            MouseButton::Middle
-        );
-        assert_eq!(
-            MouseButton::from_egui(egui::PointerButton::Secondary),
-            MouseButton::Right
-        );
-        // egui's extra buttons collapse to Right (silx has only three buttons).
-        assert_eq!(
-            MouseButton::from_egui(egui::PointerButton::Extra1),
-            MouseButton::Right
-        );
+        for (egui, silx) in [
+            (egui::PointerButton::Primary, Some(MouseButton::Left)),
+            (egui::PointerButton::Middle, Some(MouseButton::Middle)),
+            (egui::PointerButton::Secondary, Some(MouseButton::Right)),
+            (egui::PointerButton::Extra1, None),
+            (egui::PointerButton::Extra2, None),
+        ] {
+            assert_eq!(MouseButton::from_egui(egui), silx);
+        }
     }
 
     #[test]

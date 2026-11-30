@@ -1415,7 +1415,9 @@ pub(crate) fn pointer_gesture(response: &egui::Response, area: Rect) -> GestureF
                 pressed: true,
                 ..
             } if on_plot(pos) => {
-                let button = MouseButton::from_egui(button);
+                let Some(button) = MouseButton::from_egui(button) else {
+                    continue;
+                };
                 mem.pressed.push(button);
                 mem.pointer = Some(pos);
                 mem.machine.press(pos, button);
@@ -1427,7 +1429,9 @@ pub(crate) fn pointer_gesture(response: &egui::Response, area: Rect) -> GestureF
                 pressed: false,
                 ..
             } => {
-                let button = MouseButton::from_egui(button);
+                let Some(button) = MouseButton::from_egui(button) else {
+                    continue;
+                };
                 if mem.pressed.contains(&button) {
                     frame.steps.push(PointerStep::Release(button, in_area(pos)));
                 }
@@ -4677,6 +4681,31 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, DrawEvent::Finished { .. }));
             assert!(finished, "{mode:?} release");
+        }
+    }
+
+    #[test]
+    fn back_and_forward_buttons_do_nothing_on_the_plot() {
+        // silx `_MOUSE_BTNS` holds left, right and middle only.
+        for button in [egui::PointerButton::Extra1, egui::PointerButton::Extra2] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            let before = plot.limits;
+            let mode = PlotInteractionMode::Pan;
+            let screen = egui::vec2(200.0, 200.0);
+            let (_, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+            let a = area.center();
+            let b = a + egui::vec2(25.0, 15.0);
+            let _ = run_mode_frame(&ctx, &mut plot, mode, press_button_at(screen, a, button));
+            let _ = run_mode_frame(&ctx, &mut plot, mode, move_to(screen, b));
+            let raw = release_button_at(screen, b, button);
+            let _ = run_mode_frame(&ctx, &mut plot, mode, raw);
+            assert_eq!(plot.limits, before, "{button:?} drag");
+            let _ = run_mode_frame(&ctx, &mut plot, mode, press_button_at(screen, a, button));
+            let raw = release_button_at(screen, a, button);
+            let (resp, _) = run_mode_frame(&ctx, &mut plot, mode, raw);
+            assert_eq!(resp.pointer_event, None, "{button:?} click");
         }
     }
 
