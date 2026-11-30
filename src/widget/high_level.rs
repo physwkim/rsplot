@@ -17230,7 +17230,7 @@ fn scalar_mask_from_level_buffer(width: u32, height: u32, levels: &[u8]) -> Scal
 
 /// Build the [`ImageSpec`] for an [`ImageView`]'s active image from its retained
 /// colormap and `alpha` (silx `ActiveImageAlphaSlider` propagation,
-/// ImageView.py:513-517). Split out from [`ImageView::upload_image`] so the
+/// AlphaSlider.py:149-193). Split out from [`ImageView::upload_image`] so the
 /// alpha→spec propagation is unit-testable without a GPU backend.
 #[allow(clippy::too_many_arguments)]
 fn image_view_image_spec<'a>(
@@ -17277,8 +17277,8 @@ pub struct ImageView {
     /// (silx `ImageView` `getColorBarWidget`, ImageView.py:501) reflects the
     /// current value limits.
     colormap: Colormap,
-    /// Active-image opacity slider (silx `ImageView` `ActiveImageAlphaSlider`,
-    /// ImageView.py:513-517). Its value propagates to the displayed image.
+    /// Active-image opacity slider (silx `ActiveImageAlphaSlider`,
+    /// AlphaSlider.py:158-193; silx `ImageView` itself has none). Its value propagates to the displayed image.
     alpha: crate::widget::alpha_slider::AlphaSlider,
     /// Data-to-screen interpolation of the active image (silx image
     /// `interpolation`, items/image.py: nearest / linear).
@@ -17814,7 +17814,7 @@ impl ImageView {
     }
 
     /// The current active-image opacity in `[0.0, 1.0]` (silx
-    /// `ActiveImageAlphaSlider`, ImageView.py:513-517).
+    /// `ActiveImageAlphaSlider`, AlphaSlider.py:158-193).
     pub fn alpha(&self) -> f32 {
         self.alpha.alpha()
     }
