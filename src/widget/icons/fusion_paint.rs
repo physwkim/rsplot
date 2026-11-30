@@ -1426,9 +1426,12 @@ pub(super) enum ControlState {
 /// A Fusion `QScrollBar` (`CC_ScrollBar`, `qfusionstyle.cpp:2112`):
 /// `option.length` pixels along the bar by [`SCROLL_BAR_EXTENT`] across, row
 /// major, with its width. A disabled slider is painted as a normal one.
+/// `backdrop` is its parent's colour under it: the bar fills no background
+/// of its own and its half covered outer row and column show it.
 pub(super) fn scroll_bar_pixels(
     palette: ScrollBarPalette,
     option: ScrollBarOption,
+    backdrop: [u8; 3],
 ) -> (usize, Vec<[u8; 3]>) {
     let ScrollBarOption {
         horizontal,
@@ -1467,7 +1470,7 @@ pub(super) fn scroll_bar_pixels(
             (across, along, thick, len)
         }
     };
-    let mut pixmap = Pixmap::filled(width, height, palette.window);
+    let mut pixmap = Pixmap::filled(width, height, backdrop);
     // The widget's whole rect, which runs on under the end buttons.
     fill_offset_rect(
         &mut pixmap,
@@ -1543,7 +1546,7 @@ pub(super) fn scroll_bar_pixels(
             }
         }
     }
-    (width, pixmap.over(palette.window))
+    (width, pixmap.over(backdrop))
 }
 
 // -------------------------------------------------------------- menu glyph
@@ -2435,6 +2438,7 @@ mod tests {
                         slider: (start, len, ControlState::Normal),
                         buttons: [ControlState::Normal; 2],
                     },
+                    palette.window,
                 );
                 let line: Vec<u8> = if horizontal {
                     px[..w].iter().map(|c| c[0]).collect()
@@ -2443,6 +2447,55 @@ mod tests {
                 };
                 assert_eq!(line, runs(expect), "window {window} {length} {horizontal}");
             }
+        }
+    }
+
+    /// silx's FitWidget parameter table's horizontal bar, 401 long (range 3,
+    /// page 4, value 0) over the 251 of its `QTabWidget` pane
+    /// (`tabFrameColor`, qfusionstyle_p_p.h:87), from the widget's grab under
+    /// Qt 6.12.
+    #[test]
+    fn scroll_bar_shows_its_parents_colour_on_its_outer_edge() {
+        let runs = |s: &str| -> Vec<u8> {
+            s.split(' ')
+                .flat_map(|run| {
+                    let (level, count) = run.split_once('x').unwrap_or((run, "1"));
+                    vec![level.parse().unwrap(); count.parse().unwrap()]
+                })
+                .collect()
+        };
+        let rows = [
+            "180 177x12 176 177 187x212 186 191x159 179 177x13",
+            "192 237 244x11 214 196 254x212 191 220x158 219 188 237 244x11 237",
+            "192 243 253x11 226 195 253x212 192 230x158 221 189 243 253x11 243",
+            "192 243 252x11 226 195 252x212 192 230x158 221 189 243 252x11 243",
+            "192 242 251x7 172 251x3 225 195 251x212 192 230x158 221 189 242 251x4 172 251x6 242",
+            "192 242 250x6 172 93 250x3 225 195 250x211 251 192 230x158 221 189 242 250x4 93 172 250x5 242",
+            "192 241 249x5 171 93x2 249x3 224 195 249x211 250 191 230x158 221 189 241 249x4 93x2 171 249x4 241",
+            "192 240 247x4 170 92x3 247x3 223 194 247x211 248 191 230x158 221 189 240 247x4 92x3 170 247x3 240",
+            "192 240 246x4 169 92x3 246x3 223 194 246x211 247 191 230x158 221 189 240 246x4 92x3 169 246x3 240",
+            "192 239 245x5 168 91x2 245x3 222 193 245x211 246 191 230x158 221 189 239 245x4 91x2 168 245x4 239",
+            "192 239 244x6 167 91 244x3 222 193 244x211 245 191 230x158 221 189 239 244x4 91 167 244x5 239",
+            "192 238 243x7 167 243x3 221 193 243x211 244 190 230x158 221 189 238 243x4 167 243x6 238",
+            "192 238 242x11 221 193 242x211 244 190 229x158 220 188 238 242x11 238",
+            "191 232 236x11 213 182 219x211 208 192 217x158 216 187 232 236x11 232",
+        ];
+        let palette = ScrollBarPalette {
+            window: [239; 3],
+            button: [239; 3],
+            base: [255; 3],
+            window_text: [0; 3],
+        };
+        let option = ScrollBarOption {
+            horizontal: true,
+            length: 401,
+            slider: (0, 213, ControlState::Normal),
+            buttons: [ControlState::Normal; 2],
+        };
+        let (w, px) = scroll_bar_pixels(palette, option, [251; 3]);
+        for (y, row) in rows.into_iter().enumerate() {
+            let got: Vec<u8> = px[y * w..(y + 1) * w].iter().map(|c| c[0]).collect();
+            assert_eq!(got, runs(row), "row {y}");
         }
     }
 
@@ -2457,6 +2510,7 @@ mod tests {
                 slider: (7, 28, slider),
                 buttons: [ControlState::Normal; 2],
             },
+            palette.window,
         )
     }
 

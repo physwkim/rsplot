@@ -1882,6 +1882,7 @@ fn scroll_bar(
             slider: (handle_at as i64, handle_len as i64, slider_state),
             buttons,
         },
+        window,
     );
     ui.painter()
         .add(fusion_paint::pixel_grid_shape(bar.min, width, &pixels));
