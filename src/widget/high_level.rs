@@ -20125,6 +20125,8 @@ impl ScatterView {
         }
         self.selection_draw
             .sync(&mut self.colormap_dialog, &mut self.inner);
+        // `show_mask_panel` draws the mask with this frame's response.
+        self.inner.polygon_draw = self.mask_open && self.mask.draws_polygon();
         let response = self.inner.show(ui);
         SelectionDraw::finish(&mut self.colormap_dialog, &mut self.inner, &response);
         if let Some(cursor) = cursor_from_pointer_event(response.pointer_event.as_ref()) {

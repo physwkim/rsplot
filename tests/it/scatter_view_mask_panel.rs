@@ -339,3 +339,72 @@ fn scatter_threshold_controls_are_fusion_widgets() {
         "{edit:?}"
     );
 }
+
+fn right_click(h: &mut Harness<'static>, at: egui::Pos2) {
+    h.hover_at(at);
+    h.step();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    h.step();
+}
+
+/// Opens the mask panel and arms the tool labelled `tool`.
+fn arm_tool(app: &Rc<RefCell<ScatterView>>, h: &mut Harness<'static>, tool: &str) {
+    app.borrow_mut().set_mask_tools_open(true);
+    for _ in 0..6 {
+        h.step();
+    }
+    h.get_by_label(tool).click();
+    h.run();
+}
+
+const POLYGON_TOOL: &str = "Polygon selection tool: (Un)Mask a polygonal region S\n\
+    Left-click to place new polygon corners\n\
+    Left-click on first corner to close the polygon";
+
+/// silx offers `ClosePolygonInteractionAction` while the scatter mask's polygon
+/// tool draws (`contextMenuEvent`, PlotWidget.py:686-692); it validates the
+/// polygon at its committed vertices (actions/control.py:653-680).
+#[test]
+fn the_scatter_mask_polygon_closes_from_the_context_menu() {
+    let (app, mut h) = harness();
+    arm_tool(&app, &mut h, POLYGON_TOOL);
+    let px = |x, y| app.borrow().data_to_pixel(x, y, YAxis::Left).unwrap();
+    for (x, y) in [(2.0, 3.0), (8.0, 3.0), (8.0, 8.0)] {
+        let at = px(x, y);
+        h.hover_at(at);
+        h.step();
+        h.drag_at(at);
+        h.step();
+        h.drop_at(at);
+        h.step();
+    }
+    assert_eq!(app.borrow().selection_mask(), [0, 0, 0], "still open");
+    right_click(&mut h, px(3.0, 7.0));
+    h.get_by_label("Close the polygon").click();
+    h.step();
+    h.step();
+    // Only (5, 5) lies inside the triangle.
+    assert_eq!(app.borrow().selection_mask(), [0, 1, 0]);
+}
+
+#[test]
+fn the_scatter_mask_rectangle_offers_no_close_the_polygon() {
+    let (app, mut h) = harness();
+    arm_tool(
+        &app,
+        &mut h,
+        "Rectangle selection tool: (Un)Mask a rectangular region R",
+    );
+    let at = app.borrow().data_to_pixel(3.0, 7.0, YAxis::Left).unwrap();
+    right_click(&mut h, at);
+    assert!(h.query_by_label("Reset Zoom").is_some(), "the menu is open");
+    assert!(h.query_by_label("Close the polygon").is_none());
+}

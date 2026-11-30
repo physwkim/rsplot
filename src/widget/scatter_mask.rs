@@ -22,7 +22,7 @@ use crate::widget::mask_tools::{
     pencil_steps, threshold_mode_row,
 };
 use crate::widget::plot_widget::{
-    PlotResponse, feed_draw_state, paint_draw_preview, preview_outline_shapes,
+    PlotResponse, feed_draw_state, paint_draw_preview, preview_outline_shapes, take_close_polygon,
 };
 
 /// The scatter data the mask panel works on (silx `_data_scatter`): point
@@ -734,6 +734,13 @@ impl ScatterMaskWidget {
             .map(|e| format!("Cannot save file {}\n{e}", path.display()));
     }
 
+    /// Whether [`Self::handle_draw`] draws a polygon over the points the mask
+    /// covers, so the plot's menu offers "Close the polygon"
+    /// ([`PlotView::with_polygon_draw`](crate::widget::plot_widget::PlotView::with_polygon_draw)).
+    pub fn draws_polygon(&self) -> bool {
+        self.tool == MaskTool::Polygon && !self.mask.is_empty()
+    }
+
     /// Drive the active tool from the plot pointer (silx `_plotDrawEvent`)
     /// and paint its preview.
     pub fn handle_draw(
@@ -757,8 +764,13 @@ impl ScatterMaskWidget {
                     self.shape_draw = Some(DrawState::new(mode));
                 }
                 let draw = self.shape_draw.as_mut().expect("armed above");
-                let events =
-                    feed_draw_state(draw, &plot_response.response, &plot_response.transform);
+                // The menu's "Close the polygon" (silx `ClosePolygonInteractionAction`
+                // -> `interaction()._validate()`, actions/control.py:653-680).
+                let events = if take_close_polygon(&plot_response.response) {
+                    draw.validate().into_iter().collect()
+                } else {
+                    feed_draw_state(draw, &plot_response.response, &plot_response.transform)
+                };
                 for event in &events {
                     let DrawEvent::Finished { params, .. } = event else {
                         continue;
