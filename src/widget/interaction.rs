@@ -1944,8 +1944,9 @@ pub enum RoiGrab {
 /// Iterates topmost-first (last drawn = highest z) over the ROIs `condition`
 /// accepts (silx `PlotWidget._pickTopMost`); for each ROI returns
 /// [`RoiGrab::Edge`] when [`ManagedRoi::edge_at`] picks an edge handle, else
-/// [`RoiGrab::Translate`] when the cursor's data position is inside the shape
-/// (ranges excepted: silx draws them as lines only).
+/// [`RoiGrab::Translate`] on its translate handle (silx `addTranslateHandle`)
+/// or when the cursor's data position is inside the shape (ranges excepted:
+/// silx draws them as lines only).
 /// Returns the `(index, grab)` of the first ROI that matches, or `None`. Pure,
 /// so the priority is unit-testable without a `Ui`.
 pub fn roi_grab_at(
@@ -1973,7 +1974,14 @@ pub fn roi_grab_at(
         if let Some(edge) = edge {
             return Some((i, RoiGrab::Edge(edge)));
         }
-        if !matches!(roi, Roi::HRange { .. } | Roi::VRange { .. }) && roi.contains(data) {
+        let on_translate_handle = transform.area.contains(cursor)
+            && roi.handles().iter().any(|h| {
+                h.kind == HandleKind::Translate
+                    && picks_point(cursor, transform.data_to_pixel(h.pos[0], h.pos[1]))
+            });
+        if on_translate_handle
+            || (!matches!(roi, Roi::HRange { .. } | Roi::VRange { .. }) && roi.contains(data))
+        {
             return Some((i, RoiGrab::Translate));
         }
     }
@@ -4254,6 +4262,25 @@ mod tests {
         );
         // Fully outside the shape -> None.
         assert_eq!(roi_grab_at(&rois, &t, pos2(95.0, 95.0), |_| true), None);
+    }
+
+    #[test]
+    fn roi_grab_at_takes_the_translate_handle_outside_the_shape() {
+        let t = pick_transform();
+        // The centre (5,5) of a ring is outside it; its "+" handle moves it.
+        for mode in [
+            RoiInteractionMode::ArcThreePoint,
+            RoiInteractionMode::ArcPolar,
+            RoiInteractionMode::ArcTranslation,
+        ] {
+            let rois = vec![managed_arc(mode)];
+            assert!(!rois[0].roi.contains((5.0, 5.0)));
+            assert_eq!(
+                roi_grab_at(&rois, &t, pos2(52.0, 50.0), |_| true),
+                Some((0, RoiGrab::Translate)),
+                "{mode:?}"
+            );
+        }
     }
 
     #[test]
