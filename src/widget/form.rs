@@ -2209,23 +2209,33 @@ pub(crate) fn tab_widget<R>(
     let order = (0..titles.len())
         .filter(|&i| i != current)
         .chain((!titles.is_empty()).then_some(current));
+    // At a whole pixel per point the corners are Qt's measured pixels;
+    // elsewhere egui's rounded rect stands in.
+    let exact = ui.ctx().pixels_per_point() == 1.0;
+    let round = if exact {
+        egui::CornerRadius::ZERO
+    } else {
+        egui::CornerRadius {
+            nw: 3,
+            ne: 3,
+            sw: 0,
+            se: 0,
+        }
+    };
     for i in order {
         let rect = rects[i];
         let overlap = if i == last { 0.0 } else { 1.0 };
         if i == current {
             painter.add(tab_fill(rect, bg));
-            let top_round = egui::CornerRadius {
-                nw: 3,
-                ne: 3,
-                sw: 0,
-                se: 0,
-            };
-            painter.rect_stroke(
-                Rect::from_min_max(rect.min, rect.max + egui::vec2(overlap, 0.0)),
-                top_round,
-                outline,
-                egui::StrokeKind::Inside,
-            );
+            let full = Rect::from_min_max(rect.min, rect.max + egui::vec2(overlap, 0.0));
+            painter.rect_stroke(full, round, outline, egui::StrokeKind::Inside);
+            if exact {
+                painter.add(tab_corners(
+                    bg,
+                    [full.left_top(), egui::pos2(full.right() - 1.0, full.top())],
+                    &SELECTED_CORNERS,
+                ));
+            }
         } else {
             let wide = rect.max.x + overlap;
             let (top, shown) = (rect.top() + 2.0, rect.bottom() - 2.0);
@@ -2248,12 +2258,6 @@ pub(crate) fn tab_widget<R>(
                 rect.left() - 1.0..=wide + 1.0,
                 rect.top() - 1.0..=shown,
             ));
-            let round = egui::CornerRadius {
-                nw: 3,
-                ne: 3,
-                sw: 0,
-                se: 0,
-            };
             let tall = |rect: Rect| Rect::from_min_max(rect.min, rect.max + egui::vec2(0.0, 8.0));
             let tab = Rect::from_x_y_ranges(rect.left()..=wide, top..=rect.bottom());
             cut.rect_stroke(
@@ -2269,6 +2273,13 @@ pub(crate) fn tab_widget<R>(
                 egui::Stroke::new(1.0, white),
                 egui::StrokeKind::Inside,
             );
+            if exact {
+                painter.add(tab_corners(
+                    bg,
+                    [tab.left_top(), egui::pos2(tab.right() - 1.0, top)],
+                    &OTHER_CORNERS,
+                ));
+            }
         }
     }
     // `SE_TabBarTabText` is the tab less 6 px above and below, and the text
@@ -2347,6 +2358,75 @@ pub(crate) fn tab_widget<R>(
     }
     ui.add_space(1.0);
     out
+}
+
+/// The pixels of a tab's rounded corner, measured in a Fusion `QTabWidget`
+/// grabbed offscreen at dpr 1: `drawRoundedRect(.., 2.0, 2.0)` antialiased
+/// (qfusionstyle.cpp:1650). Gray levels over the 239 window as `(column,
+/// row, level)`, counted in from the outer edge and down from the corner
+/// `[left, right]`; the right corner is not the left one mirrored.
+type Corner = &'static [(u8, u8, u8)];
+const SELECTED_CORNERS: [Corner; 2] = [
+    &[
+        (0, 0, 239),
+        (1, 0, 203),
+        (2, 0, 190),
+        (0, 1, 203),
+        (1, 1, 205),
+        (0, 2, 190),
+    ],
+    &[
+        (0, 0, 239),
+        (1, 0, 205),
+        (2, 0, 190),
+        (0, 1, 204),
+        (1, 1, 204),
+        (0, 2, 190),
+    ],
+];
+const OTHER_CORNERS: [Corner; 2] = [
+    &[
+        (0, 0, 239),
+        (1, 0, 210),
+        (2, 0, 200),
+        (0, 1, 210),
+        (1, 1, 206),
+        (2, 1, 233),
+        (0, 2, 200),
+        (1, 2, 233),
+    ],
+    &[
+        (0, 0, 239),
+        (1, 0, 212),
+        (2, 0, 200),
+        (0, 1, 211),
+        (1, 1, 206),
+        (2, 1, 233),
+        (3, 1, 234),
+        (0, 2, 200),
+        (1, 2, 233),
+        (2, 2, 234),
+    ],
+];
+
+/// `corners` painted at the two corner pixels `at`, the right one growing
+/// leftwards.
+fn tab_corners(bg: egui::Color32, at: [egui::Pos2; 2], corners: &[Corner; 2]) -> egui::Shape {
+    let mut list = Vec::new();
+    for (side, (origin, corner)) in at.iter().zip(corners).enumerate() {
+        for &(dx, dy, level) in *corner {
+            let dx = if side == 0 {
+                f32::from(dx)
+            } else {
+                -f32::from(dx)
+            };
+            list.push((
+                *origin + egui::vec2(dx, f32::from(dy)),
+                crate::widget::icons::scaled(bg, u32::from(level), 239),
+            ));
+        }
+    }
+    pixels(&list)
 }
 
 /// Single pixels at whole points, as meshes: egui feathers a 1 px rect away.
@@ -2505,6 +2585,84 @@ mod tests {
         }
         let got = px(sel.left() + 3.0, sel.top() + 3.0);
         assert!(got[0] > want[0], "the selected tab is lighter: {got:?}");
+    }
+
+    /// The 4 x 4 pixels of a tab's rounded corner in a Fusion `QTabWidget`
+    /// grabbed offscreen at dpr 1 (`drawRoundedRect(.., 2.0, 2.0)` antialiased,
+    /// qfusionstyle.cpp:1650), in gray over the 0xef window; 0 is not
+    /// checked. Rows run down from the tab's top (two rows lower for the
+    /// others), columns in from its outer edge.
+    #[test]
+    fn the_tab_corners_are_antialiased_as_qt_draws_them() {
+        const SELECTED_LEFT: [[u8; 4]; 4] = [
+            [0xef, 0xcb, 0xbe, 0xab],
+            [0xcb, 0xcd, 0, 0],
+            [0xbe, 0, 0, 0],
+            [0xab, 0, 0, 0],
+        ];
+        const SELECTED_RIGHT: [[u8; 4]; 4] = [
+            [0xef, 0xcd, 0xbe, 0xab],
+            [0xcc, 0xcc, 0, 0],
+            [0xbe, 0, 0, 0],
+            [0xab, 0, 0, 0],
+        ];
+        const OTHER_LEFT: [[u8; 4]; 4] = [
+            [0xef, 0xd2, 0xc8, 0xbc],
+            [0xd2, 0xce, 0xe9, 0],
+            [0xc8, 0xe9, 0, 0],
+            [0xbc, 0, 0, 0],
+        ];
+        const OTHER_RIGHT: [[u8; 4]; 4] = [
+            [0xef, 0xd4, 0xc8, 0xbc],
+            [0xd3, 0xce, 0xe9, 0xea],
+            [0xc8, 0xe9, 0xea, 0],
+            [0xbc, 0, 0, 0],
+        ];
+        let check = |current: usize, tab: usize, left: bool| {
+            let (mut h, rects) = tabs_harness(current);
+            let img = h.render().expect("headless wgpu render");
+            let rect = rects.borrow()[tab];
+            let selected = tab == current;
+            let (grid, down) = match (selected, left) {
+                (true, true) => (SELECTED_LEFT, 0.0),
+                (true, false) => (SELECTED_RIGHT, 0.0),
+                (false, true) => (OTHER_LEFT, 2.0),
+                (false, false) => (OTHER_RIGHT, 2.0),
+            };
+            // A tab but the last reaches one column into the next.
+            let edge = if left {
+                rect.left()
+            } else if tab == 1 {
+                rect.right() - 1.0
+            } else {
+                rect.right()
+            };
+            for (dy, row) in grid.iter().enumerate() {
+                for (dx, want) in row.iter().enumerate() {
+                    if *want == 0 {
+                        continue;
+                    }
+                    let x = if left {
+                        edge + dx as f32
+                    } else {
+                        edge - dx as f32
+                    };
+                    let got = img
+                        .get_pixel(x as u32, (rect.top() + down) as u32 + dy as u32)
+                        .0[0];
+                    assert_eq!(
+                        got, *want,
+                        "tab {tab} of {current} selected, left {left}: ({dx}, {dy})"
+                    );
+                }
+            }
+        };
+        check(0, 0, true);
+        check(0, 0, false);
+        check(1, 1, true);
+        check(1, 1, false);
+        check(0, 1, false);
+        check(1, 0, true);
     }
 
     /// The three 1 px highlights `CE_TabBarTabShape` fills at the selected
