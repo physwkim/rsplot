@@ -746,11 +746,11 @@ fn matrix_rows_read_as_semicolon_separated_g_text() {
     h.run();
     h.get_by_label("1; 0.5; 0");
     h.get_by_label("0; 0; 1e-05");
-    // Translation's and Scale's editors, then the opened row's.
-    assert_eq!(h.get_all_by_label("x:").count(), 2);
+    // Editors open on demand: none until the row's cell is pressed.
+    assert_eq!(h.query_all_by_label("x:").count(), 0);
     h.get_by_label("0; 1; 0").click();
     h.run();
-    assert_eq!(h.get_all_by_label("x:").count(), 3);
+    assert_eq!(h.get_all_by_label("x:").count(), 1);
 }
 
 /// silx `ParamTreeView` `IntSliderEditor`: tracking is off, so the Opacity

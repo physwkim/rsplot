@@ -26,7 +26,9 @@ use crate::render::scene3d_items::{
 };
 use crate::render::scene3d_tree::{ItemId, SceneTree};
 use crate::widget::colormap_dialog::{ColormapDialog, ColormapSource};
-use crate::widget::form::{Field, LineEditSpec, float_edit, float_edit_text};
+use crate::widget::form::{
+    Field, LineEditSpec, float_edit, float_edit_text, float_field_value, reset_field,
+};
 use crate::widget::scene_widget::{FogMode, LightMode, SceneWidget};
 
 /// An open [`colour_dialog_button`] dialog, kept in the context's data.
@@ -337,7 +339,9 @@ fn node_ui(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     state
         .show_header(ui, |ui| {
             ui.checkbox(&mut visible, "");
-            clicked = ui.selectable_label(selected, label).clicked();
+            let response = ui.selectable_label(selected, label);
+            press_makes_current(ui, &response, ui.id().with(("node", id)));
+            clicked = response.clicked();
         })
         .body(|ui| {
             if tree.is_data_item(id) {
@@ -424,13 +428,9 @@ fn transform_ui(ui: &mut Ui, t: &mut Item3DTransform) {
     let mut ax = [axis.x, axis.y, axis.z];
     let mut axis_changed = false;
     ui.collapsing("Rotation", |ui| {
-        let angle_id = ui.id().with("Angle");
-        ui.horizontal(|ui| {
-            ui.label("Angle");
-            if let Some(v) = float_editor(ui, angle_id, f64::from(a)) {
-                a = v as f32;
-            }
-        });
+        if let Some(v) = float_row(ui, "Angle", f64::from(a)) {
+            a = v as f32;
+        }
         axis_changed = vec3_row(ui, "Axis", &mut ax);
         ui.collapsing("Center", |ui| {
             for (axis, c) in ["X axis", "Y axis", "Z axis"].iter().zip(next.iter_mut()) {
@@ -463,57 +463,166 @@ fn transform_ui(ui: &mut Ui, t: &mut Item3DTransform) {
     }
 }
 
-/// silx `MatrixProxyRow`: the row reads `x; y; z` (`%g`); a click opens the
-/// `Vector3DEditor` (`x:`/`y:`/`z:`), closed by a second click on its label.
+/// silx `MatrixProxyRow`: a nameless row reading `x; y; z` (`%g`) whose
+/// cell opens a `Vector3DEditor`.
 fn matrix_row(ui: &mut Ui, index: usize, row: &mut [f32; 3]) {
-    let key = ui.id().with(("matrix_row", index));
-    let editing = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    let id = ui.id().with(("matrix_row", index));
     let text = format!(
         "{}; {}; {}",
         fmt_g(row[0], false),
         fmt_g(row[1], false),
         fmt_g(row[2], false)
     );
-    ui.horizontal(|ui| {
-        if ui.selectable_label(editing, text).clicked() {
-            ui.data_mut(|d| d.insert_temp(key, !editing));
-        }
-        if editing {
-            vector_editor(ui, key, row);
-        }
-    });
+    ui.horizontal(|ui| vector_cell(ui, id, &text, row));
 }
 
-/// silx `FloatEditor` (ParamTreeView.py:48-63): the delegate's `FloatEdit`,
-/// left-aligned, opening on `setValue(value)`. Returns the value Enter or
-/// losing focus committed.
-fn float_editor(ui: &mut Ui, id: egui::Id, value: f64) -> Option<f64> {
-    let spec = LineEditSpec {
+/// The key of the tree's current cell, `QAbstractItemView::currentIndex`.
+/// There is one per context, which two panels in one context share.
+fn current_cell_key() -> egui::Id {
+    egui::Id::new("scene_param_tree::current_cell")
+}
+
+fn is_current(ctx: &egui::Context, id: egui::Id) -> bool {
+    ctx.data(|d| d.get_temp::<egui::Id>(current_cell_key())) == Some(id)
+}
+
+/// A press on `response` makes the cell `id` current, as
+/// `QAbstractItemView::mousePressEvent` does an enabled index
+/// (qabstractitemview.cpp:1871-1877). Returns whether it became current.
+fn press_makes_current(ui: &Ui, response: &egui::Response, id: egui::Id) -> bool {
+    let pressed = response.hovered() && ui.input(|i| i.pointer.primary_pressed());
+    if pressed && !is_current(ui.ctx(), id) {
+        ui.data_mut(|d| d.insert_temp(current_cell_key(), id));
+        return true;
+    }
+    false
+}
+
+/// The cell `id` showing `text`. Returns whether silx's edit triggers,
+/// `CurrentChanged | DoubleClicked` (ParamTreeView.py:425-427), open its
+/// editor: a press made it current, or it was double-clicked while current.
+fn cell(ui: &mut Ui, id: egui::Id, text: &str) -> bool {
+    let response = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
+    press_makes_current(ui, &response, id) || response.double_clicked()
+}
+
+/// silx `FloatEditor` (ParamTreeView.py:48-63): `FloatEdit`, left-aligned.
+fn editor_spec(ui: &Ui) -> LineEditSpec {
+    LineEditSpec {
         align: egui::Align::LEFT,
         ..LineEditSpec::FLOAT_EDIT
     }
-    .at_size_hint(ui);
+    .at_size_hint(ui)
+}
+
+/// An open [`float_cell`] editor.
+#[derive(Clone, Copy)]
+struct OpenFloat;
+
+/// The cell `id` over `value`: it reads as `FloatEdit.setValue` writes
+/// `value` until [`cell`] opens a `FloatEditor` on it, which takes focus
+/// (`openEditor`) and closes as it loses it, committing on Enter or on
+/// losing focus and not on Escape (see [`Field::ItemEditor`]). Returns the
+/// value it committed.
+fn float_cell(ui: &mut Ui, id: egui::Id, value: f64) -> Option<f64> {
+    let editor = id.with("editor");
     let editor_data = float_edit_text(value);
+    if ui.data(|d| d.get_temp::<OpenFloat>(id)).is_none() {
+        if cell(ui, id, &editor_data) {
+            ui.data_mut(|d| d.insert_temp(id, OpenFloat));
+            ui.memory_mut(|m| m.request_focus(editor));
+            ui.ctx().request_discard("the cell opens its editor");
+        }
+        return None;
+    }
     let field = Field::ItemEditor {
         editor_data: &editor_data,
     };
-    float_edit(ui, id, value, spec, field).1
-}
-
-/// silx `Vector3DEditor` / `Vector4DEditor` (ParamTreeView.py:69-180): a
-/// [`float_editor`] after each `x:`, `y:`, `z:` (and `w:`) label. Returns
-/// whether a component committed.
-fn vector_editor<const N: usize>(ui: &mut Ui, id: egui::Id, v: &mut [f32; N]) -> bool {
-    let mut committed = false;
-    let names = ["x:", "y:", "z:", "w:"];
-    for (i, (name, c)) in names.into_iter().zip(v.iter_mut()).enumerate() {
-        ui.label(name);
-        if let Some(x) = float_editor(ui, id.with(i), f64::from(*c)) {
-            *c = x as f32;
-            committed = true;
-        }
+    let (response, committed) = float_edit(ui, editor, value, editor_spec(ui), field);
+    if committed.is_some() || !response.has_focus() {
+        ui.data_mut(|d| d.remove::<OpenFloat>(id));
     }
     committed
+}
+
+/// A row `name` whose value is a [`float_cell`].
+fn float_row(ui: &mut Ui, name: &str, value: f64) -> Option<f64> {
+    let id = ui.id().with(name);
+    ui.horizontal(|ui| {
+        cell(ui, id.with("name"), name);
+        float_cell(ui, id, value)
+    })
+    .inner
+}
+
+/// An open [`vector_cell`] editor: whether it holds focus itself, as
+/// `openEditor`'s `setFocus` leaves it, rather than one of its fields.
+#[derive(Clone, Copy)]
+struct OpenVector {
+    holds_focus: bool,
+}
+
+/// The cell `id` over `v`, reading `text` until [`cell`] opens a silx
+/// `Vector3DEditor` / `Vector4DEditor` (ParamTreeView.py:69-180) on it: a
+/// `FloatEdit` after each `x:`, `y:`, `z:` (and `w:`) label. The delegate
+/// filters the editor's own events only (qabstractitemdelegate.cpp:455-
+/// 530): Enter or Escape reaching it from a field closes it with or without
+/// a commit, and focus leaving a field leaves it open; focus leaving the
+/// editor itself, or the current cell moving
+/// (`QAbstractItemView::currentChanged`), commits and closes it. A commit
+/// reads every field's text (`getValue`) into `v` whole. Returns whether it
+/// changed `v`.
+fn vector_cell<const N: usize>(ui: &mut Ui, id: egui::Id, text: &str, v: &mut [f32; N]) -> bool {
+    let fields: [egui::Id; N] = std::array::from_fn(|i| id.with(i));
+    let Some(OpenVector { mut holds_focus }) = ui.data(|d| d.get_temp(id)) else {
+        if cell(ui, id, text) {
+            if let Some(focused) = ui.memory(|m| m.focused()) {
+                ui.memory_mut(|m| m.surrender_focus(focused));
+            }
+            ui.data_mut(|d| d.insert_temp(id, OpenVector { holds_focus: true }));
+            ui.ctx().request_discard("the cell opens its editor");
+        }
+        return false;
+    };
+    let field_had_focus = ui.memory(|m| fields.iter().any(|f| m.had_focus_last_frame(*f)));
+    let keys_reach = holds_focus || field_had_focus;
+    let spec = editor_spec(ui);
+    let editor = ui.scope(|ui| {
+        let names = ["x:", "y:", "z:", "w:"];
+        for ((name, field), c) in names.into_iter().zip(fields).zip(v.iter()) {
+            ui.label(name);
+            float_edit(ui, field, f64::from(*c), spec, Field::LineEdit);
+        }
+    });
+    let focused = ui.memory(|m| m.focused());
+    let in_field = focused.is_some_and(|f| fields.contains(&f));
+    let pressed_outside = ui.input(|i| {
+        i.pointer.primary_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|p| !editor.response.rect.contains(p))
+    });
+    let enter = keys_reach && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let escape = keys_reach && ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let focus_left = holds_focus && !in_field && (focused.is_some() || pressed_outside);
+    if !(enter || escape || focus_left || !is_current(ui.ctx(), id)) {
+        holds_focus &= !in_field;
+        ui.data_mut(|d| d.insert_temp(id, OpenVector { holds_focus }));
+        return false;
+    }
+    let ctx = ui.ctx().clone();
+    let read: [f32; N] =
+        std::array::from_fn(|i| float_field_value(&ctx, fields[i], f64::from(v[i])) as f32);
+    ui.data_mut(|d| d.remove::<OpenVector>(id));
+    for field in fields {
+        reset_field(&ctx, field);
+        ui.memory_mut(|m| m.surrender_focus(field));
+    }
+    let changed = !escape && read != *v;
+    if changed {
+        *v = read;
+    }
+    changed
 }
 
 /// silx `DataItem3DTransformRow._setScale`: a scale with a zero component is
@@ -526,11 +635,19 @@ fn apply_scale(t: &mut Item3DTransform, s: [f32; 3]) -> bool {
     true
 }
 
+/// A row `name` whose value is a [`vector_cell`] reading as the delegate
+/// paints a `QVector3D` (ParamTreeView.py:265-271).
 fn vec3_row(ui: &mut Ui, name: &str, v: &mut [f32; 3]) -> bool {
     let id = ui.id().with(name);
+    let text = format!(
+        "(x: {}; y: {}; z: {})",
+        fmt_g(v[0], false),
+        fmt_g(v[1], false),
+        fmt_g(v[2], false)
+    );
     ui.horizontal(|ui| {
-        ui.label(name);
-        vector_editor(ui, id, v)
+        cell(ui, id.with("name"), name);
+        vector_cell(ui, id, &text, v)
     })
     .inner
 }
@@ -796,10 +913,9 @@ fn plane_rows(
         });
     let id = ui.id().with("Equation");
     ui.horizontal(|ui| {
-        ui.label("Equation");
-        vector_editor(ui, id, &mut equation);
+        cell(ui, id.with("name"), "Equation");
+        vector_cell(ui, id, &equation_text(&parameters), &mut equation);
     });
-    ui.label(equation_text(&parameters));
     (chosen, named, equation, parameters)
 }
 
@@ -1163,15 +1279,11 @@ fn colormap_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
             let _ = cm.set_normalization(chosen);
         }
 
-        let gamma_id = ui.id().with("Gamma");
         ui.fusion_enabled_ui(cm.normalization == Normalization::Gamma, |ui| {
             let mut gamma = cm.gamma;
-            ui.horizontal(|ui| {
-                ui.label("Gamma");
-                if let Some(v) = float_editor(ui, gamma_id, f64::from(gamma)) {
-                    gamma = v as f32;
-                }
-            });
+            if let Some(v) = float_row(ui, "Gamma", f64::from(gamma)) {
+                gamma = v as f32;
+            }
             if gamma != cm.gamma {
                 let _ = cm.set_gamma(gamma);
             }
@@ -1202,7 +1314,7 @@ fn colormap_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
                     "Colormap {} bound:\nCheck to set bound manually, uncheck for autoscale",
                     name.to_lowercase()
                 ));
-                let bound = ui.fusion_enabled_ui(*set, |ui| float_editor(ui, id, *value));
+                let bound = ui.fusion_enabled_ui(*set, |ui| float_cell(ui, id, *value));
                 if let Some(v) = bound.inner {
                     *value = v;
                 }
@@ -1471,33 +1583,108 @@ mod tests {
         h.run();
     }
 
-    /// silx `Vector3DEditor`: Translation and Scale read `x:`/`y:`/`z:` in
-    /// `FloatEdit`s showing `%g`, a commit writes the component, and the
-    /// zero scale `_setScale` ignores leaves the field on the model's value.
-    #[test]
-    fn transform_vectors_edit_in_float_edits() {
-        use crate::widget::form::line_edit_keys::{shown, type_into};
-        let mut h = Harness::new_ui_state(transform_ui, Item3DTransform::default());
-        h.run();
-        assert_eq!(h.get_all_by_label("x:").count(), 2, "Translation, Scale");
-        let texts: Vec<_> = (0..6).map(|i| shown(&h, i)).collect();
-        assert_eq!(texts, ["0", "0", "0", "1", "1", "1"]);
-        type_into(&mut h, 1, "2.5");
-        enter(&mut h);
-        assert_eq!(h.state().translation(), Vec3::new(0.0, 2.5, 0.0));
-        type_into(&mut h, 3, "0");
-        enter(&mut h);
-        assert_eq!(h.state().scale(), Vec3::new(1.0, 1.0, 1.0));
-        assert_eq!(shown(&h, 3), "1");
-        type_into(&mut h, 2, "7");
-        h.key_press(egui::Key::Escape);
-        h.run();
-        assert_eq!(h.state().translation(), Vec3::new(0.0, 2.5, 0.0));
-        assert_eq!(shown(&h, 2), "0");
+    /// A harness of 50 ms steps: kittest gives each queued pointer event a
+    /// step of its own, and two clicks fall within egui's 0.3 s double-click
+    /// delay only at this pace.
+    fn quick<'a, S>(app: impl FnMut(&mut Ui, &mut S) + 'a, state: S) -> Harness<'a, S> {
+        Harness::builder()
+            .with_step_dt(0.05)
+            .build_ui_state(app, state)
     }
 
-    /// silx `FloatEditor` for the Angle and `Vector3DEditor` for the Axis and
-    /// the opened matrix row.
+    /// Waits a second, so the next click is not counted with the last one,
+    /// then double-clicks the node labelled `label`.
+    fn double_click<S>(h: &mut Harness<'_, S>, label: &str) {
+        h.run_steps(20);
+        let node = h.get_by_label(label);
+        node.click();
+        node.click();
+        h.run();
+    }
+
+    fn inputs<S>(h: &Harness<'_, S>) -> usize {
+        use egui::accesskit::Role;
+        h.query_all_by_role(Role::TextInput).count()
+    }
+
+    /// silx `ParamTreeView` opens no `Vector3DEditor` until a press makes
+    /// its cell current (`CurrentChanged`, ParamTreeView.py:425-427). The
+    /// fields commit nothing on their own: Enter reaching the editor writes
+    /// the vector whole and closes it, Escape closes it without a commit,
+    /// and the zero scale `_setScale` ignores leaves the model as it was.
+    #[test]
+    fn a_vector_cell_opens_on_a_press_and_commits_whole_on_enter() {
+        use crate::widget::form::line_edit_keys::{shown, type_into};
+        let mut h = quick(transform_ui, Item3DTransform::default());
+        h.run();
+        assert_eq!(inputs(&h), 0, "editors open on demand");
+        h.get_by_label("(x: 0; y: 0; z: 0)").click();
+        h.run();
+        assert_eq!(h.get_all_by_label("x:").count(), 1);
+        let texts: Vec<_> = (0..3).map(|i| shown(&h, i)).collect();
+        assert_eq!(texts, ["0", "0", "0"]);
+        type_into(&mut h, 0, "2");
+        type_into(&mut h, 1, "3");
+        assert_eq!(h.state().translation(), Vec3::new(0.0, 0.0, 0.0));
+        enter(&mut h);
+        assert_eq!(h.state().translation(), Vec3::new(2.0, 3.0, 0.0));
+        assert_eq!(inputs(&h), 0, "Enter closes the editor");
+        h.get_by_label("(x: 2; y: 3; z: 0)");
+
+        h.get_by_label("(x: 1; y: 1; z: 1)").click();
+        h.run();
+        type_into(&mut h, 0, "4");
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert_eq!(inputs(&h), 0, "Escape closes the editor");
+        assert_eq!(h.state().scale(), Vec3::new(1.0, 1.0, 1.0));
+        // Scale is still current: a double-click reopens it.
+        double_click(&mut h, "(x: 1; y: 1; z: 1)");
+        type_into(&mut h, 1, "0");
+        enter(&mut h);
+        assert_eq!(h.state().scale(), Vec3::new(1.0, 1.0, 1.0));
+    }
+
+    /// `QAbstractItemView::currentChanged` commits and closes the open
+    /// editor, reading every field: a press on another cell writes the text
+    /// typed in a field that saw no Enter.
+    #[test]
+    fn a_press_on_another_cell_commits_the_open_vector() {
+        use crate::widget::form::line_edit_keys::type_into;
+        let mut h = Harness::new_ui_state(transform_ui, Item3DTransform::default());
+        h.run();
+        h.get_by_label("(x: 0; y: 0; z: 0)").click();
+        h.run();
+        type_into(&mut h, 2, "5");
+        h.get_by_label("Scale").click();
+        h.run();
+        assert_eq!(h.state().translation(), Vec3::new(0.0, 0.0, 5.0));
+        assert_eq!(inputs(&h), 0);
+    }
+
+    /// `CurrentChanged | DoubleClicked`: once Enter closed the current
+    /// cell's editor, a click leaves it closed and a double-click reopens it.
+    #[test]
+    fn a_current_cell_reopens_on_a_double_click_only() {
+        let mut h = quick(transform_ui, Item3DTransform::default());
+        h.run();
+        let cell = "(x: 0; y: 0; z: 0)";
+        h.get_by_label(cell).click();
+        h.run();
+        assert_eq!(inputs(&h), 3);
+        enter(&mut h);
+        assert_eq!(inputs(&h), 0);
+        h.run_steps(20);
+        h.get_by_label(cell).click();
+        h.run();
+        assert_eq!(inputs(&h), 0, "a click on the current cell opens nothing");
+        double_click(&mut h, cell);
+        assert_eq!(inputs(&h), 3);
+    }
+
+    /// silx `FloatEditor` opens focused on the Angle cell and commits on
+    /// Enter; the Axis and an opened matrix row commit through
+    /// `Vector3DEditor`.
     #[test]
     fn rotation_and_matrix_edit_in_float_edits() {
         use crate::widget::form::line_edit_keys::{shown, type_into};
@@ -1505,12 +1692,21 @@ mod tests {
         h.run();
         h.get_by_label("Rotation").click();
         h.run();
-        // Translation x/y/z, then Angle and Axis x/y/z.
-        assert_eq!(shown(&h, 3), "0");
-        type_into(&mut h, 3, "30");
+        h.get_by_label("0").click();
+        h.run();
+        assert_eq!(inputs(&h), 1);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run();
+        h.get_by_role(egui::accesskit::Role::TextInput)
+            .type_text("30");
+        h.run();
         enter(&mut h);
         assert_eq!(h.state().rotation().0, 30.0);
-        type_into(&mut h, 5, "1");
+        assert_eq!(inputs(&h), 0);
+        h.get_by_label("30");
+        h.get_by_label("(x: 0; y: 0; z: 1)").click();
+        h.run();
+        type_into(&mut h, 1, "1");
         enter(&mut h);
         let (angle, axis) = h.state().rotation();
         assert_eq!(angle, 30.0);
@@ -1525,9 +1721,8 @@ mod tests {
         h.run();
         h.get_by_label("0; 1; 0").click();
         h.run();
-        // Translation, Scale, then the matrix row's x/y/z.
-        assert_eq!(shown(&h, 7), "1");
-        type_into(&mut h, 8, "0.5");
+        assert_eq!(shown(&h, 1), "1");
+        type_into(&mut h, 2, "0.5");
         enter(&mut h);
         assert_eq!(h.state().matrix()[1], [0.0, 1.0, 0.5]);
     }
@@ -1558,7 +1753,8 @@ mod tests {
         assert_eq!(*h.state(), RotationCenter::Upper);
     }
 
-    /// silx `PlaneEquationRow`: the equation's `Vector4DEditor` has a `w:`.
+    /// silx `PlaneEquationRow`: the cell reads the equation and opens a
+    /// `Vector4DEditor`, which has a `w:`.
     #[test]
     fn the_plane_equation_edits_in_float_edits() {
         use crate::widget::form::line_edit_keys::{shown, type_into};
@@ -1570,15 +1766,19 @@ mod tests {
             [0.0, 0.0, 1.0, 0.0],
         );
         h.run();
+        assert_eq!(inputs(&h), 0);
+        h.get_by_label("0x +0y +1z +0 = 0").click();
+        h.run();
         h.get_by_label("w:");
         assert_eq!(shown(&h, 2), "1");
         type_into(&mut h, 3, "-0.5");
         enter(&mut h);
         assert_eq!(*h.state(), [0.0, 0.0, 1.0, -0.5]);
+        h.get_by_label("0x +0y +1z -0.5 = 0");
     }
 
-    /// silx `_ColormapGammaRow` and `_ColormapBoundRow` edit in `FloatEditor`s;
-    /// a bound's field takes input only once its box is checked.
+    /// silx `_ColormapGammaRow` and `_ColormapBoundRow` open `FloatEditor`s;
+    /// an autoscaled bound's cell is disabled (`NoItemFlags`) and opens none.
     #[test]
     fn colormap_gamma_and_bounds_edit_in_float_edits() {
         use crate::widget::form::line_edit_keys::type_into;
@@ -1598,16 +1798,21 @@ mod tests {
         h.get_by_label("Colormap").click();
         h.run();
         let cm = |h: &Harness<'_, SceneTree>| colormap_of(h.state(), id).unwrap();
-        // Gamma, Min., Max.
-        type_into(&mut h, 0, "2");
+        assert_eq!(inputs(&h), 0);
+        h.get_by_label("2").click();
+        h.run();
+        type_into(&mut h, 0, "3");
         enter(&mut h);
-        assert_eq!(cm(&h).gamma, 2.0);
-        type_into(&mut h, 1, "-3");
-        enter(&mut h);
-        assert!(cm(&h).vmin_auto, "an autoscaled bound's field is disabled");
+        assert_eq!(cm(&h).gamma, 3.0);
+        let min = float_edit_text(f64::from(cm(&h).vmin));
+        h.get_all_by_label(&min).next().unwrap().click();
+        h.run();
+        assert_eq!(inputs(&h), 0, "an autoscaled bound opens no editor");
         h.get_by_label("Min.").click();
         h.run();
-        type_into(&mut h, 1, "-3");
+        h.get_all_by_label(&min).next().unwrap().click();
+        h.run();
+        type_into(&mut h, 0, "-3");
         enter(&mut h);
         assert!(!cm(&h).vmin_auto);
         assert_eq!(cm(&h).vmin, -3.0);
