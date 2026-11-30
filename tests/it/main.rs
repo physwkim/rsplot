@@ -92,6 +92,7 @@ mod image_nan_color_render;
 mod image_stack_lazy;
 mod image_stack_slider_panel;
 mod image_target_encoding_render;
+mod image_texel_tie_render;
 mod image_view_profile_window_behavior;
 mod invisible_bounds_items;
 mod item_changed_types;
