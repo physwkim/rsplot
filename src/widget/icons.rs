@@ -1399,7 +1399,7 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
             vec2(BOX, BOX),
         );
         let sunken = response.is_pointer_button_down_on() && response.contains_pointer();
-        crate::widget::form::fusion_check_indicator(ui, indicator, *value, sunken);
+        crate::widget::form::fusion_check_indicator(ui, indicator, *value, sunken, false);
         let painter = ui.painter();
         let text_top = rect.min.y
             + ((height - font_height) / 2.0).round()

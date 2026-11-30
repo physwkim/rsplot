@@ -633,7 +633,7 @@ fn table_checkbox(ui: &mut egui::Ui, value: &mut bool, indicator: egui::Rect) ->
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *value, "")
     });
-    form::fusion_check_indicator(ui, indicator, *value, false);
+    form::fusion_check_indicator(ui, indicator, *value, false, false);
     response
 }
 

@@ -1436,6 +1436,65 @@ fn set_line_text(
     ctx.request_discard("the spin box sets its text");
 }
 
+/// `Qt::WA_KeyboardFocusChange` of each window (viewport): whether its last
+/// focus change came from the keyboard. Tab and Backtab set it and every other
+/// focus change clears it (qapplication.cpp:1527-1533).
+// egui has no shortcut that focuses a widget (`ShortcutFocusReason`).
+#[derive(Default)]
+struct KeyboardFocusChange {
+    windows: std::collections::HashMap<egui::ViewportId, WindowFocus>,
+}
+
+#[derive(Default)]
+struct WindowFocus {
+    focused: Option<egui::Id>,
+    tab_pass: Option<u64>,
+    from_keyboard: bool,
+}
+
+impl KeyboardFocusChange {
+    /// Bring the current window up to date and return its flag. Safe to call any
+    /// number of times in a pass.
+    fn observe(&mut self, ctx: &egui::Context) -> bool {
+        let pass = ctx.cumulative_pass_nr();
+        let tab = ctx.input(|i| i.key_pressed(egui::Key::Tab));
+        let focused = ctx.memory(|m| m.focused());
+        let window = self.windows.entry(ctx.viewport_id()).or_default();
+        if tab {
+            window.tab_pass = Some(pass);
+        }
+        // egui hands Shift+Tab's focus over one pass after the key.
+        let tabbed = window.tab_pass.is_some_and(|at| pass <= at + 1);
+        if focused.is_some() {
+            if tabbed {
+                window.from_keyboard = true;
+            } else if focused != window.focused {
+                window.from_keyboard = false;
+            }
+        }
+        window.focused = focused;
+        window.from_keyboard
+    }
+}
+
+impl egui::Plugin for KeyboardFocusChange {
+    fn debug_name(&self) -> &'static str {
+        "fusion keyboard focus"
+    }
+
+    fn on_end_pass(&mut self, ui: &mut Ui) {
+        self.observe(ui.ctx());
+    }
+}
+
+/// Whether Fusion outlines `response`: `State_HasFocus` with
+/// `State_KeyboardFocusChange` (qfusionstyle.cpp:2349-2350).
+pub(crate) fn keyboard_focus(ui: &Ui, response: &egui::Response) -> bool {
+    let windows = ui.ctx().plugin_or_default::<KeyboardFocusChange>();
+    let from_keyboard = windows.lock().observe(ui.ctx());
+    from_keyboard && response.has_focus()
+}
+
 /// Whether the focus `response` gained came by Tab or Backtab
 /// (`Qt::TabFocusReason`, `Qt::BacktabFocusReason`): egui moves it on the
 /// pass of a Tab, and on the next for a Backtab (memory/mod.rs:660-670).
@@ -1881,6 +1940,9 @@ fn framed_group_box<R>(
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let top = ui.cursor().min.y;
+        // Fusion's order: the frame, the title's text, its focus rect and the
+        // indicator (qfusionstyle.cpp:1703-1758).
+        let background = ui.painter().add(egui::Shape::Noop);
         // The title's response and whether the contents are enabled, for a
         // checkable box.
         let (title_response, enabled) = match checked {
@@ -1912,18 +1974,17 @@ fn framed_group_box<R>(
                     strip.min + egui::vec2(CHECK_INDICATOR + 5.0, LABEL_TOP),
                     egui::vec2(text_width, text_height),
                 );
-                let response = group_box_check_title(ui, indicator, label, title, checked);
                 ui.painter().galley(
                     egui::pos2(label.min.x, label.min.y + ascent - baseline),
                     galley,
                     ui.visuals().text_color(),
                 );
+                let response = group_box_check_title(ui, indicator, label, title, checked);
                 (Some(response), Some(*checked))
             }
         };
         ui.add_space((top + frame_top - ui.cursor().min.y).max(0.0));
         let bg = ui.visuals().panel_fill;
-        let background = ui.painter().add(egui::Shape::Noop);
         let frame = egui::Frame::new()
             .inner_margin(egui::Margin {
                 left: ROW_INSET,
@@ -1950,7 +2011,9 @@ fn framed_group_box<R>(
 /// The title of a checkable [`group_box`]: a press on its `indicator` or
 /// `label` released on either toggles `checked`, the indicator sunken while
 /// the press is held over them (qgroupbox.cpp:668-728); with focus, Space
-/// presses it and its release toggles (qgroupbox.cpp:330-346).
+/// presses it and its release toggles (qgroupbox.cpp:330-346). Focus from the
+/// keyboard outlines the indicator and puts a focus rect over the label,
+/// 2 px wider and 1 px taller on each side (qfusionstyle.cpp:1750-1755).
 fn group_box_check_title(
     ui: &mut Ui,
     indicator: Rect,
@@ -2004,8 +2067,75 @@ fn group_box_check_title(
     let sunken = (response.is_pointer_button_down_on() && pressed_on_title
         || space_held && !space_released)
         && pointer.is_some_and(hit);
-    fusion_check_indicator(ui, indicator, *checked, sunken);
+    let focus = keyboard_focus(ui, &response);
+    if focus {
+        fusion_focus_rect(ui, label.expand2(egui::vec2(2.0, 1.0)));
+    }
+    fusion_check_indicator(ui, indicator, *checked, sunken, focus);
     response
+}
+
+/// Fusion's `PE_FrameFocusRect` over `rect`'s pixels (qfusionstyle.cpp:685-705):
+/// `highlightedOutline` at alpha 80 `darker(120)` traced through the edge
+/// pixels' centres with a 1 px rounding, filling a vertical gradient from its
+/// alpha 30 `lighter(160)` at the top row's centre to alpha 30 at the bottom
+/// row's.
+fn fusion_focus_rect(ui: &Ui, rect: Rect) {
+    use crate::widget::qt_color::Hsv;
+    let [r, g, b] = crate::widget::qt_color::highlighted_outline(
+        crate::widget::palette::QtPalette::of(ui.visuals()).highlight,
+    );
+    let outline = egui::Color32::from_rgb(r, g, b);
+    let rgba = |[r, g, b]: [u8; 3], alpha| egui::Color32::from_rgba_unmultiplied(r, g, b, alpha);
+    let (top, bottom) = (Hsv::of(outline).lighter(160).rgb8(), [r, g, b]);
+    let at = |y: f32, alpha| {
+        let t = (y - rect.top() - 0.5) / (rect.height() - 1.0);
+        let mix = |i: usize| {
+            let (a, b) = (f32::from(top[i]), f32::from(bottom[i]));
+            (a + (b - a) * t).round().clamp(0.0, 255.0) as u8
+        };
+        rgba([mix(0), mix(1), mix(2)], alpha)
+    };
+    let mut mesh = egui::Mesh::default();
+    let mut band = |part: Rect, alpha| {
+        let i = mesh.vertices.len() as u32;
+        for corner in [
+            part.left_top(),
+            part.right_top(),
+            part.left_bottom(),
+            part.right_bottom(),
+        ] {
+            mesh.colored_vertex(corner, at(corner.y, alpha));
+        }
+        mesh.add_triangle(i, i + 1, i + 2);
+        mesh.add_triangle(i + 1, i + 2, i + 3);
+    };
+    let inner = rect.shrink(1.0);
+    let (left, right) = (rect.left()..=inner.left(), inner.right()..=rect.right());
+    let (above, below) = (rect.top()..=inner.top(), inner.bottom()..=rect.bottom());
+    let edges = [
+        Rect::from_x_y_ranges(left.clone(), inner.y_range()),
+        Rect::from_x_y_ranges(right.clone(), inner.y_range()),
+        Rect::from_x_y_ranges(inner.x_range(), above.clone()),
+        Rect::from_x_y_ranges(inner.x_range(), below.clone()),
+    ];
+    band(inner, 30);
+    // The path runs through the edge pixels' centres: half of each is filled.
+    for edge in edges {
+        band(edge, 15);
+    }
+    let pen = Hsv::of(outline).darker(120).rgb8();
+    for edge in edges {
+        mesh.add_colored_rect(edge, rgba(pen, 80));
+    }
+    // Qt's cosmetic stroker covers about a quarter of each corner pixel
+    // (221 of 239 there, 167 on the edges).
+    for x in [left, right] {
+        for y in [above.clone(), below.clone()] {
+            mesh.add_colored_rect(Rect::from_x_y_ranges(x.clone(), y), rgba(pen, 20));
+        }
+    }
+    ui.painter().add(mesh);
 }
 
 /// Fusion's `PE_IndicatorCheckBox` on `rect` (qfusionstyle.cpp:568-627),
@@ -2014,12 +2144,25 @@ fn group_box_check_title(
 /// `darker(140)` `lighter(110)` (`lighter(240)` on a dark scheme), Base with
 /// its gradient's darker top line (240 on 255), or Base and WindowText merged
 /// 85:15 while `sunken`, and the check mark's path in Text `darker(120)`.
-pub(crate) fn fusion_check_indicator(ui: &Ui, rect: Rect, checked: bool, sunken: bool) {
+/// With `focus` (`State_HasFocus` and `State_KeyboardFocusChange`) the outline
+/// is `highlightedOutline`.
+pub(crate) fn fusion_check_indicator(
+    ui: &Ui,
+    rect: Rect,
+    checked: bool,
+    sunken: bool,
+    focus: bool,
+) {
     let visuals = ui.visuals();
     let window = visuals.panel_fill;
     let base = visuals.extreme_bg_color;
     let text = visuals.text_color();
-    let outline = if visuals.dark_mode {
+    let outline = if focus {
+        let [r, g, b] = crate::widget::qt_color::highlighted_outline(
+            crate::widget::palette::QtPalette::of(visuals).highlight,
+        );
+        egui::Color32::from_rgb(r, g, b)
+    } else if visuals.dark_mode {
         crate::widget::icons::scaled(window, 240, 140)
     } else {
         crate::widget::icons::scaled(window, 110, 140)
@@ -3793,5 +3936,80 @@ mod tests {
             (true, 2),
             "a press and its release in one frame"
         );
+    }
+
+    /// Tab onto a checkable title outlines its indicator in
+    /// `highlightedOutline` and lays Fusion's focus rect over the label, at
+    /// the colours of Qt's grab; focus the program gives draws neither
+    /// (qfusionstyle.cpp:568-627, 685-705, 1750-1755).
+    #[test]
+    fn a_title_focused_by_tab_is_outlined() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(200.0, 120.0))
+            .wgpu()
+            .build_ui_state(
+                |ui, checked: &mut bool| {
+                    ui.ctx()
+                        .set_visuals(crate::widget::palette::fusion_visuals());
+                    checkable_group_box(ui, "Title", checked, |ui| {
+                        let _ = ui.button("Inner");
+                    });
+                },
+                true,
+            );
+        h.run();
+        // The indicator and the label; the focus rect is the label 2 px
+        // wider and 1 px taller on each side.
+        let title = h.get_by_label("Title").rect();
+        fn strip(h: &mut egui_kittest::Harness<'_, bool>, title: Rect) -> Vec<[u8; 4]> {
+            let img = h.render().expect("headless wgpu render");
+            let (x0, y0) = (title.min.x as u32 - 1, title.min.y as u32 - 1);
+            let (x1, y1) = (title.max.x as u32 + 2, title.max.y as u32 + 1);
+            (y0..y1)
+                .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+                .map(|(x, y)| img.get_pixel(x, y).0)
+                .collect()
+        }
+        let plain = strip(&mut h, title);
+
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+        assert!(h.get_by_label("Title").is_focused());
+        let img = h.render().expect("render");
+        let at = |x: f32, y: f32| {
+            let p = img.get_pixel(x as u32, y as u32).0;
+            [p[0], p[1], p[2]]
+        };
+        let near = |got: [u8; 3], want: [u8; 3], what: &str| {
+            let off = (0..3).map(|i| got[i].abs_diff(want[i])).max().unwrap_or(0);
+            assert!(off <= 2, "{what}: {got:?}, Qt {want:?}");
+        };
+        let (top, right) = (title.min.y - 1.0, title.max.x + 1.0);
+        assert_eq!(
+            at(title.min.x, title.center().y),
+            [38, 112, 158],
+            "indicator"
+        );
+        near(
+            at(title.max.x - 4.0, top),
+            [167, 191, 206],
+            "focus rect edge",
+        );
+        near(
+            at(right - 1.0, title.min.y),
+            [218, 232, 240],
+            "first fill row",
+        );
+        near(at(right, top), [221, 228, 231], "focus rect corner");
+
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+        assert!(h.get_by_label("Inner").is_focused());
+        assert!(strip(&mut h, title) == plain, "unfocused");
+        h.get_by_label("Title").focus();
+        h.run_steps(3);
+        assert!(h.get_by_label("Title").is_focused());
+        assert!(strip(&mut h, title) == plain, "program focus");
     }
 }

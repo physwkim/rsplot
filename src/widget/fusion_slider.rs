@@ -6,8 +6,6 @@
 //! groove at y=4 (h 7) and the handle at y=0; with `TicksBelow` it is 20 high,
 //! the groove at y=3 and the handle at y=-1, and the ticks fill y=15..19.
 
-use std::collections::HashMap;
-
 use egui::{Color32, Pos2, Rect, Response, Sense, Ui, Vec2, Widget, emath::Numeric};
 
 use crate::widget::palette::QtPalette;
@@ -270,65 +268,6 @@ impl<'a, N: Numeric> FusionSlider<'a, N> {
     }
 }
 
-/// `Qt::WA_KeyboardFocusChange` of each window (viewport): whether its last
-/// focus change came from the keyboard. Tab and Backtab set it and every other
-/// focus change clears it (qapplication.cpp:1527-1533).
-// egui has no shortcut that focuses a widget (`ShortcutFocusReason`).
-#[derive(Default)]
-struct KeyboardFocusChange {
-    windows: HashMap<egui::ViewportId, WindowFocus>,
-}
-
-#[derive(Default)]
-struct WindowFocus {
-    focused: Option<egui::Id>,
-    tab_pass: Option<u64>,
-    from_keyboard: bool,
-}
-
-impl KeyboardFocusChange {
-    /// Bring the current window up to date and return its flag. Safe to call any
-    /// number of times in a pass.
-    fn observe(&mut self, ctx: &egui::Context) -> bool {
-        let pass = ctx.cumulative_pass_nr();
-        let tab = ctx.input(|i| i.key_pressed(egui::Key::Tab));
-        let focused = ctx.memory(|m| m.focused());
-        let window = self.windows.entry(ctx.viewport_id()).or_default();
-        if tab {
-            window.tab_pass = Some(pass);
-        }
-        // egui hands Shift+Tab's focus over one pass after the key.
-        let tabbed = window.tab_pass.is_some_and(|at| pass <= at + 1);
-        if focused.is_some() {
-            if tabbed {
-                window.from_keyboard = true;
-            } else if focused != window.focused {
-                window.from_keyboard = false;
-            }
-        }
-        window.focused = focused;
-        window.from_keyboard
-    }
-}
-
-impl egui::Plugin for KeyboardFocusChange {
-    fn debug_name(&self) -> &'static str {
-        "fusion keyboard focus"
-    }
-
-    fn on_end_pass(&mut self, ui: &mut Ui) {
-        self.observe(ui.ctx());
-    }
-}
-
-/// Whether Fusion outlines `response`: `State_HasFocus` with
-/// `State_KeyboardFocusChange` (qfusionstyle.cpp:2349-2350).
-fn keyboard_focus(ui: &Ui, response: &Response) -> bool {
-    let windows = ui.ctx().plugin_or_default::<KeyboardFocusChange>();
-    let from_keyboard = windows.lock().observe(ui.ctx());
-    from_keyboard && response.has_focus()
-}
-
 /// The mouse press a slider is following (`pressedControl`).
 #[derive(Clone, Copy)]
 enum Press {
@@ -506,7 +445,7 @@ impl<N: Numeric> Widget for FusionSlider<'_, N> {
             }
             ui.data_mut(|d| d.insert_temp(wheel_id, wheel));
         }
-        let keyboard_focus = keyboard_focus(ui, &response);
+        let keyboard_focus = crate::widget::form::keyboard_focus(ui, &response);
         if response.has_focus() {
             let arrows = egui::EventFilter {
                 horizontal_arrows: true,
