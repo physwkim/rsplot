@@ -2899,6 +2899,7 @@ mod tests {
     /// (an even cell) and below an even one.
     #[test]
     fn item_text_puts_an_even_cells_spare_pixel_above_an_odd_line() {
+        use crate::test_util::HeadlessRun;
         let mut parities = [false; 2];
         for px in [10.0_f32, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0] {
             let ctx = egui::Context::default();
@@ -2908,7 +2909,7 @@ mod tests {
             });
             let mut want = 0.0;
             let mut display = egui::Rect::NOTHING;
-            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
                 let font = egui::TextStyle::Body.resolve(ui.style());
                 let line = qt_font_metrics::height(ui.ctx(), &font);
                 let odd = line % 2.0 == 1.0;
