@@ -42,7 +42,7 @@ use crate::render::save::{SaveError, SaveFormat};
 use crate::widget::complex_image_view::{
     ComplexDisplayedData, ComplexImageState, ComplexMode, ComplexRender,
 };
-use crate::widget::detached::DetachedWindow;
+use crate::widget::detached::{DetachedWindow, blocked_by_modal};
 use crate::widget::fusion_slider::FusionSlider;
 use crate::widget::icons;
 use crate::widget::interaction::{
@@ -15538,7 +15538,7 @@ impl CompareImages {
         let mut mode = self.mode;
         let mut alignment = self.alignment;
         let mut keypoints = self.keypoints_visible;
-        if !ui.ctx().egui_wants_keyboard_input() {
+        if !blocked_by_modal(ui) && !ui.ctx().egui_wants_keyboard_input() {
             for &m in &self.visible_modes {
                 if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, m.shortcut())) {
                     mode = m;
