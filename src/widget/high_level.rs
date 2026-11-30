@@ -14130,7 +14130,7 @@ impl Plot2D {
             pixel_histogram: PixelHistogramWindow::new(render_state, id),
             median_filter_window: DetachedWindow::new(
                 egui::Id::new(id).with("median_filter_window"),
-                egui::vec2(320.0, 120.0),
+                egui::vec2(227.0, 48.0),
             ),
             position: PositionBar::new(),
         }
@@ -14812,32 +14812,40 @@ impl Plot2D {
         params: &mut MedianFilterParams,
     ) -> bool {
         let mut changed = false;
-        ui.horizontal(|ui| {
-            crate::widget::palette::qwidget_defaults(ui);
-            let caption = ui.label("filter width:").id;
-            let mut width = params.kernel_width.max(1);
-            if qt_spin_box(
-                ui,
-                &mut width,
-                1..=99,
-                |v, up| {
-                    if up {
-                        v.saturating_add(2)
-                    } else {
-                        v.saturating_sub(2)
-                    }
-                },
-                caption,
-                "radius width of the pixel including in the filter\nfor each pixel",
-            )
-            .changed()
-            {
-                params.kernel_width = width;
-                changed = true;
-            }
-            changed |= ui
-                .checkbox(&mut params.conditional, "conditional")
+        // `MedianFilterDialog`'s `QHBoxLayout`: Fusion's 11 px margin, 6 px spacing.
+        egui::Frame::NONE.inner_margin(11.0).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                crate::widget::palette::qwidget_defaults(ui);
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.set_min_height(crate::widget::form::body_spin_box_height(ui));
+                let caption = crate::widget::icons::qt_label(ui, "filter width:").id;
+                let mut width = params.kernel_width.max(1);
+                if qt_spin_box(
+                    ui,
+                    &mut width,
+                    1..=99,
+                    |v, up| {
+                        if up {
+                            v.saturating_add(2)
+                        } else {
+                            v.saturating_sub(2)
+                        }
+                    },
+                    caption,
+                    "radius width of the pixel including in the filter\nfor each pixel",
+                )
+                .changed()
+                {
+                    params.kernel_width = width;
+                    changed = true;
+                }
+                changed |= crate::widget::icons::fusion_checkbox(
+                    ui,
+                    &mut params.conditional,
+                    "conditional",
+                )
                 .changed();
+            });
         });
         if !changed {
             return false;

@@ -190,3 +190,21 @@ fn the_median_filter_window_reopens_where_it_was_left() {
         },
     );
 }
+
+/// silx `MedianFilterDialog` is first shown at its size hint, 227×48.
+#[test]
+fn the_median_filter_window_opens_at_silx_size() {
+    let rs = render_state();
+    let (ctx, asked) = native_windows();
+    let mut plot = Plot2D::new(&rs, 21);
+    flag(&ctx, 21, "median_filter_open", true);
+    pass(&ctx, Default::default(), |ui| {
+        plot.show_median_filter_toolbar(ui);
+    });
+    let asked = asked.borrow();
+    let (_, _, size) = asked
+        .iter()
+        .find(|(t, ..)| t == "Median filter options")
+        .expect("shown");
+    assert_eq!(*size, Some(egui::vec2(227.0, 48.0)));
+}
