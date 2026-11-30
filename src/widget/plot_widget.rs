@@ -19,7 +19,7 @@
 use egui::{Pos2, Rect, Sense, Stroke, Ui};
 
 use crate::core::marker::Marker;
-use crate::core::plot::{EnabledAxes, Plot};
+use crate::core::plot::{EnabledAxes, Plot, RoiRemoval};
 use crate::core::roi::{ManagedRoi, Roi, RoiInteractionMode};
 use crate::core::transform::{Scale, Transform};
 use crate::widget::colorbar::ColorBarWidget;
@@ -120,8 +120,10 @@ struct Interaction {
     /// The ROI-creation session ended this frame (silx `quit()`); see
     /// [`RoiLimits`].
     roi_session_finished: bool,
-    /// See [`PlotResponse::roi_redo_removals`].
-    roi_redo_removals: Vec<usize>,
+    /// See [`PlotResponse::roi_cancelled`].
+    roi_cancelled: Option<RoiRemoval>,
+    /// See [`PlotResponse::roi_displaced`].
+    roi_displaced: Vec<RoiRemoval>,
     /// Index of the ROI a right-click context-menu "Remove" targeted this frame
     /// (silx `_createMenuForRoi` remove action), or `None`. The caller
     /// (`high_level.rs`) performs the removal through its owning API so the
@@ -372,15 +374,16 @@ pub struct PlotResponse {
     pub roi_creation_started: Option<usize>,
     /// The [`PlotInteractionMode::RoiCreate`] session reached its end this frame
     /// per [`RoiLimits`] (silx `quit()`): the maximum was reached in an `Auto`
-    /// mode, or Enter was pressed in an `Enter` mode. The host leaves the mode,
-    /// removing [`Plot::drawn_roi`]: Enter abandons the draw in progress.
+    /// mode, or Enter was pressed in an `Enter` mode. The host leaves the mode.
     pub roi_session_finished: bool,
-    /// Indices into `Plot::rois` (valid right after `roi_created`'s ROI was
-    /// appended), newest first, of the ROIs a finished draw displaces because
-    /// [`RoiLimits`]' maximum was exceeded (silx `__added` "redo last one"). The
-    /// plot never removes them itself: the host removes each in order through its
-    /// own removal path so `RoiAboutToBeRemoved` is emitted.
-    pub roi_redo_removals: Vec<usize>,
+    /// The ROI still being drawn, removed this frame because its session ended:
+    /// Enter, or a mode change. It was removed before any ROI this response
+    /// names.
+    pub roi_cancelled: Option<RoiRemoval>,
+    /// The ROIs removed this frame because the one just created exceeded
+    /// [`RoiLimits`]' maximum (silx `__added` "redo last one"), in removal
+    /// order. The ROI indices in this response count after these removals.
+    pub roi_displaced: Vec<RoiRemoval>,
     /// Index of the ROI a right-click context-menu "Remove" targeted this frame
     /// (silx `_createMenuForRoi` remove action), or `None`. `PlotWidget::show`
     /// performs the removal via [`crate::PlotWidget::remove_roi`] (emitting
@@ -669,7 +672,7 @@ impl<'a> PlotView<'a> {
                 }
             }
         }
-        cancel_on_mode_change(&response, plot, interaction_mode);
+        let mode_cancelled = cancel_on_mode_change(&response, plot, interaction_mode);
         let middle_pans = !mode_hovers_items(interaction_mode) || self.select_draw;
         ui.data_mut(|d| d.insert_temp(middle_pans_id(response.id), middle_pans));
         plot.pixels_per_point = ui.ctx().pixels_per_point();
@@ -717,7 +720,8 @@ impl<'a> PlotView<'a> {
             roi_created,
             roi_creation_started,
             roi_session_finished,
-            roi_redo_removals,
+            roi_cancelled,
+            roi_displaced,
             roi_removed,
             roi_make_current,
             roi_set_interaction_mode,
@@ -1056,7 +1060,8 @@ impl<'a> PlotView<'a> {
             roi_created,
             roi_creation_started,
             roi_session_finished,
-            roi_redo_removals,
+            roi_cancelled: roi_cancelled.or(mode_cancelled),
+            roi_displaced,
             roi_removed,
             roi_make_current,
             roi_set_interaction_mode,
@@ -1399,8 +1404,13 @@ fn drag_over(plot: &mut Plot, owner: &DragOwner) {
 
 /// silx `setInteractiveMode` cancels the old handler: when the mode differs from
 /// the previous frame's, drop every in-progress gesture of this plot (marker /
-/// ROI / box-zoom drags, the `RoiCreate` draw, the click-or-drag machine).
-fn cancel_on_mode_change(response: &egui::Response, plot: &mut Plot, mode: PlotInteractionMode) {
+/// ROI / box-zoom drags, the `RoiCreate` draw and its ROI, the click-or-drag
+/// machine).
+fn cancel_on_mode_change(
+    response: &egui::Response,
+    plot: &mut Plot,
+    mode: PlotInteractionMode,
+) -> Option<RoiRemoval> {
     let id = response.id;
     let mode_key = id.with("last-mode");
     let cancelled = response.ctx.data_mut(|d| {
@@ -1412,11 +1422,14 @@ fn cancel_on_mode_change(response: &egui::Response, plot: &mut Plot, mode: PlotI
         d.remove::<interaction::DrawState>(id.with("roi-draw"));
         d.remove::<GestureMemory>(id.with("gesture"));
         d.remove::<interaction::LastClick>(id.with("last-left-click"));
-        d.remove_temp::<Vec<PointerDrag>>(id.with("drag"))
+        let drags = d.remove_temp::<Vec<PointerDrag>>(id.with("drag"));
+        Some(drags.unwrap_or_default())
     });
-    for drag in cancelled.into_iter().flatten() {
+    let drags = cancelled?;
+    for drag in drags {
         drag_over(plot, &drag.owner);
     }
+    plot.end_roi_draw()
 }
 
 /// Advance the plot's [`interaction::ClickOrDrag`] with this pass's raw pointer
@@ -2122,7 +2135,9 @@ fn apply_interaction(
     let mut roi_created = None;
     let mut roi_creation_started = None;
     let mut roi_session_finished = false;
-    let mut roi_redo_removals = Vec::new();
+    let mut cancel_roi_draw = false;
+    // The ROIs the new one displaces, newest first.
+    let mut displaced = 0..0;
     let mut draw_events = Vec::new();
     // ROI keyboard shortcut for this frame (silx
     // `InteractiveRegionOfInterestManager.eventFilter`): scan the key events,
@@ -2172,6 +2187,7 @@ fn apply_interaction(
         let events = if roi_key == Some(interaction::RoiKeyAction::Validate) {
             // silx `quit()`: the draw in progress is abandoned, not finished.
             roi_session_finished = true;
+            cancel_roi_draw = true;
             draw = interaction::DrawState::new(interaction::roi_draw_mode(kind));
             Vec::new()
         } else if close_polygon {
@@ -2211,9 +2227,8 @@ fn apply_interaction(
                     roi_creation_started = Some(index);
                     // Beyond the maximum, silx `__added` removes `rois[-2]` until
                     // it fits: the ROIs just before the new one, newest first.
-                    // The host removes them so it can emit `RoiAboutToBeRemoved`.
                     if let Some(m) = roi_limits.max_rois {
-                        roi_redo_removals = (m.get() - 1..index).rev().collect();
+                        displaced = m.get() - 1..index;
                     }
                     index
                 }
@@ -2221,7 +2236,7 @@ fn apply_interaction(
             if event_finished {
                 plot.rois[index].set_being_created(false);
                 roi_created = Some(index);
-                // The redo removals named on the first event leave at most `max`.
+                // Removing the displaced ROIs leaves at most `max`.
                 let kept = roi_limits
                     .max_rois
                     .map_or(plot.rois.len(), |m| plot.rois.len().min(m.get()));
@@ -2307,7 +2322,6 @@ fn apply_interaction(
     };
     // silx `_plotSignals`: grabbing or clicking a selectable ROI makes it
     // current; a click that hits no ROI changes nothing.
-    let clicked_roi = clicked_roi.filter(|i| !roi_redo_removals.contains(i));
     let roi_make_current = roi_editing_started
         .or(clicked_roi)
         .filter(|&i| plot.rois[i].selectable);
@@ -2481,20 +2495,34 @@ fn apply_interaction(
         pointer_event = Some(moved);
     }
 
+    // ROIs are removed last, so every step above indexes one list; the indices
+    // reported are then moved past the removals.
+    let roi_cancelled = cancel_roi_draw.then(|| plot.end_roi_draw()).flatten();
+    let roi_displaced: Vec<RoiRemoval> =
+        displaced.rev().filter_map(|i| plot.remove_roi(i)).collect();
+    let removals: Vec<RoiRemoval> = roi_cancelled
+        .iter()
+        .chain(&roi_displaced)
+        .copied()
+        .collect();
+    let shift = |i: Option<usize>| i.and_then(|i| RoiRemoval::shift(&removals, i));
+
     Interaction {
         item_drag: item_drag_step,
         selection,
         zoomed_area,
-        roi_changed,
-        roi_editing_started,
-        roi_editing_finished,
-        roi_created,
-        roi_creation_started,
+        roi_changed: shift(roi_changed),
+        roi_editing_started: shift(roi_editing_started),
+        roi_editing_finished: shift(roi_editing_finished),
+        roi_created: shift(roi_created),
+        roi_creation_started: shift(roi_creation_started),
         roi_session_finished,
-        roi_redo_removals,
-        roi_removed,
-        roi_make_current,
-        roi_set_interaction_mode,
+        roi_cancelled,
+        roi_displaced,
+        roi_removed: shift(roi_removed),
+        roi_make_current: shift(roi_make_current),
+        roi_set_interaction_mode: roi_set_interaction_mode
+            .and_then(|(i, mode)| Some((shift(Some(i))?, mode))),
         menu_zoom,
         limits_set,
         marker_moved,
@@ -3315,6 +3343,34 @@ mod tests {
             panic!("{:?}", plot.rois[index].roi);
         };
         assert_eq!(vertices.len(), 2, "{vertices:?}");
+    }
+
+    #[test]
+    fn leaving_the_roi_mode_removes_the_roi_being_drawn() {
+        for next in [
+            PlotInteractionMode::Zoom,
+            PlotInteractionMode::RoiCreate(RoiDrawKind::Rect),
+        ] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            let kind = RoiDrawKind::Polygon;
+            let _ = roi_frame(&ctx, &mut plot, kind, Vec::new());
+            for pos in [egui::pos2(100.0, 100.0), egui::pos2(250.0, 100.0)] {
+                for events in click_events(pos) {
+                    let _ = roi_frame(&ctx, &mut plot, kind, events);
+                }
+            }
+            assert_eq!(plot.drawn_roi(), Some(0));
+            let screen = screen_input(egui::vec2(400.0, 300.0));
+            let (resp, _) = run_mode_frame(&ctx, &mut plot, next, screen);
+            let removal = RoiRemoval {
+                index: 0,
+                was_current: false,
+            };
+            assert_eq!(resp.roi_cancelled, Some(removal), "{next:?}");
+            assert!(plot.rois.is_empty(), "{next:?}");
+        }
     }
 
     /// silx adds `ClosePolygonInteractionAction` to the default menu in any
@@ -5832,16 +5888,10 @@ mod tests {
         let a = area.center() + egui::vec2(-20.0, dy);
         let b = area.center() + egui::vec2(20.0, dy);
         let _ = run_limited_frame(ctx, plot, limits, press_at(screen, a));
-        // The ROI is created, and the redo removals named, on the first draw event.
-        let started = run_limited_frame(ctx, plot, limits, move_to(screen, b)).0;
-        let mut resp = run_limited_frame(ctx, plot, limits, release_at(screen, b)).0;
-        resp.roi_redo_removals = started.roi_redo_removals;
-        // The host removes what the response names (high_level.rs does so
-        // through `remove_roi`, which emits `RoiAboutToBeRemoved`).
-        for &i in &resp.roi_redo_removals {
-            plot.remove_roi(i);
-        }
-        resp
+        // The ROI is created, and the displaced ones removed, on the first draw
+        // event.
+        let _ = run_limited_frame(ctx, plot, limits, move_to(screen, b));
+        run_limited_frame(ctx, plot, limits, release_at(screen, b)).0
     }
 
     #[test]
@@ -5874,14 +5924,11 @@ mod tests {
         assert_eq!(plot.rois.len(), 2);
         assert_eq!(plot.rois[0].roi, first, "earlier ROIs are kept");
         assert_ne!(plot.rois[1].roi, second, "the last one is redone");
-        // The new ROI is reported at its appended index; the one it redoes is
-        // named for removal, not removed by the plot widget itself.
-        assert_eq!(resp.roi_created, Some(2));
-        assert_eq!(resp.roi_redo_removals, vec![1]);
+        assert_eq!(resp.roi_created, Some(1));
     }
 
     #[test]
-    fn plot_widget_leaves_redone_rois_in_place_until_the_host_removes_them() {
+    fn the_first_draw_event_removes_the_roi_it_displaces() {
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
@@ -5893,9 +5940,15 @@ mod tests {
         let b = area.center() + egui::vec2(20.0, 30.0);
         let _ = run_limited_frame(&ctx, &mut plot, limits, press_at(screen, a));
         let (started, _) = run_limited_frame(&ctx, &mut plot, limits, move_to(screen, b));
+        assert_eq!(plot.rois.len(), 1);
+        assert_eq!(started.roi_creation_started, Some(0));
+        let removal = RoiRemoval {
+            index: 0,
+            was_current: false,
+        };
+        assert_eq!(started.roi_displaced, [removal]);
         let (resp, _) = run_limited_frame(&ctx, &mut plot, limits, release_at(screen, b));
-        assert_eq!(plot.rois.len(), 2, "removal belongs to the host");
-        assert_eq!(started.roi_redo_removals, vec![0]);
+        assert_eq!(resp.roi_created, Some(0));
         assert!(!resp.roi_session_finished, "Enter mode waits for the key");
     }
 
@@ -6001,6 +6054,8 @@ mod tests {
             assert_eq!(resp.roi_created, None, "{mode:?}");
             assert_eq!(resp.roi_session_finished, ends, "{mode:?}");
             assert_eq!(enter_left, !ends, "{mode:?}: only a bound key is consumed");
+            // silx `__roiInteractiveModeEnded`: the ended session's ROI goes.
+            assert_eq!(plot.rois.is_empty(), ends, "{mode:?}");
 
             // The polygon is still there to close only where Enter is not bound.
             let id = resp.response.id;
