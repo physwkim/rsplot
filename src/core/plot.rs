@@ -1054,6 +1054,11 @@ impl Plot {
         self.rois.iter().position(ManagedRoi::is_being_created)
     }
 
+    /// Where the ROI stamped `order` now sits, if it is still in the plot.
+    pub(crate) fn roi_index(&self, order: u64) -> Option<usize> {
+        self.rois.iter().position(|r| r.seq.order() == order)
+    }
+
     /// Whether the ROI draw must start over, clearing the request.
     pub(crate) fn take_roi_draw_restart(&mut self) -> bool {
         std::mem::take(&mut self.restart_roi_draw)
@@ -1431,6 +1436,8 @@ impl Plot {
             roi.color.get_or_insert(self.roi_color);
         }
         roi.focus_proxy = None;
+        // A drag held on the ROI ended when it left a plot.
+        roi.release_center();
         self.rois.insert(index, roi);
         for r in self.rois.iter_mut() {
             if let Some(p) = r.focus_proxy.as_mut()
