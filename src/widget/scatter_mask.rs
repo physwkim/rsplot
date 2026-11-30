@@ -19,11 +19,11 @@ use crate::core::scatter_viz::min_max_with_inf;
 
 use crate::widget::interaction::{DrawEvent, DrawParams, DrawState, FillMode, SelectionStyle};
 use crate::widget::mask_tools::{
-    MaskAction, MaskColors, MaskEvent, MaskHistory, MaskMessage, MaskPanel, MaskTool,
+    MaskAction, MaskColors, MaskEvent, MaskFilter, MaskHistory, MaskMessage, MaskPanel, MaskTool,
     MultipleMasks, PENCIL_PREVIEW_SEGMENTS, Threshold, ThresholdMode, ThresholdState,
     column_push_button, display_rows, draw_tool_rows, level_row, mask_action_row,
-    pencil_preview_circle, pencil_preview_cursor, pencil_rows, pencil_steps, show_mask_message,
-    strerror, threshold_group, unwritable,
+    pencil_preview_circle, pencil_preview_cursor, pencil_rows, pencil_steps, save_name,
+    show_mask_message, strerror, threshold_group, unwritable,
 };
 use crate::widget::plot_widget::{
     PlotResponse, feed_draw_state, paint_draw_preview, preview_outline_shapes, take_close_polygon,
@@ -169,6 +169,15 @@ fn savetxt_value(v: u8) -> String {
     let (mant, exp) = s.split_once('e').expect("{:e} always has an exponent");
     let exp: i32 = exp.parse().expect("integer exponent");
     format!("{mant}e{}{:02}", if exp < 0 { '-' } else { '+' }, exp.abs())
+}
+
+/// The Save and Load dialog filters, in silx `_saveMask` / `_loadMask` order
+/// (ScatterMaskToolsWidget.py:437-440, 474-477).
+fn scatter_mask_filters() -> Vec<MaskFilter> {
+    vec![
+        ("NumPy binary file", vec!["npy"]),
+        ("CSV text file", vec!["csv"]),
+    ]
 }
 
 /// File formats of [`ScatterMaskWidget::save`] (silx `ScatterMask.save`,
@@ -635,10 +644,10 @@ impl ScatterMaskWidget {
     }
 
     fn file_dialog(&self) -> rfd::FileDialog {
-        rfd::FileDialog::new()
-            .add_filter("NumPy binary file", &["npy"])
-            .add_filter("CSV text file", &["csv"])
-            .set_directory(self.mask_file_directory())
+        scatter_mask_filters().iter().fold(
+            rfd::FileDialog::new().set_directory(self.mask_file_directory()),
+            |dialog, (name, exts)| dialog.add_filter(*name, exts),
+        )
     }
 
     fn load_dialog(&mut self, npoints: usize) {
@@ -663,18 +672,15 @@ impl ScatterMaskWidget {
         }
     }
 
-    /// silx `_saveMask` once its dialog returns `path`: write the mask and
-    /// raise the Critical box for a failure (ScatterMaskToolsWidget.py:469-518).
-    fn save_mask_file(&mut self, mut path: std::path::PathBuf) {
+    /// silx `_saveMask` once its dialog returns `chosen`: name the file by
+    /// [`save_name`], write the mask in that filter's format and raise the
+    /// Critical box for a failure (ScatterMaskToolsWidget.py:469-518).
+    fn save_mask_file(&mut self, chosen: std::path::PathBuf) {
+        let (path, kind) = save_name(chosen, &scatter_mask_filters());
         self.mask_file_dir = path.parent().map(|p| p.to_path_buf());
-        let format = match path.extension().and_then(|e| e.to_str()) {
-            Some("csv") => ScatterMaskFormat::Csv,
-            Some("txt") => ScatterMaskFormat::Txt,
-            Some("npy") => ScatterMaskFormat::Npy,
-            _ => {
-                path.set_extension("npy");
-                ScatterMaskFormat::Npy
-            }
+        let format = match kind {
+            "csv" => ScatterMaskFormat::Csv,
+            _ => ScatterMaskFormat::Npy,
         };
         self.message = self
             .save(&path, format)
@@ -2094,6 +2100,28 @@ mod tests {
         h.get_by_label("OK").click();
         h.run();
         assert_eq!(m.borrow().message, None);
+    }
+
+    /// silx `_saveMask`'s naming (ScatterMaskToolsWidget.py:486-492) under
+    /// the filter the name implies: ".npy", the default filter's, is appended
+    /// unless the name ends with ".npy" or ".csv" in any case; ".txt" is not
+    /// a filter's.
+    #[test]
+    fn save_names_the_file_by_the_selected_filter() {
+        let dir = std::env::temp_dir();
+        let tag = format!("rsplot_scatter_save_{}", std::process::id());
+        let mut m = ScatterMaskWidget::new(2);
+        let saved = |m: &mut ScatterMaskWidget, chosen: &str, written: &str| {
+            m.save_mask_file(dir.join(format!("{tag}_{chosen}")));
+            let bytes = std::fs::read(dir.join(format!("{tag}_{written}")));
+            let _ = std::fs::remove_file(dir.join(format!("{tag}_{written}")));
+            assert_eq!(m.message, None, "{chosen}");
+            bytes.unwrap()
+        };
+        assert!(saved(&mut m, "m", "m.npy").starts_with(b"\x93NUMPY"));
+        assert!(saved(&mut m, "m.txt", "m.txt.npy").starts_with(b"\x93NUMPY"));
+        assert!(saved(&mut m, "m.CSV", "m.CSV").starts_with(b"0"));
+        assert!(!dir.join(format!("{tag}_m.CSV.npy")).exists());
     }
 
     #[test]

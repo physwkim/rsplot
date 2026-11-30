@@ -3103,13 +3103,21 @@ impl MaskToolsWidget {
         }
     }
 
-    /// silx `_saveMask` once its dialog returns `path`: write the mask in the
-    /// format of the path's extension (an extensionless path writes `.npy`;
-    /// HDF5 defers to the "Select a 2D dataset" modal) and raise the Critical
-    /// box for a failure, an unsupported extension included.
-    pub(crate) fn save_mask_file(&mut self, path: std::path::PathBuf) {
+    /// silx `_saveMask` once its dialog returns `chosen`: name the file by
+    /// [`save_name`], write the mask in that filter's format (HDF5 defers to
+    /// the "Select a 2D dataset" modal) and raise the Critical box for a
+    /// failure.
+    pub(crate) fn save_mask_file(&mut self, chosen: std::path::PathBuf) {
+        let (path, kind) = save_name(chosen, &mask_save_filters());
         self.remember_dir(&path);
-        let saved = match resolve_mask_save_format(&path) {
+        // silx `save`'s ValueError (MaskToolsWidget.py:139-140).
+        let format = mask_format_for_ext(kind).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Format '{kind}' is not supported"),
+            )
+        });
+        let saved = match format {
             Ok(MaskFileFormat::Npy) => self.save_npy(&path),
             Ok(MaskFileFormat::Edf) => self.save_edf(&path),
             Ok(MaskFileFormat::Tiff) => self.save_tiff(&path),
@@ -3151,7 +3159,32 @@ impl MaskToolsWidget {
 }
 
 /// A file-dialog filter: its caption and the extensions it lists.
-type MaskFilter = (&'static str, Vec<&'static str>);
+pub(crate) type MaskFilter = (&'static str, Vec<&'static str>);
+
+/// silx `_saveMask`'s file name and save kind for the name `chosen` in a Save
+/// dialog with `filters`: the selected filter is the one whose extension the
+/// name ends with, else the first, the dialog's default (rfd does not report
+/// the filter picked); its first extension is appended unless the name ends
+/// with one of its own, in any case (MaskToolsWidget.py:740-757,
+/// ScatterMaskToolsWidget.py:486-491).
+pub(crate) fn save_name(
+    chosen: std::path::PathBuf,
+    filters: &[MaskFilter],
+) -> (std::path::PathBuf, &'static str) {
+    let name = chosen.as_os_str().to_string_lossy().to_lowercase();
+    let own = filters
+        .iter()
+        .flat_map(|(_, exts)| exts.iter().copied())
+        .find(|ext| name.ends_with(&format!(".{ext}")));
+    if let Some(ext) = own {
+        return (chosen, ext);
+    }
+    let ext = filters[0].1[0];
+    let mut path = chosen.into_os_string();
+    path.push(".");
+    path.push(ext);
+    (path.into(), ext)
+}
 
 /// silx `_HDF5_EXT_STR` / `NEXUS_HDF5_EXT`.
 const HDF5_EXTENSIONS: [&str; 6] = ["h5", "nx5", "nxs", "hdf", "hdf5", "cxi"];
@@ -3208,22 +3241,6 @@ fn mask_format_for_ext(ext: &str) -> Option<MaskFileFormat> {
         "h5" | "nx5" | "nxs" | "hdf" | "hdf5" | "cxi" => Some(MaskFileFormat::H5),
         "msk" => Some(MaskFileFormat::Msk),
         _ => None,
-    }
-}
-
-/// Resolve the save format for `path`: a known extension picks the codec, a
-/// missing extension defaults to `.npy` (silx's default kind), and an
-/// unsupported extension is rejected rather than silently coerced.
-fn resolve_mask_save_format(path: &std::path::Path) -> io::Result<MaskFileFormat> {
-    match path.extension().and_then(|e| e.to_str()) {
-        None => Ok(MaskFileFormat::Npy),
-        // silx `save`'s ValueError (MaskToolsWidget.py:139-140).
-        Some(ext) => mask_format_for_ext(ext).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("Format '{ext}' is not supported"),
-            )
-        }),
     }
 }
 
@@ -4321,56 +4338,44 @@ mod tests {
         assert_eq!(mask.color, Color32::from_rgb(255, 255, 0), "yellow on blue");
     }
 
+    /// silx `_saveMask`'s naming (MaskToolsWidget.py:740-757) under the
+    /// filter the name implies: a name without one of the filters' own
+    /// extensions gets the default EDF filter's ".edf", a name with one is
+    /// kept in any case.
     #[test]
-    fn mask_save_format_dispatches_by_extension_defaulting_to_npy() {
-        use std::path::Path;
-        assert_eq!(
-            resolve_mask_save_format(Path::new("m.npy")).unwrap(),
-            MaskFileFormat::Npy
-        );
-        assert_eq!(
-            resolve_mask_save_format(Path::new("m.edf")).unwrap(),
-            MaskFileFormat::Edf
-        );
-        // Case-insensitive (silx lowercases the extension).
-        assert_eq!(
-            resolve_mask_save_format(Path::new("M.EDF")).unwrap(),
-            MaskFileFormat::Edf
-        );
-        // A missing extension defaults to npy (silx's default kind).
-        assert_eq!(
-            resolve_mask_save_format(Path::new("mask")).unwrap(),
-            MaskFileFormat::Npy
-        );
-        // TIFF (.tif/.tiff, case-insensitive) is now a supported format.
-        assert_eq!(
-            resolve_mask_save_format(Path::new("m.tif")).unwrap(),
-            MaskFileFormat::Tiff
-        );
-        assert_eq!(
-            resolve_mask_save_format(Path::new("M.TIFF")).unwrap(),
-            MaskFileFormat::Tiff
-        );
-        // HDF5 extensions (silx NEXUS_HDF5_EXT) resolve to the H5 format.
-        assert_eq!(
-            resolve_mask_save_format(Path::new("m.h5")).unwrap(),
-            MaskFileFormat::H5
-        );
-        assert_eq!(
-            resolve_mask_save_format(Path::new("m.NXS")).unwrap(),
-            MaskFileFormat::H5
-        );
-        // fit2d .msk (case-insensitive) now resolves too (ported from fabio).
-        assert_eq!(
-            resolve_mask_save_format(Path::new("m.msk")).unwrap(),
-            MaskFileFormat::Msk
-        );
-        assert_eq!(
-            resolve_mask_save_format(Path::new("M.MSK")).unwrap(),
-            MaskFileFormat::Msk
-        );
-        // A genuinely unknown extension is still rejected, not silently npy.
-        assert!(resolve_mask_save_format(Path::new("m.bogus")).is_err());
+    fn save_name_follows_the_selected_filter() {
+        let named = |name: &str| {
+            let (path, kind) = save_name(name.into(), &mask_save_filters());
+            (path.to_string_lossy().into_owned(), kind)
+        };
+        assert_eq!(named("/d/mask"), ("/d/mask.edf".into(), "edf"));
+        assert_eq!(named("/d/M.EDF"), ("/d/M.EDF".into(), "edf"));
+        assert_eq!(named("/d/m.tif"), ("/d/m.tif".into(), "tif"));
+        // The TIFF filter lists "*.tif" only.
+        assert_eq!(named("/d/M.TIFF"), ("/d/M.TIFF.edf".into(), "edf"));
+        assert_eq!(named("/d/m.npy"), ("/d/m.npy".into(), "npy"));
+        assert_eq!(named("/d/m.NXS"), ("/d/m.NXS".into(), "nxs"));
+        assert_eq!(named("/d/m.hdf5"), ("/d/m.hdf5".into(), "hdf5"));
+        assert_eq!(named("/d/M.MSK"), ("/d/M.MSK".into(), "msk"));
+        assert_eq!(named("/d/m.txt"), ("/d/m.txt.edf".into(), "edf"));
+        assert_eq!(named("/d/m.v1"), ("/d/m.v1.edf".into(), "edf"));
+    }
+
+    /// A name without a filter's extension saves an EDF file under the name
+    /// with ".edf" appended, as silx's dialog does with its default filter
+    /// (MaskToolsWidget.py:753-756).
+    #[test]
+    fn an_unsuffixed_save_writes_edf() {
+        let chosen = temp_mask_path("unsuffixed.v1");
+        let edf = temp_mask_path("unsuffixed.v1.edf");
+        let mut w = MaskToolsWidget::new(2, 2);
+        w.save_mask_file(chosen.clone());
+        let written = std::fs::read(&edf);
+        let _ = std::fs::remove_file(&edf);
+        assert_eq!(w.message, None);
+        assert!(!chosen.exists());
+        assert!(written.unwrap().starts_with(b"{"), "an EDF header");
+        assert_eq!(w.drain_events().last(), Some(&MaskEvent::Saved(edf)),);
     }
 
     #[test]
