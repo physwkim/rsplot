@@ -106,13 +106,6 @@ fn show_window(
         }
         add_contents(ui);
         signals = ViewportSignals::read(ui.ctx(), class);
-        if !embedded && blocking_modal(ui.ctx()).is_some() {
-            block_under_modal(ui.ctx());
-            if std::mem::take(&mut signals.close_requested) {
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            }
-        }
     });
     block_under_modal(ctx);
     signals
@@ -135,6 +128,7 @@ fn app_modal(ctx: &egui::Context) -> Option<AppModal> {
 }
 
 fn mark_app_modal(ctx: &egui::Context, layer: Option<egui::LayerId>) {
+    ctx.add_plugin(ModalGate);
     let modal = AppModal {
         viewport: ctx.viewport_id(),
         layer,
@@ -143,29 +137,92 @@ fn mark_app_modal(ctx: &egui::Context, layer: Option<egui::LayerId>) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::NULL, modal));
 }
 
-/// The modal dialog keeping input from some of the current viewport: all of it,
-/// or all but the dialog's layer.
-fn blocking_modal(ctx: &egui::Context) -> Option<AppModal> {
-    app_modal(ctx).filter(|m| m.viewport != ctx.viewport_id() || m.layer.is_some())
+/// Qt's application modality between viewports: while a dialog is modal, no
+/// other viewport is handed user input, whoever shows it and however it reads
+/// its input.
+struct ModalGate;
+
+impl egui::Plugin for ModalGate {
+    fn debug_name(&self) -> &'static str {
+        "rsplot::ModalGate"
+    }
+
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        let viewport = input.viewport_id;
+        if app_modal(ctx).is_none_or(|m| m.viewport == viewport) {
+            return;
+        }
+        // What ends a press made before the dialog still arrives.
+        input.events.retain(|event| !starts_input(event));
+        // Once: an event in every pass would repaint for ever.
+        let released = input
+            .events
+            .iter()
+            .any(|e| matches!(e, egui::Event::PointerButton { .. }));
+        if released || ctx.input_for(viewport, |i| i.pointer.latest_pos().is_some()) {
+            input.events.push(egui::Event::PointerGone);
+        }
+        input.hovered_files.clear();
+        input.dropped_files.clear();
+        if let Some(info) = input.viewports.get_mut(&viewport)
+            && info.close_requested()
+        {
+            info.events.retain(|e| *e != egui::ViewportEvent::Close);
+            // The backend has read the request already.
+            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::CancelClose);
+        }
+    }
 }
 
-/// Whether a modal dialog keeps the keys from `ui`'s window.
+/// Whether `event` is the user acting on a window, other than letting go of a
+/// key or button.
+fn starts_input(event: &egui::Event) -> bool {
+    use egui::Event;
+    match event {
+        Event::Key { pressed, .. } | Event::PointerButton { pressed, .. } => *pressed,
+        Event::Copy
+        | Event::Cut
+        | Event::Paste(_)
+        | Event::Text(_)
+        | Event::Ime(_)
+        | Event::PointerMoved(_)
+        | Event::MouseMoved(_)
+        | Event::Zoom(_)
+        | Event::Rotate(_)
+        | Event::Touch { .. }
+        | Event::MouseWheel { .. }
+        | Event::AccessKitActionRequest(_) => true,
+        _ => false,
+    }
+}
+
+/// The modal dialog sharing the current viewport with other widgets.
+fn dialog_here(ctx: &egui::Context) -> Option<egui::LayerId> {
+    app_modal(ctx)
+        .filter(|m| m.viewport == ctx.viewport_id())?
+        .layer
+}
+
+/// Whether a modal dialog keeps input from `ui`. Another viewport is handed
+/// none ([`ModalGate`]); widgets sharing the dialog's are behind a shield, which
+/// whatever reads input without a widget's response or focus has to ask about
+/// here.
 pub(crate) fn blocked_by_modal(ui: &egui::Ui) -> bool {
-    blocking_modal(ui.ctx())
+    app_modal(ui.ctx())
         .is_some_and(|m| m.viewport != ui.ctx().viewport_id() || m.layer != Some(ui.layer_id()))
 }
 
-/// `QDialog::exec` for a message box drawn as the [`egui::Window`] `window`:
-/// to be called on each pass showing it.
+/// `QDialog::exec` for a dialog drawn as the [`egui::Window`] `window`: to be
+/// called on each pass showing it.
 pub(crate) fn exec_message_box(ctx: &egui::Context, window: &egui::Response) {
     mark_app_modal(ctx, Some(window.layer_id));
     block_under_modal(ctx);
 }
 
-/// Lay a shield over the current viewport's widgets, below the modal dialog if
-/// that is one of them.
+/// Lay a shield over the current viewport's widgets, below the modal dialog
+/// among them.
 fn block_under_modal(ctx: &egui::Context) {
-    let Some(modal) = blocking_modal(ctx) else {
+    let Some(dialog) = dialog_here(ctx) else {
         return;
     };
     let id = egui::Id::new(("rsplot_modal_shield", ctx.viewport_id()));
@@ -181,9 +238,7 @@ fn block_under_modal(ctx: &egui::Context) {
             ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
         });
     }
-    if let Some(dialog) = modal.layer.filter(|_| modal.viewport == ctx.viewport_id()) {
-        ctx.set_sublayer(shield, dialog);
-    }
+    ctx.set_sublayer(shield, dialog);
     ctx.move_to_top(shield);
     ctx.memory_mut(|m| m.set_modal_layer(shield));
 }
@@ -371,6 +426,68 @@ mod tests {
 
     fn approx(a: f32, b: f32) {
         assert!((a - b).abs() < 1e-4, "expected {b}, got {a}");
+    }
+
+    /// `QDialog::exec` is application modal: no key, wheel or close request
+    /// reaches the root window or one this module does not show, while a modal
+    /// native dialog is up.
+    #[test]
+    fn a_modal_window_keeps_raw_input_from_every_other_viewport() {
+        let events = Other::default();
+        let ctx = native_viewports(events.clone());
+        let escape = |pressed| egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let input = || vec![escape(true), egui::Event::Text("a".into()), escape(false)];
+        let pass = |modal: bool| {
+            *events.0.borrow_mut() = input();
+            let root = egui::ViewportInfo {
+                events: vec![egui::ViewportEvent::Close],
+                ..Default::default()
+            };
+            let raw = egui::RawInput {
+                viewports: std::iter::once((egui::ViewportId::ROOT, root)).collect(),
+                events: input(),
+                ..Default::default()
+            };
+            // What a reader of the root and of the other window sees: the
+            // presses, and a close request.
+            let seen = |ctx: &egui::Context| {
+                ctx.input(|i| {
+                    let text = i.events.iter().any(|e| matches!(e, egui::Event::Text(_)));
+                    let escape = i.key_pressed(egui::Key::Escape);
+                    (escape, text, i.viewport().close_requested())
+                })
+            };
+            let (mut root, mut other) = (None, None);
+            let mut run = ctx.run_ui(raw, |ui| {
+                root = Some(seen(ui.ctx()));
+                if modal {
+                    let id = egui::Id::new("dialog");
+                    super::show_modal_detached(ui.ctx(), id, "Dialog", SIZE, None, |_| {});
+                }
+                let builder = egui::ViewportBuilder::default().with_title("Other");
+                let id = egui::ViewportId::from_hash_of("other");
+                ui.ctx().show_viewport_immediate(id, builder, |ui, _| {
+                    other = Some(seen(ui.ctx()));
+                });
+            });
+            run.textures_delta.clear();
+            let commands = &run.viewport_output[&egui::ViewportId::ROOT].commands;
+            let cancelled = commands.contains(&egui::ViewportCommand::CancelClose);
+            (root.unwrap(), other.unwrap(), cancelled)
+        };
+        let all = (true, true, true);
+        let none = (false, false, false);
+        pass(true);
+        assert_eq!(pass(true), (none, none, true));
+        // The dialog's end takes a pass to show.
+        pass(false);
+        assert_eq!(pass(false), (all, all, false));
     }
 
     /// Events for the next frame of the native viewport titled `Other`.

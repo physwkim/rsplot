@@ -69,8 +69,9 @@ fn axis_scale(norm: Normalization) -> Normalization {
 }
 
 /// The bar's value axis `(lo, hi)` for a `data_range` under `norm`: the data
-/// range, sanitized (swapped if reversed, floored positive for log, widened by
-/// a tenth of the value when empty) and padded by an eighth of its span on the
+/// range, sanitized (swapped if reversed; under log a lower end `<= 0` gives way
+/// to the upper one, the only positive value the range holds; widened by a tenth
+/// of the value when empty) and padded by an eighth of its span on the
 /// axis (in decades under log) at each end.
 pub fn axis_range(data_range: (f64, f64), norm: Normalization) -> (f64, f64) {
     let (mut lo, mut hi) = data_range;
@@ -83,7 +84,7 @@ pub fn axis_range(data_range: (f64, f64), norm: Normalization) -> (f64, f64) {
             // silx's limits for a plot with nothing to show.
             (lo, hi) = (1.0, 100.0);
         } else if lo <= 0.0 || !lo.is_finite() {
-            lo = hi * 1e-6;
+            lo = hi;
         }
     }
     // silx `checkAxisLimits` (panzoom.py:48-72), ahead of the margins.
@@ -107,12 +108,18 @@ pub fn axis_range(data_range: (f64, f64), norm: Normalization) -> (f64, f64) {
 /// The span [`axis_range`] pads: the data and both levels, as silx's dialog
 /// bounds its histogram plot by both (`_updateLutItem`,
 /// ColormapDialog.py:703-742). A log axis has no place for a level `<= 0`
-/// (`_getDisplayableRange`, :488-512).
-fn axis_span(data_range: (f64, f64), levels: [f64; 2], norm: Normalization) -> (f64, f64) {
+/// (`_getDisplayableRange`, :488-512), and data reaching there starts at its
+/// smallest `positive` value.
+fn axis_span(
+    data_range: (f64, f64),
+    positive: Option<f64>,
+    levels: [f64; 2],
+    norm: Normalization,
+) -> (f64, f64) {
     let (a, b) = data_range;
     let (mut lo, mut hi) = (a.min(b), a.max(b));
     if norm == Normalization::Log && lo <= 0.0 && hi > 0.0 {
-        lo = hi * 1e-6;
+        lo = positive.map_or(hi, |p| p.min(hi));
     }
     let shown = |v: &f64| v.is_finite() && (norm != Normalization::Log || *v > 0.0);
     for v in levels.into_iter().filter(shown) {
@@ -359,7 +366,13 @@ impl HistogramColorBar {
             .flatten();
         let (lo, hi) = held.unwrap_or_else(|| {
             let levels = [self.vmin, self.vmax];
-            axis_range(axis_span(self.data_range, levels, norm), norm)
+            // silx's histogram is binned from the smallest positive value
+            // under log, so its first edge the axis can hold is that value.
+            let positive = self.histogram.as_ref().and_then(|(_, edges)| {
+                first_valid_bin(edges, Normalization::Log).map(|i| edges[i])
+            });
+            let span = axis_span(self.data_range, positive, levels, norm);
+            axis_range(span, norm)
         });
         ui.data_mut(|d| d.insert_temp(axis_id, (lo, hi)));
 
@@ -729,7 +742,10 @@ mod tests {
             assert_eq!(frac_to_value(0.25, -2.0, 6.0, norm), 0.0, "{norm:?}");
         }
         // A linear axis has a place for a negative level under sqrt too.
-        assert_eq!(axis_span((0.0, 10.0), [-4.0, 8.0], Sqrt), (-4.0, 10.0));
+        assert_eq!(
+            axis_span((0.0, 10.0), None, [-4.0, 8.0], Sqrt),
+            (-4.0, 10.0)
+        );
     }
 
     // ── value_to_frac / frac_to_value ───────────────────────────────────
@@ -1106,6 +1122,47 @@ mod tests {
         let (vmin, vmax) = drag_min_handle(Colormap::viridis(0.25, 1.0)).expect("drag reported");
         assert!((vmin - 0.5).abs() < 1e-6, "vmin {vmin}");
         assert_eq!(vmax, 1.0);
+    }
+
+    /// silx bins a log histogram from the smallest positive value
+    /// (ColormapDialog.py:1255-1291), which bounds the plot where the data
+    /// reaches zero or below.
+    #[test]
+    fn a_log_axis_over_data_reaching_below_zero_starts_at_the_smallest_positive() {
+        use egui::{Event, PointerButton};
+        let data = [-5.0, 0.0, 0.5, 1000.0];
+        let histogram = crate::core::histogram::compute_histogram(&data, None, true);
+        let mut cm = Colormap::viridis(10.0, 100.0);
+        cm.normalization = Normalization::Log;
+        let ctx = egui::Context::default();
+        let gutter = Rect::from_min_max(pos2(10.0, 10.0), pos2(70.0, 230.0));
+        // 10 on the padded axis; the drag goes past the bottom of the bar.
+        let (lo, hi) = axis_range((0.5, 1000.0), Normalization::Log);
+        let at = value_to_frac(10.0, lo, hi, Normalization::Log) as f32;
+        let from = pos2(40.0, 220.0 - 200.0 * at);
+        let press = Event::PointerButton {
+            pos: from,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        };
+        let to = [200.0, 229.0].map(|y| Event::PointerMoved(pos2(40.0, y)));
+        let mut last = None;
+        for event in [Event::PointerMoved(from), press].into_iter().chain(to) {
+            let input = egui::RawInput {
+                events: vec![event],
+                ..Default::default()
+            };
+            let _ = ctx.run_headless(input, |ui| {
+                let bar = HistogramColorBar::new(cm.clone())
+                    .with_data_range((-5.0, 1000.0))
+                    .with_histogram(histogram.clone())
+                    .with_bar_bounds(20.0, 220.0);
+                last = bar.ui_at(ui, gutter).dragged_levels;
+            });
+        }
+        let (vmin, _) = last.expect("drag reported");
+        assert!((vmin / lo - 1.0).abs() < 1e-9, "{vmin} vs {lo}");
     }
 
     #[test]
