@@ -745,7 +745,7 @@ fn item_label(ui: &mut egui::Ui, text: &str) {
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
     let height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
     let top = rect.top()
-        + qt_font_metrics::aligned_rect_offset(rect.height(), height)
+        + qt_font_metrics::aligned_rect_offset(rect.height() - 1.0, height)
         + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
     ui.painter()
         .galley(egui::pos2(rect.left(), top), galley, color);
@@ -3814,9 +3814,9 @@ mod tests {
     /// rounding would put it 1 px lower.
     #[test]
     fn item_text_is_placed_as_a_qt_text_box_in_the_row() {
-        // An odd row (29) against the 14 px text box is the gap where
-        // `drawItemText` would put the text 1 px lower than `alignedRect`.
-        for (row, offset) in [(30.0_f32, 8.0_f32), (29.0, 7.0)] {
+        // The 14 px box sits in the row less its grid line: a 30 px row is a
+        // 29 px cell, where the whole row would give 8.
+        for (row, offset) in [(30.0_f32, 7.0_f32), (29.0, 7.0), (31.0, 8.0)] {
             let seen = std::rc::Rc::new(std::cell::Cell::new((0.0, 0.0)));
             let out = seen.clone();
             let _h = row_harness(move |ui| {
