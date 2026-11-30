@@ -474,6 +474,8 @@ struct Hooks<'h> {
     item_hit: Option<&'h dyn Fn(Pos2) -> bool>,
     roi_limits: RoiLimits,
     draw_polygon: bool,
+    /// Items hover, click and drag this frame.
+    items: bool,
     host_zoom: bool,
 }
 
@@ -510,6 +512,9 @@ pub struct PlotView<'a> {
     /// [`Self::show_with_draw`] for its own draw, or by
     /// [`Self::with_polygon_draw`] for a draw the caller runs.
     draw_polygon: bool,
+    /// A select-draw is under way, so no item sees the pointer (silx
+    /// `FocusManager.Focus`).
+    draw_holds_pointer: bool,
     /// Maximum ROI count and validation mode of an ROI-creation session.
     roi_limits: RoiLimits,
     /// The menu's zoom entries are returned instead of applied to the [`Plot`].
@@ -628,6 +633,7 @@ impl<'a> PlotView<'a> {
             draggable_item: self.draggable_item,
             roi_limits: self.roi_limits,
             draw_polygon: self.draw_polygon,
+            items: mode_hovers_items(interaction_mode) && !self.draw_holds_pointer,
             host_zoom: self.host_zoom,
         };
         // The static colorbar is the `ColorBarWidget` itself, allocated in a
@@ -1101,6 +1107,7 @@ impl<'a> PlotView<'a> {
             PlotInteractionMode::Draw
         };
         self.draw_polygon = draw.mode() == interaction::DrawMode::Polygon;
+        self.draw_holds_pointer = select_draw && draw.is_active();
         let mut plot_response = self.show_with_interaction(ui, plot, mode);
         let response = &plot_response.response;
         let transform = plot_response.transform;
@@ -1689,6 +1696,7 @@ fn drag_owner(
     plot: &Plot,
     view: &Transform,
     mode: PlotInteractionMode,
+    items: bool,
     draggable_item: Option<&dyn Fn(Pos2) -> Option<crate::core::backend::ItemHandle>>,
     button: interaction::MouseButton,
     press: Pos2,
@@ -1698,7 +1706,7 @@ fn drag_owner(
     }
     // A non-editable ROI has no handles and cannot be dragged (silx
     // `setEditable(False)`).
-    let hit = mode_hovers_items(mode)
+    let hit = items
         .then(|| {
             interaction::handle_at(
                 &plot.markers,
@@ -1731,9 +1739,7 @@ fn drag_owner(
         }
         None => {}
     }
-    if mode_hovers_items(mode)
-        && let Some(handle) = draggable_item.and_then(|pick| pick(press))
-    {
+    if items && let Some(handle) = draggable_item.and_then(|pick| pick(press)) {
         return Some(DragOwner::Item {
             handle,
             last: view.pixel_to_data(press),
@@ -1766,6 +1772,7 @@ fn apply_interaction(
         draggable_item,
         roi_limits,
         draw_polygon,
+        items,
         host_zoom,
     } = hooks;
     // Interaction operates on the displayed view's limits (which fold in any
@@ -1822,7 +1829,7 @@ fn apply_interaction(
             }
             !replaced
         });
-        let Some(owner) = drag_owner(plot, view, mode, draggable_item, button, press) else {
+        let Some(owner) = drag_owner(plot, view, mode, items, draggable_item, button, press) else {
             continue;
         };
         match owner {
@@ -2081,7 +2088,7 @@ fn apply_interaction(
 
     // silx connects `_plotSignals` before `_handleInteraction`, so a click that
     // creates a point is resolved against the ROIs it found, not the new one.
-    let clicked_roi = (mode_hovers_items(mode) && !marker_dragging)
+    let clicked_roi = (items && !marker_dragging)
         .then(|| gesture.clicked_by(Btn::Left))
         .flatten()
         .and_then(|p| {
@@ -2238,7 +2245,7 @@ fn apply_interaction(
     // grabbed (none for a pan or a box zoom); only an idle pointer takes the one
     // under it: the topmost draggable marker or ROI handle, else a pointing hand
     // over a selectable one.
-    if mode_hovers_items(mode) {
+    if items {
         let roi_cursor = |grab| match grab {
             RoiGrab::Edge(edge) => interaction::cursor_for_edge(edge, view),
             RoiGrab::Translate => interaction::CursorShape::SizeAll,
@@ -2454,7 +2461,7 @@ fn apply_interaction(
     // move (no button held) is reported at the hover position. Click and
     // double-click take precedence over a move in the same frame, mirroring silx
     // emitting the click/double-click signal in `click()` rather than a move.
-    let mut pointer_event = detect_pointer_event(response, view, area, mode, item_hit);
+    let mut pointer_event = detect_pointer_event(response, view, area, mode, items, item_hit);
     // silx re-sends the position of a still pointer (`__simulateMouseMove`,
     // PlotWidget.py:3886-3895) when the context menu hides, which Qt does
     // before the chosen action runs, and after an arrow pan moved the data.
@@ -2515,6 +2522,7 @@ fn detect_pointer_event(
     view: &Transform,
     area: Rect,
     mode: PlotInteractionMode,
+    items: bool,
     item_hit: Option<&dyn Fn(Pos2) -> bool>,
 ) -> Option<interaction::PlotPointerEvent> {
     use interaction::{LastClick, LeftClick, MouseButton, PlotPointerEvent};
@@ -2522,11 +2530,7 @@ fn detect_pointer_event(
     // Clicks come from silx's ClickOrDrag machine at the release pixel, which is
     // what silx passes to prepareMouseSignal.
     let gesture = pointer_gesture(response, area);
-    let clicked = |button| {
-        gesture
-            .clicked_by(button)
-            .filter(|_| mode_hovers_items(mode))
-    };
+    let clicked = |button| gesture.clicked_by(button).filter(|_| items);
     if let Some(p) = clicked(MouseButton::Left) {
         // Of the modes that click, silx's select interaction (point and cross
         // creation too) has no double click.
@@ -4886,6 +4890,45 @@ mod tests {
         };
         assert_eq!(run(true), (Some(7), false));
         assert_eq!(run(false), (None, true));
+    }
+
+    #[test]
+    fn a_select_draw_in_progress_keeps_the_pointer_from_items() {
+        // silx `FocusManager.Focus` forwards every event to the draw handler.
+        use crate::core::marker::Marker;
+        let screen = egui::vec2(200.0, 200.0);
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let mut draw = interaction::DrawState::new(interaction::DrawMode::Polygon);
+        let mut frame = |plot: &mut Plot, raw| {
+            let mut out = None;
+            let output = ctx.run_headless(raw, |ui| {
+                out = Some(PlotView::new().with_select_draw().show_with_draw(
+                    ui,
+                    plot,
+                    &mut draw,
+                    interaction::SelectionStyle::default(),
+                ));
+            });
+            (out.unwrap().plot, output.platform_output.cursor_icon)
+        };
+        let (r, _) = frame(&mut plot, screen_input(screen));
+        let start = r.transform.area.center();
+        let at = start + egui::vec2(30.0, 20.0);
+        let (x, y) = r.transform.pixel_to_data(at);
+        plot.add_marker(Marker::point(x, y).with_draggable(true));
+        plot.marker_handles.push(7);
+        let _ = frame(&mut plot, press_at(screen, start));
+        let _ = frame(&mut plot, release_at(screen, start));
+        let (_, cursor) = frame(&mut plot, move_to(screen, at));
+        assert_eq!(cursor, egui::CursorIcon::Default);
+        let _ = frame(&mut plot, press_at(screen, at));
+        let (r, _) = frame(&mut plot, release_at(screen, at));
+        assert_eq!(r.pointer_event, None, "the click is a vertex");
+        let _ = frame(&mut plot, press_at(screen, at));
+        let (r, _) = frame(&mut plot, move_to(screen, at + egui::vec2(12.0, 9.0)));
+        assert_eq!(r.marker_drag_started, None);
     }
 
     #[test]
