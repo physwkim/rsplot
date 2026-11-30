@@ -1475,6 +1475,13 @@ impl RoiInteractionMode {
 }
 
 impl Roi {
+    /// Whether this is a circular arc swept a full turn (silx
+    /// `ArcROI.getGeometry().isClosed()`).
+    pub(crate) fn is_closed_arc(&self) -> bool {
+        matches!(self, Roi::Arc(ArcGeometry::Circle { start_angle, end_angle, .. })
+            if arc_is_closed(*start_angle, *end_angle))
+    }
+
     /// The interaction modes this ROI kind offers (silx
     /// `InteractionModeMixIn.availableInteractionModes`). [`Roi::Arc`] offers
     /// three (`3 points` / `Polar` / `Translation`), [`Roi::Band`] two
@@ -1588,6 +1595,8 @@ pub struct ManagedRoi {
     being_created: bool,
     /// Handles a handle drag in progress has not moved with the shape.
     held: Option<HeldHandles>,
+    /// [`Roi::is_closed_arc`] when the handle drag in progress began.
+    held_closed: Option<bool>,
     /// Stacking order among overlay items (see [`DrawSeq`]).
     pub(crate) seq: DrawSeq,
 }
@@ -1619,6 +1628,7 @@ impl ManagedRoi {
             available_modes: None,
             being_created: false,
             held: None,
+            held_closed: None,
             seq: DrawSeq::default(),
         }
     }
@@ -1760,9 +1770,21 @@ impl ManagedRoi {
         }
     }
 
+    /// Keep the end handles' symbols until [`Self::release_handles`] (silx
+    /// sets them in `ArcROI.handleDragFinished`).
+    pub(crate) fn hold_end_symbols(&mut self) {
+        self.held_closed.get_or_insert(self.roi.is_closed_arc());
+    }
+
+    /// Whether the end handles show a closed arc's symbol.
+    pub(crate) fn shows_closed_ends(&self) -> bool {
+        self.held_closed.unwrap_or_else(|| self.roi.is_closed_arc())
+    }
+
     /// Put every handle back on the shape.
     pub(crate) fn release_handles(&mut self) {
         self.held = None;
+        self.held_closed = None;
     }
 
     /// [`Roi::edge_at`] restricted to the handles [`Self::handles`] shows: in

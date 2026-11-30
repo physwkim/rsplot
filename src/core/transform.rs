@@ -416,7 +416,8 @@ impl Transform {
     /// `OrthographicCamera::show_rect`. GPU items compose their
     /// [`DataOffset`] into it before the single cast to f32.
     ///
-    /// The result sits [`GL_TIE_SHIFT`] lower on screen than the exact mapping.
+    /// The result sits 1/128 point lower on screen than the exact mapping, so
+    /// that an edge through a pixel centre rasterizes as in silx's y-up GL.
     pub fn ortho_matrix_f64(&self) -> OrthoMatrix {
         let (ex0, ex1) = self.x.effective_range();
         let (ey0, ey1) = self.y.effective_range();

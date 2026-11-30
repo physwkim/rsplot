@@ -16,7 +16,7 @@ use crate::core::plot::{BackendLook, GraphCursor};
 use crate::core::plot::{GraphGrid, TickMode};
 use crate::core::roi::{
     ArcGeometry, HandleKind, ManagedRoi, Roi, RoiHandle, RoiInteractionMode, arc_inner_radius,
-    arc_is_closed, arc_outer_radius,
+    arc_outer_radius,
 };
 use crate::core::shape::{DrawSeq, Line, Shape, ShapeKind, triangulate_simple_polygon};
 use crate::core::ticklayout::{
@@ -1541,7 +1541,10 @@ fn draw_rois_from(
             &appearance,
             style,
             mode,
-            &handles,
+            Handles {
+                shown: &handles,
+                closed_ends: r.shows_closed_ends(),
+            },
         );
     }
 }
@@ -1561,12 +1564,16 @@ fn displayed_handles(roi: &Roi, shown: Vec<RoiHandle>) -> Vec<RoiHandle> {
 /// handles `"o"` in PolarMode, and the start and end of a closed arc `"x"`
 /// (`ArcROI._interactiveModeUpdated`, `_arc_roi.py:315-350`). Translation mode
 /// shows `"+"` handles only.
-fn handle_symbols(roi: &Roi, mode: Option<RoiInteractionMode>) -> Vec<(usize, Symbol)> {
-    let geometry = match roi {
+fn handle_symbols(
+    roi: &Roi,
+    mode: Option<RoiInteractionMode>,
+    closed_ends: bool,
+) -> Vec<(usize, Symbol)> {
+    match roi {
         Roi::Band { .. } => return vec![(2, Symbol::Diamond), (3, Symbol::Diamond)],
-        Roi::Arc(geometry) if mode != Some(RoiInteractionMode::ArcTranslation) => geometry,
+        Roi::Arc(_) if mode != Some(RoiInteractionMode::ArcTranslation) => {}
         _ => return Vec::new(),
-    };
+    }
     // ThreePointMode lists its handles start, mid, end, weight; the other
     // layout is `Roi::handles`: mid, weight, start, end.
     let [start, mid, end, weight] = if mode == Some(RoiInteractionMode::ArcThreePoint) {
@@ -1574,13 +1581,11 @@ fn handle_symbols(roi: &Roi, mode: Option<RoiInteractionMode>) -> Vec<(usize, Sy
     } else {
         [2, 0, 3, 1]
     };
-    let closed = matches!(geometry, ArcGeometry::Circle { start_angle, end_angle, .. }
-        if arc_is_closed(*start_angle, *end_angle));
     let mut symbols = vec![(weight, Symbol::Diamond)];
     if mode == Some(RoiInteractionMode::ArcPolar) {
         symbols.push((mid, Symbol::Circle));
     }
-    let ends = if closed {
+    let ends = if closed_ends {
         Some(Symbol::Cross)
     } else {
         (mode == Some(RoiInteractionMode::ArcPolar)).then_some(Symbol::Circle)
@@ -1724,7 +1729,11 @@ pub fn draw_roi(
         origin: t.area.min,
         t,
     };
-    draw_roi_with_handles(painter, view, roi, appearance, style, mode, &handles);
+    let handles = Handles {
+        shown: &handles,
+        closed_ends: roi.is_closed_arc(),
+    };
+    draw_roi_with_handles(painter, view, roi, appearance, style, mode, handles);
 }
 
 /// A data transform and the top-left corner of the widget it is drawn in.
@@ -1732,6 +1741,13 @@ pub fn draw_roi(
 struct View<'a> {
     origin: Pos2,
     t: &'a Transform,
+}
+
+/// The handle markers of one ROI.
+struct Handles<'a> {
+    shown: &'a [RoiHandle],
+    /// See [`ManagedRoi::shows_closed_ends`].
+    closed_ends: bool,
 }
 
 /// [`draw_roi`] with the handle set given by the caller (a [`ManagedRoi`]'s
@@ -1743,7 +1759,7 @@ fn draw_roi_with_handles(
     appearance: &RoiAppearance,
     style: &Style,
     mode: Option<RoiInteractionMode>,
-    handles: &[RoiHandle],
+    handles: Handles<'_>,
 ) {
     let View { origin, t } = view;
     let color = appearance.color.unwrap_or(style.axis);
@@ -1981,7 +1997,8 @@ fn draw_roi_with_handles(
     // A PointROI's own symbol doubles as its handle (silx `PointROI` is a single
     // marker, not a `HandleBasedROI`), so it is not drawn over again.
     if !matches!(roi, Roi::Point { .. }) {
-        draw_handle_glyphs(painter, t, handles, color, &handle_symbols(roi, mode));
+        let symbols = handle_symbols(roi, mode, handles.closed_ends);
+        draw_handle_glyphs(painter, t, handles.shown, color, &symbols);
     }
 
     // silx draws the name as the plain-text label of a marker in the ROI colour
@@ -4862,6 +4879,45 @@ mod tests {
             let symbols = [start, mid, end, Diamond, Plus];
             let expected: Vec<_> = at.into_iter().zip(symbols).collect();
             assert_handle_markers(&arc(mode, end_angle), &expected);
+        }
+    }
+
+    /// silx `ArcROI.handleDragFinished`: the end handles change symbol when
+    /// the drag ends, not when the arc closes or opens under it.
+    #[test]
+    fn draw_rois_keeps_an_arcs_end_symbols_until_the_drag_ends() {
+        use crate::core::roi::ManagedRoi;
+        use Symbol::{Cross, Diamond, Plus, Square};
+        let mut m = ManagedRoi::new(Roi::Arc(ArcGeometry::Circle {
+            center: (0.5, 0.5),
+            radius: 0.3,
+            weight: 0.1,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::PI,
+        }));
+        assert!(m.set_interaction_mode(RoiInteractionMode::ArcThreePoint));
+        m.editable = true;
+        let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+        let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+        let check = |m: &ManagedRoi, [start, mid, end]: [Symbol; 3]| {
+            let expected: Vec<_> = interaction::shown_handles(m)
+                .iter()
+                .map(|h| (h.pos[0], h.pos[1]))
+                .zip([start, mid, end, Diamond, Plus])
+                .collect();
+            assert_handle_markers(m, &expected);
+        };
+        let start = crate::core::roi::RoiEdge::Vertex(0);
+        // Close the arc, then open it again.
+        for (to, during, after) in [
+            ((0.2, 0.5), [Square; 3], [Cross, Square, Cross]),
+            ((0.5, 0.2), [Cross, Square, Cross], [Square; 3]),
+        ] {
+            let press = interaction::arc_control_points(&m.roi);
+            interaction::roi_apply_edge_drag(&mut m, press, &t, start, to, false);
+            check(&m, during);
+            interaction::roi_finish_edge_drag(&mut m, start);
+            check(&m, after);
         }
     }
 
