@@ -18,6 +18,7 @@ use crate::core::backend::{ImageSpec, ItemHandle};
 use crate::core::colormap::{Colormap, ColormapName};
 use crate::core::plot::PlotId;
 use crate::widget::colormap_dialog::ColormapSource;
+use crate::widget::detached::exec_message_box;
 use crate::widget::form::{
     DoubleValidator, LineEditSpec, committed_line_edit, float_edit_text, float_edit_value,
 };
@@ -445,19 +446,7 @@ impl AmplitudeRangeDialog {
         let mut done = false;
         let mut open = true;
         let mut cancelled = false;
-        // silx runs it with `QDialog.exec` (ComplexImageView.py:250): an
-        // unpainted backdrop takes the pointer from all below.
-        let backdrop = egui::Area::new(egui::Id::new("amplitude_range_dialog_backdrop"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(ctx.content_rect().min)
-            .show(ctx, |ui| {
-                let size = ctx.content_rect().size();
-                ui.allocate_exact_size(size, egui::Sense::click_and_drag());
-            })
-            .response
-            .layer_id;
         let window = egui::Window::new(Self::TITLE)
-            .order(egui::Order::Foreground)
             .collapsible(false)
             .resizable(false)
             .open(&mut open)
@@ -514,9 +503,8 @@ impl AmplitudeRangeDialog {
                 });
             });
         if let Some(window) = window {
-            // Kept above the backdrop even when that is clicked.
-            ctx.set_sublayer(backdrop, window.response.layer_id);
-            ctx.memory_mut(|m| m.set_modal_layer(backdrop));
+            // silx runs it with `QDialog.exec` (ComplexImageView.py:250).
+            exec_message_box(ctx, &window.response);
         }
         if !open {
             cancelled = true;
@@ -1559,6 +1547,28 @@ mod tests {
                 (Some((Some(4.0), 2.0)), true),
                 "focus={focus}"
             );
+        }
+    }
+
+    /// The application is modal to it, so what reads input beside it gets
+    /// none, in the dialog's own viewport too.
+    #[test]
+    fn the_open_range_dialog_keeps_keys_from_the_dialog_below() {
+        let dialog = AmplitudeRangeDialog::new(Some((0.5, 5.0)), (None, 2.0));
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, (dialog, below, done): &mut (AmplitudeRangeDialog, u32, bool)| {
+                *below += u32::from(crate::widget::print_dialog::escape_rejects(ui));
+                *below += u32::from(crate::widget::print_dialog::enter_presses_default(ui));
+                *done = *done || dialog.show(ui.ctx()).1;
+            },
+            (dialog, 0, false),
+        );
+        for key in [egui::Key::Escape, egui::Key::Enter] {
+            h.run();
+            h.key_press(key);
+            h.run();
+            assert_eq!((h.state().1, h.state().2), (0, true), "{key:?}");
+            h.state_mut().2 = false;
         }
     }
 

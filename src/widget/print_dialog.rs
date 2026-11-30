@@ -11,7 +11,7 @@
 //! [`PlotWidget`](crate::PlotWidget) performs the print / save (the same
 //! single-owner pattern as the plot context menu and the colorbar drag).
 
-use crate::widget::detached::show_modal_detached;
+use crate::widget::detached::{blocked_by_modal, show_modal_detached};
 use crate::widget::form::{DoubleValidator, LineEditSpec, committed_line_edit, float_edit_value};
 use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
@@ -146,9 +146,11 @@ pub enum PrintDialogAction {
 }
 
 /// `QDialog::keyPressEvent`: Escape rejects a dialog, unless a popup menu,
-/// which takes the key first, is open. Ask before drawing the contents.
+/// which takes the key first, is open. Ask with a `Ui` of the dialog's own,
+/// before drawing the contents.
 pub(crate) fn escape_rejects(ui: &egui::Ui) -> bool {
-    !egui::Popup::is_any_open(ui.ctx())
+    !blocked_by_modal(ui)
+        && !egui::Popup::is_any_open(ui.ctx())
         && ui.input_mut(|i| {
             i.modifiers.is_none() && i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
         })
@@ -157,7 +159,8 @@ pub(crate) fn escape_rejects(ui: &egui::Ui) -> bool {
 /// `QDialog::keyPressEvent`: Enter or Return presses the default button,
 /// unless a focused widget or a popup menu takes the key first.
 pub(crate) fn enter_presses_default(ui: &egui::Ui) -> bool {
-    !egui::Popup::is_any_open(ui.ctx())
+    !blocked_by_modal(ui)
+        && !egui::Popup::is_any_open(ui.ctx())
         && ui.memory(|m| m.focused()).is_none()
         && ui.input_mut(|i| {
             i.modifiers.is_none() && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
@@ -625,12 +628,14 @@ impl PrintPreviewToolButton {
             self.apply_print_geometry(g);
         }
         if let Some((title, text)) = self.warning.clone() {
-            let mut open = !(escape_rejects(ui) || enter_presses_default(ui));
+            let mut open = true;
+            let mut pressed = false;
             let window = egui::Window::new(title)
                 .open(&mut open)
                 .collapsible(false)
                 .show(ui.ctx(), |ui| {
                     crate::widget::palette::qwidget_defaults(ui);
+                    pressed = escape_rejects(ui) || enter_presses_default(ui);
                     ui.label(text);
                     if ui.button("OK").clicked() {
                         self.warning = None;
@@ -639,7 +644,7 @@ impl PrintPreviewToolButton {
             if let Some(window) = window {
                 crate::widget::detached::exec_message_box(ui.ctx(), &window.response);
             }
-            if !open {
+            if !open || pressed {
                 self.warning = None;
             }
         }
