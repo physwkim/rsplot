@@ -397,7 +397,19 @@ impl SyncAxes {
                             last.unwrap_or(0)
                         })
                     });
+            let scales = |plots: &mut [SyncPlot]| {
+                let get = |s: &AxisState| s.scale;
+                let set = |p: &mut SyncPlot, a, v| p.set_scale(a, v);
+                sync_aspect(plots, &live, members, main, frame, get, set)
+            };
+            // silx `synchronize` writes the limits, then the scale. A change
+            // instead reaches the others as it is signalled, and the limits
+            // set after `setScale(linear)` must not meet a log axis.
+            let scale_first = main.is_none();
             let mut found = None;
+            if self.sync_scale && scale_first {
+                found = scales(plots);
+            }
             if self.sync_center {
                 let zoom = self.sync_zoom;
                 let waiting = || {
@@ -424,17 +436,8 @@ impl SyncAxes {
                 )
                 .or(found);
             }
-            if self.sync_scale {
-                found = sync_aspect(
-                    plots,
-                    &live,
-                    members,
-                    main,
-                    frame,
-                    |s| s.scale,
-                    |p, a, v| p.set_scale(a, v),
-                )
-                .or(found);
+            if self.sync_scale && !scale_first {
+                found = scales(plots).or(found);
             }
             if self.sync_direction {
                 found = sync_aspect(
@@ -796,6 +799,29 @@ mod tests {
         b.limits.1 = 7.0;
         sync.sync(&mut [&mut b, &mut c, &mut other]).unwrap();
         assert_eq!((c.limits.1, other.limits.1), (7.0, 5.0));
+    }
+
+    /// silx pushes each change as it is signalled, so limits set after a
+    /// switch to linear reach followers that are linear again.
+    #[test]
+    fn limits_changed_with_the_scale_are_checked_against_the_new_one() {
+        for center in [false, true] {
+            let mut sync = SyncAxes::new();
+            if center {
+                sync = sync.with_sync_center(true);
+            }
+            let (mut a, mut b) = (plot_with_id(1), plot_with_id(2));
+            (a.limits, b.limits) = ((1.0, 10.0, 1.0, 10.0), (1.0, 10.0, 1.0, 10.0));
+            sync.sync(&mut [&mut a, &mut b]).unwrap();
+            a.set_x_scale(Scale::Log10);
+            sync.sync(&mut [&mut a, &mut b]).unwrap();
+            // Same size as the follower's, so center sync gives the same.
+            a.set_x_scale(Scale::Linear);
+            a.limits = (-6.0, 3.0, 1.0, 10.0);
+            sync.sync(&mut [&mut a, &mut b]).unwrap();
+            assert_eq!(b.x_scale(), Scale::Linear);
+            assert_eq!((b.limits.0, b.limits.1), (-6.0, 3.0), "center {center}");
+        }
     }
 
     #[test]
