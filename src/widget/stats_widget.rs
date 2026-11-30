@@ -309,12 +309,28 @@ impl StatsWidget {
     /// Tell the table which items (by legend) are the plot's active ones: one
     /// per kind (silx `getSelectedItems`, StatsWidget.py:185-193).
     pub fn set_active_items(&mut self, legends: &[&str]) {
-        if self.active != legends {
-            self.active = legends.iter().map(|l| (*l).to_owned()).collect();
-            // Only the active-only table follows the current item
-            // (`_updateCurrentItem`); the all-items one just moves its selection.
-            self.needs_update |= self.display_only_active;
+        if self.active == legends {
+            return;
         }
+        // Only the active-only table follows the current item with its rows
+        // (`_updateCurrentItem`); the all-items one moves its selection to it
+        // (`_plotCurrentChanged`, StatsWidget.py:702-712).
+        if self.display_only_active {
+            self.needs_update = true;
+        } else {
+            let became = legends
+                .iter()
+                .rfind(|l| !self.active.iter().any(|old| old == **l));
+            let left = self
+                .active
+                .iter()
+                .any(|old| !legends.contains(&old.as_str()));
+            if became.is_some() || left {
+                self.set_selected(became.copied());
+                self.selection_changed = false;
+            }
+        }
+        self.active = legends.iter().map(|l| (*l).to_owned()).collect();
     }
 
     /// The legend of the selected row.
@@ -2000,6 +2016,27 @@ mod table_tests {
         assert_eq!(w.take_selection_change(), None, "plot-driven, not a click");
         w.select_row("i");
         assert_eq!(w.take_selection_change(), None, "already selected");
+    }
+
+    /// silx `_plotCurrentChanged` (StatsWidget.py:702-712): in the all-items
+    /// table the item the plot makes current takes the selection, and no
+    /// current item clears it.
+    #[test]
+    fn the_selection_follows_the_plots_active_item() {
+        let mut w = StatsWidget::new();
+        w.set_active_items(&["c"]);
+        assert_eq!(w.selected(), Some("c"));
+        w.set_active_items(&["c", "i"]);
+        assert_eq!(w.selected(), Some("i"));
+        w.select_row("c");
+        w.set_active_items(&["c", "i"]);
+        assert_eq!(w.selected(), Some("c"), "nothing changed in the plot");
+        w.set_active_items(&["i"]);
+        assert_eq!(w.selected(), None);
+        assert_eq!(w.take_selection_change(), None, "the plot moved on");
+        w.set_display_only_active_item(true);
+        w.set_active_items(&["c"]);
+        assert_eq!(w.selected(), None);
     }
 
     #[test]
