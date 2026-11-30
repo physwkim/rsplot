@@ -1545,18 +1545,9 @@ fn feed_draw_state_yielding(
         events.extend(draw.take_preceding());
         events.extend(e);
     };
-    let steps: Vec<PointerStep> = if draw.mode().acts_on_press() {
-        gesture.steps.clone()
-    } else {
-        // silx `ClickOrDrag`: a drag presses where it began, a click presses and
-        // releases in place.
-        let click = gesture.clicked_by(Left);
-        let press = gesture.drag_started_by(Left).or(click);
-        let held = gesture.pointer.filter(|_| gesture.dragged_by(Left));
-        let release = gesture
-            .pointer
-            .filter(|_| gesture.drag_stopped_by(Left))
-            .or(click);
+    // A click presses and releases in place.
+    let click = gesture.clicked_by(Left);
+    let steps_of = |press: Option<Pos2>, held: Option<Pos2>, release: Option<Pos2>| {
         [
             press.map(|p| PointerStep::Press(Left, p)),
             held.map(PointerStep::Move),
@@ -1565,6 +1556,19 @@ fn feed_draw_state_yielding(
         .into_iter()
         .flatten()
         .collect()
+    };
+    let steps: Vec<PointerStep> = match draw.mode().feed() {
+        interaction::DrawFeed::Raw => gesture.steps.clone(),
+        // silx `ClickOrDrag`: a drag presses where it began.
+        interaction::DrawFeed::ClickOrDrag => steps_of(
+            gesture.drag_started_by(Left).or(click),
+            gesture.pointer.filter(|_| gesture.dragged_by(Left)),
+            gesture
+                .pointer
+                .filter(|_| gesture.drag_stopped_by(Left))
+                .or(click),
+        ),
+        interaction::DrawFeed::Click => steps_of(click, None, click),
     };
     // silx `ItemsInteractionForCombo.Idle.onPress`: a left press on an item takes
     // the whole gesture (to its release) away from an idle draw.
@@ -4702,6 +4706,32 @@ mod tests {
                 .any(|e| matches!(e, DrawEvent::Finished { .. }));
             assert!(finished, "{mode:?} release");
         }
+    }
+
+    #[test]
+    fn a_point_draw_creates_only_on_a_click() {
+        // silx `RegionOfInterestManager._handleInteraction` creates a point on
+        // `mouseClicked` alone (tools/roi.py:481-485).
+        let screen = egui::vec2(200.0, 200.0);
+        let mode = PlotInteractionMode::RoiCreate(RoiDrawKind::Point);
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let (_, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let a = area.center();
+        let b = a + egui::vec2(25.0, 15.0);
+        for raw in [
+            press_at(screen, a),
+            move_to(screen, b),
+            release_at(screen, b),
+        ] {
+            let _ = run_mode_frame(&ctx, &mut plot, mode, raw);
+        }
+        assert!(plot.rois.is_empty(), "a drag creates nothing");
+        let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, a));
+        assert!(plot.rois.is_empty(), "a press creates nothing");
+        let _ = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, a));
+        assert_eq!(plot.rois.len(), 1, "the release of a click does");
     }
 
     #[test]
