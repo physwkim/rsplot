@@ -2248,6 +2248,7 @@ fn apply_interaction(
     // click, not a drag — and the `mouseClicked "right"` event still fires
     // alongside, matching silx emitting the click signal while showing the menu.
     response.context_menu(|ui| {
+        crate::widget::palette::qwidget_defaults(ui);
         // ROI submenu (silx `_createMenuForRoi`): when the right-click landed on a
         // ROI, offer make-current + remove above the zoom items, plus — for ROI
         // kinds that mix in silx's `InteractionModeMixIn` (Arc, Band) — a nested
@@ -3165,6 +3166,41 @@ mod tests {
             .iter()
             .any(|e| matches!(e, interaction::DrawEvent::Finished { .. }));
         assert!(finished, "{events:?}");
+    }
+
+    /// The ROI title of the context menu is text no pointer can select.
+    #[test]
+    fn the_context_menu_roi_title_is_not_selectable() {
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let mut roi = ManagedRoi::new(crate::core::roi::Roi::Rect {
+            x: (0.0, 10.0),
+            y: (0.0, 10.0),
+        });
+        roi.editable = true;
+        roi.name = "the title".to_owned();
+        plot.add_roi(roi);
+        let screen = egui::vec2(400.0, 300.0);
+        let mut frame = |raw| {
+            ctx.run_headless(raw, |ui| {
+                let _ = PlotView::new().show(ui, &mut plot);
+            })
+        };
+        let right = egui::PointerButton::Secondary;
+        let at = egui::pos2(200.0, 150.0);
+        let _ = frame(screen_input(screen));
+        let _ = frame(press_button_at(screen, at, right));
+        let _ = frame(release_button_at(screen, at, right));
+        let open = frame(screen_input(screen));
+        let title = text_center(&open.shapes, "the title").expect("the menu title");
+
+        let _ = frame(move_to(screen, title));
+        let hovered = frame(screen_input(screen));
+        assert_eq!(
+            hovered.platform_output.cursor_icon,
+            egui::CursorIcon::Default
+        );
     }
 
     /// silx re-sends the pointer position when the context menu hides
