@@ -22,8 +22,8 @@ use crate::widget::mask_tools::{
     MaskAction, MaskColors, MaskEvent, MaskFilter, MaskHistory, MaskMessage, MaskPanel, MaskTool,
     MultipleMasks, PENCIL_PREVIEW_SEGMENTS, Threshold, ThresholdMode, ThresholdState,
     column_push_button, display_rows, draw_tool_rows, level_row, mask_action_row,
-    pencil_preview_circle, pencil_preview_cursor, pencil_rows, pencil_steps, save_name,
-    show_mask_message, strerror, threshold_group, unwritable,
+    pencil_preview_circle, pencil_preview_cursor, pencil_rows, pencil_steps, remove_existing,
+    save_name, show_mask_message, strerror, threshold_group, unwritable,
 };
 use crate::widget::plot_widget::{
     PlotResponse, feed_draw_state, paint_draw_preview, preview_outline_shapes, take_close_polygon,
@@ -673,10 +673,15 @@ impl ScatterMaskWidget {
     }
 
     /// silx `_saveMask` once its dialog returns `chosen`: name the file by
-    /// [`save_name`], write the mask in that filter's format and raise the
-    /// Critical box for a failure (ScatterMaskToolsWidget.py:469-518).
+    /// [`save_name`], replace an existing file, write the mask in that
+    /// filter's format and raise the Critical box for a failure
+    /// (ScatterMaskToolsWidget.py:469-526).
     fn save_mask_file(&mut self, chosen: std::path::PathBuf) {
         let (path, kind) = save_name(chosen, &scatter_mask_filters());
+        if let Err(message) = remove_existing(&path) {
+            self.message = Some(message);
+            return;
+        }
         self.mask_file_dir = path.parent().map(|p| p.to_path_buf());
         let format = match kind {
             "csv" => ScatterMaskFormat::Csv,
@@ -2122,6 +2127,46 @@ mod tests {
         assert!(saved(&mut m, "m.txt", "m.txt.npy").starts_with(b"\x93NUMPY"));
         assert!(saved(&mut m, "m.CSV", "m.CSV").starts_with(b"0"));
         assert!(!dir.join(format!("{tag}_m.CSV.npy")).exists());
+    }
+
+    /// silx `_saveMask` removes an existing file before saving
+    /// (ScatterMaskToolsWidget.py:494-508): a hard link to another file is
+    /// replaced, not written through; a directory in the way raises
+    /// "Removing existing file" and leaves `maskFileDir`.
+    #[test]
+    fn save_replaces_an_existing_file() {
+        use egui_kittest::kittest::Queryable;
+        let dir = std::env::temp_dir();
+        let tag = format!("rsplot_scatter_replace_{}", std::process::id());
+        let other = dir.join(format!("{tag}_other.bin"));
+        let path = dir.join(format!("{tag}_linked.npy"));
+        std::fs::write(&other, b"old").unwrap();
+        std::fs::hard_link(&other, &path).unwrap();
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        m.borrow_mut().save_mask_file(path.clone());
+        let (kept, written) = (std::fs::read(&other), std::fs::read(&path));
+        let _ = (std::fs::remove_file(&other), std::fs::remove_file(&path));
+        assert_eq!(m.borrow().message, None);
+        assert_eq!(kept.unwrap(), b"old");
+        assert!(written.unwrap().starts_with(b"\x93NUMPY"));
+
+        let blocked = dir.join(format!("{tag}_dir.npy"));
+        std::fs::create_dir_all(&blocked).unwrap();
+        let err = std::fs::remove_file(&blocked).unwrap_err();
+        m.borrow_mut()
+            .set_mask_file_directory(Some("/elsewhere".into()));
+        m.borrow_mut().save_mask_file(blocked.clone());
+        let _ = std::fs::remove_dir(&blocked);
+        assert_eq!(m.borrow().mask_file_dir, Some("/elsewhere".into()));
+        let mut h = panel_harness(&m);
+        h.get_by_label("Removing existing file");
+        h.get_by_label(&format!(
+            "Cannot save.\nInput Output Error: {}",
+            strerror(&err)
+        ));
+        h.get_by_label("OK").click();
+        h.run();
+        assert_eq!(m.borrow().message, None);
     }
 
     #[test]

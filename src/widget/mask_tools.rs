@@ -1243,6 +1243,19 @@ impl MaskMessage {
     }
 }
 
+/// silx `_saveMask`'s removal of an existing file before a save, and the
+/// Critical box it raises instead of saving when the removal fails
+/// (MaskToolsWidget.py:759-773, ScatterMaskToolsWidget.py:494-508).
+pub(crate) fn remove_existing(path: &std::path::Path) -> Result<(), MaskMessage> {
+    if !path.exists() {
+        return Ok(());
+    }
+    std::fs::remove_file(path).map_err(|e| MaskMessage {
+        title: "Removing existing file",
+        text: format!("Cannot save.\nInput Output Error: {}", strerror(&e)),
+    })
+}
+
 /// Draw `message` as the modal `QMessageBox`; OK, Escape or the close button
 /// dismisses it.
 pub(crate) fn show_mask_message(ctx: &egui::Context, message: &mut Option<MaskMessage>) {
@@ -3104,11 +3117,17 @@ impl MaskToolsWidget {
     }
 
     /// silx `_saveMask` once its dialog returns `chosen`: name the file by
-    /// [`save_name`], write the mask in that filter's format (HDF5 defers to
-    /// the "Select a 2D dataset" modal) and raise the Critical box for a
-    /// failure.
+    /// [`save_name`], replace an existing file unless HDF5 appends to it,
+    /// write the mask in that filter's format (HDF5 defers to the "Select a
+    /// 2D dataset" modal) and raise the Critical box for a failure.
     pub(crate) fn save_mask_file(&mut self, chosen: std::path::PathBuf) {
         let (path, kind) = save_name(chosen, &mask_save_filters());
+        if !HDF5_EXTENSIONS.contains(&kind)
+            && let Err(message) = remove_existing(&path)
+        {
+            self.message = Some(message);
+            return;
+        }
         self.remember_dir(&path);
         // silx `save`'s ValueError (MaskToolsWidget.py:139-140).
         let format = mask_format_for_ext(kind).ok_or_else(|| {
@@ -4105,6 +4124,52 @@ mod tests {
         h.get_by_label(
             "Cannot save file /nonexistent_dir_rsplot/x.npy\nMask file can't be written",
         );
+    }
+
+    /// silx `_saveMask` removes an existing file before saving
+    /// (MaskToolsWidget.py:759-773): a hard link to another file is replaced,
+    /// not written through; a directory in the way raises "Removing existing
+    /// file" and leaves `maskFileDir`; HDF5 keeps the file it appends to.
+    #[test]
+    fn save_replaces_an_existing_file_except_hdf5() {
+        use egui_kittest::kittest::Queryable;
+        let other = temp_mask_path("other.bin");
+        let path = temp_mask_path("linked.edf");
+        std::fs::write(&other, b"old").unwrap();
+        std::fs::hard_link(&other, &path).unwrap();
+        let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 2)));
+        w.borrow_mut().save_mask_file(path.clone());
+        let (kept, written) = (std::fs::read(&other), std::fs::read(&path));
+        let _ = (std::fs::remove_file(&other), std::fs::remove_file(&path));
+        assert_eq!(w.borrow().message, None);
+        assert_eq!(kept.unwrap(), b"old");
+        assert!(written.unwrap().starts_with(b"{"), "an EDF header");
+
+        let dir = temp_mask_path("dir.edf");
+        std::fs::create_dir_all(&dir).unwrap();
+        let err = std::fs::remove_file(&dir).unwrap_err();
+        w.borrow_mut()
+            .set_mask_file_directory(Some("/elsewhere".into()));
+        w.borrow_mut().save_mask_file(dir.clone());
+        let _ = std::fs::remove_dir(&dir);
+        assert_eq!(w.borrow().mask_file_dir, Some("/elsewhere".into()));
+        let mut h = toolbar_harness(&w);
+        h.get_by_label("Removing existing file");
+        h.get_by_label(&format!(
+            "Cannot save.\nInput Output Error: {}",
+            strerror(&err)
+        ));
+        h.get_by_label("OK").click();
+        h.run();
+        assert_eq!(w.borrow().message, None);
+
+        let h5 = h5_temp_path("appended");
+        MaskToolsWidget::new(2, 2).save_h5(&h5).unwrap();
+        w.borrow_mut().save_mask_file(h5.clone().into());
+        let exists = std::path::Path::new(&h5).exists();
+        let _ = std::fs::remove_file(&h5);
+        assert!(exists);
+        assert_eq!(w.borrow().message, None);
     }
 
     /// The mask shortcuts whose press changed the widget: Ctrl+I, Ctrl+Z, P,
