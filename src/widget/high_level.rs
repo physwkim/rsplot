@@ -42,7 +42,7 @@ use crate::render::save::{SaveError, SaveFormat};
 use crate::widget::complex_image_view::{
     ComplexDisplayedData, ComplexImageState, ComplexMode, ComplexRender,
 };
-use crate::widget::detached::{DetachedWindow, blocked_by_modal};
+use crate::widget::detached::{DetachedWindow, Modal, blocked_by_modal, show_modal_detached};
 use crate::widget::fusion_slider::FusionSlider;
 use crate::widget::icons;
 use crate::widget::interaction::{
@@ -56,6 +56,7 @@ use crate::widget::position_info::{
     SNAP_THRESHOLD_DIST, Snap, SnapItem, SnapItemKind, SnappingMode, pick_filled_histogram,
     snapping_candidates,
 };
+use crate::widget::print_dialog::{enter_presses_default, escape_rejects};
 use crate::widget::profile_manager::{
     AxisLabels, ImageItem, ManagedGeometry, ManagedKind, PlotLimits, ProfileData, ProfileItem,
     ProfileManager, ProfileParams, ProfileRoiId, ProfileRoiKind, ProfileWindows, ScatterItem,
@@ -878,11 +879,12 @@ pub struct ToolbarResponse {
     pub profile_mode: Option<ProfileMode>,
     /// The profile clear button was clicked; `Plot2D` clears the profile.
     pub profile_clear_clicked: bool,
-    /// The line width (pixels) the profile editor asked for.
+    /// The line width (pixels) the profile editor shows after an edit: any
+    /// edit reports the width, the method and, for a stack, the dimension.
     pub profile_width: Option<u32>,
-    /// The band method the profile editor asked for.
+    /// The band method the profile editor shows after an edit.
     pub profile_method: Option<ProfileMethod>,
-    /// The 1D/2D profile type the stack profile editor asked for.
+    /// The 1D/2D profile type the stack profile editor shows after an edit.
     pub profile_dimension: Option<StackProfileDimension>,
     /// Curve-style cycle button was clicked (silx `CurveStyleAction`).
     pub curve_style_changed: bool,
@@ -4164,13 +4166,11 @@ impl PlotWidget {
                 self.relabel_ruler(index);
             }
         }
-        // ROI context-menu choices (silx `_createMenuForRoi`): the plot only
-        // signals intent; the mutation + event emission happens here through the
-        // owning APIs (`set_current_roi` → CurrentRoiChanged, `remove_roi` →
-        // RoiAboutToBeRemoved) so the right-click path fires the same events as the
-        // manager. "Make current" before "Remove": they come from distinct menu
-        // clicks (never the same frame), and applying the highlight first keeps a
-        // remove-after-select interaction consistent.
+        // A click on a ROI and the ROI context-menu choices (silx
+        // `_createMenuForRoi`): the plot only signals intent; the mutation and
+        // its events happen here through the owning APIs (`set_current_roi` →
+        // CurrentRoiChanged, `remove_roi` → RoiAboutToBeRemoved), so they fire
+        // as the manager's do.
         if let Some(index) = response.roi_make_current {
             self.set_current_roi(Some(index));
         }
@@ -7724,6 +7724,7 @@ impl PlotWidget {
             .filter(|(_, _, visible)| !visible)
             .map(|(label, _, _)| label.as_str())
             .collect();
+        self.tell_stats_active_items(stats);
         stats.recompute(&inputs, &hidden, viewport);
         !inputs.is_empty()
     }
@@ -7752,8 +7753,25 @@ impl PlotWidget {
             .filter(|(_, _, visible)| !visible)
             .map(|(label, _, _)| label.as_str())
             .collect();
+        self.tell_stats_active_items(stats);
         stats.recompute(&inputs, &hidden, viewport);
         inputs.len() - hidden.len()
+    }
+
+    /// Tell `stats` which items are the active ones, as silx's `StatsWidget`
+    /// hears through `sigActiveCurveChanged` and its image and scatter
+    /// siblings (StatsWidget.py:151-165). Every feed of a [`StatsWidget`]
+    /// goes through here.
+    ///
+    /// [`StatsWidget`]: crate::widget::stats_widget::StatsWidget
+    fn tell_stats_active_items(&self, stats: &mut crate::widget::stats_widget::StatsWidget) {
+        let legends: Vec<&str> = [self.active.curve, self.active.scatter, self.active.image]
+            .into_iter()
+            .flatten()
+            .filter_map(|h| self.item_record(h))
+            .map(|record| record.legend.as_str())
+            .collect();
+        stats.set_active_items(&legends);
     }
 
     /// `(legend, retained data, visible)` of the items a silx `StatsWidget`
@@ -7926,7 +7944,8 @@ impl PlotWidget {
             CoupleDialogResult, CoupleRoiKind, RoiItemCoupleDialog,
         };
         ui.horizontal(|ui| {
-            if ui.button("add item/roi").clicked() {
+            // silx's actions show their icons alone (ROIStatsWidget.py:694-704).
+            if icons::icon_button(ui, "add", false, true, "add item/roi").clicked() {
                 let items: Vec<(&str, String)> = self
                     .item_records
                     .iter()
@@ -7957,7 +7976,7 @@ impl PlotWidget {
                     .collect();
                 widget.dialog = RoiItemCoupleDialog::new(&items, &rois);
             }
-            if ui.button("remove item/roi").clicked() {
+            if icons::icon_button(ui, "rm", false, true, "remove item/roi").clicked() {
                 widget.remove_selected_row();
             }
         });
@@ -8195,6 +8214,7 @@ impl PlotWidget {
             .filter(|(_, _, visible)| !visible)
             .map(|(label, _, _)| label.as_str())
             .collect();
+        self.tell_stats_active_items(stats);
         stats.ui(ui, &inputs, &hidden, viewport);
     }
 
@@ -8220,6 +8240,7 @@ impl PlotWidget {
             .filter(|(_, _, visible)| !visible)
             .map(|(label, _, _)| label.as_str())
             .collect();
+        self.tell_stats_active_items(stats);
         stats.ui(ui, &inputs, &hidden, viewport);
     }
 
@@ -8941,7 +8962,8 @@ impl PlotWidget {
                         })
                         .on_hover_text("Line width in pixels")
                         .id;
-                        let mut width = self.tool_checked.profile_width;
+                        // The value the spin box shows.
+                        let mut width = self.tool_checked.profile_width.clamp(1, 1000);
                         let size = egui::vec2(
                             crate::widget::form::spin_box_width(ui.ctx(), &font, "1", "1000"),
                             crate::widget::form::spin_box_height(font_height),
@@ -8962,23 +8984,26 @@ impl PlotWidget {
                                 "Line width in pixels",
                             )
                         });
-                        if spin.changed() {
-                            out.profile_width = Some(width);
-                        }
                         let mut button = self.tool_checked.profile_method;
-                        if let Some(method) = button.ui(ui) {
-                            out.profile_method = Some(method);
-                        }
-                        if let Some(dimension) = self.tool_checked.profile_dimension {
+                        let method = button.ui(ui);
+                        let dimension = self.tool_checked.profile_dimension;
+                        let picked_dimension = dimension.and_then(|dimension| {
                             let mut button = ProfileToolButton::new();
                             button.set_dimension(match dimension {
                                 StackProfileDimension::OneD => 1,
                                 StackProfileDimension::TwoD => 2,
                             });
-                            out.profile_dimension = button.ui(ui).map(|dim| match dim {
+                            button.ui(ui).map(|dim| match dim {
                                 2 => StackProfileDimension::TwoD,
                                 _ => StackProfileDimension::OneD,
-                            });
+                            })
+                        });
+                        // silx `setRoiData` (tools/profile/editors.py:90-94,
+                        // 111-115) writes every editor value on any edit.
+                        if spin.changed() || method.is_some() || picked_dimension.is_some() {
+                            out.profile_width = Some(width);
+                            out.profile_method = Some(button.method());
+                            out.profile_dimension = picked_dimension.or(dimension);
                         }
                     });
                 } else {
@@ -9687,16 +9712,17 @@ impl PlotWidget {
                     data,
                     width,
                     height,
+                    colormap,
                     ..
-                } => Some((data, *width as u32, *height as u32)),
+                } => Some((data, *width as u32, *height as u32, &**colormap)),
                 _ => None,
             });
-        let pixels: &[f64] = image.map_or(&[], |(d, _, _)| d);
-        let matches = image.is_some_and(|(_, w, h)| mask.width == w && mask.height == h);
+        let pixels: &[f64] = image.map_or(&[], |(d, _, _, _)| d);
+        let matches = image.is_some_and(|(_, w, h, _)| mask.width == w && mask.height == h);
         // silx `thresholdGroup.setEnabled(data.ndim == 2)`.
         panel.enabled(state.threshold_enabled(), |panel| {
-            let range = self.mask_threshold_range(pixels);
-            mask.show_threshold_group(panel, pixels, matches, range);
+            let colormap = image.map(|(_, _, _, c)| c);
+            mask.show_threshold_group(panel, pixels, matches, colormap);
         });
         // silx "Other tools" group box (_BaseMaskToolsWidget.py:946-956).
         panel.group_box("Other tools", |ui| {
@@ -9710,13 +9736,6 @@ impl PlotWidget {
                 mask.commit();
             }
         });
-    }
-
-    /// The range the mask threshold controls span: the default colormap
-    /// resolved over the image `data` (its autoscale bounds are placeholders).
-    fn mask_threshold_range(&self, data: &[f64]) -> (f64, f64) {
-        let cm = self.default_colormap.resolve(data);
-        (cm.vmin, cm.vmax)
     }
 
     /// The colormap [`Self::add_image_default`] / [`Self::try_add_image_default`]
@@ -11897,23 +11916,29 @@ pub struct Plot1D {
     fit_item: Option<ItemHandle>,
     /// The last item given to the fit window.
     fit_source: Option<FitSource>,
-    /// silx `FitAction.isXRangeUpdatedOnZoom` (off by default).
+    /// silx `FitAction.isXRangeUpdatedOnZoom` (on in `Plot1D`).
     x_range_updated_on_zoom: bool,
-    /// silx `FitAction.isFittedItemUpdatedFromActiveCurve` (off by default).
+    /// silx `FitAction.isFittedItemUpdatedFromActiveCurve` (on in `Plot1D`).
     fitted_item_updated_from_active_curve: bool,
     /// `None` until the fit follows the plot.
     fit_follow: Option<FitFollow>,
     /// The item picker silx `FitAction._initFit` shows when no curve is
-    /// unambiguous, with the plot item behind each of its rows.
-    fit_picker: Option<(
-        crate::widget::items_selection_dialog::ItemsSelectionDialog,
-        Vec<ItemHandle>,
-    )>,
+    /// unambiguous.
+    fit_picker: Option<FitPicker>,
     legends_window: DetachedWindow,
     stats_window: DetachedWindow,
     curves_roi_window: DetachedWindow,
     /// The X/Y readout below the plot (silx `Plot1D` `position=True`).
     position: PositionBar,
+}
+
+/// silx `FitAction._initFit`'s `ItemsSelectionDialog`, run by `exec`
+/// (actions/fit.py:237-246).
+struct FitPicker {
+    dialog: crate::widget::items_selection_dialog::ItemsSelectionDialog,
+    /// The plot item behind each of the dialog's rows.
+    handles: Vec<ItemHandle>,
+    modal: Modal,
 }
 
 /// What silx `_FitItemSelector` last saw while the fit follows the plot.
@@ -11977,8 +12002,9 @@ impl Plot1D {
             fit: crate::widget::fit_widget::FitWidget::new(render_state, id | FIT_PLOT_ID_BIT),
             fit_item: None,
             fit_source: None,
-            x_range_updated_on_zoom: false,
-            fitted_item_updated_from_active_curve: false,
+            // silx `Plot1D.__init__` (PlotWindow.py:981-984).
+            x_range_updated_on_zoom: true,
+            fitted_item_updated_from_active_curve: true,
             fit_follow: None,
             fit_picker: None,
             legends_window: window("legends_window", 220.0, 200.0),
@@ -12103,7 +12129,11 @@ impl Plot1D {
         let mut dialog = ItemsSelectionDialog::new(rows);
         dialog.set_selection_mode(SelectionMode::Single);
         dialog.set_available_kinds(&kinds);
-        self.fit_picker = Some((dialog, handles));
+        self.fit_picker = Some(FitPicker {
+            dialog,
+            handles,
+            modal: Modal::open(),
+        });
     }
 
     /// Whether the fit's item picker is shown.
@@ -12115,7 +12145,7 @@ impl Plot1D {
     pub fn fit_picker_mut(
         &mut self,
     ) -> Option<&mut crate::widget::items_selection_dialog::ItemsSelectionDialog> {
-        self.fit_picker.as_mut().map(|(dialog, _)| dialog)
+        self.fit_picker.as_mut().map(|picker| &mut picker.dialog)
     }
 
     /// Close the picker without fitting (silx: Cancel hides the fit window).
@@ -12125,7 +12155,10 @@ impl Plot1D {
 
     /// Close the picker and open the fit on the single selected item.
     pub fn accept_fit_picker(&mut self) {
-        let Some((dialog, handles)) = self.fit_picker.take() else {
+        let Some(FitPicker {
+            dialog, handles, ..
+        }) = self.fit_picker.take()
+        else {
             return;
         };
         let selected: Vec<usize> = dialog
@@ -12619,21 +12652,24 @@ impl Plot1D {
     }
 
     fn show_fit_picker(&mut self, ctx: &egui::Context) {
+        let Some(picker) = &mut self.fit_picker else {
+            return;
+        };
         let id = egui::Id::new(self.inner.plot().id).with("fit_picker_window");
         let (mut ok, mut cancel) = (false, false);
-        let picker = &mut self.fit_picker;
         // silx `FitAction._initFit` makes a new dialog each time
         // (actions/fit.py:237), so no geometry is kept.
-        let signals = crate::widget::detached::show_detached(
+        let signals = show_modal_detached(
             ctx,
+            picker.modal.id(),
             id,
             "Select item to be fitted",
             egui::vec2(320.0, 260.0),
             None,
             |ui| {
-                if let Some((dialog, _)) = picker {
-                    dialog.ui(ui);
-                }
+                cancel |= escape_rejects(ui);
+                ok |= enter_presses_default(ui);
+                picker.dialog.ui(ui);
                 ui.horizontal(|ui| {
                     ok |= ui.button("OK").clicked();
                     cancel |= ui.button("Cancel").clicked();
@@ -20125,14 +20161,14 @@ impl ScatterView {
     /// `ScatterMask.updateRectangle` over the scatter points). Uses the
     /// retained point coordinates from the last [`Self::set_data`].
     pub fn mask_rectangle(&mut self, anchor: (f64, f64), size: (f64, f64), mask: bool) {
-        let (px, py) = self.mask_point_coords();
+        let points = Self::mask_points(&self.points, &self.colormap);
         let level = self.mask.level;
         self.mask.update_rectangle(
             level,
-            (anchor.1 as f32, anchor.0 as f32),
-            (size.1 as f32, size.0 as f32),
-            &px,
-            &py,
+            (anchor.1, anchor.0),
+            (size.1, size.0),
+            points.x,
+            points.y,
             mask,
         );
         self.mask.commit();
@@ -20143,35 +20179,32 @@ impl ScatterView {
     /// to the undo history (silx `ScatterMask.updatePolygon`). Uses the retained
     /// point coordinates from the last [`Self::set_data`].
     pub fn mask_polygon(&mut self, vertices: &[(f64, f64)], mask: bool) {
-        let (px, py) = self.mask_point_coords();
+        let points = Self::mask_points(&self.points, &self.colormap);
         // scatter_mask vertices are (y, x) corners (silx Polygon order).
-        let verts: Vec<(f32, f32)> = vertices
-            .iter()
-            .map(|&(x, y)| (y as f32, x as f32))
-            .collect();
+        let verts: Vec<(f64, f64)> = vertices.iter().map(|&(x, y)| (y, x)).collect();
         let level = self.mask.level;
-        self.mask.update_polygon(level, &verts, &px, &py, mask);
+        self.mask
+            .update_polygon(level, &verts, points.x, points.y, mask);
         self.mask.commit();
     }
 
-    /// The retained scatter point coordinate arrays as `f32` `(x, y)` for the
-    /// geometric mask operations, or empty vectors before any data is uploaded.
-    fn mask_point_coords(&self) -> (Vec<f32>, Vec<f32>) {
-        match &self.points {
-            Some((x, y, _)) => (
-                x.iter().map(|&v| v as f32).collect(),
-                y.iter().map(|&v| v as f32).collect(),
-            ),
-            None => (Vec::new(), Vec::new()),
-        }
-    }
-
-    /// The retained scatter values as `f32` for the threshold mask operations,
-    /// or an empty vector before any data is uploaded.
-    fn mask_values(&self) -> Vec<f32> {
-        match &self.points {
-            Some((_, _, v)) => v.iter().map(|&val| val as f32).collect(),
-            None => Vec::new(),
+    /// The mask widget's view of the retained scatter arrays, empty before any
+    /// data is uploaded (silx masks the item's own arrays,
+    /// ScatterMaskToolsWidget.py:64-75). Takes the fields so the mask stays
+    /// mutably borrowable beside it.
+    fn mask_points<'a>(
+        points: &'a Option<ScatterPoints>,
+        colormap: &'a Option<Colormap>,
+    ) -> crate::widget::scatter_mask::ScatterPoints<'a> {
+        let (x, y, values): (&[f64], &[f64], &[f64]) = match points {
+            Some((x, y, values)) => (x, y, values),
+            None => (&[], &[], &[]),
+        };
+        crate::widget::scatter_mask::ScatterPoints {
+            x,
+            y,
+            values,
+            colormap: colormap.as_ref(),
         }
     }
 
@@ -20181,18 +20214,7 @@ impl ScatterView {
         if !self.mask_open {
             return;
         }
-        let (x, y) = self.mask_point_coords();
-        let values = self.mask_values();
-        let colormap_range = self
-            .colormap
-            .as_ref()
-            .map(|c| (c.vmin as f32, c.vmax as f32));
-        let points = crate::widget::scatter_mask::ScatterPoints {
-            x: &x,
-            y: &y,
-            values: &values,
-            colormap_range,
-        };
+        let points = Self::mask_points(&self.points, &self.colormap);
         let id = egui::Id::new(self.inner.plot().id).with("scatter_mask_dock");
         let response = crate::widget::dock::dock_widget(
             ui,
@@ -20214,18 +20236,7 @@ impl ScatterView {
     /// `ScatterMaskToolsWidget._plotDrawEvent`): call after [`Self::show`]
     /// with its response, which also docks the panel.
     pub fn show_mask_panel(&mut self, ui: &mut egui::Ui, response: &PlotResponse) {
-        let (x, y) = self.mask_point_coords();
-        let values = self.mask_values();
-        let colormap_range = self
-            .colormap
-            .as_ref()
-            .map(|c| (c.vmin as f32, c.vmax as f32));
-        let points = crate::widget::scatter_mask::ScatterPoints {
-            x: &x,
-            y: &y,
-            values: &values,
-            colormap_range,
-        };
+        let points = Self::mask_points(&self.points, &self.colormap);
         if self.mask_open {
             self.mask.handle_draw(ui, response, &points);
         }
@@ -20445,6 +20456,8 @@ impl ScatterView {
         }
         self.selection_draw
             .sync(&mut self.colormap_dialog, &mut self.inner);
+        // `show_mask_panel` draws the mask with this frame's response.
+        self.inner.polygon_draw = self.mask_open && self.mask.draws_polygon();
         let response = self.inner.show(ui);
         SelectionDraw::finish(&mut self.colormap_dialog, &mut self.inner, &response);
         if let Some(cursor) = cursor_from_pointer_event(response.pointer_event.as_ref()) {
@@ -24720,8 +24733,8 @@ mod tests {
         // Item 3: a rectangle selection on the scatter mask flags exactly the
         // points inside the rectangle (silx ScatterMask.updateRectangle).
         // Five points along X; select the box x in [0.5, 2.5], y in [-0.5, 0.5].
-        let px: Vec<f32> = vec![0.0, 1.0, 2.0, 3.0, 4.0];
-        let py: Vec<f32> = vec![0.0, 0.0, 0.0, 0.0, 0.0];
+        let px: Vec<f64> = vec![0.0, 1.0, 2.0, 3.0, 4.0];
+        let py: Vec<f64> = vec![0.0, 0.0, 0.0, 0.0, 0.0];
         let mut mask = crate::widget::scatter_mask::ScatterMaskWidget::new(px.len());
         // update_rectangle takes anchor=(y,x) bottom-left, size=(height,width).
         // Box: x in [0.5, 2.5], y in [-0.5, 0.5].
@@ -26521,7 +26534,6 @@ mod tests {
 
         let image = plot.add_image_default(2, 1, &[10.0, 30.0]);
         assert!(plot.image_colormap(image).unwrap().is_autoscale());
-        assert_eq!(plot.mask_threshold_range(&[10.0, 30.0]), (10.0, 30.0));
     }
 
     type SharedPlot2D = std::rc::Rc<std::cell::RefCell<super::Plot2D>>;
@@ -26566,6 +26578,49 @@ mod tests {
             area.left() + (x / 10.0) as f32 * area.width(),
             area.bottom() - (y / 10.0) as f32 * area.height(),
         )
+    }
+
+    /// The mask panel's Min and Max texts after its load range button is
+    /// clicked over an active `pixels` image coloured by `colormap`.
+    fn mask_loaded_range(pixels: &[f32], colormap: super::Colormap) -> (String, String) {
+        use crate::widget::form::line_edit_keys::shown;
+        use egui_kittest::kittest::Queryable;
+        let rs = histogram_render_state();
+        let mut plot = super::Plot2D::new(&rs, 0);
+        let width = pixels.len() as u32;
+        plot.add_image_spec(super::ImageSpec::scalar(width, 1, pixels, colormap));
+        plot.set_mask_tools_open(true);
+        plot.mask_mut().threshold.mode = crate::widget::mask_tools::ThresholdMode::Between;
+        let app = std::rc::Rc::new(std::cell::RefCell::new(plot));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 1400.0))
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+            .build_ui(move |ui| {
+                app.borrow_mut().show(ui);
+            });
+        h.run();
+        h.get_by_label("Set min and max values from current colormap range")
+            .click();
+        h.run();
+        let max = h.get_all_by_role(egui::accesskit::Role::TextInput).count() - 1;
+        (shown(&h, max - 1), shown(&h, max))
+    }
+
+    /// silx loads the threshold range from the active image's own colormap:
+    /// its `vmin` and `vmax`, None for an autoscaled bound, or the image's
+    /// `numpy.nanmin` and `nanmax` when both autoscale
+    /// (`_loadRangeFromColormapTriggered`, MaskToolsWidget.py:885-900).
+    #[test]
+    fn mask_load_range_reads_the_active_image_colormap() {
+        let texts = |min: &str, max: &str| (min.to_owned(), max.to_owned());
+        let fixed = super::Colormap::new(super::ColormapName::Gray, 2.0, 5.0);
+        assert_eq!(mask_loaded_range(&[1.0, 4.0], fixed), texts("2.0", "5.0"));
+        let mut half = super::Colormap::new(super::ColormapName::Gray, 2.0, 5.0);
+        half.set_vmax(None).unwrap();
+        assert_eq!(mask_loaded_range(&[1.0, 4.0], half), texts("2.0", "None"));
+        let auto = super::Colormap::autoscale(super::ColormapName::Gray);
+        let pixels = [f32::NAN, 7.0, 0.5];
+        assert_eq!(mask_loaded_range(&pixels, auto), texts("0.5", "7.0"));
     }
 
     fn right_click(h: &mut egui_kittest::Harness<'static>, at: egui::Pos2) {
@@ -26620,5 +26675,62 @@ mod tests {
         right_click(&mut h, mask_px(&app, 3.0, 6.0));
         assert!(h.query_by_label("Reset Zoom").is_some(), "the menu is open");
         assert!(h.query_by_label("Close the polygon").is_none());
+    }
+
+    /// silx `_PlotWidgetWrapper` passes the active-item changes on: the
+    /// all-items table selects the item made active, the active-only one lists
+    /// it.
+    #[test]
+    fn a_stats_feed_follows_the_plots_active_item() {
+        let rs = histogram_render_state();
+        let mut p = super::PlotWidget::new(&rs, 0);
+        let red = egui::Color32::RED;
+        let a = p.add_curve_with_legend(&[0.0, 1.0], &[1.0, 2.0], red, "a");
+        let b = p.add_curve_with_legend(&[0.0, 1.0], &[3.0, 4.0], red, "b");
+        let mut s = crate::StatsWidget::default();
+        for (active, legend) in [(Some(a), Some("a")), (Some(b), Some("b")), (None, None)] {
+            p.set_active_curve(active);
+            p.feed_all_stats(&mut s, None);
+            assert_eq!(s.selected(), legend);
+        }
+
+        s.set_display_only_active_item(true);
+        for (active, legend) in [(a, "a"), (b, "b")] {
+            p.set_active_curve(Some(active));
+            p.feed_all_stats(&mut s, None);
+            let rows: Vec<&str> = s.rows().iter().map(|(l, _)| l.as_str()).collect();
+            assert_eq!(rows, [legend]);
+        }
+    }
+
+    /// silx `ROIStatsWidget`'s toolbar actions show the `add` and `rm` icons,
+    /// with their names for accessibility only.
+    #[test]
+    fn the_roi_stats_actions_are_silx_icons() {
+        use egui_kittest::kittest::Queryable;
+        let rs = histogram_render_state();
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, (p, w): &mut (super::PlotWidget, crate::RoiStatsWidget)| {
+                p.show_roi_stats_widget(ui, w);
+            },
+            (super::PlotWidget::new(&rs, 0), crate::RoiStatsWidget::new()),
+        );
+        h.run();
+        for name in ["add item/roi", "remove item/roi"] {
+            let button = h.get_by_label(name).rect();
+            let drawn = &h.output().shapes;
+            assert!(
+                drawn.iter().any(|c| {
+                    c.shape.texture_id() != egui::TextureId::default()
+                        && button.contains_rect(c.shape.visual_bounding_rect())
+                }),
+                "{name} draws no icon"
+            );
+            assert!(
+                !drawn.iter().any(|c| matches!(&c.shape,
+                    egui::Shape::Text(t) if t.galley.text() == name)),
+                "{name} is drawn as text"
+            );
+        }
     }
 }

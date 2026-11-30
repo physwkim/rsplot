@@ -835,11 +835,12 @@ impl ProfileWindow {
                 ui.radio_value(&mut method, ProfileMethod::Sum, "Sum");
             });
         });
-        if width != shown {
-            self.set_line_width(width);
-        }
-        if method != self.method {
-            self.set_method(method);
+        // silx `setRoiData` (tools/profile/editors.py:90-94) writes both
+        // editor values on either edit.
+        if width != shown || method != self.method {
+            self.line_width = width;
+            self.method = method;
+            self.recompute();
         }
         self.plot.show(ui);
     }
@@ -990,6 +991,26 @@ mod tests {
         h.get_by_label("Decrease value").click();
         h.run();
         assert_eq!(width.get(), 999);
+    }
+
+    /// silx `setRoiData` (editors.py:90-94): a method pick writes the width
+    /// the spin box shows with it.
+    #[test]
+    fn a_method_pick_writes_the_shown_width() {
+        use egui_kittest::kittest::Queryable;
+        let mut w = window();
+        w.set_line_width(5000);
+        let written = std::cell::Cell::new((0, ProfileMethod::Mean));
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            w.ui(ui);
+            written.set((w.line_width(), w.method()));
+        });
+        h.run();
+        h.get_by_label("Plot options").click();
+        h.run();
+        h.get_by_label("Sum").click();
+        h.run();
+        assert_eq!(written.get(), (1000, ProfileMethod::Sum));
     }
 
     #[test]

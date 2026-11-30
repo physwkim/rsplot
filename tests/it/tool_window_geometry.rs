@@ -129,6 +129,8 @@ fn a_reopened_fit_picker_does_not_keep_its_geometry() {
     plot.add_curve(&[0.0, 1.0], &[0.0, 1.0], Color32::RED);
     plot.add_curve(&[0.0, 1.0], &[1.0, 0.0], Color32::BLUE);
     plot.set_active_curve(None);
+    // Only a fit that does not follow the plot shows the picker.
+    plot.set_fitted_item_updated_from_active_curve(false);
     for _ in 0..2 {
         plot.set_fit_open(true);
         assert!(plot.fit_picker_open());

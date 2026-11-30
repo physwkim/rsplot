@@ -23,6 +23,7 @@
 
 use crate::core::scene3d::mat4::Vec3;
 use crate::render::gpu_scene3d::ImageInterpolation;
+use crate::widget::detached::{Modal, blocked_by_modal, exec_message_box};
 use crate::widget::form::{Field, LineEditSpec, float_edit, float_edit_text};
 use crate::widget::palette::FusionEnabled;
 use crate::widget::scene_param_tree::colour_dialog_button;
@@ -162,11 +163,11 @@ fn data_rows(ui: &mut egui::Ui, view: &ScalarFieldView) {
 /// each frame with the view to control.
 pub struct ScalarFieldProperties {
     /// The iso-surface a "Remove" click asked about, until OK or Cancel.
-    confirm_remove: Option<usize>,
+    confirm_remove: Option<(usize, Modal)>,
     /// The row last clicked, the target of the Delete key.
     selected: Option<usize>,
     /// Show silx's "Select an iso-surface to remove it" notice.
-    select_notice: bool,
+    select_notice: Option<Modal>,
 }
 
 impl Default for ScalarFieldProperties {
@@ -182,12 +183,20 @@ impl ScalarFieldProperties {
         Self {
             confirm_remove: None,
             selected: None,
-            select_notice: false,
+            select_notice: None,
         }
     }
 
     /// Draw the panel, mutating `view` when any property changes. Returns `true` if a change was applied this frame.
     pub fn ui(&mut self, ui: &mut egui::Ui, view: &mut ScalarFieldView) -> bool {
+        ui.scope(|ui| {
+            crate::widget::palette::qwidget_defaults(ui);
+            self.panel(ui, view)
+        })
+        .inner
+    }
+
+    fn panel(&mut self, ui: &mut egui::Ui, view: &mut ScalarFieldView) -> bool {
         let mut changed = false;
 
         ui.label("Data");
@@ -230,9 +239,10 @@ impl ScalarFieldProperties {
             .filter(|n| current.as_deref() != Some(*n))
             .and_then(|n| Colormap::from_name(n, 0.0, 1.0))
         {
-            let cm = view.cut_plane_mut().colormap_mut();
+            let mut cm = view.cut_plane().colormap().clone();
             cm.lut = named.lut;
             cm.cursor_color = named.cursor_color;
+            view.set_cut_plane_colormap(cm);
             changed = true;
         }
 
@@ -329,7 +339,9 @@ impl ScalarFieldProperties {
             .inner;
         if auto_changed {
             let range = view.field().data_range();
-            set_range_auto(view.cut_plane_mut().colormap_mut(), auto, range);
+            let mut cm = view.cut_plane().colormap().clone();
+            set_range_auto(&mut cm, auto, range);
+            view.set_cut_plane_colormap(cm);
             changed = true;
         }
 
@@ -359,7 +371,9 @@ impl ScalarFieldProperties {
                     })
                     .inner;
                 if let Some(value) = committed {
-                    set_range_bound(view.cut_plane_mut().colormap_mut(), value, lower);
+                    let mut cm = view.cut_plane().colormap().clone();
+                    set_range_bound(&mut cm, value, lower);
+                    view.set_cut_plane_colormap(cm);
                     changed = true;
                 }
             }
@@ -392,9 +406,10 @@ impl ScalarFieldProperties {
                         ui.selectable_value(&mut mode, m, m.label());
                     }
                 });
-            let cm = view.cut_plane_mut().colormap_mut();
-            if mode != cm.autoscale_mode() {
+            if mode != view.cut_plane().colormap().autoscale_mode() {
+                let mut cm = view.cut_plane().colormap().clone();
                 cm.set_autoscale_mode(mode);
+                view.set_cut_plane_colormap(cm);
             }
             if ui.button("Rescale").clicked() {
                 view.autoscale_cut_plane_colormap();
@@ -402,8 +417,9 @@ impl ScalarFieldProperties {
             }
         });
 
-        // The 3D colorbar: the cut-plane colormap.
-        let colorbar = ColorBarWidget::new(view.cut_plane().colormap().clone()).with_legend("Data");
+        // The 3D colorbar: the cut-plane colormap as drawn.
+        let colorbar =
+            ColorBarWidget::new(view.cut_plane().drawn_colormap().clone()).with_legend("Data");
         colorbar.ui(ui, egui::vec2(colorbar.contents_width(), 160.0));
 
         ui.separator();
@@ -489,7 +505,7 @@ impl ScalarFieldProperties {
                 ui.label("0");
                 ui.label("1");
                 if ui.button("Remove").clicked() {
-                    self.confirm_remove = Some(i);
+                    self.confirm_remove = Some((i, Modal::open()));
                 }
             });
             ui.horizontal(|ui| {
@@ -513,26 +529,32 @@ impl ScalarFieldProperties {
         // silx `ParamTreeView.keyReleaseEvent`: Delete without modifiers asks
         // to remove the selected iso-surface, or says to select one.
         let delete = !ui.ctx().egui_wants_keyboard_input()
+            && !blocked_by_modal(ui)
             && self.confirm_remove.is_none()
-            && !self.select_notice
+            && self.select_notice.is_none()
             && ui.input(|i| i.key_pressed(egui::Key::Delete) && i.modifiers.is_none());
         if delete {
             match self.selected.filter(|&i| i < isos.len()) {
-                Some(i) => self.confirm_remove = Some(i),
-                None => self.select_notice = true,
+                Some(i) => self.confirm_remove = Some((i, Modal::open())),
+                None => self.select_notice = Some(Modal::open()),
             }
         }
-        if self.select_notice {
-            egui::Window::new("Remove isosurface")
+        if let Some(modal) = self.select_notice.as_ref().map(Modal::id) {
+            // `QMessageBox.information` (SFViewParamTree.py:1822-1825).
+            let window = egui::Window::new("Remove isosurface")
                 .id(egui::Id::new("select_isosurface_notice"))
                 .collapsible(false)
                 .resizable(false)
                 .show(ui.ctx(), |ui| {
+                    crate::widget::palette::qwidget_defaults(ui);
                     ui.label("Select an iso-surface to remove it");
                     if ui.button("OK").clicked() {
-                        self.select_notice = false;
+                        self.select_notice = None;
                     }
                 });
+            if let Some(window) = window {
+                exec_message_box(ui.ctx(), modal, &window.response);
+            }
         }
 
         for (i, lvl) in level_edits {
@@ -551,13 +573,14 @@ impl ScalarFieldProperties {
                 changed = true;
             }
         }
-        if let Some(i) = self.confirm_remove {
+        if let Some((i, modal)) = self.confirm_remove.as_ref().map(|(i, m)| (*i, m.id())) {
             // silx `IsoSurfaceRootItem.queryRemove`: a modal Ok/Cancel question.
             let mut answer = None;
-            egui::Window::new("Remove isosurface")
+            let window = egui::Window::new("Remove isosurface")
                 .collapsible(false)
                 .resizable(false)
                 .show(ui.ctx(), |ui| {
+                    crate::widget::palette::qwidget_defaults(ui);
                     ui.label("Remove the selected iso-surface?");
                     ui.horizontal(|ui| {
                         if ui.button("OK").clicked() {
@@ -568,6 +591,9 @@ impl ScalarFieldProperties {
                         }
                     });
                 });
+            if let Some(window) = window {
+                exec_message_box(ui.ctx(), modal, &window.response);
+            }
             if let Some(ok) = answer {
                 self.confirm_remove = None;
                 if ok {
@@ -584,8 +610,8 @@ impl ScalarFieldProperties {
             .inner;
         if remove {
             match self.selected.filter(|&i| i < isos.len()) {
-                Some(i) => self.confirm_remove = Some(i),
-                None => self.select_notice = true,
+                Some(i) => self.confirm_remove = Some((i, Modal::open())),
+                None => self.select_notice = Some(Modal::open()),
             }
         }
         if add {
@@ -756,6 +782,12 @@ mod tests {
         egui_wgpu::RenderState,
     );
 
+    fn pin_vrange(view: &mut ScalarFieldView, vmin: f64, vmax: f64) {
+        let mut cm = view.cut_plane().colormap().clone();
+        cm.set_vrange(vmin, vmax);
+        view.set_cut_plane_colormap(cm);
+    }
+
     fn panel_harness() -> egui_kittest::Harness<'static, PanelRun> {
         let rs = egui_kittest::wgpu::create_render_state(
             egui_kittest::wgpu::default_wgpu_setup(),
@@ -764,7 +796,7 @@ mod tests {
         let mut view = ScalarFieldView::new(&rs, 90);
         let data: Vec<f32> = (0..5 * 5 * 5).map(|i| i as f32).collect();
         assert!(view.set_data(&rs, &data, 5, 5, 5));
-        view.cut_plane_mut().colormap_mut().set_vrange(1.0, 5.0);
+        pin_vrange(&mut view, 1.0, 5.0);
         view.add_isosurface(10.0, DEFAULT_NEW_ISO_COLOR);
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(1000.0, 1400.0))
@@ -833,11 +865,7 @@ mod tests {
     fn an_unedited_range_field_commits_what_its_editor_shows() {
         use crate::widget::form::line_edit_keys::{focus, shown, type_into};
         let mut h = panel_harness();
-        h.state_mut()
-            .1
-            .cut_plane_mut()
-            .colormap_mut()
-            .set_vrange(1.234567, 5.0);
+        pin_vrange(&mut h.state_mut().1, 1.234567, 5.0);
         h.run();
         focus(&mut h, 0);
         h.key_press(egui::Key::Tab);
@@ -870,11 +898,7 @@ mod tests {
     fn the_vmax_editor_opens_on_str_of_vmax() {
         use crate::widget::form::line_edit_keys::{focus, shown};
         let mut h = panel_harness();
-        h.state_mut()
-            .1
-            .cut_plane_mut()
-            .colormap_mut()
-            .set_vrange(1.0, 1234567.0);
+        pin_vrange(&mut h.state_mut().1, 1.0, 1234567.0);
         h.run();
         assert_eq!(shown(&h, 1), "1.23457e+06");
         focus(&mut h, 1);
@@ -887,6 +911,32 @@ mod tests {
             (vrange(&h), shown(&h, 1)),
             ((1.0, 1234567.0), "1.23457e+06".into())
         );
+    }
+
+    /// silx `ParamTreeView.keyReleaseEvent`'s Delete reaches no view while
+    /// the modal `QColorDialog.exec()` (ParamTreeView.py:304-313) is up.
+    #[test]
+    fn the_colour_dialog_stops_the_delete_key() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = panel_harness();
+        let asked = |h: &egui_kittest::Harness<'_, PanelRun>| {
+            h.state().0.select_notice.is_some() || h.state().0.confirm_remove.is_some()
+        };
+        h.get_all_by_role(egui::accesskit::Role::ColorWell)
+            .next()
+            .expect("the iso-surface colour")
+            .click();
+        h.run();
+        h.get_by_label("Cancel");
+        h.key_press(egui::Key::Delete);
+        h.run();
+        assert!(!asked(&h), "Delete went past the colour dialog");
+        h.get_by_label("Cancel").click();
+        h.run();
+        h.run();
+        h.key_press(egui::Key::Delete);
+        h.run();
+        assert!(asked(&h));
     }
 
     #[test]

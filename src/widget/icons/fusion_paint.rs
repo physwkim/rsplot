@@ -346,9 +346,16 @@ fn gradient_rows(table: &[[u16; 3]], rows: usize, y0: f64, y1: f64, shift: f64) 
 
 // -------------------------------------------------------------- rasteriser
 
-/// `QCosmeticStroker::drawLineAA` (`qcosmeticstroker.cpp:912`) for a line
-/// without caps, calling `px(x, y, coverage)`.
-fn line_aa(px: &mut impl FnMut(i64, i64, u32), x1: f64, y1: f64, x2: f64, y2: f64) {
+/// `QCosmeticStroker::drawLineAA` (`qcosmeticstroker.cpp:912`), calling
+/// `px(x, y, coverage)`. `caps` is a pen's square or round cap at both ends,
+/// which `capAdjust` (`qcosmeticstroker.cpp:694`) runs on by half a pixel;
+/// a closed path's segments have none.
+fn line_aa(
+    px: &mut impl FnMut(i64, i64, u32),
+    (x1, y1): (f64, f64),
+    (x2, y2): (f64, f64),
+    caps: bool,
+) {
     let f26 = |v: f64| (v * 64.0) as i64;
     let (mut x1, mut y1, mut x2, mut y2) = (f26(x1), f26(y1), f26(x2), f26(y2));
     let dx = x2 - x1;
@@ -361,6 +368,11 @@ fn line_aa(px: &mut impl FnMut(i64, i64, u32), x1: f64, y1: f64, x2: f64, y2: f6
         }
         let mut x = (x1 - 32) * 1024;
         x -= (((y1 & 63) - 32) * xinc) >> 6;
+        if caps {
+            y1 -= 32;
+            x -= xinc >> 1;
+            y2 += 32;
+        }
         let mut y = y1 >> 6;
         let ys = y2 >> 6;
         let (a_start, a_end) = if y == ys {
@@ -396,6 +408,11 @@ fn line_aa(px: &mut impl FnMut(i64, i64, u32), x1: f64, y1: f64, x2: f64, y2: f6
         }
         let mut y = (y1 - 32) * 1024;
         y -= (((x1 & 63) - 32) * yinc) >> 6;
+        if caps {
+            x1 -= 32;
+            y -= yinc >> 1;
+            x2 += 32;
+        }
         let mut x = x1 >> 6;
         let xs = x2 >> 6;
         let (a_start, a_end) = if x == xs {
@@ -462,7 +479,12 @@ fn cubic_subdivision(px: &mut impl FnMut(i64, i64, u32), pts: &mut [P2; 22], o: 
             return;
         }
     }
-    line_aa(px, pts[o + 3][0], pts[o + 3][1], pts[o][0], pts[o][1]);
+    line_aa(
+        px,
+        (pts[o + 3][0], pts[o + 3][1]),
+        (pts[o][0], pts[o][1]),
+        false,
+    );
 }
 
 /// `QCosmeticStroker::renderCubic` (`qcosmeticstroker.cpp:619`).
@@ -521,7 +543,7 @@ fn stroke_rounded_rect(
             Seg::Move(p) => cur = at(p),
             Seg::Line(p) => {
                 let q = at(p);
-                line_aa(px, cur[0], cur[1], q[0], q[1]);
+                line_aa(px, (cur[0], cur[1]), (q[0], q[1]), false);
                 cur = q;
             }
             Seg::Cubic(c1, c2, e) => {
@@ -1368,10 +1390,9 @@ fn stroke_offset_rect(
     for side in corners.windows(2) {
         line_aa(
             &mut |px, py, c| pixmap.source_over(px, py, rgb, u32::from(alpha), c),
-            side[0][0],
-            side[0][1],
-            side[1][0],
-            side[1][1],
+            (side[0][0], side[0][1]),
+            (side[1][0], side[1][1]),
+            false,
         );
     }
 }
@@ -1405,9 +1426,12 @@ pub(super) enum ControlState {
 /// A Fusion `QScrollBar` (`CC_ScrollBar`, `qfusionstyle.cpp:2112`):
 /// `option.length` pixels along the bar by [`SCROLL_BAR_EXTENT`] across, row
 /// major, with its width. A disabled slider is painted as a normal one.
+/// `backdrop` is its parent's colour under it: the bar fills no background
+/// of its own and its half covered outer row and column show it.
 pub(super) fn scroll_bar_pixels(
     palette: ScrollBarPalette,
     option: ScrollBarOption,
+    backdrop: [u8; 3],
 ) -> (usize, Vec<[u8; 3]>) {
     let ScrollBarOption {
         horizontal,
@@ -1446,7 +1470,7 @@ pub(super) fn scroll_bar_pixels(
             (across, along, thick, len)
         }
     };
-    let mut pixmap = Pixmap::filled(width, height, palette.window);
+    let mut pixmap = Pixmap::filled(width, height, backdrop);
     // The widget's whole rect, which runs on under the end buttons.
     fill_offset_rect(
         &mut pixmap,
@@ -1455,17 +1479,17 @@ pub(super) fn scroll_bar_pixels(
     );
     let outline = premultiplied(outline_color(palette.window), 180);
     let (from, to) = (0.5, length as f64 - 0.5);
-    let (x0, y0, x1, y1) = if horizontal {
-        (from, 0.5, to, 0.5)
+    let ends = if horizontal {
+        ((from, 0.5), (to, 0.5))
     } else {
-        (0.5, from, 0.5, to)
+        ((0.5, from), (0.5, to))
     };
+    // `drawLine` with `QPen`'s default `Qt::SquareCap`.
     line_aa(
         &mut |px, py, c| pixmap.source_over(px, py, outline, 180, c),
-        x0,
-        y0,
-        x1,
-        y1,
+        ends.0,
+        ends.1,
+        true,
     );
     // `subtleEdge`, the groove's rect one in from the outline side.
     stroke_offset_rect(
@@ -1522,7 +1546,7 @@ pub(super) fn scroll_bar_pixels(
             }
         }
     }
-    (width, pixmap.over(palette.window))
+    (width, pixmap.over(backdrop))
 }
 
 // -------------------------------------------------------------- menu glyph
@@ -1615,12 +1639,7 @@ fn rgb(c: Color32) -> [u8; 3] {
 }
 
 /// A framed `QLineEdit`'s panel and frame filling `rect` over `window`, for
-/// its text to be drawn on.
-pub(crate) fn line_edit_frame(rect: Rect, window: Color32, base: Color32) -> Shape {
-    focusable_line_edit_frame(rect, window, base, false)
-}
-
-/// [`line_edit_frame`] of a line edit that has keyboard focus or not.
+/// its text to be drawn on, outlined when it has keyboard focus.
 pub(crate) fn focusable_line_edit_frame(
     rect: Rect,
     window: Color32,
@@ -2363,6 +2382,123 @@ mod tests {
         }
     }
 
+    /// The outline line along the bar's top or left edge ends in its pen's
+    /// square caps: Qt 6.12's render of `QScrollBar`s 100 long (range 60,
+    /// page 40, value 10) and 61 long (range 10, page 5, value 10), as
+    /// `level` or `levelxcount` runs, the same both ways under the light
+    /// palette.
+    #[test]
+    fn scroll_bar_outline_line_has_qts_pixels() {
+        let runs = |s: &str| -> Vec<u8> {
+            s.split(' ')
+                .flat_map(|run| {
+                    let (level, count) = run.split_once('x').unwrap_or((run, "1"));
+                    vec![level.parse().unwrap(); count.parse().unwrap()]
+                })
+                .collect()
+        };
+        let (both, horizontal): (&[bool], &[bool]) = (&[true, false], &[true]);
+        let cases = [
+            (
+                239,
+                both,
+                100,
+                (7, 28),
+                "178 177x13 178 189x5 185 186x28 185 189x36 178 177x13",
+            ),
+            (
+                239,
+                both,
+                61,
+                (7, 26),
+                "178 177x13 178 189x5 185 186x26 176 177x13",
+            ),
+            (
+                53,
+                horizontal,
+                100,
+                (7, 28),
+                "40x15 45x5 43 44x28 43 45x36 40x14",
+            ),
+            (53, horizontal, 61, (7, 26), "40x15 45x5 43 44x26 40x14"),
+        ];
+        for (window, orientations, length, (start, len), expect) in cases {
+            let palette = ScrollBarPalette {
+                window: [window; 3],
+                button: [window; 3],
+                base: [if window == 239 { 255 } else { 42 }; 3],
+                window_text: [0; 3],
+            };
+            for &horizontal in orientations {
+                let (w, px) = scroll_bar_pixels(
+                    palette,
+                    ScrollBarOption {
+                        horizontal,
+                        length,
+                        slider: (start, len, ControlState::Normal),
+                        buttons: [ControlState::Normal; 2],
+                    },
+                    palette.window,
+                );
+                let line: Vec<u8> = if horizontal {
+                    px[..w].iter().map(|c| c[0]).collect()
+                } else {
+                    px.iter().step_by(w).map(|c| c[0]).collect()
+                };
+                assert_eq!(line, runs(expect), "window {window} {length} {horizontal}");
+            }
+        }
+    }
+
+    /// silx's FitWidget parameter table's horizontal bar, 401 long (range 3,
+    /// page 4, value 0) over the 251 of its `QTabWidget` pane
+    /// (`tabFrameColor`, qfusionstyle_p_p.h:87), from the widget's grab under
+    /// Qt 6.12.
+    #[test]
+    fn scroll_bar_shows_its_parents_colour_on_its_outer_edge() {
+        let runs = |s: &str| -> Vec<u8> {
+            s.split(' ')
+                .flat_map(|run| {
+                    let (level, count) = run.split_once('x').unwrap_or((run, "1"));
+                    vec![level.parse().unwrap(); count.parse().unwrap()]
+                })
+                .collect()
+        };
+        let rows = [
+            "180 177x12 176 177 187x212 186 191x159 179 177x13",
+            "192 237 244x11 214 196 254x212 191 220x158 219 188 237 244x11 237",
+            "192 243 253x11 226 195 253x212 192 230x158 221 189 243 253x11 243",
+            "192 243 252x11 226 195 252x212 192 230x158 221 189 243 252x11 243",
+            "192 242 251x7 172 251x3 225 195 251x212 192 230x158 221 189 242 251x4 172 251x6 242",
+            "192 242 250x6 172 93 250x3 225 195 250x211 251 192 230x158 221 189 242 250x4 93 172 250x5 242",
+            "192 241 249x5 171 93x2 249x3 224 195 249x211 250 191 230x158 221 189 241 249x4 93x2 171 249x4 241",
+            "192 240 247x4 170 92x3 247x3 223 194 247x211 248 191 230x158 221 189 240 247x4 92x3 170 247x3 240",
+            "192 240 246x4 169 92x3 246x3 223 194 246x211 247 191 230x158 221 189 240 246x4 92x3 169 246x3 240",
+            "192 239 245x5 168 91x2 245x3 222 193 245x211 246 191 230x158 221 189 239 245x4 91x2 168 245x4 239",
+            "192 239 244x6 167 91 244x3 222 193 244x211 245 191 230x158 221 189 239 244x4 91 167 244x5 239",
+            "192 238 243x7 167 243x3 221 193 243x211 244 190 230x158 221 189 238 243x4 167 243x6 238",
+            "192 238 242x11 221 193 242x211 244 190 229x158 220 188 238 242x11 238",
+            "191 232 236x11 213 182 219x211 208 192 217x158 216 187 232 236x11 232",
+        ];
+        let palette = ScrollBarPalette {
+            window: [239; 3],
+            button: [239; 3],
+            base: [255; 3],
+            window_text: [0; 3],
+        };
+        let option = ScrollBarOption {
+            horizontal: true,
+            length: 401,
+            slider: (0, 213, ControlState::Normal),
+            buttons: [ControlState::Normal; 2],
+        };
+        let (w, px) = scroll_bar_pixels(palette, option, [251; 3]);
+        for (y, row) in rows.into_iter().enumerate() {
+            let got: Vec<u8> = px[y * w..(y + 1) * w].iter().map(|c| c[0]).collect();
+            assert_eq!(got, runs(row), "row {y}");
+        }
+    }
+
     /// A vertical bar 100 long with Qt's slider for range 60, page 40, value
     /// 10.
     fn bar_of_100(palette: ScrollBarPalette, slider: ControlState) -> (usize, Vec<[u8; 3]>) {
@@ -2374,6 +2510,7 @@ mod tests {
                 slider: (7, 28, slider),
                 buttons: [ControlState::Normal; 2],
             },
+            palette.window,
         )
     }
 

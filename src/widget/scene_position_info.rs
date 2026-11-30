@@ -132,16 +132,22 @@ impl ScenePositionInfo {
         // The Item field: the picked item's label, or `-` when nothing is picked.
         let item = self.last.as_ref().map_or_else(dash, |p| p.item.clone());
         ui.horizontal(|ui| {
+            crate::widget::palette::qwidget_defaults(ui);
             let fields = ui.fusion_enabled_ui(self.picking, |ui| {
-                ui.label(format!("X: {x}"));
+                // The values are `TextSelectableByMouse` (PositionInfoWidget.py:100).
+                let field = |ui: &mut Ui, name: &str, value: String| {
+                    ui.label(format!("{name}:"));
+                    ui.add(egui::Label::new(value).selectable(true));
+                };
+                field(ui, "X", x);
                 ui.separator();
-                ui.label(format!("Y: {y}"));
+                field(ui, "Y", y);
                 ui.separator();
-                ui.label(format!("Z: {z}"));
+                field(ui, "Z", z);
                 ui.separator();
-                ui.label(format!("Data: {data}"));
+                field(ui, "Data", data);
                 ui.separator();
-                ui.label(format!("Item: {item}"));
+                field(ui, "Item", item);
             });
             // silx sets this tooltip on the whole widget, enabled or not.
             ui.interact(
@@ -210,6 +216,27 @@ mod tests {
         // A click on empty space clears it, as silx `pick` does.
         info.on_scene_click(Some((0.0, 0.0)), |_| None);
         assert!(info.last().is_none());
+    }
+
+    /// silx's captions are plain `QLabel`s and its values
+    /// `TextSelectableByMouse` (PositionInfoWidget.py:96-100): only a value
+    /// selects.
+    #[test]
+    fn only_the_values_are_selectable() {
+        use egui_kittest::kittest::Queryable;
+        let mut info = ScenePositionInfo::new();
+        info.set_picking(true);
+        info.set(Some(a_pick()));
+        let mut h = egui_kittest::Harness::new_ui(move |ui| info.ui(ui));
+        h.run();
+        let mut cursor_over = |label: &str| {
+            let at = h.get_by_label(label).rect().center();
+            h.hover_at(at);
+            h.run();
+            h.output().platform_output.cursor_icon
+        };
+        assert_eq!(cursor_over("Item:"), egui::CursorIcon::Default);
+        assert_eq!(cursor_over("CutPlane"), egui::CursorIcon::Text);
     }
 
     #[test]

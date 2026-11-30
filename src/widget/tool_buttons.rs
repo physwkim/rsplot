@@ -682,7 +682,12 @@ impl ScatterVisualizationToolButton {
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<ScatterToolChange> {
         let face = icons::popup_icon_button(ui, "eye", false, true, Self::TOOLTIP);
         let mut change = None;
-        egui::Popup::menu(&face).show(|ui| change = self.menu_ui(ui));
+        // A `QMenu` closes on a triggered action or a click outside, not on one
+        // in a slider widget action or on a separator (qmenu.cpp:2927-2975).
+        // The submenus inherit this; `menu_ui` closes for its actions.
+        egui::Popup::menu(&face)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| change = self.menu_ui(ui));
         change
     }
 
