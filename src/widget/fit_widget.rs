@@ -10,7 +10,8 @@ use crate::core::fitting::{
 };
 use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
-use crate::widget::background_widget::{ANCHOR_MAX, SNIP_WIDTH_RANGE, make_modal};
+use crate::widget::background_widget::{ANCHOR_MAX, SNIP_WIDTH_RANGE};
+use crate::widget::detached::exec_message_box;
 use crate::widget::form::{self, DoubleValidator, LineEditSpec, committed_line_edit};
 use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
@@ -2647,8 +2648,11 @@ impl FitWidget {
                     outcome = Some(false);
                 }
             });
-        if let Some(window) = window {
-            make_modal(ctx, &window.response);
+        // A message box opens over this dialog.
+        if let Some(window) = window
+            && self.message.is_none()
+        {
+            exec_message_box(ctx, &window.response);
         }
         // The title-bar close button is QDialog's reject.
         if !open {
@@ -2691,7 +2695,7 @@ impl FitWidget {
                 }
             });
         if let Some(window) = window {
-            make_modal(ctx, &window.response);
+            exec_message_box(ctx, &window.response);
         }
         if !open {
             self.message = None;
@@ -2721,7 +2725,8 @@ impl FitWidget {
     /// Draw the dialog and adopt its parameters when accepted.
     fn show_background_dialog(&mut self, ctx: &egui::Context) {
         use crate::widget::background_widget::BackgroundDialogResult;
-        match self.background_dialog.show(ctx) {
+        let covered = self.config_dialog.is_some() || self.message.is_some();
+        match self.background_dialog.show_covered(ctx, covered) {
             Some(BackgroundDialogResult::Accepted(p)) => {
                 self.background = adopt_background_params(p, &mut self.background_config);
                 self.clear_estimate();
@@ -5570,6 +5575,46 @@ mod tests {
         h.key_press(egui::Key::Escape);
         h.run();
         assert!(!h.state().config_dialog_is_open() && h.state().message.is_none());
+    }
+
+    /// silx runs the `FitConfig` dialog and the message boxes with `exec`
+    /// (FitWidget.py:501,538), which is application modal.
+    #[test]
+    fn the_open_config_dialog_and_message_box_keep_input_from_the_other_windows() {
+        use crate::widget::background_widget::tests::other_window_takes_text;
+        for message in [false, true] {
+            let mut fit = gaussian_fit_widget();
+            if message {
+                fit.message = Some(("Fit Error", "Error on Fit: x".to_owned()));
+            } else {
+                fit.open_config_dialog(ConfigTab::Constraints);
+            }
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(900.0, 700.0))
+                .build_ui_state(|ui, w: &mut FitWidget| w.ui(ui), fit);
+            h.run();
+            assert!(!other_window_takes_text(&h.ctx), "message {message}");
+            h.key_press(egui::Key::Escape);
+            h.run_steps(2);
+            assert!(other_window_takes_text(&h.ctx), "message {message}");
+        }
+    }
+
+    #[test]
+    fn escape_rejects_the_config_dialog_over_the_background_dialog_first() {
+        let mut fit = gaussian_fit_widget();
+        fit.open_background_dialog();
+        fit.open_config_dialog(ConfigTab::Constraints);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 700.0))
+            .build_ui_state(|ui, w: &mut FitWidget| w.ui(ui), fit);
+        h.run();
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(!h.state().config_dialog_is_open() && h.state().background_dialog_is_open());
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(!h.state().background_dialog_is_open());
     }
 
     /// Enter presses a `QMessageBox`'s only button; silx's `FitConfig` ignores

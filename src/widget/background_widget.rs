@@ -7,6 +7,7 @@ use crate::core::background::{
 };
 use crate::core::plot::PlotId;
 use crate::core::transform::YAxis;
+use crate::widget::detached::exec_message_box;
 use crate::widget::fit_widget::{qt_spin_box, step_by_one, step_by_two};
 use crate::widget::form::{IntValidator, LineEditSpec, committed_line_edit};
 use crate::widget::high_level::PlotWidget;
@@ -254,23 +255,6 @@ impl BackgroundWidget {
     }
 }
 
-/// `QDialog::exec`: while `dialog` is open, nothing under it takes input.
-pub(crate) fn make_modal(ctx: &egui::Context, dialog: &egui::Response) {
-    let screen = ctx.content_rect();
-    // egui's modal layer only holds keyboard focus back; clicks need a widget
-    // over what is underneath.
-    let shield = egui::Area::new(dialog.layer_id.id.with("modal_shield"))
-        .fixed_pos(screen.min)
-        .show(ctx, |ui| {
-            ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
-        })
-        .response
-        .layer_id;
-    ctx.set_sublayer(shield, dialog.layer_id);
-    ctx.move_to_top(shield);
-    ctx.memory_mut(|memory| memory.set_modal_layer(shield));
-}
-
 /// A `QPushButton` with `setAutoDefault(False)`: Enter on it presses nothing.
 fn plain_button(ui: &mut egui::Ui, text: &str) -> bool {
     let button = ui.button(text);
@@ -332,6 +316,16 @@ impl BackgroundDialog {
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Option<BackgroundDialogResult> {
+        self.show_covered(ctx, false)
+    }
+
+    /// [`Self::show`] for a caller with another modal dialog `covered`ing this
+    /// one: `exec_message_box` is for the topmost dialog only.
+    pub(crate) fn show_covered(
+        &mut self,
+        ctx: &egui::Context,
+        covered: bool,
+    ) -> Option<BackgroundDialogResult> {
         if !self.open {
             return None;
         }
@@ -365,8 +359,10 @@ impl BackgroundDialog {
                     }
                 });
             });
-        if let Some(window) = window {
-            make_modal(ctx, &window.response);
+        if let Some(window) = window
+            && !covered
+        {
+            exec_message_box(ctx, &window.response);
         }
         // The title-bar close button is QDialog's reject.
         if !open {
@@ -387,9 +383,28 @@ impl BackgroundDialog {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::test_util::HeadlessRun;
+
+    /// Whether a pass of another of the application's windows is handed the
+    /// text typed into it.
+    pub(crate) fn other_window_takes_text(ctx: &egui::Context) -> bool {
+        let id = egui::ViewportId::from_hash_of("other");
+        let raw = egui::RawInput {
+            viewport_id: id,
+            viewports: std::iter::once((id, Default::default())).collect(),
+            events: vec![egui::Event::Text("a".into())],
+            ..Default::default()
+        };
+        let mut taken = false;
+        let mut out = ctx.run_ui(raw, |ui| {
+            let text = |e: &egui::Event| matches!(e, egui::Event::Text(_));
+            taken = ui.input(|i| i.events.iter().any(text));
+        });
+        out.textures_delta.clear();
+        taken
+    }
 
     fn render_state() -> RenderState {
         let rs = egui_kittest::wgpu::create_render_state(
@@ -910,6 +925,26 @@ mod tests {
         h.run();
         assert_eq!(result.get(), Some(BackgroundDialogResult::Rejected));
         assert!(!d.borrow().is_open() && d.borrow().output().is_none());
+    }
+
+    /// `QDialog::exec` is application modal.
+    #[test]
+    fn the_open_dialog_keeps_input_from_the_other_windows() {
+        let mut d = dialog();
+        d.open();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 700.0))
+            .build_ui_state(
+                |ui, d: &mut BackgroundDialog| {
+                    d.show(ui.ctx());
+                },
+                d,
+            );
+        h.run();
+        assert!(!other_window_takes_text(&h.ctx));
+        h.state_mut().reject();
+        h.run_steps(2);
+        assert!(other_window_takes_text(&h.ctx));
     }
 
     /// silx's `stripIterValue` is a `QLineEdit` that emits on
