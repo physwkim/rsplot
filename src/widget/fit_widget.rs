@@ -2630,10 +2630,7 @@ impl FitWidget {
                     outcome = Some(false);
                 }
             });
-        // A message box opens over this dialog.
-        if let Some(window) = window
-            && self.message.is_none()
-        {
+        if let Some(window) = window {
             exec_message_box(ctx, &window.response);
         }
         // The title-bar close button is QDialog's reject.
@@ -2707,8 +2704,7 @@ impl FitWidget {
     /// Draw the dialog and adopt its parameters when accepted.
     fn show_background_dialog(&mut self, ctx: &egui::Context) {
         use crate::widget::background_widget::BackgroundDialogResult;
-        let covered = self.config_dialog.is_some() || self.message.is_some();
-        match self.background_dialog.show_covered(ctx, covered) {
+        match self.background_dialog.show(ctx) {
             Some(BackgroundDialogResult::Accepted(p)) => {
                 self.background = adopt_background_params(p, &mut self.background_config);
                 self.clear_estimate();
@@ -5582,21 +5578,53 @@ mod tests {
         }
     }
 
+    /// Qt's application-modal stack: the dialog opened last takes the input,
+    /// the one under it takes it back, and the rest only once both are closed.
     #[test]
-    fn escape_rejects_the_config_dialog_over_the_background_dialog_first() {
-        let mut fit = gaussian_fit_widget();
-        fit.open_background_dialog();
-        fit.open_config_dialog(ConfigTab::Constraints);
-        let mut h = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(900.0, 700.0))
-            .build_ui_state(|ui, w: &mut FitWidget| w.ui(ui), fit);
-        h.run();
-        h.key_press(egui::Key::Escape);
-        h.run();
-        assert!(!h.state().config_dialog_is_open() && h.state().background_dialog_is_open());
-        h.key_press(egui::Key::Escape);
-        h.run();
-        assert!(!h.state().background_dialog_is_open());
+    fn stacked_dialogs_take_input_from_the_top_down() {
+        use crate::widget::background_widget::tests::other_window_takes_text;
+        use egui_kittest::kittest::Queryable;
+        for background_on_top in [false, true] {
+            let fit = std::rc::Rc::new(std::cell::RefCell::new(gaussian_fit_widget()));
+            let host = fit.clone();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(900.0, 700.0))
+                .build_ui(move |ui| {
+                    // The widget in the corner, clear of the centred dialogs.
+                    let rect = egui::Rect::from_min_size(
+                        egui::pos2(460.0, 290.0),
+                        egui::vec2(430.0, 393.0),
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                        host.borrow_mut().ui(ui)
+                    });
+                });
+            for background in [!background_on_top, background_on_top] {
+                if background {
+                    fit.borrow_mut().open_background_dialog();
+                } else {
+                    fit.borrow_mut().open_config_dialog(ConfigTab::Constraints);
+                }
+                h.run();
+            }
+            let open =
+                |fit: &FitWidget| (fit.background_dialog_is_open(), fit.config_dialog_is_open());
+            h.key_press(egui::Key::Escape);
+            h.run();
+            let under = (!background_on_top, background_on_top);
+            assert_eq!(open(&fit.borrow()), under);
+            assert!(!other_window_takes_text(&h.ctx));
+            h.get_by_label("Estimate").click();
+            h.run();
+            assert_eq!(fit.borrow_mut().drain_events(), []);
+            h.get_by_label("Cancel").click();
+            h.run_steps(2);
+            assert_eq!(open(&fit.borrow()), (false, false));
+            assert!(other_window_takes_text(&h.ctx));
+            h.get_by_label("Estimate").click();
+            h.run();
+            assert!(!fit.borrow_mut().drain_events().is_empty());
+        }
     }
 
     /// Enter presses a `QMessageBox`'s only button; silx's `FitConfig` ignores
