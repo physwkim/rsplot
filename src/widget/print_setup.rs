@@ -4,7 +4,6 @@
 //! `QPageSetupWidget`'s (qpagesetupwidget.ui), which Qt puts behind the
 //! printer's "Properties" button.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use egui::vec2;
@@ -401,31 +400,17 @@ fn home_dir() -> PathBuf {
     home.map(PathBuf::from).unwrap_or_default()
 }
 
-/// The PDF file named by `text`, a relative name being under `home`
-/// (qprintdialog_unix.cpp `setupPrinter`); none for an empty name.
-fn output_path(text: &str, home: &Path) -> Option<PathBuf> {
-    if text.trim().is_empty() {
-        return None;
-    }
-    let path = home.join(text);
-    if is_pdf(&path) {
-        return Some(path);
-    }
-    let mut name = OsString::from(path);
-    name.push(".pdf");
-    Some(name.into())
-}
-
-/// Whether `path` names a PDF file.
-pub(crate) fn is_pdf(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+/// The file named by `text`, a relative name being under `home`
+/// (qprintdialog_unix.cpp `setupPrinter`). The printer choice sets its format,
+/// so the name is taken as it is.
+fn output_path(text: &str, home: &Path) -> PathBuf {
+    home.join(text)
 }
 
 /// What the dialog hands the printer on "Print".
 pub(crate) struct PrinterSetup {
     pub layout: PageLayout,
-    pub output: Option<PathBuf>,
+    pub output: PathBuf,
     /// The "Keep aspect" the selected items are to take, if it was changed.
     pub keep_ratio: Option<bool>,
 }
@@ -450,7 +435,7 @@ impl PrintSetup {
         if layout.unit == PageUnit::Point {
             layout.set_unit(PageUnit::system());
         }
-        let output = match output.filter(|path| is_pdf(path)) {
+        let output = match output {
             Some(path) => path.to_owned(),
             None => default_output(&std::env::current_dir().unwrap_or_default(), &home_dir()),
         };
@@ -658,8 +643,7 @@ mod tests {
         assert_eq!(at("/home/u/work"), Path::new("/home/u/work/print.pdf"));
         assert_eq!(at("/home/under"), Path::new("/home/u/print.pdf"));
         let named = |text| output_path(text, home);
-        assert_eq!(named("a.pdf"), Some("/home/u/a.pdf".into()));
-        assert_eq!(named("/tmp/a.v2"), Some("/tmp/a.v2.pdf".into()));
-        assert_eq!(named(" "), None);
+        assert_eq!(named("a.pdf"), Path::new("/home/u/a.pdf"));
+        assert_eq!(named("/tmp/a.v2"), Path::new("/tmp/a.v2"));
     }
 }
