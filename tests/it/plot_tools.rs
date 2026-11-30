@@ -455,6 +455,64 @@ fn plot1d_fit_asks_which_curve_when_several_and_none_active() {
     let _ = a;
 }
 
+/// silx runs the picker with `exec` (actions/fit.py:243): the plot's own
+/// buttons take no click until it is closed.
+#[test]
+fn plot1d_fit_picker_is_modal() {
+    let (p, mut h) = plot1d_harness();
+    let x: Vec<f64> = (0..=10).map(f64::from).collect();
+    {
+        let mut p = p.borrow_mut();
+        p.set_fitted_item_updated_from_active_curve(false);
+        p.add_curve_with_legend(&x, &x, egui::Color32::BLUE, "a");
+        p.add_curve_with_legend(&x, &x, egui::Color32::RED, "b");
+        p.set_active_item(None);
+    }
+    h.run();
+    h.get_by_label("Open a fit dialog").click();
+    h.run();
+    assert!(p.borrow().fit_picker_open());
+
+    h.get_by_label("Regions Of Interest").click();
+    h.run();
+    assert!(!p.borrow().curves_roi_open());
+
+    h.get_by_label("Cancel").click();
+    h.run();
+    assert!(!p.borrow().fit_picker_open());
+    h.get_by_label("Regions Of Interest").click();
+    h.run();
+    assert!(p.borrow().curves_roi_open());
+}
+
+/// A `QDialog`: Escape rejects it and Enter presses its default button, OK.
+#[test]
+fn plot1d_fit_picker_takes_the_dialog_keys() {
+    let (p, mut h) = plot1d_harness();
+    let x: Vec<f64> = (0..=10).map(f64::from).collect();
+    {
+        let mut p = p.borrow_mut();
+        p.set_fitted_item_updated_from_active_curve(false);
+        p.add_curve_with_legend(&x, &x, egui::Color32::BLUE, "a");
+        p.add_curve_with_legend(&x, &x, egui::Color32::RED, "b");
+        p.set_active_item(None);
+    }
+    h.run();
+    for (key, fits) in [(egui::Key::Escape, false), (egui::Key::Enter, true)] {
+        h.get_by_label("Open a fit dialog").click();
+        h.run();
+        p.borrow_mut()
+            .fit_picker_mut()
+            .expect("a picker")
+            .set_selected(1, true);
+        h.run();
+        h.key_press(key);
+        h.run();
+        assert!(!p.borrow().fit_picker_open(), "{key:?}");
+        assert_eq!(p.borrow().fit_open(), fits, "{key:?}");
+    }
+}
+
 /// silx `_getUniqueCurveOrHistogram` counts only visible items: with one of two
 /// curves hidden the visible one is fitted directly, with no picker.
 #[test]

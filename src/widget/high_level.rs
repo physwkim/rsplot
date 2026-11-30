@@ -42,7 +42,7 @@ use crate::render::save::{SaveError, SaveFormat};
 use crate::widget::complex_image_view::{
     ComplexDisplayedData, ComplexImageState, ComplexMode, ComplexRender,
 };
-use crate::widget::detached::{DetachedWindow, blocked_by_modal};
+use crate::widget::detached::{DetachedWindow, Modal, blocked_by_modal, show_modal_detached};
 use crate::widget::fusion_slider::FusionSlider;
 use crate::widget::icons;
 use crate::widget::interaction::{
@@ -56,6 +56,7 @@ use crate::widget::position_info::{
     SNAP_THRESHOLD_DIST, Snap, SnapItem, SnapItemKind, SnappingMode, pick_filled_histogram,
     snapping_candidates,
 };
+use crate::widget::print_dialog::{enter_presses_default, escape_rejects};
 use crate::widget::profile_manager::{
     AxisLabels, ImageItem, ManagedGeometry, ManagedKind, PlotLimits, ProfileData, ProfileItem,
     ProfileManager, ProfileParams, ProfileRoiId, ProfileRoiKind, ProfileWindows, ScatterItem,
@@ -11919,16 +11920,22 @@ pub struct Plot1D {
     /// `None` until the fit follows the plot.
     fit_follow: Option<FitFollow>,
     /// The item picker silx `FitAction._initFit` shows when no curve is
-    /// unambiguous, with the plot item behind each of its rows.
-    fit_picker: Option<(
-        crate::widget::items_selection_dialog::ItemsSelectionDialog,
-        Vec<ItemHandle>,
-    )>,
+    /// unambiguous.
+    fit_picker: Option<FitPicker>,
     legends_window: DetachedWindow,
     stats_window: DetachedWindow,
     curves_roi_window: DetachedWindow,
     /// The X/Y readout below the plot (silx `Plot1D` `position=True`).
     position: PositionBar,
+}
+
+/// silx `FitAction._initFit`'s `ItemsSelectionDialog`, run by `exec`
+/// (actions/fit.py:237-246).
+struct FitPicker {
+    dialog: crate::widget::items_selection_dialog::ItemsSelectionDialog,
+    /// The plot item behind each of the dialog's rows.
+    handles: Vec<ItemHandle>,
+    modal: Modal,
 }
 
 /// What silx `_FitItemSelector` last saw while the fit follows the plot.
@@ -12119,7 +12126,11 @@ impl Plot1D {
         let mut dialog = ItemsSelectionDialog::new(rows);
         dialog.set_selection_mode(SelectionMode::Single);
         dialog.set_available_kinds(&kinds);
-        self.fit_picker = Some((dialog, handles));
+        self.fit_picker = Some(FitPicker {
+            dialog,
+            handles,
+            modal: Modal::open(),
+        });
     }
 
     /// Whether the fit's item picker is shown.
@@ -12131,7 +12142,7 @@ impl Plot1D {
     pub fn fit_picker_mut(
         &mut self,
     ) -> Option<&mut crate::widget::items_selection_dialog::ItemsSelectionDialog> {
-        self.fit_picker.as_mut().map(|(dialog, _)| dialog)
+        self.fit_picker.as_mut().map(|picker| &mut picker.dialog)
     }
 
     /// Close the picker without fitting (silx: Cancel hides the fit window).
@@ -12141,7 +12152,10 @@ impl Plot1D {
 
     /// Close the picker and open the fit on the single selected item.
     pub fn accept_fit_picker(&mut self) {
-        let Some((dialog, handles)) = self.fit_picker.take() else {
+        let Some(FitPicker {
+            dialog, handles, ..
+        }) = self.fit_picker.take()
+        else {
             return;
         };
         let selected: Vec<usize> = dialog
@@ -12635,21 +12649,24 @@ impl Plot1D {
     }
 
     fn show_fit_picker(&mut self, ctx: &egui::Context) {
+        let Some(picker) = &mut self.fit_picker else {
+            return;
+        };
         let id = egui::Id::new(self.inner.plot().id).with("fit_picker_window");
         let (mut ok, mut cancel) = (false, false);
-        let picker = &mut self.fit_picker;
         // silx `FitAction._initFit` makes a new dialog each time
         // (actions/fit.py:237), so no geometry is kept.
-        let signals = crate::widget::detached::show_detached(
+        let signals = show_modal_detached(
             ctx,
+            picker.modal.id(),
             id,
             "Select item to be fitted",
             egui::vec2(320.0, 260.0),
             None,
             |ui| {
-                if let Some((dialog, _)) = picker {
-                    dialog.ui(ui);
-                }
+                cancel |= escape_rejects(ui);
+                ok |= enter_presses_default(ui);
+                picker.dialog.ui(ui);
                 ui.horizontal(|ui| {
                     ok |= ui.button("OK").clicked();
                     cancel |= ui.button("Cancel").clicked();
