@@ -7,17 +7,19 @@ use crate::core::background::{
 };
 use crate::core::plot::PlotId;
 use crate::core::transform::YAxis;
+use crate::widget::detached::exec_message_box;
 use crate::widget::fit_widget::{qt_spin_box, step_by_one, step_by_two};
 use crate::widget::form::{IntValidator, LineEditSpec, committed_line_edit};
 use crate::widget::high_level::PlotWidget;
+use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
 use crate::widget::print_dialog::escape_rejects;
 
 const STRIP_WIDTH_RANGE: (usize, usize) = (1, 100);
-const SNIP_WIDTH_RANGE: (usize, usize) = (0, 300);
+pub(crate) const SNIP_WIDTH_RANGE: (usize, usize) = (0, 300);
 /// silx sets only the minimum; 99 is `QSpinBox`'s default maximum.
 const SMOOTHING_WIDTH_RANGE: (usize, usize) = (3, 99);
-const ANCHOR_MAX: u32 = 16384 * 4;
+pub(crate) const ANCHOR_MAX: u32 = 16384 * 4;
 /// silx `BackgroundDialog.sizeHint`.
 const DIALOG_SIZE: egui::Vec2 = egui::vec2(960.0, 711.0);
 /// The preview's least height, silx `PlotWidget.minimumSizeHint`.
@@ -213,9 +215,8 @@ impl BackgroundWidget {
                 );
             });
             ui.end_row();
-            let caption = ui
-                .checkbox(&mut p.smoothing, "Smoothing Width (Savitsky-Golay)")
-                .id;
+            let caption =
+                icons::fusion_checkbox(ui, &mut p.smoothing, "Smoothing Width (Savitsky-Golay)").id;
             ui.fusion_enabled_ui(p.smoothing, |ui| {
                 qt_spin_box(
                     ui,
@@ -231,8 +232,7 @@ impl BackgroundWidget {
         ui.horizontal(|ui| {
             // silx's `anchorsLayout.setSpacing(2)`.
             ui.spacing_mut().item_spacing.x = 2.0;
-            let flag = ui
-                .checkbox(&mut p.anchors_enabled, "Use anchors")
+            let flag = icons::fusion_checkbox(ui, &mut p.anchors_enabled, "Use anchors")
                 .on_hover_text("Define X coordinates of points that must remain fixed");
             for (i, anchor) in p.anchors.iter_mut().enumerate() {
                 // The spin box's ids and accessible name need a node of its own.
@@ -255,27 +255,10 @@ impl BackgroundWidget {
     }
 }
 
-/// `QDialog::exec`: while `dialog` is open, nothing under it takes input.
-pub(crate) fn make_modal(ctx: &egui::Context, dialog: &egui::Response) {
-    let screen = ctx.content_rect();
-    // egui's modal layer only holds keyboard focus back; clicks need a widget
-    // over what is underneath.
-    let shield = egui::Area::new(dialog.layer_id.id.with("modal_shield"))
-        .fixed_pos(screen.min)
-        .show(ctx, |ui| {
-            ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
-        })
-        .response
-        .layer_id;
-    ctx.set_sublayer(shield, dialog.layer_id);
-    ctx.move_to_top(shield);
-    ctx.memory_mut(|memory| memory.set_modal_layer(shield));
-}
-
 /// A `QPushButton` with `setAutoDefault(False)`: Enter on it presses nothing.
-fn clicked_without_enter(ui: &mut egui::Ui, text: &str) -> bool {
+fn plain_button(ui: &mut egui::Ui, text: &str) -> bool {
     let button = ui.button(text);
-    button.clicked() && !(button.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+    icons::clicked_without_enter(ui, &button)
 }
 
 /// Modal dialog around [`BackgroundWidget`] (silx `BackgroundDialog`).
@@ -333,6 +316,16 @@ impl BackgroundDialog {
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Option<BackgroundDialogResult> {
+        self.show_covered(ctx, false)
+    }
+
+    /// [`Self::show`] for a caller with another modal dialog `covered`ing this
+    /// one: `exec_message_box` is for the topmost dialog only.
+    pub(crate) fn show_covered(
+        &mut self,
+        ctx: &egui::Context,
+        covered: bool,
+    ) -> Option<BackgroundDialogResult> {
         if !self.open {
             return None;
         }
@@ -358,16 +351,18 @@ impl BackgroundDialog {
                 let size = egui::vec2(ui.available_width(), row);
                 let layout = egui::Layout::right_to_left(egui::Align::Center);
                 ui.allocate_ui_with_layout(size, layout, |ui| {
-                    if clicked_without_enter(ui, "Cancel") {
+                    if plain_button(ui, "Cancel") {
                         result = Some(false);
                     }
-                    if clicked_without_enter(ui, "OK") {
+                    if plain_button(ui, "OK") {
                         result = Some(true);
                     }
                 });
             });
-        if let Some(window) = window {
-            make_modal(ctx, &window.response);
+        if let Some(window) = window
+            && !covered
+        {
+            exec_message_box(ctx, &window.response);
         }
         // The title-bar close button is QDialog's reject.
         if !open {
@@ -388,9 +383,28 @@ impl BackgroundDialog {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::test_util::HeadlessRun;
+
+    /// Whether a pass of another of the application's windows is handed the
+    /// text typed into it.
+    pub(crate) fn other_window_takes_text(ctx: &egui::Context) -> bool {
+        let id = egui::ViewportId::from_hash_of("other");
+        let raw = egui::RawInput {
+            viewport_id: id,
+            viewports: std::iter::once((id, Default::default())).collect(),
+            events: vec![egui::Event::Text("a".into())],
+            ..Default::default()
+        };
+        let mut taken = false;
+        let mut out = ctx.run_ui(raw, |ui| {
+            let text = |e: &egui::Event| matches!(e, egui::Event::Text(_));
+            taken = ui.input(|i| i.events.iter().any(text));
+        });
+        out.textures_delta.clear();
+        taken
+    }
 
     fn render_state() -> RenderState {
         let rs = egui_kittest::wgpu::create_render_state(
@@ -842,6 +856,26 @@ mod tests {
         assert_eq!(h.get_by_label("Cancel").rect(), cancel);
     }
 
+    /// A `QCheckBox` toggles on Space; Enter is the dialog's.
+    #[test]
+    fn enter_does_not_toggle_a_focused_checkbox() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let (w, mut h) = smoothing_harness(5);
+        for label in ["Smoothing Width (Savitsky-Golay)", "Use anchors"] {
+            let before = w.borrow().parameters();
+            // The smoothing box also captions its spin box.
+            h.get_by_role_and_label(Role::CheckBox, label).focus();
+            h.run();
+            h.key_press(egui::Key::Enter);
+            h.run();
+            assert_eq!(w.borrow().parameters(), before, "{label}");
+            h.key_press(egui::Key::Space);
+            h.run();
+            assert_ne!(w.borrow().parameters(), before, "{label}");
+        }
+    }
+
     /// `QDialog::keyPressEvent`: Escape rejects.
     /// Neither button is auto-default (BackgroundWidget.py:431-434), so Enter
     /// on a focused one presses nothing; Space still does.
@@ -891,6 +925,26 @@ mod tests {
         h.run();
         assert_eq!(result.get(), Some(BackgroundDialogResult::Rejected));
         assert!(!d.borrow().is_open() && d.borrow().output().is_none());
+    }
+
+    /// `QDialog::exec` is application modal.
+    #[test]
+    fn the_open_dialog_keeps_input_from_the_other_windows() {
+        let mut d = dialog();
+        d.open();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 700.0))
+            .build_ui_state(
+                |ui, d: &mut BackgroundDialog| {
+                    d.show(ui.ctx());
+                },
+                d,
+            );
+        h.run();
+        assert!(!other_window_takes_text(&h.ctx));
+        h.state_mut().reject();
+        h.run_steps(2);
+        assert!(other_window_takes_text(&h.ctx));
     }
 
     /// silx's `stripIterValue` is a `QLineEdit` that emits on

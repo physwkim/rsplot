@@ -10,7 +10,8 @@ use crate::core::fitting::{
 };
 use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
-use crate::widget::background_widget::make_modal;
+use crate::widget::background_widget::{ANCHOR_MAX, SNIP_WIDTH_RANGE};
+use crate::widget::detached::exec_message_box;
 use crate::widget::form::{self, DoubleValidator, LineEditSpec, committed_line_edit};
 use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
@@ -235,16 +236,8 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
         sw: 0,
         se: 0,
     };
-    let (top, bottom) = (icons::scaled(bg, 255, 239), icons::scaled(bg, 251, 239));
-    let inner = rect.shrink(1.0);
-    let mut gradient = egui::Mesh::default();
-    gradient.colored_vertex(inner.left_top(), top);
-    gradient.colored_vertex(inner.right_top(), top);
-    gradient.colored_vertex(inner.right_bottom(), bottom);
-    gradient.colored_vertex(inner.left_bottom(), bottom);
-    gradient.add_triangle(0, 1, 2);
-    gradient.add_triangle(0, 2, 3);
-    ui.painter().add(egui::Shape::mesh(gradient));
+    let bottom = icons::scaled(bg, 251, 239);
+    ui.painter().add(tab_fill(rect, bg));
     ui.painter()
         .rect_stroke(rect, top_round, outline, egui::StrokeKind::Inside);
     // `SE_TabBarTabText` is the tab less 6 px above and below.
@@ -306,6 +299,20 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
     );
     ui.add_space(PANE_SHADOW);
     out
+}
+
+/// The selected tab's fill inside the outline of `rect`: its gradient runs
+/// from the tab's top row to the row above the one under the pane
+/// (`CE_TabBarTabShape`, `qfusionstyle.cpp:1580`).
+fn tab_fill(rect: egui::Rect, window: egui::Color32) -> egui::Shape {
+    let (top, bottom) = (
+        icons::scaled(window, 255, 239),
+        icons::scaled(window, 251, 239),
+    );
+    let span = rect.height() - 2.0;
+    icons::row_gradient(rect.shrink(1.0), |row| {
+        icons::mix(top, bottom, (row + 1) as f32 / span)
+    })
 }
 
 /// silx `FitActionsButtons`: Estimate and Start Fit need data, Dismiss is
@@ -529,8 +536,7 @@ fn peak_search_group(
 ) {
     ui.group(|ui| {
         let mut manual = !c.auto_fwhm;
-        if ui
-            .checkbox(&mut manual, "Define FWHM manually")
+        if icons::fusion_checkbox(ui, &mut manual, "Define FWHM manually")
             .on_hover_text(
                 "If disabled, the FWHM parameter used for peak search is estimated based on \
                  the highest peak in the data",
@@ -555,8 +561,7 @@ fn peak_search_group(
     });
     ui.group(|ui| {
         let mut manual = matches!(flags.yscaling, YScaling::Fixed(_));
-        if ui
-            .checkbox(&mut manual, "Define scaling manually")
+        if icons::fusion_checkbox(ui, &mut manual, "Define scaling manually")
             .on_hover_text(
                 "If disabled, the Y scaling used for peak search is estimated automatically",
             )
@@ -601,7 +606,7 @@ fn peak_search_group(
             c.sensitivity = sensitivity;
         }
     });
-    ui.checkbox(&mut flags.force_peak_presence, "Force peak presence")
+    icons::fusion_checkbox(ui, &mut flags.force_peak_presence, "Force peak presence")
         .on_hover_text(
             "If peak search algorithm is unsuccessful, place one peak at the maximum of the curve",
         );
@@ -612,8 +617,7 @@ fn peak_search_group(
 fn constraints_group(ui: &mut egui::Ui, c: &mut FitConstraintFlags) {
     ui.group(|ui| {
         let mut set = !c.no_constraints;
-        if ui
-            .checkbox(&mut set, "Set constraints")
+        if icons::fusion_checkbox(ui, &mut set, "Set constraints")
             .on_hover_text(
                 "Disable 'Set constraints' to remove all constraints on all fit parameters",
             )
@@ -622,15 +626,19 @@ fn constraints_group(ui: &mut egui::Ui, c: &mut FitConstraintFlags) {
             c.no_constraints = !set;
         }
         ui.fusion_enabled_ui(set, |ui| {
-            ui.checkbox(&mut c.positive_height_area, "Force positive height/area")
-                .on_hover_text("Fit must find positive peaks");
-            ui.checkbox(&mut c.quoted_position, "Force position in interval")
+            icons::fusion_checkbox(
+                ui,
+                &mut c.positive_height_area,
+                "Force positive height/area",
+            )
+            .on_hover_text("Fit must find positive peaks");
+            icons::fusion_checkbox(ui, &mut c.quoted_position, "Force position in interval")
                 .on_hover_text("Fit must position peak within X limits");
-            ui.checkbox(&mut c.positive_fwhm, "Force positive FWHM")
+            icons::fusion_checkbox(ui, &mut c.positive_fwhm, "Force positive FWHM")
                 .on_hover_text("Fit must find a positive FWHM");
-            ui.checkbox(&mut c.same_fwhm, "Force same FWHM for all peaks")
+            icons::fusion_checkbox(ui, &mut c.same_fwhm, "Force same FWHM for all peaks")
                 .on_hover_text("Fit must find same FWHM for all peaks");
-            ui.checkbox(&mut c.quoted_eta, "Force Eta between 0 and 1")
+            icons::fusion_checkbox(ui, &mut c.quoted_eta, "Force Eta between 0 and 1")
                 .on_hover_text("Fit must find Eta between 0 and 1 for pseudo-Voigt function");
         });
     });
@@ -1109,7 +1117,7 @@ fn show_background_config(
     threshold_text: &mut String,
 ) {
     ui.group(|ui| {
-        ui.checkbox(strip, "Subtract strip background prior to estimation")
+        icons::fusion_checkbox(ui, strip, "Subtract strip background prior to estimation")
             .on_hover_text(
                 "The strip algorithm strips away peaks to compute the signal background.\n\n\
                  Use these controls to configure the strip algorithm.",
@@ -1150,7 +1158,7 @@ fn show_background_config(
                 }
                 ui.end_row();
             });
-            ui.checkbox(&mut c.smoothing, "Apply smoothing prior to strip")
+            icons::fusion_checkbox(ui, &mut c.smoothing, "Apply smoothing prior to strip")
                 .on_hover_text(
                     "Apply a smoothing before subtracting strip background in fit and estimate processes",
                 );
@@ -1170,26 +1178,36 @@ fn show_background_config(
         });
     });
     ui.horizontal(|ui| {
-        icons::qt_label(ui, "Snip");
-        ui.add(
-            egui::DragValue::new(&mut c.snip_width)
-                .range(1..=usize::MAX)
-                .prefix("width "),
+        let caption = icons::qt_label(ui, "Snip Width").id;
+        qt_spin_box(
+            ui,
+            &mut c.snip_width,
+            SNIP_WIDTH_RANGE.0..=SNIP_WIDTH_RANGE.1,
+            step_by_one,
+            caption,
+            "",
         );
     });
-    ui.checkbox(
+    icons::fusion_checkbox(
+        ui,
         &mut c.estimate_poly_on_strip,
         "Fit polynomials on the strip background",
     );
     let mut anchors_on = c.anchors.is_some();
-    if ui.checkbox(&mut anchors_on, "Anchors").changed() {
+    if icons::fusion_checkbox(ui, &mut anchors_on, "Anchors").changed() {
         c.anchors = anchors_on.then(Vec::new);
     }
     if let Some(list) = c.anchors.as_mut() {
         let mut remove = None;
         for (i, a) in list.iter_mut().enumerate() {
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(a).prefix("x "));
+                let caption = icons::qt_label(ui, "x").id;
+                // The `QSpinBox` holds the integer part; the anchor is
+                // rewritten only by an edit.
+                let mut at = a.clamp(0.0, f64::from(ANCHOR_MAX)) as u32;
+                if qt_spin_box(ui, &mut at, 0..=ANCHOR_MAX, step_by_one, caption, "").changed() {
+                    *a = f64::from(at);
+                }
                 if ui.small_button("−").clicked() {
                     remove = Some(i);
                 }
@@ -2630,8 +2648,11 @@ impl FitWidget {
                     outcome = Some(false);
                 }
             });
-        if let Some(window) = window {
-            make_modal(ctx, &window.response);
+        // A message box opens over this dialog.
+        if let Some(window) = window
+            && self.message.is_none()
+        {
+            exec_message_box(ctx, &window.response);
         }
         // The title-bar close button is QDialog's reject.
         if !open {
@@ -2674,7 +2695,7 @@ impl FitWidget {
                 }
             });
         if let Some(window) = window {
-            make_modal(ctx, &window.response);
+            exec_message_box(ctx, &window.response);
         }
         if !open {
             self.message = None;
@@ -2704,7 +2725,8 @@ impl FitWidget {
     /// Draw the dialog and adopt its parameters when accepted.
     fn show_background_dialog(&mut self, ctx: &egui::Context) {
         use crate::widget::background_widget::BackgroundDialogResult;
-        match self.background_dialog.show(ctx) {
+        let covered = self.config_dialog.is_some() || self.message.is_some();
+        match self.background_dialog.show_covered(ctx, covered) {
             Some(BackgroundDialogResult::Accepted(p)) => {
                 self.background = adopt_background_params(p, &mut self.background_config);
                 self.clear_estimate();
@@ -3604,6 +3626,26 @@ mod tests {
         assert!(!column.contains(&171), "{column:?}");
     }
 
+    // `QWidget::grab()` of silx's `ParametersTab`, window 239, 28 px tab.
+    #[test]
+    fn the_tab_fill_is_qts_row_for_row() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(40.0, 28.0));
+        let egui::Shape::Mesh(mesh) = tab_fill(rect, egui::Color32::from_gray(239)) else {
+            panic!("a mesh");
+        };
+        let rows: Vec<u8> = mesh
+            .vertices
+            .chunks(4)
+            .map(|quad| {
+                assert!(quad.iter().all(|v| v.color == quad[0].color), "flat rows");
+                quad[0].color.r()
+            })
+            .collect();
+        let qt = [(255, 3), (254, 6), (253, 7), (252, 6), (251, 4)];
+        let qt: Vec<u8> = qt.iter().flat_map(|&(v, n)| vec![v; n]).collect();
+        assert_eq!(rows, qt);
+    }
+
     /// Qt centres the tab text between `PM_TabBarTabVSpace`'s 6 px margins
     /// (`qcommonstyle.cpp:1206`) of a tab its font height plus 12 tall: the
     /// text line starts 6 px below the tab's top.
@@ -4113,6 +4155,29 @@ mod tests {
         h
     }
 
+    /// A `QCheckBox` toggles on Space; Enter is the dialog's.
+    #[test]
+    fn enter_does_not_toggle_a_focused_checkbox() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 400.0))
+            .build_ui_state(constraints_group, FitConstraintFlags::default());
+        h.run();
+        for label in ["Set constraints", "Force positive height/area"] {
+            let before = *h.state();
+            h.get_by_label(label).focus();
+            h.run();
+            h.key_press(egui::Key::Enter);
+            h.run();
+            assert_eq!(h.state(), &before, "{label}");
+            h.key_press(egui::Key::Space);
+            h.run();
+            assert_ne!(h.state(), &before, "{label}");
+            h.key_press(egui::Key::Space);
+            h.run();
+        }
+    }
+
     /// silx `ConstraintsPage`: a checkable "Set constraints" group box holding
     /// the five force-checkboxes, disabled while the group is unchecked.
     #[test]
@@ -4467,18 +4532,47 @@ mod tests {
         assert_eq!(got, Some(want));
     }
 
-    /// The dialogs' `QLabel`s are as wide as Qt's `horizontalAdvance` (a label
-    /// that captions a spin box is hidden from the accessibility tree).
+    /// The dialogs' `QLabel`s are as wide as Qt's `horizontalAdvance`.
     #[test]
     fn dialog_labels_are_as_wide_as_their_bounding_width() {
         use egui_kittest::kittest::Queryable;
-        let mut c = BackgroundConfig::default();
-        let mut on = true;
-        let h =
-            labels_of(move |ui| show_background_config(ui, &mut c, &mut on, &mut String::new()));
+        let h = labels_of(|ui| {
+            icons::qt_label(ui, "Snip Width");
+        });
         let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
-        let want = qt_font_metrics::text_width(&h.ctx, &font, "Snip");
-        assert_eq!(h.get_by_label("Snip").rect().width(), want);
+        let want = qt_font_metrics::text_width(&h.ctx, &font, "Snip Width");
+        assert_eq!(h.get_by_label("Snip Width").rect().width(), want);
+    }
+
+    /// silx's SNIP width and anchors are `QSpinBox`es of 0..300 and 0..65536
+    /// (BackgroundWidget.py:104-106, :136-143).
+    #[test]
+    fn the_snip_width_and_anchors_are_spin_boxes() {
+        use egui_kittest::kittest::Queryable;
+        let config = BackgroundConfig {
+            snip_width: 1000,
+            anchors: Some(vec![2.5, 7.0]),
+            ..BackgroundConfig::default()
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 600.0))
+            .build_ui_state(
+                |ui, c: &mut BackgroundConfig| {
+                    show_background_config(ui, c, &mut true, &mut String::new());
+                },
+                config,
+            );
+        h.run();
+        // Strip width, iterations, smoothing width, SNIP width, two anchors.
+        assert_eq!(h.query_all_by_label("Increase value").count(), 6);
+        assert_eq!(h.state().snip_width, 300);
+        h.query_all_by_label("Increase value")
+            .nth(5)
+            .unwrap()
+            .click();
+        h.run();
+        // The untouched anchor keeps its fraction.
+        assert_eq!(h.state().anchors, Some(vec![2.5, 8.0]));
     }
 
     /// silx `BackgroundPage` labels and ranges.
@@ -5481,6 +5575,46 @@ mod tests {
         h.key_press(egui::Key::Escape);
         h.run();
         assert!(!h.state().config_dialog_is_open() && h.state().message.is_none());
+    }
+
+    /// silx runs the `FitConfig` dialog and the message boxes with `exec`
+    /// (FitWidget.py:501,538), which is application modal.
+    #[test]
+    fn the_open_config_dialog_and_message_box_keep_input_from_the_other_windows() {
+        use crate::widget::background_widget::tests::other_window_takes_text;
+        for message in [false, true] {
+            let mut fit = gaussian_fit_widget();
+            if message {
+                fit.message = Some(("Fit Error", "Error on Fit: x".to_owned()));
+            } else {
+                fit.open_config_dialog(ConfigTab::Constraints);
+            }
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(900.0, 700.0))
+                .build_ui_state(|ui, w: &mut FitWidget| w.ui(ui), fit);
+            h.run();
+            assert!(!other_window_takes_text(&h.ctx), "message {message}");
+            h.key_press(egui::Key::Escape);
+            h.run_steps(2);
+            assert!(other_window_takes_text(&h.ctx), "message {message}");
+        }
+    }
+
+    #[test]
+    fn escape_rejects_the_config_dialog_over_the_background_dialog_first() {
+        let mut fit = gaussian_fit_widget();
+        fit.open_background_dialog();
+        fit.open_config_dialog(ConfigTab::Constraints);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 700.0))
+            .build_ui_state(|ui, w: &mut FitWidget| w.ui(ui), fit);
+        h.run();
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(!h.state().config_dialog_is_open() && h.state().background_dialog_is_open());
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(!h.state().background_dialog_is_open());
     }
 
     /// Enter presses a `QMessageBox`'s only button; silx's `FitConfig` ignores
