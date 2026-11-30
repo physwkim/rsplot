@@ -1665,11 +1665,26 @@ impl<'a> ColumnScroll<'a> {
 /// that. Content is only measured after it is laid out, so a bar follows an
 /// overflow one frame late. `columns` (the row header's width, then the
 /// columns') makes the horizontal bar scroll per column as a `QTableView`.
+/// The area sits on a Window-coloured parent.
 pub(crate) fn fusion_scroll_area<R>(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     size: egui::Vec2,
     columns: Option<&[f32]>,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let backdrop = ui.visuals().panel_fill;
+    fusion_scroll_area_over(ui, id_salt, size, columns, backdrop, add)
+}
+
+/// [`fusion_scroll_area`] on a parent painted `backdrop`, which the bars show
+/// on their outer edge.
+pub(crate) fn fusion_scroll_area_over<R>(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    size: egui::Vec2,
+    columns: Option<&[f32]>,
+    backdrop: Color32,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> R {
     let (outer, _) = ui.allocate_exact_size(size, egui::Sense::hover());
@@ -1740,11 +1755,12 @@ pub(crate) fn fusion_scroll_area<R>(
                 true,
                 (offset.x, max.x, view.x, out.content_size.x),
                 SCROLL_STEP,
+                backdrop,
             ),
             Some(widths) => {
                 let per_column = ColumnScroll::new(widths, view.x);
                 let first = per_column.first_at(offset.x);
-                let moved = scroll_bar(ui, horizontal, true, per_column.bar(first), 1.0);
+                let moved = scroll_bar(ui, horizontal, true, per_column.bar(first), 1.0, backdrop);
                 if moved == first as f32 {
                     offset.x
                 } else {
@@ -1760,6 +1776,7 @@ pub(crate) fn fusion_scroll_area<R>(
             false,
             (offset.y, max.y, view.y, out.content_size.y),
             SCROLL_STEP,
+            backdrop,
         );
     }
     if offset != out.state.offset {
@@ -1798,13 +1815,14 @@ fn bars_needed(content: egui::Vec2, frame: egui::Vec2) -> (bool, bool) {
 /// clicks and drags. `max` is the largest offset, `view` and `content` the
 /// viewport and content lengths along the bar, `step` what an end button
 /// scrolls; all in the bar's own unit (pixels, or columns for a
-/// [`ColumnScroll`]).
+/// [`ColumnScroll`]). `backdrop` is the parent's colour under the bar.
 fn scroll_bar(
     ui: &mut Ui,
     bar: Rect,
     horizontal: bool,
     (offset, max, view, content): (f32, f32, f32, f32),
     step: f32,
+    backdrop: Color32,
 ) -> f32 {
     use fusion_paint::ControlState;
     let along = |v: egui::Vec2| if horizontal { v.x } else { v.y };
@@ -1921,7 +1939,7 @@ fn scroll_bar(
             slider: (handle_at as i64, handle_len as i64, slider_state),
             buttons,
         },
-        window,
+        rgb(backdrop),
     );
     ui.painter()
         .add(fusion_paint::pixel_grid_shape(bar.min, width, &pixels));
@@ -3450,7 +3468,8 @@ mod tests {
                 };
                 let bar = Rect::from_min_size(pos2(50.0, 50.0), size);
                 let mut out = ctx.run_ui(input, |ui| {
-                    scroll_bar(ui, bar, horizontal, (10.0, 60.0, 40.0, 100.0), 1.0);
+                    let window = ui.visuals().panel_fill;
+                    scroll_bar(ui, bar, horizontal, (10.0, 60.0, 40.0, 100.0), 1.0, window);
                 });
                 out.textures_delta.clear();
                 for (along, expect) in [
@@ -3506,7 +3525,15 @@ mod tests {
                 ..Default::default()
             };
             let mut out = ctx.run_ui(input, |ui| {
-                scroll_bar(ui, bar, false, (10.0_f32.min(max), max, 40.0, 100.0), 1.0);
+                let window = ui.visuals().panel_fill;
+                scroll_bar(
+                    ui,
+                    bar,
+                    false,
+                    (10.0_f32.min(max), max, 40.0, 100.0),
+                    1.0,
+                    window,
+                );
             });
             out.textures_delta.clear();
             painted_at(&out.shapes, bar.min + vec2(5.5, 35.5)).r()
@@ -3532,7 +3559,8 @@ mod tests {
         // `QScrollBar` row 70 is groove with a range and slider without.
         let low = |max| {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                scroll_bar(ui, bar, false, (0.0, max, 40.0, 100.0), 1.0);
+                let window = ui.visuals().panel_fill;
+                scroll_bar(ui, bar, false, (0.0, max, 40.0, 100.0), 1.0, window);
             });
             out.textures_delta.clear();
             painted_at(&out.shapes, bar.min + vec2(5.5, 70.5)).r()
@@ -3550,7 +3578,8 @@ mod tests {
         ctx.set_visuals(vis);
         let bar = Rect::from_min_size(pos2(50.0, 50.0), vec2(14.0, 100.0));
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            scroll_bar(ui, bar, false, (0.0, 99.0, 1.0, 100.0), 1.0);
+            let window = ui.visuals().panel_fill;
+            scroll_bar(ui, bar, false, (0.0, 99.0, 1.0, 100.0), 1.0, window);
         });
         out.textures_delta.clear();
         let at = |row: f32| painted_at(&out.shapes, bar.min + vec2(5.5, row)).r();
@@ -3632,7 +3661,8 @@ mod tests {
                     ..Default::default()
                 };
                 let mut out = ctx.run_ui(input, |ui| {
-                    scroll_bar(ui, bar, horizontal, (10.0, 60.0, 40.0, 100.0), 1.0);
+                    let window = ui.visuals().panel_fill;
+                    scroll_bar(ui, bar, horizontal, (10.0, 60.0, 40.0, 100.0), 1.0, window);
                 });
                 out.textures_delta.clear();
                 shapes = out.shapes;
@@ -3758,6 +3788,58 @@ mod tests {
         // outline spans the slider's length plus two.
         let track = 403.0 - 28.0;
         assert_eq!(thumb, (track * 4.0 / 7.0_f32).floor() + 2.0, "{thumb}");
+    }
+
+    /// A bar's outer line shows the parent under it: on silx's fit table, the
+    /// tab pane's 251 rather than the 239 window (silx `FitWidget` offscreen,
+    /// row 0 of its 401 px horizontal bar).
+    #[test]
+    fn a_scroll_bar_shows_the_backdrop_on_its_outer_line() {
+        let widths = [11.0, 69.0, 69.0, 100.0, 41.0, 100.0, 78.0, 108.0];
+        let ctx = Context::default();
+        let mut vis = egui::Visuals::light();
+        vis.panel_fill = Color32::from_gray(239);
+        ctx.set_visuals(vis);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(500.0, 200.0))),
+            ..Default::default()
+        };
+        let mut row = Vec::new();
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                let pane = Color32::from_gray(251);
+                fusion_scroll_area_over(ui, "t", vec2(403.0, 100.0), Some(&widths), pane, |ui| {
+                    ui.allocate_space(vec2(widths.iter().sum(), 20.0));
+                });
+            });
+            out.textures_delta.clear();
+            let bar = out.shapes.iter().find_map(|c| match &c.shape {
+                egui::Shape::Mesh(m) => {
+                    Some(m.calc_bounds()).filter(|r| r.height() == SCROLL_BAR && r.width() > 100.0)
+                }
+                _ => None,
+            });
+            if let Some(bar) = bar {
+                row = (0..bar.width() as usize)
+                    .map(|x| painted_at(&out.shapes, bar.min + vec2(x as f32 + 0.5, 0.5)).r())
+                    .collect();
+            }
+        }
+        let silx: Vec<u8> = [
+            (180, 1),
+            (177, 12),
+            (176, 1),
+            (177, 1),
+            (187, 212),
+            (186, 1),
+            (191, 159),
+            (179, 1),
+            (177, 13),
+        ]
+        .iter()
+        .flat_map(|&(v, n)| std::iter::repeat_n(v, n))
+        .collect();
+        assert_eq!(row, silx);
     }
 
     /// Qt's `ScrollBarAsNeeded`: no bar for content that fits, and only the

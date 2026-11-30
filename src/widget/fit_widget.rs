@@ -2780,11 +2780,14 @@ impl FitWidget {
             // What the dialog keeps under the tab widget (6 + the 25 px status row
             // + 6 + the 47 px buttons) and the pane's shadow row.
             let table_height = (ui.available_height() - 84.0 - PANE_SHADOW).max(120.0);
-            icons::fusion_scroll_area(
+            // The table's bars show the pane's `tabFrameColor` (qfusionstyle_p_p.h:87).
+            let pane = icons::scaled(ui.visuals().panel_fill, 251, 239);
+            icons::fusion_scroll_area_over(
                 ui,
                 "fit_params_scroll",
                 egui::vec2(ui.available_width(), table_height),
                 Some(&COLUMN_WIDTHS),
+                pane,
                 |ui| {
                     egui::Grid::new("fit_params_grid")
                         .num_columns(TABLE_COLUMNS.len() + 1)
