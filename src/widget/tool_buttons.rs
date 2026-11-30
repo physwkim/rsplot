@@ -365,6 +365,22 @@ impl SymbolToolButton {
     }
 }
 
+/// A `QMenu` that saw the press closes, with the menus it was popped up from,
+/// on a release over no action (qmenu.cpp:2927-2975, `!action`). The frame
+/// around `ui`'s actions belongs to no action; call this last in a menu's body.
+pub(crate) fn close_on_margin_release(ui: &mut egui::Ui) {
+    let frame = ui.min_rect() + ui.style().spacing.menu_margin;
+    let released_in_margin = ui.input(|i| {
+        i.pointer.primary_released()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|p| frame.contains(p) && !ui.min_rect().contains(p))
+    });
+    if released_in_margin {
+        ui.close();
+    }
+}
+
 /// silx `_addSizeSliderToMenu` (`PlotToolButtons.py:560-572`): the untracked
 /// 1..=20 slider both symbol menus carry. Returns whether it changed `size`.
 fn size_slider(ui: &mut egui::Ui, size: &mut f32) -> bool {
@@ -704,7 +720,9 @@ impl ScatterVisualizationToolButton {
                     self.set_bins(bins);
                     change = Some(ScatterToolChange::Bins(self.bins));
                 }
+                close_on_margin_release(ui);
             });
+            close_on_margin_release(ui);
         });
         ui.separator();
         submenu(ui, "plot-symbols", "Symbol", |ui| {
@@ -714,11 +732,13 @@ impl ScatterVisualizationToolButton {
                     ui.close();
                 }
             }
+            close_on_margin_release(ui);
         });
         submenu(ui, "plot-symbols", "Symbol Size", |ui| {
             if size_slider(ui, &mut self.size) {
                 change = Some(ScatterToolChange::Size(self.size));
             }
+            close_on_margin_release(ui);
         });
         change
     }
@@ -1193,6 +1213,46 @@ mod tests {
         assert!(h.query_by_role(egui::accesskit::Role::Slider).is_some());
         h.get_by_label(Symbol::menu_name(Symbol::MENU[0])).click();
         h.run();
+        assert!(h.query_by_role(egui::accesskit::Role::Slider).is_none());
+    }
+
+    /// A release over no action closes a `QMenu` that saw the press
+    /// (qmenu.cpp:2927-2975, `!action`): the menu's margin closes it.
+    #[test]
+    fn a_release_in_the_menu_margin_closes_the_symbol_menu() {
+        use egui_kittest::kittest::Queryable;
+        let mut b = SymbolToolButton::new();
+        let mut h = open_menu(SymbolToolButton::TOOLTIP, move |ui| {
+            b.ui(ui);
+        });
+        let entry = h.get_by_label(Symbol::menu_name(Symbol::MENU[0])).rect();
+        let margin = egui::pos2(entry.left() - 3.0, entry.center().y);
+        assert!(h.query_by_role(egui::accesskit::Role::Slider).is_some());
+        h.drag_at(margin);
+        h.run();
+        assert!(h.query_by_role(egui::accesskit::Role::Slider).is_some());
+        h.drop_at(margin);
+        h.run();
+        assert!(h.query_by_role(egui::accesskit::Role::Slider).is_none());
+    }
+
+    #[test]
+    fn a_release_in_a_scatter_menu_margin_closes_the_whole_menu() {
+        use egui_kittest::kittest::Queryable;
+        let mut b = ScatterVisualizationToolButton::new();
+        let mut h = open_menu(ScatterVisualizationToolButton::TOOLTIP, move |ui| {
+            b.ui(ui);
+        });
+        h.get_by_label("Symbol Size ⏵").click();
+        h.run();
+        h.run();
+        let slider = h.get_by_role(egui::accesskit::Role::Slider).rect();
+        let margin = egui::pos2(slider.left() - 3.0, slider.center().y);
+        h.drag_at(margin);
+        h.run();
+        h.drop_at(margin);
+        h.run();
+        assert!(h.query_by_label("Symbol Size ⏵").is_none());
         assert!(h.query_by_role(egui::accesskit::Role::Slider).is_none());
     }
 
