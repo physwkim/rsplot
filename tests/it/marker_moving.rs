@@ -152,3 +152,24 @@ fn a_marker_drag_reports_each_position_change() {
     frame(&ctx, &mut plot, 0.22, vec![button(path[2], false)]);
     assert_eq!(counts, [1, 1, 0]);
 }
+
+/// silx `setPosition` reports nothing when the position stays, which a line
+/// marker's other coordinate cannot change (items/marker.py:202, 323).
+#[test]
+fn set_marker_position_reports_only_a_change() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = PlotWidget::new(&rs, 0);
+    let h = plot.add_marker_data(&Marker::vline(5.0));
+    plot.drain_events();
+    let moves = |plot: &mut PlotWidget| {
+        plot.drain_events()
+            .iter()
+            .filter(|e| matches!(e, PlotEvent::MarkerMoved { .. }))
+            .count()
+    };
+    assert!(plot.set_marker_position(h, 5.0, 8.0));
+    assert_eq!(moves(&mut plot), 0);
+    assert!(plot.set_marker_position(h, 6.0, 8.0));
+    assert_eq!(moves(&mut plot), 1);
+}

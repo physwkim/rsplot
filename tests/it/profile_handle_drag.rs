@@ -277,6 +277,22 @@ fn a_drag_from_a_handle_while_armed_draws() {
     near(segment(p.profile_manager().geometry(drawn)).0, (2.0, 2.0));
 }
 
+/// silx places a cross in the select mode, where the handles still drag.
+#[test]
+fn a_drag_from_a_handle_while_a_cross_is_armed_moves_it() {
+    let (app, mut h) = image();
+    let id = add(&app, &mut h, ProfileRoiKind::ImageLine);
+    app.borrow_mut().set_profile_mode(ProfileMode::Cross);
+    h.step();
+    h.step();
+    let at = ends(&app.borrow(), (2.0, 2.0), (1.0, 7.0));
+    drag(&mut h, at);
+    let p = app.borrow();
+    near(segment(p.profile_manager().geometry(id)).0, (1.0, 7.0));
+    assert_eq!(p.profile_manager().rois(), [id]);
+    assert_eq!(p.profile_mode(), ProfileMode::Cross);
+}
+
 #[test]
 fn a_stack_profile_line_drags_by_its_handle() {
     let (app, mut h) = stack();
