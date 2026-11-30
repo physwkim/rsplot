@@ -23,12 +23,12 @@
 
 use std::sync::Arc;
 
-use egui::util::undoer::Undoer;
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 
 use crate::widget::detached::{
     DetachedWindow, Modal, blocked_by_modal, exec_message_box, show_detached,
 };
+use crate::widget::form::TextHistory;
 use crate::widget::icons::{fusion_scroll_area, push_button, push_button_width};
 use crate::widget::print_dialog::{
     PrintGeometry, enter_presses_default, escape_rejects, print_view_box,
@@ -607,57 +607,27 @@ fn text_edit_id(ui: &egui::Ui) -> egui::Id {
 struct TextControl {
     /// The caret and selection.
     state: egui::text_edit::TextEditState,
-    /// The undo and redo stacks. They hold the text alone, so that only a new
-    /// edit drops the redos (`QTextDocumentPrivate::appendUndoItem`,
-    /// qtextdocument_p.cpp:1044), which a caret move is not.
-    history: Undoer<String>,
+    /// The undo and redo stacks, holding the text alone.
+    history: TextHistory,
 }
 
 impl TextControl {
     /// Undo, or `redo`, on `text`, leaving the caret after the change.
     fn step(&mut self, text: &mut String, redo: bool) {
-        let to = if redo {
-            self.history.redo(text)
-        } else {
-            self.history.undo(text)
-        };
-        let Some(to) = to.cloned() else {
-            return;
-        };
-        let caret = egui::text::CCursor::new(change_end(text, &to));
-        let range = egui::text::CCursorRange::one(caret);
-        self.state.cursor.set_char_range(Some(range));
-        *text = to;
+        if let Some(caret) = self.history.step(text, redo) {
+            let range = egui::text::CCursorRange::one(caret);
+            self.state.cursor.set_char_range(Some(range));
+        }
     }
 
     /// Take the keys of Undo and Redo from `TextEdit`, which has a history of
     /// its own.
     fn take_history_keys(&mut self, ctx: &egui::Context, text: &mut String) {
-        use egui::{Key, Modifiers};
-        // The shortcut with Shift first: the one without matches it too.
-        for (modifiers, key, redo) in [
-            (Modifiers::COMMAND | Modifiers::SHIFT, Key::Z, true),
-            (Modifiers::COMMAND, Key::Y, true),
-            (Modifiers::COMMAND, Key::Z, false),
-        ] {
-            for _ in 0..ctx.input_mut(|i| i.count_and_consume_key(modifiers, key)) {
-                self.step(text, redo);
-            }
+        if let Some(caret) = self.history.take_keys(ctx, text) {
+            let range = egui::text::CCursorRange::one(caret);
+            self.state.cursor.set_char_range(Some(range));
         }
     }
-}
-
-/// Where in `to`, in characters, its difference from `from` ends.
-fn change_end(from: &str, to: &str) -> usize {
-    let (from_len, to_len) = (from.chars().count(), to.chars().count());
-    let head = from.chars().zip(to.chars());
-    let head = head.take_while(|(a, b)| a == b).count();
-    let tail = from.chars().rev().zip(to.chars().rev());
-    let tail = tail
-        .take(from_len.min(to_len) - head)
-        .take_while(|(a, b)| a == b)
-        .count();
-    to_len - tail
 }
 
 /// Carry out `action` on the focused `TextEdit` of `text`, as the input it
@@ -987,7 +957,7 @@ fn edit_text(
         ui.memory_mut(|m| m.request_focus(id));
     }
     let time = ui.input(|i| i.time);
-    control.history.feed_state(time, text);
+    control.history.feed(time, text);
     if ui.memory(|m| m.has_focus(id)) {
         control.take_history_keys(&ctx, text);
     }
@@ -1021,7 +991,7 @@ fn edit_text(
     if edit.response.hovered() {
         ctx.set_cursor_icon(egui::CursorIcon::Default);
     }
-    control.history.feed_state(time, text);
+    control.history.feed(time, text);
     control.state = edit.state;
     if selection.is_some() {
         control.state.cursor.set_char_range(selection);
