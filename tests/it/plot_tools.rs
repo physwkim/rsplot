@@ -279,11 +279,14 @@ fn plot1d_fit_button_opens_the_fit_on_the_active_curve_and_overlays_the_result()
     assert!(p.borrow().curve_by_legend("Fit <line>").is_some());
 }
 
-/// silx `FitAction.setXRangeUpdatedOnZoom` / `setFittedItemUpdatedFromActiveCurve`
-/// both default to off: the fit keeps its range and curve until enabled.
+/// silx `Plot1D` turns `setXRangeUpdatedOnZoom` and
+/// `setFittedItemUpdatedFromActiveCurve` on (PlotWindow.py:981-984): the open
+/// fit follows the zoom and the active curve until they are turned off.
 #[test]
-fn plot1d_fit_follows_zoom_and_active_curve_only_when_enabled() {
+fn plot1d_fit_follows_zoom_and_active_curve_until_disabled() {
     let (p, mut h) = plot1d_harness();
+    assert!(p.borrow().is_x_range_updated_on_zoom());
+    assert!(p.borrow().is_fitted_item_updated_from_active_curve());
     let x: Vec<f64> = (0..=100).map(f64::from).collect();
     let y: Vec<f64> = x.iter().map(|v| 2.0 * v + 1.0).collect();
     let (a, b) = {
@@ -297,21 +300,24 @@ fn plot1d_fit_follows_zoom_and_active_curve_only_when_enabled() {
     h.run();
     h.get_by_label("Open a fit dialog").click();
     h.run();
-    assert!(!p.borrow().is_x_range_updated_on_zoom());
-    assert!(!p.borrow().is_fitted_item_updated_from_active_curve());
+    assert_eq!(p.borrow().fit_widget().fit_range(), Some((20.0, 40.0)));
+    assert_eq!(p.borrow().fit_target(), Some(a));
 
     p.borrow_mut().set_graph_x_limits(50.0, 60.0);
     p.borrow_mut().set_active_item(Some(b));
     h.run();
-    assert_eq!(p.borrow().fit_widget().fit_range(), Some((20.0, 40.0)));
-    assert_eq!(p.borrow().fit_target(), Some(a));
-
-    p.borrow_mut().set_x_range_updated_on_zoom(true);
-    p.borrow_mut()
-        .set_fitted_item_updated_from_active_curve(true);
-    h.run();
     assert_eq!(p.borrow().fit_widget().fit_range(), Some((50.0, 60.0)));
     assert_eq!(p.borrow().fit_target(), Some(b));
+
+    p.borrow_mut().set_x_range_updated_on_zoom(false);
+    p.borrow_mut()
+        .set_fitted_item_updated_from_active_curve(false);
+    p.borrow_mut().set_graph_x_limits(70.0, 80.0);
+    p.borrow_mut().set_active_item(Some(a));
+    h.run();
+    assert_eq!(p.borrow().fit_widget().fit_range(), Some((50.0, 60.0)));
+    // silx drops the item when the following stops (fit.py:392-401).
+    assert_eq!(p.borrow().fit_target(), None);
 }
 
 fn roi_names(p: &Rc<RefCell<rsplot::Plot1D>>) -> Vec<String> {
@@ -386,11 +392,38 @@ fn plot1d_roi_window_buttons_add_delete_reset_save_load() {
     assert_eq!(roi_names(&p), ["ICR"]);
 }
 
-/// silx `FitAction._initFit`: with several curves and none active the fit asks
-/// which one to fit; Cancel leaves the fit closed, OK fits the chosen curve.
+/// silx `_FitItemSelector`, which a `Plot1D` fit uses by default: with several
+/// curves and none active the fit opens on no curve, with no picker, and takes
+/// the curve made active.
+#[test]
+fn plot1d_fit_opens_without_a_picker_when_the_item_is_ambiguous() {
+    let (p, mut h) = plot1d_harness();
+    let x: Vec<f64> = (0..=10).map(f64::from).collect();
+    let b = {
+        let mut p = p.borrow_mut();
+        p.add_curve_with_legend(&x, &x, egui::Color32::BLUE, "a");
+        let b = p.add_curve_with_legend(&x, &x, egui::Color32::RED, "b");
+        p.set_active_item(None);
+        b
+    };
+    h.run();
+    h.get_by_label("Open a fit dialog").click();
+    h.run();
+    assert!(p.borrow().fit_open() && !p.borrow().fit_picker_open());
+    assert_eq!(p.borrow().fit_target(), None);
+
+    p.borrow_mut().set_active_item(Some(b));
+    h.run();
+    assert_eq!(p.borrow().fit_target(), Some(b));
+}
+
+/// silx `FitAction._initFit`, run when the fit does not follow the plot: with
+/// several curves and none active it asks which one to fit; Cancel leaves the fit closed, OK fits the chosen curve.
 #[test]
 fn plot1d_fit_asks_which_curve_when_several_and_none_active() {
     let (p, mut h) = plot1d_harness();
+    p.borrow_mut()
+        .set_fitted_item_updated_from_active_curve(false);
     let x: Vec<f64> = (0..=10).map(f64::from).collect();
     let (a, b) = {
         let mut p = p.borrow_mut();
@@ -427,6 +460,8 @@ fn plot1d_fit_asks_which_curve_when_several_and_none_active() {
 #[test]
 fn plot1d_fit_ignores_hidden_curves_when_choosing_the_item() {
     let (p, mut h) = plot1d_harness();
+    p.borrow_mut()
+        .set_fitted_item_updated_from_active_curve(false);
     let x: Vec<f64> = (0..=10).map(f64::from).collect();
     let visible = {
         let mut p = p.borrow_mut();

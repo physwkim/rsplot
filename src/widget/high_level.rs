@@ -11893,9 +11893,9 @@ pub struct Plot1D {
     fit_item: Option<ItemHandle>,
     /// The last item given to the fit window.
     fit_source: Option<FitSource>,
-    /// silx `FitAction.isXRangeUpdatedOnZoom` (off by default).
+    /// silx `FitAction.isXRangeUpdatedOnZoom` (on in `Plot1D`).
     x_range_updated_on_zoom: bool,
-    /// silx `FitAction.isFittedItemUpdatedFromActiveCurve` (off by default).
+    /// silx `FitAction.isFittedItemUpdatedFromActiveCurve` (on in `Plot1D`).
     fitted_item_updated_from_active_curve: bool,
     /// `None` until the fit follows the plot.
     fit_follow: Option<FitFollow>,
@@ -11973,8 +11973,9 @@ impl Plot1D {
             fit: crate::widget::fit_widget::FitWidget::new(render_state, id | FIT_PLOT_ID_BIT),
             fit_item: None,
             fit_source: None,
-            x_range_updated_on_zoom: false,
-            fitted_item_updated_from_active_curve: false,
+            // silx `Plot1D.__init__` (PlotWindow.py:981-984).
+            x_range_updated_on_zoom: true,
+            fitted_item_updated_from_active_curve: true,
             fit_follow: None,
             fit_picker: None,
             legends_window: window("legends_window", 220.0, 200.0),
