@@ -1984,7 +1984,6 @@ fn framed_group_box<R>(
             }
         };
         ui.add_space((top + frame_top - ui.cursor().min.y).max(0.0));
-        let bg = ui.visuals().panel_fill;
         let frame = egui::Frame::new()
             .inner_margin(egui::Margin {
                 left: ROW_INSET,
@@ -2002,7 +2001,7 @@ fn framed_group_box<R>(
                 }
             });
         ui.painter()
-            .set(background, group_box_frame(frame.response.rect, bg));
+            .set(background, group_box_frame(frame.response.rect));
         (title_response, frame.inner)
     })
     .inner
@@ -2218,8 +2217,11 @@ pub(crate) fn fusion_check_indicator(
 /// Fusion's `QGroupBox` frame on `SC_GroupBoxFrame` `rect`, in silx's capture
 /// on a 239 window: its 8 px corners pixel for pixel, its edges' outline (215)
 /// and inner line (232 top and left, 233 right and bottom), and a 236 fill.
-/// Pixels the window shows through are left unpainted.
-fn group_box_frame(rect: egui::Rect, bg: egui::Color32) -> egui::Shape {
+/// Pixels the window shows through are left unpainted. Fusion draws the frame
+/// as `qDrawBorderPixmap` of the translucent `fusion_groupbox.png`
+/// (qfusionstyle.cpp:327-336), so each level `v` is painted as black at the
+/// alpha `a` of `v = 239·(1 − a)`, which darkens any backdrop alike.
+fn group_box_frame(rect: egui::Rect) -> egui::Shape {
     const WINDOW: u8 = 239;
     const OUTLINE: u8 = 215;
     const FILL: u8 = 236;
@@ -2263,14 +2265,21 @@ fn group_box_frame(rect: egui::Rect, bg: egui::Color32) -> egui::Shape {
         [233, 233, 232, 232, 231, 230, 221, 208],
         [215, 215, 215, 215, 215, 212, 209, 229],
     ];
-    let color = |v: u8| crate::widget::icons::scaled(bg, u32::from(v), u32::from(WINDOW));
+    let color = |v: u8| {
+        let a = 255.0 * (1.0 - f32::from(v) / f32::from(WINDOW));
+        egui::Color32::from_black_alpha(a.round() as u8)
+    };
     let span = |x0: f32, y0: f32, x1: f32, y1: f32| {
         egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1))
     };
     let mut mesh = egui::Mesh::default();
     let (x0, y0, x1, y1) = (rect.min.x, rect.min.y, rect.max.x, rect.max.y);
-    mesh.add_colored_rect(span(x0 + 3.0, y0 + 3.0, x1 - 2.0, y1 - 2.0), color(FILL));
+    // Every pixel is painted once, as a translucent level stacks: the fill
+    // leaves out the corners, which carry their own.
     for (line, v) in [
+        (span(x0 + 3.0, y0 + 8.0, x1 - 2.0, y1 - 8.0), FILL),
+        (span(x0 + 8.0, y0 + 3.0, x1 - 8.0, y0 + 8.0), FILL),
+        (span(x0 + 8.0, y1 - 8.0, x1 - 8.0, y1 - 2.0), FILL),
         (span(x0 + 8.0, y0 + 1.0, x1 - 8.0, y0 + 2.0), OUTLINE),
         (span(x0 + 8.0, y0 + 2.0, x1 - 8.0, y0 + 3.0), 232),
         (span(x0 + 1.0, y0 + 8.0, x0 + 2.0, y1 - 8.0), OUTLINE),
@@ -3936,6 +3945,42 @@ mod tests {
             (true, 2),
             "a press and its release in one frame"
         );
+    }
+
+    /// `fusion_groupbox.png` is translucent (qfusionstyle.cpp:327-336): the
+    /// frame darkens its backdrop, so its 236 fill over a 239 window is 248
+    /// over a tab page's 251, and its 215 outline is 225.
+    #[test]
+    fn the_group_box_frame_darkens_its_backdrop() {
+        use egui_kittest::kittest::Queryable;
+        for (backdrop, fill, outline) in [(239, 236, 215), (251, 248, 225)] {
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(200.0, 120.0))
+                .wgpu()
+                .build_ui(move |ui| {
+                    ui.painter().rect_filled(
+                        ui.max_rect(),
+                        0.0,
+                        egui::Color32::from_gray(backdrop),
+                    );
+                    group_box(ui, "Title", |ui| ui.add_space(40.0));
+                });
+            h.run();
+            let title = h.get_by_label("Title").rect();
+            let img = h.render().expect("headless wgpu render");
+            let at = |x: f32, y: f32| img.get_pixel(x as u32, y as u32).0;
+            let gray = |v: u8| [v, v, v, 255];
+            let x = title.center().x;
+            assert_eq!(at(x, title.max.y + 20.0), gray(fill), "over {backdrop}");
+            let bottom = (title.max.y as u32..120)
+                .find(|&y| at(x, y as f32) != gray(fill))
+                .expect("the frame's bottom edge");
+            assert_eq!(
+                at(x, bottom as f32 + 1.0),
+                gray(outline),
+                "outline over {backdrop}"
+            );
+        }
     }
 
     /// Tab onto a checkable title outlines its indicator in
