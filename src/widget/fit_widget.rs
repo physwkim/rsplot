@@ -1,3 +1,5 @@
+use egui_wgpu::RenderState;
+
 use crate::core::background::{
     Background, BackgroundAlgorithm, BackgroundConfig, BackgroundParams,
 };
@@ -1894,10 +1896,14 @@ pub struct FitWidget {
     events: Vec<FitWidgetEvent>,
 }
 
+/// Plot id of the background preview: `plot_id` with a bit no caller's id sets.
+const BACKGROUND_PLOT_ID_BIT: PlotId = 1 << 60;
+
 impl FitWidget {
-    /// Create a new FitWidget. It draws no plot: the fit result is shown on
-    /// the plot that owns it as the `Fit <legend>` curve (silx `FitAction`).
-    pub fn new(plot_id: PlotId) -> Self {
+    /// Create a new FitWidget. The fit result is shown on the plot that owns it
+    /// as the `Fit <legend>` curve (silx `FitAction`); `render_state` and
+    /// `plot_id` serve the preview plot of the background dialog.
+    pub fn new(render_state: &RenderState, plot_id: PlotId) -> Self {
         Self {
             win: crate::widget::detached::DetachedWindow::new(
                 egui::Id::new(plot_id).with("fit_widget"),
@@ -1914,7 +1920,10 @@ impl FitWidget {
             iterative_result: None,
             fit_range: None,
             background: Background::None,
-            background_dialog: Default::default(),
+            background_dialog: crate::widget::background_widget::BackgroundDialog::new(
+                render_state,
+                plot_id | BACKGROUND_PLOT_ID_BIT,
+            ),
             config_dialog: None,
             status: "Ready",
             chisq: None,
@@ -2871,6 +2880,15 @@ mod tests {
     use super::*;
     use crate::core::fitting::{IterativeFit, LeastSqResult, PeakModel};
 
+    fn new_fit(plot_id: PlotId) -> FitWidget {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        FitWidget::new(&rs, plot_id)
+    }
+
     fn row_harness(add: impl FnMut(&mut egui::Ui) + 'static) -> egui_kittest::Harness<'static> {
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(500.0, 200.0))
@@ -2946,7 +2964,7 @@ mod tests {
     #[test]
     fn ui_draws_the_fit_content_without_window_chrome() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         fit.borrow_mut().set_title("Fitting curve");
         let host = fit.clone();
@@ -2975,7 +2993,7 @@ mod tests {
     #[test]
     fn hosted_content_keeps_the_silx_layout_margin() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -2997,7 +3015,7 @@ mod tests {
     #[test]
     fn parameter_table_uses_the_silx_column_and_header_sizes() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -3030,7 +3048,7 @@ mod tests {
     #[test]
     fn parameter_table_origin_follows_the_tab_widget_frame() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -3058,7 +3076,7 @@ mod tests {
     #[test]
     fn row_numbers_start_2px_into_the_row_header() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -3085,7 +3103,7 @@ mod tests {
     #[test]
     fn row_numbers_stay_put_when_the_table_scrolls_sideways() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -3169,7 +3187,7 @@ mod tests {
     #[test]
     fn header_labels_are_centred_in_their_sections() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -3222,7 +3240,7 @@ mod tests {
             (moment / ink) as f32
         }
         for ppp in [1.0_f32, 2.0] {
-            let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+            let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
             fit.borrow_mut().set_open(true);
             let host = fit.clone();
             let mut h = egui_kittest::Harness::builder()
@@ -3293,7 +3311,7 @@ mod tests {
     #[test]
     fn constraint_combo_fills_the_cells_visual_rect() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -3321,7 +3339,7 @@ mod tests {
     #[test]
     fn a_disabled_fit_button_is_drawn_at_full_opacity() {
         use egui_kittest::kittest::{NodeT, Queryable};
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -3357,7 +3375,7 @@ mod tests {
     #[test]
     fn config_row_columns_are_six_pixels_apart() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -3394,7 +3412,7 @@ mod tests {
     #[test]
     fn config_combos_are_as_wide_as_the_widest_item() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let widest = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
@@ -3464,7 +3482,7 @@ mod tests {
     #[test]
     fn the_pane_bottom_is_outline_then_shadow_under_the_table_frame() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -3494,7 +3512,7 @@ mod tests {
     #[test]
     fn value_columns_follow_the_constraints_column_at_silx_offsets() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -3567,7 +3585,7 @@ mod tests {
     #[test]
     fn the_parameter_table_grid_is_fusions_grid_line_colour() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         fit.borrow_mut().set_open(true);
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -3617,7 +3635,7 @@ mod tests {
     #[test]
     fn function_and_background_rows_are_31px_apart() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(429.0, 393.0))
@@ -3637,7 +3655,7 @@ mod tests {
     #[test]
     fn status_row_and_buttons_sit_where_silx_puts_them() {
         use egui_kittest::kittest::Queryable;
-        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(new_fit(1)));
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(429.0, 393.0))
@@ -4525,7 +4543,7 @@ mod tests {
     /// FitConfigWidget grid plus the 11 px margins, 430 x 393 measured.
     #[test]
     fn the_fit_window_opens_at_the_silx_layout_size() {
-        assert_eq!(FitWidget::new(1).win.size(), egui::vec2(430.0, 393.0));
+        assert_eq!(new_fit(1).win.size(), egui::vec2(430.0, 393.0));
     }
 
     /// silx `ParametersTab` column headers and tooltips.
@@ -4756,10 +4774,7 @@ mod tests {
             ]
         );
         assert_eq!(FitModelChoice::ALL[0], FitModelChoice::Gaussians);
-        assert_eq!(
-            FitWidget::new(0).selected_choice(),
-            FitModelChoice::Gaussians
-        );
+        assert_eq!(new_fit(0).selected_choice(), FitModelChoice::Gaussians);
     }
 
     #[test]
@@ -4882,7 +4897,7 @@ mod tests {
     /// code is unchanged.
     #[test]
     fn add_clones_a_peak_group_with_the_next_number() {
-        let mut fit = FitWidget::new(1);
+        let mut fit = new_fit(1);
         let x: Vec<f64> = (0..50).map(f64::from).collect();
         fit.set_data(&x, &x);
         fit.set_selected_choice(FitModelChoice::Gaussians);
@@ -4922,7 +4937,7 @@ mod tests {
                     + 6.0 * (-((x - 140.0) / 8.0).powi(2) / 2.0).exp()
             })
             .collect();
-        let mut fit = FitWidget::new(1);
+        let mut fit = new_fit(1);
         fit.set_data(&x, &y);
         fit.set_selected_choice(FitModelChoice::Gaussians);
         fit.estimate();
@@ -4946,7 +4961,7 @@ mod tests {
             .iter()
             .map(|&x| 10.123456789 * (-((x - 50.3) / 8.7).powi(2) / 2.0).exp() + 1.0)
             .collect();
-        let mut fit = FitWidget::new(1);
+        let mut fit = new_fit(1);
         fit.set_data(&x, &y);
         fit.set_selected_choice(FitModelChoice::Gaussians);
         fit.estimate();
@@ -4963,7 +4978,7 @@ mod tests {
             .iter()
             .map(|&x| 10.0 * (-((x - 50.0) / 8.0).powi(2) / 2.0).exp() + 0.01 * (x * 7.0).sin())
             .collect();
-        let mut fit = FitWidget::new(1);
+        let mut fit = new_fit(1);
         fit.set_data(&x, &y);
         fit.set_selected_choice(FitModelChoice::Gaussians);
         fit
@@ -5023,7 +5038,7 @@ mod tests {
                     + noise
             })
             .collect();
-        let mut widget = FitWidget::new(1);
+        let mut widget = new_fit(1);
         widget.set_data(&x, &y);
         let fit = std::rc::Rc::new(std::cell::RefCell::new(widget));
         let host = fit.clone();
@@ -5290,7 +5305,7 @@ mod tests {
             .iter()
             .map(|&x| 10.0 * (-((x - 50.0) / 8.0).powi(2) / 2.0).exp())
             .collect();
-        let mut fit = FitWidget::new(1);
+        let mut fit = new_fit(1);
         fit.set_selected_choice(FitModelChoice::Gaussians);
         fit.estimate();
         fit.start_fit();
@@ -5422,7 +5437,7 @@ mod tests {
                     + 6.0 * (-((x - 140.0) / 8.0).powi(2) / 2.0).exp()
             })
             .collect();
-        let mut fit = FitWidget::new(1);
+        let mut fit = new_fit(1);
         fit.set_data(&x, &y);
         fit.set_fit_background(Background::Constant);
         fit.set_constraint_flags(FitConstraintFlags {
@@ -5520,7 +5535,7 @@ mod tests {
     #[test]
     fn estimate_with_no_peak_and_no_forced_peak_leaves_an_empty_table() {
         for choice in [FitModelChoice::Gaussians, FitModelChoice::Hypermet] {
-            let mut fit = FitWidget::new(1);
+            let mut fit = new_fit(1);
             let x: Vec<f64> = (0..100).map(f64::from).collect();
             fit.set_data(&x, &[3.0; 100]);
             fit.set_selected_choice(choice);
@@ -5540,7 +5555,7 @@ mod tests {
     /// quick `leastsq` refine raises LinAlgError "Singular matrix".
     #[test]
     fn estimate_on_flat_data_reports_the_singular_matrix() {
-        let mut fit = FitWidget::new(1);
+        let mut fit = new_fit(1);
         let x: Vec<f64> = (0..100).map(f64::from).collect();
         fit.set_data(&x, &[3.0; 100]);
         fit.set_selected_choice(FitModelChoice::Gaussians);
@@ -5571,7 +5586,7 @@ mod tests {
             .iter()
             .map(|&x| 10.0 * (-((x - 50.0) / 8.0).powi(2) / 2.0).exp() + 0.01 * (x * 7.0).sin())
             .collect();
-        let mut fit = FitWidget::new(1);
+        let mut fit = new_fit(1);
         fit.set_data(&x, &y);
         fit.set_selected_choice(FitModelChoice::Gaussians);
         fit.estimate();
@@ -5593,7 +5608,7 @@ mod tests {
     /// Before any estimate the table holds one peak of zeros; ADD makes two.
     #[test]
     fn add_before_any_estimate_adds_a_zero_group() {
-        let mut fit = FitWidget::new(1);
+        let mut fit = new_fit(1);
         let x: Vec<f64> = (0..50).map(f64::from).collect();
         fit.set_data(&x, &x);
         fit.set_selected_choice(FitModelChoice::Gaussians);
@@ -5606,7 +5621,7 @@ mod tests {
     /// group to clone: its fit function cannot take more parameters.
     #[test]
     fn add_is_rejected_for_single_group_models() {
-        let mut fit = FitWidget::new(1);
+        let mut fit = new_fit(1);
         let x: Vec<f64> = (0..50).map(f64::from).collect();
         fit.set_data(&x, &x);
         fit.set_selected_choice(FitModelChoice::Polynomial2);
@@ -5942,7 +5957,7 @@ mod tests {
     #[test]
     fn the_message_box_text_is_not_selectable() {
         use egui_kittest::kittest::Queryable;
-        let mut widget = FitWidget::new(1);
+        let mut widget = new_fit(1);
         widget.set_open(true);
         widget.message = Some(("Estimate Error", "boom".to_owned()));
         let mut h = egui_kittest::Harness::builder()
