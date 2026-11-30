@@ -205,6 +205,41 @@ fn plot1d_fit_follows_the_plots_item_and_its_data() {
     assert!(plot.borrow().is_item_visible(overlay));
 }
 
+/// silx keeps the fitted legend and data (actions/fit.py:364-375): removing the
+/// item leaves the fit window titled and a later fit still draws its curve.
+#[test]
+fn plot1d_fit_outlives_its_removed_item() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let (mut plot, line) = zoomed_line_plot(&rs);
+    plot.set_active_curve(Some(line));
+    plot.set_fit_open(true);
+    let plot = std::rc::Rc::new(std::cell::RefCell::new(plot));
+    let ui_plot = plot.clone();
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(rsplot::egui::vec2(900.0, 900.0))
+        .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            ui_plot.borrow_mut().show_with_toolbar(ui);
+        });
+    h.step();
+    assert!(plot.borrow_mut().remove(line));
+    h.step();
+    {
+        let mut p = plot.borrow_mut();
+        let fit = p.fit_widget_mut();
+        fit.set_selected_choice(rsplot::FitModelChoice::Polynomial2);
+        fit.estimate();
+        fit.start_fit();
+    }
+    h.step();
+    let overlay = plot
+        .borrow()
+        .curve_by_legend("Fit <line>")
+        .expect("fit curve");
+    assert!(plot.borrow().is_item_visible(overlay));
+}
+
 /// The `ref1.py` curve (silx FitManager reference): a Gaussian (height 20,
 /// centre 5, FWHM 0.8) on `3 + 0.4 x` with deterministic noise.
 fn silx_reference_curve() -> (Vec<f64>, Vec<f64>) {

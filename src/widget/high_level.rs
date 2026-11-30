@@ -2781,6 +2781,14 @@ fn retained_curve_xy(data: &RetainedItemData) -> Option<(&[f64], &[f64])> {
     }
 }
 
+/// What the fit keeps of the item it was given (silx `FitAction.__legend` and
+/// `__curveParams`, actions/fit.py:364-375): the fit curve is drawn from it
+/// whether or not the item is still on the plot.
+struct FitSource {
+    legend: String,
+    y_axis: YAxis,
+}
+
 /// The label a ROI row carries: its name, or `ROI {index}` when unnamed.
 fn roi_stats_label(index: usize, managed: &ManagedRoi) -> String {
     if managed.name.is_empty() {
@@ -8041,15 +8049,35 @@ impl PlotWidget {
         fit: &mut crate::widget::fit_widget::FitWidget,
         source: ItemHandle,
     ) -> Option<ItemHandle> {
+        let Some(source) = self.fit_source(source) else {
+            fit.drain_events();
+            return None;
+        };
+        self.apply_fit_overlay(fit, &source)
+    }
+
+    /// The [`FitSource`] of `item`, `None` for an unknown handle.
+    fn fit_source(&self, item: ItemHandle) -> Option<FitSource> {
+        let record = self.item_record(item)?;
+        Some(FitSource {
+            legend: record.legend.clone(),
+            y_axis: match &record.stats {
+                Some(ItemStats::Curve(stats)) => stats.y_axis,
+                _ => YAxis::Left,
+            },
+        })
+    }
+
+    /// [`Self::sync_fit_overlay`] for a source that may have left the plot.
+    fn apply_fit_overlay(
+        &mut self,
+        fit: &mut crate::widget::fit_widget::FitWidget,
+        source: &FitSource,
+    ) -> Option<ItemHandle> {
         use crate::widget::fit_widget::FitWidgetEvent as Event;
         let events = fit.drain_events();
-        let record = self.item_record(source)?;
-        let legend = format!("Fit <{}>", record.legend.clone());
-        // The source's Y axis (silx curveParams["yaxis"], fit.py:369-375).
-        let y_axis = match &record.stats {
-            Some(ItemStats::Curve(stats)) => stats.y_axis,
-            _ => YAxis::Left,
-        };
+        let legend = format!("Fit <{}>", source.legend);
+        let y_axis = source.y_axis;
         let mut overlay = self.curve_by_legend(&legend);
         for event in events {
             match event {
@@ -11810,6 +11838,8 @@ pub struct Plot1D {
     fit: crate::widget::fit_widget::FitWidget,
     /// The curve the fit window fits (silx `FitAction` fitted item).
     fit_item: Option<ItemHandle>,
+    /// The last item given to the fit window.
+    fit_source: Option<FitSource>,
     /// silx `FitAction.isXRangeUpdatedOnZoom` (off by default).
     x_range_updated_on_zoom: bool,
     /// silx `FitAction.isFittedItemUpdatedFromActiveCurve` (off by default).
@@ -11889,6 +11919,7 @@ impl Plot1D {
             stats: crate::widget::stats_widget::StatsWidget::new(),
             fit: crate::widget::fit_widget::FitWidget::new(render_state, id | FIT_PLOT_ID_BIT),
             fit_item: None,
+            fit_source: None,
             x_range_updated_on_zoom: false,
             fitted_item_updated_from_active_curve: false,
             fit_follow: None,
@@ -11963,12 +11994,10 @@ impl Plot1D {
             self.fit.set_fit_range(Some(self.inner.x_limits()));
             self.follow_fit_item();
         } else if open && !self.fit.is_open() {
-            self.fit_item = self.initial_fit_item();
-            match self.fit_item {
-                Some(item) => {
-                    self.inner.set_fit_target(&mut self.fit, item);
-                }
+            match self.initial_fit_item() {
+                Some(item) => self.target_fit_item(item),
                 None => {
+                    self.fit_item = None;
                     self.open_fit_picker();
                     return;
                 }
@@ -11981,10 +12010,8 @@ impl Plot1D {
     /// silx `FitAction.__updateFitWidget`: the window title names the fitted
     /// item and the X range it is fitted on.
     fn refresh_fit_title(&mut self) {
-        let title = match (
-            self.fit_item.and_then(|h| self.inner.item_legend(h)),
-            self.fit.fit_range(),
-        ) {
+        let source = self.fit_item.and(self.fit_source.as_ref());
+        let title = match (source.map(|s| &s.legend), self.fit.fit_range()) {
             (Some(legend), Some((xmin, xmax))) => {
                 format!("Fitting {legend} on x range {xmin:.6}-{xmax:.6}")
             }
@@ -12051,9 +12078,7 @@ impl Plot1D {
             .filter_map(|(i, item)| item.selected.then_some(i))
             .collect();
         if let [index] = selected.as_slice() {
-            let item = handles[*index];
-            self.fit_item = Some(item);
-            self.inner.set_fit_target(&mut self.fit, item);
+            self.target_fit_item(handles[*index]);
             self.refresh_fit_title();
             self.fit.set_open(true);
         }
@@ -12568,8 +12593,8 @@ impl Plot1D {
     /// silx `FitAction.handle_signal`: the fit window's events act on the
     /// `Fit <legend>` curve of the item fitted when they were emitted.
     fn apply_fit_events(&mut self) {
-        if let Some(item) = self.fit_item {
-            self.inner.sync_fit_overlay(&mut self.fit, item);
+        if let Some(source) = &self.fit_source {
+            self.inner.apply_fit_overlay(&mut self.fit, source);
         }
     }
 
@@ -12598,19 +12623,28 @@ impl Plot1D {
         });
     }
 
+    /// Give `item` to the fit window, on the visible X range.
+    fn target_fit_item(&mut self, item: ItemHandle) {
+        self.fit_item = Some(item);
+        self.fit_source = self.inner.fit_source(item);
+        self.inner.set_fit_target(&mut self.fit, item);
+    }
+
     /// silx `FitAction._setFittedItem`: new data on the same fit range; no
     /// item leaves nothing to estimate or fit.
     fn feed_fit_item(&mut self, item: Option<ItemHandle>) {
-        self.fit_item = item;
         let range = self.fit.fit_range();
         match item {
             Some(item) => {
-                self.inner.set_fit_target(&mut self.fit, item);
+                self.target_fit_item(item);
                 if range.is_some() {
                     self.fit.set_fit_range(range);
                 }
             }
-            None => self.fit.set_data(&[], &[]),
+            None => {
+                self.fit_item = None;
+                self.fit.set_data(&[], &[]);
+            }
         }
     }
 
