@@ -574,25 +574,24 @@ enum OutputCheck {
 }
 
 impl OutputCheck {
-    /// The check of the file [`output_path`] names, so a relative name is
-    /// looked up where it is written. Writability is tried by opening it, which
-    /// leaves no file behind.
-    fn of(text: &str, home: &Path) -> Option<Self> {
-        if text.is_empty() {
-            return Some(Self::NotWritable);
-        }
-        let path = output_path(text, home);
+    /// The check of the name as typed, so a relative one is looked up from
+    /// the current directory although [`output_path`] writes it under home:
+    /// Qt's `QFile f(file)` (qprintdialog_unix.cpp:1234-1235) against its
+    /// `setupPrinter` (:1337-1338). Writability is tried by opening the file,
+    /// which leaves none behind.
+    fn of(text: &str) -> Option<Self> {
+        let path = Path::new(text);
         if path.is_dir() {
             return Some(Self::Directory);
         }
         let exists = path.exists();
         let mut options = std::fs::OpenOptions::new();
-        if options.append(true).create(true).open(&path).is_err() {
+        if options.append(true).create(true).open(path).is_err() {
             return Some(Self::NotWritable);
         }
         if !exists {
             // A probe that cannot be removed is overwritten by the page.
-            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(path);
         }
         exists.then_some(Self::Exists)
     }
@@ -688,8 +687,8 @@ impl PrintSetup {
         }
         match pressed {
             Some(Press::Print) => {
-                self.child = OutputCheck::of(&self.output, &home_dir())
-                    .map(|check| Child::Check(check, Modal::open()));
+                self.child =
+                    OutputCheck::of(&self.output).map(|check| Child::Check(check, Modal::open()));
                 accepted = self.child.is_none().then_some(true);
             }
             Some(Press::Cancel) => accepted = Some(false),
@@ -1084,6 +1083,25 @@ mod tests {
         press(&mut h, "Print");
         assert!(matches!(&h.state().1, Some(Some(s)) if s.output == path));
         assert!(!path.exists());
+    }
+
+    /// `checkFields`' `QFile` looks a relative name up from the current
+    /// directory, here the crate's root.
+    #[test]
+    fn a_relative_output_is_checked_against_the_current_directory() {
+        use egui_kittest::kittest::Queryable;
+        for (output, says) in [
+            ("src/widget", "src/widget is a directory."),
+            (
+                "src/widget/print_setup.rs",
+                "print_setup.rs already exists.",
+            ),
+        ] {
+            let mut h = dialog(Path::new(output));
+            press(&mut h, "Print");
+            h.get_by_label_contains(says);
+            assert!(h.state().1.is_none(), "{output}");
+        }
     }
 
     fn shows(h: &egui_kittest::Harness<'static, Dialog>, label: &str) -> bool {
