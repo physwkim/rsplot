@@ -238,9 +238,10 @@ impl ScalarFieldProperties {
             .filter(|n| current.as_deref() != Some(*n))
             .and_then(|n| Colormap::from_name(n, 0.0, 1.0))
         {
-            let cm = view.cut_plane_mut().colormap_mut();
+            let mut cm = view.cut_plane().colormap().clone();
             cm.lut = named.lut;
             cm.cursor_color = named.cursor_color;
+            view.set_cut_plane_colormap(cm);
             changed = true;
         }
 
@@ -337,7 +338,9 @@ impl ScalarFieldProperties {
             .inner;
         if auto_changed {
             let range = view.field().data_range();
-            set_range_auto(view.cut_plane_mut().colormap_mut(), auto, range);
+            let mut cm = view.cut_plane().colormap().clone();
+            set_range_auto(&mut cm, auto, range);
+            view.set_cut_plane_colormap(cm);
             changed = true;
         }
 
@@ -367,7 +370,9 @@ impl ScalarFieldProperties {
                     })
                     .inner;
                 if let Some(value) = committed {
-                    set_range_bound(view.cut_plane_mut().colormap_mut(), value, lower);
+                    let mut cm = view.cut_plane().colormap().clone();
+                    set_range_bound(&mut cm, value, lower);
+                    view.set_cut_plane_colormap(cm);
                     changed = true;
                 }
             }
@@ -400,9 +405,10 @@ impl ScalarFieldProperties {
                         ui.selectable_value(&mut mode, m, m.label());
                     }
                 });
-            let cm = view.cut_plane_mut().colormap_mut();
-            if mode != cm.autoscale_mode() {
+            if mode != view.cut_plane().colormap().autoscale_mode() {
+                let mut cm = view.cut_plane().colormap().clone();
                 cm.set_autoscale_mode(mode);
+                view.set_cut_plane_colormap(cm);
             }
             if ui.button("Rescale").clicked() {
                 view.autoscale_cut_plane_colormap();
@@ -410,8 +416,9 @@ impl ScalarFieldProperties {
             }
         });
 
-        // The 3D colorbar: the cut-plane colormap.
-        let colorbar = ColorBarWidget::new(view.cut_plane().colormap().clone()).with_legend("Data");
+        // The 3D colorbar: the cut-plane colormap as drawn.
+        let colorbar =
+            ColorBarWidget::new(view.cut_plane().drawn_colormap().clone()).with_legend("Data");
         colorbar.ui(ui, egui::vec2(colorbar.contents_width(), 160.0));
 
         ui.separator();
@@ -766,6 +773,12 @@ mod tests {
         egui_wgpu::RenderState,
     );
 
+    fn pin_vrange(view: &mut ScalarFieldView, vmin: f64, vmax: f64) {
+        let mut cm = view.cut_plane().colormap().clone();
+        cm.set_vrange(vmin, vmax);
+        view.set_cut_plane_colormap(cm);
+    }
+
     fn panel_harness() -> egui_kittest::Harness<'static, PanelRun> {
         let rs = egui_kittest::wgpu::create_render_state(
             egui_kittest::wgpu::default_wgpu_setup(),
@@ -774,7 +787,7 @@ mod tests {
         let mut view = ScalarFieldView::new(&rs, 90);
         let data: Vec<f32> = (0..5 * 5 * 5).map(|i| i as f32).collect();
         assert!(view.set_data(&rs, &data, 5, 5, 5));
-        view.cut_plane_mut().colormap_mut().set_vrange(1.0, 5.0);
+        pin_vrange(&mut view, 1.0, 5.0);
         view.add_isosurface(10.0, DEFAULT_NEW_ISO_COLOR);
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(1000.0, 1400.0))
@@ -843,11 +856,7 @@ mod tests {
     fn an_unedited_range_field_commits_what_its_editor_shows() {
         use crate::widget::form::line_edit_keys::{focus, shown, type_into};
         let mut h = panel_harness();
-        h.state_mut()
-            .1
-            .cut_plane_mut()
-            .colormap_mut()
-            .set_vrange(1.234567, 5.0);
+        pin_vrange(&mut h.state_mut().1, 1.234567, 5.0);
         h.run();
         focus(&mut h, 0);
         h.key_press(egui::Key::Tab);
@@ -880,11 +889,7 @@ mod tests {
     fn the_vmax_editor_opens_on_str_of_vmax() {
         use crate::widget::form::line_edit_keys::{focus, shown};
         let mut h = panel_harness();
-        h.state_mut()
-            .1
-            .cut_plane_mut()
-            .colormap_mut()
-            .set_vrange(1.0, 1234567.0);
+        pin_vrange(&mut h.state_mut().1, 1.0, 1234567.0);
         h.run();
         assert_eq!(shown(&h, 1), "1.23457e+06");
         focus(&mut h, 1);
