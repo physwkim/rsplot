@@ -726,8 +726,9 @@ pub(crate) fn item_table_cell<R>(
     add(&mut cell)
 }
 
-/// Item text of a table cell, placed as Qt's item view does: a text box of
-/// `QFontMetrics::height` centred (rounding down) in the row, the glyphs
+/// Item text of a table cell, placed as Qt's item view does
+/// (`viewItemDrawText`, qcommonstyle.cpp:872): a text box of
+/// `QFontMetrics::height` placed by `QStyle::alignedRect` in the row, the glyphs
 /// starting `galley_shift` below its top.
 fn item_label(ui: &mut egui::Ui, text: &str) {
     let font = egui::TextStyle::Body.resolve(ui.style());
@@ -744,7 +745,7 @@ fn item_label(ui: &mut egui::Ui, text: &str) {
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
     let height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
     let top = rect.top()
-        + qt_font_metrics::drawn_text_offset(rect.height(), height)
+        + qt_font_metrics::aligned_rect_offset(rect.height(), height)
         + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
     ui.painter()
         .galley(egui::pos2(rect.left(), top), galley, color);
@@ -3807,34 +3808,37 @@ mod tests {
         assert!((g1 - g2).abs() < 1.0, "equal gaps: {g1} vs {g2}");
     }
 
-    /// Qt centres item text as a `QFontMetrics::height` box rounded down in the
-    /// row, so silx's name, value and sigma cells sit 1 px above egui's
-    /// galley-centred label.
+    /// Qt's item view places the text box with `QStyle::alignedRect`
+    /// (qcommonstyle.cpp:872), which halves the row and the box height
+    /// separately; silx's "Position1" row is the case where `drawItemText`'s
+    /// rounding would put it 1 px lower.
     #[test]
     fn item_text_is_placed_as_a_qt_text_box_in_the_row() {
-        let seen = std::rc::Rc::new(std::cell::Cell::new((0.0, 0.0)));
-        let out = seen.clone();
-        let _h = row_harness(move |ui| {
-            let font = egui::TextStyle::Body.resolve(ui.style());
-            let top = ui.cursor().min.y;
-            table_cell(ui, 1, ROW_HEIGHT, false, |c| item_label(c, "Height1"));
-            let want = top
-                + ((ROW_HEIGHT - crate::widget::qt_font_metrics::height(ui.ctx(), &font)) / 2.0)
-                    .floor()
-                + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
-            let got = ui.ctx().graphics_mut(|g| {
-                g.entry(ui.layer_id())
-                    .all_entries()
-                    .filter_map(|s| match &s.shape {
-                        egui::Shape::Text(t) => Some(t.pos.y),
-                        _ => None,
-                    })
-                    .last()
+        // An odd row (29) against the 14 px text box is the gap where
+        // `drawItemText` would put the text 1 px lower than `alignedRect`.
+        for (row, offset) in [(30.0_f32, 8.0_f32), (29.0, 7.0)] {
+            let seen = std::rc::Rc::new(std::cell::Cell::new((0.0, 0.0)));
+            let out = seen.clone();
+            let _h = row_harness(move |ui| {
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let top = ui.cursor().min.y;
+                table_cell(ui, 1, row, false, |c| item_label(c, "Position1"));
+                let want =
+                    top + offset + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+                let got = ui.ctx().graphics_mut(|g| {
+                    g.entry(ui.layer_id())
+                        .all_entries()
+                        .filter_map(|s| match &s.shape {
+                            egui::Shape::Text(t) => Some(t.pos.y),
+                            _ => None,
+                        })
+                        .last()
+                });
+                out.set((got.unwrap_or(f32::NAN), want));
             });
-            out.set((got.unwrap_or(f32::NAN), want));
-        });
-        let (got, want) = seen.get();
-        assert_eq!(got, want);
+            let (got, want) = seen.get();
+            assert_eq!(got, want, "row {row}");
+        }
     }
 
     /// Qt's item-view text margin: body text starts 3 px into its cell and
