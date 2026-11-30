@@ -521,8 +521,7 @@ pub enum DrawParams {
     },
     /// Line segment between two endpoints (silx `SelectLine`).
     Line { start: (f64, f64), end: (f64, f64) },
-    /// Horizontal line at data `y` (silx `SelectHLine` captures the row; the
-    /// widget extends it across the plot bounds for display).
+    /// Horizontal line at data `y` (silx `SelectHLine`).
     HLine { y: f64 },
     /// Vertical line at data `x` (silx `SelectVLine`).
     VLine { x: f64 },
@@ -973,11 +972,22 @@ impl DrawState {
     fn one_point_progress(&self, input: DrawInput) -> DrawEvent {
         DrawEvent::InProgress {
             mode: self.mode,
-            // The pure machine has no plot bounds; the preview point is just the
-            // captured coordinate. The widget extends it across the data area.
-            points: vec![input.data],
+            points: self.one_point_preview(input),
             shape: vec![input.data],
         }
+    }
+
+    /// silx `SelectHLine._hLine` / `SelectVLine._vLine`: the line through the
+    /// pointer, from one edge of the data area to the other.
+    fn one_point_preview(&self, input: DrawInput) -> Vec<(f64, f64)> {
+        let area = input.view.area;
+        let (x, y) = input.pixel;
+        let ends = match self.mode {
+            DrawMode::HLine => [Pos2::new(area.left(), y), Pos2::new(area.right(), y)],
+            DrawMode::VLine => [Pos2::new(x, area.top()), Pos2::new(x, area.bottom())],
+            _ => unreachable!("one_point_preview only for hline/vline"),
+        };
+        ends.map(|p| input.view.pixel_to_data(p)).to_vec()
     }
 
     fn one_point_finished(&self, input: DrawInput) -> DrawEvent {

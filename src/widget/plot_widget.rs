@@ -1194,8 +1194,11 @@ fn draw_overlay(
         .map(|&(x, y)| transform.data_to_pixel(x, y))
         .collect();
 
-    // FreeHand / Line are open polylines; the rest are closed areas.
-    let closed = !matches!(mode, DrawMode::FreeHand | DrawMode::Line);
+    // Polylines and the two-ended lines are open; the rest are closed areas.
+    let closed = !matches!(
+        mode,
+        DrawMode::FreeHand | DrawMode::Line | DrawMode::HLine | DrawMode::VLine
+    );
     draw_selection_polygon(painter, frame, &pix, closed, style);
 }
 
@@ -6729,6 +6732,58 @@ mod tests {
             let at =
                 |o: Pos2| hatch_pixels_painted(interaction::FillMode::Hatch, ppp, hatch_frame(o));
             assert_eq!(at(Pos2::ZERO), at(Pos2::new(7.0, 12.0)), "ppp {ppp}");
+        }
+    }
+
+    /// Extent of the dashes a draw frame paints in the rubber-band colour.
+    fn rubber_band_extent(
+        ctx: &egui::Context,
+        plot: &mut Plot,
+        draw: &mut interaction::DrawState,
+        raw: egui::RawInput,
+    ) -> (Rect, Rect) {
+        let color = egui::Color32::from_rgb(200, 10, 20);
+        let style = interaction::SelectionStyle::new(interaction::FillMode::None, color);
+        let mut area = Rect::NOTHING;
+        let out = ctx.run_headless(raw, |ui| {
+            let resp = PlotView::new().show_with_draw(ui, plot, draw, style);
+            area = resp.plot.transform.area;
+        });
+        let mut extent = Rect::NOTHING;
+        let mut stack: Vec<&egui::Shape> = out.shapes.iter().map(|c| &c.shape).collect();
+        while let Some(shape) = stack.pop() {
+            match shape {
+                egui::Shape::Vec(v) => stack.extend(v),
+                egui::Shape::LineSegment { points, stroke } if stroke.color == color => {
+                    points.iter().for_each(|&p| extent.extend_with(p));
+                }
+                _ => {}
+            }
+        }
+        (extent, area)
+    }
+
+    #[test]
+    fn hline_and_vline_rubber_bands_cross_the_data_area() {
+        // silx `SelectHLine._hLine` / `SelectVLine._vLine`: from one edge of the
+        // plot area to the other through the pointer.
+        for mode in [interaction::DrawMode::HLine, interaction::DrawMode::VLine] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            let mut draw = interaction::DrawState::new(mode);
+            let screen = egui::vec2(200.0, 200.0);
+            let (_, area) = rubber_band_extent(&ctx, &mut plot, &mut draw, screen_input(screen));
+            let p = area.center() + egui::vec2(11.0, 7.0);
+            let (got, area) = rubber_band_extent(&ctx, &mut plot, &mut draw, press_at(screen, p));
+            let (lo, hi) = if mode == interaction::DrawMode::HLine {
+                (Pos2::new(area.left(), p.y), Pos2::new(area.right(), p.y))
+            } else {
+                (Pos2::new(p.x, area.top()), Pos2::new(p.x, area.bottom()))
+            };
+            // The last dash may stop short of the far edge by one period.
+            assert!(got.min.distance(lo) < 0.5, "{mode:?} {got:?} {area:?}");
+            assert!(got.max.distance(hi) < 12.0, "{mode:?} {got:?} {area:?}");
         }
     }
 
