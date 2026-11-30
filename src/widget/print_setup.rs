@@ -2,7 +2,7 @@
 //! limited to what rsplot acts on. Its printer is "Print to File (PDF)"
 //! (qprintdialog_unix.cpp:1117, 1171-1172). Its "Properties" button opens the
 //! `QPrintPropertiesDialog`, of which `QPageSetupWidget` (qpagesetupwidget.ui)
-//! is the page rsplot acts on.
+//! is the page rsplot shows.
 
 use std::path::{Path, PathBuf};
 
@@ -425,6 +425,8 @@ impl PageLayout {
             });
             self.preview_ui(ui, vec2(column, fields.response.rect.height()));
         });
+        // `updateWidget` enables the group for a native printer alone.
+        ui.fusion_enabled_ui(false, page_layout_ui);
     }
 
     /// The `QPagePreview`, at least 50x50.
@@ -540,6 +542,27 @@ fn placed(ui: &mut egui::Ui, share: f32, row: impl FnOnce(&mut egui::Ui)) {
         ui.data_mut(|data| data.insert_temp(id, shown));
         ui.ctx().request_discard("a margin field's width");
     }
+}
+
+/// qpagesetupwidget.ui's "Page Layout" group as `initPagesPerSheet` fills it.
+fn page_layout_ui(ui: &mut egui::Ui) {
+    ui.label("Page Layout");
+    form::group(ui, |ui| {
+        egui::Grid::new("print_setup_page_layout").show(ui, |ui| {
+            for (name, value) in [
+                ("Pages per sheet:", "1 (1x1)"),
+                ("Page order:", "Left to Right, Top to Bottom"),
+            ] {
+                let caption = ui.label(name).id;
+                egui::ComboBox::from_id_salt(name)
+                    .selected_text(value)
+                    .show_ui(ui, |_| {})
+                    .response
+                    .labelled_by(caption);
+                ui.end_row();
+            }
+        });
+    });
 }
 
 /// A `QDoubleSpinBox` of 2 decimals with the unit's suffix after it.
@@ -1617,6 +1640,25 @@ mod tests {
         let margins = h.get_by_label_contains("bottom margin").rect();
         assert!(preview.left() > orientation.right() && preview.left() > margins.right());
         assert!(preview.top() <= orientation.top() && preview.bottom() >= margins.bottom());
+    }
+
+    /// `updateWidget`: only a native printer takes several pages per sheet.
+    #[test]
+    fn a_pdf_printer_leaves_the_pages_per_sheet_disabled() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut h = dialog(&temp("sheet"));
+        press(&mut h, "Properties");
+        let margins = h.get_by_label_contains("bottom margin").rect();
+        assert!(h.get_by_label("Page Layout").rect().top() > margins.bottom());
+        for (label, value) in [
+            ("Pages per sheet:", "1 (1x1)"),
+            ("Page order:", "Left to Right, Top to Bottom"),
+        ] {
+            let combo = h.get_by_role_and_label(Role::ComboBox, label);
+            assert!(combo.accesskit_node().is_disabled(), "{label}");
+            assert_eq!(combo.accesskit_node().value().as_deref(), Some(value));
+        }
     }
 
     #[test]
