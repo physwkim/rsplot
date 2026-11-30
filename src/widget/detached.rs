@@ -67,6 +67,7 @@ pub fn show_detached(
 
     let mut signals = ViewportSignals::default();
     ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
+        crate::widget::palette::qwidget_defaults(ui);
         add_contents(ui);
         signals = ViewportSignals::read(ui.ctx());
     });
@@ -200,6 +201,23 @@ mod tests {
 
     fn approx(a: f32, b: f32) {
         assert!((a - b).abs() < 1e-4, "expected {b}, got {a}");
+    }
+
+    #[test]
+    fn a_detached_window_label_is_not_selectable() {
+        let ctx = egui::Context::default();
+        let mut sense = None;
+        ctx.run_ui(Default::default(), |ui| {
+            let id = egui::Id::new("detached");
+            super::show_detached(ui.ctx(), id, "t", vec2(200.0, 100.0), None, |ui| {
+                sense = Some(ui.label("text").sense);
+            });
+            assert!(ui.style().interaction.selectable_labels, "the host's style");
+        })
+        .textures_delta
+        .clear();
+        let sense = sense.expect("the window's contents ran");
+        assert!(!sense.senses_click() && !sense.senses_drag(), "{sense:?}");
     }
 
     #[test]
