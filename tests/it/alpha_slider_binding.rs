@@ -394,7 +394,7 @@ fn named_item_slider_binds_by_legend_and_disables_for_unknown() {
     let unbound_ui = unbound.clone();
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let mut harness = Harness::builder()
-        .with_size(egui::vec2(400.0, 200.0))
+        .with_size(egui::vec2(400.0, 400.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
         .build_ui(move |ui| {

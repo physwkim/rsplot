@@ -1076,7 +1076,7 @@ impl Plot {
     /// the caller decides, and `false` signals that nothing was restored).
     pub fn zoom_back(&mut self) -> bool {
         if let Some((limits, y2)) = self.limits_history.pop() {
-            self.set_view(limits, y2, None);
+            self.set_limits(limits, y2);
             self.reset_scroll_guard = true;
             true
         } else {
@@ -1176,7 +1176,7 @@ impl Plot {
         if scale == Scale::Log10 && x0 <= 0.0 {
             let (lo, hi) = self.log_refit(x1, |r| r.x);
             let x = clamp_axis_limits(lo, hi, true);
-            self.set_view((x.0, x.1, y0, y1), self.y2, Some(KeepDim::X));
+            self.set_axis_limits((x.0, x.1, y0, y1), self.y2, KeepDim::X);
         }
     }
 
@@ -1191,7 +1191,7 @@ impl Plot {
         if scale == Scale::Log10 && y0 <= 0.0 {
             let (lo, hi) = self.log_refit(y1, |r| r.y);
             let y = clamp_axis_limits(lo, hi, true);
-            self.set_view((x0, x1, y.0, y.1), self.y2, Some(KeepDim::Y));
+            self.set_axis_limits((x0, x1, y.0, y.1), self.y2, KeepDim::Y);
         }
     }
 
@@ -1609,23 +1609,17 @@ impl Plot {
         (y_min, y_max) = DataMargins::expand_axis(y_min, y_max, m.y_min, m.y_max, self.y_scale);
         (y2_min, y2_max) = DataMargins::expand_axis(y2_min, y2_max, m.y_min, m.y_max, self.y_scale);
 
-        self.set_view((x_min, x_max, y_min, y_max), (y2_min, y2_max), None);
+        self.set_limits((x_min, x_max, y_min, y_max), (y2_min, y2_max));
     }
 
-    /// Display checked limits: the tail of silx `PlotWidget.setLimits`, which
-    /// every limits change goes through. With no `keep` dimension the aspect
-    /// lock first grows the request to the plot ratio; the constraints bind X
-    /// and the left Y only (`_viewConstrains.normalize(*limits[:4])`,
-    /// PlotWidget.py:2808), and the backend's aspect lock is applied last.
-    pub(crate) fn set_view(
-        &mut self,
-        mut limits: (f64, f64, f64, f64),
-        y2: (f64, f64),
-        keep: Option<KeepDim>,
-    ) {
-        // A single-axis write (`keep`) skips silx `setLimits` and its growth.
+    /// Display checked limits as silx `PlotWidget.setLimits` does, for the
+    /// writes silx sends through it: set limits, reset zoom, zoom back,
+    /// interactive zoom and pan, and a constraint change. The aspect lock first
+    /// grows the request to the plot ratio, the constraints bind X and the left
+    /// Y only (`_viewConstrains.normalize(*limits[:4])`, PlotWidget.py:2807),
+    /// and the backend's aspect lock is applied last.
+    pub(crate) fn set_limits(&mut self, mut limits: (f64, f64, f64, f64), y2: (f64, f64)) {
         if let Some(area) = self.aspect_area
-            && keep.is_none()
             && self.keeps_data_aspect()
         {
             limits = expand_to_aspect(limits, area);
@@ -1635,7 +1629,21 @@ impl Plot {
         let (y_min, y_max) = self.y_constraints.apply(y_min, y_max);
         self.limits = (x_min, x_max, y_min, y_max);
         self.y2 = y2;
-        self.refit_aspect_keeping(keep);
+        self.refit_aspect_keeping(None);
+    }
+
+    /// Display checked limits of one axis, `keep`, as silx `Axis.setLimits`
+    /// does: exactly what is given, with no view constraint, and `keep` left
+    /// alone by the aspect lock. The other axis is passed as it is.
+    pub(crate) fn set_axis_limits(
+        &mut self,
+        limits: (f64, f64, f64, f64),
+        y2: (f64, f64),
+        keep: KeepDim,
+    ) {
+        self.limits = limits;
+        self.y2 = y2;
+        self.refit_aspect_keeping(Some(keep));
     }
 
     /// Which axes `reset_zoom` refits: `(x, y, y2)` autoscale flags, each

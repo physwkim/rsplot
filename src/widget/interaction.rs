@@ -425,15 +425,16 @@ pub enum DrawMode {
 }
 
 /// A pointer sample fed to [`DrawState`]: the data-space position plus the
-/// pixel-space position. The pixel position is needed for the polygon's
-/// snap-to-first-point pixel threshold (silx `SelectPolygon`); the data position
-/// is what the produced shape stores.
+/// pixel-space position, in the view of the event. The produced shape stores the
+/// data position; the polygon's pixel thresholds (silx `SelectPolygon`) compare
+/// it with its vertices projected through that same view.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DrawInput {
     /// Data-space `(x, y)` under the cursor.
     pub data: (f64, f64),
     /// Pixel-space `(x, y)` of the cursor.
     pub pixel: (f32, f32),
+    view: Transform,
 }
 
 impl DrawInput {
@@ -443,7 +444,14 @@ impl DrawInput {
         Self {
             data: transform.pixel_to_data(pixel),
             pixel: (pixel.x, pixel.y),
+            view: *transform,
         }
+    }
+
+    /// Where this event's view shows the data point `data`.
+    fn pixel_of(&self, data: (f64, f64)) -> (f32, f32) {
+        let pixel = self.view.data_to_pixel(data.0, data.1);
+        (pixel.x, pixel.y)
     }
 }
 
@@ -536,11 +544,11 @@ enum Phase {
     OnePoint,
     /// A polygon in progress: `first` is the anchor (for the close test) and
     /// `points` is the committed vertex ring whose last entry tracks the cursor.
-    /// Each vertex keeps its pixel position so the close / near-previous tests
-    /// run in pixel space exactly as silx does.
+    /// Vertices are data-space; the close / near-previous tests project them
+    /// into the view of the event that runs them.
     Polygon {
-        first: DrawInput,
-        points: Vec<DrawInput>,
+        first: (f64, f64),
+        points: Vec<(f64, f64)>,
     },
     /// A freehand draw in progress: accumulated data-space vertices, and
     /// whether the drag has begun (silx `ClickOrDrag` `beginDrag` was sent).
@@ -620,7 +628,7 @@ impl DrawState {
         match &self.phase {
             Phase::Idle => None,
             Phase::TwoPoint { .. } | Phase::OnePoint => None,
-            Phase::Polygon { points, .. } => Some(points.iter().map(|p| p.data).collect()),
+            Phase::Polygon { points, .. } => Some(points.clone()),
             Phase::FreeHand { points, .. } => Some(points.clone()),
         }
     }
@@ -650,8 +658,8 @@ impl DrawState {
                     // First press anchors the polygon (silx enterState seeds
                     // points with [firstPos, firstPos]).
                     self.phase = Phase::Polygon {
-                        first: input,
-                        points: vec![input, input],
+                        first: input.data,
+                        points: vec![input.data, input.data],
                     };
                 }
                 None
@@ -704,13 +712,13 @@ impl DrawState {
                     // cursor is within the close threshold (silx onMove,
                     // PlotInteraction.py:593-604).
                     let snapped = if Self::within_threshold(
-                        first.pixel,
+                        input.pixel_of(*first),
                         input.pixel,
                         self.close_threshold_px,
                     ) {
                         *first
                     } else {
-                        input
+                        input.data
                     };
                     if let Some(last) = points.last_mut() {
                         *last = snapped;
@@ -943,7 +951,7 @@ impl DrawState {
 
     fn polygon_progress(&self) -> DrawEvent {
         let points = match &self.phase {
-            Phase::Polygon { points, .. } => points.iter().map(|p| p.data).collect(),
+            Phase::Polygon { points, .. } => points.clone(),
             _ => Vec::new(),
         };
         DrawEvent::InProgress {
@@ -961,7 +969,7 @@ impl DrawState {
         // seeded pair plus at least one appended vertex) and the release is near
         // the first point (PlotInteraction.py:565).
         let close = points.len() > 2
-            && Self::within_threshold(first.pixel, input.pixel, self.close_threshold_px);
+            && Self::within_threshold(input.pixel_of(*first), input.pixel, self.close_threshold_px);
         if close {
             return Some(self.close_polygon());
         }
@@ -974,7 +982,9 @@ impl DrawState {
         let Phase::Polygon { points, .. } = &mut self.phase else {
             unreachable!("checked above")
         };
-        let prev = points.get(points.len().wrapping_sub(2)).map(|p| p.pixel);
+        let prev = points
+            .get(points.len().wrapping_sub(2))
+            .map(|&p| input.pixel_of(p));
         let near_prev = prev
             .map(|pp| {
                 (pp.0 - input.pixel.0).abs() < DRAW_VERTEX_APPEND_THRESHOLD_PX
@@ -982,10 +992,10 @@ impl DrawState {
             })
             .unwrap_or(false);
         if let Some(last) = points.last_mut() {
-            *last = input;
+            *last = input.data;
         }
         if !near_prev {
-            points.push(input);
+            points.push(input.data);
         }
         Some(progress)
     }
@@ -995,9 +1005,9 @@ impl DrawState {
             Phase::Polygon { points, .. } => {
                 // silx `closePolygon`: the tracked cursor tail becomes the
                 // first point.
-                let mut v: Vec<(f64, f64)> = points.iter().map(|p| p.data).collect();
+                let mut v = points.clone();
                 if let Some(last) = v.last_mut() {
-                    *last = points[0].data;
+                    *last = points[0];
                 }
                 v
             }
@@ -2791,8 +2801,13 @@ mod tests {
         Transform::new(0.0, 10.0, 0.0, 10.0, area_100())
     }
 
+    /// An event whose view shows `(x, y)` at pixel `(10x, 10y)`; polygon tests
+    /// pass a `pixel` that agrees with it.
     fn di(data: (f64, f64), pixel: (f32, f32)) -> DrawInput {
-        DrawInput { data, pixel }
+        let area = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0));
+        let mut view = Transform::new(0.0, 100.0, 0.0, 100.0, area);
+        view.y.inverted = true;
+        DrawInput { data, pixel, view }
     }
 
     #[test]
@@ -2978,9 +2993,9 @@ mod tests {
         s.on_release(di((10.0, 0.0), (100.0, 0.0)));
         s.on_release(di((10.0, 10.0), (100.0, 100.0)));
         // Move the cursor near the first point (within 4px) -> snaps to first.
-        s.on_move(di((0.05, 0.05), (2.0, 3.0)));
+        s.on_move(di((0.2, 0.3), (2.0, 3.0)));
         // Release near the first point with >2 points -> closes.
-        let fin = s.on_release(di((0.05, 0.05), (2.0, 3.0))).expect("closed");
+        let fin = s.on_release(di((0.2, 0.3), (2.0, 3.0))).expect("closed");
         match fin {
             DrawEvent::Finished {
                 mode: DrawMode::Polygon,
@@ -3045,6 +3060,26 @@ mod tests {
     }
 
     #[test]
+    fn polygon_vertices_are_picked_where_the_current_view_shows_them() {
+        // silx tests the first-point marker and `dataToPixel(points[-2])` in the
+        // view of the event, so a zoom mid-polygon moves both targets.
+        let before = Transform::new(0.0, 100.0, 0.0, 100.0, area_100());
+        let after = Transform::new(0.0, 50.0, 0.0, 50.0, area_100());
+        let at = |view: &Transform, x, y| DrawInput::from_pixel(view, view.data_to_pixel(x, y));
+        let mut s = DrawState::new(DrawMode::Polygon);
+        s.on_press(at(&before, 10.0, 10.0));
+        s.on_release(at(&before, 30.0, 10.0));
+        s.on_release(at(&before, 30.0, 30.0));
+        let len = s.preview().unwrap().len();
+        // 2 px from the previous vertex in the zoomed view: replaced.
+        s.on_release(at(&after, 31.0, 30.0));
+        assert_eq!(s.preview().unwrap().len(), len);
+        // On the first vertex as the zoomed view shows it: closes.
+        let ev = s.on_release(at(&after, 10.0, 10.0));
+        assert!(matches!(ev, Some(DrawEvent::Finished { .. })), "{ev:?}");
+    }
+
+    #[test]
     fn polygon_does_not_close_with_two_points() {
         // Boundary: a release near the first point but with only the seed pair
         // (len == 2, no appended vertex) must NOT close (silx len > 2 gate).
@@ -3065,22 +3100,22 @@ mod tests {
         let build = || {
             let mut s = DrawState::new(DrawMode::Polygon);
             s.on_press(di((0.0, 0.0), (0.0, 0.0)));
-            s.on_release(di((1.0, 0.0), (100.0, 0.0)));
-            s.on_release(di((2.0, 0.0), (200.0, 50.0)));
+            s.on_release(di((10.0, 0.0), (100.0, 0.0)));
+            s.on_release(di((20.0, 5.0), (200.0, 50.0)));
             s
         };
         // 3 px from the first point: picked -> closes.
         let mut s = build();
-        let ev = s.on_release(di((0.0, 0.0), (3.0, 3.0))).expect("event");
+        let ev = s.on_release(di((0.3, 0.3), (3.0, 3.0))).expect("event");
         assert!(matches!(ev, DrawEvent::Finished { .. }), "{ev:?}");
         // 4 px from the first point: not picked -> keeps drawing.
         let mut s = build();
-        let ev = s.on_release(di((0.0, 0.0), (4.0, 0.0))).expect("event");
+        let ev = s.on_release(di((0.4, 0.0), (4.0, 0.0))).expect("event");
         assert!(matches!(ev, DrawEvent::InProgress { .. }), "{ev:?}");
         // Exactly 4 px from the previous vertex appends (>= threshold).
         let mut s = build();
         let n = s.preview().unwrap().len();
-        s.on_release(di((2.5, 0.0), (204.0, 50.0)));
+        s.on_release(di((20.4, 5.0), (204.0, 50.0)));
         assert_eq!(s.preview().unwrap().len(), n + 1);
     }
 

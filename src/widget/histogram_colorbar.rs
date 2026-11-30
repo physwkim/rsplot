@@ -11,8 +11,9 @@
 //!
 //! This is an intentional pyqtgraph-style addition, not a silx widget: silx
 //! adjusts levels through a separate `ColormapDialog`. The bar's value axis spans
-//! the **data range** (padded for drag headroom), so the handles have room to
-//! move within it — unlike the static [`crate::widget::colorbar::ColorBarWidget`]
+//! the **data range and both levels** (padded for drag headroom) and holds while a
+//! level handle is dragged — unlike the static
+//! [`crate::widget::colorbar::ColorBarWidget`]
 //! whose axis is exactly `[vmin, vmax]`. The two never share an axis meaning, so
 //! they stay distinct widgets.
 //!
@@ -91,6 +92,30 @@ pub fn axis_range(data_range: (f64, f64), norm: Normalization) -> (f64, f64) {
         norm.inverse_transform(tl - pad),
         norm.inverse_transform(th + pad),
     )
+}
+
+/// The span [`axis_range`] pads: the data and both levels, as silx's dialog
+/// bounds its histogram plot by both (`_updateLutItem`,
+/// ColormapDialog.py:703-742). A log axis has no place for a level `<= 0`
+/// (`_getDisplayableRange`, :488-512).
+fn axis_span(data_range: (f64, f64), levels: [f64; 2], norm: Normalization) -> (f64, f64) {
+    let (a, b) = data_range;
+    let (mut lo, mut hi) = (a.min(b), a.max(b));
+    if norm == Normalization::Log && lo <= 0.0 && hi > 0.0 {
+        lo = hi * 1e-6;
+    }
+    let shown = |v: &f64| {
+        v.is_finite()
+            && match norm {
+                Normalization::Log => *v > 0.0,
+                Normalization::Sqrt => *v >= 0.0,
+                _ => true,
+            }
+    };
+    for v in levels.into_iter().filter(shown) {
+        (lo, hi) = (lo.min(v), hi.max(v));
+    }
+    (lo, hi)
 }
 
 /// Map a data value to its `[0, 1]` fraction along the axis `[lo, hi]` under
@@ -316,7 +341,21 @@ impl HistogramColorBar {
         response: egui::Response,
     ) -> HistogramColorBarResponse {
         let norm = self.colormap.normalization;
-        let (lo, hi) = axis_range(self.data_range, norm);
+        let min_id = response.id.with("hcb_min");
+        let max_id = response.id.with("hcb_max");
+        // silx rescales its histogram plot when a marker is released
+        // (`markerMoved`, ColormapDialog.py:616): the axis the user grabbed
+        // holds until then.
+        let axis_id = response.id.with("hcb_axis");
+        let dragging = ui.ctx().is_being_dragged(min_id) || ui.ctx().is_being_dragged(max_id);
+        let held = dragging
+            .then(|| ui.data(|d| d.get_temp::<(f64, f64)>(axis_id)))
+            .flatten();
+        let (lo, hi) = held.unwrap_or_else(|| {
+            let levels = [self.vmin, self.vmax];
+            axis_range(axis_span(self.data_range, levels, norm), norm)
+        });
+        ui.data_mut(|d| d.insert_temp(axis_id, (lo, hi)));
 
         // Vertical span of the strip: the caller-pinned bounds (the image's
         // data-area guides) when given, else the allocated box inset by V_INSET.
@@ -347,16 +386,8 @@ impl HistogramColorBar {
         } else {
             Sense::hover()
         };
-        let min_resp = ui.interact(
-            grab(y_of_frac(vmin_frac)),
-            response.id.with("hcb_min"),
-            sense,
-        );
-        let max_resp = ui.interact(
-            grab(y_of_frac(vmax_frac)),
-            response.id.with("hcb_max"),
-            sense,
-        );
+        let min_resp = ui.interact(grab(y_of_frac(vmin_frac)), min_id, sense);
+        let max_resp = ui.interact(grab(y_of_frac(vmax_frac)), max_id, sense);
 
         let mut dragged_levels = None;
         let mut dragged_gamma = None;
@@ -800,6 +831,53 @@ mod tests {
         // Both below: min stops at vmax, not at `lo`.
         let (a, b) = apply_handle_drag(Handle::Min, 1.0, -30.0, -20.0, 0.0, 10.0);
         assert_eq!((a, b), (-20.0, -20.0));
+    }
+
+    /// Drag from `from` through `to` on a bar spanning y 20..220 over the data
+    /// 0..10, feeding each reported level pair back; returns the final pair.
+    fn drag_levels(mut levels: (f64, f64), from: f32, to: &[f32]) -> (f64, f64) {
+        use egui::{Event, PointerButton};
+        let ctx = egui::Context::default();
+        let gutter = Rect::from_min_max(pos2(10.0, 10.0), pos2(70.0, 230.0));
+        let from = pos2(40.0, from);
+        let press = Event::PointerButton {
+            pos: from,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        };
+        let moves = to.iter().map(|&y| Event::PointerMoved(pos2(40.0, y)));
+        for event in [Event::PointerMoved(from), press].into_iter().chain(moves) {
+            let input = egui::RawInput {
+                events: vec![event],
+                ..Default::default()
+            };
+            let _ = ctx.run_headless(input, |ui| {
+                let bar = HistogramColorBar::new(Colormap::viridis(levels.0, levels.1))
+                    .with_data_range((0.0, 10.0))
+                    .with_bar_bounds(20.0, 220.0);
+                levels = bar.ui_at(ui, gutter).dragged_levels.unwrap_or(levels);
+            });
+        }
+        levels
+    }
+
+    #[test]
+    fn the_axis_covers_levels_outside_the_data_so_both_handles_can_be_grabbed() {
+        // Data 0..10, levels 20..30: the axis is 0..30 padded by 1.5, so Min
+        // sits at 20 and Max at 30, apart.
+        let y_of = |v: f64| 220.0 - 200.0 * ((v + 1.5) / 33.0) as f32;
+        let (vmin, vmax) = drag_levels((20.0, 30.0), y_of(20.0), &[200.0, y_of(5.0)]);
+        assert!((vmin - 5.0).abs() < 1e-4, "{vmin}");
+        assert_eq!(vmax, 30.0);
+    }
+
+    #[test]
+    fn the_axis_holds_while_a_handle_is_dragged() {
+        // Held past the top, Max stays at the grabbed axis's end; an axis
+        // following the level would creep outward frame after frame.
+        let (_, vmax) = drag_levels((0.0, 10.0), 220.0 - 200.0 * (10.5 / 11.0), &[10.0; 5]);
+        assert!((vmax - 10.5).abs() < 1e-9, "{vmax}");
     }
 
     // ── widget plumbing ─────────────────────────────────────────────────

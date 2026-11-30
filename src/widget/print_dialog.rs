@@ -11,9 +11,7 @@
 //! [`PlotWidget`](crate::PlotWidget) performs the print / save (the same
 //! single-owner pattern as the plot context menu and the colorbar drag).
 
-use crate::widget::form::{
-    DoubleValidator, LineEditSpec, committed_line_edit, float_edit_text, float_edit_value,
-};
+use crate::widget::form::{DoubleValidator, LineEditSpec, committed_line_edit, float_edit_value};
 use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
 use egui::{Rect, pos2, vec2};
@@ -349,18 +347,10 @@ impl Default for PrintGeometryDialog {
 
 /// Python's `"%s" % float(v)`.
 fn float_text(v: f32) -> String {
-    format!("{v:?}")
-}
-
-/// [`float_edit_value`] as a print length, which is finite: a field reading as
-/// infinite or not a number is 0 too.
-fn float_value(text: &mut String) -> f32 {
-    let v = float_edit_value(text) as f32;
-    if v.is_finite() {
-        return v;
+    if v.is_nan() {
+        return "nan".to_owned();
     }
-    *text = float_edit_text(0.0);
-    0.0
+    format!("{v:?}")
 }
 
 impl PrintGeometryDialog {
@@ -409,10 +399,10 @@ impl PrintGeometryDialog {
     /// silx `getPrintGeometry`: the width and height are always set.
     pub fn print_geometry(&mut self) -> PrintGeometry {
         PrintGeometry {
-            x_offset: float_value(&mut self.x_offset),
-            y_offset: float_value(&mut self.y_offset),
-            width: Some(float_value(&mut self.width)),
-            height: Some(float_value(&mut self.height)),
+            x_offset: float_edit_value(&mut self.x_offset) as f32,
+            y_offset: float_edit_value(&mut self.y_offset) as f32,
+            width: Some(float_edit_value(&mut self.width) as f32),
+            height: Some(float_edit_value(&mut self.height) as f32),
             units: self.units,
             keep_aspect_ratio: self.keep_aspect_ratio,
         }
@@ -790,6 +780,28 @@ mod tests {
         // A missing size shows as 0.0, which print_view_box treats as unset.
         d.set_print_geometry(&PrintGeometry { width: None, ..g });
         assert_eq!(d.print_geometry().width, Some(0.0));
+    }
+
+    /// silx `FloatEdit.value` (FloatEdit.py:62-68) hands on what `float`
+    /// reads, infinite or not a number included.
+    #[test]
+    fn geometry_fields_read_inf_and_nan() {
+        let mut d = PrintGeometryDialog::new();
+        d.x_offset = "inf".into();
+        d.y_offset = "-inf".into();
+        d.width = "nan".into();
+        d.height = "+Inf".into();
+        let g = d.print_geometry();
+        assert_eq!((g.x_offset, g.y_offset), (f32::INFINITY, f32::NEG_INFINITY));
+        assert!(g.width.unwrap().is_nan());
+        assert_eq!(g.height, Some(f32::INFINITY));
+        assert_eq!((&*d.width, &*d.height), ("nan", "+Inf"));
+        // `"%s" % float(v)`.
+        d.set_print_geometry(&g);
+        assert_eq!(
+            [&*d.x_offset, &d.y_offset, &d.width, &d.height],
+            ["inf", "-inf", "nan", "inf"]
+        );
     }
 
     fn geometry_harness() -> egui_kittest::Harness<'static, PrintGeometryDialog> {
