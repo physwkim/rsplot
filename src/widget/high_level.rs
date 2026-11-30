@@ -4161,13 +4161,11 @@ impl PlotWidget {
                 self.relabel_ruler(index);
             }
         }
-        // ROI context-menu choices (silx `_createMenuForRoi`): the plot only
-        // signals intent; the mutation + event emission happens here through the
-        // owning APIs (`set_current_roi` → CurrentRoiChanged, `remove_roi` →
-        // RoiAboutToBeRemoved) so the right-click path fires the same events as the
-        // manager. "Make current" before "Remove": they come from distinct menu
-        // clicks (never the same frame), and applying the highlight first keeps a
-        // remove-after-select interaction consistent.
+        // A click on a ROI and the ROI context-menu choices (silx
+        // `_createMenuForRoi`): the plot only signals intent; the mutation and
+        // its events happen here through the owning APIs (`set_current_roi` →
+        // CurrentRoiChanged, `remove_roi` → RoiAboutToBeRemoved), so they fire
+        // as the manager's do.
         if let Some(index) = response.roi_make_current {
             self.set_current_roi(Some(index));
         }
