@@ -1804,7 +1804,7 @@ mod tests {
         type_into(&mut h, 0, "3");
         enter(&mut h);
         assert_eq!(cm(&h).gamma, 3.0);
-        let min = float_edit_text(f64::from(cm(&h).vmin));
+        let min = float_edit_text(cm(&h).vmin);
         h.get_all_by_label(&min).next().unwrap().click();
         h.run();
         assert_eq!(inputs(&h), 0, "an autoscaled bound opens no editor");
