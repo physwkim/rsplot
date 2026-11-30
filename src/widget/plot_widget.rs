@@ -1979,12 +1979,6 @@ fn apply_interaction(
                         roi_changed = Some(index);
                     }
                     roi_editing_finished = Some(index);
-                } else if let RoiGrab::Edge(edge) = rd.grab
-                    && is_range(&plot.rois[index].roi)
-                {
-                    // silx keeps the marker's cursor for the length of its drag.
-                    ui.ctx()
-                        .set_cursor_icon(interaction::cursor_for_edge(edge, view).to_egui());
                 }
             }
             // Box zoom: the drag selects a rectangle; release zooms to it.
@@ -2083,7 +2077,7 @@ fn apply_interaction(
         }
         !ended
     });
-    ui.data_mut(|d| d.insert_temp(drag_id, drags));
+    ui.data_mut(|d| d.insert_temp(drag_id, drags.clone()));
 
     // silx connects `_plotSignals` before `_handleInteraction`, so a click that
     // creates a point is resolved against the ROIs it found, not the new one.
@@ -2240,43 +2234,55 @@ fn apply_interaction(
     }
 
     // Cursor shape (silx `_setCursorForMarker` on `_getMarkerAt`,
-    // `PlotInteraction.py:1165-1184`): the dragged marker's, else that of the
-    // topmost draggable marker or ROI handle, else a pointing hand over a
-    // selectable one. ROI handles are silent during a drag or a box zoom.
+    // `PlotInteraction.py:1165-1184`). A drag keeps the cursor of what it
+    // grabbed (none for a pan or a box zoom); only an idle pointer takes the one
+    // under it: the topmost draggable marker or ROI handle, else a pointing hand
+    // over a selectable one.
     if mode_hovers_items(mode) {
-        let hover = response.hover_pos().filter(|p| area.contains(*p));
-        let idle = selection.is_none() && !gesture.dragged_by(Btn::Left);
-        let shape = if marker_dragging {
-            // Follow the grabbed marker by its stable handle (re-resolving the
-            // mirror index each frame, like the drag-apply).
-            dragged_marker
-                .and_then(|handle| plot.marker_handles.iter().position(|&h| h == handle))
-                .and_then(|i| plot.markers.get(i))
-                .map(interaction::marker_cursor)
-        } else {
-            hover.and_then(|p| {
-                let at = |marker: fn(&Marker) -> bool, roi: fn(&ManagedRoi) -> bool| {
-                    let roi = |r: &ManagedRoi| idle && roi(r);
-                    let right = plot.transform_y2(view.area);
-                    interaction::handle_at(&plot.markers, &plot.rois, view, &right, p, marker, roi)
-                };
-                match at(|m| m.is_draggable, |r| r.editable) {
-                    Some(OverlayHit::Marker(i)) => {
-                        Some(interaction::marker_cursor(&plot.markers[i]))
-                    }
-                    Some(OverlayHit::Roi(_, RoiGrab::Edge(edge))) => {
-                        Some(interaction::cursor_for_edge(edge, view))
-                    }
-                    Some(OverlayHit::Roi(_, RoiGrab::Translate)) => {
-                        Some(interaction::CursorShape::SizeAll)
-                    }
-                    // A non-editable shape hides its handles; a non-editable
-                    // range keeps its line markers.
-                    None => (marker_selectable.is_some_and(|hit| hit(p))
-                        || at(|_| false, |r| r.selectable && is_range(&r.roi)).is_some())
-                    .then_some(interaction::CursorShape::Pointing),
-                }
+        let roi_cursor = |grab| match grab {
+            RoiGrab::Edge(edge) => interaction::cursor_for_edge(edge, view),
+            RoiGrab::Translate => interaction::CursorShape::SizeAll,
+        };
+        let shape = if !drags.is_empty() {
+            drags.iter().find_map(|d| match &d.owner {
+                DragOwner::Marker(handle) => plot
+                    .marker_handles
+                    .iter()
+                    .position(|h| h == handle)
+                    .and_then(|i| plot.markers.get(i))
+                    .map(interaction::marker_cursor),
+                DragOwner::Roi(rd) => Some(roi_cursor(rd.grab)),
+                _ => None,
             })
+        } else {
+            response
+                .hover_pos()
+                .filter(|p| area.contains(*p))
+                .and_then(|p| {
+                    let at = |marker: fn(&Marker) -> bool, roi: fn(&ManagedRoi) -> bool| {
+                        let right = plot.transform_y2(view.area);
+                        interaction::handle_at(
+                            &plot.markers,
+                            &plot.rois,
+                            view,
+                            &right,
+                            p,
+                            marker,
+                            roi,
+                        )
+                    };
+                    match at(|m| m.is_draggable, |r| r.editable) {
+                        Some(OverlayHit::Marker(i)) => {
+                            Some(interaction::marker_cursor(&plot.markers[i]))
+                        }
+                        Some(OverlayHit::Roi(_, grab)) => Some(roi_cursor(grab)),
+                        // A non-editable shape hides its handles; a non-editable
+                        // range keeps its line markers.
+                        None => (marker_selectable.is_some_and(|hit| hit(p))
+                            || at(|_| false, |r| r.selectable && is_range(&r.roi)).is_some())
+                        .then_some(interaction::CursorShape::Pointing),
+                    }
+                })
         };
         if let Some(shape) = shape {
             ui.ctx().set_cursor_icon(shape.to_egui());
@@ -7278,6 +7284,59 @@ mod tests {
         .into_iter()
         .map(|raw| run_mode_frame(&ctx, plot, PlotInteractionMode::Zoom, raw).0)
         .collect()
+    }
+
+    /// The cursor shown half way through (`during` frames in) a primary drag
+    /// from `from` to `to` over a 0..10 plot.
+    fn drag_cursor(plot: &mut Plot, from: (f64, f64), to: (f64, f64)) -> egui::CursorIcon {
+        let ctx = egui::Context::default();
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let screen = egui::vec2(200.0, 200.0);
+        let mut cursor = |raw| {
+            let mut t = None;
+            let out = ctx.run_headless(raw, |ui| {
+                let r = PlotView::new().show_with_interaction(ui, plot, PlotInteractionMode::Zoom);
+                t = Some(r.transform);
+            });
+            (t.unwrap(), out.platform_output.cursor_icon)
+        };
+        let _ = cursor(screen_input(screen));
+        let (t, _) = cursor(screen_input(screen));
+        let from = t.data_to_pixel(from.0, from.1);
+        let to = t.data_to_pixel(to.0, to.1);
+        let _ = cursor(press_at(screen, from));
+        cursor(move_to(screen, to)).1
+    }
+
+    #[test]
+    fn a_zoom_drag_over_a_marker_keeps_the_arrow_cursor() {
+        use crate::core::marker::Marker;
+        // silx sets the marker cursor from `Idle.onMove` only.
+        for marker in [
+            Marker::point(7.0, 7.0).with_draggable(true),
+            Marker::point(7.0, 7.0).with_selectable(true),
+        ] {
+            let mut plot = Plot::new(0);
+            plot.add_marker(marker);
+            plot.marker_handles.push(7);
+            let during = drag_cursor(&mut plot, (2.0, 2.0), (7.0, 7.0));
+            assert_eq!(during, egui::CursorIcon::Default);
+        }
+    }
+
+    #[test]
+    fn an_roi_drag_keeps_its_handle_cursor() {
+        let mut plot = Plot::new(0);
+        plot.add_roi(ManagedRoi::new(Roi::Rect {
+            x: (2.0, 6.0),
+            y: (2.0, 6.0),
+        }));
+        plot.rois[0].editable = true;
+        // The centre handle, then a corner.
+        let during = drag_cursor(&mut plot, (4.0, 4.0), (5.0, 5.0));
+        assert_eq!(during, egui::CursorIcon::Move);
+        let during = drag_cursor(&mut plot, (7.0, 7.0), (8.0, 8.0));
+        assert_eq!(during, egui::CursorIcon::ResizeNeSw);
     }
 
     #[test]
