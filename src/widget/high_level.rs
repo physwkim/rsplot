@@ -42,6 +42,7 @@ use crate::render::save::{SaveError, SaveFormat};
 use crate::widget::complex_image_view::{
     ComplexDisplayedData, ComplexImageState, ComplexMode, ComplexRender,
 };
+use crate::widget::detached::DetachedWindow;
 use crate::widget::fusion_slider::FusionSlider;
 use crate::widget::icons;
 use crate::widget::interaction::{DrawEvent, DrawMode, DrawParams, MouseButton, RoiDrawKind};
@@ -11783,8 +11784,32 @@ pub struct Plot1D {
         crate::widget::items_selection_dialog::ItemsSelectionDialog,
         Vec<ItemHandle>,
     )>,
+    fit_picker_window: DetachedWindow,
+    legends_window: DetachedWindow,
+    stats_window: DetachedWindow,
+    curves_roi_window: DetachedWindow,
     /// The X/Y readout below the plot (silx `Plot1D` `position=True`).
     position: PositionBar,
+}
+
+/// Show a tool window that reopens with the geometry it was left with.
+fn show_tool_window(
+    win: &mut DetachedWindow,
+    ctx: &egui::Context,
+    title: &str,
+    open: &mut bool,
+    add_contents: impl FnMut(&mut egui::Ui),
+) {
+    let position = win.position(ctx);
+    let signals = crate::widget::detached::show_detached(
+        ctx,
+        win.id(),
+        title,
+        win.size(),
+        position,
+        add_contents,
+    );
+    win.apply_signals(&signals, open);
 }
 
 /// The plot a `Plot1D` is built on: curve labels, silx's `Plot1D` toolbar.
@@ -11803,6 +11828,9 @@ const FIT_PLOT_ID_BIT: PlotId = 1 << 62;
 impl Plot1D {
     /// Create a 1D plot with default X/Y labels and major grid enabled.
     pub fn new(render_state: &RenderState, id: PlotId) -> Self {
+        let window = |name: &str, width, height| {
+            DetachedWindow::new(egui::Id::new(id).with(name), egui::vec2(width, height))
+        };
         Self {
             inner: curves_plot(render_state, id),
             curves_roi: Default::default(),
@@ -11819,6 +11847,10 @@ impl Plot1D {
             x_range_updated_on_zoom: false,
             fitted_item_updated_from_active_curve: false,
             fit_picker: None,
+            fit_picker_window: window("fit_picker_window", 320.0, 260.0),
+            legends_window: window("legends_window", 220.0, 200.0),
+            stats_window: window("stats_window", 560.0, 220.0),
+            curves_roi_window: window("curves_roi_window", 560.0, 200.0),
             position: PositionBar::new(),
         }
     }
@@ -12452,15 +12484,13 @@ impl Plot1D {
     }
 
     fn show_fit_picker(&mut self, ctx: &egui::Context) {
-        let id = egui::Id::new(self.inner.plot().id).with("fit_picker_window");
-        let (mut ok, mut cancel) = (false, false);
+        let (mut ok, mut cancel, mut open) = (false, false, true);
         let picker = &mut self.fit_picker;
-        let signals = crate::widget::detached::show_detached(
+        show_tool_window(
+            &mut self.fit_picker_window,
             ctx,
-            id,
             "Select item to be fitted",
-            egui::vec2(320.0, 260.0),
-            None,
+            &mut open,
             |ui| {
                 if let Some((dialog, _)) = picker {
                     dialog.ui(ui);
@@ -12473,7 +12503,7 @@ impl Plot1D {
         );
         if ok {
             self.accept_fit_picker();
-        } else if cancel || signals.close_requested {
+        } else if cancel || !open {
             self.cancel_fit_picker();
         }
     }
@@ -12530,42 +12560,32 @@ impl Plot1D {
             self.stats_open = !self.stats_open;
         }
         if self.stats_open {
-            let id = egui::Id::new(self.inner.plot().id).with("stats_window");
             let viewport = (
                 self.inner.x_limits(),
                 self.inner.y_limits(YAxis::Left).unwrap_or((0.0, 1.0)),
             );
             let inner = &self.inner;
             let stats = &mut self.stats;
-            let signals = crate::widget::detached::show_detached(
+            show_tool_window(
+                &mut self.stats_window,
                 ui.ctx(),
-                id,
                 "Curves stats",
-                egui::vec2(560.0, 220.0),
-                None,
+                &mut self.stats_open,
                 |ui| inner.show_all_stats_widget(ui, stats, Some(viewport)),
             );
-            if signals.close_requested {
-                self.stats_open = false;
-            }
         }
         if self.legends_open {
-            let id = egui::Id::new(self.inner.plot().id).with("legends_window");
             let inner = &mut self.inner;
             let selector = &mut self.legend_selector;
-            let signals = crate::widget::detached::show_detached(
+            show_tool_window(
+                &mut self.legends_window,
                 ui.ctx(),
-                id,
                 "Legends",
-                egui::vec2(220.0, 200.0),
-                None,
+                &mut self.legends_open,
                 |ui| {
                     inner.show_legend_selector(ui, selector);
                 },
             );
-            if signals.close_requested {
-                self.legends_open = false;
-            }
         }
         // Events of runs made in code, before the fitted item can change.
         self.apply_fit_events();
@@ -12588,21 +12608,19 @@ impl Plot1D {
                 .map(|(i, r)| (i, r.name.clone(), r.from, r.to))
                 .collect();
             self.inner.feed_curve_spans(&mut self.curves_roi, &spans);
-            let id = egui::Id::new(self.inner.plot().id).with("curves_roi_window");
             let curves_roi = &mut self.curves_roi;
-            let mut action = None;
-            let signals = crate::widget::detached::show_detached(
+            let (mut action, mut open) = (None, true);
+            show_tool_window(
+                &mut self.curves_roi_window,
                 ui.ctx(),
-                id,
                 "Regions Of Interest",
-                egui::vec2(560.0, 200.0),
-                None,
+                &mut open,
                 |ui| action = curves_roi.ui(ui),
             );
             if let Some(action) = action {
                 self.apply_curves_roi_action(action);
             }
-            if signals.close_requested {
+            if !open {
                 self.curves_roi_open = false;
             }
         } else if !self.curves_roi_markers.is_empty() {
@@ -12961,6 +12979,7 @@ impl HistogramWidget {
 struct PixelHistogramWindow {
     widget: HistogramWidget,
     open: bool,
+    window: DetachedWindow,
 }
 
 impl PixelHistogramWindow {
@@ -12968,6 +12987,10 @@ impl PixelHistogramWindow {
         Self {
             widget: HistogramWidget::new(render_state, id),
             open: false,
+            window: DetachedWindow::new(
+                egui::Id::new(id).with("pixel_histogram_window"),
+                egui::vec2(520.0, 480.0),
+            ),
         }
     }
 
@@ -12997,20 +13020,16 @@ impl PixelHistogramWindow {
             feed(&mut self.widget);
             let widget = &mut self.widget;
             let mut changed = false;
-            let signals = crate::widget::detached::show_detached(
+            show_tool_window(
+                &mut self.window,
                 ui.ctx(),
-                egui::Id::new(widget.id).with("pixel_histogram_window"),
                 "Histogram",
-                egui::vec2(520.0, 480.0),
-                None,
+                &mut self.open,
                 |ui| changed = widget.show(ui),
             );
             if changed {
                 feed(&mut self.widget);
                 ui.ctx().request_repaint();
-            }
-            if signals.close_requested {
-                self.open = false;
             }
         }
         self.open
@@ -13855,6 +13874,7 @@ pub struct Plot2D {
     profile: ProfileTool,
     /// The toolbar's pixel-intensity histogram window.
     pixel_histogram: PixelHistogramWindow,
+    median_filter_window: DetachedWindow,
     /// Interaction mode to restore once the colormap dialog's "Selection"
     /// rectangle draw ends.
     selection_draw: SelectionDraw,
@@ -13885,6 +13905,10 @@ impl Plot2D {
             profile: ProfileTool::new(render_state, id),
             selection_draw: SelectionDraw::default(),
             pixel_histogram: PixelHistogramWindow::new(render_state, id),
+            median_filter_window: DetachedWindow::new(
+                egui::Id::new(id).with("median_filter_window"),
+                egui::vec2(320.0, 120.0),
+            ),
             position: PositionBar::new(),
         }
     }
@@ -14640,20 +14664,24 @@ impl Plot2D {
             let mut params = ui
                 .data(|d| d.get_temp::<MedianFilterParams>(params_id))
                 .unwrap_or_default();
+            // The contents borrow all of `self`, the window among it.
+            let position = self.median_filter_window.position(ui.ctx());
+            let (id, size) = (
+                self.median_filter_window.id(),
+                self.median_filter_window.size(),
+            );
             let signals = crate::widget::detached::show_detached(
                 ui.ctx(),
-                open_id.with("window"),
+                id,
                 "Median filter options",
-                egui::vec2(320.0, 120.0),
-                None,
+                size,
+                position,
                 |ui| {
                     applied = self.show_median_filter(ui, &mut params);
                 },
             );
             ui.data_mut(|d| d.insert_temp(params_id, params));
-            if signals.close_requested {
-                open = false;
-            }
+            self.median_filter_window.apply_signals(&signals, &mut open);
         }
 
         ui.data_mut(|d| d.insert_temp(open_id, open));
@@ -17294,6 +17322,8 @@ pub struct ImageView {
     /// triggers a recompute (log vs linear binning differ). `None` invalidates
     /// the cache (set when the image data changes).
     histogram_norm: Option<Normalization>,
+    interp_window: DetachedWindow,
+    alpha_window: DetachedWindow,
 }
 
 /// silx `ImageView.HISTOGRAMS_COLOR` (ImageView.py:384): the side-histogram curve colour.
@@ -17517,6 +17547,14 @@ impl ImageView {
             alpha: crate::widget::alpha_slider::AlphaSlider::default()
                 .with_orientation(crate::widget::alpha_slider::AlphaSliderOrientation::Horizontal),
             interpolation: InterpolationMode::default(),
+            interp_window: DetachedWindow::new(
+                egui::Id::new(image_id).with("interp_window"),
+                egui::vec2(200.0, 90.0),
+            ),
+            alpha_window: DetachedWindow::new(
+                egui::Id::new(image_id).with("alpha_window"),
+                egui::vec2(260.0, 80.0),
+            ),
             aggregation: AggregationMode::default(),
             events: Vec::new(),
             cursor: None,
@@ -17935,13 +17973,12 @@ impl ImageView {
         if !ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false) {
             return;
         }
-        let mut interp = self.interpolation;
-        let signals = crate::widget::detached::show_detached(
+        let (mut interp, mut open) = (self.interpolation, true);
+        show_tool_window(
+            &mut self.interp_window,
             ui.ctx(),
-            open_id.with("win"),
             "Interpolation",
-            egui::vec2(200.0, 90.0),
-            None,
+            &mut open,
             |ui| {
                 ui.radio_value(&mut interp, InterpolationMode::Nearest, "nearest");
                 ui.radio_value(&mut interp, InterpolationMode::Linear, "linear");
@@ -17950,7 +17987,7 @@ impl ImageView {
         if interp != self.interpolation {
             self.set_interpolation(interp);
         }
-        if signals.close_requested {
+        if !open {
             ui.data_mut(|d| d.insert_temp(open_id, false));
         }
     }
@@ -17962,21 +17999,15 @@ impl ImageView {
         if !ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false) {
             return;
         }
-        let mut changed = false;
-        let signals = crate::widget::detached::show_detached(
-            ui.ctx(),
-            open_id.with("win"),
-            "Alpha",
-            egui::vec2(260.0, 80.0),
-            None,
-            |ui| {
-                changed = self.alpha.ui(ui).changed();
-            },
-        );
+        let (mut changed, mut open) = (false, true);
+        let alpha = &mut self.alpha;
+        show_tool_window(&mut self.alpha_window, ui.ctx(), "Alpha", &mut open, |ui| {
+            changed = alpha.ui(ui).changed();
+        });
         if changed {
             self.upload_image();
         }
-        if signals.close_requested {
+        if !open {
             ui.data_mut(|d| d.insert_temp(open_id, false));
         }
     }
