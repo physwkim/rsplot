@@ -1377,6 +1377,55 @@ pub(crate) fn clicked_without_enter(ui: &Ui, response: &egui::Response) -> bool 
     response.clicked() && !(response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
 }
 
+/// `PE_IndicatorCheckBox` (qfusionstyle.cpp:568-629) on the 14 px `rect`: the
+/// box, filled `pressed` while `sunken`, and the tick when `checked`.
+pub(crate) fn fusion_check_indicator(ui: &Ui, rect: Rect, checked: bool, sunken: bool) {
+    let visuals = ui.visuals();
+    let bg = visuals.panel_fill;
+    let base = visuals.extreme_bg_color;
+    let color = fusion_text_color(ui, ui.is_enabled());
+    let painter = ui.painter();
+    if sunken {
+        // `mergedColors(base, windowText, 85)`.
+        let merge = |b: u8, t: u8| ((u32::from(b) * 85) / 100 + (u32::from(t) * 15) / 100) as u8;
+        let text = visuals.text_color();
+        let pressed = egui::Color32::from_rgb(
+            merge(base.r(), text.r()),
+            merge(base.g(), text.g()),
+            merge(base.b(), text.b()),
+        );
+        painter.rect_filled(rect, 0.0, pressed);
+    } else {
+        painter.rect_filled(rect, 0.0, base);
+        painter.rect_filled(
+            Rect::from_min_size(rect.min + vec2(1.0, 1.0), vec2(rect.width() - 2.0, 1.0)),
+            0.0,
+            scaled(bg, 240, 239),
+        );
+    }
+    painter.rect_stroke(
+        rect,
+        0.0,
+        egui::Stroke::new(1.0, scaled(bg, 100, 127)),
+        egui::StrokeKind::Inside,
+    );
+    if checked {
+        // The 13 px `rect`: padding 1 + 0.13 w, pen 0.13 h, shifted by
+        // (-0.3, 1) (qfusionstyle.cpp:595-626).
+        let side = rect.width() - 1.0;
+        let pad = 1.0 + side * 0.13;
+        let at = |x: f32, y: f32| rect.min + vec2(x - 0.3, y + 1.0);
+        painter.add(egui::Shape::line(
+            vec![
+                at(pad + side * 0.11, side * 0.47),
+                at(side * 0.5, side - pad),
+                at(side - pad, pad),
+            ],
+            egui::Stroke::new((0.13 * side).clamp(1.5, 0.2 * side), color),
+        ));
+    }
+}
+
 /// A `QCheckBox` in Qt Fusion, measured over window 239: a 14 px box outlined
 /// at `darker(140)` (the window colour times 100/127), white with a one pixel
 /// lighter top row, the label 6 px to its right.
@@ -1406,39 +1455,12 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
         egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, *value, text)
     });
     if ui.is_rect_visible(rect) {
-        let bg = ui.visuals().panel_fill;
         let indicator = Rect::from_min_size(
             pos2(rect.min.x, rect.min.y + ((height - BOX) / 2.0).floor()),
             vec2(BOX, BOX),
         );
+        fusion_check_indicator(ui, indicator, *value, false);
         let painter = ui.painter();
-        painter.rect_filled(indicator, 0.0, ui.visuals().extreme_bg_color);
-        painter.rect_filled(
-            Rect::from_min_size(indicator.min + vec2(1.0, 1.0), vec2(BOX - 2.0, 1.0)),
-            0.0,
-            scaled(bg, 240, 239),
-        );
-        painter.rect_stroke(
-            indicator,
-            0.0,
-            egui::Stroke::new(1.0, scaled(bg, 100, 127)),
-            egui::StrokeKind::Inside,
-        );
-        if *value {
-            // `PE_IndicatorCheckBox` (qfusionstyle.cpp:595-626) on the 13 px
-            // `rect`: padding 1 + 0.13 w, pen 0.13 h, shifted by (-0.3, 1).
-            let side = BOX - 1.0;
-            let pad = 1.0 + side * 0.13;
-            let at = |x: f32, y: f32| indicator.min + vec2(x - 0.3, y + 1.0);
-            painter.add(egui::Shape::line(
-                vec![
-                    at(pad + side * 0.11, side * 0.47),
-                    at(side * 0.5, side - pad),
-                    at(side - pad, pad),
-                ],
-                egui::Stroke::new((0.13 * side).clamp(1.5, 0.2 * side), color),
-            ));
-        }
         let text_top = rect.min.y
             + crate::widget::qt_font_metrics::drawn_text_offset(height, font_height)
             + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
