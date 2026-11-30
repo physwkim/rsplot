@@ -2318,7 +2318,7 @@ fn apply_interaction(
             // `createMenuForInteractionMode`): one exclusive entry per available
             // mode, the current one checked. Hidden for kinds with no modes.
             let managed = &plot.rois[index];
-            let modes = managed.roi.available_interaction_modes();
+            let modes = managed.available_interaction_modes();
             if !modes.is_empty() {
                 let current = managed.interaction_mode();
                 ui.menu_button("Interaction mode", |ui| {
@@ -3343,6 +3343,56 @@ mod tests {
             hovered.platform_output.cursor_icon,
             egui::CursorIcon::Default
         );
+    }
+
+    /// silx `createMenuForInteractionMode` lists the modes of this ROI, which
+    /// `setAvailableInteractionModes` restricts, not every mode of its kind.
+    #[test]
+    fn the_context_menu_lists_only_the_roi_s_available_interaction_modes() {
+        use crate::core::roi::RoiInteractionMode;
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let mut roi = ManagedRoi::new(crate::core::roi::Roi::Band {
+            begin: (0.0, 5.0),
+            end: (10.0, 5.0),
+            width: 4.0,
+        });
+        roi.editable = true;
+        assert!(roi.set_available_interaction_modes(&[RoiInteractionMode::BandUnbounded]));
+        plot.add_roi(roi);
+        let screen = egui::vec2(400.0, 300.0);
+        let mut frame = |raw| {
+            ctx.run_headless(raw, |ui| {
+                let _ = PlotView::new().show(ui, &mut plot);
+            })
+        };
+        let right = egui::PointerButton::Secondary;
+        let left = egui::PointerButton::Primary;
+        let at = egui::pos2(200.0, 150.0);
+        let _ = frame(screen_input(screen));
+        let _ = frame(press_button_at(screen, at, right));
+        let _ = frame(release_button_at(screen, at, right));
+        let open = frame(screen_input(screen));
+        let submenu = open
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("Interaction mode") => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .expect("the submenu button");
+        let _ = frame(move_to(screen, submenu));
+        let _ = frame(press_button_at(screen, submenu, left));
+        let _ = frame(release_button_at(screen, submenu, left));
+        let _ = frame(screen_input(screen));
+        let listed = frame(screen_input(screen));
+        let unbounded = RoiInteractionMode::BandUnbounded.label();
+        let bounded = RoiInteractionMode::BandBounded.label();
+        assert!(text_center(&listed.shapes, unbounded).is_some());
+        assert!(text_center(&listed.shapes, bounded).is_none());
     }
 
     /// silx re-sends the pointer position when the context menu hides
