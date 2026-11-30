@@ -6612,22 +6612,25 @@ impl PlotWidget {
 
     /// Move the marker `handle` to data position `(x, y)`, applying the marker's
     /// drag constraint (silx `MarkerBase.setPosition`), and emit
-    /// [`PlotEvent::MarkerMoved`]. Returns `false` if no marker with that handle
-    /// exists (no event is emitted in that case).
+    /// [`PlotEvent::MarkerMoved`] if the position changed. Returns `false` if no
+    /// marker with that handle exists.
     ///
     /// The constraint is applied via [`Marker::set_position`] anchored at the
     /// marker's current position, so a `'horizontal'` / `'vertical'` preset pins
     /// the constrained coordinate exactly as an on-screen drag would. The marker
     /// moves whether or not it is draggable, as in silx.
     pub fn set_marker_position(&mut self, handle: ItemHandle, x: f64, y: f64) -> bool {
+        let before = self.marker_position(handle);
         if !self.edit_marker(handle, |m| m.set_position(x, y)) {
             return false;
         }
-        self.events.push(PlotEvent::MarkerMoved {
-            handle,
-            cursor: None,
-            pixel: None,
-        });
+        if self.marker_position(handle) != before {
+            self.events.push(PlotEvent::MarkerMoved {
+                handle,
+                cursor: None,
+                pixel: None,
+            });
+        }
         true
     }
 
