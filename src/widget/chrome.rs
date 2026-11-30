@@ -2078,7 +2078,7 @@ pub(crate) fn draw_styled_line(
                 return Some(color);
             };
             let phase = (distance + along / ppp).rem_euclid(on + off + on2 + off2);
-            if phase < on || (phase >= on + off && phase < on + off + on2) {
+            if dash_on(phase, [on, off, on2, off2]) {
                 Some(color)
             } else {
                 gap_color
@@ -2091,6 +2091,12 @@ pub(crate) fn draw_styled_line(
     if !mesh.is_empty() {
         painter.add(egui::Shape::mesh(mesh));
     }
+}
+
+/// Whether `phase`, a distance within one dash period, is on a dash. silx's gap
+/// test is strict (GLPlotCurve.py:342): a dash includes both its ends.
+fn dash_on(phase: f32, [on, off, on2, _]: [f32; 4]) -> bool {
+    phase <= on || (phase >= on + off && phase <= on + off + on2)
 }
 
 /// The width a silx GL_LINE_SMOOTH line of `width_px` is drawn at, as
@@ -3275,6 +3281,17 @@ mod tests {
             .filter(|((px, _), _)| *px == x)
             .map(|(_, c)| f32::from(c.a()) / 255.0)
             .sum()
+    }
+
+    #[test]
+    fn a_dash_includes_both_its_ends() {
+        let pattern = [4.0, 2.0, 1.0, 2.0];
+        for on in [0.0, 4.0, 6.0, 6.5, 7.0] {
+            assert!(super::dash_on(on, pattern), "dash at {on}");
+        }
+        for gap in [4.25, 5.75, 7.25, 8.75] {
+            assert!(!super::dash_on(gap, pattern), "gap at {gap}");
+        }
     }
 
     /// silx's `getDotsPerInch` includes the device pixel ratio, so a line's GL
