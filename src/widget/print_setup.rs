@@ -723,7 +723,7 @@ impl PrintOptions {
             |ui, shown| {
                 self.tab = tabs[shown];
                 egui::Frame::NONE
-                    .inner_margin(egui::Margin::same(6))
+                    .inner_margin(egui::Margin::same(9))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.set_min_height(height.unwrap_or(0.0));
@@ -1420,6 +1420,25 @@ mod tests {
             h.get_by_label_contains(says);
             assert!(h.state().1.is_none(), "{output}");
         }
+    }
+
+    /// The page's layout has the style's 9 px margin
+    /// (`PM_LayoutLeftMargin`, qcommonstyle.cpp:4735-4747; the .ui sets none
+    /// for `copiesTab`) inside the pane's 2 px inset.
+    #[test]
+    fn the_options_page_is_inset_by_the_layout_margin() {
+        use egui_kittest::kittest::Queryable;
+        let mut options = PrintOptions::default();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(520.0, 240.0))
+            .with_pixels_per_point(1.0)
+            .build_ui(move |ui| {
+                options.ui(ui);
+            });
+        h.run();
+        let pane_left = h.ctx.content_rect().left() + 8.0;
+        let label = h.get_by_label("Print range").rect().left();
+        assert_eq!(label - pane_left, 2.0 + 9.0);
     }
 
     fn shows(h: &egui_kittest::Harness<'static, Dialog>, label: &str) -> bool {
