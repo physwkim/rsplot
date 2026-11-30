@@ -19255,9 +19255,14 @@ impl ScatterView {
             .unwrap_or_else(|| self.inner.default_colormap().clone())
     }
 
+    /// Check the toolbar's colormap button while the dialog is shown.
+    pub(crate) fn sync_colormap_action(&mut self) {
+        self.inner.tool_checked.colormap = self.colormap_dialog.open;
+    }
+
     /// Draw the colormap dialog over the scatter values; an edit goes to the
     /// scatter's colormap (silx `ColormapDialog.setItem(scatter)`).
-    fn show_colormap_dialog(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn show_colormap_dialog(&mut self, ui: &mut egui::Ui) {
         if !self.colormap_dialog.poll_open() {
             return;
         }

@@ -1098,3 +1098,38 @@ fn the_scatter_view_histogram_button_is_enabled_without_data() {
         "{button:?}"
     );
 }
+
+/// silx's standalone `ScatterToolBar` holds a `ColormapAction`, which opens the
+/// dialog and is checked while it is shown (actions/control.py
+/// `ColormapAction`).
+#[test]
+fn the_standalone_scatter_toolbar_toggles_the_colormap_dialog() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let view = Rc::new(RefCell::new(rsplot::ScatterView::new(&rs, 0)));
+    let renderer = WgpuTestRenderer::from_render_state(rs);
+    let v = view.clone();
+    let mut toolbar = rsplot::ScatterToolBar::new();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1400.0, 130.0))
+        .renderer(renderer)
+        .build_ui(move |ui| {
+            toolbar.ui(ui, &mut v.borrow_mut());
+        });
+    h.run();
+    h.get_by_label("Change colormap").click();
+    h.run();
+    assert!(view.borrow().colormap_dialog_open());
+    let button = h.get_by_label("Change colormap");
+    assert_eq!(
+        button.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    // The open dialog covers the toolbar in this single-viewport harness, so
+    // press the button by keyboard.
+    h.get_by_label("Change colormap").focus();
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert!(!view.borrow().colormap_dialog_open());
+}
