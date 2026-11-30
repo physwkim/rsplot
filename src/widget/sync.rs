@@ -20,6 +20,12 @@ pub enum SyncAxesError {
     /// `syncZoom` without `syncCenter` (silx raises `NotImplementedError`
     /// when connecting the axes).
     ZoomWithoutCenterNotImplemented,
+    /// [`SyncAxes::add_axis`] or [`SyncAxes::remove_axis`] on a group built
+    /// without [`SyncAxes::with_axes`], which links every plot given.
+    NoAxisList,
+    /// [`SyncAxes::remove_axis`] of an axis that is not a member (silx raises
+    /// `ValueError`).
+    NotAMember,
 }
 
 /// One axis of a plot in a [`SyncAxes`] group (silx passes `Axis` objects).
@@ -151,6 +157,27 @@ impl SyncAxes {
     pub fn with_axes(mut self, axes: impl IntoIterator<Item = AxisRef>) -> Self {
         self.axes = Some(axes.into_iter().collect());
         self
+    }
+
+    /// Add a member to the [`with_axes`](Self::with_axes) list; the next
+    /// [`sync`](Self::sync) brings it in line with the first one (silx
+    /// `addAxis`).
+    pub fn add_axis(&mut self, axis: AxisRef) -> Result<(), SyncAxesError> {
+        let axes = self.axes.as_mut().ok_or(SyncAxesError::NoAxisList)?;
+        axes.push(axis);
+        Ok(())
+    }
+
+    /// Take a member out of the [`with_axes`](Self::with_axes) list; it keeps
+    /// its state (silx `removeAxis`).
+    pub fn remove_axis(&mut self, axis: AxisRef) -> Result<(), SyncAxesError> {
+        let axes = self.axes.as_mut().ok_or(SyncAxesError::NoAxisList)?;
+        let k = axes
+            .iter()
+            .position(|&member| member == axis)
+            .ok_or(SyncAxesError::NotAMember)?;
+        axes.remove(k);
+        Ok(())
     }
 
     /// Enable or disable X-axis linking.
@@ -1104,6 +1131,34 @@ mod tests {
         sync.sync(&mut [&mut a, &mut c]).unwrap();
         assert_eq!(a.limits, (8.0, 12.0, 0.0, 1.0));
         assert_eq!(c.limits, (6.0, 10.0, 0.0, 1.0));
+    }
+
+    // silx `addAxis`/`removeAxis`.
+    #[test]
+    fn an_axis_joins_and_leaves_the_group_while_synchronizing() {
+        let x = |plot| AxisRef::new(plot, SyncAxis::X);
+        let mut sync = SyncAxes::new().with_axes([x(0), x(1)]);
+        let mut a = plot_with_id(1);
+        let mut b = plot_with_id(2);
+        let mut c = plot_with_id(3);
+        c.limits = (7.0, 9.0, 0.0, 1.0);
+        sync.sync(&mut [&mut a, &mut b, &mut c]).unwrap();
+        assert_eq!(c.limits.0, 7.0, "not a member yet");
+
+        sync.add_axis(x(2)).unwrap();
+        sync.sync(&mut [&mut a, &mut b, &mut c]).unwrap();
+        assert_eq!((c.limits.0, c.limits.1), (0.0, 5.0));
+
+        sync.remove_axis(x(1)).unwrap();
+        c.limits = (1.0, 2.0, 0.0, 1.0);
+        sync.sync(&mut [&mut a, &mut b, &mut c]).unwrap();
+        assert_eq!((a.limits.0, a.limits.1), (1.0, 2.0));
+        assert_eq!((b.limits.0, b.limits.1), (0.0, 5.0), "removed");
+        assert_eq!(sync.remove_axis(x(1)), Err(SyncAxesError::NotAMember));
+        assert_eq!(
+            SyncAxes::new().add_axis(x(0)),
+            Err(SyncAxesError::NoAxisList)
+        );
     }
 
     // silx `__axesToUpdate` filters only the plots to update: a hidden plot
