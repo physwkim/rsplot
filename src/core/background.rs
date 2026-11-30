@@ -8,8 +8,6 @@
 //!
 //! The whole module is CPU-only and unit-tested headlessly.
 
-use crate::core::fitting::invert_matrix;
-
 /// silx `CONFIG["StripWidth"]` default (operator half-distance, in samples).
 pub const DEFAULT_STRIP_WIDTH: usize = 2;
 /// silx `CONFIG["StripIterations"]` default.
@@ -284,47 +282,89 @@ pub fn snip_background_theory(y: &[f64], snip_width: usize, anchors: &[usize]) -
 /// Least-squares polynomial fit (silx uses `numpy.polyfit`).
 ///
 /// Returns `degree + 1` coefficients highest-power-first (the `numpy.polyfit` /
-/// `numpy.poly1d` convention), solving the normal equations
-/// `(VᵀV) c = Vᵀy` over the Vandermonde matrix `V`. Returns `None` when the
-/// lengths differ, the data is empty, there are fewer than `degree + 1` points,
-/// or the normal-equation matrix is singular. Normal equations are adequate for
-/// the low degrees silx uses (2–5); they are more sensitive to conditioning than
-/// `numpy.polyfit`'s SVD for high degrees.
+/// `numpy.poly1d` convention). As numpy does, the Vandermonde columns are
+/// scaled to unit norm and solved by SVD, dropping singular values below
+/// `len(x) * eps` of the largest, so ill-conditioned and underdetermined data
+/// get the minimum-norm solution. `None` when the lengths differ, the data is
+/// empty, or a column is zero or not finite.
 pub fn polyfit(x: &[f64], y: &[f64], degree: usize) -> Option<Vec<f64>> {
     let n = x.len();
-    if n != y.len() || n == 0 || n < degree + 1 {
+    if n != y.len() || n == 0 {
         return None;
     }
-    let m = degree + 1;
-    // Vandermonde row, highest power first: [x^degree, …, x^1, x^0].
-    let vrow = |xi: f64| -> Vec<f64> {
-        let mut row = vec![0.0; m];
-        let mut p = 1.0;
-        for k in 0..m {
-            row[m - 1 - k] = p;
-            p *= xi;
+    // Vandermonde columns, highest power first: x^degree, …, x^1, x^0.
+    let mut columns = vec![vec![1.0; n]; degree + 1];
+    for k in (0..degree).rev() {
+        columns[k] = columns[k + 1].iter().zip(x).map(|(p, x)| p * x).collect();
+    }
+    let mut scale = Vec::with_capacity(columns.len());
+    for column in &mut columns {
+        let norm = dot(column, column).sqrt();
+        if !(norm.is_finite() && norm > 0.0) {
+            return None;
         }
-        row
+        column.iter_mut().for_each(|v| *v /= norm);
+        scale.push(norm);
+    }
+    let coeffs = lstsq(columns, y, n as f64 * f64::EPSILON);
+    Some(coeffs.iter().zip(scale).map(|(c, s)| c / s).collect())
+}
+
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+/// The minimum-norm least-squares solution of `columns · c = y`
+/// (`numpy.linalg.lstsq`), by a one-sided Jacobi SVD; singular values at most
+/// `rcond` times the largest count as zero.
+fn lstsq(mut columns: Vec<Vec<f64>>, y: &[f64], rcond: f64) -> Vec<f64> {
+    let m = columns.len();
+    // The accumulated rotations: the right singular vectors, one per column.
+    let mut v: Vec<Vec<f64>> = (0..m)
+        .map(|i| (0..m).map(|j| f64::from(u8::from(i == j))).collect())
+        .collect();
+    let rotate = |set: &mut [Vec<f64>], p: usize, q: usize, c: f64, s: f64| {
+        let (head, tail) = set.split_at_mut(q);
+        for (a, b) in head[p].iter_mut().zip(&mut tail[0]) {
+            (*a, *b) = (c * *a - s * *b, s * *a + c * *b);
+        }
     };
-    let mut ata = vec![vec![0.0; m]; m];
-    let mut aty = vec![0.0; m];
-    for i in 0..n {
-        let v = vrow(x[i]);
-        for r in 0..m {
-            aty[r] += v[r] * y[i];
-            for c in 0..m {
-                ata[r][c] += v[r] * v[c];
+    // Convergence is quadratic; the bound only stops a rounding cycle.
+    for _sweep in 0..60 {
+        let mut rotated = false;
+        for p in 0..m {
+            for q in p + 1..m {
+                let alpha = dot(&columns[p], &columns[p]);
+                let beta = dot(&columns[q], &columns[q]);
+                let gamma = dot(&columns[p], &columns[q]);
+                if gamma.abs() <= f64::EPSILON * (alpha * beta).sqrt() {
+                    continue;
+                }
+                let zeta = (beta - alpha) / (2.0 * gamma);
+                let t = zeta.signum() / (zeta.abs() + zeta.hypot(1.0));
+                let c = 1.0 / t.hypot(1.0);
+                rotate(&mut columns, p, q, c, c * t);
+                rotate(&mut v, p, q, c, c * t);
+                rotated = true;
+            }
+        }
+        if !rotated {
+            break;
+        }
+    }
+    // Now column j is u_j·σ_j.
+    let squares: Vec<f64> = columns.iter().map(|c| dot(c, c)).collect();
+    let largest = squares.iter().copied().fold(0.0, f64::max);
+    let mut solution = vec![0.0; m];
+    for ((column, vj), &square) in columns.iter().zip(&v).zip(&squares) {
+        if square.sqrt() > rcond * largest.sqrt() {
+            let weight = dot(column, y) / square;
+            for (s, v) in solution.iter_mut().zip(vj) {
+                *s += weight * v;
             }
         }
     }
-    let inv = invert_matrix(&ata)?;
-    let mut coeffs = vec![0.0; m];
-    for (r, coeff) in coeffs.iter_mut().enumerate() {
-        for c in 0..m {
-            *coeff += inv[r][c] * aty[c];
-        }
-    }
-    Some(coeffs)
+    solution
 }
 
 /// Evaluate a polynomial given coefficients highest-power-first (`numpy.poly1d`).
@@ -934,9 +974,42 @@ mod tests {
     }
 
     #[test]
-    fn polyfit_needs_enough_points() {
-        assert!(polyfit(&[1.0, 2.0], &[1.0, 2.0], 2).is_none());
+    fn polyfit_takes_the_minimum_norm_solution_for_too_few_points() {
+        // numpy.polyfit([1, 2], [1, 2], 2)
+        let c = polyfit(&[1.0, 2.0], &[1.0, 2.0], 2).unwrap();
+        for (a, b) in c.iter().zip([
+            0.214_285_714_285_714_36,
+            0.357_142_857_142_857_2,
+            0.428_571_428_571_428_6,
+        ]) {
+            assert!((a - b).abs() < 1e-12, "{c:?}");
+        }
         assert!(polyfit(&[1.0, 2.0], &[1.0], 1).is_none());
+        assert!(polyfit(&[], &[], 1).is_none());
+    }
+
+    #[test]
+    fn polyfit_stays_conditioned_on_large_abscissae() {
+        // A quintic over x = 8000..8100, where numpy.polyfit drops the
+        // smallest singular values and leaves a residual of 0.0172.
+        let x = linspace(8000.0, 8100.0, 200);
+        let y: Vec<f64> = x
+            .iter()
+            .map(|&v| {
+                let t = (v - 8050.0) / 100.0;
+                3.0 + t + t * t - 2.0 * t.powi(3) + t.powi(4) + t.powi(5)
+            })
+            .collect();
+        for (degree, numpy) in [(3, 0.070_836_272), (5, 0.017_229_463)] {
+            let c = polyfit(&x, &y, degree).unwrap();
+            let residual: f64 = poly_eval(&c, &x)
+                .iter()
+                .zip(&y)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            assert!((residual - numpy).abs() < 1e-5, "{degree}: {residual}");
+        }
     }
 
     #[test]
