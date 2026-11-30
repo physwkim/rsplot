@@ -8407,7 +8407,11 @@ impl PlotWidget {
                     ui.add_space(rest);
                 }
                 let face = icons::popup_icon_button(ui, "mdi6-menu", false, true, "Plot options");
-                egui::Popup::menu(&face).show(|ui| self.options_menu_ui(ui, &mut out, &mut *menu));
+                // A `QMenu` closes on a triggered action, not on a click in a
+                // widget action: `options_menu_ui` closes it for its actions.
+                egui::Popup::menu(&face)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| self.options_menu_ui(ui, &mut out, &mut *menu));
             }
             result
         });
@@ -8421,7 +8425,7 @@ impl PlotWidget {
     /// The menu of silx's `PlotOptionButton` (`_PlotOptionButton.py`):
     /// legends, ROI, stats, then crosshair and pan with arrow keys, followed
     /// by the rsplot buttons silx's toolbars do not show and the caller's
-    /// `menu`.
+    /// `menu` of widgets, which leaves the menu open.
     fn options_menu_ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -8430,30 +8434,36 @@ impl PlotWidget {
     ) {
         let kind = self.toolbar_kind;
         ui.set_max_width(240.0);
-        if kind == ToolbarKind::Curves {
-            let mut legends = self.tool_checked.legends;
-            if ui.checkbox(&mut legends, "Legends").changed() {
-                out.legends_clicked = true;
+        let actions = ui.scope(|ui| {
+            if kind == ToolbarKind::Curves {
+                let mut legends = self.tool_checked.legends;
+                if ui.checkbox(&mut legends, "Legends").changed() {
+                    out.legends_clicked = true;
+                }
+                let mut roi = self.tool_checked.roi;
+                if ui.checkbox(&mut roi, "Regions Of Interest").changed() {
+                    out.roi_clicked = true;
+                }
+                let mut stats = self.tool_checked.stats;
+                if ui.checkbox(&mut stats, "Curves stats").changed() {
+                    out.stats_clicked = true;
+                }
+                ui.separator();
             }
-            let mut roi = self.tool_checked.roi;
-            if ui.checkbox(&mut roi, "Regions Of Interest").changed() {
-                out.roi_clicked = true;
-            }
-            let mut stats = self.tool_checked.stats;
-            if ui.checkbox(&mut stats, "Curves stats").changed() {
-                out.stats_clicked = true;
-            }
-            ui.separator();
-        }
-        ui.horizontal_wrapped(|ui| {
-            for &item in kind.extras() {
-                self.show_toolbar_item(ui, item, out);
+            ui.horizontal_wrapped(|ui| {
+                for &item in kind.extras() {
+                    self.show_toolbar_item(ui, item, out);
+                }
+            });
+            // silx `PanWithArrowKeysAction` (a control-menu entry).
+            let mut pan = self.pan_with_arrow_keys();
+            if ui.checkbox(&mut pan, "Pan with arrow keys").changed() {
+                crate::widget::actions::control::toggle_pan_with_arrow_keys(self);
             }
         });
-        // silx `PanWithArrowKeysAction` (a control-menu entry).
-        let mut pan = self.pan_with_arrow_keys();
-        if ui.checkbox(&mut pan, "Pan with arrow keys").changed() {
-            crate::widget::actions::control::toggle_pan_with_arrow_keys(self);
+        let clicked = ui.input(|i| i.pointer.any_click());
+        if clicked && ui.rect_contains_pointer(actions.response.rect) {
+            ui.close();
         }
         menu(ui);
     }

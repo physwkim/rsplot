@@ -845,15 +845,10 @@ impl ProfileWindow {
             });
             ui.horizontal(|ui| {
                 ui.label("Method:");
-                egui::ComboBox::from_id_salt("profile_method")
-                    .selected_text(match method {
-                        ProfileMethod::Mean => "Mean",
-                        ProfileMethod::Sum => "Sum",
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut method, ProfileMethod::Mean, "Mean");
-                        ui.selectable_value(&mut method, ProfileMethod::Sum, "Sum");
-                    });
+                // Not a combo box: egui holds one popup, so opening one here
+                // would close the menu.
+                ui.radio_value(&mut method, ProfileMethod::Mean, "Mean");
+                ui.radio_value(&mut method, ProfileMethod::Sum, "Sum");
             });
         });
         if width != self.line_width {
@@ -961,6 +956,29 @@ mod tests {
         h.get_by_label("Plot options").click();
         h.run();
         assert!(h.query_by_label("Width:").is_some());
+    }
+
+    /// The options are widget actions: choosing in one leaves the menu open,
+    /// and a plot action closes it.
+    #[test]
+    fn a_click_on_an_option_leaves_the_menu_open() {
+        use egui_kittest::kittest::Queryable;
+        let mut w = window();
+        let method = std::cell::Cell::new(ProfileMethod::Mean);
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            w.ui(ui);
+            method.set(w.method());
+        });
+        h.run();
+        h.get_by_label("Plot options").click();
+        h.run();
+        h.get_by_label("Sum").click();
+        h.run();
+        assert_eq!(method.get(), ProfileMethod::Sum);
+        assert!(h.query_by_label("Method:").is_some());
+        h.get_by_label("Pan with arrow keys").click();
+        h.run();
+        assert!(h.query_by_label("Method:").is_none());
     }
 
     #[test]
