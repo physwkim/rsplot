@@ -361,6 +361,20 @@ pub enum RadarActiveItem {
     Curve,
 }
 
+/// One active-item rect item. Hiding it leaves it where it was, still part of
+/// the scene's bounds.
+#[derive(Clone, Copy, Debug)]
+struct ActiveRect {
+    rect: DataRect,
+    visible: bool,
+}
+
+impl ActiveRect {
+    fn shown(&self) -> Option<DataRect> {
+        self.visible.then_some(self.rect)
+    }
+}
+
 /// A miniature overview of a 2D plot: the full data extent with a draggable
 /// inner rectangle marking the current viewport.
 ///
@@ -381,8 +395,8 @@ pub struct RadarView {
     y_inverted: bool,
     /// Outline colour of the active-item rects (silx `_ACTIVEDATA_PEN`).
     active_item_color: Color32,
-    /// Bounds of the active image / scatter / curve; `None` is hidden.
-    active_bounds: [Option<DataRect>; 3],
+    /// The rects of the active image / scatter / curve.
+    active_rects: [ActiveRect; 3],
     /// silx `QGraphicsScene.sceneRect()`, left unset: the union of every
     /// `itemsBoundingRect` the scene has had, so it only grows. The view
     /// centres this rect, not the current items.
@@ -402,7 +416,10 @@ impl Default for RadarView {
             viewport: DataRect::new(0.0, 0.0, 1.0, 1.0),
             y_inverted: true,
             active_item_color: Color32::BLACK,
-            active_bounds: [None; 3],
+            active_rects: [ActiveRect {
+                rect: DataRect::new(0.0, 0.0, 1.0, 1.0),
+                visible: false,
+            }; 3],
             // Inside the first items' bounds, which it then grows to.
             scene_rect: DataRect::new(0.0, 0.0, 1.0, 1.0),
             grab: None,
@@ -450,7 +467,7 @@ impl RadarView {
     /// The outline rect currently shown for the active `item`, or `None`
     /// when hidden.
     pub fn active_item_bounds(&self, item: RadarActiveItem) -> Option<DataRect> {
-        self.active_bounds[item as usize]
+        self.active_rects[item as usize].shown()
     }
 
     /// Follow `plot` the way silx `setPlotWidget` does (RadarView.py:276-330):
@@ -485,7 +502,9 @@ impl RadarView {
     /// Show the outline of the active `item` at `bounds` in data coordinates,
     /// or hide it with `None` (silx `__updateItem`).
     pub fn set_active_item_bounds(&mut self, item: RadarActiveItem, bounds: Option<DataRect>) {
-        self.active_bounds[item as usize] = bounds;
+        let rect = &mut self.active_rects[item as usize];
+        rect.visible = bounds.is_some();
+        rect.rect = bounds.unwrap_or(rect.rect);
         self.grow_scene_rect();
     }
 
@@ -532,12 +551,13 @@ impl RadarView {
     /// silx `itemsBoundingRect`: `QGraphicsRectItem.boundingRect` adds half the
     /// pen width in scene (data) units, whether or not the pen is cosmetic: 1
     /// for the 2 px visible and active pens, 0.5 for the default 1 px data pen.
+    /// Hidden items count.
     fn items_bounding_rect(&self) -> DataRect {
-        self.active_bounds.iter().flatten().fold(
+        self.active_rects.iter().fold(
             self.data_extent
                 .inflate(DATA_PEN_HALF_WIDTH)
                 .union(&self.viewport.inflate(WIDE_PEN_HALF_WIDTH)),
-            |u, r| u.union(&r.inflate(WIDE_PEN_HALF_WIDTH)),
+            |u, a| u.union(&a.rect.inflate(WIDE_PEN_HALF_WIDTH)),
         )
     }
 
@@ -561,6 +581,13 @@ impl RadarView {
         )
     }
 
+    /// Whether `p`, with the view in `widget`, is on the visible rect item,
+    /// whose shape takes in its pen.
+    fn on_visible_rect(&self, widget: Rect, p: Pos2) -> bool {
+        let shape = self.viewport.inflate(WIDE_PEN_HALF_WIDTH);
+        point_in_rect(self.mapping(widget).data_rect_to_widget(&shape), p)
+    }
+
     /// Paint the overview into a `desired_size` region of `ui` and handle a
     /// drag of the inner viewport rect.
     ///
@@ -578,25 +605,18 @@ impl RadarView {
 
         let mut dragged_limits = None;
 
-        // silx `hoverEnterEvent`: an open hand over the visible rect.
-        if let Some(p) = response.hover_pos()
-            && point_in_rect(self.mapping(rect).data_rect_to_widget(&self.viewport), p)
-        {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-        }
-
         // silx moves the visible rect as a movable graphics item: only a press
         // on it grabs it, and it follows the pointer from the grabbed point.
-        if response.drag_started() {
-            let on_viewport = ui.input(|i| i.pointer.press_origin()).filter(|&p| {
-                point_in_rect(self.mapping(rect).data_rect_to_widget(&self.viewport), p)
-            });
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            let on_viewport = ui
+                .input(|i| i.pointer.press_origin())
+                .filter(|&p| self.on_visible_rect(rect, p));
             self.grab = on_viewport.map(|p| {
                 let (x, y) = self.mapping(rect).widget_to_data(p);
                 (x - self.viewport.left, y - self.viewport.top)
             });
         }
-        if !response.dragged() {
+        if !response.dragged_by(egui::PointerButton::Primary) {
             self.grab = None;
         }
         if let (Some((gx, gy)), Some(pointer)) = (self.grab, response.interact_pointer_pos()) {
@@ -612,6 +632,15 @@ impl RadarView {
                 self.set_viewport(clamped);
                 dragged_limits = Some(clamped.limits());
             }
+        }
+
+        // silx `hoverEnterEvent`: an open hand over the visible rect, kept
+        // while it is held.
+        let hovered = response
+            .hover_pos()
+            .is_some_and(|p| self.on_visible_rect(rect, p));
+        if self.grab.is_some() || hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
 
         if ui.is_rect_visible(rect) {
@@ -652,9 +681,9 @@ impl RadarView {
             egui::StrokeKind::Middle,
         );
 
-        for rect in self.active_bounds.iter().flatten() {
+        for rect in self.active_rects.iter().filter_map(ActiveRect::shown) {
             painter.rect_stroke(
-                snapped(rect),
+                snapped(&rect),
                 0.0,
                 Stroke::new(2.0_f32, self.active_item_color),
                 egui::StrokeKind::Middle,
@@ -1245,6 +1274,90 @@ mod tests {
         assert_eq!(frame(None), egui::CursorIcon::Default);
     }
 
+    /// A pointer position in data coordinates, with a button going down or up.
+    type RadarInput = Option<((f64, f64), Option<(egui::PointerButton, bool)>)>;
+    /// The cursor and the dragged limits of one frame.
+    type RadarFrame = (egui::CursorIcon, Option<(f64, f64, f64, f64)>);
+
+    /// A 200x200 radar over data `0..100` x `0..height` with the visible rect at
+    /// `0..side` square, run headless: each call is one frame.
+    fn headless_radar(height: f64, side: f64) -> impl FnMut(RadarInput) -> RadarFrame {
+        use crate::test_util::HeadlessRun;
+        let mut view = RadarView::default();
+        view.set_data_bounds(0.0, 100.0, 0.0, height);
+        view.set_viewport(DataRect::new(0.0, 0.0, side, side));
+        let ctx = egui::Context::default();
+        let mut run = move |events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut dragged = None;
+            let cursor = ctx
+                .run_headless(raw, |ui| {
+                    dragged = view.ui(ui, vec2(200.0, 200.0)).dragged_limits;
+                })
+                .platform_output
+                .cursor_icon;
+            (cursor, dragged, view.mapping(view.rect()))
+        };
+        let mut mapping = run(Vec::new()).2;
+        move |input| {
+            let events = input.map_or_else(Vec::new, |((x, y), button)| {
+                let pos = mapping.data_to_widget(x, y);
+                let mut events = vec![egui::Event::PointerMoved(pos)];
+                events.extend(button.map(|(button, pressed)| egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: Default::default(),
+                }));
+                events
+            });
+            let (cursor, dragged, next) = run(events);
+            mapping = next;
+            (cursor, dragged)
+        }
+    }
+
+    /// A movable `QGraphicsItem` moves with the left button only.
+    #[test]
+    fn only_the_primary_button_drags_the_visible_rect() {
+        use egui::PointerButton::{Middle, Primary, Secondary};
+        for (button, moves) in [(Primary, true), (Secondary, false), (Middle, false)] {
+            let mut frame = headless_radar(100.0, 50.0);
+            frame(Some(((10.0, 10.0), None)));
+            frame(Some(((10.0, 10.0), Some((button, true)))));
+            let dragged = frame(Some(((40.0, 10.0), None))).1;
+            assert_eq!(dragged.is_some(), moves, "{button:?}");
+        }
+    }
+
+    /// The shape of silx's rect item includes its 2-wide pen, one data unit
+    /// around the rect.
+    #[test]
+    fn the_visible_rect_is_grabbed_by_its_pen_too() {
+        let mut frame = headless_radar(100.0, 50.0);
+        frame(Some(((50.8, 25.0), None)));
+        assert_eq!(frame(None).0, egui::CursorIcon::Grab);
+        frame(Some(((52.0, 25.0), None)));
+        assert_eq!(frame(None).0, egui::CursorIcon::Default);
+    }
+
+    /// Qt sends no hover leave to the item holding the mouse, so the open
+    /// hand stays when the clamped rect falls behind the pointer.
+    #[test]
+    fn the_open_hand_stays_while_the_rect_is_held() {
+        let primary = egui::PointerButton::Primary;
+        let mut frame = headless_radar(40.0, 20.0);
+        frame(Some(((10.0, 10.0), None)));
+        frame(Some(((10.0, 10.0), Some((primary, true)))));
+        frame(Some(((10.0, 60.0), None)));
+        assert_eq!(frame(None).0, egui::CursorIcon::Grab);
+        frame(Some(((10.0, 60.0), Some((primary, false)))));
+        assert_eq!(frame(None).0, egui::CursorIcon::Default);
+    }
+
     /// silx `_TOOLTIP`.
     #[test]
     fn hovering_the_radar_explains_its_contours() {
@@ -1261,11 +1374,11 @@ mod tests {
         h.get_by_label("Radar View:\nBlue contour: Visible area\nGray area: The image");
     }
 
-    /// A visible active-item rect is a scene item, so `itemsBoundingRect`
-    /// (what `fitInView` fits) grows to cover it; hiding it (`None`, as
-    /// `__updateItem` does) restores the fit.
+    /// An active-item rect is a scene item, shown or not: `itemsBoundingRect`
+    /// (what `fitInView` fits) covers it, and `__updateItem` hides it without
+    /// moving it.
     #[test]
-    fn visible_active_item_rect_enters_the_fitted_bounds() {
+    fn active_item_rects_stay_in_the_fitted_bounds_when_hidden() {
         let extent = DataRect::new(0.0, 0.0, 10.0, 10.0);
         let mut view = RadarView::new(extent);
         assert!((view.mapping(outer_rect()).scale - 200.0 / 12.0).abs() < EPS);
@@ -1277,6 +1390,15 @@ mod tests {
         assert!((view.mapping(outer_rect()).scale - 200.0 / 22.0).abs() < EPS);
 
         view.set_active_item_bounds(RadarActiveItem::Curve, None);
-        assert!((view.mapping(outer_rect()).scale - 200.0 / 12.0).abs() < EPS);
+        assert_eq!(view.active_item_bounds(RadarActiveItem::Curve), None);
+        assert!((view.mapping(outer_rect()).scale - 200.0 / 22.0).abs() < EPS);
+    }
+
+    /// silx creates the three rects at `(0, 0, 1, 1)`, so data away from the
+    /// origin is fitted together with it.
+    #[test]
+    fn never_shown_active_item_rects_hold_the_origin_in_the_fit() {
+        let view = RadarView::new(DataRect::new(100.0, 100.0, 10.0, 10.0));
+        assert!((view.mapping(outer_rect()).scale - 200.0 / 112.0).abs() < EPS);
     }
 }

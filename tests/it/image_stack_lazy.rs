@@ -436,7 +436,7 @@ fn the_url_table_fills_the_height_of_its_dock() {
         .shapes
         .iter()
         .filter_map(|c| match &c.shape {
-            egui::Shape::Text(t) if t.galley.text().starts_with("url::") && t.pos.x > 200.0 => {
+            egui::Shape::Text(t) if t.galley.text().starts_with("url::") && t.pos.x > 110.0 => {
                 c.clip_rect.contains(t.pos).then_some(t.pos.y)
             }
             _ => None,
@@ -623,6 +623,26 @@ fn the_toggle_button_hides_and_shows_the_url_table() {
     harness.run_steps(3);
     assert!(harness.query_by_label("u0").is_none());
     assert_eq!(table_toggle(&harness).0, hidden);
+}
+
+/// silx's docks each carry a title bar without buttons (ImageStack.py:185,192).
+/// The bottom dock spans the window, under the right one, and the plot's
+/// toolbar belongs to the central widget between them.
+#[test]
+fn the_docks_have_title_bars_and_frame_the_plot() {
+    let (_app, harness) = thirty_urls(false);
+    let (toggle, _) = table_toggle(&harness);
+    // The harness insets by 8; the table's 9 px margin sits under a title bar
+    // 16 to 22 px high.
+    assert!(
+        (8.0 + 16.0 + 9.0..=8.0 + 22.0 + 9.0).contains(&toggle.min.y),
+        "{toggle:?}"
+    );
+    let table_left = harness.get_by_label("u0").rect().min.x;
+    let last = harness.get_by_label("last").rect();
+    assert!(last.min.x > table_left, "{last:?} {table_left}");
+    assert!(harness.query_by_label("Close").is_none());
+    assert!(harness.query_by_label("Float").is_none());
 }
 
 /// silx `ImageStack` docks the URL table on the right and the slider at the
