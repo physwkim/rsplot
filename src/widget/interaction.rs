@@ -424,6 +424,15 @@ pub enum DrawMode {
     Point,
 }
 
+impl DrawMode {
+    /// Whether silx's handler acts on the raw press, move and release
+    /// (`Select2Points`, `Select1Point`, `SelectPolygon`). The others see only
+    /// what `ClickOrDrag` reports (polylines, point).
+    pub(crate) fn acts_on_press(self) -> bool {
+        !matches!(self, Self::FreeHand | Self::Point)
+    }
+}
+
 /// A pointer sample fed to [`DrawState`]: the data-space position plus the
 /// pixel-space position, in the view of the event. The produced shape stores the
 /// data position; the polygon's pixel thresholds (silx `SelectPolygon`) compare
@@ -435,6 +444,8 @@ pub struct DrawInput {
     /// Pixel-space `(x, y)` of the cursor.
     pub pixel: (f32, f32),
     view: Transform,
+    /// Device pixels per pixel of the screen the event came from.
+    pixel_ratio: f32,
 }
 
 impl DrawInput {
@@ -445,7 +456,16 @@ impl DrawInput {
             data: transform.pixel_to_data(pixel),
             pixel: (pixel.x, pixel.y),
             view: *transform,
+            pixel_ratio: 1.0,
         }
+    }
+
+    /// The same sample on a screen of `ratio` device pixels per pixel (silx
+    /// `devicePixelRatio`, 1 unless set), which widens the polygon's vertex
+    /// spacing.
+    pub fn with_pixel_ratio(mut self, ratio: f32) -> Self {
+        self.pixel_ratio = ratio;
+        self
     }
 
     /// Where this event's view shows the data point `data`.
@@ -521,9 +541,10 @@ pub enum DrawEvent {
 /// first-point marker with `insideMarker`, i.e. `BackendOpenGL._PICK_OFFSET`.
 pub const DRAW_CLOSE_THRESHOLD_PX: f32 = 3.0;
 
-/// A release closer than this on both axes to the previous vertex replaces it
-/// instead of appending: silx `SelectPolygon.DRAG_THRESHOLD_DIST`
-/// (`PlotInteraction.py:488`, appended when `dx >= threshold or dy >= threshold`).
+/// A release closer than this (times the pixel ratio) on both axes to the
+/// previous vertex replaces it instead of appending: silx
+/// `SelectPolygon.getDragThreshold` (appended when `dx >= threshold or
+/// dy >= threshold`).
 const DRAW_VERTEX_APPEND_THRESHOLD_PX: f32 = 4.0;
 
 /// Number of preview vertices silx samples for the ellipse/circle rubber band
@@ -985,10 +1006,10 @@ impl DrawState {
         let prev = points
             .get(points.len().wrapping_sub(2))
             .map(|&p| input.pixel_of(p));
+        let threshold = DRAW_VERTEX_APPEND_THRESHOLD_PX * input.pixel_ratio;
         let near_prev = prev
             .map(|pp| {
-                (pp.0 - input.pixel.0).abs() < DRAW_VERTEX_APPEND_THRESHOLD_PX
-                    && (pp.1 - input.pixel.1).abs() < DRAW_VERTEX_APPEND_THRESHOLD_PX
+                (pp.0 - input.pixel.0).abs() < threshold && (pp.1 - input.pixel.1).abs() < threshold
             })
             .unwrap_or(false);
         if let Some(last) = points.last_mut() {
@@ -1949,13 +1970,14 @@ pub enum MouseButton {
 }
 
 impl MouseButton {
-    /// Map an egui [`egui::PointerButton`] to the silx button identity. egui's
-    /// extra buttons collapse to the nearest silx button (silx has only three).
-    pub fn from_egui(button: egui::PointerButton) -> Self {
+    /// Map an egui [`egui::PointerButton`] to the silx button identity, `None`
+    /// for the buttons silx ignores (`BackendOpenGL._MOUSE_BTNS`).
+    pub fn from_egui(button: egui::PointerButton) -> Option<Self> {
         match button {
-            egui::PointerButton::Primary => MouseButton::Left,
-            egui::PointerButton::Middle => MouseButton::Middle,
-            _ => MouseButton::Right,
+            egui::PointerButton::Primary => Some(MouseButton::Left),
+            egui::PointerButton::Secondary => Some(MouseButton::Right),
+            egui::PointerButton::Middle => Some(MouseButton::Middle),
+            egui::PointerButton::Extra1 | egui::PointerButton::Extra2 => None,
         }
     }
 }
@@ -2807,7 +2829,12 @@ mod tests {
         let area = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0));
         let mut view = Transform::new(0.0, 100.0, 0.0, 100.0, area);
         view.y.inverted = true;
-        DrawInput { data, pixel, view }
+        DrawInput {
+            data,
+            pixel,
+            view,
+            pixel_ratio: 1.0,
+        }
     }
 
     #[test]
@@ -3514,23 +3541,15 @@ mod tests {
 
     #[test]
     fn mouse_button_maps_from_egui() {
-        assert_eq!(
-            MouseButton::from_egui(egui::PointerButton::Primary),
-            MouseButton::Left
-        );
-        assert_eq!(
-            MouseButton::from_egui(egui::PointerButton::Middle),
-            MouseButton::Middle
-        );
-        assert_eq!(
-            MouseButton::from_egui(egui::PointerButton::Secondary),
-            MouseButton::Right
-        );
-        // egui's extra buttons collapse to Right (silx has only three buttons).
-        assert_eq!(
-            MouseButton::from_egui(egui::PointerButton::Extra1),
-            MouseButton::Right
-        );
+        for (egui, silx) in [
+            (egui::PointerButton::Primary, Some(MouseButton::Left)),
+            (egui::PointerButton::Middle, Some(MouseButton::Middle)),
+            (egui::PointerButton::Secondary, Some(MouseButton::Right)),
+            (egui::PointerButton::Extra1, None),
+            (egui::PointerButton::Extra2, None),
+        ] {
+            assert_eq!(MouseButton::from_egui(egui), silx);
+        }
     }
 
     #[test]
