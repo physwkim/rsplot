@@ -35,6 +35,9 @@ pub enum SyncAxis {
     X,
     /// The left Y axis.
     Y,
+    /// The right Y axis: its own limits, the left axis' scale and direction
+    /// (silx `YRightAxis`). Linked only as a [`SyncAxes::with_axes`] member.
+    Y2,
 }
 
 /// A member of a [`SyncAxes`] group: the axis `axis` of the plot at index
@@ -490,7 +493,7 @@ impl<'a> SyncPlot<'a> {
     fn pixel_range(&self, axis: SyncAxis) -> f64 {
         self.pixel_size.map_or(0.0, |(w, h)| match axis {
             SyncAxis::X => w as f64,
-            SyncAxis::Y => h as f64,
+            SyncAxis::Y | SyncAxis::Y2 => h as f64,
         })
     }
 
@@ -508,6 +511,7 @@ impl<'a> SyncPlot<'a> {
         match axis {
             SyncAxis::X => (l.0, l.1),
             SyncAxis::Y => (l.2, l.3),
+            SyncAxis::Y2 => self.plot.y2,
         }
     }
 
@@ -518,39 +522,40 @@ impl<'a> SyncPlot<'a> {
         if self.limits(axis) == (a, b) {
             return;
         }
-        let l = self.plot.limits;
-        let (limits, keep) = match axis {
-            SyncAxis::X => ((a, b, l.2, l.3), KeepDim::X),
-            SyncAxis::Y => ((l.0, l.1, a, b), KeepDim::Y),
+        let (l, y2) = (self.plot.limits, self.plot.y2);
+        let (limits, y2, keep) = match axis {
+            SyncAxis::X => ((a, b, l.2, l.3), y2, KeepDim::X),
+            SyncAxis::Y => ((l.0, l.1, a, b), y2, KeepDim::Y),
+            SyncAxis::Y2 => (l, (a, b), KeepDim::Y),
         };
-        self.plot.set_axis_limits(limits, self.plot.y2, keep);
+        self.plot.set_axis_limits(limits, y2, keep);
     }
 
     fn set_scale(&mut self, axis: SyncAxis, scale: Scale) {
         match axis {
             SyncAxis::X => self.plot.set_x_scale(scale),
-            SyncAxis::Y => self.plot.set_y_scale(scale),
+            SyncAxis::Y | SyncAxis::Y2 => self.plot.set_y_scale(scale),
         }
     }
 
     fn inverted(&self, axis: SyncAxis) -> bool {
         match axis {
             SyncAxis::X => self.plot.x_inverted,
-            SyncAxis::Y => self.plot.y_inverted,
+            SyncAxis::Y | SyncAxis::Y2 => self.plot.y_inverted,
         }
     }
 
     fn set_inverted(&mut self, axis: SyncAxis, inverted: bool) {
         match axis {
             SyncAxis::X => self.plot.x_inverted = inverted,
-            SyncAxis::Y => self.plot.y_inverted = inverted,
+            SyncAxis::Y | SyncAxis::Y2 => self.plot.y_inverted = inverted,
         }
     }
 
     fn scale(&self, axis: SyncAxis) -> Scale {
         match axis {
             SyncAxis::X => self.plot.x_scale,
-            SyncAxis::Y => self.plot.y_scale,
+            SyncAxis::Y | SyncAxis::Y2 => self.plot.y_scale,
         }
     }
 }
@@ -1231,6 +1236,41 @@ mod tests {
         ])
         .unwrap();
         assert_eq!((a.limits.0, a.limits.1), (3.0, 4.0));
+    }
+
+    // silx syncs `getYAxis("right")` like any axis; its limits are its own
+    // (items/axis.py `YRightAxis._internalSetLimits`).
+    #[test]
+    fn right_axes_sync_their_own_limits() {
+        let y2 = |plot| AxisRef::new(plot, SyncAxis::Y2);
+        let mut sync = SyncAxes::new().with_axes([y2(0), y2(1)]);
+        let mut a = plot_with_limits(0.0, 5.0, 0.0, 1.0);
+        let mut b = plot_with_limits(1.0, 2.0, 3.0, 4.0);
+        a.y2 = (10.0, 20.0);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
+        assert_eq!((b.y2, b.limits), ((10.0, 20.0), (1.0, 2.0, 3.0, 4.0)));
+        b.y2 = (30.0, 40.0);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
+        assert_eq!((a.y2, a.limits), ((30.0, 40.0), (0.0, 5.0, 0.0, 1.0)));
+    }
+
+    // silx `YRightAxis.setScale` / `setInverted` act on the left axis.
+    #[test]
+    fn a_right_axis_shares_scale_and_direction_with_the_left_one() {
+        let mut sync = SyncAxes::new()
+            .with_axes([AxisRef::new(0, SyncAxis::Y), AxisRef::new(1, SyncAxis::Y2)]);
+        let mut a = plot_with_limits(0.0, 5.0, 1.0, 10.0);
+        let mut b = plot_with_limits(0.0, 5.0, 2.0, 3.0);
+        b.y2 = (4.0, 8.0);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
+        assert_eq!((b.y2, (b.limits.2, b.limits.3)), ((1.0, 10.0), (2.0, 3.0)));
+        a.y_scale = Scale::Log10;
+        a.y_inverted = true;
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
+        assert_eq!((b.y_scale, b.y_inverted), (Scale::Log10, true));
+        b.y2 = (5.0, 50.0);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
+        assert_eq!((a.limits.2, a.limits.3), (5.0, 50.0));
     }
 
     // silx `SyncAxes(axes)`: any mix of axes, here one plot's X with
