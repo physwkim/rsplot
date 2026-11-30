@@ -361,6 +361,20 @@ pub enum RadarActiveItem {
     Curve,
 }
 
+/// One active-item rect item. Hiding it leaves it where it was, still part of
+/// the scene's bounds.
+#[derive(Clone, Copy, Debug)]
+struct ActiveRect {
+    rect: DataRect,
+    visible: bool,
+}
+
+impl ActiveRect {
+    fn shown(&self) -> Option<DataRect> {
+        self.visible.then_some(self.rect)
+    }
+}
+
 /// A miniature overview of a 2D plot: the full data extent with a draggable
 /// inner rectangle marking the current viewport.
 ///
@@ -381,8 +395,8 @@ pub struct RadarView {
     y_inverted: bool,
     /// Outline colour of the active-item rects (silx `_ACTIVEDATA_PEN`).
     active_item_color: Color32,
-    /// Bounds of the active image / scatter / curve; `None` is hidden.
-    active_bounds: [Option<DataRect>; 3],
+    /// The rects of the active image / scatter / curve.
+    active_rects: [ActiveRect; 3],
     /// silx `QGraphicsScene.sceneRect()`, left unset: the union of every
     /// `itemsBoundingRect` the scene has had, so it only grows. The view
     /// centres this rect, not the current items.
@@ -402,7 +416,10 @@ impl Default for RadarView {
             viewport: DataRect::new(0.0, 0.0, 1.0, 1.0),
             y_inverted: true,
             active_item_color: Color32::BLACK,
-            active_bounds: [None; 3],
+            active_rects: [ActiveRect {
+                rect: DataRect::new(0.0, 0.0, 1.0, 1.0),
+                visible: false,
+            }; 3],
             // Inside the first items' bounds, which it then grows to.
             scene_rect: DataRect::new(0.0, 0.0, 1.0, 1.0),
             grab: None,
@@ -450,7 +467,7 @@ impl RadarView {
     /// The outline rect currently shown for the active `item`, or `None`
     /// when hidden.
     pub fn active_item_bounds(&self, item: RadarActiveItem) -> Option<DataRect> {
-        self.active_bounds[item as usize]
+        self.active_rects[item as usize].shown()
     }
 
     /// Follow `plot` the way silx `setPlotWidget` does (RadarView.py:276-330):
@@ -483,7 +500,9 @@ impl RadarView {
     /// Show the outline of the active `item` at `bounds` in data coordinates,
     /// or hide it with `None` (silx `__updateItem`).
     pub fn set_active_item_bounds(&mut self, item: RadarActiveItem, bounds: Option<DataRect>) {
-        self.active_bounds[item as usize] = bounds;
+        let rect = &mut self.active_rects[item as usize];
+        rect.visible = bounds.is_some();
+        rect.rect = bounds.unwrap_or(rect.rect);
         self.grow_scene_rect();
     }
 
@@ -530,12 +549,13 @@ impl RadarView {
     /// silx `itemsBoundingRect`: `QGraphicsRectItem.boundingRect` adds half the
     /// pen width in scene (data) units, whether or not the pen is cosmetic: 1
     /// for the 2 px visible and active pens, 0.5 for the default 1 px data pen.
+    /// Hidden items count.
     fn items_bounding_rect(&self) -> DataRect {
-        self.active_bounds.iter().flatten().fold(
+        self.active_rects.iter().fold(
             self.data_extent
                 .inflate(DATA_PEN_HALF_WIDTH)
                 .union(&self.viewport.inflate(WIDE_PEN_HALF_WIDTH)),
-            |u, r| u.union(&r.inflate(WIDE_PEN_HALF_WIDTH)),
+            |u, a| u.union(&a.rect.inflate(WIDE_PEN_HALF_WIDTH)),
         )
     }
 
@@ -659,9 +679,9 @@ impl RadarView {
             egui::StrokeKind::Middle,
         );
 
-        for rect in self.active_bounds.iter().flatten() {
+        for rect in self.active_rects.iter().filter_map(ActiveRect::shown) {
             painter.rect_stroke(
-                snapped(rect),
+                snapped(&rect),
                 0.0,
                 Stroke::new(2.0_f32, self.active_item_color),
                 egui::StrokeKind::Middle,
@@ -1352,11 +1372,11 @@ mod tests {
         h.get_by_label("Radar View:\nBlue contour: Visible area\nGray area: The image");
     }
 
-    /// A visible active-item rect is a scene item, so `itemsBoundingRect`
-    /// (what `fitInView` fits) grows to cover it; hiding it (`None`, as
-    /// `__updateItem` does) restores the fit.
+    /// An active-item rect is a scene item, shown or not: `itemsBoundingRect`
+    /// (what `fitInView` fits) covers it, and `__updateItem` hides it without
+    /// moving it.
     #[test]
-    fn visible_active_item_rect_enters_the_fitted_bounds() {
+    fn active_item_rects_stay_in_the_fitted_bounds_when_hidden() {
         let extent = DataRect::new(0.0, 0.0, 10.0, 10.0);
         let mut view = RadarView::new(extent);
         assert!((view.mapping(outer_rect()).scale - 200.0 / 12.0).abs() < EPS);
@@ -1368,6 +1388,15 @@ mod tests {
         assert!((view.mapping(outer_rect()).scale - 200.0 / 22.0).abs() < EPS);
 
         view.set_active_item_bounds(RadarActiveItem::Curve, None);
-        assert!((view.mapping(outer_rect()).scale - 200.0 / 12.0).abs() < EPS);
+        assert_eq!(view.active_item_bounds(RadarActiveItem::Curve), None);
+        assert!((view.mapping(outer_rect()).scale - 200.0 / 22.0).abs() < EPS);
+    }
+
+    /// silx creates the three rects at `(0, 0, 1, 1)`, so data away from the
+    /// origin is fitted together with it.
+    #[test]
+    fn never_shown_active_item_rects_hold_the_origin_in_the_fit() {
+        let view = RadarView::new(DataRect::new(100.0, 100.0, 10.0, 10.0));
+        assert!((view.mapping(outer_rect()).scale - 200.0 / 112.0).abs() < EPS);
     }
 }
