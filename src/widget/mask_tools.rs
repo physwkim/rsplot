@@ -594,6 +594,7 @@ impl MaskPanel<'_> {
             egui::Frame::NONE
                 .inner_margin(PANEL_MARGIN)
                 .show(ui, |ui| {
+                    crate::widget::palette::qwidget_defaults(ui);
                     ui.spacing_mut().item_spacing.y = QT_LAYOUT_SPACING;
                     add(&mut MaskPanel(ui))
                 })
@@ -2786,6 +2787,7 @@ impl MaskToolsWidget {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
+                crate::widget::palette::qwidget_defaults(ui);
                 ui.label(match picker.mode {
                     H5PickerMode::Load => "Select a dataset",
                     H5PickerMode::Save => "Select a dataset or type a new dataset name",

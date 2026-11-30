@@ -285,6 +285,7 @@ impl LegendSelector {
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
+                crate::widget::palette::qwidget_defaults(ui);
                 ui.text_edit_singleline(&mut state.text);
                 if let Some(e) = &state.error {
                     ui.colored_label(Color32::RED, e);

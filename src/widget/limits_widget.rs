@@ -117,6 +117,7 @@ impl LimitsWidget {
             size,
             pos,
             |ui| {
+                crate::widget::palette::qwidget_defaults(ui);
                 crate::widget::form::group(ui, |ui| {
                     ui.heading("X Axis");
                     ui.horizontal(|ui| {

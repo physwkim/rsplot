@@ -188,6 +188,14 @@ impl ScalarFieldProperties {
 
     /// Draw the panel, mutating `view` when any property changes. Returns `true` if a change was applied this frame.
     pub fn ui(&mut self, ui: &mut egui::Ui, view: &mut ScalarFieldView) -> bool {
+        ui.scope(|ui| {
+            crate::widget::palette::qwidget_defaults(ui);
+            self.panel(ui, view)
+        })
+        .inner
+    }
+
+    fn panel(&mut self, ui: &mut egui::Ui, view: &mut ScalarFieldView) -> bool {
         let mut changed = false;
 
         ui.label("Data");
@@ -528,6 +536,7 @@ impl ScalarFieldProperties {
                 .collapsible(false)
                 .resizable(false)
                 .show(ui.ctx(), |ui| {
+                    crate::widget::palette::qwidget_defaults(ui);
                     ui.label("Select an iso-surface to remove it");
                     if ui.button("OK").clicked() {
                         self.select_notice = false;
@@ -558,6 +567,7 @@ impl ScalarFieldProperties {
                 .collapsible(false)
                 .resizable(false)
                 .show(ui.ctx(), |ui| {
+                    crate::widget::palette::qwidget_defaults(ui);
                     ui.label("Remove the selected iso-surface?");
                     ui.horizontal(|ui| {
                         if ui.button("OK").clicked() {

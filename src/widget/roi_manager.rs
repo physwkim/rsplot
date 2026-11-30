@@ -195,6 +195,7 @@ impl RoiManagerWidget {
             egui::Frame::NONE
                 .inner_margin(LAYOUT_MARGIN)
                 .show(ui, |ui| {
+                    crate::widget::palette::qwidget_defaults(ui);
                     let spacing = ui.spacing().item_spacing;
                     ui.spacing_mut().item_spacing.y = LAYOUT_SPACING;
                     self.creation_toolbar(ui, plot, spacing);
@@ -777,6 +778,7 @@ impl RegionOfInterestTableWidget {
             );
             let viewport = frame.shrink(FRAME_WIDTH);
             let mut viewport_ui = ui.new_child(egui::UiBuilder::new().max_rect(viewport));
+            crate::widget::palette::qwidget_defaults(&mut viewport_ui);
             egui::ScrollArea::vertical()
                 .max_height(viewport.height())
                 .auto_shrink([false, false])
@@ -969,6 +971,7 @@ impl RoiModeSelector {
         let mut picked = None;
         qt_font_metrics::whole_ppem(ui, |ui| {
             ui.horizontal(|ui| {
+                crate::widget::palette::qwidget_defaults(ui);
                 ui.label("Mode:");
                 icons::fusion_combo(
                     ui,

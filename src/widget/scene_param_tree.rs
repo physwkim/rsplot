@@ -61,6 +61,7 @@ pub(crate) fn colour_dialog_button(
     let mut changed = false;
     let mut outcome = None;
     egui::Modal::new(open_id).show(ui.ctx(), |ui| {
+        crate::widget::palette::qwidget_defaults(ui);
         ui.heading(name);
         changed = egui::color_picker::color_picker_color32(ui, color, alpha);
         ui.horizontal(|ui| {
@@ -85,12 +86,22 @@ pub(crate) fn colour_dialog_button(
 /// Show every node of `tree` from its root (silx `ParamTreeView` over
 /// `SceneModel`'s scene group). Clicking a label makes the node current.
 pub fn scene_param_tree(ui: &mut Ui, tree: &mut SceneTree) {
-    let root = tree.root();
-    node_ui(ui, tree, root);
+    ui.scope(|ui| {
+        crate::widget::palette::qwidget_defaults(ui);
+        let root = tree.root();
+        node_ui(ui, tree, root);
+    });
 }
 
 /// silx `SceneModel` `Settings`: the scene widget's style rows.
 pub fn scene_settings(ui: &mut Ui, widget: &mut SceneWidget) {
+    ui.scope(|ui| {
+        crate::widget::palette::qwidget_defaults(ui);
+        settings_rows(ui, widget);
+    });
+}
+
+fn settings_rows(ui: &mut Ui, widget: &mut SceneWidget) {
     let rs = widget.render_state().clone();
     let colour_row = |ui: &mut Ui, name: &str, mut c: Color32| -> Option<Color32> {
         ui.horizontal(|ui| {
@@ -212,6 +223,18 @@ const MARKER_NAMES: [(PointMarker, &str); 10] = [
 /// Set colormap, marker, marker size and line width for all items of `group`
 /// (silx `GroupPropertiesWidget`); each "Set" button applies one property.
 pub fn scene_group_properties(
+    ui: &mut Ui,
+    tree: &mut SceneTree,
+    group: ItemId,
+    state: &mut GroupPropertiesState,
+) {
+    ui.scope(|ui| {
+        crate::widget::palette::qwidget_defaults(ui);
+        group_property_rows(ui, tree, group, state);
+    });
+}
+
+fn group_property_rows(
     ui: &mut Ui,
     tree: &mut SceneTree,
     group: ItemId,

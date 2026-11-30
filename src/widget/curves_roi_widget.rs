@@ -425,6 +425,14 @@ impl CurvesRoiWidget {
     /// shared `python_repr_float` formatting (CPython `repr(float)`).
     /// Returns the button clicked, if any.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<CurvesRoiAction> {
+        ui.scope(|ui| {
+            crate::widget::palette::qwidget_defaults(ui);
+            self.table(ui)
+        })
+        .inner
+    }
+
+    fn table(&mut self, ui: &mut egui::Ui) -> Option<CurvesRoiAction> {
         ui.vertical_centered(|ui| ui.label(egui::RichText::new("ROIs").strong()));
         ui.checkbox(&mut self.show_all_markers, "show all ROI");
         let mut clicked_header = None;
@@ -704,6 +712,31 @@ mod tests {
         h.run();
         assert!(h.state().editing.is_none(), "the editor closed");
         assert!(h.state_mut().drain_edits().is_empty());
+    }
+
+    /// The widget's labels are `QLabel`s, which select no text, and the host's
+    /// label after it keeps the host's selection.
+    #[test]
+    fn the_labels_are_unselectable_and_the_host_keeps_its_own() {
+        use egui_kittest::kittest::Queryable;
+        let mut w = CurvesRoiWidget::new();
+        w.set_rows(vec![row(1, "a", 1.0, 2.0, 0.0)]);
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, w: &mut CurvesRoiWidget| {
+                let _ = w.ui(ui);
+                ui.label("host");
+            },
+            w,
+        );
+        h.run();
+        let mut cursor_over = |label: &str| {
+            let at = h.get_by_label(label).rect().center();
+            h.hover_at(at);
+            h.run();
+            h.output().platform_output.cursor_icon
+        };
+        assert_eq!(cursor_over("ROIs"), egui::CursorIcon::Default);
+        assert_eq!(cursor_over("host"), egui::CursorIcon::Text);
     }
 
     #[test]
