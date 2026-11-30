@@ -115,9 +115,10 @@ fn a_narrow_toolbar_keeps_one_row_and_moves_the_rest_behind_the_extension_button
         .iter()
         .fold((f32::MAX, f32::MIN), |a, y| (a.0.min(*y), a.1.max(*y)));
     assert!(max - min < 4.0, "toolbar spans several rows: {ys:?}");
-    let ext = h.get_by_label("»").rect();
+    // Every toolbar that does not fit has its own extension button.
+    let ext = h.query_all_by_label("»").next().expect("a button").rect();
     let mut h = h;
-    h.get_by_label("»").click();
+    h.query_all_by_label("»").next().unwrap().click();
     for _ in 0..4 {
         h.step();
     }
