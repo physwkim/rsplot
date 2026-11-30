@@ -111,7 +111,7 @@ fn show_window(
     signals
 }
 
-/// The application modal dialog, from the pass showing it to the next.
+/// An application modal dialog, from the pass showing it to the next.
 #[derive(Clone, Copy)]
 struct AppModal {
     viewport: egui::ViewportId,
@@ -121,12 +121,27 @@ struct AppModal {
     pass: u64,
 }
 
-fn app_modal(ctx: &egui::Context) -> Option<AppModal> {
-    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
-    let modal: Option<AppModal> = ctx.data(|d| d.get_temp(egui::Id::NULL));
-    modal.filter(|m| pass <= m.pass + 1)
+/// Qt's application modal stack: the open dialogs, the one opened last at the
+/// end.
+#[derive(Clone, Default)]
+struct ModalStack(Vec<AppModal>);
+
+impl ModalStack {
+    fn read(ctx: &egui::Context) -> Self {
+        let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+        let mut stack: Self = ctx.data(|d| d.get_temp(egui::Id::NULL)).unwrap_or_default();
+        stack.0.retain(|m| pass <= m.pass + 1);
+        stack
+    }
 }
 
+/// The modal dialog on top: the one that takes input.
+fn app_modal(ctx: &egui::Context) -> Option<AppModal> {
+    ModalStack::read(ctx).0.pop()
+}
+
+/// Show a dialog as modal in this pass: a new one goes on top of the stack, an
+/// open one keeps its place.
 fn mark_app_modal(ctx: &egui::Context, layer: Option<egui::LayerId>) {
     ctx.add_plugin(ModalGate);
     let modal = AppModal {
@@ -134,12 +149,18 @@ fn mark_app_modal(ctx: &egui::Context, layer: Option<egui::LayerId>) {
         layer,
         pass: ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT),
     };
-    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL, modal));
+    let mut stack = ModalStack::read(ctx);
+    let same = |m: &&mut AppModal| (m.viewport, m.layer) == (modal.viewport, modal.layer);
+    match stack.0.iter_mut().find(same) {
+        Some(open) => *open = modal,
+        None => stack.0.push(modal),
+    }
+    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL, stack));
 }
 
 /// Qt's application modality between viewports: while a dialog is modal, no
-/// other viewport is handed user input, whoever shows it and however it reads
-/// its input.
+/// viewport but the top one's is handed user input, whoever shows it and however
+/// it reads its input.
 struct ModalGate;
 
 impl egui::Plugin for ModalGate {
@@ -208,8 +229,9 @@ fn dialog_here(ctx: &egui::Context) -> Option<egui::LayerId> {
 /// whatever reads input without a widget's response or focus has to ask about
 /// here.
 pub(crate) fn blocked_by_modal(ui: &egui::Ui) -> bool {
-    app_modal(ui.ctx())
-        .is_some_and(|m| m.viewport != ui.ctx().viewport_id() || m.layer != Some(ui.layer_id()))
+    app_modal(ui.ctx()).is_some_and(|m| {
+        m.viewport != ui.ctx().viewport_id() || m.layer.is_some_and(|l| l != ui.layer_id())
+    })
 }
 
 /// `QDialog::exec` for a dialog drawn as the [`egui::Window`] `window`: to be
@@ -225,7 +247,9 @@ fn block_under_modal(ctx: &egui::Context) {
     let Some(dialog) = dialog_here(ctx) else {
         return;
     };
-    let id = egui::Id::new(("rsplot_modal_shield", ctx.viewport_id()));
+    // A shield of the dialog's own: the one under the top dialog is above every
+    // other dialog and its shield.
+    let id = egui::Id::new(("rsplot_modal_shield", ctx.viewport_id(), dialog.id));
     let shield = egui::LayerId::new(egui::Order::Middle, id);
     // One area a pass, however many windows ask.
     let pass = ctx.cumulative_pass_nr();
@@ -419,7 +443,27 @@ pub(crate) fn placement_beside(
 #[cfg(test)]
 mod tests {
     use super::placement_beside;
+    use crate::widget::print_dialog::escape_rejects;
     use egui::{Rect, pos2, vec2};
+
+    fn escape(pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn press(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
 
     const MARGIN: f32 = 5.0;
     const SIZE: egui::Vec2 = vec2(200.0, 100.0);
@@ -435,13 +479,6 @@ mod tests {
     fn a_modal_window_keeps_raw_input_from_every_other_viewport() {
         let events = Other::default();
         let ctx = native_viewports(events.clone());
-        let escape = |pressed| egui::Event::Key {
-            key: egui::Key::Escape,
-            physical_key: None,
-            pressed,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        };
         let input = || vec![escape(true), egui::Event::Text("a".into()), escape(false)];
         let pass = |modal: bool| {
             *events.0.borrow_mut() = input();
@@ -490,7 +527,8 @@ mod tests {
         assert_eq!(pass(false), (all, all, false));
     }
 
-    /// Events for the next frame of the native viewport titled `Other`.
+    /// Events for the next frame of a native viewport; the one titled `Other` is
+    /// also asked to close.
     #[derive(Clone, Default)]
     struct Other(std::rc::Rc<std::cell::RefCell<Vec<egui::Event>>>);
 
@@ -510,7 +548,7 @@ mod tests {
             let input = egui::RawInput {
                 viewport_id: id,
                 viewports: std::iter::once((id, info)).collect(),
-                events: if is_other { other.0.take() } else { Vec::new() },
+                events: other.0.take(),
                 ..Default::default()
             };
             let mut run = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
@@ -548,16 +586,112 @@ mod tests {
         for modal in [true, false] {
             // The shield, and its end, take a pass each to show.
             let at = (0..3).map(|_| pass(modal, Vec::new()).2).last().unwrap();
-            let press = |pressed| egui::Event::PointerButton {
-                pos: at,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
             pass(modal, vec![egui::Event::PointerMoved(at)]);
-            pass(modal, vec![press(true)]);
-            let (clicked, close, _) = pass(modal, vec![press(false)]);
+            pass(modal, vec![press(at, true)]);
+            let (clicked, close, _) = pass(modal, vec![press(at, false)]);
             assert_eq!((clicked, close), (!modal, !modal), "modal {modal}");
+        }
+    }
+
+    /// What two open dialogs, each asking for Escape and holding a button, saw
+    /// in a pass.
+    #[derive(Clone, Copy, Default, PartialEq, Debug)]
+    struct Seen {
+        escape: [bool; 2],
+        clicked: [bool; 2],
+    }
+
+    /// Qt stacks application modal dialogs: the one opened last takes Escape and
+    /// the clicks, whichever is drawn first, and the one beneath takes neither
+    /// until it is on its own again.
+    #[test]
+    fn only_the_dialog_opened_last_takes_input() {
+        for upper_first in [false, true] {
+            let ctx = egui::Context::default();
+            let mut rects = [Rect::NOTHING; 2];
+            let mut pass = |open: [bool; 2], events: Vec<egui::Event>| {
+                let mut seen = Seen::default();
+                let raw = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                ctx.run_ui(raw, |ui| {
+                    let order = if upper_first { [1, 0] } else { [0, 1] };
+                    for k in order.into_iter().filter(|&k| open[k]) {
+                        let window = egui::Window::new(["Lower", "Upper"][k])
+                            .fixed_pos(pos2(20.0 + 200.0 * k as f32, 20.0))
+                            .show(ui.ctx(), |ui| {
+                                seen.escape[k] = escape_rejects(ui);
+                                let button = ui.button("press");
+                                rects[k] = button.rect;
+                                seen.clicked[k] = button.clicked();
+                            })
+                            .expect("an open window");
+                        super::exec_message_box(ui.ctx(), &window.response);
+                    }
+                })
+                .textures_delta
+                .clear();
+                (seen, rects.map(|r| r.center()))
+            };
+            let settle = |pass: &mut dyn FnMut([bool; 2], Vec<egui::Event>) -> _, open| {
+                (0..3).map(|_| pass(open, Vec::new())).last().unwrap()
+            };
+            settle(&mut pass, [true, false]);
+            let (_, at): (Seen, [egui::Pos2; 2]) = settle(&mut pass, [true, true]);
+            for (open, top) in [([true, true], 1), ([true, false], 0)] {
+                settle(&mut pass, open);
+                let expected = [top == 0, top == 1];
+                let (seen, _) = pass(open, vec![escape(true)]);
+                assert_eq!(seen.escape, expected, "upper first {upper_first}");
+                pass(open, vec![escape(false)]);
+                for k in (0..2).filter(|&k| open[k]) {
+                    pass(open, vec![egui::Event::PointerMoved(at[k])]);
+                    pass(open, vec![press(at[k], true)]);
+                    let (seen, _) = pass(open, vec![press(at[k], false)]);
+                    let mut clicked = [false; 2];
+                    clicked[k] = k == top;
+                    assert_eq!(seen.clicked, clicked, "{k}, upper first {upper_first}");
+                }
+            }
+        }
+    }
+
+    /// The same between two native windows: the modal one takes its own Escape,
+    /// and of two the one opened last does.
+    #[test]
+    fn only_the_native_dialog_opened_last_takes_escape() {
+        let events = Other::default();
+        let ctx = native_viewports(events.clone());
+        for (open, expected) in [
+            ([false, true], [false, true]),
+            ([true, false], [true, false]),
+            ([true, true], [false, true]),
+            ([true, false], [true, false]),
+        ] {
+            let pass = |key: bool| {
+                let mut seen = [false; 2];
+                ctx.run_ui(Default::default(), |ui| {
+                    for k in (0..2).filter(|&k| open[k]) {
+                        // Whichever window is asked for Escape is handed it.
+                        events
+                            .0
+                            .replace(key.then(|| escape(true)).into_iter().collect());
+                        let (id, title) = [("lower", "Lower"), ("upper", "Other")][k];
+                        let id = egui::Id::new(id);
+                        super::show_modal_detached(ui.ctx(), id, title, SIZE, None, |ui| {
+                            seen[k] = escape_rejects(ui);
+                        });
+                    }
+                })
+                .textures_delta
+                .clear();
+                seen
+            };
+            for _ in 0..3 {
+                pass(false);
+            }
+            assert_eq!(pass(true), expected, "{open:?}");
         }
     }
 
