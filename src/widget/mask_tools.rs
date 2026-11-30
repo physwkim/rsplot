@@ -2054,14 +2054,12 @@ impl MaskToolsWidget {
     /// shape draw modes: feed the draw state machine with this frame's pointer,
     /// and on `drawingFinished` convert the data-space shape to array cells and
     /// mask the current level ([`Self::fill_from_draw`]), then re-arm a fresh
-    /// machine for the next shape (silx's continuous draw). Returns this frame's
-    /// [`DrawEvent`] so the caller can paint the rubber-band preview. A no-op
-    /// returning `None` when the active tool is not a shape draw
-    /// ([`MaskTool::draw_mode`]).
-    pub(crate) fn handle_shape_draw(&mut self, plot_response: &PlotResponse) -> Vec<DrawEvent> {
+    /// machine for the next shape (silx's continuous draw). A no-op when the
+    /// active tool is not a shape draw ([`MaskTool::draw_mode`]).
+    pub(crate) fn handle_shape_draw(&mut self, plot_response: &PlotResponse) {
         let Some(mode) = self.active_tool.draw_mode() else {
             self.shape_draw = None;
-            return Vec::new();
+            return;
         };
         let arming = (mode, self.level, self.alpha, self.current_mask_color());
         let events = ShapeDraw::drive(&mut self.shape_draw, arming, plot_response);
@@ -2076,7 +2074,6 @@ impl MaskToolsWidget {
             let do_mask = Self::effective_do_mask(self.mask_state, ctrl);
             self.fill_from_draw(params, do_mask);
         }
-        events
     }
 
     /// Drive the active drawing tool from the plot pointer and paint its live
@@ -2104,8 +2101,8 @@ impl MaskToolsWidget {
                 self.paint_brush_preview(ui, plot_response);
             }
             MaskTool::Rectangle | MaskTool::Polygon | MaskTool::Ellipse => {
-                let events = self.handle_shape_draw(plot_response);
-                self.paint_shape_preview(ui, plot_response, events.last());
+                self.handle_shape_draw(plot_response);
+                self.paint_shape_preview(ui, plot_response);
             }
             MaskTool::None => {
                 // No tool: end any in-progress brush stroke (handle_interaction
@@ -2142,18 +2139,12 @@ impl MaskToolsWidget {
     /// Paint the in-progress shape-draw rubber band (rectangle / ellipse /
     /// polygon) in the current level's colour on a foreground layer clipped to
     /// the data area, as silx draws it in `getCurrentMaskColor()`
-    /// (_BaseMaskToolsWidget.py:1126-1147). `event` is this frame's draw event
-    /// from [`Self::handle_shape_draw`]. A no-op when no shape draw is in
+    /// (_BaseMaskToolsWidget.py:1126-1147). A no-op when no shape draw is in
     /// progress.
     ///
     /// The single owner of the shape-preview render, shared by the standalone
     /// [`Self::handle_draw`] and [`crate::widget::high_level::ImageView`].
-    pub(crate) fn paint_shape_preview(
-        &self,
-        ui: &egui::Ui,
-        plot_response: &PlotResponse,
-        event: Option<&DrawEvent>,
-    ) {
+    pub(crate) fn paint_shape_preview(&self, ui: &egui::Ui, plot_response: &PlotResponse) {
         let Some(draw) = self.shape_draw() else {
             return;
         };
@@ -2170,7 +2161,6 @@ impl MaskToolsWidget {
             plot_response.response.rect,
             &plot_response.transform,
             draw,
-            event,
             style,
         );
     }

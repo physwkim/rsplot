@@ -696,11 +696,11 @@ pub enum PlotEvent {
     /// [`Self::RoiCreated`] is emitted on the same frame (the ROI is built on top
     /// of the finished draw, mirroring silx's `RegionOfInterestManager`).
     DrawingFinished { mode: DrawMode, params: DrawParams },
-    /// A single ROI at `index` is about to be removed, emitted *before* the
-    /// removal so a listener can still read the ROI being dropped (silx
-    /// `RegionOfInterestManager.sigRoiAboutToBeRemoved`). After this the ROI is
-    /// gone and indices past it shift down by one.
-    RoiAboutToBeRemoved { index: usize },
+    /// The ROI at `index` was removed (silx
+    /// `RegionOfInterestManager.sigRoiAboutToBeRemoved`). Events are read after
+    /// the fact, so `roi` hands over the removed ROI itself; indices past
+    /// `index` have shifted down by one.
+    RoiAboutToBeRemoved { index: usize, roi: ManagedRoi },
     /// All ROIs were cleared in one operation via [`PlotWidget::clear_rois`]
     /// (re-read `rois()`). A single-ROI removal emits [`Self::RoiAboutToBeRemoved`]
     /// instead — `RoisCleared` means the whole collection was emptied.
@@ -947,6 +947,8 @@ pub(crate) enum ToolbarItem {
     AutoscaleY,
     LogX,
     LogY,
+    ScaleX,
+    ScaleY,
     Grid,
     CurveStyle,
     ShowAxis,
@@ -1021,6 +1023,18 @@ struct ToolChecks {
     profile_method: ProfileOptionToolButton,
 }
 
+/// `Plot1D`'s curve actions: those of `CurveToolBar` with the axis-scale
+/// buttons where `PlotWindow` has the log actions (`PlotWindow.py:962-963`).
+const PLOT1D_CURVE_ITEMS: [ToolbarItem; 7] = [
+    ToolbarItem::Reset,
+    ToolbarItem::AutoscaleX,
+    ToolbarItem::AutoscaleY,
+    ToolbarItem::ScaleX,
+    ToolbarItem::ScaleY,
+    ToolbarItem::Grid,
+    ToolbarItem::CurveStyle,
+];
+
 /// The profile modes of silx `ProfileToolBar` (`_createProfileActions`).
 const IMAGE_PROFILE_MODES: &[ProfileMode] = &[
     ProfileMode::Horizontal,
@@ -1063,17 +1077,6 @@ enum ToolbarKind {
 }
 
 impl ToolbarKind {
-    /// Icons of the Log X / Log Y toggles: silx's X/Y scale-button icons,
-    /// except in `PlotWindow`, whose own log actions use `plot-xlog`/`-ylog`.
-    fn log_icons(self) -> (ToolbarIcon, ToolbarIcon) {
-        match self {
-            Self::Window => (ToolbarIcon::LogX, ToolbarIcon::LogY),
-            Self::Curves | Self::Image | Self::Stack | Self::ImageView | Self::Compare => {
-                (ToolbarIcon::ScaleX, ToolbarIcon::ScaleY)
-            }
-        }
-    }
-
     /// Whether silx builds this window with `control=True` (`Plot1D`), which
     /// adds the right-aligned `PlotOptionButton`.
     fn has_options_button(self) -> bool {
@@ -1092,16 +1095,16 @@ impl ToolbarKind {
                 ZoomIn, ZoomOut, ZoomBack, Select, Cursor, ShowAxis, Colorbar,
             ],
             Self::Image => &[
-                ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY,
-                Grid, CurveStyle, Cursor,
+                ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, ScaleX, ScaleY, AutoscaleX,
+                AutoscaleY, Grid, CurveStyle, Cursor,
             ],
             Self::Stack | Self::ImageView => &[
-                ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY,
-                Grid, CurveStyle, Cursor, ShowAxis,
+                ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, ScaleX, ScaleY, AutoscaleX,
+                AutoscaleY, Grid, CurveStyle, Cursor, ShowAxis,
             ],
             Self::Compare => &[
-                ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY,
-                Grid, CurveStyle, Cursor, ShowAxis, Colorbar, Copy, Save, Print,
+                ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, ScaleX, ScaleY, AutoscaleX,
+                AutoscaleY, Grid, CurveStyle, Cursor, ShowAxis, Colorbar, Copy, Save, Print,
             ],
         }
     }
@@ -1156,18 +1159,6 @@ impl ToolbarIcon {
         )
     }
 
-    /// The icon of an X/Y scale button for the axis scale (silx
-    /// `XAxisScaleToolButton` / `YAxisScaleToolButton`), taken from
-    /// [`AxisScaleToolButton`]. `None` for any other variant.
-    fn scale_icon(self, scale: Scale) -> Option<&'static str> {
-        let button = match self {
-            Self::ScaleX => AxisScaleToolButton::x_axis(),
-            Self::ScaleY => AxisScaleToolButton::y_axis(),
-            _ => return None,
-        };
-        Some(button.icon_name(scale))
-    }
-
     /// Tooltip of the silx action this button stands for (`actions/control.py`,
     /// `mode.py`, `io.py`, `histogram.py`, `medfilt.py`); the text of the
     /// rsplot-only buttons where silx has none.
@@ -1207,7 +1198,7 @@ impl ToolbarIcon {
     }
 
     /// The silx icon the matching silx action uses; a scale button's is the
-    /// linear one until [`Self::scale_icon`] picks it.
+    /// linear one, [`AxisScaleToolButton`] swapping it with the scale.
     fn silx_icon(self) -> &'static str {
         match self {
             Self::Home => "zoom-original",
@@ -1401,6 +1392,26 @@ const TOOLBAR_AREA_HEIGHT: f32 = 39.0;
 /// Where the buttons start inside that area (frame rows 4..34 on silx).
 pub(crate) const TOOLBAR_BUTTON_TOP: f32 = 4.0;
 
+/// A `QLabel` whose text is bold (silx `<b>...</b>`), as wide as Qt measures it.
+fn qt_bold_label(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let font = crate::widget::plot_font::bold_font_id(ui.ctx(), body.size);
+    let width = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text);
+    let color = ui.visuals().text_color();
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        crate::widget::qt_font_metrics::text_font(ui.ctx(), &font),
+        color,
+    );
+    let height = crate::widget::qt_font_metrics::height(ui.ctx(), &body);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+    if ui.is_rect_visible(rect) {
+        ui.painter().galley(rect.min, galley, color);
+    }
+    response
+}
+
 /// A silx `FloatEdit`/`IntEdit`: a `QLineEdit` at its size hint. The text is
 /// kept while focused; `value` takes it whenever `parse` accepts it.
 fn qt_line_edit<T: PartialEq>(
@@ -1410,15 +1421,26 @@ fn qt_line_edit<T: PartialEq>(
     show: impl Fn(&T) -> String,
     parse: impl Fn(&str) -> Option<T>,
 ) -> egui::Response {
+    let spec = crate::widget::form::LineEditSpec::FLOAT_EDIT.at_size_hint(ui);
+    qt_line_edit_with(ui, salt, value, show, parse, spec)
+}
+
+/// [`qt_line_edit`] drawn as `spec` says.
+fn qt_line_edit_with<T: PartialEq>(
+    ui: &mut egui::Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    value: &mut T,
+    show: impl Fn(&T) -> String,
+    parse: impl Fn(&str) -> Option<T>,
+    spec: crate::widget::form::LineEditSpec,
+) -> egui::Response {
     let id = ui.make_persistent_id(salt);
     let editing = ui.memory(|m| m.has_focus(id));
     let mut text = ui
         .data_mut(|d| d.get_temp::<String>(id))
         .filter(|_| editing)
         .unwrap_or_else(|| show(value));
-    use crate::widget::form::{LineEditSpec, line_edit_with};
-    let spec = LineEditSpec::FLOAT_EDIT.at_size_hint(ui);
-    let mut response = line_edit_with(ui, id, &mut text, spec);
+    let mut response = crate::widget::form::line_edit_with(ui, id, &mut text, spec);
     if response.changed() {
         match parse(text.trim()) {
             Some(v) if v != *value => *value = v,
@@ -1716,29 +1738,15 @@ pub(crate) fn toolbar_row<R: Default + PartialEq>(
     }
 }
 
-/// silx `XAxisScaleToolButton` / `YAxisScaleToolButton`: the icon follows
-/// the axis scale and a click opens a menu of the three scales. Returns the
-/// scale picked this frame.
+/// silx `XAxisScaleToolButton` / `YAxisScaleToolButton` showing `current`.
+/// Returns the scale picked this frame.
 fn scale_toolbar_button(ui: &mut egui::Ui, icon: ToolbarIcon, current: Scale) -> Option<Scale> {
-    let helper = match icon {
+    let mut button = match icon {
         ToolbarIcon::ScaleY => AxisScaleToolButton::y_axis(),
         _ => AxisScaleToolButton::x_axis(),
     };
-    let name = icon.scale_icon(current)?;
-    let response = icons::popup_icon_button(ui, name, false, true, &helper.state_tooltip(current));
-    let mut picked = None;
-    egui::Popup::menu(&response).show(|ui| {
-        for scale in [Scale::Linear, Scale::Log10, Scale::Asinh] {
-            if ui
-                .selectable_label(scale == current, helper.action_label(scale))
-                .clicked()
-            {
-                picked = Some(scale);
-                ui.close();
-            }
-        }
-    });
-    picked.filter(|&scale| scale != current)
+    button.set_scale(current);
+    button.ui(ui)
 }
 
 fn toolbar_icon_button(
@@ -4107,7 +4115,7 @@ impl PlotWidget {
         self.select_item_from_plot_response(&response);
         self.emit_item_pointer_events(&response);
         self.apply_menu_zoom(ui, response.menu_zoom);
-        if let Some(removal) = response.roi_cancelled {
+        if let Some(removal) = response.roi_cancelled.clone() {
             self.report_roi_removal(removal);
         }
         if let Some(index) = response.roi_editing_started {
@@ -4131,8 +4139,8 @@ impl PlotWidget {
             // inside `sigRoiAdded`).
             let added = index + response.roi_displaced.len();
             self.events.push(PlotEvent::RoiAdded { index: added });
-            for &removal in &response.roi_displaced {
-                self.report_roi_removal(removal);
+            for removal in &response.roi_displaced {
+                self.report_roi_removal(removal.clone());
             }
             if self.backend.plot().rois[index].selectable {
                 self.set_current_roi(Some(index));
@@ -4202,6 +4210,12 @@ impl PlotWidget {
         if let Some(handle) = response.marker_drag_started {
             self.dragged_marker = Some(handle);
             self.events.push(PlotEvent::MarkerDragStarted { handle });
+            let press = response.marker_drag_origin;
+            self.events.push(PlotEvent::MarkerMoved {
+                handle,
+                cursor: press.map(|p| response.transform.pixel_to_data(p)),
+                pixel: press.map(|p| (p.x, p.y)),
+            });
         }
         // Persist an on-screen marker drag: apply_interaction live-mutated the
         // mirror `plot.markers` for this frame's render, but the mirror is
@@ -7774,6 +7788,23 @@ impl PlotWidget {
         stats.set_active_items(&legends);
     }
 
+    /// Make the item of the row clicked in `stats` the active one of its kind
+    /// (silx `StatsWidget._currentItemChanged` -> `_PlotWidgetWrapper.setCurrentItem`,
+    /// StatsWidget.py:941-949, :195-201).
+    fn activate_clicked_stats_row(&mut self, stats: &mut crate::widget::stats_widget::StatsWidget) {
+        let Some(legend) = stats.take_selection_change() else {
+            return;
+        };
+        let target = self
+            .item_records
+            .iter()
+            .find(|r| r.legend == legend)
+            .and_then(|r| Some((r.handle, r.kind.active_kind()?)));
+        if let Some((handle, kind)) = target {
+            self.set_active_slot(kind, Some(handle));
+        }
+    }
+
     /// `(legend, retained data, visible)` of the items a silx `StatsWidget`
     /// knows: with `active_only` the active curve, scatter and image
     /// (`getSelectedItems` over `_ACTIVE_ITEM_KINDS`), else every item
@@ -8199,7 +8230,7 @@ impl PlotWidget {
     /// its table (silx `StatsWidget`). Combines [`Self::feed_active_stats`] with
     /// [`StatsWidget::ui`](crate::StatsWidget::ui); the widget recomputes as the active item changes.
     pub fn show_active_stats_widget(
-        &self,
+        &mut self,
         ui: &mut egui::Ui,
         stats: &mut crate::widget::stats_widget::StatsWidget,
         viewport: Option<((f64, f64), (f64, f64))>,
@@ -8216,6 +8247,7 @@ impl PlotWidget {
             .collect();
         self.tell_stats_active_items(stats);
         stats.ui(ui, &inputs, &hidden, viewport);
+        self.activate_clicked_stats_row(stats);
     }
 
     /// Feed *all* items with retained scalar data into a [`StatsWidget`](crate::StatsWidget) and
@@ -8225,7 +8257,7 @@ impl PlotWidget {
     ///
     /// [`StatsWidget::ui`]: crate::widget::stats_widget::StatsWidget::ui
     pub fn show_all_stats_widget(
-        &self,
+        &mut self,
         ui: &mut egui::Ui,
         stats: &mut crate::widget::stats_widget::StatsWidget,
         viewport: Option<((f64, f64), (f64, f64))>,
@@ -8242,6 +8274,7 @@ impl PlotWidget {
             .collect();
         self.tell_stats_active_items(stats);
         stats.ui(ui, &inputs, &hidden, viewport);
+        self.activate_clicked_stats_row(stats);
     }
 
     /// Draw an egui-native plot toolbar.
@@ -8426,7 +8459,9 @@ impl PlotWidget {
                 image.draw_axes(ui, self, out);
             }
             ToolbarKind::Curves => {
-                CurveToolBar::new().draw(ui, self, out);
+                for item in PLOT1D_CURVE_ITEMS {
+                    self.show_toolbar_item(ui, item, out);
+                }
                 image.draw_x_origin(ui, self, out);
                 self.show_toolbar_item(ui, ToolbarItem::Roi, out);
                 self.show_toolbar_item(ui, ToolbarItem::Fit, out);
@@ -8614,10 +8649,9 @@ impl PlotWidget {
         self.axes_menu_enabled = enabled;
     }
 
-    /// Zoom-axes menu (silx `ZoomEnabledAxesMenu`): choose which axes a box
-    /// zoom affects. rsplot's box zoom is left-axis only, so there is no y2
-    /// entry (unlike silx's three). `dropdown` is silx's arrow part of the
-    /// Zoom button (`setAxesMenuEnabled`); otherwise a plain menu button.
+    /// Zoom-axes menu (silx `ZoomEnabledAxesMenu`): choose which of the X,
+    /// left Y and right Y axes a zoom affects. `dropdown` is silx's arrow part
+    /// of the Zoom button (`setAxesMenuEnabled`); otherwise a plain menu button.
     pub(crate) fn show_zoom_axes(
         &mut self,
         ui: &mut egui::Ui,
@@ -8758,35 +8792,31 @@ impl PlotWidget {
             }
             ToolbarItem::ZoomAxes => self.show_zoom_axes(ui, out, false),
             ToolbarItem::LogX => {
-                let icon = self.toolbar_kind.log_icons().0;
-                if icon == ToolbarIcon::ScaleX {
-                    if let Some(scale) = scale_toolbar_button(ui, icon, self.x_scale()) {
-                        self.set_x_scale(scale);
-                        out.x_log_changed = true;
-                    }
-                } else {
-                    let mut x_log = self.is_x_logarithmic();
-                    if toolbar_icon_button(ui, icon, x_log, ToolbarIcon::LogX.tooltip()).clicked() {
-                        x_log = !x_log;
-                        self.set_x_log(x_log);
-                        out.x_log_changed = true;
-                    }
+                let log = self.is_x_logarithmic();
+                let icon = ToolbarIcon::LogX;
+                if toolbar_icon_button(ui, icon, log, icon.tooltip()).clicked() {
+                    self.set_x_log(!log);
+                    out.x_log_changed = true;
                 }
             }
             ToolbarItem::LogY => {
-                let icon = self.toolbar_kind.log_icons().1;
-                if icon == ToolbarIcon::ScaleY {
-                    if let Some(scale) = scale_toolbar_button(ui, icon, self.y_scale()) {
-                        self.set_y_scale(scale);
-                        out.y_log_changed = true;
-                    }
-                } else {
-                    let mut y_log = self.is_y_logarithmic();
-                    if toolbar_icon_button(ui, icon, y_log, ToolbarIcon::LogY.tooltip()).clicked() {
-                        y_log = !y_log;
-                        self.set_y_log(y_log);
-                        out.y_log_changed = true;
-                    }
+                let log = self.is_y_logarithmic();
+                let icon = ToolbarIcon::LogY;
+                if toolbar_icon_button(ui, icon, log, icon.tooltip()).clicked() {
+                    self.set_y_log(!log);
+                    out.y_log_changed = true;
+                }
+            }
+            ToolbarItem::ScaleX => {
+                if let Some(scale) = scale_toolbar_button(ui, ToolbarIcon::ScaleX, self.x_scale()) {
+                    self.set_x_scale(scale);
+                    out.x_log_changed = true;
+                }
+            }
+            ToolbarItem::ScaleY => {
+                if let Some(scale) = scale_toolbar_button(ui, ToolbarIcon::ScaleY, self.y_scale()) {
+                    self.set_y_scale(scale);
+                    out.y_log_changed = true;
                 }
             }
             ToolbarItem::AutoscaleX => {
@@ -10510,9 +10540,8 @@ impl PlotWidget {
 
     /// Remove the ROI at `index`, keeping the current-ROI selection consistent
     /// via the [`Plot`] owner (silx `RegionOfInterestManager.removeRoi`). Emits
-    /// [`PlotEvent::RoiAboutToBeRemoved`] *before* the removal (silx
-    /// `sigRoiAboutToBeRemoved`), so a listener can still read the ROI being
-    /// dropped; an out-of-range index is ignored (no event).
+    /// [`PlotEvent::RoiAboutToBeRemoved`] with the removed ROI; an out-of-range
+    /// index is ignored (no event).
     pub fn remove_roi(&mut self, index: usize) {
         if let Some(removal) = self.backend.plot_mut().remove_roi(index) {
             self.report_roi_removal(removal);
@@ -10521,9 +10550,14 @@ impl PlotWidget {
 
     /// Emit the events of a ROI the [`Plot`] removed.
     fn report_roi_removal(&mut self, removal: RoiRemoval) {
-        let index = removal.index;
-        self.events.push(PlotEvent::RoiAboutToBeRemoved { index });
-        if removal.was_current {
+        let RoiRemoval {
+            index,
+            was_current,
+            roi,
+        } = removal;
+        self.events
+            .push(PlotEvent::RoiAboutToBeRemoved { index, roi });
+        if was_current {
             // silx `removeRoi`: `setCurrentRoi(None)` emits sigCurrentRoiChanged.
             self.events.push(PlotEvent::CurrentRoiChanged {
                 previous: Some(index),
@@ -12779,7 +12813,7 @@ impl Plot1D {
                 self.inner.x_limits(),
                 self.inner.y_limits(YAxis::Left).unwrap_or((0.0, 1.0)),
             );
-            let inner = &self.inner;
+            let inner = &mut self.inner;
             let stats = &mut self.stats;
             show_tool_window(
                 &mut self.stats_window,
@@ -13097,12 +13131,14 @@ impl HistogramWidget {
         while let Some(old) = plot.histogram_by_legend(HISTOGRAM_LEGEND) {
             plot.remove(old);
         }
-        plot.add_histogram_with_legend(
+        let handle = plot.add_histogram_with_legend(
             edges,
             counts,
             Color32::from_rgb(0x66, 0xaa, 0xd7),
             HISTOGRAM_LEGEND,
         )?;
+        // silx `addHistogram(fill=True)`.
+        plot.set_curve_fill(handle, true);
         Ok(())
     }
 
@@ -13123,33 +13159,87 @@ impl HistogramWidget {
         self.statistics
     }
 
-    /// The controls row, the statistic indicators and the plot, laid out as
-    /// silx `HistogramWidget` (the controls and indicators show even with no
-    /// histogram). Returns whether a control changed, so the caller re-reads
-    /// the item.
+    /// The plot with its toolbar, the controls row and the statistic
+    /// indicators, stacked as silx `HistogramWidget` without spacing, the two
+    /// rows with a 4 px margin (they show even with no histogram). Returns
+    /// whether a control changed, so the caller re-reads the item.
     pub fn show(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        let row = |height: f32| {
+            let fill = ui.visuals().panel_fill;
+            (egui::Frame::NONE.inner_margin(4.0).fill(fill), height + 8.0)
+        };
+        // Panels stack from the bottom: the statistics, the controls, then the
+        // plot over them.
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let stats_row = row(crate::widget::qt_font_metrics::height(ui.ctx(), &font));
+        let controls_row = row(crate::widget::form::body_line_edit_height(ui));
+        egui::Panel::bottom(ui.id().with("histogram_stats"))
+            .frame(stats_row.0)
+            .show_separator_line(false)
+            .exact_size(stats_row.1)
+            .show(ui, |ui| self.show_statistics(ui));
+        egui::Panel::bottom(ui.id().with("histogram_controls"))
+            .frame(controls_row.0)
+            .show_separator_line(false)
+            .exact_size(controls_row.1)
+            .show(ui, |ui| {
+                changed = self.show_controls(ui);
+            });
+        self.plot_mut().show_with_toolbar(ui);
+        changed
+    }
+
+    /// silx `HistogramWidget` controls row.
+    fn show_controls(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
         // Seeded with the resolved count so it shows the silx default.
         let resolved = self.shown.as_ref().map(|(h, _)| h.n_bins);
         let mut bins = self.n_bins.or(resolved).unwrap_or(2).max(2);
         ui.horizontal(|ui| {
             crate::widget::palette::qwidget_defaults(ui);
-            ui.label(egui::RichText::new("Histogram:").strong());
-            ui.label("N. bins:");
-            if qt_line_edit(
+            // `QHBoxLayout`: 6 px spacing, each widget at its size hint, the
+            // controls row's widgets centred in its 25 px.
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.set_min_height(crate::widget::form::body_line_edit_height(ui));
+            qt_bold_label(ui, "Histogram:");
+            crate::widget::icons::qt_label(ui, "N. bins:");
+            // silx `IntEdit.__updateSize`: at most five italic "0" wide
+            // (four digits of its 2..9999 range and one more).
+            let font = crate::widget::form::body_text_font(ui);
+            let digits = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, "00000");
+            let spec = crate::widget::form::LineEditSpec {
+                size: Some(egui::vec2(
+                    digits,
+                    crate::widget::form::body_line_edit_height(ui),
+                )),
+                ..crate::widget::form::LineEditSpec::FLOAT_EDIT
+            };
+            if qt_line_edit_with(
                 ui,
                 "histogram_n_bins",
                 &mut bins,
                 |v| v.to_string(),
                 |t| t.parse::<usize>().ok(),
+                spec,
             )
             .changed()
             {
                 self.n_bins = Some(bins.max(2));
                 changed = true;
             }
-            let range_label = ui.label("Range:");
-            let slider = self.range_slider.show(ui);
+            let range_label = crate::widget::icons::qt_label(ui, "Range:");
+            // The slider takes its 200 px size hint, less what the checkbox
+            // after it needs when the row is narrower.
+            let body = egui::TextStyle::Body.resolve(ui.style());
+            let weights_width =
+                20.0 + crate::widget::qt_font_metrics::text_width(ui.ctx(), &body, "Use weights");
+            let slider_width = (ui.available_width() - weights_width - 6.0).clamp(50.0, 200.0);
+            let slider = ui
+                .allocate_ui(egui::vec2(slider_width, 20.0), |ui| {
+                    self.range_slider.show(ui)
+                })
+                .inner;
             changed |= slider.changed();
             let (first, second) = self.range_slider.values();
             let tooltip = format!(
@@ -13159,8 +13249,15 @@ impl HistogramWidget {
             );
             range_label.on_hover_text(tooltip.clone());
             slider.on_hover_text(tooltip);
-            changed |= ui.checkbox(&mut self.use_weights, "Use weights").changed();
+            changed |=
+                crate::widget::icons::fusion_checkbox(ui, &mut self.use_weights, "Use weights")
+                    .changed();
         });
+        changed
+    }
+
+    /// silx `HistogramWidget` statistic indicators.
+    fn show_statistics(&self, ui: &mut egui::Ui) {
         // Indicators (silx `_StatWidget.setValue`, `f"{value:.5g}"`; CPython's
         // "inf"/"nan" spellings for the non-finite mean/std/sum).
         use crate::widget::stats_widget::format_g_python;
@@ -13168,23 +13265,40 @@ impl HistogramWidget {
         let s = self.statistics;
         ui.horizontal(|ui| {
             crate::widget::palette::qwidget_defaults(ui);
-            for (name, value) in [
+            // Five `_StatWidget`s (6 px between a label and its value and
+            // between widgets) share the row; each value label takes an equal
+            // part of what the bold labels leave.
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let stats = [
                 ("Min:", s.min),
                 ("Max:", s.max),
                 ("Mean:", s.mean),
                 ("Std:", s.std),
                 ("Sum:", s.sum),
-            ] {
-                ui.label(egui::RichText::new(name).strong());
+            ];
+            let body = egui::TextStyle::Body.resolve(ui.style());
+            let bold = crate::widget::plot_font::bold_font_id(ui.ctx(), body.size);
+            let labels: f32 = stats
+                .iter()
+                .map(|(name, _)| crate::widget::qt_font_metrics::text_width(ui.ctx(), &bold, name))
+                .sum();
+            let fixed = labels + 5.0 * 6.0 + 4.0 * 6.0;
+            let value_width = ((ui.available_width() - fixed) / 5.0).max(0.0);
+            let height = crate::widget::qt_font_metrics::height(ui.ctx(), &body);
+            for (name, value) in stats {
+                qt_bold_label(ui, name);
                 // silx `_StatWidget`'s value is `TextSelectableByMouse`
-                // (actions/histogram.py:86-88).
-                ui.add(egui::Label::new(show(value)).selectable(true));
+                // (actions/histogram.py:86-88) and elided to its width.
+                ui.allocate_ui_with_layout(
+                    egui::vec2(value_width, height),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_size(egui::vec2(value_width, height));
+                        ui.add(egui::Label::new(show(value)).selectable(true).truncate());
+                    },
+                );
             }
         });
-        if let Some(plot) = &mut self.plot {
-            plot.show(ui);
-        }
-        changed
     }
 }
 
@@ -13215,19 +13329,15 @@ impl PixelHistogramWindow {
     fn toolbar_button(
         &mut self,
         ui: &mut egui::Ui,
-        enabled: bool,
         mut feed: impl FnMut(&mut HistogramWidget),
     ) -> bool {
-        let button = ui
-            .fusion_enabled_ui(enabled, |ui| {
-                toolbar_icon_button(
-                    ui,
-                    ToolbarIcon::PixelHistogram,
-                    self.open,
-                    ToolbarIcon::PixelHistogram.tooltip(),
-                )
-            })
-            .inner;
+        // silx `PixelIntensitiesHistoAction` is never disabled.
+        let button = toolbar_icon_button(
+            ui,
+            ToolbarIcon::PixelHistogram,
+            self.open,
+            ToolbarIcon::PixelHistogram.tooltip(),
+        );
         if button.clicked() {
             self.open = !self.open;
         }
@@ -14131,7 +14241,7 @@ impl Plot2D {
             pixel_histogram: PixelHistogramWindow::new(render_state, id),
             median_filter_window: DetachedWindow::new(
                 egui::Id::new(id).with("median_filter_window"),
-                egui::vec2(320.0, 120.0),
+                egui::vec2(227.0, 48.0),
             ),
             position: PositionBar::new(),
         }
@@ -14614,7 +14724,7 @@ impl Plot2D {
         // silx `StackView` shows `PixelIntensitiesHistoAction` after the mask.
         let histogram = &mut self.pixel_histogram;
         let out = self.inner.show_toolbar_stacked(ui, &mut |ui, plot| {
-            histogram.toolbar_button(ui, true, |widget| widget.set_selected_item(plot));
+            histogram.toolbar_button(ui, |widget| widget.set_selected_item(plot));
             plot_tools(ui);
         });
         self.finish_toolbar(ui, &out);
@@ -14813,32 +14923,40 @@ impl Plot2D {
         params: &mut MedianFilterParams,
     ) -> bool {
         let mut changed = false;
-        ui.horizontal(|ui| {
-            crate::widget::palette::qwidget_defaults(ui);
-            let caption = ui.label("filter width:").id;
-            let mut width = params.kernel_width.max(1);
-            if qt_spin_box(
-                ui,
-                &mut width,
-                1..=99,
-                |v, up| {
-                    if up {
-                        v.saturating_add(2)
-                    } else {
-                        v.saturating_sub(2)
-                    }
-                },
-                caption,
-                "radius width of the pixel including in the filter\nfor each pixel",
-            )
-            .changed()
-            {
-                params.kernel_width = width;
-                changed = true;
-            }
-            changed |= ui
-                .checkbox(&mut params.conditional, "conditional")
+        // `MedianFilterDialog`'s `QHBoxLayout`: Fusion's 11 px margin, 6 px spacing.
+        egui::Frame::NONE.inner_margin(11.0).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                crate::widget::palette::qwidget_defaults(ui);
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.set_min_height(crate::widget::form::body_spin_box_height(ui));
+                let caption = crate::widget::icons::qt_label(ui, "filter width:").id;
+                let mut width = params.kernel_width.max(1);
+                if qt_spin_box(
+                    ui,
+                    &mut width,
+                    1..=99,
+                    |v, up| {
+                        if up {
+                            v.saturating_add(2)
+                        } else {
+                            v.saturating_sub(2)
+                        }
+                    },
+                    caption,
+                    "radius width of the pixel including in the filter\nfor each pixel",
+                )
+                .changed()
+                {
+                    params.kernel_width = width;
+                    changed = true;
+                }
+                changed |= crate::widget::icons::fusion_checkbox(
+                    ui,
+                    &mut params.conditional,
+                    "conditional",
+                )
                 .changed();
+            });
         });
         if !changed {
             return false;
@@ -14871,18 +14989,14 @@ impl Plot2D {
         let params_id = egui::Id::new(plot_id).with("median_filter_params");
 
         let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
-        let has_image = self.get_image_pixels_raw().is_some();
 
-        let button = ui
-            .fusion_enabled_ui(has_image, |ui| {
-                toolbar_icon_button(
-                    ui,
-                    ToolbarIcon::MedianFilter,
-                    open,
-                    ToolbarIcon::MedianFilter.tooltip(),
-                )
-            })
-            .inner;
+        // silx `MedianFilterAction` is never disabled.
+        let button = toolbar_icon_button(
+            ui,
+            ToolbarIcon::MedianFilter,
+            open,
+            ToolbarIcon::MedianFilter.tooltip(),
+        );
         if button.clicked() {
             open = !open;
         }
@@ -14940,11 +15054,12 @@ impl Plot2D {
         egui::containers::menu::MenuButton::new("Symbol")
             .config(menu)
             .ui(ui, |ui| {
-                // silx `_addSizeSliderToMenu`: a bare `QSlider` over 1..20.
+                // silx `_addSizeSliderToMenu`: a bare untracked `QSlider` over 1..20.
                 let mut step = size.round() as i32;
                 if ui
                     .add(
                         FusionSlider::new(&mut step, 1..=20)
+                            .tracking(false)
                             .name("Symbol size")
                             .length(ui.available_width().max(84.0)),
                     )
@@ -14971,10 +15086,9 @@ impl Plot2D {
     /// `PixelIntensitiesHistoAction` / `HistogramWidget`). Returns `true`
     /// while the window is open.
     pub fn show_pixel_histogram_toolbar(&mut self, ui: &mut egui::Ui) -> bool {
-        // silx `PixelIntensitiesHistoAction` is never disabled.
         let inner = &self.inner;
         self.pixel_histogram
-            .toolbar_button(ui, true, |widget| widget.set_selected_item(inner))
+            .toolbar_button(ui, |widget| widget.set_selected_item(inner))
     }
 
     /// silx `PixelIntensitiesHistoAction.getHistogramWidget`.
@@ -19288,9 +19402,14 @@ impl ScatterView {
             .unwrap_or_else(|| self.inner.default_colormap().clone())
     }
 
+    /// Check the toolbar's colormap button while the dialog is shown.
+    pub(crate) fn sync_colormap_action(&mut self) {
+        self.inner.tool_checked.colormap = self.colormap_dialog.open;
+    }
+
     /// Draw the colormap dialog over the scatter values; an edit goes to the
     /// scatter's colormap (silx `ColormapDialog.setItem(scatter)`).
-    fn show_colormap_dialog(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn show_colormap_dialog(&mut self, ui: &mut egui::Ui) {
         if !self.colormap_dialog.poll_open() {
             return;
         }
@@ -20344,7 +20463,7 @@ impl ScatterView {
             {
                 toggle_mask = true;
             }
-            pixel_histogram.toolbar_button(ui, points.is_some(), |widget| {
+            pixel_histogram.toolbar_button(ui, |widget| {
                 widget.set_values(
                     Some(scatter_handle),
                     points.as_ref().map(|(_, _, values)| &values[..]),
@@ -22315,18 +22434,7 @@ mod tests {
     }
 
     #[test]
-    fn log_toggles_use_silx_scale_icons_outside_plot_window() {
-        // silx's X/Y scale buttons swap xscale-linear/-log with the scale;
-        // only PlotWindow's own log actions use the plot-xlog/-ylog icons.
-        for (scale, x, y) in [
-            (Scale::Linear, "xscale-linear", "yscale-linear"),
-            (Scale::Log10, "xscale-log", "yscale-log"),
-            (Scale::Asinh, "xscale-asinh", "yscale-asinh"),
-        ] {
-            assert_eq!(ToolbarIcon::ScaleX.scale_icon(scale), Some(x));
-            assert_eq!(ToolbarIcon::ScaleY.scale_icon(scale), Some(y));
-        }
-        assert_eq!(ToolbarIcon::Grid.scale_icon(Scale::Asinh), None);
+    fn scale_buttons_and_stateless_actions_are_not_checkable() {
         assert!(!ToolbarIcon::ScaleX.is_checkable());
         // silx control.py: these actions are `checkable=False`.
         for icon in [
@@ -22339,13 +22447,6 @@ mod tests {
             assert!(!icon.is_checkable(), "{icon:?}");
         }
         assert!(ToolbarIcon::Grid.is_checkable());
-        for kind in [ToolbarKind::Curves, ToolbarKind::Image] {
-            assert_eq!(kind.log_icons(), (ToolbarIcon::ScaleX, ToolbarIcon::ScaleY));
-        }
-        assert_eq!(
-            ToolbarKind::Window.log_icons(),
-            (ToolbarIcon::LogX, ToolbarIcon::LogY)
-        );
     }
 
     /// Shapes and the allocated height of one `toolbar_row` at the origin of a
@@ -26697,7 +26798,11 @@ mod tests {
         let a = p.add_curve_with_legend(&[0.0, 1.0], &[1.0, 2.0], red, "a");
         let b = p.add_curve_with_legend(&[0.0, 1.0], &[3.0, 4.0], red, "b");
         let mut s = crate::StatsWidget::default();
-        for (active, legend) in [(Some(a), Some("a")), (Some(b), Some("b")), (None, None)] {
+        // Setting the widget up on the plot selects nothing (StatsWidget.py:640-668).
+        p.set_active_curve(Some(a));
+        p.feed_all_stats(&mut s, None);
+        assert_eq!(s.selected(), None);
+        for (active, legend) in [(Some(b), Some("b")), (Some(a), Some("a")), (None, None)] {
             p.set_active_curve(active);
             p.feed_all_stats(&mut s, None);
             assert_eq!(s.selected(), legend);

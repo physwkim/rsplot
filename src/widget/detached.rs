@@ -155,12 +155,16 @@ struct ContextModals {
     drawn: Drawn,
     /// The dialog this frame's input is for.
     routed: Option<Shown>,
+    /// Whether the frame before this one was routed to another.
+    new_owner: bool,
 }
 
 impl ContextModals {
     fn start_frame(&mut self) {
         self.last = std::mem::take(&mut self.drawn);
-        self.routed = top(self.last.values());
+        let routed = top(self.last.values());
+        self.new_owner = routed.map(|d| d.order) != self.routed.map(|d| d.order);
+        self.routed = routed;
     }
 
     /// The dialog the next frame's input is for, as far as this one has drawn:
@@ -221,6 +225,8 @@ impl egui::Plugin for ModalGate {
         "rsplot::ModalGate"
     }
 
+    // An immediate viewport's focus can be reached only inside its pass, which
+    // egui's contract has `run_ui` drive.
     fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
         release_focus_under_modal(ui.ctx());
     }
@@ -231,7 +237,31 @@ impl egui::Plugin for ModalGate {
         if viewport == egui::ViewportId::ROOT && ctx.output(|o| o.num_completed_passes) == 0 {
             context_modals(ctx, ContextModals::start_frame);
         }
-        if routed(ctx).is_none_or(|dialog| dialog.viewport == viewport) {
+        let (routed, new_owner) = context_modals(ctx, |own| (own.routed, own.new_owner));
+        // egui's focus here is the outermost viewport's of the last pass, which
+        // is the root's for a host that cannot run `on_begin_pass`.
+        if viewport == egui::ViewportId::ROOT {
+            release_focus_under_modal(ctx);
+        }
+        let Some(dialog) = routed else {
+            return;
+        };
+        if dialog.viewport == viewport {
+            // egui moves focus by Tab among the widgets of its modal layer and
+            // above, and a new owner's is not that layer yet.
+            if new_owner && dialog.layer.is_some() {
+                let tab = |e: &egui::Event| {
+                    matches!(
+                        e,
+                        egui::Event::Key {
+                            key: egui::Key::Tab,
+                            pressed: true,
+                            ..
+                        }
+                    )
+                };
+                input.events.retain(|event| !tab(event));
+            }
             return;
         }
         // What ends a press made before the dialog still arrives.
@@ -806,14 +836,32 @@ mod tests {
         upper: Option<&super::Modal>,
         events: Vec<egui::Event>,
     ) -> bool {
+        pass_over_hosted(Host::RunUi, ctx, text, lower, upper, events)
+    }
+
+    /// How a host drives egui's passes.
+    #[derive(Clone, Copy, Debug)]
+    enum Host {
+        RunUi,
+        BeginEndPass,
+    }
+
+    fn pass_over_hosted(
+        host: Host,
+        ctx: &egui::Context,
+        text: &mut String,
+        lower: &super::Modal,
+        upper: Option<&super::Modal>,
+        events: Vec<egui::Event>,
+    ) -> bool {
         let raw = egui::RawInput {
             events,
             ..Default::default()
         };
         let mut seen = false;
-        ctx.run_ui(raw, |ui| {
+        let mut windows = |ctx: &egui::Context| {
             let window = egui::Window::new("Lower")
-                .show(ui.ctx(), |ui| {
+                .show(ctx, |ui| {
                     seen = escape_rejects(ui);
                     let field = ui.text_edit_singleline(text);
                     if upper.is_none() {
@@ -821,27 +869,40 @@ mod tests {
                     }
                 })
                 .expect("an open window");
-            super::exec_message_box(ui.ctx(), lower.id(), &window.response);
+            super::exec_message_box(ctx, lower.id(), &window.response);
             if let Some(upper) = upper {
                 let window = egui::Window::new("Upper")
-                    .show(ui.ctx(), |ui| ui.label("upper"))
+                    .show(ctx, |ui| ui.label("upper"))
                     .expect("an open window");
-                super::exec_message_box(ui.ctx(), upper.id(), &window.response);
+                super::exec_message_box(ctx, upper.id(), &window.response);
             }
-        })
-        .textures_delta
-        .clear();
+        };
+        let mut output = match host {
+            Host::RunUi => ctx.run_ui(raw, |ui| windows(ui.ctx())),
+            Host::BeginEndPass => {
+                ctx.begin_pass(raw);
+                windows(ctx);
+                ctx.end_pass()
+            }
+        };
+        output.textures_delta.clear();
         seen
     }
 
     /// A context in which `lower` has been up for some passes.
     fn settled(text: &mut String, lower: &super::Modal) -> egui::Context {
+        settled_hosted(Host::RunUi, text, lower)
+    }
+
+    fn settled_hosted(host: Host, text: &mut String, lower: &super::Modal) -> egui::Context {
         let ctx = egui::Context::default();
+        let pass =
+            |text: &mut String, events| pass_over_hosted(host, &ctx, text, lower, None, events);
         for _ in 0..3 {
-            pass_over(&ctx, text, lower, None, Vec::new());
+            pass(text, Vec::new());
         }
-        assert!(pass_over(&ctx, text, lower, None, vec![escape(true)]));
-        pass_over(&ctx, text, lower, None, vec![escape(false)]);
+        assert!(pass(text, vec![escape(true)]));
+        pass(text, vec![escape(false)]);
         ctx
     }
 
@@ -862,10 +923,10 @@ mod tests {
     /// over from the frame after the one first drawing it.
     #[test]
     fn a_dialog_takes_input_from_the_frame_after_it_is_drawn() {
-        for typed in [false, true] {
+        for (host, typed) in HOSTED {
             let mut text = String::new();
             let lower = super::Modal::open();
-            let ctx = settled(&mut text, &lower);
+            let ctx = settled_hosted(host, &mut text, &lower);
             let upper = super::Modal::open();
             let event = || match typed {
                 true => egui::Event::Text("a".into()),
@@ -873,9 +934,47 @@ mod tests {
             };
             for (frame, takes) in [true, false].into_iter().enumerate() {
                 let before = text.clone();
-                let seen = pass_over(&ctx, &mut text, &lower, Some(&upper), vec![event()]);
+                let events = vec![event()];
+                let seen = pass_over_hosted(host, &ctx, &mut text, &lower, Some(&upper), events);
                 let got = if typed { text != before } else { seen };
-                assert_eq!(got, takes, "typed {typed}, frame {frame}");
+                assert_eq!(got, takes, "{host:?}, typed {typed}, frame {frame}");
+            }
+        }
+    }
+
+    const HOSTED: [(Host, bool); 4] = [
+        (Host::RunUi, false),
+        (Host::RunUi, true),
+        (Host::BeginEndPass, false),
+        (Host::BeginEndPass, true),
+    ];
+
+    /// Tab cannot move keyboard focus under a dialog, in the first frame it takes
+    /// input either: egui still gives that frame's modal layer to the one below.
+    #[test]
+    fn tab_does_not_reach_under_a_new_dialog() {
+        let tab = egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for host in [Host::RunUi, Host::BeginEndPass] {
+            let mut text = String::new();
+            let lower = super::Modal::open();
+            let ctx = settled_hosted(host, &mut text, &lower);
+            let upper = super::Modal::open();
+            let mut pass = |events| {
+                pass_over_hosted(host, &ctx, &mut text, &lower, Some(&upper), events);
+                ctx.memory(|m| m.focused())
+            };
+            pass(Vec::new());
+            for frame in 1..4 {
+                let focused = pass(vec![tab.clone()]);
+                let layer = focused.and_then(|id| ctx.read_response(id));
+                let under = layer.is_some_and(|r| r.layer_id.id == egui::Id::new("Lower"));
+                assert!(!under, "{host:?}, frame {frame}");
             }
         }
     }

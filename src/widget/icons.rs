@@ -1328,8 +1328,9 @@ pub(crate) fn fusion_combo_sized(
         let edit_left = rect.min.x + EDIT_LEFT;
         let edit_height = rect.height() - 2.0 * EDIT_TOP;
         if let Some(image) = icon.and_then(|icon| icon.image(ui)) {
-            // Integer division, as Qt's `alignedRect`/`drawItemPixmap`.
-            let pad = |slot: f32| ((slot - COMBO_ICON_PX) / 2.0).floor();
+            let pad = |slot: f32| {
+                crate::widget::qt_font_metrics::aligned_rect_offset(slot, COMBO_ICON_PX)
+            };
             let icon_rect = Rect::from_min_size(
                 egui::pos2(
                     edit_left + pad(COMBO_ICON_PX + ICON_SLOT_PAD),
@@ -1406,7 +1407,7 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
         crate::widget::form::fusion_check_indicator(ui, indicator, *value, sunken, false);
         let painter = ui.painter();
         let text_top = rect.min.y
-            + ((height - font_height) / 2.0).round()
+            + crate::widget::qt_font_metrics::drawn_text_offset(height, font_height)
             + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
         // `QRect::right` is the indicator's last column, one short of `max.x`.
         painter.galley(pos2(indicator.max.x - 1.0 + GAP, text_top), galley, color);

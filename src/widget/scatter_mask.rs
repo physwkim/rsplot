@@ -754,7 +754,6 @@ impl ScatterMaskWidget {
                         plot_response.response.rect,
                         &plot_response.transform,
                         draw.state(),
-                        events.last(),
                         style,
                     );
                 }

@@ -7,7 +7,9 @@ use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_set
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::widget::profile_manager::{ManagedGeometry, ManagedKind, ProfileData, ProfileRoiKind};
-use rsplot::{Plot2D, ProfileMethod, ProfileMode, ScatterVisualizationToolButton};
+use rsplot::{
+    Plot2D, ProfileMethod, ProfileMode, ScatterToolChange, ScatterVisualizationToolButton,
+};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -197,6 +199,120 @@ fn the_scatter_visualization_sliders_leave_the_menu_open() {
     h.get_by_label("Count").click();
     h.run();
     assert!(h.query_by_label("Points").is_none());
+}
+
+/// silx adds untracked `QSlider`s (PlotToolButtons.py:560-572, 687-692):
+/// the groove pages ten steps from the value rather than jumping to the
+/// pointer.
+#[test]
+fn the_scatter_visualization_slider_grooves_page() {
+    let mut button = ScatterVisualizationToolButton::new();
+    let changes = RefCell::new(Vec::new());
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(700.0, 600.0))
+        .build_ui(|ui| changes.borrow_mut().extend(button.ui(ui)));
+    h.get_by_label(ScatterVisualizationToolButton::TOOLTIP)
+        .click();
+    h.run();
+    for (path, change) in [
+        (
+            &["Binned Statistic", "N Bins"][..],
+            ScatterToolChange::Bins(110),
+        ),
+        (&["Symbol Size"], ScatterToolChange::Size(16.0)),
+    ] {
+        for entry in path {
+            h.get_by_label_contains(entry).click();
+            h.run();
+        }
+        changes.borrow_mut().clear();
+        let rect = h.get_by_role(egui::accesskit::Role::Slider).rect();
+        let pos = egui::pos2(rect.right() - 2.0, rect.center().y);
+        h.hover_at(pos);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            // Held no longer than the 500 ms before the page repeats.
+            h.run_steps(1);
+        }
+        h.run();
+        assert_eq!(changes.borrow().as_slice(), [change], "{path:?}");
+    }
+}
+
+/// silx's slider has `setTracking(False)` (PlotToolButtons.py:568): the items
+/// are resized on release, not during the drag.
+#[test]
+fn the_toolbar_symbol_size_applies_on_release() {
+    let (p, _) = plot2d_harness();
+    let curve = p.borrow_mut().add_curve_auto(&[0.0, 1.0], &[0.0, 1.0]);
+    let pc = p.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(400.0, 400.0))
+        .with_pixels_per_point(1.0)
+        .build_ui(move |ui| pc.borrow_mut().symbol_tool_button(ui));
+    h.get_by_label("Symbol").click();
+    h.run();
+    let size = || p.borrow().curve_data(curve).map(|c| c.marker_size);
+    let before = size();
+    let track = h.get_by_role(egui::accesskit::Role::Slider).rect();
+    // The handle (15 px) of size 6 on silx's 1..=20 slider.
+    let handle = track.left_center() + egui::vec2(7.5 + 5.0 / 19.0 * (track.width() - 15.0), 0.0);
+    let end = track.right_center() - egui::vec2(1.0, 0.0);
+    h.hover_at(handle);
+    h.drag_at(handle);
+    h.step();
+    h.hover_at(end);
+    h.step();
+    assert_eq!(size(), before, "applied during the drag");
+    h.drop_at(end);
+    h.run();
+    assert_eq!(size(), Some(20.0));
+}
+
+/// silx's scale actions are not checkable (PlotToolButtons.py:270-285): the
+/// menu marks none of them, for either axis.
+#[test]
+fn plot1d_scale_menus_mark_no_entry() {
+    for axis in ["X", "Y"] {
+        let (_, mut h) = plot1d_harness();
+        h.run();
+        h.get_by_label(&format!("{axis}-axis scale is linear"))
+            .click();
+        h.run();
+        for name in ["Linear", "Logarithmic", "Arcsinh"] {
+            let label = format!("{name} {axis}-axis");
+            let node = h.get_by_label(&label);
+            assert_eq!(node.accesskit_node().toggled(), None, "{label}");
+        }
+    }
+}
+
+/// silx's standalone `CurveToolBar` holds the checkable log actions
+/// (tools/toolbars.py:205-213), whatever window the plot belongs to; the
+/// scale buttons are `Plot1D`'s own toolbar's.
+#[test]
+fn curve_toolbar_on_a_plot1d_holds_the_log_actions() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let plot = Rc::new(RefCell::new(rsplot::Plot1D::new(&rs, 0)));
+    let renderer = WgpuTestRenderer::from_render_state(rs);
+    let p = plot.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1400.0, 100.0))
+        .renderer(renderer)
+        .build_ui(move |ui| {
+            rsplot::CurveToolBar::new().ui(ui, &mut p.borrow_mut());
+        });
+    h.run();
+    h.get_by_label("Logarithmic x-axis when checked").click();
+    h.run();
+    assert!(plot.borrow().is_x_logarithmic());
+    h.get_by_label("Logarithmic y-axis when checked");
 }
 
 #[test]
@@ -937,4 +1053,106 @@ fn a_manager_profile_line_is_drawn_on_the_image() {
         after > before,
         "magenta pixels before {before}, after {after}"
     );
+}
+
+/// silx `MedianFilterAction` sets no enabled state (actions/medfilt.py:49-60):
+/// its window opens on a plot without an image.
+#[test]
+fn the_median_filter_button_is_enabled_without_an_image() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = Plot2D::new(&rs, 0);
+    let renderer = WgpuTestRenderer::from_render_state(rs);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(400.0, 300.0))
+        .renderer(renderer)
+        .build_ui(move |ui| {
+            plot.show_median_filter_toolbar(ui);
+        });
+    h.run();
+    let button = h.get_by_label("Apply a median filter on the image");
+    assert!(
+        format!("{button:?}").contains("disabled: false"),
+        "{button:?}"
+    );
+}
+
+/// silx `ScatterView` adds a `PixelIntensitiesHistoAction`, which is never
+/// disabled (ScatterView.py:128).
+#[test]
+fn the_scatter_view_histogram_button_is_enabled_without_data() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut view = rsplot::ScatterView::new(&rs, 0);
+    let renderer = WgpuTestRenderer::from_render_state(rs);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1400.0, 130.0))
+        .renderer(renderer)
+        .build_ui(move |ui| {
+            view.show_toolbar(ui);
+        });
+    h.run();
+    let button = h.get_by_label("Compute image intensity distribution");
+    assert!(
+        format!("{button:?}").contains("disabled: false"),
+        "{button:?}"
+    );
+}
+
+/// silx's standalone `ScatterToolBar` holds a `ColormapAction`, which opens the
+/// dialog and is checked while it is shown (actions/control.py
+/// `ColormapAction`).
+#[test]
+fn the_standalone_scatter_toolbar_toggles_the_colormap_dialog() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let view = Rc::new(RefCell::new(rsplot::ScatterView::new(&rs, 0)));
+    let renderer = WgpuTestRenderer::from_render_state(rs);
+    let v = view.clone();
+    let mut toolbar = rsplot::ScatterToolBar::new();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1400.0, 130.0))
+        .renderer(renderer)
+        .build_ui(move |ui| {
+            toolbar.ui(ui, &mut v.borrow_mut());
+        });
+    h.run();
+    h.get_by_label("Change colormap").click();
+    h.run();
+    assert!(view.borrow().colormap_dialog_open());
+    let button = h.get_by_label("Change colormap");
+    assert_eq!(
+        button.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    // The open dialog covers the toolbar in this single-viewport harness, so
+    // press the button by keyboard.
+    h.get_by_label("Change colormap").focus();
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert!(!view.borrow().colormap_dialog_open());
+}
+
+/// silx `StatsWidget._currentItemChanged` hands the clicked row's item to
+/// `_PlotWidgetWrapper.setCurrentItem`, which makes it the plot's active one.
+#[test]
+fn clicking_a_stats_row_makes_that_item_active() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = rsplot::PlotWidget::new(&rs, 0);
+    let red = egui::Color32::RED;
+    let a = plot.add_curve_with_legend(&[0.0, 1.0], &[1.0, 2.0], red, "alpha");
+    let b = plot.add_curve_with_legend(&[0.0, 1.0], &[3.0, 4.0], red, "beta");
+    plot.set_active_curve(Some(b));
+    let mut h = Harness::new_ui_state(
+        |ui, (p, s): &mut (rsplot::PlotWidget, rsplot::StatsWidget)| {
+            p.show_all_stats_widget(ui, s, None);
+        },
+        (plot, rsplot::StatsWidget::new()),
+    );
+    h.run();
+    h.get_by_label("alpha").click();
+    h.run();
+    assert_eq!(h.state().0.active_curve(), Some(a));
 }

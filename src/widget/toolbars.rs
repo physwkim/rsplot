@@ -288,10 +288,15 @@ impl ScatterToolBar {
     pub fn ui(&mut self, ui: &mut egui::Ui, view: &mut ScatterView) -> ToolbarResponse {
         let mut out = ToolbarResponse::default();
         let mut change = None;
+        view.sync_colormap_action();
         toolbar_row(ui, |ui| change = self.draw(ui, view, &mut out));
         if let Some(change) = change {
             view.apply_tool_change(change);
         }
+        if out.colormap_clicked {
+            view.set_colormap_dialog_open(!view.colormap_dialog_open());
+        }
+        view.show_colormap_dialog(ui);
         out
     }
 }

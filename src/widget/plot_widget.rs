@@ -156,6 +156,8 @@ struct Interaction {
     /// Handle of the marker whose drag began this frame (silx `beginDrag` on a
     /// draggable marker), or `None`. Set on the frame the grab is anchored.
     marker_drag_started: Option<crate::core::backend::ItemHandle>,
+    /// See [`PlotResponse::marker_drag_origin`].
+    marker_drag_origin: Option<Pos2>,
     /// Handle of the marker whose drag ended this frame (silx `endDrag`
     /// `markerMoved`), or `None`. Set on the frame the primary button is
     /// released while a marker drag was active.
@@ -415,9 +417,13 @@ pub struct PlotResponse {
     /// Handle of the marker whose drag *began* this frame (silx `beginDrag` on a
     /// draggable marker), or `None`. `PlotWidget::show` emits
     /// [`crate::PlotEvent::MarkerDragStarted`]. The first
-    /// [`Self::marker_moved`] fires on the same frame (the grab is also a move),
-    /// matching silx emitting the first `markerMoving` at drag begin.
+    /// [`Self::marker_moved`] fires on the same frame (the grab is also a move).
     pub marker_drag_started: Option<crate::core::backend::ItemHandle>,
+    /// Where the pointer was pressed to start this frame's marker drag; set
+    /// exactly when [`Self::marker_drag_started`] is. silx `beginDrag` reports a
+    /// first `markerMoving` there (`PlotInteraction.py:1332`), before the marker
+    /// moves, and `PlotWidget::show` does the same.
+    pub marker_drag_origin: Option<Pos2>,
     /// Handle of the marker whose drag *ended* this frame (silx `endDrag`
     /// `markerMoved`), or `None`. `PlotWidget::show` emits
     /// [`crate::PlotEvent::MarkerDragFinished`]; the marker's final position is
@@ -730,6 +736,7 @@ impl<'a> PlotView<'a> {
             marker_moved,
             marker_cursor,
             marker_drag_started,
+            marker_drag_origin,
             marker_drag_finished,
             draw_events,
             pointer_event,
@@ -741,10 +748,11 @@ impl<'a> PlotView<'a> {
         // and the right ticks.
         let transform = plot.transform(area);
         let transform_right = plot.transform_y2(area);
-        let ortho_left = transform.ortho_matrix_f64();
+        let ppp = ui.ctx().pixels_per_point();
+        let ortho_left = transform.ortho_matrix_f64(ppp);
         let axis_scale_left = transform.axis_scales();
         let (ortho_right, axis_scale_right) = (
-            transform_right.ortho_matrix_f64(),
+            transform_right.ortho_matrix_f64(ppp),
             transform_right.axis_scales(),
         );
         // Per-extra-axis transforms (parallel to plot.extra), reused below for
@@ -759,7 +767,7 @@ impl<'a> PlotView<'a> {
         for t in &extra_transforms {
             match t {
                 Some(t) => {
-                    ortho_extra.push(t.ortho_matrix_f64());
+                    ortho_extra.push(t.ortho_matrix_f64(ppp));
                     axis_scale_extra.push(t.axis_scales());
                 }
                 None => {
@@ -771,7 +779,6 @@ impl<'a> PlotView<'a> {
 
         // Data-area size in physical pixels, for the curve's pixel-space line
         // expansion (`area` is in logical points).
-        let ppp = ui.ctx().pixels_per_point();
         let viewport_px = [area.width() * ppp, area.height() * ppp];
 
         let style = chrome::Style::new(plot.foreground, plot.background, plot.grid_color);
@@ -1070,6 +1077,7 @@ impl<'a> PlotView<'a> {
             marker_moved,
             marker_cursor,
             marker_drag_started,
+            marker_drag_origin,
             marker_drag_finished,
             item_drag,
             pointer_event,
@@ -1153,17 +1161,8 @@ impl<'a> PlotView<'a> {
                 select_draw.then_some(&on_item as &dyn Fn(Pos2) -> bool),
             )
         };
-        let event = events.last().cloned();
-
         // Paint the in-progress preview overlay (the rubber band).
-        paint_draw_preview(
-            ui.painter(),
-            response.rect,
-            &transform,
-            draw,
-            event.as_ref(),
-            style,
-        );
+        paint_draw_preview(ui.painter(), response.rect, &transform, draw, style);
 
         plot_response.draw_events = events;
 
@@ -1194,8 +1193,11 @@ fn draw_overlay(
         .map(|&(x, y)| transform.data_to_pixel(x, y))
         .collect();
 
-    // FreeHand / Line are open polylines; the rest are closed areas.
-    let closed = !matches!(mode, DrawMode::FreeHand | DrawMode::Line);
+    // Polylines and the two-ended lines are open; the rest are closed areas.
+    let closed = !matches!(
+        mode,
+        DrawMode::FreeHand | DrawMode::Line | DrawMode::HLine | DrawMode::VLine
+    );
     draw_selection_polygon(painter, frame, &pix, closed, style);
 }
 
@@ -1280,19 +1282,15 @@ fn draw_polygon_first_point(
     ));
 }
 
-/// Paint the in-progress draw preview (rubber band) for a [`DrawState`]: the
-/// committed polygon/freehand ring from `draw.preview()` (plus the polygon
-/// close target around the first vertex, silx `updateFirstPoint`), or — for the
-/// two-/one-point modes whose preview lives only in this frame's event — the
-/// rubber band from `event`'s [`DrawEvent::InProgress`](interaction::DrawEvent).
-/// Shared by [`PlotView::show_with_draw`] and the high-level mask shape-draw
+/// Paint the in-progress draw preview (rubber band) for a [`DrawState`]:
+/// `draw.preview()`, plus the polygon close target around the first vertex
+/// (silx `updateFirstPoint`). Shared by [`PlotView::show_with_draw`] and the high-level mask shape-draw
 /// path so every draw preview renders identically (silx `setSelectionArea`).
 pub(crate) fn paint_draw_preview(
     painter: &egui::Painter,
     frame: Rect,
     transform: &Transform,
     draw: &interaction::DrawState,
-    event: Option<&interaction::DrawEvent>,
     style: interaction::SelectionStyle,
 ) {
     if let Some(points) = draw.preview() {
@@ -1303,8 +1301,6 @@ pub(crate) fn paint_draw_preview(
         {
             draw_polygon_first_point(painter, transform, first, style.color);
         }
-    } else if let Some(interaction::DrawEvent::InProgress { mode, points, .. }) = event {
-        draw_overlay(painter, frame, transform, *mode, points, style);
     }
 }
 
@@ -1833,6 +1829,7 @@ fn apply_interaction(
         .data_mut(|d| d.get_temp::<Vec<PointerDrag>>(drag_id))
         .unwrap_or_default();
     let mut marker_drag_started = None;
+    let mut marker_drag_origin = None;
     let mut roi_editing_started = None;
     for (button, press) in gesture.drags_started() {
         drags.retain(|d| {
@@ -1846,7 +1843,10 @@ fn apply_interaction(
             continue;
         };
         match owner {
-            DragOwner::Marker(handle) => marker_drag_started = Some(handle),
+            DragOwner::Marker(handle) => {
+                marker_drag_started = Some(handle);
+                marker_drag_origin = Some(press);
+            }
             DragOwner::Roi(rd) => roi_editing_started = plot.roi_index(rd.roi),
             _ => {}
         }
@@ -2500,10 +2500,10 @@ fn apply_interaction(
     let roi_cancelled = cancel_roi_draw.then(|| plot.end_roi_draw()).flatten();
     let roi_displaced: Vec<RoiRemoval> =
         displaced.rev().filter_map(|i| plot.remove_roi(i)).collect();
-    let removals: Vec<RoiRemoval> = roi_cancelled
+    let removals: Vec<usize> = roi_cancelled
         .iter()
         .chain(&roi_displaced)
-        .copied()
+        .map(|r| r.index)
         .collect();
     let shift = |i: Option<usize>| i.and_then(|i| RoiRemoval::shift(&removals, i));
 
@@ -2528,6 +2528,7 @@ fn apply_interaction(
         marker_moved,
         marker_cursor,
         marker_drag_started,
+        marker_drag_origin,
         marker_drag_finished,
         draw_events,
         pointer_event,
@@ -3364,11 +3365,8 @@ mod tests {
             assert_eq!(plot.drawn_roi(), Some(0));
             let screen = screen_input(egui::vec2(400.0, 300.0));
             let (resp, _) = run_mode_frame(&ctx, &mut plot, next, screen);
-            let removal = RoiRemoval {
-                index: 0,
-                was_current: false,
-            };
-            assert_eq!(resp.roi_cancelled, Some(removal), "{next:?}");
+            let removal = resp.roi_cancelled.map(|r| (r.index, r.was_current));
+            assert_eq!(removal, Some((0, false)), "{next:?}");
             assert!(plot.rois.is_empty(), "{next:?}");
         }
     }
@@ -5942,11 +5940,12 @@ mod tests {
         let (started, _) = run_limited_frame(&ctx, &mut plot, limits, move_to(screen, b));
         assert_eq!(plot.rois.len(), 1);
         assert_eq!(started.roi_creation_started, Some(0));
-        let removal = RoiRemoval {
-            index: 0,
-            was_current: false,
-        };
-        assert_eq!(started.roi_displaced, [removal]);
+        let displaced: Vec<_> = started
+            .roi_displaced
+            .iter()
+            .map(|r| (r.index, r.was_current))
+            .collect();
+        assert_eq!(displaced, [(0, false)]);
         let (resp, _) = run_limited_frame(&ctx, &mut plot, limits, release_at(screen, b));
         assert_eq!(resp.roi_created, Some(0));
         assert!(!resp.roi_session_finished, "Enter mode waits for the key");
@@ -6734,6 +6733,85 @@ mod tests {
         }
     }
 
+    /// Extent of the dashes a draw frame paints in the rubber-band colour.
+    fn rubber_band_extent(
+        ctx: &egui::Context,
+        plot: &mut Plot,
+        draw: &mut interaction::DrawState,
+        raw: egui::RawInput,
+    ) -> (Rect, Rect) {
+        let color = egui::Color32::from_rgb(200, 10, 20);
+        let style = interaction::SelectionStyle::new(interaction::FillMode::None, color);
+        let mut area = Rect::NOTHING;
+        let out = ctx.run_headless(raw, |ui| {
+            let resp = PlotView::new().show_with_draw(ui, plot, draw, style);
+            area = resp.plot.transform.area;
+        });
+        let mut extent = Rect::NOTHING;
+        let mut stack: Vec<&egui::Shape> = out.shapes.iter().map(|c| &c.shape).collect();
+        while let Some(shape) = stack.pop() {
+            match shape {
+                egui::Shape::Vec(v) => stack.extend(v),
+                egui::Shape::LineSegment { points, stroke } if stroke.color == color => {
+                    points.iter().for_each(|&p| extent.extend_with(p));
+                }
+                _ => {}
+            }
+        }
+        (extent, area)
+    }
+
+    #[test]
+    fn hline_and_vline_rubber_bands_cross_the_data_area() {
+        // silx `SelectHLine._hLine` / `SelectVLine._vLine`: from one edge of the
+        // plot area to the other through the pointer.
+        for mode in [interaction::DrawMode::HLine, interaction::DrawMode::VLine] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            let mut draw = interaction::DrawState::new(mode);
+            let screen = egui::vec2(200.0, 200.0);
+            let (_, area) = rubber_band_extent(&ctx, &mut plot, &mut draw, screen_input(screen));
+            let p = area.center() + egui::vec2(11.0, 7.0);
+            let (got, area) = rubber_band_extent(&ctx, &mut plot, &mut draw, press_at(screen, p));
+            let (lo, hi) = if mode == interaction::DrawMode::HLine {
+                (Pos2::new(area.left(), p.y), Pos2::new(area.right(), p.y))
+            } else {
+                (Pos2::new(p.x, area.top()), Pos2::new(p.x, area.bottom()))
+            };
+            // The last dash may stop short of the far edge by one period.
+            assert!(got.min.distance(lo) < 0.5, "{mode:?} {got:?} {area:?}");
+            assert!(got.max.distance(hi) < 12.0, "{mode:?} {got:?} {area:?}");
+        }
+    }
+
+    #[test]
+    fn a_two_point_rubber_band_stays_between_pointer_events() {
+        // silx `setSelectionArea` keeps the area as plot items, so a repaint
+        // that carries no pointer event (live data) still shows it.
+        for mode in [
+            interaction::DrawMode::Rectangle,
+            interaction::DrawMode::Ellipse,
+            interaction::DrawMode::Line,
+        ] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            let mut draw = interaction::DrawState::new(mode);
+            let screen = egui::vec2(200.0, 200.0);
+            let mut frame = |raw| rubber_band_extent(&ctx, &mut plot, &mut draw, raw);
+            let (_, area) = frame(screen_input(screen));
+            let a = area.center() - egui::vec2(20.0, 15.0);
+            let b = area.center() + egui::vec2(20.0, 15.0);
+            let (pressed, _) = frame(press_at(screen, a));
+            assert!(!pressed.is_positive(), "{mode:?} before the drag");
+            let (moved, _) = frame(move_to(screen, b));
+            assert!(moved.is_positive(), "{mode:?} on the move");
+            let (held, _) = frame(screen_input(screen));
+            assert_eq!(held, moved, "{mode:?} held still");
+        }
+    }
+
     #[test]
     fn solid_fill_renders_as_hatch_like_silx() {
         // silx maps every `fill != "none"` to hatch, so "solid" is hatched too.
@@ -6768,7 +6846,7 @@ mod tests {
             egui::Color32::from_rgb(200, 0, 0),
         );
         let out = ctx.run_headless(screen_input(egui::vec2(200.0, 200.0)), |ui| {
-            paint_draw_preview(ui.painter(), Rect::NOTHING, &t, &draw, None, style);
+            paint_draw_preview(ui.painter(), Rect::NOTHING, &t, &draw, style);
         });
         fn circles(s: &egui::Shape, out: &mut Vec<egui::epaint::CircleShape>) {
             match s {

@@ -23,18 +23,18 @@
 
 use std::sync::Arc;
 
-use egui::util::undoer::Undoer;
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 
 use crate::widget::detached::{
     DetachedWindow, Modal, blocked_by_modal, exec_message_box, show_detached,
 };
+use crate::widget::form::TextHistory;
 use crate::widget::icons::{fusion_scroll_area, push_button, push_button_width};
 use crate::widget::print_dialog::{
     PrintGeometry, enter_presses_default, escape_rejects, print_view_box,
 };
-use crate::widget::print_setup::{PageLayout, Paper, PrintSetup, PrinterSetup};
-use crate::widget::qt_font_metrics::{text_font, text_width};
+use crate::widget::print_setup::{PageLayout, Paper, PrintOptions, PrintSetup, PrinterSetup};
+use crate::widget::qt_font_metrics::{natural_text_width, text_font, text_width};
 
 /// Comment-text alignment under a page item (silx `commentPosition`). An
 /// image added at its own size ([`PrintPreview::add_image`]) knows only left
@@ -290,8 +290,11 @@ fn fit_scale(page: Vec2) -> f32 {
 /// edges. Qt's aliased raster draws a pen thinner than a pixel one pixel wide,
 /// with `int(256 * width)` as its opacity (qcosmeticstroker.cpp:261) applied to
 /// the full coverage as `coverage * opacity >> 8` (qcosmeticstroker.cpp:138).
-fn page_outline(page: Rect, scale: f32) -> egui::Shape {
-    let width = scale.round().max(1.0);
+/// The painter's transform carries the device ratio, so `scale` is in device
+/// pixels (`txscale`, qpaintengine_raster.cpp:483) and the width in whole ones.
+fn page_outline(page: Rect, scale: f32, pixels_per_point: f32) -> egui::Shape {
+    let scale = scale * pixels_per_point;
+    let width = scale.round().max(1.0) / pixels_per_point;
     let opacity = (scale * 256.0).min(256.0) as u32;
     let color = Color32::from_black_alpha(((255 * opacity) >> 8).min(255) as u8);
     let outer = Rect::from_min_size(page.min, page.size() + Vec2::splat(width));
@@ -607,57 +610,27 @@ fn text_edit_id(ui: &egui::Ui) -> egui::Id {
 struct TextControl {
     /// The caret and selection.
     state: egui::text_edit::TextEditState,
-    /// The undo and redo stacks. They hold the text alone, so that only a new
-    /// edit drops the redos (`QTextDocumentPrivate::appendUndoItem`,
-    /// qtextdocument_p.cpp:1044), which a caret move is not.
-    history: Undoer<String>,
+    /// The undo and redo stacks, holding the text alone.
+    history: TextHistory,
 }
 
 impl TextControl {
     /// Undo, or `redo`, on `text`, leaving the caret after the change.
     fn step(&mut self, text: &mut String, redo: bool) {
-        let to = if redo {
-            self.history.redo(text)
-        } else {
-            self.history.undo(text)
-        };
-        let Some(to) = to.cloned() else {
-            return;
-        };
-        let caret = egui::text::CCursor::new(change_end(text, &to));
-        let range = egui::text::CCursorRange::one(caret);
-        self.state.cursor.set_char_range(Some(range));
-        *text = to;
+        if let Some(caret) = self.history.step(text, redo) {
+            let range = egui::text::CCursorRange::one(caret);
+            self.state.cursor.set_char_range(Some(range));
+        }
     }
 
     /// Take the keys of Undo and Redo from `TextEdit`, which has a history of
     /// its own.
     fn take_history_keys(&mut self, ctx: &egui::Context, text: &mut String) {
-        use egui::{Key, Modifiers};
-        // The shortcut with Shift first: the one without matches it too.
-        for (modifiers, key, redo) in [
-            (Modifiers::COMMAND | Modifiers::SHIFT, Key::Z, true),
-            (Modifiers::COMMAND, Key::Y, true),
-            (Modifiers::COMMAND, Key::Z, false),
-        ] {
-            for _ in 0..ctx.input_mut(|i| i.count_and_consume_key(modifiers, key)) {
-                self.step(text, redo);
-            }
+        if let Some(caret) = self.history.take_keys(ctx, text) {
+            let range = egui::text::CCursorRange::one(caret);
+            self.state.cursor.set_char_range(Some(range));
         }
     }
-}
-
-/// Where in `to`, in characters, its difference from `from` ends.
-fn change_end(from: &str, to: &str) -> usize {
-    let (from_len, to_len) = (from.chars().count(), to.chars().count());
-    let head = from.chars().zip(to.chars());
-    let head = head.take_while(|(a, b)| a == b).count();
-    let tail = from.chars().rev().zip(to.chars().rev());
-    let tail = tail
-        .take(from_len.min(to_len) - head)
-        .take_while(|(a, b)| a == b)
-        .count();
-    to_len - tail
 }
 
 /// Carry out `action` on the focused `TextEdit` of `text`, as the input it
@@ -706,11 +679,12 @@ enum TextLayout {
 const TEXT_PX: f32 = 12.0;
 const TEXT_MARGIN: f32 = 4.0;
 
-/// The width of `text`'s widest line in the 12 px font.
+/// The width of `text`'s widest line in the 12 px font: the float advance
+/// `QTextLine::naturalTextWidth` lays a `QTextDocument` out by.
 fn text_block_width(ctx: &egui::Context, text: &str) -> f32 {
     let font = egui::FontId::proportional(TEXT_PX);
     text.lines()
-        .map(|line| text_width(ctx, &font, line))
+        .map(|line| natural_text_width(ctx, &font, line))
         .fold(0.0, f32::max)
 }
 
@@ -987,7 +961,7 @@ fn edit_text(
         ui.memory_mut(|m| m.request_focus(id));
     }
     let time = ui.input(|i| i.time);
-    control.history.feed_state(time, text);
+    control.history.feed(time, text);
     if ui.memory(|m| m.has_focus(id)) {
         control.take_history_keys(&ctx, text);
     }
@@ -1021,7 +995,7 @@ fn edit_text(
     if edit.response.hovered() {
         ctx.set_cursor_icon(egui::CursorIcon::Default);
     }
-    control.history.feed_state(time, text);
+    control.history.feed(time, text);
     control.state = edit.state;
     if selection.is_some() {
         control.state.cursor.set_char_range(selection);
@@ -1088,6 +1062,10 @@ pub struct PrintPreview {
     view_scale: f32,
     /// The file the page was last saved to (silx `printer.outputFileName()`).
     output_file: Option<std::path::PathBuf>,
+    /// The printer's colour mode, as the print dialog last gave it.
+    grayscale: bool,
+    /// What the print dialog's "Options" were left at.
+    print_options: PrintOptions,
     /// "Print" opened the print dialog, to print once it is accepted.
     print_after_setup: bool,
     /// The text of the "ERROR" message box, while it is shown.
@@ -1277,6 +1255,8 @@ impl PrintPreview {
             hovered_handle: None,
             view_scale: fit_scale(DEFAULT_PAGE),
             output_file: None,
+            grayscale: false,
+            print_options: PrintOptions::default(),
             print_after_setup: false,
             error: None,
             recentre: true,
@@ -1316,6 +1296,7 @@ impl PrintPreview {
         self.layout = setup.layout;
         self.layout.set_full_page();
         self.output_file = Some(setup.output);
+        self.grayscale = setup.grayscale;
         if let Some(keep) = setup.keep_ratio {
             for it in self.items.iter_mut().filter(|it| it.selected) {
                 it.keep_ratio = keep;
@@ -1326,9 +1307,13 @@ impl PrintPreview {
 
     /// The print dialog, while open.
     fn setup_dialog_ui(&mut self, ctx: &egui::Context) {
-        let Some(result) = self.setup.as_mut().and_then(|setup| setup.show(ctx)) else {
+        let Some(setup) = self.setup.as_mut() else {
             return;
         };
+        let Some(result) = setup.show(ctx) else {
+            return;
+        };
+        self.print_options = setup.options_left(result.is_some());
         self.setup = None;
         let print = std::mem::take(&mut self.print_after_setup);
         if let Some(setup) = result {
@@ -1358,7 +1343,8 @@ impl PrintPreview {
             .next()
             .map(|_| selected().all(|it| it.keep_ratio));
         let output = self.output_file.as_deref();
-        self.setup = Some(PrintSetup::new(self.layout, output, keep));
+        let options = self.print_options;
+        self.setup = Some(PrintSetup::new(self.layout, output, keep, options));
     }
 
     fn resize_page(&mut self, (width, height): (u32, u32)) {
@@ -1514,7 +1500,21 @@ impl PrintPreview {
         let (w, h) = (f64::from(w), f64::from(h));
         let scale = (w / f64::from(pw)).min(h / f64::from(ph));
         let (iw, ih) = (f64::from(pw) * scale, f64::from(ph) * scale);
-        crate::render::save::encode_pdf(&page, (pw, ph), (w, h), [0.0, h - ih, iw, ih])
+        let (size, place) = ((pw, ph), [0.0, h - ih, iw, ih]);
+        if self.grayscale {
+            let gray: Vec<u8> = page
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| {
+                    let [r, g, b] = [0, 1, 2].map(|c| u16::from(p[c]));
+                    // `qGray`.
+                    ((r * 11 + g * 16 + b * 5) / 32) as u8
+                })
+                .collect();
+            return crate::render::save::encode_pdf_gray(&gray, size, (w, h), place);
+        }
+        crate::render::save::encode_pdf(&page, size, (w, h), place)
     }
 
     /// The page's RGBA pixels with every item on it, and its size.
@@ -1823,7 +1823,7 @@ impl PrintPreview {
         painter.rect_filled(resp.rect, egui::CornerRadius::ZERO, Color32::from_gray(192));
         let page = Rect::from_min_size(origin, view);
         painter.rect_filled(page, egui::CornerRadius::ZERO, Color32::WHITE);
-        painter.add(page_outline(page, scale));
+        painter.add(page_outline(page, scale, ui.ctx().pixels_per_point()));
 
         // `QGraphicsScene::focusInEvent`: a view that takes the keyboard focus
         // gives it back to the text that last had it.
@@ -1933,7 +1933,11 @@ impl PrintPreview {
             if let Some(total) = resize {
                 let r = it.resize_preview(total);
                 let preview = Rect::from_two_pos(to_screen(r.min), to_screen(r.max));
-                painter.add(page_outline(preview, it.scale().x.abs() * scale));
+                painter.add(page_outline(
+                    preview,
+                    it.scale().x.abs() * scale,
+                    ui.ctx().pixels_per_point(),
+                ));
             }
             if self.hovered_handle == Some(i) || resize.is_some() {
                 let h = Self::handle_rect(it).translate(resize.unwrap_or_default());
@@ -2409,6 +2413,74 @@ mod tests {
         assert!((page[1] as i32 - 128).abs() <= 2, "g={}", page[1]);
         assert!((page[2] as i32 - 128).abs() <= 2, "b={}", page[2]);
         assert_eq!(page[3], 255);
+    }
+
+    /// On a 2x display Qt's painter transform carries the device ratio, so
+    /// the page pen is `0.8` device pixels: one pixel wide at opacity 208
+    /// (qcosmeticstroker.cpp:261), not the 1x pen doubled. Values from
+    /// silx's 600x700 dialog grab at devicePixelRatio 2.
+    #[test]
+    fn the_page_pen_is_one_device_pixel_on_a_2x_display() {
+        use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+        let rs = create_render_state(default_wgpu_setup(), Default::default());
+        let pv = PrintPreview::new().with_page_size(793, 1122);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(600.0, 700.0))
+            .with_pixels_per_point(2.0)
+            .renderer(WgpuTestRenderer::from_render_state(rs))
+            .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        h.ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        h.run();
+        let img = h.render().expect("render");
+        let at = |x: u32, y: u32| img.get_pixel(x, y).0[0];
+        for (x, want) in [
+            (273, 192),
+            (274, 47),
+            (275, 255),
+            (923, 255),
+            (924, 35),
+            (925, 192),
+        ] {
+            let got = at(x, 1000);
+            assert!(got.abs_diff(want) <= 2, "x {x}: {got} {want}");
+        }
+        for (y, want) in [
+            (241, 192),
+            (242, 47),
+            (243, 255),
+            (1161, 255),
+            (1162, 35),
+            (1163, 192),
+        ] {
+            let got = at(600, y);
+            assert!(got.abs_diff(want) <= 2, "y {y}: {got} {want}");
+        }
+    }
+
+    /// `QGraphicsTextItem.boundingRect().width()` less the document's two
+    /// 4 px margins is `QTextLine::naturalTextWidth`, a float: silx centres a
+    /// title and a comment by half of it, not of a whole pixel count. Noto
+    /// Sans at 12 px under Fusion, measured offscreen: 65.703125 and 23.953125.
+    #[test]
+    fn a_text_block_is_as_wide_as_qts_natural_text_width() {
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
+            eprintln!("Noto Sans is not installed; skipped");
+            return;
+        };
+        let mut h = egui_kittest::Harness::new_ui(|_| {});
+        let mut defs = egui::FontDefinitions::default();
+        defs.font_data
+            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        defs.families
+            .get_mut(&egui::FontFamily::Proportional)
+            .unwrap()
+            .insert(0, "noto".into());
+        h.ctx.set_fonts(defs);
+        h.run();
+        h.run();
+        for (text, want) in [("A comment", 65.703125), ("Title", 23.953125)] {
+            assert_eq!(text_block_width(&h.ctx, text), want, "{text}");
+        }
     }
 
     fn add_plot(pv: &mut PrintPreview, rgba: Vec<u8>, w: u32, h: u32, title: &str, comment: &str) {
@@ -4433,6 +4505,49 @@ mod tests {
         assert!(text.contains("/Width 793 /Height 1122"));
     }
 
+    /// `setupPrinter` gives a PDF printer the dialog's colour mode on "Print"
+    /// alone, and Qt writes a gray one's page in `qGray` levels.
+    #[test]
+    fn a_grayscale_printer_writes_the_page_in_qgray() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut h = setup_harness();
+        add_plot(h.state_mut(), [255, 0, 0, 255].repeat(4), 2, 2, "", "");
+        for accept in [false, true] {
+            h.get_by_label("Setup").click();
+            h.run();
+            if !accept {
+                h.get_by_label("Options >>").click();
+                h.run();
+                h.get_by_role_and_label(Role::Tab, "Options").click();
+                h.run();
+                h.get_by_label("Grayscale").click();
+                h.run();
+                h.get_by_label("Cancel").click();
+            } else {
+                dialog_print(&h).click();
+            }
+            h.run();
+            let pdf = String::from_utf8(h.state().page_pdf()).expect("an ASCII PDF");
+            let (_, stream) = pdf.split_once("stream\n").expect("the image");
+            let (hex, _) = stream.split_once('>').expect("its end");
+            let hex: Vec<u8> = hex.bytes().filter(u8::is_ascii_hexdigit).collect();
+            // qpdf.cpp:2616-2622: a gray image is one byte a pixel in `DeviceGray`.
+            let space = if accept { "/DeviceGray" } else { "/DeviceRGB" };
+            assert!(pdf.contains(&format!("/ColorSpace {space}")), "{space}");
+            let (size, color): (usize, &[u8]) = if accept { (2, b"57") } else { (6, b"FF0000") };
+            assert!(hex.chunks(size).any(|p| p == color), "accepted: {accept}");
+            assert_eq!(hex.len() % size, 0);
+        }
+        let png = h.state().take_page_png().expect("encode the page");
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .expect("a PNG");
+        let mut page = vec![0; reader.output_buffer_size().expect("a size")];
+        reader.next_frame(&mut page).expect("its pixels");
+        assert!(page.chunks(4).any(|p| p == [255, 0, 0, 255]));
+    }
+
     /// silx `_print` renders to the printer, whose format its choice sets:
     /// "Print to File (PDF)" writes a PDF under any name, with no file dialog.
     #[test]
@@ -4467,6 +4582,40 @@ mod tests {
         dialog_print(&h).click();
         h.run();
         assert!(h.state().is_open());
+    }
+
+    /// silx keeps one `QPrintDialog`, so what its widgets were left at is there
+    /// again, accepted or not; `updateWidgets` takes the range from the printer.
+    #[test]
+    fn the_print_dialog_reopens_as_it_was_left() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut h = setup_harness();
+        for label in [
+            "Setup",
+            "Options >>",
+            "Reverse",
+            "Pages from",
+            "Cancel",
+            "Setup",
+        ] {
+            if label == "Pages from" {
+                h.get_by_role_and_label(egui::accesskit::Role::RadioButton, label)
+                    .click();
+            } else {
+                h.get_by_label(label).click();
+            }
+            h.run();
+        }
+        let checked = |label| {
+            let node = h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label);
+            node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+        };
+        assert!(checked("Reverse") && checked("Collate"));
+        let all = h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Print all");
+        assert_eq!(
+            all.accesskit_node().toggled(),
+            Some(egui::accesskit::Toggled::True)
+        );
     }
 
     fn open_properties(h: &mut egui_kittest::Harness<'static, PrintPreview>) {

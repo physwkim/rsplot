@@ -416,14 +416,17 @@ impl Transform {
     /// `OrthographicCamera::show_rect`. GPU items compose their
     /// [`DataOffset`] into it before the single cast to f32.
     ///
-    /// The result sits [`GL_TIE_SHIFT`] lower on screen than the exact mapping.
-    pub fn ortho_matrix_f64(&self) -> OrthoMatrix {
+    /// The result sits 1/128 physical pixel lower on screen than the exact
+    /// mapping at `pixels_per_point`, so that an edge through a pixel centre
+    /// rasterizes as in silx's y-up GL.
+    pub fn ortho_matrix_f64(&self, pixels_per_point: f32) -> OrthoMatrix {
         let (ex0, ex1) = self.x.effective_range();
         let (ey0, ey1) = self.y.effective_range();
         let sx = 2.0 / (ex1 - ex0);
         let sy = 2.0 / (ey1 - ey0);
         let tx = -(ex1 + ex0) / (ex1 - ex0);
-        let shift = 2.0 * GL_TIE_SHIFT / f64::from(self.area.height()).max(1.0);
+        let height_px = f64::from(self.area.height() * pixels_per_point);
+        let shift = 2.0 * GL_TIE_SHIFT / height_px.max(1.0);
         let ty = -(ey1 + ey0) / (ey1 - ey0) - shift;
         [
             [sx, 0.0, 0.0, 0.0],
@@ -435,17 +438,26 @@ impl Transform {
 
     /// [`Self::ortho_matrix_f64`] rounded to f32, for consumers that need no
     /// data offset.
-    pub fn ortho_matrix(&self) -> [[f32; 4]; 4] {
-        self.ortho_matrix_f64().map(|c| c.map(|v| v as f32))
+    pub fn ortho_matrix(&self, pixels_per_point: f32) -> [[f32; 4]; 4] {
+        self.ortho_matrix_f64(pixels_per_point)
+            .map(|c| c.map(|v| v as f32))
     }
 }
 
-/// Downward shift, in points, of the GPU data layer. silx rasterizes in GL's
+/// Downward shift, in physical pixels, of the GPU data layer. silx rasterizes in GL's
 /// y-up window (`BackendOpenGL.py:505-520` viewport), so an edge exactly through
 /// a pixel centre (a keep-aspect image offset by half a pixel) resolves to the
 /// other row than under wgpu's y-down top-left rule. The shift is above the
 /// rasterizer's 1/256 px snapping and far below a visible offset.
 pub(crate) const GL_TIE_SHIFT: f64 = 1.0 / 128.0;
+
+/// Offset, in physical pixels, added to or taken from [`GL_TIE_SHIFT`] where an
+/// image samples its texels. A texel edge exactly through a pixel centre is a
+/// tie that the GPU settles by float noise. Measured on silx's GL, an image that
+/// fills the viewport takes the lower texel and a partial one the upper; a
+/// quarter of the 1/256 px snapping step makes ours do the same and stays below
+/// the half step at which snapped geometry stops being a tie.
+pub(crate) const IMAGE_TIE_BIAS: f64 = 1.0 / 1024.0;
 
 /// Column-major data→NDC matrix in f64 (see [`Transform::ortho_matrix_f64`]).
 pub type OrthoMatrix = [[f64; 4]; 4];
@@ -669,7 +681,7 @@ mod tests {
     #[test]
     fn ortho_matrix_maps_limits_to_ndc() {
         let t = sample();
-        let m = t.ortho_matrix();
+        let m = t.ortho_matrix(1.0);
         // Apply column-major matrix to (x, y, 0, 1): clip = m * v.
         let apply = |x: f32, y: f32| -> (f32, f32) {
             let cx = m[0][0] * x + m[1][0] * y + m[3][0];
@@ -869,7 +881,7 @@ mod tests {
             Axis::linear(0.0, 10.0),
             area,
         );
-        let m = t.ortho_matrix();
+        let m = t.ortho_matrix(1.0);
         let ndc_x = |x: f32| m[0][0] * x + m[3][0];
         // x_min now maps to +1 and x_max to -1 (flipped).
         assert!((ndc_x(0.0) - 1.0).abs() <= 1e-5);
@@ -887,12 +899,20 @@ mod tests {
                 ..Axis::linear(0.0, 424.0)
             };
             let t = Transform::with_axes(Axis::linear(0.0, 436.0), y, area);
-            let m = t.ortho_matrix_f64();
-            for row in [48.5, 375.5] {
-                let data = if inverted { row } else { 424.0 - row };
-                let screen = (1.0 - (m[1][1] * data + m[3][1])) * 212.0;
-                let below = screen - row;
-                assert!((1.0 / 256.0..1.0 / 64.0).contains(&below), "{below}");
+            // The tie rule is the rasterizer's, so the shift is the same in
+            // physical pixels at every pixels-per-point.
+            for ppp in [1.0, 2.0] {
+                let m = t.ortho_matrix_f64(ppp);
+                for row in [48.5, 375.5] {
+                    let at = row / f64::from(ppp);
+                    let data = if inverted { at } else { 424.0 - at };
+                    let screen = (1.0 - (m[1][1] * data + m[3][1])) * 212.0 * f64::from(ppp);
+                    let below = screen - row;
+                    assert!(
+                        (1.0 / 256.0..1.0 / 100.0).contains(&below),
+                        "{ppp}: {below}"
+                    );
+                }
             }
         }
     }
@@ -904,7 +924,7 @@ mod tests {
             Axis::linear(-3.0, 7.0),
             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(480.0, 320.0)),
         );
-        let ortho = t.ortho_matrix_f64();
+        let ortho = t.ortho_matrix_f64(1.0);
         let off = DataOffset::new(1.795e9 + 100.0, 0.5);
         let m = off.compose(&ortho);
         let (x, y) = (1.795e9 + 129_300.0, 2.0);

@@ -8,8 +8,8 @@ use crate::core::background::{
 use crate::core::plot::PlotId;
 use crate::core::transform::YAxis;
 use crate::widget::detached::{Modal, exec_message_box};
-use crate::widget::fit_widget::{qt_spin_box, step_by_one, step_by_two};
-use crate::widget::form::{IntValidator, LineEditSpec, committed_line_edit};
+use crate::widget::fit_widget::{qt_spin_box_sized, step_by_one, step_by_two};
+use crate::widget::form::{self, IntValidator, LineEditSpec, committed_line_edit};
 use crate::widget::high_level::PlotWidget;
 use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
@@ -24,6 +24,21 @@ pub(crate) const ANCHOR_MAX: u32 = 16384 * 4;
 const DIALOG_SIZE: egui::Vec2 = egui::vec2(960.0, 711.0);
 /// The preview's least height, silx `PlotWidget.minimumSizeHint`.
 const PREVIEW_MIN_HEIGHT: f32 = 10.0;
+
+/// The margins and spacing of the parameters' `QGridLayout` in Qt's style.
+const GRID_MARGIN: f32 = 9.0;
+const GRID_SPACING: f32 = 6.0;
+/// silx's `anchorsLayout.setSpacing(2)`, and both dialog layouts'.
+const BOX_SPACING: f32 = 2.0;
+const BUTTON_HEIGHT: f32 = 25.0;
+/// A `QCheckBox`'s indicator and the gap before its text.
+const CHECKBOX_INDICATOR: f32 = 20.0;
+
+/// Lay `add` out in `rect`, left to right and centred in its height.
+fn cell(ui: &mut egui::Ui, rect: egui::Rect, add: impl FnOnce(&mut egui::Ui)) {
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(layout), add);
+}
 
 /// silx's `stripIterValue`: an integer `QLineEdit`, read when the edit ends;
 /// `getParameters` reads an empty text as 0.
@@ -161,10 +176,16 @@ impl BackgroundWidget {
     /// [`Self::show`], leaving `below` points free under the plot.
     fn show_above(&mut self, ui: &mut egui::Ui, below: f32) -> bool {
         ui.scope(|ui| {
-            let changed = self.parameters_ui(ui);
+            // silx's `mainLayout.setSpacing(2)`, not the plot's.
+            let spacing = ui.spacing().item_spacing;
+            ui.spacing_mut().item_spacing.y = BOX_SPACING;
+            let changed = ui.scope(|ui| self.parameters_ui(ui)).inner;
             let height = (ui.available_height() - below).max(PREVIEW_MIN_HEIGHT);
             let size = egui::vec2(ui.available_width(), height);
-            ui.allocate_ui(size, |ui| self.plot.show(ui));
+            ui.allocate_ui(size, |ui| {
+                ui.spacing_mut().item_spacing = spacing;
+                self.plot.show(ui)
+            });
             changed
         })
         .inner
@@ -173,80 +194,172 @@ impl BackgroundWidget {
     fn parameters_ui(&mut self, ui: &mut egui::Ui) -> bool {
         crate::widget::palette::qwidget_defaults(ui);
         let mut p = self.params;
-        egui::Grid::new("background_params").show(ui, |ui| {
-            ui.label("Background algorithm");
-            egui::ComboBox::from_id_salt("background_algorithm")
-                .selected_text(match p.algorithm {
-                    BackgroundAlgorithm::Strip => "Strip",
-                    BackgroundAlgorithm::Snip => "Snip",
-                })
-                .show_ui(ui, |ui| {
+        let font = form::body_text_font(ui);
+        let smoothing_text = "Smoothing Width (Savitsky-Golay)";
+        // Column 0 is the check box's size hint, column 2 the line edit's.
+        let text_width =
+            crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, smoothing_text);
+        let label_width = CHECKBOX_INDICATOR + text_width;
+        let edit = LineEditSpec::FLOAT_EDIT.at_size_hint(ui).size;
+        let value_width = edit.map_or(0.0, |size| size.x);
+        let combo = icons::fusion_combo_height(
+            crate::widget::qt_font_metrics::height(ui.ctx(), &font),
+            false,
+        );
+        let line = form::body_line_edit_height(ui);
+        let spin = form::body_spin_box_height(ui);
+        let heights = [combo, spin, line, spin, spin, spin];
+        let min_width = 2.0 * GRID_MARGIN + label_width + value_width + 3.0 * GRID_SPACING;
+        let height = heights.iter().sum::<f32>() + 5.0 * GRID_SPACING + 2.0 * GRID_MARGIN;
+        let size = egui::vec2(ui.available_width().max(min_width), height);
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let inner = rect.shrink(GRID_MARGIN);
+        let mut top = inner.top();
+        let rows = heights.map(|h| {
+            let row = egui::Rect::from_min_size(
+                egui::pos2(inner.left(), top),
+                egui::vec2(inner.width(), h),
+            );
+            top += h + GRID_SPACING;
+            row
+        });
+        let label_cell = |row: egui::Rect| row.with_max_x(row.left() + label_width);
+        // The empty column 3, spanned by the anchors only, ends the grid.
+        let value_cell = |row: egui::Rect, height: f32| {
+            let min = egui::pos2(
+                row.right() - GRID_SPACING - value_width,
+                row.center().y - (height / 2.0).floor(),
+            );
+            egui::Rect::from_min_size(min, egui::vec2(value_width, height))
+        };
+        let caption = |ui: &mut egui::Ui, row: usize, text: &str| {
+            let mut id = egui::Id::NULL;
+            // `QLabel` centres its line in the cell with the half pixel
+            // rounded up; egui's centring would round it down.
+            let cell_rect = label_cell(rows[row]);
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let font = crate::widget::qt_font_metrics::text_font(ui.ctx(), &font);
+            let line = ui
+                .painter()
+                .layout_no_wrap(text.to_owned(), font, egui::Color32::BLACK)
+                .size()
+                .y;
+            let down = crate::widget::qt_font_metrics::drawn_text_offset(cell_rect.height(), line);
+            let top = cell_rect.with_min_y(cell_rect.top() + down);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(top), |ui| {
+                id = icons::qt_label(ui, text).id
+            });
+            id
+        };
+
+        caption(ui, 0, "Background algorithm");
+        cell(ui, value_cell(rows[0], combo), |ui| {
+            let selected = match p.algorithm {
+                BackgroundAlgorithm::Strip => "Strip",
+                BackgroundAlgorithm::Snip => "Snip",
+            };
+            icons::fusion_combo(
+                ui,
+                "background_algorithm",
+                Some(value_width),
+                None,
+                selected,
+                |ui| {
                     ui.selectable_value(&mut p.algorithm, BackgroundAlgorithm::Strip, "Strip");
                     ui.selectable_value(&mut p.algorithm, BackgroundAlgorithm::Snip, "Snip");
-                });
-            ui.end_row();
-            let strip = p.algorithm == BackgroundAlgorithm::Strip;
-            let caption = ui.label("Strip Width").id;
+                },
+            );
+        });
+        let strip = p.algorithm == BackgroundAlgorithm::Strip;
+        let id = caption(ui, 1, "Strip Width");
+        cell(ui, value_cell(rows[1], spin), |ui| {
             ui.fusion_enabled_ui(strip, |ui| {
-                qt_spin_box(
+                qt_spin_box_sized(
                     ui,
                     &mut p.strip_width,
                     STRIP_WIDTH_RANGE.0..=STRIP_WIDTH_RANGE.1,
                     step_by_one,
-                    caption,
+                    id,
                     "",
+                    value_width,
                 );
             });
-            ui.end_row();
-            let caption = ui.label("Strip Iterations").id;
+        });
+        let id = caption(ui, 2, "Strip Iterations");
+        cell(ui, value_cell(rows[2], line), |ui| {
             ui.fusion_enabled_ui(strip, |ui| {
-                strip_iterations_edit(ui, &mut p.strip_iterations, caption);
+                strip_iterations_edit(ui, &mut p.strip_iterations, id);
             });
-            ui.end_row();
-            let caption = ui.label("Snip Width").id;
+        });
+        let id = caption(ui, 3, "Snip Width");
+        cell(ui, value_cell(rows[3], spin), |ui| {
             ui.fusion_enabled_ui(!strip, |ui| {
-                qt_spin_box(
+                qt_spin_box_sized(
                     ui,
                     &mut p.snip_width,
                     SNIP_WIDTH_RANGE.0..=SNIP_WIDTH_RANGE.1,
                     step_by_one,
-                    caption,
+                    id,
                     "",
+                    value_width,
                 );
             });
-            ui.end_row();
-            let caption =
-                icons::fusion_checkbox(ui, &mut p.smoothing, "Smoothing Width (Savitsky-Golay)").id;
+        });
+        let mut smoothing_id = egui::Id::NULL;
+        cell(ui, label_cell(rows[4]), |ui| {
+            smoothing_id = icons::fusion_checkbox(ui, &mut p.smoothing, smoothing_text).id;
+        });
+        cell(ui, value_cell(rows[4], spin), |ui| {
             ui.fusion_enabled_ui(p.smoothing, |ui| {
-                qt_spin_box(
+                qt_spin_box_sized(
                     ui,
                     &mut p.smoothing_width,
                     SMOOTHING_WIDTH_RANGE.0..=SMOOTHING_WIDTH_RANGE.1,
                     step_by_two,
-                    caption,
+                    smoothing_id,
                     "",
+                    value_width,
                 );
             });
-            ui.end_row();
         });
-        ui.horizontal(|ui| {
-            // silx's `anchorsLayout.setSpacing(2)`.
-            ui.spacing_mut().item_spacing.x = 2.0;
-            let flag = icons::fusion_checkbox(ui, &mut p.anchors_enabled, "Use anchors")
-                .on_hover_text("Define X coordinates of points that must remain fixed");
-            for (i, anchor) in p.anchors.iter_mut().enumerate() {
+        // The check box and the four spin boxes share the row equally.
+        let share = (rows[5].width() - 4.0 * BOX_SPACING) / 5.0;
+        let part = |i: usize| {
+            let at = |i: usize| (i as f32 * (share + BOX_SPACING)).round();
+            let left = rows[5].left();
+            rows[5]
+                .with_min_x(left + at(i))
+                .with_max_x(left + at(i + 1) - BOX_SPACING)
+        };
+        let mut flag = egui::Id::NULL;
+        cell(ui, part(0), |ui| {
+            flag = icons::fusion_checkbox(ui, &mut p.anchors_enabled, "Use anchors")
+                .on_hover_text("Define X coordinates of points that must remain fixed")
+                .id;
+        });
+        for (i, anchor) in p.anchors.iter_mut().enumerate() {
+            let slot = part(i + 1);
+            cell(ui, slot, |ui| {
                 // The spin box's ids and accessible name need a node of its own.
-                let rect = egui::Rect::from_min_size(ui.cursor().min, egui::Vec2::ZERO);
-                let name = ui.interact(rect, flag.id.with(i), egui::Sense::hover());
+                let rect = egui::Rect::from_min_size(slot.min, egui::Vec2::ZERO);
+                let name = ui.interact(rect, flag.with(i), egui::Sense::hover());
                 name.widget_info(|| {
                     let text = format!("Anchor {}", i + 1);
                     egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text)
                 });
                 ui.fusion_enabled_ui(p.anchors_enabled, |ui| {
-                    qt_spin_box(ui, anchor, 0..=ANCHOR_MAX, step_by_one, name.id, "");
+                    qt_spin_box_sized(
+                        ui,
+                        anchor,
+                        0..=ANCHOR_MAX,
+                        step_by_one,
+                        name.id,
+                        "",
+                        slot.width(),
+                    );
                 });
-            }
-        });
+            });
+        }
         let changed = p != self.params;
         if changed {
             self.set_parameters(p);
@@ -257,7 +370,7 @@ impl BackgroundWidget {
 
 /// A `QPushButton` with `setAutoDefault(False)`: Enter on it presses nothing.
 fn plain_button(ui: &mut egui::Ui, text: &str) -> bool {
-    let button = ui.button(text);
+    let button = icons::push_button(ui, text, None, false, false);
     icons::clicked_without_enter(ui, &button)
 }
 
@@ -326,26 +439,35 @@ impl BackgroundDialog {
         let window = egui::Window::new("Strip and Snip Configuration Window")
             .open(&mut open)
             .collapsible(false)
-            .default_size(size)
+            // The first pass's content sets the size: a `default_size` would
+            // include the title bar, whose height is the style's.
+            .default_size(egui::Vec2::ZERO)
             .show(ctx, |ui| {
-                // Before the contents, as `escape_rejects` asks.
-                if escape_rejects(ui) {
-                    result = Some(false);
-                }
-                let row = ui.spacing().interact_size.y;
-                self.widget
-                    .show_above(ui, row + ui.spacing().item_spacing.y);
-                // Sized to one row, so the right-to-left layout takes no
-                // height from the window.
-                let size = egui::vec2(ui.available_width(), row);
-                let layout = egui::Layout::right_to_left(egui::Align::Center);
-                ui.allocate_ui_with_layout(size, layout, |ui| {
-                    if plain_button(ui, "Cancel") {
+                // silx's dialog layout has no margins; take back the window's.
+                let margin = egui::Margin::ZERO - ui.spacing().window_margin;
+                egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
+                    if ui.is_sizing_pass() {
+                        ui.set_min_size(size);
+                    }
+                    // Before the contents, as `escape_rejects` asks.
+                    if escape_rejects(ui) {
                         result = Some(false);
                     }
-                    if plain_button(ui, "OK") {
-                        result = Some(true);
-                    }
+                    ui.spacing_mut().item_spacing.y = BOX_SPACING;
+                    self.widget.show_above(ui, BUTTON_HEIGHT + BOX_SPACING);
+                    // Sized to one row, so the right-to-left layout takes no
+                    // height from the window.
+                    let row = egui::vec2(ui.available_width(), BUTTON_HEIGHT);
+                    let layout = egui::Layout::right_to_left(egui::Align::Center);
+                    ui.allocate_ui_with_layout(row, layout, |ui| {
+                        ui.spacing_mut().item_spacing.x = BOX_SPACING;
+                        if plain_button(ui, "Cancel") {
+                            result = Some(false);
+                        }
+                        if plain_button(ui, "OK") {
+                            result = Some(true);
+                        }
+                    });
                 });
             });
         if let Some(window) = window {
@@ -831,16 +953,61 @@ pub(crate) mod tests {
             });
         h.run();
         let (ok, cancel) = (h.get_by_label("OK").rect(), h.get_by_label("Cancel").rect());
-        let label = h.get_by_label("Strip Width").rect();
         let anchors = h.get_by_label("Use anchors").rect();
         assert!(ok.right() < cancel.left(), "{ok:?} {cancel:?}");
-        assert!(
-            ok.left() > anchors.right().max(label.right()),
-            "{ok:?} {anchors:?}"
-        );
+        assert!(ok.left() > anchors.right(), "{ok:?} {anchors:?}");
         // Filling the row does not feed back into the window's size.
         h.run_steps(5);
         assert_eq!(h.get_by_label("Cancel").rect(), cancel);
+    }
+
+    /// silx's `QGridLayout` (9 px margins, 6 px spacing, column 1 stretched)
+    /// over the plot, and 80 px `QPushButton`s flush in the dialog's corner
+    /// (BackgroundWidget.py `BackgroundParamWidget`, `BackgroundDialog`).
+    #[test]
+    fn the_dialog_lays_out_as_silx_grid() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut d = dialog();
+        d.open();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1200.0, 900.0))
+            .build_ui(move |ui| {
+                d.show(ui.ctx());
+            });
+        h.run();
+        h.run_steps(3);
+        let window = h
+            .get_by_role_and_label(
+                egui::accesskit::Role::Window,
+                "Strip and Snip Configuration Window",
+            )
+            .rect();
+        // Inside the window's 1 px stroke.
+        let client = window.shrink(1.0);
+        assert_eq!(client.width(), DIALOG_SIZE.x.min(800.0), "{window:?}");
+        let (ok, cancel) = (h.get_by_label("OK").rect(), h.get_by_label("Cancel").rect());
+        assert_eq!(cancel.max, client.max);
+        // The first row's centre is 9 px of margin and half a row down.
+        let first = h.get_by_label("Background algorithm").rect().center().y;
+        let height = cancel.bottom() - first + 9.0 + 12.5;
+        assert!((height - 600.0).abs() <= 3.0, "{height}");
+        assert_eq!(ok.size(), egui::vec2(80.0, 25.0));
+        assert_eq!(cancel.left() - ok.right(), 2.0);
+        let label = h
+            .get_all_by_role(egui::accesskit::Role::Label)
+            .find(|n| n.accesskit_node().value().as_deref() == Some("Strip Width"))
+            .expect("caption")
+            .rect();
+        assert_eq!(label.left(), client.left() + 9.0);
+        // A spin box's arrows end 1 px inside it.
+        let up = |n| arrow(&h, "Increase value", n).rect().right();
+        assert_eq!(up(0), client.right() - 9.0 - 6.0 - 1.0, "strip width");
+        assert_eq!(up(6), client.right() - 9.0 - 1.0, "last anchor");
+        let step = up(4) - up(3);
+        assert!(
+            (step - (up(6) - up(5))).abs() <= 1.0 && step > client.width() / 6.0,
+            "{step}"
+        );
     }
 
     /// A `QCheckBox` toggles on Space; Enter is the dialog's.
@@ -967,6 +1134,35 @@ pub(crate) mod tests {
             h.run();
             assert_eq!(h.state().parameters().strip_iterations, want, "{typed:?}");
         }
+    }
+
+    /// Qt draws a `QLabel`'s line centred in its grid cell with the half
+    /// pixel rounded up (the silx capture's "Strip Width" row of 26 px puts a
+    /// 17 px line 5 px down): a 14 px line in the 23 px row sits 5 px down.
+    #[test]
+    fn a_field_name_rounds_its_half_pixel_down_the_row() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, widget: &mut BackgroundWidget| {
+                widget.show(ui);
+            },
+            widget(),
+        );
+        h.ctx.all_styles_mut(|s| {
+            for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
+                s.text_styles.get_mut(&style).expect("style").size = 12.0;
+            }
+        });
+        h.run();
+        let name = h
+            .get_by_role_and_label(egui::accesskit::Role::Label, "Strip Width")
+            .rect();
+        let first = h
+            .get_by_role_and_label(egui::accesskit::Role::Label, "Background algorithm")
+            .rect();
+        // The 22 px first row, 6 px of spacing, then the 23 px second row: its
+        // 14 px line sits round(4.5) = 5 px down, the first row's 4.
+        assert_eq!(name.top() - first.top(), 22.0 + 6.0 + 5.0 - 4.0);
     }
 
     /// silx's field names are plain `QLabel`s.
