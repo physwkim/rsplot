@@ -3698,6 +3698,8 @@ pub struct PlotWidget {
     item_records: Vec<ItemRecord>,
     /// Last value handed out as an [`ItemRecord::data_revision`].
     data_revisions: u64,
+    /// The view the last [`PlotEvent::LimitsChanged`] carried.
+    reported_limits: LimitsSnapshot,
     default_colormap: Colormap,
     auto_reset_zoom: bool,
     /// Owns the creation actions `show_roi_manager` draws (and their single-shot
@@ -3865,10 +3867,12 @@ impl PlotWidget {
 
     /// Build from an existing backend.
     pub fn from_backend(backend: WgpuBackend) -> Self {
+        let reported_limits = (backend.plot().limits, backend.plot().y2);
         Self {
             backend,
             item_records: Vec::new(),
             data_revisions: 0,
+            reported_limits,
             // silx's plot default colormap is autoscale linear gray, vmin and
             // vmax None (PlotWidget.setDefaultColormap(None), PlotWidget.py:3103-3128;
             // silx.config.DEFAULT_COLORMAP_NAME = "gray", _config.py:58).
@@ -3986,6 +3990,9 @@ impl PlotWidget {
         ui: &mut egui::Ui,
         menu_ext: Option<&mut dyn FnMut(&mut egui::Ui)>,
     ) -> PlotResponse {
+        // A write from outside this widget, such as a `SyncAxes` follower's
+        // (silx `Axis.setLimits`, items/axis.py:134-142).
+        self.push_limits_changed_if(self.reported_limits);
         let before = self.limits_snapshot();
         // silx devicePixelRatio analog for the snap radius (PositionInfo.py:229-237).
         self.last_pixels_per_point = ui.ctx().pixels_per_point();
@@ -4428,7 +4435,8 @@ impl PlotWidget {
     /// For a set of the whole view, reported whether or not it moved (silx
     /// `PlotWidget.setLimits`, PlotWidget.py:2808-2812).
     fn push_limits_changed(&mut self) {
-        let ((xmin, xmax, ymin, ymax), y2) = self.limits_snapshot();
+        self.reported_limits = self.limits_snapshot();
+        let ((xmin, xmax, ymin, ymax), y2) = self.reported_limits;
         self.events.push(PlotEvent::LimitsChanged {
             x: (xmin, xmax),
             y: (ymin, ymax),

@@ -233,6 +233,7 @@ mod stats_feed_items;
 mod stats_manual_hidden_row;
 mod stats_widget_ui;
 mod symbol_size_slider;
+mod sync_follower_events;
 mod toolbar_grip;
 mod toolbars;
 mod unique_legend;
