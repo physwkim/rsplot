@@ -175,6 +175,8 @@ icon_table!(
     "stats-visible-data",
     "stats-whole-data",
     "stats-whole-items",
+    "add",
+    "rm",
 );
 
 pub(crate) fn svg_source(name: &str) -> Option<&'static str> {

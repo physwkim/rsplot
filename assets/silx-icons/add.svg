@@ -1,0 +1,10 @@
+<svg enable-background="new 0 0 32 32" version="1.1" viewBox="0 0 32 32" xml:space="preserve" xmlns="http://www.w3.org/2000/svg">
+<style>
+.dark * {
+    stroke: #ffffff;
+}
+</style>
+<rect x="4.2759" y="4.2462" width="23.381" height="23.236" fill="none" stroke="currentColor" stroke-miterlimit="10" stroke-width="1.912"/>
+<path d="m7.9205 16.397h15.555" fill="none" stroke="currentColor" stroke-miterlimit="10" stroke-width="3.9434"/>
+<path d="m15.697 8.6682v15.459" fill="none" stroke="currentColor" stroke-miterlimit="10" stroke-width="3.9434"/>
+</svg>
