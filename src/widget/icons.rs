@@ -1363,9 +1363,11 @@ pub(crate) fn clicked_without_enter(ui: &Ui, response: &egui::Response) -> bool 
     response.clicked() && !(response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
 }
 
-/// A `QCheckBox` in Qt Fusion, measured over window 239: a 14 px box outlined
-/// at `darker(140)` (the window colour times 100/127), white with a one pixel
-/// lighter top row, the label 6 px to its right.
+/// A `QCheckBox` in Qt Fusion: [`form::fusion_check_indicator`]'s 14 px box,
+/// sunken while a press is held over the box (`QAbstractButton::isDown`), and
+/// the label 6 px to its right.
+///
+/// [`form::fusion_check_indicator`]: crate::widget::form::fusion_check_indicator
 pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui::Response {
     const BOX: f32 = 14.0;
     const GAP: f32 = 6.0;
@@ -1392,35 +1394,13 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
         egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, *value, text)
     });
     if ui.is_rect_visible(rect) {
-        let bg = ui.visuals().panel_fill;
         let indicator = Rect::from_min_size(
             pos2(rect.min.x, rect.min.y + ((height - BOX) / 2.0).floor()),
             vec2(BOX, BOX),
         );
+        let sunken = response.is_pointer_button_down_on() && response.contains_pointer();
+        crate::widget::form::fusion_check_indicator(ui, indicator, *value, sunken);
         let painter = ui.painter();
-        painter.rect_filled(indicator, 2.0, ui.visuals().extreme_bg_color);
-        painter.rect_filled(
-            Rect::from_min_size(indicator.min + vec2(1.0, 1.0), vec2(BOX - 2.0, 1.0)),
-            0.0,
-            scaled(bg, 240, 239),
-        );
-        painter.rect_stroke(
-            indicator,
-            2.0,
-            egui::Stroke::new(1.0, scaled(bg, 100, 127)),
-            egui::StrokeKind::Inside,
-        );
-        if *value {
-            let c = indicator.center();
-            painter.add(egui::Shape::line(
-                vec![
-                    c + vec2(-3.0, 0.0),
-                    c + vec2(-1.0, 3.0),
-                    c + vec2(3.5, -3.5),
-                ],
-                egui::Stroke::new(1.8, color),
-            ));
-        }
         let text_top = rect.min.y
             + ((height - font_height) / 2.0).round()
             + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
@@ -4391,5 +4371,31 @@ mod tests {
             .collect();
         assert_eq!(fills.iter().filter(|&&f| f == base).count(), 1, "{fills:?}");
         assert!(!fills.contains(&Color32::WHITE), "{fills:?}");
+    }
+
+    /// silx's disabled `QCheckBox` in Fusion: Base 239 under the gradient's
+    /// 225 top line, from the disabled palette group.
+    #[test]
+    fn a_disabled_checkbox_draws_the_disabled_base() {
+        let ctx = Context::default();
+        ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            crate::widget::palette::fusion_disable(ui);
+            fusion_checkbox(ui, &mut false, "c");
+        });
+        out.textures_delta.clear();
+        let fills: Vec<Color32> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r) => Some(r.fill),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fills, [Color32::from_gray(239), Color32::from_gray(225)]);
     }
 }

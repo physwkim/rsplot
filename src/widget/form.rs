@@ -1987,12 +1987,13 @@ fn group_box_check_title(
     response
 }
 
-/// Fusion's `PE_IndicatorCheckBox` on `rect` (qfusionstyle.cpp:568-627): a
-/// square outlined in the window's `darker(140)` `lighter(110)`
-/// (`lighter(240)` on a dark scheme), Base with a darker top line (240 on 255,
-/// measured on a `QCheckBox`), or Base and WindowText merged 85:15 while
-/// sunken, and the check mark's path in Text `darker(120)`.
-fn fusion_check_indicator(ui: &Ui, rect: Rect, checked: bool, sunken: bool) {
+/// Fusion's `PE_IndicatorCheckBox` on `rect` (qfusionstyle.cpp:568-627),
+/// which a `QCheckBox`, an item view's check (`PE_IndicatorItemViewItemCheck`)
+/// and a checkable `QGroupBox` draw: a square outlined in the window's
+/// `darker(140)` `lighter(110)` (`lighter(240)` on a dark scheme), Base with
+/// its gradient's darker top line (240 on 255), or Base and WindowText merged
+/// 85:15 while `sunken`, and the check mark's path in Text `darker(120)`.
+pub(crate) fn fusion_check_indicator(ui: &Ui, rect: Rect, checked: bool, sunken: bool) {
     let visuals = ui.visuals();
     let window = visuals.panel_fill;
     let base = visuals.extreme_bg_color;
@@ -2002,18 +2003,26 @@ fn fusion_check_indicator(ui: &Ui, rect: Rect, checked: bool, sunken: bool) {
     } else {
         crate::widget::icons::scaled(window, 110, 140)
     };
-    let painter = ui.painter();
-    if sunken {
+    let fill = if sunken {
         // `mergedColors(base, windowText, 85)`.
         let merge = |b: u8, t: u8| ((u32::from(b) * 85) / 100 + (u32::from(t) * 15) / 100) as u8;
-        let pressed = egui::Color32::from_rgb(
+        egui::Color32::from_rgb(
             merge(base.r(), text.r()),
             merge(base.g(), text.g()),
             merge(base.b(), text.b()),
-        );
-        painter.rect_filled(rect, 0.0, pressed);
+        )
     } else {
-        painter.rect_filled(rect, 0.0, base);
+        base
+    };
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        0.0,
+        fill,
+        egui::Stroke::new(1.0, outline),
+        egui::StrokeKind::Inside,
+    );
+    if !sunken {
         painter.rect_filled(
             Rect::from_min_size(
                 rect.min + egui::vec2(1.0, 1.0),
@@ -2023,12 +2032,6 @@ fn fusion_check_indicator(ui: &Ui, rect: Rect, checked: bool, sunken: bool) {
             crate::widget::icons::scaled(base, 240, 255),
         );
     }
-    painter.rect_stroke(
-        rect,
-        0.0,
-        egui::Stroke::new(1.0, outline),
-        egui::StrokeKind::Inside,
-    );
     if checked {
         // The path at Qt's 13 px rect: padding `1 + 0.13 * 13`, the pen
         // `0.13 * 13` wide, shifted by the painter's (0.5, 0.5) and

@@ -621,16 +621,9 @@ fn roi_label_cell(
     }
 }
 
-/// The outline colour of Fusion's check indicator over the window colour
-/// `window`, measured on silx's ROI table across window colours: Fusion's
-/// outline (`darker(140)`) `lighter(110)`.
-fn check_outline_color(window: egui::Color32) -> egui::Color32 {
-    icons::scaled(window, 110, 140)
-}
-
-/// A Fusion check indicator as the ROI table shows it at `indicator`: a white
-/// box with a grey border and a black check mark, whatever its state, which
-/// only a click on the box toggles.
+/// A Fusion check indicator as the ROI table shows it at `indicator`
+/// (`PE_IndicatorItemViewItemCheck`, an unpressed
+/// [`form::fusion_check_indicator`]), which only a click on the box toggles.
 fn table_checkbox(ui: &mut egui::Ui, value: &mut bool, indicator: egui::Rect) -> egui::Response {
     let mut response = ui.allocate_rect(indicator, egui::Sense::click());
     if response.clicked() {
@@ -640,25 +633,7 @@ fn table_checkbox(ui: &mut egui::Ui, value: &mut bool, indicator: egui::Rect) ->
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *value, "")
     });
-    let painter = ui.painter();
-    painter.rect(
-        indicator,
-        2.0,
-        egui::Color32::WHITE,
-        egui::Stroke::new(1.0, check_outline_color(ui.visuals().panel_fill)),
-        egui::StrokeKind::Inside,
-    );
-    if *value {
-        let c = indicator.center();
-        painter.add(egui::Shape::line(
-            vec![
-                c + egui::vec2(-3.0, 0.0),
-                c + egui::vec2(-1.0, 3.0),
-                c + egui::vec2(3.5, -3.5),
-            ],
-            egui::Stroke::new(1.8, egui::Color32::BLACK),
-        ));
-    }
+    form::fusion_check_indicator(ui, indicator, *value, false);
     response
 }
 
@@ -2342,18 +2317,35 @@ mod tests {
     }
 
     /// Qt draws an unchecked table checkbox as a white box with a grey border,
-    /// not a grey filled one.
+    /// not a grey filled one: square, under its gradient's 240 top line, as
+    /// silx's table shows.
     #[test]
     fn table_checkboxes_are_white_boxes() {
-        let boxes = table_shapes()
+        let rects: Vec<_> = table_shapes()
             .into_iter()
             .filter_map(|s| match s {
                 egui::Shape::Rect(r) if r.rect.width() < 20.0 && r.rect.height() < 20.0 => Some(r),
                 _ => None,
             })
+            .collect();
+        let boxes: Vec<_> = rects
+            .iter()
             .filter(|r| r.fill == egui::Color32::WHITE)
-            .count();
-        assert_eq!(boxes, 2, "the visible and the Edit checkbox");
+            .collect();
+        assert_eq!(boxes.len(), 2, "the visible and the Edit checkbox");
+        for b in boxes {
+            assert_eq!(b.corner_radius, egui::CornerRadius::ZERO);
+            let line = egui::Rect::from_min_size(
+                b.rect.min + egui::vec2(1.0, 1.0),
+                egui::vec2(b.rect.width() - 2.0, 1.0),
+            );
+            assert!(
+                rects
+                    .iter()
+                    .any(|r| r.rect == line && r.fill == egui::Color32::from_gray(240)),
+                "{b:?}"
+            );
+        }
     }
 
     /// The check indicators' outline over these window colours, measured on
@@ -3046,6 +3038,7 @@ mod tests {
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(420.0, 200.0))
             .build_ui(move |ui| RegionOfInterestTableWidget::ui(ui, &mut app_ui.borrow_mut()));
+        h.ctx.set_visuals(crate::widget::palette::fusion_visuals());
         h.run();
         let painted: Vec<egui::Rect> = h
             .output()
@@ -3148,8 +3141,11 @@ mod tests {
             .iter()
             .filter_map(|s| match s {
                 egui::Shape::Rect(r)
+                    // Wider than a check indicator, whose gradient's top
+                    // line (240) silx's table shows too.
                     if r.fill.a() > 0
                         && r.fill != egui::Color32::WHITE
+                        && r.rect.width() > 20.0
                         && r.rect.intersects(rows) =>
                 {
                     Some((r.rect, r.fill))
