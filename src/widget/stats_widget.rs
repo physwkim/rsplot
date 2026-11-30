@@ -17,6 +17,7 @@
 //! `None`). A pure significant-digits helper [`format_significant`] is also
 //! provided for callers that prefer significant-figure rounding.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::core::stats::{ComCoord, StatScope, Stats};
@@ -141,6 +142,18 @@ pub enum UpdateMode {
     Manual,
 }
 
+/// The work a [`StatsWidget`] owes its next recompute, the larger covering the
+/// smaller.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Pending {
+    Idle,
+    /// New values for the items of the table (silx `_updateAllStats`).
+    Values,
+    /// The table anew from the visible items (silx `_updateItemObserve`).
+    #[default]
+    Table,
+}
+
 type CustomCompute = dyn Fn(&StatsInput<'_>, StatScope) -> Option<f64> + Send + Sync;
 
 /// A user-defined statistic column (silx `Stat` / `StatBase` passed to
@@ -237,8 +250,11 @@ pub struct StatsWidget {
     /// Sort column and direction (`true` ascending); `None` keeps item order.
     /// Starts at the legend column descending, as a Qt6 sorting-enabled table.
     sort: Option<(usize, bool)>,
-    /// Pending recompute flag for manual mode.
-    needs_update: bool,
+    /// What manual mode owes the table at the next recompute.
+    pending: Pending,
+    /// The items of the table, each with whether its row is shown (silx
+    /// `isRowHidden`, which only auto mode changes).
+    table: HashMap<String, bool>,
     /// Last computed rows: `(label, stats)`.
     rows: Vec<(String, Stats)>,
     /// `Kind` column text per row, parallel to `rows`.
@@ -268,7 +284,8 @@ impl StatsWidget {
             on_visible_data: false,
             x_range_roi: None,
             sort: Some((0, false)),
-            needs_update: true,
+            pending: Pending::Table,
+            table: HashMap::new(),
             rows: Vec::new(),
             kinds: Vec::new(),
             custom_values: Vec::new(),
@@ -285,7 +302,7 @@ impl StatsWidget {
     /// `Stat`s); it is computed on the next [`Self::recompute`].
     pub fn add_custom_stat(&mut self, stat: CustomStat) {
         self.custom_stats.push(stat);
-        self.needs_update = true;
+        self.pending = Pending::Table;
     }
 
     /// List only the active item (silx `setDisplayOnlyActiveItem`).
@@ -298,7 +315,7 @@ impl StatsWidget {
             self.selection_changed = false;
         }
         self.display_only_active = only_active;
-        self.needs_update = true;
+        self.pending = Pending::Table;
     }
 
     /// Whether only the active item is listed.
@@ -316,7 +333,7 @@ impl StatsWidget {
         // (`_updateCurrentItem`); the all-items one moves its selection to it
         // (`_plotCurrentChanged`, StatsWidget.py:702-712).
         if self.display_only_active {
-            self.needs_update = true;
+            self.pending = Pending::Table;
         } else {
             let became = legends
                 .iter()
@@ -448,7 +465,7 @@ impl StatsWidget {
     /// (silx stats `roi`); `None` clears it.
     pub fn set_x_range_roi(&mut self, roi: Option<(f64, f64)>) {
         self.x_range_roi = roi;
-        self.needs_update = true;
+        self.request_update();
     }
 
     /// The x-range ROI, if set.
@@ -495,10 +512,11 @@ impl StatsWidget {
             .collect();
     }
 
-    /// Request a recompute on the next [`Self::recompute`] / [`Self::ui`] call,
-    /// regardless of update mode (silx manual update button).
+    /// Request new values on the next [`Self::recompute`] / [`Self::ui`] call,
+    /// regardless of update mode (silx manual update button). The table keeps
+    /// its items and hidden rows.
     pub fn request_update(&mut self) {
-        self.needs_update = true;
+        self.pending = self.pending.max(Pending::Values);
     }
 
     /// The last computed rows, as `(label, stats)`.
@@ -515,20 +533,24 @@ impl StatsWidget {
 
     /// Recompute the cached rows from the supplied inputs if needed.
     ///
-    /// In [`UpdateMode::Auto`] this always recomputes; in
-    /// [`UpdateMode::Manual`] it recomputes only when an update was requested.
-    /// `viewport` is the visible data rectangle `((x0, x1), (y0, y1))`, used
-    /// only when on-visible-data is enabled. `hidden` names the inputs whose
-    /// item is not visible: they are listed only while an earlier manual-mode
-    /// table still shows their row (silx `_plotItemChanged` returns in manual
-    /// mode, and `getItems` lists the visible items at the next rebuild).
+    /// In [`UpdateMode::Auto`] this always recomputes and lists the visible
+    /// items. In [`UpdateMode::Manual`] it recomputes only when an update was
+    /// requested, and a row stays shown or hidden whatever its item's
+    /// visibility becomes; the visible items are listed again only when the
+    /// table is rebuilt (the item range or the stats change), and an added item
+    /// is listed. `viewport` is the visible data rectangle
+    /// `((x0, x1), (y0, y1))`, used only when on-visible-data is enabled.
+    /// `hidden` names the inputs whose item is not visible.
     pub fn recompute(
         &mut self,
         inputs: &[(&str, StatsInput<'_>)],
         hidden: &[&str],
         viewport: Option<((f64, f64), (f64, f64))>,
     ) {
-        let should_all = self.update_mode == UpdateMode::Auto || self.needs_update;
+        let auto = self.update_mode == UpdateMode::Auto;
+        let pending = std::mem::replace(&mut self.pending, Pending::Idle);
+        let compute_all = auto || pending != Pending::Idle;
+        let follow_visibility = auto || pending == Pending::Table;
         let scope = self.scope(viewport);
         let listed: Vec<&(&str, StatsInput<'_>)> = inputs
             .iter()
@@ -536,16 +558,18 @@ impl StatsWidget {
                 !self.display_only_active || self.active.iter().any(|a| a == label)
             })
             .collect();
-        let compute_all = should_all;
         let old_rows = std::mem::take(&mut self.rows);
-        // A row already shown for a hidden item stays until a rebuild.
-        let is_kept_hidden = |label: &str| {
-            !compute_all && hidden.contains(&label) && old_rows.iter().any(|(l, _)| l == label)
-        };
+        let old_table = std::mem::take(&mut self.table);
         let old_kinds = std::mem::take(&mut self.kinds);
         let old_custom = std::mem::take(&mut self.custom_values);
         for (label, input) in listed {
-            if hidden.contains(label) && !is_kept_hidden(label) {
+            let shown = if follow_visibility {
+                !hidden.contains(label)
+            } else {
+                old_table.get(*label).copied().unwrap_or(true)
+            };
+            self.table.insert((*label).to_owned(), shown);
+            if !shown {
                 continue;
             }
             let kept = (!compute_all)
@@ -573,7 +597,6 @@ impl StatsWidget {
             );
         }
         self.apply_sort();
-        self.needs_update = false;
     }
 
     /// Render the toolbar (item and data-range choices, update mode) and the table.
@@ -1694,27 +1717,80 @@ mod tests {
         assert_eq!(w.rows()[0].1.included_count, 4);
     }
 
+    /// Two curves `a` and `b`, the second with `b_ys`.
+    fn two_curves(b_ys: &'static [f64]) -> [(&'static str, StatsInput<'static>); 2] {
+        let curve = |ys| StatsInput::Curve {
+            xs: &[0.0, 1.0],
+            ys,
+        };
+        [("a", curve(&[1.0, 2.0])), ("b", curve(b_ys))]
+    }
+
+    fn labels(w: &StatsWidget) -> Vec<&str> {
+        let mut labels: Vec<&str> = w.rows().iter().map(|(l, _)| l.as_str()).collect();
+        labels.sort_unstable();
+        labels
+    }
+
     #[test]
-    fn manual_mode_keeps_the_row_of_an_item_hidden_since_the_last_rebuild() {
-        // silx `_plotItemChanged` returns in manual mode: the row stays until
-        // the next request rebuilds the table from the visible items.
+    fn manual_refresh_keeps_the_row_of_an_item_hidden_since_the_rebuild() {
+        // silx's update action is `_updateAllStats(is_request=True)`: new values
+        // for the rows the table already has (StatsWidget.py:928-936).
         let mut w = StatsWidget::new();
         w.set_update_mode(UpdateMode::Manual);
-        let ys = [1.0, 2.0];
-        let xs = [0.0, 1.0];
-        let inputs: Vec<(&str, StatsInput<'_>)> = vec![
-            ("a", StatsInput::Curve { xs: &xs, ys: &ys }),
-            ("b", StatsInput::Curve { xs: &xs, ys: &ys }),
-        ];
-        w.recompute(&inputs, &[], None);
-        w.recompute(&inputs, &["b"], None);
-        let labels: Vec<&str> = w.rows().iter().map(|(l, _)| l.as_str()).collect();
-        assert_eq!(labels.len(), 2);
-        assert!(labels.contains(&"b"));
+        w.recompute(&two_curves(&[3.0, 4.0]), &[], None);
+        w.recompute(&two_curves(&[5.0, 6.0]), &["b"], None);
+        assert_eq!(labels(&w), ["a", "b"]);
         w.request_update();
-        w.recompute(&inputs, &["b"], None);
-        let labels: Vec<&str> = w.rows().iter().map(|(l, _)| l.as_str()).collect();
-        assert_eq!(labels, ["a"]);
+        w.recompute(&two_curves(&[5.0, 6.0]), &["b"], None);
+        assert_eq!(labels(&w), ["a", "b"]);
+        assert!(w.rows().iter().any(|(_, s)| s.max == Some(6.0)));
+        // A rebuild lists the visible items only.
+        w.set_display_only_active_item(true);
+        w.set_display_only_active_item(false);
+        w.recompute(&two_curves(&[5.0, 6.0]), &["b"], None);
+        assert_eq!(labels(&w), ["a"]);
+    }
+
+    #[test]
+    fn manual_mode_leaves_a_row_hidden_when_its_item_is_shown_again() {
+        // `_plotItemChanged` returns before `setRowHidden` in manual mode
+        // (StatsWidget.py:756-772).
+        let mut w = StatsWidget::new();
+        w.recompute(&two_curves(&[3.0, 4.0]), &["b"], None);
+        w.set_update_mode(UpdateMode::Manual);
+        w.recompute(&two_curves(&[3.0, 4.0]), &[], None);
+        assert_eq!(labels(&w), ["a"]);
+        w.request_update();
+        w.recompute(&two_curves(&[3.0, 4.0]), &[], None);
+        assert_eq!(labels(&w), ["a"]);
+        w.set_update_mode(UpdateMode::Auto);
+        w.recompute(&two_curves(&[3.0, 4.0]), &[], None);
+        assert_eq!(labels(&w), ["a", "b"]);
+    }
+
+    #[test]
+    fn manual_mode_does_not_list_an_item_hidden_at_the_rebuild() {
+        // `getItems` lists the visible items (StatsWidget.py:178-183).
+        let mut w = StatsWidget::new();
+        w.set_update_mode(UpdateMode::Manual);
+        w.recompute(&two_curves(&[3.0, 4.0]), &["b"], None);
+        w.recompute(&two_curves(&[3.0, 4.0]), &[], None);
+        w.request_update();
+        w.recompute(&two_curves(&[3.0, 4.0]), &[], None);
+        assert_eq!(labels(&w), ["a"]);
+    }
+
+    #[test]
+    fn manual_mode_lists_an_added_item_whatever_its_visibility() {
+        // `_addItem` takes every added item and hides no row
+        // (StatsWidget.py:774-838).
+        let mut w = StatsWidget::new();
+        w.set_update_mode(UpdateMode::Manual);
+        let both = two_curves(&[3.0, 4.0]);
+        w.recompute(&both[..1], &[], None);
+        w.recompute(&both, &["b"], None);
+        assert_eq!(labels(&w), ["a", "b"]);
     }
 
     #[test]
