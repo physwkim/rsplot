@@ -164,8 +164,8 @@ pub fn auto_range_levels(data_range: (f64, f64)) -> Option<(f64, f64)> {
 /// Apply a dragged `handle` to `value` and return the new `(vmin, vmax)` pair
 /// (silx `ColormapDialog._plotMinMarkerConstraint` / `_plotMaxMarkerConstraint`):
 /// the min handle may reach `vmax` and the max handle `vmin`, with no minimum
-/// separation. `[lo, hi]` is the visible axis, which bounds the pointer; the
-/// non-dragged level is preserved.
+/// separation. `[lo, hi]` is the visible axis, which bounds the pointer, but
+/// the level order wins over it; the non-dragged level is preserved.
 pub fn apply_handle_drag(
     handle: Handle,
     value: f64,
@@ -175,8 +175,8 @@ pub fn apply_handle_drag(
     hi: f64,
 ) -> (f64, f64) {
     match handle {
-        Handle::Min => (value.clamp(lo, vmax.max(lo)), vmax),
-        Handle::Max => (vmin, value.clamp(vmin.min(hi), hi)),
+        Handle::Min => (value.clamp(lo, hi).min(vmax), vmax),
+        Handle::Max => (vmin, value.clamp(lo, hi).max(vmin)),
     }
 }
 
@@ -790,6 +790,16 @@ mod tests {
         let (a, b) = apply_handle_drag(Handle::Min, 5.0, 0.0, 0.0, 0.0, 10.0);
         assert_eq!(a, 0.0);
         assert_eq!(b, 0.0);
+    }
+
+    #[test]
+    fn apply_handle_drag_keeps_the_levels_ordered_when_both_are_off_the_axis() {
+        // Both levels above the axis: max stops at vmin, not at `hi`.
+        let (a, b) = apply_handle_drag(Handle::Max, 9.0, 20.0, 30.0, 0.0, 10.0);
+        assert_eq!((a, b), (20.0, 20.0));
+        // Both below: min stops at vmax, not at `lo`.
+        let (a, b) = apply_handle_drag(Handle::Min, 1.0, -30.0, -20.0, 0.0, 10.0);
+        assert_eq!((a, b), (-20.0, -20.0));
     }
 
     // ── widget plumbing ─────────────────────────────────────────────────
