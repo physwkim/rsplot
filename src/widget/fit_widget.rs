@@ -10,7 +10,7 @@ use crate::core::fitting::{
 };
 use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
-use crate::widget::background_widget::make_modal;
+use crate::widget::background_widget::{ANCHOR_MAX, SNIP_WIDTH_RANGE, make_modal};
 use crate::widget::form::{self, DoubleValidator, LineEditSpec, committed_line_edit};
 use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
@@ -1170,11 +1170,14 @@ fn show_background_config(
         });
     });
     ui.horizontal(|ui| {
-        icons::qt_label(ui, "Snip");
-        ui.add(
-            egui::DragValue::new(&mut c.snip_width)
-                .range(1..=usize::MAX)
-                .prefix("width "),
+        let caption = icons::qt_label(ui, "Snip Width").id;
+        qt_spin_box(
+            ui,
+            &mut c.snip_width,
+            SNIP_WIDTH_RANGE.0..=SNIP_WIDTH_RANGE.1,
+            step_by_one,
+            caption,
+            "",
         );
     });
     ui.checkbox(
@@ -1189,7 +1192,13 @@ fn show_background_config(
         let mut remove = None;
         for (i, a) in list.iter_mut().enumerate() {
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(a).prefix("x "));
+                let caption = icons::qt_label(ui, "x").id;
+                // The `QSpinBox` holds the integer part; the anchor is
+                // rewritten only by an edit.
+                let mut at = a.clamp(0.0, f64::from(ANCHOR_MAX)) as u32;
+                if qt_spin_box(ui, &mut at, 0..=ANCHOR_MAX, step_by_one, caption, "").changed() {
+                    *a = f64::from(at);
+                }
                 if ui.small_button("−").clicked() {
                     remove = Some(i);
                 }
@@ -4467,18 +4476,47 @@ mod tests {
         assert_eq!(got, Some(want));
     }
 
-    /// The dialogs' `QLabel`s are as wide as Qt's `horizontalAdvance` (a label
-    /// that captions a spin box is hidden from the accessibility tree).
+    /// The dialogs' `QLabel`s are as wide as Qt's `horizontalAdvance`.
     #[test]
     fn dialog_labels_are_as_wide_as_their_bounding_width() {
         use egui_kittest::kittest::Queryable;
-        let mut c = BackgroundConfig::default();
-        let mut on = true;
-        let h =
-            labels_of(move |ui| show_background_config(ui, &mut c, &mut on, &mut String::new()));
+        let h = labels_of(|ui| {
+            icons::qt_label(ui, "Snip Width");
+        });
         let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
-        let want = qt_font_metrics::text_width(&h.ctx, &font, "Snip");
-        assert_eq!(h.get_by_label("Snip").rect().width(), want);
+        let want = qt_font_metrics::text_width(&h.ctx, &font, "Snip Width");
+        assert_eq!(h.get_by_label("Snip Width").rect().width(), want);
+    }
+
+    /// silx's SNIP width and anchors are `QSpinBox`es of 0..300 and 0..65536
+    /// (BackgroundWidget.py:104-106, :136-143).
+    #[test]
+    fn the_snip_width_and_anchors_are_spin_boxes() {
+        use egui_kittest::kittest::Queryable;
+        let config = BackgroundConfig {
+            snip_width: 1000,
+            anchors: Some(vec![2.5, 7.0]),
+            ..BackgroundConfig::default()
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 600.0))
+            .build_ui_state(
+                |ui, c: &mut BackgroundConfig| {
+                    show_background_config(ui, c, &mut true, &mut String::new());
+                },
+                config,
+            );
+        h.run();
+        // Strip width, iterations, smoothing width, SNIP width, two anchors.
+        assert_eq!(h.query_all_by_label("Increase value").count(), 6);
+        assert_eq!(h.state().snip_width, 300);
+        h.query_all_by_label("Increase value")
+            .nth(5)
+            .unwrap()
+            .click();
+        h.run();
+        // The untouched anchor keeps its fraction.
+        assert_eq!(h.state().anchors, Some(vec![2.5, 8.0]));
     }
 
     /// silx `BackgroundPage` labels and ranges.

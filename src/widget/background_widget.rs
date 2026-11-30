@@ -14,10 +14,10 @@ use crate::widget::palette::FusionEnabled;
 use crate::widget::print_dialog::escape_rejects;
 
 const STRIP_WIDTH_RANGE: (usize, usize) = (1, 100);
-const SNIP_WIDTH_RANGE: (usize, usize) = (0, 300);
+pub(crate) const SNIP_WIDTH_RANGE: (usize, usize) = (0, 300);
 /// silx sets only the minimum; 99 is `QSpinBox`'s default maximum.
 const SMOOTHING_WIDTH_RANGE: (usize, usize) = (3, 99);
-const ANCHOR_MAX: u32 = 16384 * 4;
+pub(crate) const ANCHOR_MAX: u32 = 16384 * 4;
 /// silx `BackgroundDialog.sizeHint`.
 const DIALOG_SIZE: egui::Vec2 = egui::vec2(960.0, 711.0);
 /// The preview's least height, silx `PlotWidget.minimumSizeHint`.
