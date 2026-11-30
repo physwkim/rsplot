@@ -583,13 +583,6 @@ impl RadarView {
 
         let mut dragged_limits = None;
 
-        // silx `hoverEnterEvent`: an open hand over the visible rect.
-        if let Some(p) = response.hover_pos()
-            && self.on_visible_rect(rect, p)
-        {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-        }
-
         // silx moves the visible rect as a movable graphics item: only a press
         // on it grabs it, and it follows the pointer from the grabbed point.
         if response.drag_started_by(egui::PointerButton::Primary) {
@@ -617,6 +610,15 @@ impl RadarView {
                 self.set_viewport(clamped);
                 dragged_limits = Some(clamped.limits());
             }
+        }
+
+        // silx `hoverEnterEvent`: an open hand over the visible rect, kept
+        // while it is held.
+        let hovered = response
+            .hover_pos()
+            .is_some_and(|p| self.on_visible_rect(rect, p));
+        if self.grab.is_some() || hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
 
         if ui.is_rect_visible(rect) {
@@ -1317,6 +1319,20 @@ mod tests {
         frame(Some(((50.8, 25.0), None)));
         assert_eq!(frame(None).0, egui::CursorIcon::Grab);
         frame(Some(((52.0, 25.0), None)));
+        assert_eq!(frame(None).0, egui::CursorIcon::Default);
+    }
+
+    /// Qt sends no hover leave to the item holding the mouse, so the open
+    /// hand stays when the clamped rect falls behind the pointer.
+    #[test]
+    fn the_open_hand_stays_while_the_rect_is_held() {
+        let primary = egui::PointerButton::Primary;
+        let mut frame = headless_radar(40.0, 20.0);
+        frame(Some(((10.0, 10.0), None)));
+        frame(Some(((10.0, 10.0), Some((primary, true)))));
+        frame(Some(((10.0, 60.0), None)));
+        assert_eq!(frame(None).0, egui::CursorIcon::Grab);
+        frame(Some(((10.0, 60.0), Some((primary, false)))));
         assert_eq!(frame(None).0, egui::CursorIcon::Default);
     }
 
