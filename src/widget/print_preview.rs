@@ -27,6 +27,7 @@ use egui::util::undoer::Undoer;
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 
 use crate::widget::detached::{DetachedWindow, show_detached};
+use crate::widget::form::{SpinSpec, spin_box_by};
 use crate::widget::icons::{fusion_scroll_area, push_button, push_button_width};
 use crate::widget::palette::FusionEnabled;
 use crate::widget::print_dialog::{
@@ -48,38 +49,218 @@ pub enum CommentPosition {
     Right,
 }
 
-/// Paper sizes offered by the page setup (silx `Setup` → `QPrintDialog`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum PagePreset {
-    A3,
-    A4,
-    Letter,
-    Legal,
+macro_rules! page_presets {
+    ($($name:ident $label:literal $width:literal $height:literal
+        $width_in:literal $height_in:literal,)*) => {
+        /// Paper sizes offered by the page setup: `QPageSize`'s, in the order of
+        /// the combo in the `QPrintDialog` silx `Setup` opens.
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub enum PagePreset {
+            $($name,)*
+        }
+
+        impl PagePreset {
+            pub const ALL: [PagePreset; [$(Self::$name,)*].len()] = [$(Self::$name,)*];
+
+            pub fn label(self) -> &'static str {
+                match self {
+                    $(Self::$name => $label,)*
+                }
+            }
+
+            /// `QPageSize::size(QPageSize::Inch)`.
+            fn inches(self) -> [f64; 2] {
+                match self {
+                    $(Self::$name => [$width_in, $height_in],)*
+                }
+            }
+
+            /// `QPageSize::sizePoints`.
+            fn points(self) -> (u32, u32) {
+                match self {
+                    $(Self::$name => ($width, $height),)*
+                }
+            }
+        }
+    };
+}
+
+#[rustfmt::skip]
+page_presets! {
+    Letter "Letter / ANSI A" 612 792 8.5 11.0,
+    Legal "Legal" 612 1008 8.5 14.0,
+    Executive "Executive (7.5 x 10 in)" 540 720 7.5 10.0,
+    A0 "A0" 2384 3370 33.11 46.81,
+    A1 "A1" 1684 2384 23.39 33.11,
+    A2 "A2" 1191 1684 16.54 23.39,
+    A3 "A3" 842 1191 11.69 16.54,
+    A4 "A4" 595 842 8.27 11.69,
+    A5 "A5" 420 595 5.83 8.27,
+    A6 "A6" 297 420 4.13 5.83,
+    A7 "A7" 210 297 2.91 4.13,
+    A8 "A8" 148 210 2.05 2.91,
+    A9 "A9" 105 148 1.46 2.05,
+    A10 "A10" 73 105 1.02 1.46,
+    B0 "B0" 2835 4008 39.37 55.67,
+    B1 "B1" 2004 2835 27.83 39.37,
+    B2 "B2" 1417 2004 19.68 27.83,
+    B3 "B3" 1001 1417 13.9 19.68,
+    B4 "B4" 709 1001 9.84 13.9,
+    B5 "B5" 499 709 6.9 9.8,
+    B6 "B6" 354 499 4.92 6.93,
+    B7 "B7" 249 354 3.46 4.92,
+    B8 "B8" 176 249 2.44 3.46,
+    B9 "B9" 125 176 1.73 2.44,
+    B10 "B10" 88 125 1.22 1.73,
+    C5e "Envelope C5" 459 649 6.38 9.02,
+    Comm10e "Envelope US 10" 297 684 4.12 9.5,
+    Dle "Envelope DL" 312 624 4.33 8.66,
+    Folio "Folio (8.27 x 13 in)" 595 935 8.27 13.0,
+    Ledger "Ledger / ANSI B" 1224 792 17.0 11.0,
+    Tabloid "Tabloid / ANSI B" 792 1224 11.0 17.0,
+    A3Extra "A3 Extra" 913 1262 12.67 17.52,
+    A4Extra "A4 Extra" 667 914 9.27 12.69,
+    A4Plus "A4 Plus" 595 936 8.27 13.0,
+    A4Small "A4 Small" 595 842 8.27 11.69,
+    A5Extra "A5 Extra" 492 668 6.85 9.25,
+    B5Extra "B5 Extra" 570 782 7.9 10.8,
+    JisB0 "JIS B0" 2920 4127 40.55 57.32,
+    JisB1 "JIS B1" 2064 2920 28.66 40.55,
+    JisB2 "JIS B2" 1460 2064 20.28 28.66,
+    JisB3 "JIS B3" 1032 1460 14.33 20.28,
+    JisB4 "JIS B4" 729 1032 10.12 14.33,
+    JisB5 "JIS B5" 516 729 7.17 10.12,
+    JisB6 "JIS B6" 363 516 5.04 7.17,
+    JisB7 "JIS B7" 258 363 3.58 5.04,
+    JisB8 "JIS B8" 181 258 2.52 3.58,
+    JisB9 "JIS B9" 127 181 1.77 2.52,
+    JisB10 "JIS B10" 91 127 1.26 1.77,
+    AnsiC "ANSI C" 1224 1584 17.0 22.0,
+    AnsiD "ANSI D" 1584 2448 22.0 34.0,
+    AnsiE "ANSI E" 2448 3168 34.0 44.0,
+    LegalExtra "Legal Extra" 684 1080 9.5 15.0,
+    LetterExtra "Letter Extra" 684 864 9.5 12.0,
+    LetterPlus "Letter Plus" 612 914 8.5 12.69,
+    LetterSmall "Letter Small" 612 792 8.5 11.0,
+    TabloidExtra "Tabloid Extra" 864 1296 12.0 18.0,
+    ArchA "Architect A" 648 864 9.0 12.0,
+    ArchB "Architect B" 864 1296 12.0 18.0,
+    ArchC "Architect C" 1296 1728 18.0 24.0,
+    ArchD "Architect D" 1728 2592 24.0 36.0,
+    ArchE "Architect E" 2592 3456 36.0 48.0,
+    Imperial7x9 "7 x 9 in" 504 648 7.0 9.0,
+    Imperial8x10 "8 x 10 in" 576 720 8.0 10.0,
+    Imperial9x11 "9 x 11 in" 648 792 9.0 11.0,
+    Imperial9x12 "9 x 12 in" 648 864 9.0 12.0,
+    Imperial10x11 "10 x 11 in" 720 792 10.0 11.0,
+    Imperial10x13 "10 x 13 in" 720 936 10.0 13.0,
+    Imperial10x14 "10 x 14 in" 720 1008 10.0 14.0,
+    Imperial12x11 "12 x 11 in" 864 792 12.0 11.0,
+    Imperial15x11 "15 x 11 in" 1080 792 15.0 11.0,
+    ExecutiveStandard "Executive (7.25 x 10.5 in)" 522 756 7.25 10.5,
+    Note "Note" 612 792 8.5 11.0,
+    Quarto "Quarto" 610 780 8.5 10.83,
+    Statement "Statement" 396 612 5.5 8.5,
+    SuperA "Super A" 643 1009 8.94 14.0,
+    SuperB "Super B" 864 1380 12.0 19.17,
+    Postcard "Postcard" 284 419 3.94 5.83,
+    DoublePostcard "Double Postcard" 567 419 7.87 5.83,
+    Prc16K "PRC 16K" 414 610 5.75 8.5,
+    Prc32K "PRC 32K" 275 428 3.82 5.95,
+    Prc32KBig "PRC 32K Big" 275 428 3.82 5.95,
+    FanFoldUS "Fan-fold US (14.875 x 11 in)" 1071 792 14.875 11.0,
+    FanFoldGerman "Fan-fold German (8.5 x 12 in)" 612 864 8.5 12.0,
+    FanFoldGermanLegal "Fan-fold German Legal (8.5 x 13 in)" 612 936 8.5 13.0,
+    EnvelopeB4 "Envelope B4" 708 1001 9.84 13.9,
+    EnvelopeB5 "Envelope B5" 499 709 6.9 9.8,
+    EnvelopeB6 "Envelope B6" 499 354 6.9 4.9,
+    EnvelopeC0 "Envelope C0" 2599 3676 36.1 51.06,
+    EnvelopeC1 "Envelope C1" 1837 2599 25.51 36.1,
+    EnvelopeC2 "Envelope C2" 1298 1837 18.03 25.51,
+    EnvelopeC3 "Envelope C3" 918 1296 12.75 18.03,
+    EnvelopeC4 "Envelope C4" 649 918 9.02 12.75,
+    EnvelopeC6 "Envelope C6" 323 459 4.49 6.38,
+    EnvelopeC65 "Envelope C65" 324 648 4.5 9.0,
+    EnvelopeC7 "Envelope C7" 230 323 3.19 4.49,
+    Envelope9 "Envelope US 9" 279 639 3.875 8.875,
+    Envelope11 "Envelope US 11" 324 747 4.5 10.375,
+    Envelope12 "Envelope US 12" 342 792 4.75 11.0,
+    Envelope14 "Envelope US 14" 360 828 5.0 11.5,
+    EnvelopeMonarch "Envelope Monarch" 279 540 3.875 7.5,
+    EnvelopePersonal "Envelope Personal" 261 468 3.625 6.5,
+    EnvelopeChou3 "Envelope Chou 3" 340 666 4.72 9.25,
+    EnvelopeChou4 "Envelope Chou 4" 255 581 3.54 8.0,
+    EnvelopeInvite "Envelope Invite" 624 624 8.66 8.66,
+    EnvelopeItalian "Envelope Italian" 312 652 4.33 9.0,
+    EnvelopeKaku2 "Envelope Kaku 2" 680 941 9.45 13.0,
+    EnvelopeKaku3 "Envelope Kaku 3" 612 785 8.5 10.9,
+    EnvelopePrc1 "Envelope PRC 1" 289 468 4.0 6.5,
+    EnvelopePrc2 "Envelope PRC 2" 289 499 4.0 6.9,
+    EnvelopePrc3 "Envelope PRC 3" 354 499 4.9 6.9,
+    EnvelopePrc4 "Envelope PRC 4" 312 590 4.33 8.2,
+    EnvelopePrc5 "Envelope PRC 5" 312 624 4.33 8.66,
+    EnvelopePrc6 "Envelope PRC 6" 340 652 4.7 9.0,
+    EnvelopePrc7 "Envelope PRC 7" 454 652 6.3 9.0,
+    EnvelopePrc8 "Envelope PRC 8" 340 876 4.7 12.2,
+    EnvelopePrc9 "Envelope PRC 9" 649 918 9.0 12.75,
+    EnvelopePrc10 "Envelope PRC 10" 918 1298 12.75 18.0,
 }
 
 impl PagePreset {
-    pub const ALL: [PagePreset; 4] = [Self::A3, Self::A4, Self::Letter, Self::Legal];
+    /// Where `QPageSetupDialog`'s combo lists "Custom", after this many sizes:
+    /// at `QPageSize::Custom`'s place among the ids.
+    const BEFORE_CUSTOM: usize = 31;
 
-    pub fn label(self) -> &'static str {
+    /// Page size in pixels at 96 dpi, portrait or landscape (the size's own
+    /// sides, or those swapped): Qt's size in points scaled and floored
+    /// (`QPageSize::sizePixels`, qpagesize.cpp:542).
+    pub fn size_px(self, landscape: bool) -> (u32, u32) {
+        let (w, h) = self.points();
+        let (w, h) = (w * 96 / 72, h * 96 / 72);
+        if landscape { (h, w) } else { (w, h) }
+    }
+}
+
+/// The page setup's paper: a listed size, or "Custom" with its width and
+/// height in inches.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Paper {
+    Preset(PagePreset),
+    Custom([f64; 2]),
+}
+
+impl Paper {
+    /// The listed size, as it is or turned, that makes a page of `size` px,
+    /// else a custom one; and whether it is turned.
+    fn of(size: (u32, u32)) -> (Self, bool) {
+        let listed = [false, true].into_iter().find_map(|landscape| {
+            let mut all = PagePreset::ALL.into_iter();
+            all.find(|p| p.size_px(landscape) == size)
+                .map(|p| (Self::Preset(p), landscape))
+        });
+        let inches = |px: u32| f64::from(px) / 96.0;
+        let custom = Self::Custom([inches(size.0), inches(size.1)]);
+        listed.unwrap_or((custom, false))
+    }
+
+    /// The width and height "Custom" starts from.
+    fn inches(self) -> [f64; 2] {
         match self {
-            Self::A3 => "A3",
-            Self::A4 => "A4",
-            Self::Letter => "Letter",
-            Self::Legal => "Legal",
+            Self::Preset(preset) => preset.inches(),
+            Self::Custom(inches) => inches,
         }
     }
 
-    /// Page size in pixels at 96 dpi, portrait or landscape: Qt's size in
-    /// points scaled and floored (`QPageSize::sizePixels`, qpagesize.cpp:542).
-    pub fn size_px(self, landscape: bool) -> (u32, u32) {
-        let (w, h) = match self {
-            Self::A3 => (842, 1191),
-            Self::A4 => (595, 842),
-            Self::Letter => (612, 792),
-            Self::Legal => (612, 1008),
-        };
-        let (w, h) = (w * 96 / 72, h * 96 / 72);
-        if landscape { (h, w) } else { (w, h) }
+    /// The page in pixels at 96 dpi, as [`PagePreset::size_px`].
+    fn size_px(self, landscape: bool) -> (u32, u32) {
+        match self {
+            Self::Preset(preset) => preset.size_px(landscape),
+            Self::Custom(inches) => {
+                // Qt holds a custom size in whole points.
+                let [w, h] = inches.map(|v| (v * 72.0).round() as u32 * 96 / 72);
+                if landscape { (h, w) } else { (w, h) }
+            }
+        }
     }
 }
 
@@ -99,6 +280,8 @@ const FIT_AREA: Vec2 = vec2(620.0, 460.0);
 /// 2^24, past which `f32` skips whole pixels: how far a zoom takes the longer
 /// side of the page, and the inverse of the smallest scale. silx sets no limit.
 const ZOOM_REACH: f32 = 16_777_216.0;
+/// The height of the Setup menu's paper list.
+const PAPER_LIST_HEIGHT: f32 = 300.0;
 /// The largest font a page text is laid out in; a larger one is scaled up, so
 /// the glyph atlas holds it.
 const TEXT_PX_MAX: f32 = 256.0;
@@ -923,6 +1106,9 @@ struct PageItem {
 
 /// Print-preview page editor; see the module docs.
 pub struct PrintPreview {
+    /// What the page setup shows as the page's size and orientation.
+    paper: Paper,
+    landscape: bool,
     /// Printable page size in page pixels.
     page_size: Vec2,
     /// Placed items, drawn bottom (first) to top (last).
@@ -1113,6 +1299,8 @@ impl PrintPreview {
     pub fn new() -> Self {
         Self {
             page_size: DEFAULT_PAGE,
+            paper: Paper::Preset(PagePreset::A4),
+            landscape: false,
             items: Vec::new(),
             hovered_handle: None,
             view_scale: fit_scale(DEFAULT_PAGE),
@@ -1143,6 +1331,20 @@ impl PrintPreview {
     /// Change the page (silx `_updatePrinter` after a printer setup); placed
     /// items keep their rectangles and the view is fitted to the new page.
     pub fn set_page_size(&mut self, width: u32, height: u32) {
+        let (paper, landscape) = Paper::of((width.max(1), height.max(1)));
+        self.paper = paper;
+        self.landscape = landscape;
+        self.resize_page((width, height));
+    }
+
+    /// The page setup's `paper`, turned if `landscape`.
+    fn set_paper(&mut self, paper: Paper, landscape: bool) {
+        self.paper = paper;
+        self.landscape = landscape;
+        self.resize_page(paper.size_px(landscape));
+    }
+
+    fn resize_page(&mut self, (width, height): (u32, u32)) {
         self.page_size = vec2(width.max(1) as f32, height.max(1) as f32);
         self.view_scale = fit_scale(self.page_size);
         self.recentre = true;
@@ -1514,7 +1716,10 @@ impl PrintPreview {
             self.remove_selected();
         }
         let setup = button(ui, "Setup").on_hover_text("Select the page size and orientation");
-        egui::Popup::menu(&setup).show(|ui| self.setup_ui(ui));
+        // A setup panel: it stays up while its entries are worked.
+        egui::Popup::menu(&setup)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| self.setup_ui(ui));
         ui.add_space((ui.available_width() - 2.0 * push_button_width(0.0)).max(0.0));
         if button(ui, "Zoom +").clicked() {
             self.zoom_in();
@@ -1528,23 +1733,56 @@ impl PrintPreview {
     /// and the selected items' keep-aspect flag (silx `PrintGeometryDialog`
     /// keepAspectRatio).
     fn setup_ui(&mut self, ui: &mut egui::Ui) {
-        let (pw, ph) = self.page_size();
-        let mut landscape = pw > ph;
-        let current = PagePreset::ALL
-            .into_iter()
-            .find(|p| p.size_px(landscape) == (pw, ph));
-        let mut chosen = None;
-        for p in PagePreset::ALL {
-            if ui.selectable_label(current == Some(p), p.label()).clicked() {
-                chosen = Some(p);
+        let mut paper = self.paper;
+        let mut landscape = self.landscape;
+        // The list is scrolled to the paper in use when the menu opens.
+        let opened = ui.is_sizing_pass();
+        egui::ScrollArea::vertical()
+            .id_salt("print_preview_paper")
+            .max_height(PAPER_LIST_HEIGHT)
+            .show(ui, |ui| {
+                let (before, after) = PagePreset::ALL.split_at(PagePreset::BEFORE_CUSTOM);
+                let listed = |p: &PagePreset| Some(*p);
+                let entries = before.iter().map(listed).chain([None]);
+                for entry in entries.chain(after.iter().map(listed)) {
+                    let current = match self.paper {
+                        Paper::Preset(p) => entry == Some(p),
+                        Paper::Custom(_) => entry.is_none(),
+                    };
+                    let label = entry.map_or("Custom", PagePreset::label);
+                    let row = ui.selectable_label(current, label);
+                    if current && opened {
+                        row.scroll_to_me(Some(egui::Align::Center));
+                    }
+                    if row.clicked() {
+                        paper = match entry {
+                            Some(preset) => Paper::Preset(preset),
+                            // Starting from the size on show.
+                            None => Paper::Custom(self.paper.inches()),
+                        };
+                    }
+                }
+            });
+        if let Paper::Custom(inches) = &mut paper {
+            for (k, name) in ["Width (in)", "Height (in)"].into_iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let caption = ui.label(name).id;
+                    let spec = SpinSpec {
+                        range: 0.0..=9999.99,
+                        decimals: Some(2),
+                        step: |v: f64, up| if up { v + 1.0 } else { v - 1.0 },
+                        caption,
+                        tooltip: "",
+                        up_label: "Increase",
+                        down_label: "Decrease",
+                    };
+                    spin_box_by(ui, &mut inches[k], &spec);
+                });
             }
         }
-        let flipped = ui.checkbox(&mut landscape, "Landscape").changed();
-        if let Some(p) = chosen.or(if flipped { current } else { None }) {
-            let (w, h) = p.size_px(landscape);
-            self.set_page_size(w, h);
-        } else if flipped {
-            self.set_page_size(ph, pw);
+        ui.checkbox(&mut landscape, "Landscape");
+        if (paper, landscape) != (self.paper, self.landscape) {
+            self.set_paper(paper, landscape);
         }
         ui.separator();
         let selected = || self.items.iter().filter(|it| it.selected);
@@ -3939,6 +4177,55 @@ mod tests {
         assert_eq!(PagePreset::Letter.size_px(false), (816, 1056));
         assert_eq!(PagePreset::A3.size_px(false), (1122, 1588));
         assert_eq!(PagePreset::Legal.size_px(false), (816, 1344));
+    }
+
+    /// The page size combo of the `QPrintDialog` silx opens, offscreen: 118
+    /// entries from "Letter / ANSI A" to "Envelope PRC 10", "Custom" 32nd.
+    #[test]
+    fn the_page_presets_are_qpagesizes_in_combo_order() {
+        let all = PagePreset::ALL;
+        assert_eq!(all.len(), 117);
+        let at = |i: usize| (all[i].label(), all[i].size_px(false));
+        assert_eq!(at(0), ("Letter / ANSI A", (816, 1056)));
+        assert_eq!(at(7), ("A4", (793, 1122)));
+        assert_eq!(at(29), ("Ledger / ANSI B", (1632, 1056)));
+        assert_eq!(at(31), ("A3 Extra", (1217, 1682)));
+        assert_eq!(all[PagePreset::BEFORE_CUSTOM - 1], PagePreset::Tabloid);
+        assert_eq!(at(116), ("Envelope PRC 10", (1224, 1730)));
+        // The inches a custom size starts from: A4's are its definition's, not
+        // its 595 pt over 72.
+        assert_eq!(PagePreset::A4.inches(), [8.27, 11.69]);
+    }
+
+    /// Sizes shared by several papers keep the one picked, and "Custom" takes
+    /// the size on show.
+    #[test]
+    fn the_setup_menu_keeps_the_picked_paper_and_offers_a_custom_one() {
+        use egui_kittest::kittest::Queryable;
+        let mut pv = PrintPreview::new();
+        pv.set_open(true);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(576.0, 516.0))
+            // The list scrolls and the new page recentres over several frames.
+            .with_max_steps(60)
+            .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        h.get_by_label("Setup").click();
+        h.run();
+        for (label, paper) in [
+            ("Letter Small", Paper::Preset(PagePreset::LetterSmall)),
+            ("Custom", Paper::Custom([8.5, 11.0])),
+        ] {
+            h.get_by_label(label).scroll_to_me();
+            h.run();
+            h.get_by_label(label).click();
+            h.run();
+            assert_eq!(h.state().paper, paper);
+            assert_eq!(h.state().page_size(), (816, 1056), "{label}");
+        }
+        h.get_by_label("Landscape").click();
+        h.run();
+        assert_eq!(h.state().page_size(), (1056, 816));
+        assert!(h.query_by_label("Width (in)").is_some());
     }
 
     #[test]
