@@ -9,7 +9,7 @@
 //! This widget owns no ROI state — only its window's open/position — so there
 //! is one ROI collection, not two.
 
-use crate::core::roi::{Roi, RoiInteractionMode};
+use crate::core::roi::{ArcGeometry, Roi, RoiInteractionMode};
 use crate::widget::qt_font_metrics::{self, font_metrics};
 use crate::widget::{form, icons};
 // `ManagedRoi`/`RoiLineStyle` live in `core::roi` (the geometry's home) so
@@ -1244,13 +1244,13 @@ pub fn roi_description(roi: &Roi) -> String {
             .join("; "),
         Roi::HRange { y } => format!("min: {}; max: {}", f(y.0), f(y.1)),
         Roi::VRange { x } => format!("min: {}; max: {}", f(x.0), f(x.1)),
-        Roi::Arc {
+        Roi::Arc(ArcGeometry::Circle {
             center,
             radius,
             weight,
             start_angle,
             end_angle,
-        } => format!(
+        }) => format!(
             "center: {} {}; radius: {} {}; angles: {} {}",
             f(center.0),
             f(center.1),
@@ -1259,6 +1259,8 @@ pub fn roi_description(roi: &Roi) -> String {
             f(*start_angle),
             f(*end_angle)
         ),
+        // silx `ArcROI.__str__` has no geometry to report for a straight band.
+        Roi::Arc(ArcGeometry::Rect { .. }) => "invalid".to_owned(),
         // silx `BandROI.__str__` formats with `%g`, not `%f`.
         Roi::Band { begin, end, width } => format!(
             "begin=({}, {}), end=({}, {}), width={}",
@@ -1310,7 +1312,7 @@ fn roi_kind(roi: &Roi) -> &'static str {
         Roi::Polygon { .. } => "polygon",
         Roi::Circle { .. } => "circle",
         Roi::Ellipse { .. } => "ellipse",
-        Roi::Arc { .. } => "arc",
+        Roi::Arc(_) => "arc",
         Roi::Band { .. } => "band",
     }
 }
@@ -1447,13 +1449,13 @@ mod tests {
 
     #[test]
     fn mode_selector_is_visible_only_with_several_modes() {
-        let arc = ManagedRoi::new(Roi::Arc {
+        let arc = ManagedRoi::new(Roi::Arc(ArcGeometry::Circle {
             center: (0.0, 0.0),
             radius: 1.0,
             weight: 0.5,
             start_angle: 0.0,
             end_angle: 1.0,
-        });
+        }));
         assert!(RoiModeSelector::is_visible(&arc));
         let rect = ManagedRoi::new(Roi::Rect {
             x: (0.0, 1.0),
@@ -3355,13 +3357,13 @@ mod tests {
     fn panel_stacks_its_items_with_the_layout_spacing() {
         let g = dock_geometry(
             RoiManagerWidget::new().with_clear_all(true),
-            Roi::Arc {
+            Roi::Arc(ArcGeometry::Circle {
                 center: (0.0, 0.0),
                 radius: 1.0,
                 weight: 0.5,
                 start_angle: 0.0,
                 end_angle: 1.0,
-            },
+            }),
         );
         let margin = f32::from(TOOLBAR_MARGIN);
         let combo = g.mode_combo.expect("mode combo");

@@ -5,6 +5,7 @@
 //! API and the events it pushes are asserted.
 
 use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
+use rsplot::core::roi::ArcGeometry;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{PlotEvent, PlotWidget, Roi, RoiInteractionMode};
 
@@ -16,13 +17,13 @@ fn rect(x: f64) -> Roi {
 }
 
 fn arc() -> Roi {
-    Roi::Arc {
+    Roi::Arc(ArcGeometry::Circle {
         center: (0.0, 0.0),
         radius: 1.5,
         weight: 1.0,
         start_angle: 0.0,
         end_angle: std::f64::consts::FRAC_PI_2,
-    }
+    })
 }
 
 #[test]
@@ -180,6 +181,7 @@ mod drag {
 
     use egui_kittest::Harness;
     use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+    use rsplot::core::roi::ArcGeometry;
     use rsplot::egui;
     use rsplot::egui_wgpu::RendererOptions;
     use rsplot::{PlotWidget, Roi, RoiInteractionMode, YAxis};
@@ -191,13 +193,13 @@ mod drag {
         rsplot::install(&rs);
         let mut plot = PlotWidget::new(&rs, 0);
         plot.set_limits(-5.0, 5.0, -5.0, 5.0, None);
-        let i = plot.add_roi(Roi::Arc {
+        let i = plot.add_roi(Roi::Arc(ArcGeometry::Circle {
             center: (0.0, 0.0),
             radius: 2.0,
             weight: 1.0,
             start_angle: 0.0,
             end_angle: std::f64::consts::PI,
-        });
+        }));
         plot.rois_mut()[i].editable = true;
         assert!(plot.set_roi_interaction_mode(i, mode));
         let app = Rc::new(RefCell::new(plot));
@@ -234,7 +236,7 @@ mod drag {
 
     fn center(app: &Rc<RefCell<PlotWidget>>) -> (f64, f64) {
         match app.borrow().rois()[0].roi {
-            Roi::Arc { center, .. } => center,
+            Roi::Arc(ArcGeometry::Circle { center, .. }) => center,
             _ => unreachable!(),
         }
     }
@@ -249,7 +251,7 @@ mod drag {
             "centre {c:?}"
         );
         match app.borrow().rois()[0].roi {
-            Roi::Arc { radius, weight, .. } => {
+            Roi::Arc(ArcGeometry::Circle { radius, weight, .. }) => {
                 assert!((radius - 2.0).abs() < 1e-9 && (weight - 1.0).abs() < 1e-9)
             }
             _ => unreachable!(),
@@ -265,20 +267,20 @@ mod drag {
         drag(&mut h, px(&app, 2.0, 0.0), px(&app, 3.0, 0.5));
         match (&before, &app.borrow().rois()[0].roi) {
             (
-                Roi::Arc {
+                Roi::Arc(ArcGeometry::Circle {
                     radius: r0,
                     weight: w0,
                     start_angle: s0,
                     end_angle: e0,
                     ..
-                },
-                Roi::Arc {
+                }),
+                Roi::Arc(ArcGeometry::Circle {
                     radius: r1,
                     weight: w1,
                     start_angle: s1,
                     end_angle: e1,
                     ..
-                },
+                }),
             ) => assert_eq!((r0, w0, s0, e0), (r1, w1, s1, e1)),
             _ => unreachable!(),
         }

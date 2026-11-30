@@ -15,7 +15,8 @@ use crate::core::marker::{Marker, MarkerFont, MarkerKind, TextAnchor};
 use crate::core::plot::{BackendLook, GraphCursor};
 use crate::core::plot::{GraphGrid, TickMode};
 use crate::core::roi::{
-    HandleKind, ManagedRoi, Roi, RoiHandle, RoiInteractionMode, arc_inner_radius, arc_outer_radius,
+    ArcGeometry, HandleKind, ManagedRoi, Roi, RoiHandle, RoiInteractionMode, arc_inner_radius,
+    arc_outer_radius,
 };
 use crate::core::shape::{DrawSeq, Line, Shape, ShapeKind, triangulate_simple_polygon};
 use crate::core::ticklayout::{
@@ -1852,13 +1853,13 @@ fn draw_roi_with_handles(
             }
             outline(pts);
         }
-        Roi::Arc {
+        Roi::Arc(ArcGeometry::Circle {
             center,
             radius,
             weight,
             start_angle,
             end_angle,
-        } => {
+        }) => {
             // Annular-sector outline in data space, then mapped to pixels (the
             // transform may scale axes differently, so sample in data space —
             // silx samples the arc with up to ~100 angular steps). The sector is
@@ -1869,6 +1870,15 @@ fn draw_roi_with_handles(
             let outer = arc_outer_radius(*radius, *weight);
             let pts: Vec<Pos2> = arc_outline(*center, inner, outer, *start_angle, *end_angle)
                 .into_iter()
+                .map(|(x, y)| overlay_px(painter, t, x, y))
+                .collect();
+            outline(pts);
+        }
+        Roi::Arc(band @ ArcGeometry::Rect { .. }) => {
+            let pts: Vec<Pos2> = band
+                .rect_corners()
+                .into_iter()
+                .flatten()
                 .map(|(x, y)| overlay_px(painter, t, x, y))
                 .collect();
             outline(pts);
@@ -4761,13 +4771,13 @@ mod tests {
     fn draw_rois_arc_translation_mode_shows_only_the_mid_and_centre_plus_handles() {
         use crate::core::roi::ManagedRoi;
         let glyphs = |mode: RoiInteractionMode| {
-            let mut m = ManagedRoi::new(Roi::Arc {
+            let mut m = ManagedRoi::new(Roi::Arc(ArcGeometry::Circle {
                 center: (0.5, 0.5),
                 radius: 0.3,
                 weight: 0.1,
                 start_angle: 0.0,
                 end_angle: std::f64::consts::PI,
-            });
+            }));
             assert!(m.set_interaction_mode(mode));
             m.editable = true;
             let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));

@@ -497,7 +497,7 @@ thread_local! {
 /// every such button feeds one shared preview.
 ///
 /// The page is the preview's own; silx's `ensurePrinterIsSet` (a Qt printer
-/// chooser) has no analogue, the preview's page preset plays that part.
+/// chooser) is not run, the preview's Setup button opens that dialog.
 pub struct PrintPreviewToolButton {
     preview: SharedPrintPreview,
     geometry: PrintGeometry,
