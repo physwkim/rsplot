@@ -11807,7 +11807,6 @@ pub struct Plot1D {
         crate::widget::items_selection_dialog::ItemsSelectionDialog,
         Vec<ItemHandle>,
     )>,
-    fit_picker_window: DetachedWindow,
     legends_window: DetachedWindow,
     stats_window: DetachedWindow,
     curves_roi_window: DetachedWindow,
@@ -11870,7 +11869,6 @@ impl Plot1D {
             x_range_updated_on_zoom: false,
             fitted_item_updated_from_active_curve: false,
             fit_picker: None,
-            fit_picker_window: window("fit_picker_window", 320.0, 260.0),
             legends_window: window("legends_window", 220.0, 200.0),
             stats_window: window("stats_window", 560.0, 220.0),
             curves_roi_window: window("curves_roi_window", 560.0, 200.0),
@@ -12507,13 +12505,17 @@ impl Plot1D {
     }
 
     fn show_fit_picker(&mut self, ctx: &egui::Context) {
-        let (mut ok, mut cancel, mut open) = (false, false, true);
+        let id = egui::Id::new(self.inner.plot().id).with("fit_picker_window");
+        let (mut ok, mut cancel) = (false, false);
         let picker = &mut self.fit_picker;
-        show_tool_window(
-            &mut self.fit_picker_window,
+        // silx `FitAction._initFit` makes a new dialog each time
+        // (actions/fit.py:237), so no geometry is kept.
+        let signals = crate::widget::detached::show_detached(
             ctx,
+            id,
             "Select item to be fitted",
-            &mut open,
+            egui::vec2(320.0, 260.0),
+            None,
             |ui| {
                 if let Some((dialog, _)) = picker {
                     dialog.ui(ui);
@@ -12526,7 +12528,7 @@ impl Plot1D {
         );
         if ok {
             self.accept_fit_picker();
-        } else if cancel || !open {
+        } else if cancel || signals.close_requested {
             self.cancel_fit_picker();
         }
     }
