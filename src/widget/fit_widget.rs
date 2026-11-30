@@ -14,7 +14,7 @@ use crate::widget::background_widget::make_modal;
 use crate::widget::form::{self, DoubleValidator, LineEditSpec, committed_line_edit};
 use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
-use crate::widget::print_dialog::escape_rejects;
+use crate::widget::print_dialog::{enter_presses_default, escape_rejects};
 use crate::widget::qt_font_metrics;
 use crate::widget::stats_widget::python_repr_float;
 use std::collections::HashMap;
@@ -2666,10 +2666,10 @@ impl FitWidget {
             .collapsible(false)
             .show(ctx, |ui| {
                 crate::widget::palette::qwidget_defaults(ui);
-                let escaped = escape_rejects(ui);
+                let key = escape_rejects(ui) || enter_presses_default(ui);
                 ui.label(text);
-                // `QMessageBox`: with one button, Escape presses it.
-                if ui.button("OK").clicked() || escaped {
+                // `QMessageBox`: its one button is both default and escape.
+                if ui.button("OK").clicked() || key {
                     self.message = None;
                 }
             });
@@ -5481,6 +5481,28 @@ mod tests {
         h.key_press(egui::Key::Escape);
         h.run();
         assert!(!h.state().config_dialog_is_open() && h.state().message.is_none());
+    }
+
+    /// Enter presses a `QMessageBox`'s only button; silx's `FitConfig` ignores
+    /// it (FitConfig.py:146-153).
+    #[test]
+    fn enter_closes_the_message_box_but_not_the_config_dialog() {
+        for message in [false, true] {
+            let mut fit = gaussian_fit_widget();
+            if message {
+                fit.message = Some(("Fit Error", "Error on Fit: x".to_owned()));
+            } else {
+                fit.open_config_dialog(ConfigTab::Constraints);
+            }
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(900.0, 700.0))
+                .build_ui_state(|ui, w: &mut FitWidget| w.ui(ui), fit);
+            h.run();
+            h.key_press(egui::Key::Enter);
+            h.run();
+            assert!(h.state().message.is_none(), "message {message}");
+            assert_eq!(h.state().config_dialog_is_open(), !message);
+        }
     }
 
     /// silx runs the `FitConfig` dialog and the message boxes with `exec()`
