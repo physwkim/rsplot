@@ -13,6 +13,7 @@
 //! `Ui` — size a widget to `ui.available_width()` there to stretch it up to
 //! the trailing widgets (Qt's field stretch).
 
+use egui::util::undoer::Undoer;
 use egui::{Align, Layout, Rect, Ui};
 
 /// A form row: a caption column `width` px wide (wider if the caption is),
@@ -222,17 +223,126 @@ pub(crate) fn line_edit_with(
     spec: LineEditSpec,
 ) -> egui::Response {
     let enter = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::Enter);
-    text_edit(ui, id, text, spec, Some(enter))
+    text_edit(ui, id, text, spec, Some(enter), |_, _| true)
 }
 
-/// [`line_edit_with`], Enter ending the edit only when it is `return_key`.
+/// The undo and redo stacks of a Qt text field. They hold the text alone, so
+/// that only a new edit drops the redos (`QWidgetLineControl::addCommand`,
+/// qwidgetlinecontrol.cpp:782-792; `QTextDocumentPrivate::appendUndoItem`,
+/// qtextdocument_p.cpp:1044), which a caret move is not, while `TextEdit`'s
+/// own history holds the caret too.
+#[derive(Clone, Default)]
+pub(crate) struct TextHistory(Undoer<String>);
+
+impl TextHistory {
+    /// Record `text` at `time`; call it before and after each `TextEdit`.
+    pub(crate) fn feed(&mut self, time: f64, text: &String) {
+        self.0.feed_state(time, text);
+    }
+
+    /// Undo, or `redo`, on `text`. Returns the caret after the change, where
+    /// Qt leaves it after undoing a typed or Backspaced run and after
+    /// redoing a typed one (qwidgetlinecontrol.cpp:1326, 1357).
+    pub(crate) fn step(&mut self, text: &mut String, redo: bool) -> Option<egui::text::CCursor> {
+        let to = if redo {
+            self.0.redo(text)
+        } else {
+            self.0.undo(text)
+        };
+        let to = to?.clone();
+        let caret = egui::text::CCursor::new(change_end(text, &to));
+        *text = to;
+        Some(caret)
+    }
+
+    /// Take the keys of Undo and Redo from `TextEdit`, stepping `text` for
+    /// each. Returns the caret after the last step that changed it.
+    pub(crate) fn take_keys(
+        &mut self,
+        ctx: &egui::Context,
+        text: &mut String,
+    ) -> Option<egui::text::CCursor> {
+        use egui::{Key, Modifiers};
+        let mut caret = None;
+        // The shortcut with Shift first: the one without matches it too.
+        for (modifiers, key, redo) in [
+            (Modifiers::COMMAND | Modifiers::SHIFT, Key::Z, true),
+            (Modifiers::COMMAND, Key::Y, true),
+            (Modifiers::COMMAND, Key::Z, false),
+        ] {
+            for _ in 0..ctx.input_mut(|i| i.count_and_consume_key(modifiers, key)) {
+                caret = self.step(text, redo).or(caret);
+            }
+        }
+        caret
+    }
+}
+
+/// Where in `to`, in characters, its difference from `from` ends.
+fn change_end(from: &str, to: &str) -> usize {
+    let (from_len, to_len) = (from.chars().count(), to.chars().count());
+    let head = from.chars().zip(to.chars());
+    let head = head.take_while(|(a, b)| a == b).count();
+    let tail = from.chars().rev().zip(to.chars().rev());
+    let tail = tail
+        .take(from_len.min(to_len) - head)
+        .take_while(|(a, b)| a == b)
+        .count();
+    to_len - tail
+}
+
+/// What `QWidgetLineControl` keeps of the field `id` between draws: its
+/// history and the text it showed. Its absence, or other text than
+/// `shown`, means the text came by `setText`.
+#[derive(Clone, Default)]
+struct LineControl {
+    history: TextHistory,
+    shown: String,
+}
+
+/// [`line_edit_with`], Enter ending the edit only when it is `return_key`,
+/// and an edit from `before` to `after` undone unless `accept(before,
+/// after)` (`QWidgetLineControl::finishChange`, qwidgetlinecontrol.cpp:675-700).
 fn text_edit(
     ui: &mut Ui,
     id: egui::Id,
     text: &mut String,
     spec: LineEditSpec,
     return_key: Option<egui::KeyboardShortcut>,
+    accept: impl Fn(&str, &str) -> bool,
 ) -> egui::Response {
+    let ctx = ui.ctx().clone();
+    let mut state = egui::TextEdit::load_state(&ctx, id);
+    let mut control = match ctx.data(|d| d.get_temp::<LineControl>(id)) {
+        Some(control) if control.shown == *text => control,
+        _ => {
+            // `internalSetText`: the history cleared, the caret at the end
+            // (qwidgetlinecontrol.cpp:748-750).
+            if let Some(state) = &mut state {
+                let end = egui::text::CCursor::new(text.chars().count());
+                state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::one(end)));
+            }
+            LineControl::default()
+        }
+    };
+    let time = ui.input(|i| i.time);
+    control.history.feed(time, text);
+    let mut stepped = false;
+    if ctx.memory(|m| m.has_focus(id))
+        && let Some(caret) = control.history.take_keys(&ctx, text)
+    {
+        // An undo is an edit (`QWidgetLineControl::undo`'s `finishChange`).
+        stepped = true;
+        let state = state.get_or_insert_default();
+        let caret = egui::text::CCursorRange::one(caret);
+        state.cursor.set_char_range(Some(caret));
+    }
+    if let Some(state) = &state {
+        egui::TextEdit::store_state(&ctx, id, state.clone());
+    }
+    let before = text.clone();
     let font = body_text_font(ui);
     let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
     let size = spec
@@ -261,7 +371,7 @@ fn text_edit(
         bottom: 0,
     });
     let panel = spec.frame.then(|| ui.painter().add(egui::Shape::Noop));
-    let response = ui.add_sized(
+    let mut response = ui.add_sized(
         size,
         egui::TextEdit::singleline(text)
             .id(id)
@@ -284,6 +394,20 @@ fn text_edit(
             ),
         );
     }
+    // A rejected edit still dropped the redos (its `addCommand`).
+    control.history.feed(time, text);
+    if *text != before && !accept(&before, text) {
+        *text = before;
+        if let Some(state) = state {
+            egui::TextEdit::store_state(&ctx, id, state);
+        }
+        ctx.request_discard("an Invalid edit is undone");
+    }
+    if stepped {
+        response.mark_changed();
+    }
+    control.shown = text.clone();
+    ctx.data_mut(|d| d.insert_temp(id, control));
     response
 }
 
@@ -607,9 +731,12 @@ enum WasEditing {
 }
 
 /// What silx's `setText` on the field `id` does: from its next draw it shows
-/// its model's text, focused or not.
+/// its model's text, focused or not, and its history is cleared.
 pub(crate) fn reset_field(ctx: &egui::Context, id: egui::Id) {
-    ctx.data_mut(|d| d.remove::<Held>(id));
+    ctx.data_mut(|d| {
+        d.remove::<Held>(id);
+        d.remove::<LineControl>(id);
+    });
 }
 
 /// What the field `id` over the model's text `value` holds this draw, and
@@ -790,20 +917,13 @@ fn committed_field<V: LineEditValidator>(
     let ctx = ui.ctx().clone();
     let (mut editing, was) = held_editing(&ctx, id, value);
     let was_editing = !matches!(was, WasEditing::No);
-    let (before, cursor) = (editing.text.clone(), egui::TextEdit::load_state(&ctx, id));
-    let mut response = text_edit(ui, id, &mut editing.text, spec, None);
+    let before = editing.text.clone();
+    let invalid = |text: &str| validator.validate(text) == ValidatorState::Invalid;
+    let accept = |before: &str, after: &str| !invalid(after) || invalid(before);
+    let mut response = text_edit(ui, id, &mut editing.text, spec, None, accept);
     response.flags.remove(egui::response::Flags::CHANGED);
     if editing.text != before {
-        let invalid = |text: &str| validator.validate(text) == ValidatorState::Invalid;
-        if invalid(&editing.text) && !invalid(&before) {
-            editing.text = before;
-            if let Some(cursor) = cursor {
-                egui::TextEdit::store_state(&ctx, id, cursor);
-            }
-            ctx.request_discard("an Invalid edit is undone");
-        } else {
-            editing.edited = true;
-        }
+        editing.edited = true;
     }
     let mut committed = None;
     let mut ended = None;
@@ -811,28 +931,17 @@ fn committed_field<V: LineEditValidator>(
         let took = match field {
             Field::LineEdit => None,
             Field::ItemEditor { editor_data } => {
-                match was {
-                    WasEditing::Item { editor_data: took } if took == editor_data => {}
-                    WasEditing::Item { .. } => {
-                        // `dataChanged` of the open editor's index calls
-                        // `setEditorData` (qabstractitemview.cpp:3417-3431):
-                        // `QLineEdit::setText`, the caret at the end and the
-                        // history cleared (qwidgetlinecontrol.cpp:734-752).
-                        let mut state = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
-                        let end = egui::text::CCursor::new(editor_data.chars().count());
-                        state
-                            .cursor
-                            .set_char_range(Some(egui::text::CCursorRange::one(end)));
-                        state.clear_undoer();
-                        egui::TextEdit::store_state(&ctx, id, state);
+                let took =
+                    matches!(&was, WasEditing::Item { editor_data: took } if took == editor_data);
+                if !took {
+                    // On open, and on `dataChanged` of the open editor's
+                    // index (qabstractitemview.cpp:3417-3431), its
+                    // `setEditorData` is a `setText`.
+                    reset_field(&ctx, id);
+                    if editing.text != editor_data {
                         editing.text = editor_data.to_owned();
-                        ctx.request_discard("the editor takes its changed editor data");
+                        ctx.request_discard("the editor takes its editor data");
                     }
-                    _ if editing.text != editor_data => {
-                        editing.text = editor_data.to_owned();
-                        ctx.request_discard("the editor opens holding its editor data");
-                    }
-                    _ => {}
                 }
                 Some(editor_data)
             }
@@ -861,7 +970,10 @@ fn committed_field<V: LineEditValidator>(
             ui.data_mut(|d| d.insert_temp(id, held));
         }
     } else if was_editing {
-        reset_field(&ctx, id);
+        if field != Field::LineEdit {
+            // The delegate destroys the editor.
+            reset_field(&ctx, id);
+        }
         let commits = match field {
             Field::LineEdit => editing.edited,
             Field::ItemEditor { .. } => !ui.input(|i| i.key_pressed(egui::Key::Escape)),
@@ -2290,6 +2402,61 @@ mod tests {
         assert_eq!(float_field_text(&ctx, id, 3.0), "-");
         assert_eq!(float_field_value(&ctx, id, 3.0), 0.0);
         assert_eq!(float_field_text(&ctx, id, 0.0), "0");
+    }
+
+    /// Only a new edit drops Redo (`QWidgetLineControl::addCommand`,
+    /// qwidgetlinecontrol.cpp:782-792), not a caret move or a focus change;
+    /// `setText` clears the history (:748).
+    #[test]
+    fn redo_outlives_a_caret_move_and_set_text_clears_the_history() {
+        use egui::{Key, Modifiers};
+        use egui_kittest::kittest::Queryable;
+        let mut h = field_harness("3");
+        let key = |h: &mut egui_kittest::Harness<'static, Field>, modifiers, key| {
+            h.key_press_modifiers(modifiers, key);
+            // Past `Undoer`'s 1 s, which makes an undo point.
+            h.run_steps(8);
+        };
+        let typed = |h: &mut egui_kittest::Harness<'static, Field>, text: &str| {
+            h.get_all_by_role(egui::accesskit::Role::TextInput)
+                .next()
+                .expect("line edit")
+                .type_text(text);
+            h.run_steps(8);
+        };
+        let (command, shift) = (Modifiers::COMMAND, Modifiers::SHIFT);
+        line_edit_keys::focus(&mut h, 0);
+        key(&mut h, command, Key::A);
+        typed(&mut h, "1");
+        typed(&mut h, "2");
+        key(&mut h, command, Key::Z);
+        assert_eq!(shown(&h), "1");
+        key(&mut h, Modifiers::NONE, Key::ArrowLeft);
+        key(&mut h, command, Key::Y);
+        assert_eq!(shown(&h), "12", "a caret move keeps Redo");
+        key(&mut h, command, Key::Z);
+        key(&mut h, Modifiers::NONE, Key::Home);
+        key(&mut h, command | shift, Key::Z);
+        assert_eq!(shown(&h), "12");
+
+        key(&mut h, command, Key::Z);
+        typed(&mut h, "5");
+        key(&mut h, command, Key::Y);
+        assert_eq!(shown(&h), "15", "a new edit drops Redo");
+
+        click_elsewhere(&mut h);
+        assert_eq!(h.state().value, "15");
+        line_edit_keys::focus(&mut h, 0);
+        key(&mut h, command, Key::Z);
+        assert_eq!(shown(&h), "1", "focus-out keeps the history");
+
+        click_elsewhere(&mut h);
+        h.state_mut().value = "7".into();
+        h.run();
+        line_edit_keys::focus(&mut h, 0);
+        key(&mut h, command, Key::Z);
+        assert_eq!(shown(&h), "7");
+        assert!(h.query_by_label("Elsewhere").is_some());
     }
 
     /// An edit that turns the text Invalid is undone as it is typed
