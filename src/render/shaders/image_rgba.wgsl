@@ -12,6 +12,7 @@ struct Params {
     rect: vec4<f32>,     // data-space extent: (x0, y0, x1, y1)
     axis_scale: vec2<u32>, // per axis: 0 linear, 1 log10, 2 asinh
     alpha: f32,
+    tie_shift_px: f32,   // GL_TIE_SHIFT in physical pixels
 };
 
 fn apply_scale(p: vec2<f32>) -> vec2<f32> {
@@ -58,9 +59,12 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // On a non-linear axis, revert the interpolated scaled position to data
     // space and locate it in the image rect (silx GLPlotImage fragTransform).
-    let pos = axis_revert(in.scaled, params.axis_scale);
+    // The GL tie shift moves the quad's coverage down, not its texels.
+    let scaled = in.scaled + dpdy(in.scaled) * params.tie_shift_px;
+    let linear_uv = in.uv + dpdy(in.uv) * params.tie_shift_px;
+    let pos = axis_revert(scaled, params.axis_scale);
     let nl_uv = (pos - params.rect.xy) / (params.rect.zw - params.rect.xy);
-    let uv = select(in.uv, nl_uv, params.axis_scale != vec2<u32>(0u, 0u));
+    let uv = select(linear_uv, nl_uv, params.axis_scale != vec2<u32>(0u, 0u));
     let c = textureSample(rgba_tex, rgba_samp, uv);
     return vec4<f32>(c.rgb, c.a * params.alpha);
 }

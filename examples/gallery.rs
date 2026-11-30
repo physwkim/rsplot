@@ -221,6 +221,7 @@ fn main() {
         let mut cmp = CompareImages::new(rs, 0);
         cmp.set_images((w, h), &a, (w, h), &b)
             .expect("data matches dimensions");
+        cmp.center_lines();
         *cmp.colormap_mut() = Colormap::viridis(0.0, 1.0);
         cmp.set_graph_title("CompareImages — A vs B");
         Box::new(move |ui: &mut egui::Ui| {
@@ -233,8 +234,8 @@ fn main() {
 
     // 7. FitWidget — an iterative Gaussian fit over noisy data (renders as an
     //    embedded window under kittest's embed_viewports default).
-    capture("fit_widget", (700.0, 540.0), 1.5, |_rs| {
-        let mut fit = FitWidget::new(0);
+    capture("fit_widget", (700.0, 540.0), 1.5, |rs| {
+        let mut fit = FitWidget::new(rs, 0);
         fit.set_open(true);
         let (x, y) = build_fit_data();
         fit.set_data(&x, &y);

@@ -11,6 +11,7 @@
 //! [`PlotWidget`](crate::PlotWidget) performs the print / save (the same
 //! single-owner pattern as the plot context menu and the colorbar drag).
 
+use crate::widget::detached::{blocked_by_modal, show_modal_detached};
 use crate::widget::form::{DoubleValidator, LineEditSpec, committed_line_edit, float_edit_value};
 use crate::widget::icons;
 use crate::widget::palette::FusionEnabled;
@@ -145,9 +146,11 @@ pub enum PrintDialogAction {
 }
 
 /// `QDialog::keyPressEvent`: Escape rejects a dialog, unless a popup menu,
-/// which takes the key first, is open. Ask before drawing the contents.
+/// which takes the key first, is open. Ask with a `Ui` of the dialog's own,
+/// before drawing the contents.
 pub(crate) fn escape_rejects(ui: &egui::Ui) -> bool {
-    !egui::Popup::is_any_open(ui.ctx())
+    !blocked_by_modal(ui)
+        && !egui::Popup::is_any_open(ui.ctx())
         && ui.input_mut(|i| {
             i.modifiers.is_none() && i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
         })
@@ -156,7 +159,8 @@ pub(crate) fn escape_rejects(ui: &egui::Ui) -> bool {
 /// `QDialog::keyPressEvent`: Enter or Return presses the default button,
 /// unless a focused widget or a popup menu takes the key first.
 pub(crate) fn enter_presses_default(ui: &egui::Ui) -> bool {
-    !egui::Popup::is_any_open(ui.ctx())
+    !blocked_by_modal(ui)
+        && !egui::Popup::is_any_open(ui.ctx())
         && ui.memory(|m| m.focused()).is_none()
         && ui.input_mut(|i| {
             i.modifiers.is_none() && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
@@ -249,7 +253,7 @@ impl PrintDialog {
         let size = self.win.size();
 
         let title = self.title.clone();
-        let signals = crate::widget::detached::show_detached(ctx, id, &title, size, pos, |ui| {
+        let signals = show_modal_detached(ctx, id, &title, size, pos, |ui| {
             crate::widget::palette::qwidget_defaults(ui);
             if escape_rejects(ui) {
                 self.open = false;
@@ -345,12 +349,10 @@ impl Default for PrintGeometryDialog {
     }
 }
 
-/// Python's `"%s" % float(v)`.
+/// Python's `"%s" % float(v)`, from the shortest digits that read back as `v`.
 fn float_text(v: f32) -> String {
-    if v.is_nan() {
-        return "nan".to_owned();
-    }
-    format!("{v:?}")
+    let shortest = v.to_string().parse().expect("a printed float parses");
+    crate::widget::stats_widget::python_repr_float(shortest)
 }
 
 impl PrintGeometryDialog {
@@ -464,14 +466,9 @@ impl PrintGeometryDialog {
         let pos = self.win.position(ctx);
         let id = self.win.id();
         let size = self.win.size();
-        let signals = crate::widget::detached::show_detached(
-            ctx,
-            id,
-            "Set print size preferences",
-            size,
-            pos,
-            |ui| action = self.ui(ui),
-        );
+        let signals = show_modal_detached(ctx, id, "Set print size preferences", size, pos, |ui| {
+            action = self.ui(ui)
+        });
         let mut open = self.open;
         self.win.apply_signals(&signals, &mut open);
         if !open && action.is_none() {
@@ -631,18 +628,23 @@ impl PrintPreviewToolButton {
             self.apply_print_geometry(g);
         }
         if let Some((title, text)) = self.warning.clone() {
-            let mut open = !(escape_rejects(ui) || enter_presses_default(ui));
-            egui::Window::new(title)
+            let mut open = true;
+            let mut pressed = false;
+            let window = egui::Window::new(title)
                 .open(&mut open)
                 .collapsible(false)
                 .show(ui.ctx(), |ui| {
                     crate::widget::palette::qwidget_defaults(ui);
+                    pressed = escape_rejects(ui) || enter_presses_default(ui);
                     ui.label(text);
                     if ui.button("OK").clicked() {
                         self.warning = None;
                     }
                 });
-            if !open {
+            if let Some(window) = window {
+                crate::widget::detached::exec_message_box(ui.ctx(), &window.response);
+            }
+            if !open || pressed {
                 self.warning = None;
             }
         }
@@ -784,6 +786,25 @@ mod tests {
 
     /// silx `FloatEdit.value` (FloatEdit.py:62-68) hands on what `float`
     /// reads, infinite or not a number included.
+    #[test]
+    fn set_print_geometry_shows_python_float_str() {
+        // `"%s" % float(v)` in CPython.
+        for (v, text) in [
+            (0.0, "0.0"),
+            (100.0, "100.0"),
+            (0.1, "0.1"),
+            (1e-4, "0.0001"),
+            (1e-5, "1e-05"),
+            (1.25e-7, "1.25e-07"),
+            (1e15, "1000000000000000.0"),
+            (1e16, "1e+16"),
+            (-1.5e16, "-1.5e+16"),
+            (f32::MAX, "3.4028235e+38"),
+        ] {
+            assert_eq!(float_text(v), text, "{v:?}");
+        }
+    }
+
     #[test]
     fn geometry_fields_read_inf_and_nan() {
         let mut d = PrintGeometryDialog::new();
@@ -1001,6 +1022,46 @@ mod tests {
         assert_eq!(preview.item_count(), 1);
         assert!(preview.is_open());
         assert!(!preview.item_keeps_ratio(0));
+    }
+
+    /// `PrintGeometryDialog.exec` and the "Invalid print size" box are
+    /// application modal: the preview takes no click while either is open.
+    #[test]
+    fn the_buttons_dialogs_keep_the_preview_from_input() {
+        use egui_kittest::kittest::Queryable;
+        let plot = plot_widget();
+        for dialog in ["geometry", "warning"] {
+            let mut b = PrintPreviewToolButton::new();
+            let shared = b.preview().clone();
+            {
+                let mut preview = shared.borrow_mut();
+                let texts = (String::new(), String::new(), crate::CommentPosition::Left);
+                preview.add_image(vec![0; 4], 1, 1, texts.0, texts.1, texts.2);
+                preview.set_open(true);
+            }
+            if dialog == "geometry" {
+                b.geometry_dialog.open_with(&PrintGeometry::default());
+            } else {
+                b.warning = Some((INVALID_PRINT_SIZE, "too large".into()));
+            }
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(1400.0, 900.0))
+                .build_ui_state(|ui, b: &mut PrintPreviewToolButton| b.ui(ui, &plot), b);
+            h.run();
+            h.get_by_label("Clear All").click();
+            h.run();
+            assert_eq!(shared.borrow().item_count(), 1, "{dialog}");
+            let close = if dialog == "geometry" {
+                "Dismiss"
+            } else {
+                "OK"
+            };
+            h.get_by_label(close).click();
+            h.run();
+            h.get_by_label("Clear All").click();
+            h.run();
+            assert_eq!(shared.borrow().item_count(), 0, "{dialog}");
+        }
     }
 
     /// silx: an icon-only `QToolButton` on "document-print" whose two menu

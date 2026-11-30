@@ -246,24 +246,23 @@ fn prefetch_loads_neighbours_without_navigating() {
             app_ui.borrow_mut().ui(ui);
         });
 
-    // current(2) + radius 1 => slots 1, 2, 3 are loaded in the background
-    // without the user browsing to 1 or 3.
+    // `set_sources` loads slot 0 and its neighbour 1; going to 2 then loads 2
+    // and 3, without the user browsing to 3.
     let counting = loader.clone();
     assert!(
-        step_until(&mut harness, &app, move |_| counting.call_count() >= 3),
-        "prefetch did not load the current slot and both neighbours"
+        step_until(&mut harness, &app, move |_| counting.call_count() >= 4),
+        "prefetch did not load the current slot and its neighbours"
     );
 
-    // Settle: slots 0 and 4 are outside the radius and never load, so the count
-    // stays at the three in-window slots.
+    // Settle: slot 4 is outside the radius and never loads.
     for _ in 0..5 {
         harness.step();
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(
         loader.call_count(),
-        3,
-        "only the current slot and its two radius-1 neighbours should load"
+        4,
+        "only the slots within the radius of a current slot should load"
     );
     assert_eq!(app.borrow().n_prefetch(), 1);
 }
@@ -679,4 +678,83 @@ fn table_is_docked_right_and_slider_bottom() {
         slider_top > 400.0,
         "slider is docked at the bottom: {slider_top}"
     );
+}
+
+/// Whether `loader` reaches `n` calls with no frame rendered meanwhile.
+fn loads_unrendered(loader: &CountingLoader, n: usize) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while loader.call_count() < n && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    loader.call_count() == n
+}
+
+/// silx `setUrls`, `setCurrentUrlIndex` and `setNPrefetch` all load through
+/// `setCurrentUrl`, at the call (ImageStack.py:309-311, :521-554).
+#[test]
+fn a_stack_loads_when_the_call_asks_not_at_the_next_frame() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let loader = Arc::new(CountingLoader::new());
+    let mut stack = ImageStack::new(&rs, 0);
+    stack.set_n_prefetch(0);
+    stack.set_loader(loader.clone());
+    stack.set_sources((0..9).map(|i| format!("2x{}", i + 1)).collect());
+    assert!(loads_unrendered(&loader, 1), "set_sources");
+    stack.set_current(4).unwrap();
+    assert!(loads_unrendered(&loader, 2), "set_current");
+    stack.next_frame();
+    assert!(loads_unrendered(&loader, 3), "next_frame");
+    // Slots 4 and 5 are loading already; 6 and 4's other side are new.
+    stack.set_n_prefetch(1);
+    assert!(loads_unrendered(&loader, 4), "set_n_prefetch");
+}
+
+/// silx loads on `setCurrentUrl` alone, so a prefetched url the cache drops
+/// stays dropped until the current url changes.
+#[test]
+fn a_cache_under_the_prefetch_window_does_not_reload_for_ever() {
+    let loader = Arc::new(CountingLoader::new());
+    let (app, mut harness) =
+        harness_lazy(loader.clone(), (0..9).map(|_| "2x2".to_string()).collect());
+    {
+        let mut stack = app.borrow_mut();
+        // Reset so no load of the default radius is counted.
+        stack.set_n_prefetch(2);
+        stack.set_data_cache_size(Some(2)).unwrap();
+    }
+    for _ in 0..20 {
+        harness.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let settled = loader.call_count();
+    for _ in 0..20 {
+        harness.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(loader.call_count(), settled, "loads with nothing changed");
+}
+
+/// silx `setNPrefetch` drops a cache bound only under the radius it is
+/// replacing, then shows the current url again (ImageStack.py:300-311).
+#[test]
+fn set_n_prefetch_weighs_the_old_radius_and_shows_the_current_slot_again() {
+    let (app, mut harness) = harness_lazy(Arc::new(CountingLoader::new()), vec!["8x8".to_string()]);
+    assert!(step_until(&mut harness, &app, |s| s.current_is_displayable()));
+    {
+        let mut stack = app.borrow_mut();
+        stack.set_n_prefetch(0);
+        stack.set_data_cache_size(Some(1)).unwrap();
+        stack.set_n_prefetch(3);
+        assert_eq!(stack.data_cache_size(), Some(1));
+        stack.plot_mut().set_limits(2.0, 3.0, 2.0, 3.0, None);
+    }
+    harness.step();
+    let zoomed = app.borrow().plot().x_limits();
+
+    app.borrow_mut().set_n_prefetch(4);
+    assert_eq!(app.borrow().data_cache_size(), None);
+    harness.step();
+    let (lo, hi) = app.borrow().plot().x_limits();
+    assert!(hi - lo >= 8.0, "{zoomed:?} stayed {:?}", (lo, hi));
 }

@@ -62,6 +62,29 @@ pub fn show_detached(
     title: &str,
     size: Vec2,
     position: Option<Pos2>,
+    add_contents: impl FnMut(&mut egui::Ui),
+) -> ViewportSignals {
+    show_window(ctx, id, (title, size, position), false, add_contents)
+}
+
+/// [`show_detached`] for a dialog run as `QDialog::exec`: while it is shown no
+/// other window takes input.
+pub(crate) fn show_modal_detached(
+    ctx: &egui::Context,
+    id: egui::Id,
+    title: &str,
+    size: Vec2,
+    position: Option<Pos2>,
+    add_contents: impl FnMut(&mut egui::Ui),
+) -> ViewportSignals {
+    show_window(ctx, id, (title, size, position), true, add_contents)
+}
+
+fn show_window(
+    ctx: &egui::Context,
+    id: egui::Id,
+    (title, size, position): (&str, Vec2, Option<Pos2>),
+    modal: bool,
     mut add_contents: impl FnMut(&mut egui::Ui),
 ) -> ViewportSignals {
     let viewport_id = egui::ViewportId::from_hash_of(id);
@@ -75,10 +98,149 @@ pub fn show_detached(
     let mut signals = ViewportSignals::default();
     ctx.show_viewport_immediate(viewport_id, builder, |ui, class| {
         crate::widget::palette::qwidget_defaults(ui);
+        let embedded = class == egui::ViewportClass::EmbeddedWindow;
+        if modal {
+            // An embedded dialog shares its viewport: its layer sets it apart.
+            let layer = embedded.then(|| ui.layer_id());
+            mark_app_modal(ui.ctx(), layer);
+        }
         add_contents(ui);
         signals = ViewportSignals::read(ui.ctx(), class);
     });
+    block_under_modal(ctx);
     signals
+}
+
+/// The application modal dialog, from the pass showing it to the next.
+#[derive(Clone, Copy)]
+struct AppModal {
+    viewport: egui::ViewportId,
+    /// The dialog's layer, when its viewport holds other widgets too.
+    layer: Option<egui::LayerId>,
+    /// The root viewport's pass that last showed it.
+    pass: u64,
+}
+
+fn app_modal(ctx: &egui::Context) -> Option<AppModal> {
+    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    let modal: Option<AppModal> = ctx.data(|d| d.get_temp(egui::Id::NULL));
+    modal.filter(|m| pass <= m.pass + 1)
+}
+
+fn mark_app_modal(ctx: &egui::Context, layer: Option<egui::LayerId>) {
+    ctx.add_plugin(ModalGate);
+    let modal = AppModal {
+        viewport: ctx.viewport_id(),
+        layer,
+        pass: ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT),
+    };
+    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL, modal));
+}
+
+/// Qt's application modality between viewports: while a dialog is modal, no
+/// other viewport is handed user input, whoever shows it and however it reads
+/// its input.
+struct ModalGate;
+
+impl egui::Plugin for ModalGate {
+    fn debug_name(&self) -> &'static str {
+        "rsplot::ModalGate"
+    }
+
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        let viewport = input.viewport_id;
+        if app_modal(ctx).is_none_or(|m| m.viewport == viewport) {
+            return;
+        }
+        // What ends a press made before the dialog still arrives.
+        input.events.retain(|event| !starts_input(event));
+        // Once: an event in every pass would repaint for ever.
+        let released = input
+            .events
+            .iter()
+            .any(|e| matches!(e, egui::Event::PointerButton { .. }));
+        if released || ctx.input_for(viewport, |i| i.pointer.latest_pos().is_some()) {
+            input.events.push(egui::Event::PointerGone);
+        }
+        input.hovered_files.clear();
+        input.dropped_files.clear();
+        if let Some(info) = input.viewports.get_mut(&viewport)
+            && info.close_requested()
+        {
+            info.events.retain(|e| *e != egui::ViewportEvent::Close);
+            // The backend has read the request already.
+            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::CancelClose);
+        }
+    }
+}
+
+/// Whether `event` is the user acting on a window, other than letting go of a
+/// key or button.
+fn starts_input(event: &egui::Event) -> bool {
+    use egui::Event;
+    match event {
+        Event::Key { pressed, .. } | Event::PointerButton { pressed, .. } => *pressed,
+        Event::Copy
+        | Event::Cut
+        | Event::Paste(_)
+        | Event::Text(_)
+        | Event::Ime(_)
+        | Event::PointerMoved(_)
+        | Event::MouseMoved(_)
+        | Event::Zoom(_)
+        | Event::Rotate(_)
+        | Event::Touch { .. }
+        | Event::MouseWheel { .. }
+        | Event::AccessKitActionRequest(_) => true,
+        _ => false,
+    }
+}
+
+/// The modal dialog sharing the current viewport with other widgets.
+fn dialog_here(ctx: &egui::Context) -> Option<egui::LayerId> {
+    app_modal(ctx)
+        .filter(|m| m.viewport == ctx.viewport_id())?
+        .layer
+}
+
+/// Whether a modal dialog keeps input from `ui`. Another viewport is handed
+/// none ([`ModalGate`]); widgets sharing the dialog's are behind a shield, which
+/// whatever reads input without a widget's response or focus has to ask about
+/// here.
+pub(crate) fn blocked_by_modal(ui: &egui::Ui) -> bool {
+    app_modal(ui.ctx())
+        .is_some_and(|m| m.viewport != ui.ctx().viewport_id() || m.layer != Some(ui.layer_id()))
+}
+
+/// `QDialog::exec` for a dialog drawn as the [`egui::Window`] `window`: to be
+/// called on each pass showing it.
+pub(crate) fn exec_message_box(ctx: &egui::Context, window: &egui::Response) {
+    mark_app_modal(ctx, Some(window.layer_id));
+    block_under_modal(ctx);
+}
+
+/// Lay a shield over the current viewport's widgets, below the modal dialog
+/// among them.
+fn block_under_modal(ctx: &egui::Context) {
+    let Some(dialog) = dialog_here(ctx) else {
+        return;
+    };
+    let id = egui::Id::new(("rsplot_modal_shield", ctx.viewport_id()));
+    let shield = egui::LayerId::new(egui::Order::Middle, id);
+    // One area a pass, however many windows ask.
+    let pass = ctx.cumulative_pass_nr();
+    if ctx.data_mut(|d| d.get_temp::<u64>(id)) != Some(pass) {
+        ctx.data_mut(|d| d.insert_temp(id, pass));
+        let screen = ctx.content_rect();
+        // egui's modal layer only holds keyboard focus back; clicks need a
+        // widget over what is underneath.
+        egui::Area::new(id).fixed_pos(screen.min).show(ctx, |ui| {
+            ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
+        });
+    }
+    ctx.set_sublayer(shield, dialog);
+    ctx.move_to_top(shield);
+    ctx.memory_mut(|m| m.set_modal_layer(shield));
 }
 
 /// A detachable native OS window with remembered geometry, for persistent
@@ -87,6 +249,7 @@ pub fn show_detached(
 /// content via [`show_detached`].
 pub struct DetachedWindow {
     id: egui::Id,
+    initial_size: Vec2,
     /// The size the current open session started at.
     size: Vec2,
     /// The current open session; stale once a pass goes by without the window.
@@ -104,6 +267,9 @@ struct Session {
     /// can freely drag it (an unchanged position or size is never re-issued).
     placement: Option<Pos2>,
     last_pass: u64,
+    /// Whether the geometry the window reports is the one to remember: not once
+    /// another has been set for the next open.
+    records: bool,
 }
 
 impl DetachedWindow {
@@ -111,6 +277,7 @@ impl DetachedWindow {
     pub fn new(id: egui::Id, size: Vec2) -> Self {
         Self {
             id,
+            initial_size: size,
             size,
             session: None,
             remembered_pos: None,
@@ -130,6 +297,28 @@ impl DetachedWindow {
         self.size
     }
 
+    /// The geometry the next open takes, as the outer top-left position and the
+    /// inner size, in points: the one set, else the one the window was last seen
+    /// with. `None` while no position is known.
+    pub fn remembered_geometry(&self) -> Option<egui::Rect> {
+        Some(egui::Rect::from_min_size(
+            self.remembered_pos?,
+            self.remembered_size?,
+        ))
+    }
+
+    /// Set the geometry the next open takes, as silx `ProfileManager` hands a
+    /// closed profile window's to the next one (tools/profile/manager.py:773-780,
+    /// :1036-1039). `None` opens it at the initial size beside the main window.
+    /// A window that is open stays where it is.
+    pub fn set_remembered_geometry(&mut self, geometry: Option<egui::Rect>) {
+        self.remembered_pos = geometry.map(|g| g.min);
+        self.remembered_size = geometry.map(|g| g.size());
+        if let Some(session) = &mut self.session {
+            session.records = false;
+        }
+    }
+
     /// Position for this open session, to be asked on every pass the window is
     /// shown. A session starts by restoring the geometry the user left the
     /// window with, else placing it beside the main window. Returns `None` when
@@ -138,17 +327,23 @@ impl DetachedWindow {
     pub fn position(&mut self, ctx: &egui::Context) -> Option<Pos2> {
         let pass = ctx.cumulative_pass_nr();
         let open = self.session.take().filter(|s| pass <= s.last_pass + 1);
-        let placement = match open {
-            Some(s) => s.placement.or_else(|| beside_main_window(ctx, self.size)),
+        let (placement, records) = match open {
+            Some(s) => {
+                let placement = s.placement.or_else(|| beside_main_window(ctx, self.size));
+                (placement, s.records)
+            }
             None => {
-                self.size = self.remembered_size.unwrap_or(self.size);
-                self.remembered_pos
-                    .or_else(|| beside_main_window(ctx, self.size))
+                self.size = self.remembered_size.unwrap_or(self.initial_size);
+                let placement = self
+                    .remembered_pos
+                    .or_else(|| beside_main_window(ctx, self.size));
+                (placement, true)
             }
         };
         self.session = Some(Session {
             placement,
             last_pass: pass,
+            records,
         });
         placement
     }
@@ -157,8 +352,10 @@ impl DetachedWindow {
     /// the owning panel's `open` flag: remember the moved or resized geometry;
     /// on close, clear `open` and end the session.
     pub fn apply_signals(&mut self, signals: &ViewportSignals, open: &mut bool) {
-        self.remembered_pos = signals.live_pos.or(self.remembered_pos);
-        self.remembered_size = signals.live_size.or(self.remembered_size);
+        if self.session.as_ref().is_none_or(|s| s.records) {
+            self.remembered_pos = signals.live_pos.or(self.remembered_pos);
+            self.remembered_size = signals.live_size.or(self.remembered_size);
+        }
         if signals.close_requested {
             *open = false;
             self.session = None;
@@ -225,9 +422,143 @@ mod tests {
     use egui::{Rect, pos2, vec2};
 
     const MARGIN: f32 = 5.0;
+    const SIZE: egui::Vec2 = vec2(200.0, 100.0);
 
     fn approx(a: f32, b: f32) {
         assert!((a - b).abs() < 1e-4, "expected {b}, got {a}");
+    }
+
+    /// `QDialog::exec` is application modal: no key, wheel or close request
+    /// reaches the root window or one this module does not show, while a modal
+    /// native dialog is up.
+    #[test]
+    fn a_modal_window_keeps_raw_input_from_every_other_viewport() {
+        let events = Other::default();
+        let ctx = native_viewports(events.clone());
+        let escape = |pressed| egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let input = || vec![escape(true), egui::Event::Text("a".into()), escape(false)];
+        let pass = |modal: bool| {
+            *events.0.borrow_mut() = input();
+            let root = egui::ViewportInfo {
+                events: vec![egui::ViewportEvent::Close],
+                ..Default::default()
+            };
+            let raw = egui::RawInput {
+                viewports: std::iter::once((egui::ViewportId::ROOT, root)).collect(),
+                events: input(),
+                ..Default::default()
+            };
+            // What a reader of the root and of the other window sees: the
+            // presses, and a close request.
+            let seen = |ctx: &egui::Context| {
+                ctx.input(|i| {
+                    let text = i.events.iter().any(|e| matches!(e, egui::Event::Text(_)));
+                    let escape = i.key_pressed(egui::Key::Escape);
+                    (escape, text, i.viewport().close_requested())
+                })
+            };
+            let (mut root, mut other) = (None, None);
+            let mut run = ctx.run_ui(raw, |ui| {
+                root = Some(seen(ui.ctx()));
+                if modal {
+                    let id = egui::Id::new("dialog");
+                    super::show_modal_detached(ui.ctx(), id, "Dialog", SIZE, None, |_| {});
+                }
+                let builder = egui::ViewportBuilder::default().with_title("Other");
+                let id = egui::ViewportId::from_hash_of("other");
+                ui.ctx().show_viewport_immediate(id, builder, |ui, _| {
+                    other = Some(seen(ui.ctx()));
+                });
+            });
+            run.textures_delta.clear();
+            let commands = &run.viewport_output[&egui::ViewportId::ROOT].commands;
+            let cancelled = commands.contains(&egui::ViewportCommand::CancelClose);
+            (root.unwrap(), other.unwrap(), cancelled)
+        };
+        let all = (true, true, true);
+        let none = (false, false, false);
+        pass(true);
+        assert_eq!(pass(true), (none, none, true));
+        // The dialog's end takes a pass to show.
+        pass(false);
+        assert_eq!(pass(false), (all, all, false));
+    }
+
+    /// Events for the next frame of the native viewport titled `Other`.
+    #[derive(Clone, Default)]
+    struct Other(std::rc::Rc<std::cell::RefCell<Vec<egui::Event>>>);
+
+    /// A context running immediate viewports as eframe does, feeding `other` its
+    /// queued events and a close request.
+    fn native_viewports(other: Other) -> egui::Context {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+            let id = viewport.ids.this;
+            let is_other = viewport.builder.title.as_deref() == Some("Other");
+            let close = vec![egui::ViewportEvent::Close];
+            let info = egui::ViewportInfo {
+                events: if is_other { close } else { Vec::new() },
+                ..Default::default()
+            };
+            let input = egui::RawInput {
+                viewport_id: id,
+                viewports: std::iter::once((id, info)).collect(),
+                events: if is_other { other.0.take() } else { Vec::new() },
+                ..Default::default()
+            };
+            let mut run = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
+            run.textures_delta.clear();
+        });
+        ctx
+    }
+
+    /// `QDialog::exec` is application modal: a modal native window keeps another
+    /// window's widgets, and its close button, from input until it is gone.
+    #[test]
+    fn a_modal_window_blocks_the_other_viewports() {
+        let events = Other::default();
+        let ctx = native_viewports(events.clone());
+        let mut button = Rect::NOTHING;
+        let mut pass = |modal: bool, input: Vec<egui::Event>| {
+            *events.0.borrow_mut() = input;
+            let (mut clicked, mut close) = (false, false);
+            let mut run = ctx.run_ui(Default::default(), |ui| {
+                if modal {
+                    let id = egui::Id::new("dialog");
+                    super::show_modal_detached(ui.ctx(), id, "Dialog", SIZE, None, |_| {});
+                }
+                let id = egui::Id::new("other");
+                let signals = super::show_detached(ui.ctx(), id, "Other", SIZE, None, |ui| {
+                    let response = ui.button("press");
+                    button = response.rect;
+                    clicked |= response.clicked();
+                });
+                close = signals.close_requested;
+            });
+            run.textures_delta.clear();
+            (clicked, close, button.center())
+        };
+        for modal in [true, false] {
+            // The shield, and its end, take a pass each to show.
+            let at = (0..3).map(|_| pass(modal, Vec::new()).2).last().unwrap();
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            pass(modal, vec![egui::Event::PointerMoved(at)]);
+            pass(modal, vec![press(true)]);
+            let (clicked, close, _) = pass(modal, vec![press(false)]);
+            assert_eq!((clicked, close), (!modal, !modal), "modal {modal}");
+        }
     }
 
     #[test]
@@ -287,6 +618,38 @@ mod tests {
             }
             assert_eq!(show(&ctx, &mut win, left, false), restored);
         }
+    }
+
+    /// silx `ProfileManager` hands a closed profile window's geometry to the next
+    /// one (tools/profile/manager.py:773-780, :1036-1039).
+    #[test]
+    fn a_seeded_geometry_is_taken_by_the_next_open() {
+        let initial = (None, vec2(200.0, 100.0));
+        let left = (pos2(40.0, 50.0), vec2(640.0, 480.0));
+        let seed = Rect::from_min_size(pos2(70.0, 80.0), vec2(320.0, 240.0));
+        let seeded = (Some(seed.min), seed.size());
+        let ctx = egui::Context::default();
+
+        let mut win = super::DetachedWindow::new(egui::Id::new("w"), initial.1);
+        assert_eq!(win.remembered_geometry(), None);
+        win.set_remembered_geometry(Some(seed));
+        assert_eq!(win.remembered_geometry(), Some(seed));
+        assert_eq!(show(&ctx, &mut win, left, false), seeded);
+        assert_eq!(
+            win.remembered_geometry(),
+            Some(Rect::from_min_size(left.0, left.1))
+        );
+
+        // Seeded while open: what the open window goes on reporting is not the
+        // next open's geometry.
+        win.set_remembered_geometry(Some(seed));
+        show(&ctx, &mut win, left, true);
+        assert_eq!(win.remembered_geometry(), Some(seed));
+        assert_eq!(show(&ctx, &mut win, left, true), seeded);
+
+        win.set_remembered_geometry(None);
+        assert_eq!(win.remembered_geometry(), None);
+        assert_eq!(show(&ctx, &mut win, left, false), initial);
     }
 
     #[test]

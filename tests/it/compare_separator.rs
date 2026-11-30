@@ -35,6 +35,7 @@ fn harness_for(mode: CompareMode) -> (Rc<RefCell<CompareImages>>, Harness<'stati
         .expect("equal-length image data");
     *view.colormap_mut() = Colormap::viridis(0.0, 1.0);
     view.set_mode(mode);
+    view.center_lines();
 
     let app = Rc::new(RefCell::new(view));
     let app_ui = app.clone();

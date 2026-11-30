@@ -51,8 +51,8 @@ struct RoiDrag {
     last_data: (f64, f64),
 }
 
-/// The one drag in progress on a plot, stashed in egui temp memory from the
-/// frame it starts to the release of `button`.
+/// A drag in progress on a plot, one per button, stashed in egui temp memory
+/// from the frame it starts to the release of `button`.
 #[derive(Clone, Copy)]
 struct PointerDrag {
     button: interaction::MouseButton,
@@ -76,7 +76,10 @@ enum DragOwner {
     BoxZoom {
         start: Pos2,
     },
-    Pan,
+    /// The view follows the pointer from `last`, its previous pixel position.
+    Pan {
+        last: Pos2,
+    },
 }
 
 /// One drag step of a draggable item (silx `item.drag(from_, to)`): the item
@@ -658,6 +661,8 @@ impl<'a> PlotView<'a> {
             }
         }
         cancel_on_mode_change(&response, interaction_mode);
+        let middle_pans = !mode_hovers_items(interaction_mode) || self.select_draw;
+        ui.data_mut(|d| d.insert_temp(middle_pans_id(response.id), middle_pans));
         plot.pixels_per_point = ui.ctx().pixels_per_point();
         if let Some(shape) = self.graph_cursor
             && response.hovered()
@@ -1285,26 +1290,38 @@ pub(crate) fn paint_draw_preview(
 #[derive(Clone, Debug, Default)]
 pub(crate) struct GestureFrame {
     events: Vec<interaction::GestureEvent>,
-    /// Pointer movement since the previous drag step (the first step of a drag
-    /// counts from the press position, as silx `Pan.beginDrag`).
-    drag_delta: egui::Vec2,
     /// The button of a drag still in progress after this frame's events (egui's
     /// `dragged_by`: false on the frame the drag ends).
     dragging: Option<interaction::MouseButton>,
+    /// The middle button is panning beside that drag (silx
+    /// `_FocusManagerWithMiddlePan`).
+    middle_panning: bool,
     /// The buttons still down that were pressed in the data area, oldest first
     /// (silx `_pressedButtons`).
     pressed: Vec<interaction::MouseButton>,
     /// Where in the data area the pointer moved to this frame.
     moved: Option<Pos2>,
+    /// This frame's raw presses, moves and releases, in order.
+    steps: Vec<PointerStep>,
     /// The latest pointer position, projected onto the data area: where a
     /// gesture is, whether or not the pointer left the area.
     pub(crate) pointer: Option<Pos2>,
 }
 
+/// One raw pointer event as silx's `onMousePress` / `onMouseMove` /
+/// `onMouseRelease` hand it to the interaction: a press in the data area, a move
+/// over it or with a button held, the release of such a press.
+#[derive(Clone, Copy, Debug)]
+enum PointerStep {
+    Press(interaction::MouseButton, Pos2),
+    Move(Pos2),
+    Release(interaction::MouseButton, Pos2),
+}
+
 #[derive(Clone, Default)]
 struct GestureMemory {
     machine: interaction::ClickOrDrag,
-    last_drag_pos: Option<Pos2>,
+    middle_panning: bool,
     pressed: Vec<interaction::MouseButton>,
     pointer: Option<Pos2>,
     /// `(cumulative_pass_nr, frame)` of the last advance, so the machine steps
@@ -1324,9 +1341,9 @@ impl GestureFrame {
         })
     }
 
-    /// The button and press position of a drag that began this frame.
-    fn drag_started(&self) -> Option<(interaction::MouseButton, Pos2)> {
-        self.find(|e| match *e {
+    /// The button and press position of each drag that began this frame.
+    fn drags_started(&self) -> impl Iterator<Item = (interaction::MouseButton, Pos2)> {
+        self.events.iter().filter_map(|e| match *e {
             interaction::GestureEvent::BeginDrag { button, init } => Some((button, init)),
             _ => None,
         })
@@ -1342,7 +1359,7 @@ impl GestureFrame {
 
     /// A drag with `b` is in progress (including the frame it starts).
     pub(crate) fn dragged_by(&self, b: interaction::MouseButton) -> bool {
-        self.dragging == Some(b)
+        self.dragging == Some(b) || (self.middle_panning && b == interaction::MouseButton::Middle)
     }
 
     pub(crate) fn drag_stopped_by(&self, b: interaction::MouseButton) -> bool {
@@ -1362,7 +1379,7 @@ fn cancel_on_mode_change(response: &egui::Response, mode: PlotInteractionMode) {
         let previous = d.get_temp::<PlotInteractionMode>(mode_key);
         d.insert_temp(mode_key, mode);
         if previous.is_some_and(|p| p != mode) {
-            d.remove::<PointerDrag>(id.with("drag"));
+            d.remove::<Vec<PointerDrag>>(id.with("drag"));
             d.remove::<interaction::DrawState>(id.with("roi-draw"));
             d.remove::<GestureMemory>(id.with("gesture"));
             d.remove::<interaction::LastClick>(id.with("last-left-click"));
@@ -1376,8 +1393,11 @@ fn cancel_on_mode_change(response: &egui::Response, mode: PlotInteractionMode) {
 /// layer under it, and every later position is projected onto `area` (silx
 /// `onMousePress` / `onMouseMove` / `onMouseRelease`, PlotWidget.py:3701-3757),
 /// so no consumer sees a gesture point outside it.
+///
+/// Where [`middle_pans_id`] is set the middle button never reaches `ClickOrDrag`:
+/// it drags from its press to its release.
 pub(crate) fn pointer_gesture(response: &egui::Response, area: Rect) -> GestureFrame {
-    use interaction::MouseButton;
+    use interaction::{GestureEvent, MouseButton};
     let ctx = &response.ctx;
     let key = response.id.with("gesture");
     let pass = ctx.cumulative_pass_nr();
@@ -1390,6 +1410,9 @@ pub(crate) fn pointer_gesture(response: &egui::Response, area: Rect) -> GestureF
         return frame.clone();
     }
     let events = ctx.input(|i| i.events.clone());
+    let middle_pans = ctx
+        .data(|d| d.get_temp::<bool>(middle_pans_id(response.id)))
+        .unwrap_or(false);
     let on_plot = |pos: Pos2| area.contains(pos) && ctx.layer_id_at(pos) == Some(response.layer_id);
     // silx `_isPositionInPlotArea` (PlotWidget.py:3689-3699).
     let in_area = |pos: Pos2| pos.clamp(area.min, area.max);
@@ -1403,10 +1426,18 @@ pub(crate) fn pointer_gesture(response: &egui::Response, area: Rect) -> GestureF
                 pressed: true,
                 ..
             } if on_plot(pos) => {
-                let button = MouseButton::from_egui(button);
+                let Some(button) = MouseButton::from_egui(button) else {
+                    continue;
+                };
                 mem.pressed.push(button);
                 mem.pointer = Some(pos);
-                mem.machine.press(pos, button);
+                if middle_pans && button == MouseButton::Middle {
+                    mem.middle_panning = true;
+                    out.push(GestureEvent::BeginDrag { button, init: pos });
+                } else {
+                    mem.machine.press(pos, button);
+                }
+                frame.steps.push(PointerStep::Press(button, pos));
             }
             egui::Event::PointerButton {
                 pos,
@@ -1414,47 +1445,56 @@ pub(crate) fn pointer_gesture(response: &egui::Response, area: Rect) -> GestureF
                 pressed: false,
                 ..
             } => {
-                let button = MouseButton::from_egui(button);
+                let Some(button) = MouseButton::from_egui(button) else {
+                    continue;
+                };
+                if mem.pressed.contains(&button) {
+                    frame.steps.push(PointerStep::Release(button, in_area(pos)));
+                }
                 mem.pressed.retain(|&b| b != button);
                 mem.pointer = Some(in_area(pos));
-                mem.machine.release(in_area(pos), button, &mut out);
+                if mem.middle_panning && button == MouseButton::Middle {
+                    mem.middle_panning = false;
+                    // Its init is never read: the pan follows the pointer.
+                    let end = in_area(pos);
+                    out.push(GestureEvent::EndDrag {
+                        button,
+                        init: end,
+                        end,
+                    });
+                } else {
+                    mem.machine.release(in_area(pos), button, &mut out);
+                }
             }
             egui::Event::PointerMoved(pos) => {
                 if on_plot(pos) {
                     frame.moved = Some(pos);
+                }
+                if on_plot(pos) || !mem.pressed.is_empty() {
+                    frame.steps.push(PointerStep::Move(in_area(pos)));
                 }
                 mem.pointer = Some(in_area(pos));
                 mem.machine.move_to(in_area(pos), &mut out);
             }
             _ => {}
         }
-        for step in out.drain(..) {
-            match step {
-                interaction::GestureEvent::BeginDrag { init, .. } => {
-                    mem.last_drag_pos = Some(init);
-                }
-                interaction::GestureEvent::Drag { pos, .. } => {
-                    if let Some(last) = mem.last_drag_pos {
-                        frame.drag_delta += pos - last;
-                    }
-                    mem.last_drag_pos = Some(pos);
-                }
-                interaction::GestureEvent::EndDrag { .. } => {
-                    mem.last_drag_pos = None;
-                }
-                interaction::GestureEvent::Click { .. } => {}
-            }
-            frame.events.push(step);
-        }
+        frame.events.append(&mut out);
     }
     if mem.machine.is_dragging() {
         frame.dragging = mem.machine.active_button();
     }
+    frame.middle_panning = mem.middle_panning;
     frame.pressed = mem.pressed.clone();
     frame.pointer = mem.pointer;
     mem.cached = Some((pass, frame.clone()));
     ctx.data_mut(|d| d.insert_temp(key, mem));
     frame
+}
+
+/// Where the view says that the middle button pans beside the plot's draw (silx
+/// `DrawMode` / `DrawSelectMode`).
+fn middle_pans_id(plot: egui::Id) -> egui::Id {
+    plot.with("middle-pans")
 }
 
 /// Where the context menu's "Close the polygon" entry leaves its request for
@@ -1505,107 +1545,96 @@ fn feed_draw_state_yielding(
         events.extend(draw.take_preceding());
         events.extend(e);
     };
+    // A click presses and releases in place.
+    let click = gesture.clicked_by(Left);
+    let steps_of = |press: Option<Pos2>, held: Option<Pos2>, release: Option<Pos2>| {
+        [
+            press.map(|p| PointerStep::Press(Left, p)),
+            held.map(PointerStep::Move),
+            release.map(|p| PointerStep::Release(Left, p)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    };
+    let steps: Vec<PointerStep> = match draw.mode().feed() {
+        interaction::DrawFeed::Raw => gesture.steps.clone(),
+        // silx `ClickOrDrag`: a drag presses where it began.
+        interaction::DrawFeed::ClickOrDrag => steps_of(
+            gesture.drag_started_by(Left).or(click),
+            gesture.pointer.filter(|_| gesture.dragged_by(Left)),
+            gesture
+                .pointer
+                .filter(|_| gesture.drag_stopped_by(Left))
+                .or(click),
+        ),
+        interaction::DrawFeed::Click => steps_of(click, None, click),
+    };
     // silx `ItemsInteractionForCombo.Idle.onPress`: a left press on an item takes
-    // the whole gesture (to its release) away from the draw.
+    // the whole gesture (to its release) away from an idle draw.
     let blocked_id = response.id.with("draw-blocked");
-    let press = gesture
-        .drag_started_by(Left)
-        .or_else(|| gesture.clicked_by(Left));
     let mut blocked = response
         .ctx
         .data_mut(|d| d.get_temp::<bool>(blocked_id))
         .unwrap_or(false);
-    if let Some(p) = press
-        && let Some(on_item) = on_item
-    {
-        blocked = on_item(p);
+    let ratio = response.ctx.pixels_per_point();
+    let at = |p: Pos2| interaction::DrawInput::from_pixel(transform, p).with_pixel_ratio(ratio);
+    for &step in &steps {
+        match step {
+            PointerStep::Press(Left, p) => {
+                if !draw.is_active() {
+                    blocked = on_item.is_some_and(|on_item| on_item(p));
+                }
+                if !blocked {
+                    let e = draw.on_press(at(p));
+                    push(draw, e);
+                }
+            }
+            PointerStep::Move(p) if !blocked => {
+                let e = draw.on_move(at(p));
+                push(draw, e);
+            }
+            PointerStep::Release(Left, p) if !std::mem::take(&mut blocked) => {
+                let e = draw.on_release(at(p));
+                push(draw, e);
+            }
+            _ => {}
+        }
     }
-    let ends = gesture.drag_stopped_by(Left) || gesture.clicked_by(Left).is_some();
     response
         .ctx
-        .data_mut(|d| d.insert_temp(blocked_id, blocked && !ends));
-    if blocked {
-        return Vec::new();
-    }
-    if let Some(p) = gesture.pointer {
-        let input = interaction::DrawInput::from_pixel(transform, p);
-        let click = gesture.clicked_by(Left);
-        if let Some(init) = gesture.drag_started_by(Left) {
-            let e = draw.on_press(interaction::DrawInput::from_pixel(transform, init));
-            push(draw, e);
-        } else if click.is_some() {
-            let e = draw.on_press(input);
-            push(draw, e);
-        }
-        if gesture.dragged_by(Left) {
-            let e = draw.on_move(input);
-            push(draw, e);
-        }
-        if gesture.drag_stopped_by(Left) || click.is_some() {
-            let e = draw.on_release(input);
-            push(draw, e);
-        }
-    }
-    // A bare hover (no button) still drives polygon snap / preview.
-    if !response.is_pointer_button_down_on()
-        && let Some(p) = response.hover_pos().filter(|p| area.contains(*p))
+        .data_mut(|d| d.insert_temp(blocked_id, blocked));
+    // A still pointer over a view that moved under it: a bare hover re-snaps the
+    // preview, and a held one-point draw re-selects (silx
+    // `Select1Point.onWheel`).
+    let still = match draw.mode() {
+        interaction::DrawMode::HLine | interaction::DrawMode::VLine => gesture.pointer,
+        _ if response.is_pointer_button_down_on() => None,
+        _ => response.hover_pos().filter(|p| area.contains(*p)),
+    };
+    if steps.is_empty()
+        && !blocked
         && draw.is_active()
+        && let Some(p) = still
     {
-        let input = interaction::DrawInput::from_pixel(transform, p);
-        let e = draw.on_move(input);
+        let e = draw.on_move(at(p));
         push(draw, e);
     }
     events
 }
 
-/// Whether `mode` may grab an ROI edge/body on a primary drag (and show the
-/// matching resize cursor on hover). Every mode except
-/// [`PlotInteractionMode::MaskDraw`], [`PlotInteractionMode::RoiCreate`] and
-/// [`PlotInteractionMode::Draw`] does (silx `PanAndSelect` grabs a handle before
-/// it pans): MaskDraw reserves the primary drag for mask painting and RoiCreate
-/// for drawing a new ROI, so neither preempts its own gesture by grabbing an ROI
-/// edge/body. Pure, so the gating is unit-testable without a `Ui`.
-fn mode_grabs_roi_edge(mode: PlotInteractionMode) -> bool {
-    !matches!(
-        mode,
-        PlotInteractionMode::MaskDraw
-            | PlotInteractionMode::RoiCreate(_)
-            | PlotInteractionMode::Draw
-    )
-}
-
-/// Whether `mode` handles clicks: ROI clicks and click events (silx
-/// `ItemsInteraction`, part of the zoom, pan and select interactions; the draw
-/// modes have none).
-fn mode_clicks(mode: PlotInteractionMode) -> bool {
-    !matches!(
-        mode,
-        PlotInteractionMode::MaskDraw
-            | PlotInteractionMode::RoiCreate(_)
-            | PlotInteractionMode::Draw
-    )
-}
-
-/// Whether a bare move in `mode` announces the marker under it: the modes that
-/// click, plus point and cross ROI creation, which silx runs in select mode
+/// Whether `mode` runs silx's `ItemsInteraction`: markers, ROI handles and
+/// items hover, take a click and are dragged by the primary button. The modes
+/// that draw (`MaskDraw`, `Draw`, a `RoiCreate` shape) own that button instead.
+/// Point and cross creation draw nothing: silx runs them in select mode
 /// (`tools/roi.py` `_restart`).
 pub(crate) fn mode_hovers_items(mode: PlotInteractionMode) -> bool {
     use interaction::RoiDrawKind::{Cross, Point};
-    mode_clicks(mode) || matches!(mode, PlotInteractionMode::RoiCreate(Point | Cross))
-}
-
-/// Whether `mode` allows the highest-precedence marker drag (and the marker
-/// hover cursor) to consume the primary drag. Every mode except
-/// [`PlotInteractionMode::MaskDraw`] and [`PlotInteractionMode::RoiCreate`] does;
-/// those two reserve the primary drag for mask painting / ROI drawing. Pure, so
-/// the gating is unit-testable without a `Ui`.
-fn mode_allows_marker_drag(mode: PlotInteractionMode) -> bool {
-    !matches!(
-        mode,
-        PlotInteractionMode::MaskDraw
-            | PlotInteractionMode::RoiCreate(_)
-            | PlotInteractionMode::Draw
-    )
+    match mode {
+        PlotInteractionMode::MaskDraw | PlotInteractionMode::Draw => false,
+        PlotInteractionMode::RoiCreate(kind) => matches!(kind, Point | Cross),
+        PlotInteractionMode::Zoom | PlotInteractionMode::Pan | PlotInteractionMode::Select => true,
+    }
 }
 
 /// The set of primary-drag plot gestures [`apply_interaction`] runs in `mode`,
@@ -1618,7 +1647,7 @@ fn primary_drag_gestures(mode: PlotInteractionMode) -> (bool, bool, bool) {
     (
         mode == PlotInteractionMode::Pan,  // primary-drag pan
         mode == PlotInteractionMode::Zoom, // primary-drag box zoom
-        mode_grabs_roi_edge(mode),         // primary-drag ROI-edge grab
+        mode_hovers_items(mode),           // primary-drag ROI-edge grab
     )
 }
 
@@ -1640,9 +1669,9 @@ fn drag_owner(
     press: Pos2,
 ) -> Option<DragOwner> {
     if button != interaction::MouseButton::Left {
-        return Some(DragOwner::Pan);
+        return Some(DragOwner::Pan { last: press });
     }
-    if mode_allows_marker_drag(mode)
+    if mode_hovers_items(mode)
         && let Some(index) = interaction::marker_at(&plot.markers, view, press)
         && let Some(&handle) = plot.marker_handles.get(index)
     {
@@ -1650,7 +1679,7 @@ fn drag_owner(
     }
     // A non-editable ROI has no handles and cannot be dragged (silx
     // `setEditable(False)`).
-    if mode_grabs_roi_edge(mode)
+    if mode_hovers_items(mode)
         && let Some((roi, grab)) = interaction::roi_grab_at(&plot.rois, view, press, |r| r.editable)
     {
         return Some(DragOwner::Roi(RoiDrag {
@@ -1659,7 +1688,7 @@ fn drag_owner(
             last_data: view.pixel_to_data(press),
         }));
     }
-    if mode_allows_marker_drag(mode)
+    if mode_hovers_items(mode)
         && let Some(handle) = draggable_item.and_then(|pick| pick(press))
     {
         return Some(DragOwner::Item {
@@ -1669,7 +1698,7 @@ fn drag_owner(
     }
     match mode {
         PlotInteractionMode::Zoom => Some(DragOwner::BoxZoom { start: press }),
-        PlotInteractionMode::Pan => Some(DragOwner::Pan),
+        PlotInteractionMode::Pan => Some(DragOwner::Pan { last: press }),
         _ => None,
     }
 }
@@ -1737,22 +1766,27 @@ fn apply_interaction(
     // Every drag has one owner, chosen when it starts and kept to its release.
     let id = response.id;
     let drag_id = id.with("drag");
-    let mut drag = ui.data_mut(|d| d.get_temp::<PointerDrag>(drag_id));
+    let mut drags = ui
+        .data_mut(|d| d.get_temp::<Vec<PointerDrag>>(drag_id))
+        .unwrap_or_default();
     let mut marker_drag_started = None;
     let mut roi_editing_started = None;
-    if let Some((button, press)) = gesture.drag_started() {
-        drag = drag_owner(plot, view, mode, draggable_item, button, press)
-            .map(|owner| PointerDrag { button, owner });
-        match drag.map(|d| d.owner) {
-            Some(DragOwner::Marker(handle)) => marker_drag_started = Some(handle),
-            Some(DragOwner::Roi(rd)) => roi_editing_started = Some(rd.roi),
+    for (button, press) in gesture.drags_started() {
+        drags.retain(|d| d.button != button);
+        let Some(owner) = drag_owner(plot, view, mode, draggable_item, button, press) else {
+            continue;
+        };
+        match owner {
+            DragOwner::Marker(handle) => marker_drag_started = Some(handle),
+            DragOwner::Roi(rd) => roi_editing_started = Some(rd.roi),
             _ => {}
         }
+        drags.push(PointerDrag { button, owner });
     }
-    let dragged_marker = match drag.map(|d| d.owner) {
-        Some(DragOwner::Marker(handle)) => Some(handle),
+    let dragged_marker = drags.iter().find_map(|d| match d.owner {
+        DragOwner::Marker(handle) => Some(handle),
         _ => None,
-    };
+    });
     let marker_dragging = dragged_marker.is_some();
 
     // Zoom: wheel over the data area scales about the data point under the cursor.
@@ -1817,11 +1851,11 @@ fn apply_interaction(
     let mut roi_editing_finished = None;
     let mut selection = None;
     let mut zoomed_area = None;
-    if let Some(PointerDrag { button, mut owner }) = drag {
+    drags.retain_mut(|PointerDrag { button, owner }| {
         // Where this frame's drag step ends; `None` on the release frame.
-        let step = gesture.pointer.filter(|_| gesture.dragged_by(button));
-        let ended = gesture.drag_stopped_by(button);
-        match &mut owner {
+        let step = gesture.pointer.filter(|_| gesture.dragged_by(*button));
+        let ended = gesture.drag_stopped_by(*button);
+        match owner {
             DragOwner::Marker(handle) => {
                 // Re-resolve the mirror index from the stable handle each frame,
                 // so a mid-drag rebuild of `plot.markers` can never move the
@@ -1965,24 +1999,37 @@ fn apply_interaction(
                     }
                 }
             }
-            DragOwner::Pan => {
-                if step.is_some() && gesture.drag_delta != egui::Vec2::ZERO {
+            DragOwner::Pan { last } => {
+                if let Some(cur) = step
+                    && cur != *last
+                {
                     // Pan the whole view: silx `Pan.drag` shifts x, left-y, AND
                     // y2 in the same gesture (`PlotInteraction.py:260-335`).
-                    let (next, next_y2) =
-                        interaction::pan_view((base, plot.y2), view, gesture.drag_delta);
+                    let (next, next_y2) = interaction::pan_view((base, plot.y2), view, cur - *last);
                     limits_set |= commit(plot, next, next_y2);
+                    *last = cur;
                 }
             }
         }
-        drag = (!ended).then_some(PointerDrag { button, owner });
-    }
-    ui.data_mut(|d| match drag {
-        Some(drag) => {
-            d.insert_temp(drag_id, drag);
-        }
-        None => d.remove::<PointerDrag>(drag_id),
+        !ended
     });
+    ui.data_mut(|d| d.insert_temp(drag_id, drags));
+
+    // silx connects `_plotSignals` before `_handleInteraction`, so a click that
+    // creates a point is resolved against the ROIs it found, not the new one.
+    let clicked_roi = (mode_hovers_items(mode) && !marker_dragging)
+        .then(|| gesture.clicked_by(Btn::Left))
+        .flatten()
+        .and_then(|p| {
+            // silx `_getMarkerAt`: draggable, else selectable, else any.
+            let at = |condition: fn(&ManagedRoi) -> bool| {
+                interaction::roi_grab_at(&plot.rois, view, p, condition)
+            };
+            at(|r| r.editable)
+                .or_else(|| at(|r| r.selectable))
+                .or_else(|| at(|_| true))
+        })
+        .map(|(i, _)| i);
 
     // On-plot ROI creation (silx RegionOfInterestManager arming a draw shape):
     // when in RoiCreate mode, run a DrawState (kept in egui temp memory across
@@ -2043,7 +2090,9 @@ fn apply_interaction(
             roi_session_finished = enter && closed.is_none() && roi_limits.enter_ends();
             closed.into_iter().collect()
         } else {
-            feed_draw_state(&mut draw, response, view)
+            // The view this frame's pan and wheel zoom left, which is the one
+            // drawn (silx pans before the draw handler sees the move).
+            feed_draw_state(&mut draw, response, &plot.transform(area))
         };
 
         // silx `RegionOfInterestManager._handleInteraction`: the ROI is created
@@ -2111,7 +2160,7 @@ fn apply_interaction(
     // cursor. `marker_cursor_set` suppresses the ROI-edge cursor below so a
     // marker under an ROI handle still shows the marker's cursor.
     let mut marker_cursor_set = false;
-    if mode_allows_marker_drag(mode) {
+    if mode_hovers_items(mode) {
         let cursor_marker = if marker_dragging {
             // While dragging, follow the grabbed marker by its stable handle
             // (re-resolving the mirror index each frame, like the drag-apply).
@@ -2144,7 +2193,7 @@ fn apply_interaction(
     // paints the mask, so the edge is not grabbable), while an edge drag is
     // active, and when a marker cursor already claimed this frame (marker takes
     // precedence over an ROI edge).
-    if mode_grabs_roi_edge(mode)
+    if mode_hovers_items(mode)
         && !marker_cursor_set
         && selection.is_none()
         && !gesture.dragged_by(Btn::Left)
@@ -2189,19 +2238,7 @@ fn apply_interaction(
     };
     // silx `_plotSignals`: grabbing or clicking a selectable ROI makes it
     // current; a click that hits no ROI changes nothing.
-    let clicked_roi = (mode_clicks(mode) && !marker_dragging)
-        .then(|| gesture.clicked_by(Btn::Left))
-        .flatten()
-        .and_then(|p| {
-            // silx `_getMarkerAt`: draggable, else selectable, else any.
-            let at = |condition: fn(&ManagedRoi) -> bool| {
-                interaction::roi_grab_at(&plot.rois, view, p, condition)
-            };
-            at(|r| r.editable)
-                .or_else(|| at(|r| r.selectable))
-                .or_else(|| at(|_| true))
-        })
-        .map(|(i, _)| i);
+    let clicked_roi = clicked_roi.filter(|i| !roi_redo_removals.contains(i));
     let mut roi_make_current = roi_editing_started
         .or(clicked_roi)
         .filter(|&i| plot.rois[i].selectable);
@@ -2421,9 +2458,18 @@ fn detect_pointer_event(
     // Clicks come from silx's ClickOrDrag machine at the release pixel, which is
     // what silx passes to prepareMouseSignal.
     let gesture = pointer_gesture(response, area);
-    let clicked = |button| gesture.clicked_by(button).filter(|_| mode_clicks(mode));
+    let clicked = |button| {
+        gesture
+            .clicked_by(button)
+            .filter(|_| mode_hovers_items(mode))
+    };
     if let Some(p) = clicked(MouseButton::Left) {
-        if mode == PlotInteractionMode::Select {
+        // Of the modes that click, silx's select interaction (point and cross
+        // creation too) has no double click.
+        if matches!(
+            mode,
+            PlotInteractionMode::Select | PlotInteractionMode::RoiCreate(_)
+        ) {
             return Some(PlotPointerEvent::clicked(MouseButton::Left, view, p));
         }
         let last_id = response.id.with("last-left-click");
@@ -4608,6 +4654,294 @@ mod tests {
     }
 
     #[test]
+    fn two_and_one_point_draws_act_on_the_press_and_polylines_after_5px() {
+        // silx Select2Points / Select1Point start on the press and follow every
+        // move; SelectFreeLine is a ClickOrDrag.
+        use interaction::{DrawEvent, DrawMode};
+        let screen = egui::vec2(200.0, 200.0);
+        for (mode, on_press, on_nudge) in [
+            (DrawMode::Line, 0, 1),
+            (DrawMode::Rectangle, 0, 1),
+            (DrawMode::HLine, 1, 1),
+            (DrawMode::FreeHand, 0, 0),
+        ] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            let mut draw = interaction::DrawState::new(mode);
+            let (_, area) = run_draw_frame(&ctx, &mut plot, &mut draw, screen_input(screen));
+            let c = area.center();
+            let nudged = c + egui::vec2(2.0, 1.0);
+            let (d, _) = run_draw_frame(&ctx, &mut plot, &mut draw, press_at(screen, c));
+            assert_eq!(d.plot.draw_events.len(), on_press, "{mode:?} press");
+            assert_eq!(draw.is_active(), mode != DrawMode::FreeHand, "{mode:?}");
+            let (d, _) = run_draw_frame(&ctx, &mut plot, &mut draw, move_to(screen, nudged));
+            assert_eq!(d.plot.draw_events.len(), on_nudge, "{mode:?} move");
+            let (d, _) = run_draw_frame(&ctx, &mut plot, &mut draw, release_at(screen, nudged));
+            let finished = d
+                .plot
+                .draw_events
+                .iter()
+                .any(|e| matches!(e, DrawEvent::Finished { .. }));
+            assert!(finished, "{mode:?} release");
+        }
+    }
+
+    #[test]
+    fn a_point_draw_creates_only_on_a_click() {
+        // silx `RegionOfInterestManager._handleInteraction` creates a point on
+        // `mouseClicked` alone (tools/roi.py:481-485).
+        let screen = egui::vec2(200.0, 200.0);
+        let mode = PlotInteractionMode::RoiCreate(RoiDrawKind::Point);
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let (_, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let a = area.center();
+        let b = a + egui::vec2(25.0, 15.0);
+        for raw in [
+            press_at(screen, a),
+            move_to(screen, b),
+            release_at(screen, b),
+        ] {
+            let _ = run_mode_frame(&ctx, &mut plot, mode, raw);
+        }
+        assert!(plot.rois.is_empty(), "a drag creates nothing");
+        let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, a));
+        assert!(plot.rois.is_empty(), "a press creates nothing");
+        let _ = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, a));
+        assert_eq!(plot.rois.len(), 1, "the release of a click does");
+    }
+
+    #[test]
+    fn point_creation_keeps_the_item_interaction() {
+        // silx `_restart` runs point and cross creation in "select" mode: the
+        // ROIs already there are dragged and selected as in any other.
+        let screen = egui::vec2(200.0, 200.0);
+        let mode = PlotInteractionMode::RoiCreate(RoiDrawKind::Point);
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let mut roi = ManagedRoi::new(Roi::Point { x: 5.0, y: 5.0 });
+        roi.selectable = true;
+        roi.editable = true;
+        plot.add_roi(roi);
+        let _ = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let (resp, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let at = resp.transform.data_to_pixel(5.0, 5.0);
+
+        let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, at));
+        let (resp, _) = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, at));
+        assert_eq!(
+            resp.roi_make_current,
+            Some(0),
+            "the ROI clicked, not the new one"
+        );
+        assert_eq!(plot.rois.len(), 2);
+        plot.remove_roi(1);
+
+        let to = at + egui::vec2(25.0, 15.0);
+        let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, at));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, move_to(screen, to));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, to));
+        assert_eq!(plot.rois.len(), 1, "a drag creates nothing");
+        let (x, y) = resp.transform.pixel_to_data(to);
+        let Roi::Point { x: px, y: py } = plot.rois[0].roi else {
+            panic!("a point");
+        };
+        assert!(
+            (px - x).abs() < 1e-9 && (py - y).abs() < 1e-9,
+            "and moves the ROI"
+        );
+
+        // The middle button pans past silx's drag threshold, not from its press.
+        let before = plot.limits;
+        let a = area.center() - egui::vec2(40.0, 40.0);
+        let middle = egui::PointerButton::Middle;
+        let _ = run_mode_frame(&ctx, &mut plot, mode, press_button_at(screen, a, middle));
+        let nudged = a + egui::vec2(2.0, 1.0);
+        let _ = run_mode_frame(&ctx, &mut plot, mode, move_to(screen, nudged));
+        assert_eq!(plot.limits, before, "under the threshold");
+        let _ = run_mode_frame(
+            &ctx,
+            &mut plot,
+            mode,
+            move_to(screen, a + egui::vec2(20.0, 0.0)),
+        );
+        assert_ne!(plot.limits, before);
+        let raw = release_button_at(screen, a + egui::vec2(20.0, 0.0), middle);
+        let _ = run_mode_frame(&ctx, &mut plot, mode, raw);
+
+        // silx select mode has no double click.
+        let c = area.center() + egui::vec2(40.0, 40.0);
+        for _ in 0..2 {
+            let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, c));
+            let (resp, _) = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, c));
+            assert!(
+                matches!(
+                    resp.pointer_event,
+                    Some(interaction::PlotPointerEvent::Clicked { .. })
+                ),
+                "{:?}",
+                resp.pointer_event
+            );
+        }
+    }
+
+    #[test]
+    fn a_roi_being_drawn_follows_the_pointer_through_a_pan() {
+        // silx `_FocusManagerWithMiddlePan` hands a move to the pan first, so
+        // the draw reads the pointer in the panned view.
+        let screen = egui::vec2(200.0, 200.0);
+        let mode = PlotInteractionMode::RoiCreate(RoiDrawKind::Line);
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let (_, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let c = area.center();
+        let far = c + egui::vec2(20.0, 10.0);
+        let moved = far + egui::vec2(15.0, 5.0);
+        let middle = egui::PointerButton::Middle;
+        for raw in [
+            press_at(screen, c),
+            release_at(screen, c),
+            move_to(screen, far),
+            press_button_at(screen, far, middle),
+        ] {
+            let _ = run_mode_frame(&ctx, &mut plot, mode, raw);
+        }
+        let before = plot.limits;
+        let (resp, _) = run_mode_frame(&ctx, &mut plot, mode, move_to(screen, moved));
+        assert_ne!(plot.limits, before, "panned");
+        let Roi::Line { end, .. } = plot.rois[0].roi else {
+            panic!("a line");
+        };
+        let under = resp.transform.pixel_to_data(moved);
+        assert!(
+            (end.0 - under.0).abs() < 1e-9 && (end.1 - under.1).abs() < 1e-9,
+            "{end:?} is not {under:?}"
+        );
+    }
+
+    #[test]
+    fn back_and_forward_buttons_do_nothing_on_the_plot() {
+        // silx `_MOUSE_BTNS` holds left, right and middle only.
+        for button in [egui::PointerButton::Extra1, egui::PointerButton::Extra2] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            let before = plot.limits;
+            let mode = PlotInteractionMode::Pan;
+            let screen = egui::vec2(200.0, 200.0);
+            let (_, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+            let a = area.center();
+            let b = a + egui::vec2(25.0, 15.0);
+            let _ = run_mode_frame(&ctx, &mut plot, mode, press_button_at(screen, a, button));
+            let _ = run_mode_frame(&ctx, &mut plot, mode, move_to(screen, b));
+            let raw = release_button_at(screen, b, button);
+            let _ = run_mode_frame(&ctx, &mut plot, mode, raw);
+            assert_eq!(plot.limits, before, "{button:?} drag");
+            let _ = run_mode_frame(&ctx, &mut plot, mode, press_button_at(screen, a, button));
+            let raw = release_button_at(screen, a, button);
+            let (resp, _) = run_mode_frame(&ctx, &mut plot, mode, raw);
+            assert_eq!(resp.pointer_event, None, "{button:?} click");
+        }
+    }
+
+    #[test]
+    fn draw_modes_pan_with_the_middle_button_from_its_press() {
+        // silx `_FocusManagerWithMiddlePan`: the middle button pans without a
+        // drag threshold, whether or not the left button is drawing.
+        use interaction::DrawMode;
+        let screen = egui::vec2(200.0, 200.0);
+        let middle = egui::PointerButton::Middle;
+        for (select_draw, mode, left_first) in [
+            (false, DrawMode::Line, false),
+            (false, DrawMode::Line, true),
+            (false, DrawMode::FreeHand, true),
+            (true, DrawMode::Line, true),
+        ] {
+            let case = (select_draw, mode, left_first);
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            let mut draw = interaction::DrawState::new(mode);
+            let frame = |plot: &mut Plot, draw: &mut interaction::DrawState, raw| {
+                let mut out = None;
+                let _ = ctx.run_headless(raw, |ui| {
+                    let view = if select_draw {
+                        PlotView::new().with_select_draw()
+                    } else {
+                        PlotView::new()
+                    };
+                    let style = interaction::SelectionStyle::default();
+                    out = Some(view.show_with_draw(ui, plot, draw, style));
+                });
+                out.unwrap().plot
+            };
+            let area = frame(&mut plot, &mut draw, screen_input(screen))
+                .transform
+                .area;
+            let c = area.center();
+            let far = c + egui::vec2(20.0, 10.0);
+            if left_first {
+                let _ = frame(&mut plot, &mut draw, press_at(screen, c));
+                let _ = frame(&mut plot, &mut draw, move_to(screen, far));
+            }
+            let before = plot.limits;
+            let _ = frame(&mut plot, &mut draw, press_button_at(screen, far, middle));
+            let moved = far + egui::vec2(2.0, 0.0);
+            let d = frame(&mut plot, &mut draw, move_to(screen, moved));
+            assert!(plot.limits.0 < before.0, "{case:?}: {:?}", plot.limits);
+            assert_eq!(draw.is_active(), left_first, "{case:?}");
+            assert_eq!(!d.draw_events.is_empty(), left_first, "{case:?}");
+            let raw = release_button_at(screen, moved, middle);
+            let _ = frame(&mut plot, &mut draw, raw);
+            let panned = plot.limits;
+            if !left_first {
+                let _ = frame(&mut plot, &mut draw, press_at(screen, c));
+            }
+            let _ = frame(&mut plot, &mut draw, move_to(screen, c));
+            assert_eq!(plot.limits, panned, "{case:?}: the pan ended");
+            let d = frame(&mut plot, &mut draw, release_at(screen, c));
+            assert!(
+                d.draw_events
+                    .iter()
+                    .any(|e| matches!(e, interaction::DrawEvent::Finished { .. })),
+                "{case:?}: {:?}",
+                d.draw_events
+            );
+        }
+    }
+
+    #[test]
+    fn polygon_vertex_spacing_scales_with_the_pixel_ratio() {
+        // silx `getDragThreshold`: 4 * devicePixelRatio.
+        let screen = egui::vec2(200.0, 200.0);
+        for (ratio, vertices) in [(1.0, 3), (2.0, 2)] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            let mut draw = interaction::DrawState::new(interaction::DrawMode::Polygon);
+            let mut frame = |mut raw: egui::RawInput| {
+                raw.viewports
+                    .entry(raw.viewport_id)
+                    .or_default()
+                    .native_pixels_per_point = Some(ratio);
+                run_draw_frame(&ctx, &mut plot, &mut draw, raw).1
+            };
+            frame(screen_input(screen));
+            let c = frame(screen_input(screen)).center();
+            for p in [c, c + egui::vec2(6.0, 0.0)] {
+                frame(press_at(screen, p));
+                frame(release_at(screen, p));
+            }
+            assert_eq!(ctx.pixels_per_point(), ratio);
+            assert_eq!(draw.preview().unwrap().len(), vertices, "ratio {ratio}");
+        }
+    }
+
+    #[test]
     fn draw_mode_does_not_drag_markers() {
         // silx DrawMode holds only the draw handler (no ItemsInteraction), so a
         // draggable marker under the press is not grabbed.
@@ -4767,11 +5101,11 @@ mod tests {
         );
 
         // The ROI-edge-grab gate (also used for the hover resize cursor) skips
-        // the modes that reserve the primary drag: MaskDraw, RoiCreate, Draw.
-        assert!(!mode_grabs_roi_edge(PlotInteractionMode::MaskDraw));
-        assert!(mode_grabs_roi_edge(PlotInteractionMode::Pan));
-        assert!(mode_grabs_roi_edge(PlotInteractionMode::Zoom));
-        assert!(mode_grabs_roi_edge(PlotInteractionMode::Select));
+        // the modes that reserve the primary drag: those that draw.
+        assert!(!mode_hovers_items(PlotInteractionMode::MaskDraw));
+        assert!(mode_hovers_items(PlotInteractionMode::Pan));
+        assert!(mode_hovers_items(PlotInteractionMode::Zoom));
+        assert!(mode_hovers_items(PlotInteractionMode::Select));
     }
 
     /// Run a headless frame with an explicit interaction mode.
@@ -5010,11 +5344,10 @@ mod tests {
         // ROI-edge/body grab — the primary drag draws a new ROI instead.
         let mode = PlotInteractionMode::RoiCreate(RoiDrawKind::Rect);
         assert_eq!(primary_drag_gestures(mode), (false, false, false));
-        assert!(!mode_grabs_roi_edge(mode));
-        assert!(!mode_allows_marker_drag(mode));
+        assert!(!mode_hovers_items(mode));
         // Other modes still allow marker drag.
-        assert!(mode_allows_marker_drag(PlotInteractionMode::Select));
-        assert!(mode_allows_marker_drag(PlotInteractionMode::Zoom));
+        assert!(mode_hovers_items(PlotInteractionMode::Select));
+        assert!(mode_hovers_items(PlotInteractionMode::Zoom));
     }
 
     #[test]
@@ -5378,9 +5711,9 @@ mod tests {
 
     #[test]
     fn roi_create_surfaces_every_draw_event_of_a_frame() {
-        // A polygon click is one egui gesture carrying press and release, and
-        // the draw state answers each with an event. RoiCreate must surface
-        // both on `draw_events` (it used to keep only the last).
+        // One frame carrying a polygon click and a move: the draw state answers
+        // the release and the move with an event each, and RoiCreate must
+        // surface both on `draw_events`.
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
@@ -5395,6 +5728,8 @@ mod tests {
             pressed: false,
             modifiers: egui::Modifiers::default(),
         });
+        raw.events
+            .push(egui::Event::PointerMoved(a + egui::vec2(20.0, 10.0)));
         let (resp, _) = run_mode_frame(&ctx, &mut plot, mode, raw);
         assert_eq!(resp.draw_events.len(), 2, "{:?}", resp.draw_events);
     }

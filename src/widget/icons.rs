@@ -1364,42 +1364,65 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
 }
 
 /// A read-only `QLineEdit` in Qt Fusion: the line edit frame, the text as far
-/// in as a `QLineEdit`'s.
+/// in as a `QLineEdit`'s, selectable and under the arrow cursor
+/// (qlineedit.cpp:1349).
 pub(crate) fn read_only_line_edit(ui: &mut Ui, text: &str, width: f32) -> egui::Response {
-    let font = egui::TextStyle::Body.resolve(ui.style());
+    use egui::text::{CCursor, CCursorRange};
+    let font = crate::widget::form::body_text_font(ui);
     let font_height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
     let height = crate::widget::form::line_edit_height(font_height);
-    let (rect, response) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
-    ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_role(egui::accesskit::Role::TextInput);
-        node.set_read_only();
-        node.set_value(text);
+    let top = crate::widget::form::line_edit_text_top(height, font_height)
+        + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+    let id = ui.next_auto_id().with("read_only_line_edit");
+    let select = |ctx: &egui::Context, range: Option<CCursorRange>| {
+        let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+        state.cursor.set_char_range(range);
+        egui::TextEdit::store_state(ctx, id, state);
+    };
+    // `QLineEdit` deselects on `setText` and on losing focus.
+    let replaced = ui.data_mut(|data| {
+        let held = data.get_temp::<String>(id);
+        data.insert_temp(id, text.to_owned());
+        held.is_some_and(|held| held != text)
     });
-    if ui.is_rect_visible(rect) {
-        let bg = ui.visuals().panel_fill;
-        let painter = ui.painter();
-        painter.add(fusion_paint::line_edit_frame(
-            rect,
-            bg,
-            ui.visuals().extreme_bg_color,
-        ));
-        let color = ui.visuals().text_color();
-        let galley = painter.layout_no_wrap(
-            text.to_owned(),
-            crate::widget::qt_font_metrics::text_font(ui.ctx(), &font),
-            color,
-        );
-        let top = crate::widget::form::line_edit_text_top(height, font_height)
-            + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
-        painter.with_clip_rect(rect.shrink(1.0)).galley(
-            pos2(
-                rect.min.x + f32::from(crate::widget::form::LINE_EDIT_TEXT_INSET),
-                rect.min.y + top,
-            ),
-            galley,
-            color,
-        );
+    if replaced || !ui.memory(|m| m.has_focus(id)) {
+        select(ui.ctx(), None);
     }
+    let panel = ui.painter().add(egui::Shape::Noop);
+    // An immutable buffer takes selection and copy but no edit.
+    let mut shown = text;
+    let inset = crate::widget::form::LINE_EDIT_TEXT_INSET;
+    let response = ui.add_sized(
+        vec2(width, height),
+        egui::TextEdit::singleline(&mut shown)
+            .id(id)
+            .font(font)
+            .frame(egui::Frame::new().inner_margin(egui::Margin {
+                left: inset,
+                right: inset,
+                top: top as i8,
+                bottom: 0,
+            }))
+            .return_key(None)
+            .desired_width(f32::INFINITY)
+            .min_size(vec2(0.0, height)),
+    );
+    // Focus from the keyboard selects all (`QLineEdit::focusInEvent`).
+    if response.gained_focus() && !response.clicked() && !response.is_pointer_button_down_on() {
+        let end = CCursor::new(text.chars().count());
+        select(ui.ctx(), Some(CCursorRange::two(CCursor::new(0), end)));
+        ui.ctx().request_repaint();
+    }
+    if response.hovered() {
+        ui.set_cursor_icon(egui::CursorIcon::Default);
+    }
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_read_only());
+    let visuals = ui.visuals();
+    ui.painter().set(
+        panel,
+        fusion_paint::line_edit_frame(response.rect, visuals.panel_fill, visuals.extreme_bg_color),
+    );
     response
 }
 
@@ -2330,6 +2353,63 @@ mod tests {
         out.textures_delta.clear();
         assert_eq!(rect.height(), want.0);
         assert_eq!(text - rect.min, vec2(3.0, want.1));
+    }
+
+    /// Tab selects a read-only `QLineEdit`'s text and a drag selects part of
+    /// it (qlineedit.cpp focusInEvent); it keeps the arrow cursor (:1349).
+    #[test]
+    fn a_read_only_line_edit_is_selectable() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        fn copied(h: &mut egui_kittest::Harness<'_, &'static str>) -> Option<String> {
+            h.event(egui::Event::Copy);
+            h.step();
+            h.output()
+                .platform_output
+                .commands
+                .iter()
+                .find_map(|c| match c {
+                    egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                    _ => None,
+                })
+        }
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, text: &mut &'static str| {
+                read_only_line_edit(ui, text, 200.0);
+            },
+            "Ready to Fit",
+        );
+        h.run();
+        h.key_press(egui::Key::Tab);
+        h.run();
+        assert_eq!(copied(&mut h).as_deref(), Some("Ready to Fit"));
+        // `setText` deselects.
+        *h.state_mut() = "Fit in progress";
+        h.run();
+        assert_eq!(copied(&mut h), None);
+
+        let rect = h.get_by_role(egui::accesskit::Role::TextInput).rect();
+        let (from, to) = (rect.left_center(), rect.right_center());
+        h.hover_at(from + vec2(1.0, 0.0));
+        h.step();
+        assert_eq!(
+            h.output().platform_output.cursor_icon,
+            egui::CursorIcon::Default
+        );
+        h.drag_at(from + vec2(1.0, 0.0));
+        h.step();
+        h.hover_at(to - vec2(1.0, 0.0));
+        h.step();
+        h.drop_at(to - vec2(1.0, 0.0));
+        h.run();
+        assert_eq!(copied(&mut h).as_deref(), Some("Fit in progress"));
+        // Typing changes nothing.
+        h.event(egui::Event::Text("x".into()));
+        h.run();
+        let field = h.get_by_role(egui::accesskit::Role::TextInput);
+        assert_eq!(
+            field.accesskit_node().value().as_deref(),
+            Some("Fit in progress")
+        );
     }
 
     /// A button's accessible name and its hover tooltip are separate: a
@@ -3945,7 +4025,12 @@ mod tests {
             .shapes
             .iter()
             .map(|c| &c.shape)
-            .filter(|s| !matches!(s, egui::Shape::Text(_) | egui::Shape::Noop))
+            .filter(|s| match s {
+                egui::Shape::Text(_) | egui::Shape::Noop => false,
+                // `TextEdit`'s own frame, which paints nothing.
+                egui::Shape::Rect(r) => r.fill != Color32::TRANSPARENT || r.stroke.width > 0.0,
+                _ => true,
+            })
             .collect();
         assert_eq!(shapes, [&frame]);
     }

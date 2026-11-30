@@ -25,6 +25,7 @@ struct Params {
     // u32s above end at 116); the Rust ImageParams adds explicit padding to match.
     nan_color: vec4<f32>,      // RGBA for non-finite samples (silx nan_color),
                                // in the target's encoding like the LUT texels
+    tie_shift_px: f32,         // GL_TIE_SHIFT in physical pixels
 };
 
 // 1 / ln(10), to turn the natural log into log10.
@@ -85,10 +86,15 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
 // Texture coordinate of a fragment: `uv` on a linear axis; on a non-linear axis
 // the interpolated scaled position is reverted to data space and located in the
 // image rect (silx GLPlotImage non_linear fragTransform).
+//
+// The GL tie shift moves the quad's coverage down; the texels are those under
+// the unshifted fragment, one `tie_shift_px` further down.
 fn scaled_uv(in: VsOut) -> vec2<f32> {
-    let pos = axis_revert(in.scaled, params.axis_scale);
+    let scaled = in.scaled + dpdy(in.scaled) * params.tie_shift_px;
+    let linear_uv = in.uv + dpdy(in.uv) * params.tie_shift_px;
+    let pos = axis_revert(scaled, params.axis_scale);
     let uv = (pos - params.rect.xy) / (params.rect.zw - params.rect.xy);
-    return select(in.uv, uv, params.axis_scale != vec2<u32>(0u, 0u));
+    return select(linear_uv, uv, params.axis_scale != vec2<u32>(0u, 0u));
 }
 
 // Map a raw scalar to its [0, 1] LUT coordinate under the colormap

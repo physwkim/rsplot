@@ -40,21 +40,30 @@ pub enum SyncAxis {
     Y2,
 }
 
-/// A member of a [`SyncAxes`] group: the axis `axis` of the plot at index
-/// `plot` of the slice given to [`SyncAxes::sync`].
+/// A member of a [`SyncAxes`] group: the axis `axis` of the plot whose
+/// [`Plot::id`] is `plot`. While that plot is not in the slice given to
+/// [`SyncAxes::sync`], the member is left out, as silx drops a dead axis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AxisRef {
-    /// Index of the plot in the synchronized slice.
-    pub plot: usize,
+    /// Id of the plot.
+    pub plot: PlotId,
     /// Which of its axes.
     pub axis: SyncAxis,
 }
 
 impl AxisRef {
-    /// Axis `axis` of plot `plot`.
-    pub fn new(plot: usize, axis: SyncAxis) -> Self {
+    /// Axis `axis` of the plot with id `plot`.
+    pub fn new(plot: PlotId, axis: SyncAxis) -> Self {
         Self { plot, axis }
     }
+}
+
+/// A group member found in the slice being synchronized.
+#[derive(Clone, Copy, Debug)]
+struct Member {
+    /// Index of the plot in that slice.
+    plot: usize,
+    axis: SyncAxis,
 }
 
 /// Synchronize one or more axes (X and/or Y) across a set of [`Plot`]
@@ -319,18 +328,18 @@ impl SyncAxes {
 
     /// The synchronized groups: the explicit member list as one group (silx
     /// `SyncAxes(axes)`), else all plots' X and/or Y as one group each.
-    fn groups(&self, plot_count: usize) -> Vec<Vec<AxisRef>> {
+    fn groups(&self, plots: &[SyncPlot]) -> Vec<Vec<Member>> {
         if let Some(axes) = &self.axes {
-            return vec![axes.clone()];
+            let find = |r: &AxisRef| {
+                let plot = plots.iter().position(|p| p.plot.id == r.plot)?;
+                Some(Member { plot, axis: r.axis })
+            };
+            return vec![axes.iter().filter_map(find).collect()];
         }
         let mut groups = Vec::new();
         for (on, axis) in [(self.sync_x, SyncAxis::X), (self.sync_y, SyncAxis::Y)] {
             if on {
-                groups.push(
-                    (0..plot_count)
-                        .map(|plot| AxisRef::new(plot, axis))
-                        .collect(),
-                );
+                groups.push((0..plots.len()).map(|plot| Member { plot, axis }).collect());
             }
         }
         groups
@@ -344,21 +353,21 @@ impl SyncAxes {
             return Ok(());
         }
 
-        // silx `__axesToUpdate`: hidden plots are neither updated nor used as
-        // the source.
+        // silx `__axesToUpdate`: hidden plots are not updated, though a change
+        // on one still drives the others.
         let live: Vec<bool> = plots
             .iter()
             .map(|p| !self.filter_hidden_plots || p.visible)
             .collect();
-        let groups = self.groups(plots.len());
+        let groups = self.groups(plots);
         self.state.resize_with(groups.len(), GroupState::default);
-        let keys = |plots: &[SyncPlot], members: &[AxisRef]| -> Vec<MemberKey> {
+        let keys = |plots: &[SyncPlot], members: &[Member]| -> Vec<MemberKey> {
             members
                 .iter()
                 .map(|m| (plots[m.plot].plot.id, m.axis))
                 .collect()
         };
-        let observe = |plots: &[SyncPlot], members: &[AxisRef]| -> Vec<AxisState> {
+        let observe = |plots: &[SyncPlot], members: &[Member]| -> Vec<AxisState> {
             members
                 .iter()
                 .map(|m| plots[m.plot].state(m.axis))
@@ -388,7 +397,19 @@ impl SyncAxes {
                             last.unwrap_or(0)
                         })
                     });
+            let scales = |plots: &mut [SyncPlot]| {
+                let get = |s: &AxisState| s.scale;
+                let set = |p: &mut SyncPlot, a, v| p.set_scale(a, v);
+                sync_aspect(plots, &live, members, main, frame, get, set)
+            };
+            // silx `synchronize` writes the limits, then the scale. A change
+            // instead reaches the others as it is signalled, and the limits
+            // set after `setScale(linear)` must not meet a log axis.
+            let scale_first = main.is_none();
             let mut found = None;
+            if self.sync_scale && scale_first {
+                found = scales(plots);
+            }
             if self.sync_center {
                 let zoom = self.sync_zoom;
                 let waiting = || {
@@ -415,17 +436,8 @@ impl SyncAxes {
                 )
                 .or(found);
             }
-            if self.sync_scale {
-                found = sync_aspect(
-                    plots,
-                    &live,
-                    members,
-                    main,
-                    frame,
-                    |s| s.scale,
-                    |p, a, v| p.set_scale(a, v),
-                )
-                .or(found);
+            if self.sync_scale && !scale_first {
+                found = scales(plots).or(found);
             }
             if self.sync_direction {
                 found = sync_aspect(
@@ -621,7 +633,7 @@ fn source_of<T: PartialEq>(
 fn sync_aspect<T: Copy + PartialEq>(
     plots: &mut [SyncPlot],
     live: &[bool],
-    members: &[AxisRef],
+    members: &[Member],
     main: Option<usize>,
     (now, seen): (&[AxisState], &[Option<AxisState>]),
     get: impl Fn(&AxisState) -> T,
@@ -648,7 +660,7 @@ fn sync_aspect<T: Copy + PartialEq>(
 fn sync_center(
     plots: &mut [SyncPlot],
     live: &[bool],
-    members: &[AxisRef],
+    members: &[Member],
     main: Option<usize>,
     (now, seen): (&[AxisState], &[Option<AxisState>]),
     zoom: bool,
@@ -771,6 +783,45 @@ mod tests {
         b.limits = (0.0, 1.0, 0.0, 1.0);
         sync.sync(&mut [&mut a, &mut b]).unwrap();
         assert_eq!(b.limits, (100.0, 200.0, 50.0, 60.0));
+    }
+
+    /// silx `__getAxes` holds the axes themselves: one that is gone drops out
+    /// and the others stay linked (axis.py:253-259).
+    #[test]
+    fn a_member_whose_plot_is_gone_drops_out() {
+        let x = |plot| AxisRef::new(plot, SyncAxis::X);
+        let (mut a, mut b, mut c) = (plot_with_id(1), plot_with_id(2), plot_with_id(3));
+        let mut other = plot_with_id(4);
+        let mut sync = SyncAxes::new().with_axes([x(1), x(2), x(3)]);
+        sync.sync(&mut [&mut a, &mut b, &mut c]).unwrap();
+
+        // `a` is removed and an unlinked plot takes the end of the slice.
+        b.limits.1 = 7.0;
+        sync.sync(&mut [&mut b, &mut c, &mut other]).unwrap();
+        assert_eq!((c.limits.1, other.limits.1), (7.0, 5.0));
+    }
+
+    /// silx pushes each change as it is signalled, so limits set after a
+    /// switch to linear reach followers that are linear again.
+    #[test]
+    fn limits_changed_with_the_scale_are_checked_against_the_new_one() {
+        for center in [false, true] {
+            let mut sync = SyncAxes::new();
+            if center {
+                sync = sync.with_sync_center(true);
+            }
+            let (mut a, mut b) = (plot_with_id(1), plot_with_id(2));
+            (a.limits, b.limits) = ((1.0, 10.0, 1.0, 10.0), (1.0, 10.0, 1.0, 10.0));
+            sync.sync(&mut [&mut a, &mut b]).unwrap();
+            a.set_x_scale(Scale::Log10);
+            sync.sync(&mut [&mut a, &mut b]).unwrap();
+            // Same size as the follower's, so center sync gives the same.
+            a.set_x_scale(Scale::Linear);
+            a.limits = (-6.0, 3.0, 1.0, 10.0);
+            sync.sync(&mut [&mut a, &mut b]).unwrap();
+            assert_eq!(b.x_scale(), Scale::Linear);
+            assert_eq!((b.limits.0, b.limits.1), (-6.0, 3.0), "center {center}");
+        }
     }
 
     #[test]
@@ -1166,7 +1217,7 @@ mod tests {
     #[test]
     fn an_axis_joins_and_leaves_the_group_while_synchronizing() {
         let x = |plot| AxisRef::new(plot, SyncAxis::X);
-        let mut sync = SyncAxes::new().with_axes([x(0), x(1)]);
+        let mut sync = SyncAxes::new().with_axes([x(1), x(2)]);
         let mut a = plot_with_id(1);
         let mut b = plot_with_id(2);
         let mut c = plot_with_id(3);
@@ -1174,16 +1225,16 @@ mod tests {
         sync.sync(&mut [&mut a, &mut b, &mut c]).unwrap();
         assert_eq!(c.limits.0, 7.0, "not a member yet");
 
-        sync.add_axis(x(2)).unwrap();
+        sync.add_axis(x(3)).unwrap();
         sync.sync(&mut [&mut a, &mut b, &mut c]).unwrap();
         assert_eq!((c.limits.0, c.limits.1), (0.0, 5.0));
 
-        sync.remove_axis(x(1)).unwrap();
+        sync.remove_axis(x(2)).unwrap();
         c.limits = (1.0, 2.0, 0.0, 1.0);
         sync.sync(&mut [&mut a, &mut b, &mut c]).unwrap();
         assert_eq!((a.limits.0, a.limits.1), (1.0, 2.0));
         assert_eq!((b.limits.0, b.limits.1), (0.0, 5.0), "removed");
-        assert_eq!(sync.remove_axis(x(1)), Err(SyncAxesError::NotAMember));
+        assert_eq!(sync.remove_axis(x(2)), Err(SyncAxesError::NotAMember));
         assert_eq!(
             SyncAxes::new().add_axis(x(0)),
             Err(SyncAxesError::NoAxisList)
@@ -1247,6 +1298,7 @@ mod tests {
         let mut sync = SyncAxes::new().with_axes([y2(0), y2(1)]);
         let mut a = plot_with_limits(0.0, 5.0, 0.0, 1.0);
         let mut b = plot_with_limits(1.0, 2.0, 3.0, 4.0);
+        b.id = 1;
         a.y2 = (10.0, 20.0);
         sync.sync(&mut [&mut a, &mut b]).unwrap();
         assert_eq!((b.y2, b.limits), ((10.0, 20.0), (1.0, 2.0, 3.0, 4.0)));
@@ -1262,6 +1314,7 @@ mod tests {
             .with_axes([AxisRef::new(0, SyncAxis::Y), AxisRef::new(1, SyncAxis::Y2)]);
         let mut a = plot_with_limits(0.0, 5.0, 1.0, 10.0);
         let mut b = plot_with_limits(0.0, 5.0, 2.0, 3.0);
+        b.id = 1;
         b.y2 = (4.0, 8.0);
         sync.sync(&mut [&mut a, &mut b]).unwrap();
         assert_eq!((b.y2, (b.limits.2, b.limits.3)), ((1.0, 10.0), (2.0, 3.0)));
@@ -1282,6 +1335,7 @@ mod tests {
             SyncAxes::new().with_axes([AxisRef::new(0, SyncAxis::X), AxisRef::new(1, SyncAxis::Y)]);
         let mut a = plot_with_limits(0.0, 5.0, 100.0, 200.0);
         let mut b = plot_with_limits(10.0, 20.0, -1.0, 1.0);
+        b.id = 1;
         sync.sync(&mut [&mut a, &mut b]).unwrap();
         // The first member is the reference: b's Y takes a's X.
         assert_eq!((b.limits.2, b.limits.3), (0.0, 5.0));
@@ -1304,6 +1358,7 @@ mod tests {
             SyncAxes::new().with_axes([AxisRef::new(0, SyncAxis::X), AxisRef::new(1, SyncAxis::Y)]);
         let mut a = plot_with_limits(0.0, 5.0, 0.0, 1.0);
         let mut b = plot_with_limits(0.0, 5.0, 0.0, 1.0);
+        b.id = 1;
         a.x_inverted = true;
         sync.sync(&mut [&mut a, &mut b]).unwrap();
         assert!(b.y_inverted);

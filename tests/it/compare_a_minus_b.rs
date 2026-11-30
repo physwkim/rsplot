@@ -85,8 +85,8 @@ fn status_bar_texts_follow_silx() {
     assert_eq!(v.status_bar_texts(Some([0.5, 0.5])), na("nan", "7.000000"));
 }
 
-/// silx places the separator at an integer pixel (`int(pos)`, initially
-/// `shape // 2`): on 5 columns the centre line shows 2 columns of A.
+/// silx places the separator at an integer pixel (`int(pos)`): on 5 columns
+/// the centred line shows 2 columns of A.
 #[test]
 fn the_centred_separator_truncates_to_a_whole_pixel() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
@@ -94,6 +94,7 @@ fn the_centred_separator_truncates_to_a_whole_pixel() {
     let mut v = CompareImages::new(&rs, 0);
     v.set_image1((5, 3), &[0.0; 15]).unwrap();
     v.set_image2((5, 3), &[1.0; 15]).unwrap();
+    v.center_lines();
     let (px, ..) = v.displayed_rgba();
     let a_columns = (0..5).filter(|&c| px[c][0] == 0).count();
     assert_eq!(a_columns, 2);

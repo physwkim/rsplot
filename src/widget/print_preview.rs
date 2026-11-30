@@ -26,7 +26,8 @@ use std::sync::Arc;
 use egui::util::undoer::Undoer;
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 
-use crate::widget::detached::{DetachedWindow, show_detached};
+use crate::widget::detached::{DetachedWindow, blocked_by_modal, exec_message_box, show_detached};
+use crate::widget::form::{SpinSpec, spin_box_by};
 use crate::widget::icons::{fusion_scroll_area, push_button, push_button_width};
 use crate::widget::palette::FusionEnabled;
 use crate::widget::print_dialog::{
@@ -48,43 +49,221 @@ pub enum CommentPosition {
     Right,
 }
 
-/// Paper sizes offered by the page setup (silx `Setup` → `QPrintDialog`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum PagePreset {
-    A3,
-    A4,
-    Letter,
-    Legal,
+macro_rules! page_presets {
+    ($($name:ident $label:literal $width:literal $height:literal
+        $width_in:literal $height_in:literal,)*) => {
+        /// Paper sizes offered by the page setup: `QPageSize`'s, in the order of
+        /// the combo in the `QPrintDialog` silx `Setup` opens.
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub enum PagePreset {
+            $($name,)*
+        }
+
+        impl PagePreset {
+            pub const ALL: [PagePreset; [$(Self::$name,)*].len()] = [$(Self::$name,)*];
+
+            pub fn label(self) -> &'static str {
+                match self {
+                    $(Self::$name => $label,)*
+                }
+            }
+
+            /// `QPageSize::size(QPageSize::Inch)`.
+            fn inches(self) -> [f64; 2] {
+                match self {
+                    $(Self::$name => [$width_in, $height_in],)*
+                }
+            }
+
+            /// `QPageSize::sizePoints`.
+            fn points(self) -> (u32, u32) {
+                match self {
+                    $(Self::$name => ($width, $height),)*
+                }
+            }
+        }
+    };
+}
+
+#[rustfmt::skip]
+page_presets! {
+    Letter "Letter / ANSI A" 612 792 8.5 11.0,
+    Legal "Legal" 612 1008 8.5 14.0,
+    Executive "Executive (7.5 x 10 in)" 540 720 7.5 10.0,
+    A0 "A0" 2384 3370 33.11 46.81,
+    A1 "A1" 1684 2384 23.39 33.11,
+    A2 "A2" 1191 1684 16.54 23.39,
+    A3 "A3" 842 1191 11.69 16.54,
+    A4 "A4" 595 842 8.27 11.69,
+    A5 "A5" 420 595 5.83 8.27,
+    A6 "A6" 297 420 4.13 5.83,
+    A7 "A7" 210 297 2.91 4.13,
+    A8 "A8" 148 210 2.05 2.91,
+    A9 "A9" 105 148 1.46 2.05,
+    A10 "A10" 73 105 1.02 1.46,
+    B0 "B0" 2835 4008 39.37 55.67,
+    B1 "B1" 2004 2835 27.83 39.37,
+    B2 "B2" 1417 2004 19.68 27.83,
+    B3 "B3" 1001 1417 13.9 19.68,
+    B4 "B4" 709 1001 9.84 13.9,
+    B5 "B5" 499 709 6.9 9.8,
+    B6 "B6" 354 499 4.92 6.93,
+    B7 "B7" 249 354 3.46 4.92,
+    B8 "B8" 176 249 2.44 3.46,
+    B9 "B9" 125 176 1.73 2.44,
+    B10 "B10" 88 125 1.22 1.73,
+    C5e "Envelope C5" 459 649 6.38 9.02,
+    Comm10e "Envelope US 10" 297 684 4.12 9.5,
+    Dle "Envelope DL" 312 624 4.33 8.66,
+    Folio "Folio (8.27 x 13 in)" 595 935 8.27 13.0,
+    Ledger "Ledger / ANSI B" 1224 792 17.0 11.0,
+    Tabloid "Tabloid / ANSI B" 792 1224 11.0 17.0,
+    A3Extra "A3 Extra" 913 1262 12.67 17.52,
+    A4Extra "A4 Extra" 667 914 9.27 12.69,
+    A4Plus "A4 Plus" 595 936 8.27 13.0,
+    A4Small "A4 Small" 595 842 8.27 11.69,
+    A5Extra "A5 Extra" 492 668 6.85 9.25,
+    B5Extra "B5 Extra" 570 782 7.9 10.8,
+    JisB0 "JIS B0" 2920 4127 40.55 57.32,
+    JisB1 "JIS B1" 2064 2920 28.66 40.55,
+    JisB2 "JIS B2" 1460 2064 20.28 28.66,
+    JisB3 "JIS B3" 1032 1460 14.33 20.28,
+    JisB4 "JIS B4" 729 1032 10.12 14.33,
+    JisB5 "JIS B5" 516 729 7.17 10.12,
+    JisB6 "JIS B6" 363 516 5.04 7.17,
+    JisB7 "JIS B7" 258 363 3.58 5.04,
+    JisB8 "JIS B8" 181 258 2.52 3.58,
+    JisB9 "JIS B9" 127 181 1.77 2.52,
+    JisB10 "JIS B10" 91 127 1.26 1.77,
+    AnsiC "ANSI C" 1224 1584 17.0 22.0,
+    AnsiD "ANSI D" 1584 2448 22.0 34.0,
+    AnsiE "ANSI E" 2448 3168 34.0 44.0,
+    LegalExtra "Legal Extra" 684 1080 9.5 15.0,
+    LetterExtra "Letter Extra" 684 864 9.5 12.0,
+    LetterPlus "Letter Plus" 612 914 8.5 12.69,
+    LetterSmall "Letter Small" 612 792 8.5 11.0,
+    TabloidExtra "Tabloid Extra" 864 1296 12.0 18.0,
+    ArchA "Architect A" 648 864 9.0 12.0,
+    ArchB "Architect B" 864 1296 12.0 18.0,
+    ArchC "Architect C" 1296 1728 18.0 24.0,
+    ArchD "Architect D" 1728 2592 24.0 36.0,
+    ArchE "Architect E" 2592 3456 36.0 48.0,
+    Imperial7x9 "7 x 9 in" 504 648 7.0 9.0,
+    Imperial8x10 "8 x 10 in" 576 720 8.0 10.0,
+    Imperial9x11 "9 x 11 in" 648 792 9.0 11.0,
+    Imperial9x12 "9 x 12 in" 648 864 9.0 12.0,
+    Imperial10x11 "10 x 11 in" 720 792 10.0 11.0,
+    Imperial10x13 "10 x 13 in" 720 936 10.0 13.0,
+    Imperial10x14 "10 x 14 in" 720 1008 10.0 14.0,
+    Imperial12x11 "12 x 11 in" 864 792 12.0 11.0,
+    Imperial15x11 "15 x 11 in" 1080 792 15.0 11.0,
+    ExecutiveStandard "Executive (7.25 x 10.5 in)" 522 756 7.25 10.5,
+    Note "Note" 612 792 8.5 11.0,
+    Quarto "Quarto" 610 780 8.5 10.83,
+    Statement "Statement" 396 612 5.5 8.5,
+    SuperA "Super A" 643 1009 8.94 14.0,
+    SuperB "Super B" 864 1380 12.0 19.17,
+    Postcard "Postcard" 284 419 3.94 5.83,
+    DoublePostcard "Double Postcard" 567 419 7.87 5.83,
+    Prc16K "PRC 16K" 414 610 5.75 8.5,
+    Prc32K "PRC 32K" 275 428 3.82 5.95,
+    Prc32KBig "PRC 32K Big" 275 428 3.82 5.95,
+    FanFoldUS "Fan-fold US (14.875 x 11 in)" 1071 792 14.875 11.0,
+    FanFoldGerman "Fan-fold German (8.5 x 12 in)" 612 864 8.5 12.0,
+    FanFoldGermanLegal "Fan-fold German Legal (8.5 x 13 in)" 612 936 8.5 13.0,
+    EnvelopeB4 "Envelope B4" 708 1001 9.84 13.9,
+    EnvelopeB5 "Envelope B5" 499 709 6.9 9.8,
+    EnvelopeB6 "Envelope B6" 499 354 6.9 4.9,
+    EnvelopeC0 "Envelope C0" 2599 3676 36.1 51.06,
+    EnvelopeC1 "Envelope C1" 1837 2599 25.51 36.1,
+    EnvelopeC2 "Envelope C2" 1298 1837 18.03 25.51,
+    EnvelopeC3 "Envelope C3" 918 1296 12.75 18.03,
+    EnvelopeC4 "Envelope C4" 649 918 9.02 12.75,
+    EnvelopeC6 "Envelope C6" 323 459 4.49 6.38,
+    EnvelopeC65 "Envelope C65" 324 648 4.5 9.0,
+    EnvelopeC7 "Envelope C7" 230 323 3.19 4.49,
+    Envelope9 "Envelope US 9" 279 639 3.875 8.875,
+    Envelope11 "Envelope US 11" 324 747 4.5 10.375,
+    Envelope12 "Envelope US 12" 342 792 4.75 11.0,
+    Envelope14 "Envelope US 14" 360 828 5.0 11.5,
+    EnvelopeMonarch "Envelope Monarch" 279 540 3.875 7.5,
+    EnvelopePersonal "Envelope Personal" 261 468 3.625 6.5,
+    EnvelopeChou3 "Envelope Chou 3" 340 666 4.72 9.25,
+    EnvelopeChou4 "Envelope Chou 4" 255 581 3.54 8.0,
+    EnvelopeInvite "Envelope Invite" 624 624 8.66 8.66,
+    EnvelopeItalian "Envelope Italian" 312 652 4.33 9.0,
+    EnvelopeKaku2 "Envelope Kaku 2" 680 941 9.45 13.0,
+    EnvelopeKaku3 "Envelope Kaku 3" 612 785 8.5 10.9,
+    EnvelopePrc1 "Envelope PRC 1" 289 468 4.0 6.5,
+    EnvelopePrc2 "Envelope PRC 2" 289 499 4.0 6.9,
+    EnvelopePrc3 "Envelope PRC 3" 354 499 4.9 6.9,
+    EnvelopePrc4 "Envelope PRC 4" 312 590 4.33 8.2,
+    EnvelopePrc5 "Envelope PRC 5" 312 624 4.33 8.66,
+    EnvelopePrc6 "Envelope PRC 6" 340 652 4.7 9.0,
+    EnvelopePrc7 "Envelope PRC 7" 454 652 6.3 9.0,
+    EnvelopePrc8 "Envelope PRC 8" 340 876 4.7 12.2,
+    EnvelopePrc9 "Envelope PRC 9" 649 918 9.0 12.75,
+    EnvelopePrc10 "Envelope PRC 10" 918 1298 12.75 18.0,
 }
 
 impl PagePreset {
-    pub const ALL: [PagePreset; 4] = [Self::A3, Self::A4, Self::Letter, Self::Legal];
+    /// Where `QPageSetupDialog`'s combo lists "Custom", after this many sizes:
+    /// at `QPageSize::Custom`'s place among the ids.
+    const BEFORE_CUSTOM: usize = 31;
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::A3 => "A3",
-            Self::A4 => "A4",
-            Self::Letter => "Letter",
-            Self::Legal => "Legal",
-        }
-    }
-
-    /// Page size in pixels at 96 dpi, portrait or landscape: Qt's size in
-    /// points scaled and floored (`QPageSize::sizePixels`, qpagesize.cpp:542).
+    /// Page size in pixels at 96 dpi, portrait or landscape (the size's own
+    /// sides, or those swapped): Qt's size in points scaled and floored
+    /// (`QPageSize::sizePixels`, qpagesize.cpp:542).
     pub fn size_px(self, landscape: bool) -> (u32, u32) {
-        let (w, h) = match self {
-            Self::A3 => (842, 1191),
-            Self::A4 => (595, 842),
-            Self::Letter => (612, 792),
-            Self::Legal => (612, 1008),
-        };
+        let (w, h) = self.points();
         let (w, h) = (w * 96 / 72, h * 96 / 72);
         if landscape { (h, w) } else { (w, h) }
     }
 }
 
-/// Minimum on-page item size (page units) a resize may shrink an item to.
-const MIN_ITEM_SIZE: f32 = 16.0;
+/// The page setup's paper: a listed size, or "Custom" with its width and
+/// height in inches.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Paper {
+    Preset(PagePreset),
+    Custom([f64; 2]),
+}
+
+impl Paper {
+    /// The listed size, as it is or turned, that makes a page of `size` px,
+    /// else a custom one; and whether it is turned.
+    fn of(size: (u32, u32)) -> (Self, bool) {
+        let listed = [false, true].into_iter().find_map(|landscape| {
+            let mut all = PagePreset::ALL.into_iter();
+            all.find(|p| p.size_px(landscape) == size)
+                .map(|p| (Self::Preset(p), landscape))
+        });
+        let inches = |px: u32| f64::from(px) / 96.0;
+        let custom = Self::Custom([inches(size.0), inches(size.1)]);
+        listed.unwrap_or((custom, false))
+    }
+
+    /// The width and height "Custom" starts from.
+    fn inches(self) -> [f64; 2] {
+        match self {
+            Self::Preset(preset) => preset.inches(),
+            Self::Custom(inches) => inches,
+        }
+    }
+
+    /// The page in pixels at 96 dpi, as [`PagePreset::size_px`].
+    fn size_px(self, landscape: bool) -> (u32, u32) {
+        match self {
+            Self::Preset(preset) => preset.size_px(landscape),
+            Self::Custom(inches) => {
+                // Qt holds a custom size in whole points.
+                let [w, h] = inches.map(|v| (v * 72.0).round() as u32 * 96 / 72);
+                if landscape { (h, w) } else { (w, h) }
+            }
+        }
+    }
+}
+
 /// Side length of the bottom-right resize handle on an item as placed (silx
 /// 40px).
 const RESIZE_HANDLE: f32 = 40.0;
@@ -98,16 +277,25 @@ const SIZE_GRIP: f32 = 17.0;
 /// `QGraphicsView` not laid out yet (640x480 less its frame and scroll bar
 /// reserve, 624x464), less `fitInView`'s 2 px margin on each side.
 const FIT_AREA: Vec2 = vec2(620.0, 460.0);
+/// 2^24, past which `f32` skips whole pixels: how far a zoom takes the longer
+/// side of the page, and the inverse of the smallest scale. silx sets no limit.
+const ZOOM_REACH: f32 = 16_777_216.0;
+/// The height of the Setup menu's paper list.
+const PAPER_LIST_HEIGHT: f32 = 300.0;
+/// The largest font a page text is laid out in; a larger one is scaled up, so
+/// the glyph atlas holds it.
+const TEXT_PX_MAX: f32 = 256.0;
 
 /// Resize `rect` by a bottom-right-handle drag of `delta` (page units), keeping
 /// the top-left corner fixed. Faithful to silx `_GraphicsResizeRectItem`: with
 /// `keep_ratio` the smaller of the x/y growth ratios drives a uniform scale (so
 /// the item follows whichever axis grew least, preserving the aspect ratio);
-/// otherwise each axis scales independently. Clamped to a `16.0`-unit minimum.
+/// otherwise each axis scales independently. As silx there is no minimum: a
+/// drag past the far side gives a negative size, which mirrors the item.
 pub fn resize_item_rect(rect: Rect, delta: Vec2, keep_ratio: bool) -> Rect {
     let w = rect.width();
     let h = rect.height();
-    let (nw, nh) = if keep_ratio && w > 0.0 && h > 0.0 {
+    let (nw, nh) = if keep_ratio && w != 0.0 && h != 0.0 {
         let ratio = w / h;
         let r1 = (w + delta.x) / w;
         let r2 = (h + delta.y) / h;
@@ -121,7 +309,13 @@ pub fn resize_item_rect(rect: Rect, delta: Vec2, keep_ratio: bool) -> Rect {
     } else {
         (w + delta.x, h + delta.y)
     };
-    Rect::from_min_size(rect.min, vec2(nw.max(MIN_ITEM_SIZE), nh.max(MIN_ITEM_SIZE)))
+    Rect::from_min_size(rect.min, vec2(nw, nh))
+}
+
+/// The area a rectangle of a mirrored item covers, its `min` and `max` in
+/// order.
+fn upright(r: Rect) -> Rect {
+    Rect::from_two_pos(r.min, r.max)
 }
 
 /// silx `fitInView(page, KeepAspectRatio)` in [`FIT_AREA`].
@@ -165,9 +359,9 @@ fn page_outline(page: Rect, scale: f32) -> egui::Shape {
 /// qcosmeticstroker.cpp:710): corners in 26.6 fixed point, each side on the
 /// floor of its own coordinate and between the rounded ends, a corner pixel
 /// never drawn twice and a diagonal step between two sides filled in.
-fn selection_outline(r: Rect, pixels_per_point: f32) -> egui::Shape {
+fn selection_outline(r: Rect, pixels_per_point: f32, clip: Rect) -> egui::Shape {
     let mut mesh = egui::Mesh::default();
-    for ((x, y), color) in selection_pixels(r, pixels_per_point) {
+    for ((x, y), color) in selection_pixels(r, pixels_per_point, clip) {
         let min = pos2(x as f32, y as f32) / pixels_per_point;
         let pixel = Rect::from_min_size(min, Vec2::splat(1.0 / pixels_per_point));
         mesh.add_colored_rect(pixel, color);
@@ -175,44 +369,65 @@ fn selection_outline(r: Rect, pixels_per_point: f32) -> egui::Shape {
     mesh.into()
 }
 
-/// The device pixels of [`selection_outline`] and their colours.
-fn selection_pixels(r: Rect, pixels_per_point: f32) -> Vec<((i32, i32), Color32)> {
-    let fixed = |v: f32| (v * pixels_per_point * 64.0) as i32;
+/// The device pixels of [`selection_outline`] in `clip` and their colours: a
+/// zoomed page's sides run far past it.
+fn selection_pixels(r: Rect, pixels_per_point: f32, clip: Rect) -> Vec<((i64, i64), Color32)> {
+    let fixed = |v: f32| (v * pixels_per_point * 64.0) as i64;
     let (l, t) = (fixed(r.min.x), fixed(r.min.y));
     let (right, bottom) = (fixed(r.max.x), fixed(r.max.y));
-    let floor = |v: i32| v >> 6;
-    let round = |v: i32| (v + 32) >> 6;
-    let (xs, ys) = (round(l)..round(right), round(t)..round(bottom));
-    // Each side's pixels in drawing order, with the step between them.
-    type Side = (Vec<(i32, i32)>, (i32, i32));
-    let sides: [Side; 4] = [
-        (xs.clone().map(|x| (x, floor(t))).collect(), (1, 0)),
-        (ys.clone().map(|y| (floor(right), y)).collect(), (0, 1)),
-        (xs.rev().map(|x| (x, floor(bottom))).collect(), (-1, 0)),
-        (ys.rev().map(|y| (floor(l), y)).collect(), (0, -1)),
+    let floor = |v: i64| v >> 6;
+    let round = |v: i64| (v + 32) >> 6;
+    let (x0, x1) = (round(l), round(right));
+    let (y0, y1) = (round(t), round(bottom));
+    let edge = |v: f32| (v * pixels_per_point).floor() as i64;
+    let seen_x = edge(clip.min.x)..=edge(clip.max.x);
+    let seen_y = edge(clip.min.y)..=edge(clip.max.y);
+    // Each side in drawing order: its first pixel, the step to the next and
+    // how many there are.
+    let sides = [
+        ((x0, floor(t)), (1, 0), x1 - x0),
+        ((floor(right), y0), (0, 1), y1 - y0),
+        ((x1 - 1, floor(bottom)), (-1, 0), x1 - x0),
+        ((floor(l), y1 - 1), (0, -1), y1 - y0),
     ];
     // The path is closed: the first side follows the left side's end.
-    let mut last = (floor(l), round(t));
+    let mut last = (floor(l), y0);
+    let mut drawn = 0;
     let mut pixels = Vec::new();
-    for (mut side, step) in sides {
-        let (Some(&first), Some(&end)) = (side.first(), side.last()) else {
+    for (mut first, step, mut n) in sides {
+        if n <= 0 {
             continue;
-        };
+        }
+        let end: (i64, i64) = (first.0 + (n - 1) * step.0, first.1 + (n - 1) * step.1);
         let (dx, dy) = ((first.0 - last.0).abs(), (first.1 - last.1).abs());
         if first == last {
-            side.remove(0);
+            first = (first.0 + step.0, first.1 + step.1);
+            n -= 1;
         } else if (dx != 0 && dy != 0) || dx > 1 || dy > 1 {
-            side.insert(0, (first.0 - step.0, first.1 - step.1));
+            first = (first.0 - step.0, first.1 - step.1);
+            n += 1;
         }
         last = end;
-        for pixel in side {
-            let color = if pixels.len() % 6 < 4 {
-                Color32::BLACK
-            } else {
-                Color32::WHITE
-            };
-            pixels.push((pixel, color));
+        // The pixels of this side in `clip`, by their place along it.
+        let (from, d, across, along, fixed_axis) = if step.1 == 0 {
+            (first.0, step.0, first.1, &seen_x, &seen_y)
+        } else {
+            (first.1, step.1, first.0, &seen_y, &seen_x)
+        };
+        if fixed_axis.contains(&across) {
+            // An unbounded clip saturates the casts above.
+            let place = |edge: &i64| edge.saturating_sub(from).saturating_mul(d);
+            let (a, b) = (place(along.start()), place(along.end()));
+            for k in a.min(b).max(0)..a.max(b).saturating_add(1).min(n) {
+                let color = if (drawn + k) % 6 < 4 {
+                    Color32::BLACK
+                } else {
+                    Color32::WHITE
+                };
+                pixels.push(((first.0 + k * step.0, first.1 + k * step.1), color));
+            }
         }
+        drawn += n;
     }
     pixels
 }
@@ -282,16 +497,18 @@ fn blit_nearest(page: &mut [u8], pw: u32, ph: u32, it: &PagePlacement) {
     let dy = it.dst.min.y;
     let dw = it.dst.width();
     let dh = it.dst.height();
-    if dw <= 0.0 || dh <= 0.0 || it.src_w == 0 || it.src_h == 0 {
+    // A negative size mirrors the source.
+    if dw == 0.0 || dh == 0.0 || it.src_w == 0 || it.src_h == 0 {
         return;
     }
     if it.rgba.len() < (it.src_w as usize) * (it.src_h as usize) * 4 {
         return;
     }
-    let x0 = dx.floor().max(0.0) as i64;
-    let y0 = dy.floor().max(0.0) as i64;
-    let x1 = (dx + dw).ceil().clamp(0.0, pw as f32) as i64;
-    let y1 = (dy + dh).ceil().clamp(0.0, ph as f32) as i64;
+    let area = upright(it.dst);
+    let x0 = area.min.x.floor().max(0.0) as i64;
+    let y0 = area.min.y.floor().max(0.0) as i64;
+    let x1 = area.max.x.ceil().clamp(0.0, pw as f32) as i64;
+    let y1 = area.max.y.ceil().clamp(0.0, ph as f32) as i64;
     for py in y0..y1 {
         for px in x0..x1 {
             let u = (((px as f32 + 0.5 - dx) / dw) * it.src_w as f32).floor() as i64;
@@ -568,6 +785,59 @@ fn scale_galley(galley: &mut Arc<egui::Galley>, factor: Vec2) {
     rect(&mut galley.mesh_bounds);
 }
 
+/// Mirror a galley within its own rectangle along the `flip`ped axes.
+fn mirror_galley(galley: &mut Arc<egui::Galley>, flip: [bool; 2]) {
+    let galley = Arc::make_mut(galley);
+    let span = galley.rect.min.to_vec2() + galley.rect.max.to_vec2();
+    let in_galley = |r: &mut Rect| {
+        let (min, max) = (r.min, r.max);
+        if flip[0] {
+            (r.min.x, r.max.x) = (span.x - max.x, span.x - min.x);
+        }
+        if flip[1] {
+            (r.min.y, r.max.y) = (span.y - max.y, span.y - min.y);
+        }
+    };
+    in_galley(&mut galley.mesh_bounds);
+    for placed in &mut galley.rows {
+        let row = Arc::make_mut(&mut placed.row);
+        let size = row.size;
+        if flip[0] {
+            placed.pos.x = span.x - placed.pos.x - size.x;
+        }
+        if flip[1] {
+            placed.pos.y = span.y - placed.pos.y - size.y;
+        }
+        let point = |p: &mut Pos2| {
+            if flip[0] {
+                p.x = size.x - p.x;
+            }
+            if flip[1] {
+                p.y = size.y - p.y;
+            }
+        };
+        for v in &mut row.visuals.mesh.vertices {
+            point(&mut v.pos);
+        }
+        let bounds = &mut row.visuals.mesh_bounds;
+        let (min, max) = (bounds.min, bounds.max);
+        if flip[0] {
+            (bounds.min.x, bounds.max.x) = (size.x - max.x, size.x - min.x);
+        }
+        if flip[1] {
+            (bounds.min.y, bounds.max.y) = (size.y - max.y, size.y - min.y);
+        }
+        for glyph in &mut row.glyphs {
+            if flip[0] {
+                glyph.pos.x = size.x - glyph.pos.x - glyph.advance_width;
+            }
+            if flip[1] {
+                glyph.pos.y = size.y - glyph.pos.y;
+            }
+        }
+    }
+}
+
 /// `QTextLine::ascent` of the 12 px font, in Qt's 26.6 fixed point. Qt scales
 /// this layout with the view, while egui rounds the ascent at the scaled size.
 fn text_ascent(ctx: &egui::Context) -> f32 {
@@ -601,8 +871,15 @@ impl TextPlace {
         // egui lays out no font below a pixel: a smaller one is shrunk from
         // that.
         let px = TEXT_PX * scale.y * view_scale;
-        let font = text_font(ctx, &egui::FontId::proportional(px.max(1.0)));
-        let shrink = (px / px.max(1.0)).max(0.0);
+        // Not `clamp`: a NaN size is laid out at 1 px.
+        let size = px.abs();
+        let laid = if size > 1.0 {
+            size.min(TEXT_PX_MAX)
+        } else {
+            1.0
+        };
+        let font = text_font(ctx, &egui::FontId::proportional(laid));
+        let stretch = size / laid;
         // Measured in the font laid out here, whose widths do not scale
         // exactly.
         let width = self.wrap_to.as_deref().map(|placed| {
@@ -625,14 +902,31 @@ impl TextPlace {
             row.pos.x = (width - row.size.x) * self.align;
         }
         edit.rect.max.x = edit.rect.min.x + width;
-        let factor = vec2(scale.x / scale.y, 1.0) * shrink;
+        let factor = vec2((scale.x / scale.y).abs(), 1.0) * stretch;
         if (factor - Vec2::splat(1.0)).abs().max_elem() > 1e-3 {
             scale_galley(&mut galley, factor);
         }
-        let ascent = text_ascent(ctx) * scale.y * view_scale;
+        let ascent = text_ascent(ctx) * scale.y.abs() * view_scale;
         let glyph = galley.rows.iter().find_map(|row| row.glyphs.first());
         let shift = glyph.map_or(0.0, |g| ascent - g.pos.y);
-        (vec2(0.0, shift), galley)
+        let mut offset = vec2(0.0, shift);
+        let mirrored = self.mirrored();
+        if mirrored != [false; 2] {
+            // The text's place mirrored about `at`, and the text within it.
+            if mirrored[0] {
+                offset.x = -galley.rect.max.x;
+            }
+            if mirrored[1] {
+                offset.y = -(offset.y + galley.rect.max.y);
+            }
+            mirror_galley(&mut galley, mirrored);
+        }
+        (offset, galley)
+    }
+
+    /// Which axes of the item the text belongs to are mirrored.
+    fn mirrored(&self) -> [bool; 2] {
+        [self.scale.x < 0.0, self.scale.y < 0.0]
     }
 }
 
@@ -672,7 +966,15 @@ fn blit_text(
                     if !dst.contains(centre) {
                         continue;
                     }
-                    let t = (centre - dst.min) / dst.size();
+                    let mut t = (centre - dst.min) / dst.size();
+                    // A mirrored quad reads the atlas from its far side.
+                    let [flip_x, flip_y] = place.mirrored();
+                    if flip_x {
+                        t.x = 1.0 - t.x;
+                    }
+                    if flip_y {
+                        t.y = 1.0 - t.y;
+                    }
                     let uv = src.min + t * src.size() - Vec2::splat(0.5);
                     let (x, y) = (uv.x.floor() as i64, uv.y.floor() as i64);
                     let (fx, fy) = (uv.x - uv.x.floor(), uv.y - uv.y.floor());
@@ -691,7 +993,9 @@ fn blit_text(
 /// The `boundingRect` of a text item whose text of `size` starts at `at`, in
 /// units `unit` times the page's.
 fn text_box(at: Pos2, place: &TextPlace, size: Vec2, unit: f32) -> Rect {
-    Rect::from_min_size(at, size * unit).expand2(TEXT_MARGIN * place.scale * unit)
+    let [flip_x, flip_y] = place.mirrored().map(|m| if m { -1.0 } else { 1.0 });
+    let far = at + size * unit * vec2(flip_x, flip_y);
+    Rect::from_two_pos(at, far).expand2(TEXT_MARGIN * place.scale.abs() * unit)
 }
 
 /// The focused `QGraphicsTextItem` (silx `TextEditorInteraction`): `text`
@@ -750,6 +1054,10 @@ fn edit_text(
     if edit.response.changed() {
         ctx.request_repaint();
     }
+    // `QGraphicsTextItem` sets no cursor, where `TextEdit` takes the I-beam.
+    if edit.response.hovered() {
+        ctx.set_cursor_icon(egui::CursorIcon::Default);
+    }
     control.history.feed_state(time, text);
     control.state = edit.state;
     if selection.is_some() {
@@ -802,6 +1110,9 @@ struct PageItem {
 
 /// Print-preview page editor; see the module docs.
 pub struct PrintPreview {
+    /// What the page setup shows as the page's size and orientation.
+    paper: Paper,
+    landscape: bool,
     /// Printable page size in page pixels.
     page_size: Vec2,
     /// Placed items, drawn bottom (first) to top (last).
@@ -837,6 +1148,8 @@ pub struct PrintPreview {
     drag: Option<Drag>,
     /// The page text holding the keyboard focus.
     editing: Option<Editing>,
+    /// The item and text that last held it (`lastFocusItem`).
+    last_text: Option<(usize, usize)>,
     text_menu: Option<TextMenu>,
     /// Asked as the text menu opens.
     clipboard_has_text: fn() -> bool,
@@ -992,6 +1305,8 @@ impl PrintPreview {
     pub fn new() -> Self {
         Self {
             page_size: DEFAULT_PAGE,
+            paper: Paper::Preset(PagePreset::A4),
+            landscape: false,
             items: Vec::new(),
             hovered_handle: None,
             view_scale: fit_scale(DEFAULT_PAGE),
@@ -1007,6 +1322,7 @@ impl PrintPreview {
             win: DetachedWindow::new(egui::Id::new("rsplot_print_preview"), vec2(560.0, 500.0)),
             drag: None,
             editing: None,
+            last_text: None,
             text_menu: None,
             clipboard_has_text: system_clipboard_has_text,
             to_be_cleared: false,
@@ -1022,6 +1338,20 @@ impl PrintPreview {
     /// Change the page (silx `_updatePrinter` after a printer setup); placed
     /// items keep their rectangles and the view is fitted to the new page.
     pub fn set_page_size(&mut self, width: u32, height: u32) {
+        let (paper, landscape) = Paper::of((width.max(1), height.max(1)));
+        self.paper = paper;
+        self.landscape = landscape;
+        self.resize_page((width, height));
+    }
+
+    /// The page setup's `paper`, turned if `landscape`.
+    fn set_paper(&mut self, paper: Paper, landscape: bool) {
+        self.paper = paper;
+        self.landscape = landscape;
+        self.resize_page(paper.size_px(landscape));
+    }
+
+    fn resize_page(&mut self, (width, height): (u32, u32)) {
         self.page_size = vec2(width.max(1) as f32, height.max(1) as f32);
         self.view_scale = fit_scale(self.page_size);
         self.recentre = true;
@@ -1126,11 +1456,17 @@ impl PrintPreview {
         self.items.clear();
         self.drag = None;
         self.editing = None;
+        self.last_text = None;
         self.text_menu = None;
     }
 
     /// Remove the selected items (silx `_remove`).
     pub fn remove_selected(&mut self) {
+        self.last_text = self.last_text.and_then(|(item, which)| {
+            let kept = |it: &&PageItem| !it.selected;
+            let before = self.items[..item].iter().filter(kept).count();
+            kept(&&self.items[item]).then_some((before, which))
+        });
         self.items.retain(|it| !it.selected);
         self.drag = None;
         self.editing = None;
@@ -1139,12 +1475,17 @@ impl PrintPreview {
 
     /// Zoom the page view in (silx `_zoomPlus`, ×1.2).
     pub fn zoom_in(&mut self) {
-        self.view_scale = (self.view_scale * 1.2).min(8.0);
+        self.zoom_by(1.2);
     }
 
     /// Zoom the page view out (silx `_zoomMinus`, ×0.8).
     pub fn zoom_out(&mut self) {
-        self.view_scale = (self.view_scale * 0.8).max(0.05);
+        self.zoom_by(0.8);
+    }
+
+    fn zoom_by(&mut self, factor: f32) {
+        let largest = ZOOM_REACH / self.page_size.max_elem();
+        self.view_scale = (self.view_scale * factor).clamp(ZOOM_REACH.recip(), largest);
     }
 
     /// Compose the arranged page to a PNG byte stream — the no-dep substitute for
@@ -1164,8 +1505,9 @@ impl PrintPreview {
         for it in &self.items {
             // Under the item's pixmap, as on the screen.
             if let Some(r) = it.selection_rect().filter(|_| it.selected) {
-                for ((x, y), color) in selection_pixels(r, 1.0) {
-                    if (0..pw as i32).contains(&x) && (0..ph as i32).contains(&y) {
+                let sheet = Rect::from_min_size(Pos2::ZERO, vec2(pw as f32, ph as f32));
+                for ((x, y), color) in selection_pixels(r, 1.0, sheet) {
+                    if (0..i64::from(pw)).contains(&x) && (0..i64::from(ph)).contains(&y) {
                         let d = (y as usize * pw as usize + x as usize) * 4;
                         page[d..d + 4].copy_from_slice(&color.to_array());
                     }
@@ -1209,16 +1551,20 @@ impl PrintPreview {
         let Some(text) = &self.error else {
             return;
         };
-        let mut open = !(escape_rejects(ui) || enter_presses_default(ui));
+        let mut open = true;
         let mut accepted = false;
-        egui::Window::new("ERROR")
+        let window = egui::Window::new("ERROR")
             .open(&mut open)
             .collapsible(false)
             .show(ui.ctx(), |ui| {
                 crate::widget::palette::qwidget_defaults(ui);
+                let key = escape_rejects(ui) || enter_presses_default(ui);
                 ui.label(text);
-                accepted = ui.button("OK").clicked();
+                accepted = ui.button("OK").clicked() || key;
             });
+        if let Some(window) = window {
+            exec_message_box(ui.ctx(), &window.response);
+        }
         if !open || accepted {
             self.error = None;
         }
@@ -1243,7 +1589,7 @@ impl PrintPreview {
     /// (PrintPreview.py:581, 682).
     fn handle_rect(item: &PageItem) -> Rect {
         let max = item.bounding_rect().max;
-        Rect::from_min_max(max - RESIZE_HANDLE * item.scale(), max)
+        Rect::from_two_pos(max - RESIZE_HANDLE * item.scale(), max)
     }
 
     /// Track the pointer over the page (page-space `p`, `None` when it left).
@@ -1270,7 +1616,7 @@ impl PrintPreview {
                 DragKind::Comment
             } else if Self::handle_rect(it).contains(p) {
                 DragKind::Resize { total: Vec2::ZERO }
-            } else if it.rect.contains(p) {
+            } else if upright(it.rect).contains(p) {
                 DragKind::Move
             } else {
                 return None;
@@ -1327,8 +1673,10 @@ impl PrintPreview {
         self.ctx = Some(ui.ctx().clone());
         // The message box takes the keys before the preview.
         self.error_box_ui(ui);
-        // "Hide" is the default button. An open menu takes the keys.
-        if self.text_menu.is_none() && (escape_rejects(ui) || enter_presses_default(ui)) {
+        // "Hide" is the default button. A modal dialog or an open menu takes
+        // the keys.
+        let keys = !blocked_by_modal(ui) && self.text_menu.is_none();
+        if keys && (escape_rejects(ui) || enter_presses_default(ui)) {
             self.set_open(false);
         }
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -1387,7 +1735,10 @@ impl PrintPreview {
             self.remove_selected();
         }
         let setup = button(ui, "Setup").on_hover_text("Select the page size and orientation");
-        egui::Popup::menu(&setup).show(|ui| self.setup_ui(ui));
+        // A setup panel: it stays up while its entries are worked.
+        egui::Popup::menu(&setup)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| self.setup_ui(ui));
         ui.add_space((ui.available_width() - 2.0 * push_button_width(0.0)).max(0.0));
         if button(ui, "Zoom +").clicked() {
             self.zoom_in();
@@ -1401,23 +1752,56 @@ impl PrintPreview {
     /// and the selected items' keep-aspect flag (silx `PrintGeometryDialog`
     /// keepAspectRatio).
     fn setup_ui(&mut self, ui: &mut egui::Ui) {
-        let (pw, ph) = self.page_size();
-        let mut landscape = pw > ph;
-        let current = PagePreset::ALL
-            .into_iter()
-            .find(|p| p.size_px(landscape) == (pw, ph));
-        let mut chosen = None;
-        for p in PagePreset::ALL {
-            if ui.selectable_label(current == Some(p), p.label()).clicked() {
-                chosen = Some(p);
+        let mut paper = self.paper;
+        let mut landscape = self.landscape;
+        // The list is scrolled to the paper in use when the menu opens.
+        let opened = ui.is_sizing_pass();
+        egui::ScrollArea::vertical()
+            .id_salt("print_preview_paper")
+            .max_height(PAPER_LIST_HEIGHT)
+            .show(ui, |ui| {
+                let (before, after) = PagePreset::ALL.split_at(PagePreset::BEFORE_CUSTOM);
+                let listed = |p: &PagePreset| Some(*p);
+                let entries = before.iter().map(listed).chain([None]);
+                for entry in entries.chain(after.iter().map(listed)) {
+                    let current = match self.paper {
+                        Paper::Preset(p) => entry == Some(p),
+                        Paper::Custom(_) => entry.is_none(),
+                    };
+                    let label = entry.map_or("Custom", PagePreset::label);
+                    let row = ui.selectable_label(current, label);
+                    if current && opened {
+                        row.scroll_to_me(Some(egui::Align::Center));
+                    }
+                    if row.clicked() {
+                        paper = match entry {
+                            Some(preset) => Paper::Preset(preset),
+                            // Starting from the size on show.
+                            None => Paper::Custom(self.paper.inches()),
+                        };
+                    }
+                }
+            });
+        if let Paper::Custom(inches) = &mut paper {
+            for (k, name) in ["Width (in)", "Height (in)"].into_iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let caption = ui.label(name).id;
+                    let spec = SpinSpec {
+                        range: 0.0..=9999.99,
+                        decimals: Some(2),
+                        step: |v: f64, up| if up { v + 1.0 } else { v - 1.0 },
+                        caption,
+                        tooltip: "",
+                        up_label: "Increase",
+                        down_label: "Decrease",
+                    };
+                    spin_box_by(ui, &mut inches[k], &spec);
+                });
             }
         }
-        let flipped = ui.checkbox(&mut landscape, "Landscape").changed();
-        if let Some(p) = chosen.or(if flipped { current } else { None }) {
-            let (w, h) = p.size_px(landscape);
-            self.set_page_size(w, h);
-        } else if flipped {
-            self.set_page_size(ph, pw);
+        ui.checkbox(&mut landscape, "Landscape");
+        if (paper, landscape) != (self.paper, self.landscape) {
+            self.set_paper(paper, landscape);
         }
         ui.separator();
         let selected = || self.items.iter().filter(|it| it.selected);
@@ -1494,6 +1878,32 @@ impl PrintPreview {
         painter.rect_filled(page, egui::CornerRadius::ZERO, Color32::WHITE);
         painter.add(page_outline(page, scale));
 
+        // `QGraphicsScene::focusInEvent`: a view that takes the keyboard focus
+        // gives it back to the text that last had it.
+        if resp.gained_focus()
+            && self.editing.is_none()
+            && let Some((item, which)) = self.last_text
+        {
+            // The Tab that brought it here is not the text's to insert.
+            let tab = |e: &egui::Event| {
+                matches!(
+                    e,
+                    egui::Event::Key {
+                        key: egui::Key::Tab,
+                        ..
+                    }
+                )
+            };
+            ui.input_mut(|i| i.events.retain(|e| !tab(e)));
+            let focus = Some(Focus::Kept);
+            self.editing = Some(Editing {
+                item,
+                which,
+                focus,
+                action: None,
+            });
+        }
+
         // Before the texts are drawn: the one pressed keeps its focus.
         self.open_text_menu(ui, (resp.rect, origin));
 
@@ -1514,13 +1924,21 @@ impl PrintPreview {
 
         let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
         for (i, it) in self.items.iter_mut().enumerate() {
-            let scr = Rect::from_min_max(to_screen(it.rect.min), to_screen(it.rect.max));
+            let on_screen = |r: Rect| Rect::from_two_pos(to_screen(r.min), to_screen(r.max));
             if let Some(r) = it.selection_rect().filter(|_| it.selected) {
-                let outline = Rect::from_min_max(to_screen(r.min), to_screen(r.max));
-                painter.add(selection_outline(outline, ui.ctx().pixels_per_point()));
+                let outline = on_screen(r);
+                let ppp = ui.ctx().pixels_per_point();
+                painter.add(selection_outline(outline, ppp, painter.clip_rect()));
             }
             if let Some(tex) = &it.texture {
-                painter.image(tex.id(), scr, uv, Color32::WHITE);
+                let mut uv = uv;
+                if it.rect.width() < 0.0 {
+                    std::mem::swap(&mut uv.min.x, &mut uv.max.x);
+                }
+                if it.rect.height() < 0.0 {
+                    std::mem::swap(&mut uv.min.y, &mut uv.max.y);
+                }
+                painter.image(tex.id(), on_screen(it.rect), uv, Color32::WHITE);
             }
             for (k, place) in it.texts(ui.ctx()).into_iter().enumerate() {
                 let edited = self.editing.take_if(|e| e.item == i && e.which == k);
@@ -1542,9 +1960,11 @@ impl PrintPreview {
                     let edited = (text, &mut it.controls[k]);
                     let (size, focused) = edit_text(ui, (&place, at, scale), edited, input);
                     let outline = text_box(at, &place, size / scale, scale);
-                    painter.add(selection_outline(outline, ui.ctx().pixels_per_point()));
+                    let ppp = ui.ctx().pixels_per_point();
+                    painter.add(selection_outline(outline, ppp, painter.clip_rect()));
                     if focused || menu {
                         self.editing = Some(editing);
+                        self.last_text = Some((i, k));
                     }
                     size
                 } else {
@@ -1565,12 +1985,12 @@ impl PrintPreview {
             };
             if let Some(total) = resize {
                 let r = it.resize_preview(total);
-                let preview = Rect::from_min_max(to_screen(r.min), to_screen(r.max));
-                painter.add(page_outline(preview, it.scale().x * scale));
+                let preview = Rect::from_two_pos(to_screen(r.min), to_screen(r.max));
+                painter.add(page_outline(preview, it.scale().x.abs() * scale));
             }
             if self.hovered_handle == Some(i) || resize.is_some() {
                 let h = Self::handle_rect(it).translate(resize.unwrap_or_default());
-                let hs = Rect::from_min_max(to_screen(h.min), to_screen(h.max));
+                let hs = Rect::from_two_pos(to_screen(h.min), to_screen(h.max));
                 painter.rect_filled(hs, egui::CornerRadius::ZERO, Color32::YELLOW);
                 ui.ctx().set_cursor_icon(if it.keep_ratio {
                     egui::CursorIcon::ResizeNwSe
@@ -1811,7 +2231,10 @@ impl PrintPreview {
         };
         if let Some(it) = self.items.get_mut(item) {
             let grown = it.resize_preview(total).size() / it.bounding_rect().size();
-            it.rect = Rect::from_min_size(it.rect.min, it.rect.size() * grown);
+            // An item flattened to no width or height has nothing to scale.
+            if grown.is_finite() {
+                it.rect = Rect::from_min_size(it.rect.min, it.rect.size() * grown);
+            }
         }
     }
 }
@@ -1900,15 +2323,78 @@ mod tests {
         }
     }
 
+    /// `_GraphicsResizeRectItem` sets no minimum (PrintPreview.py:620-686):
+    /// offscreen, a handle dragged past the far corner gives the item a
+    /// negative scale.
     #[test]
-    fn resize_clamps_to_minimum_size() {
-        let r = resize_item_rect(
-            Rect::from_min_size(pos2(0.0, 0.0), vec2(20.0, 20.0)),
-            vec2(-100.0, -100.0),
-            false,
+    fn a_resize_shrinks_and_mirrors_an_item_without_a_minimum() {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(101.0, 61.0));
+        let size = |dx, dy, keep| resize_item_rect(rect, vec2(dx, dy), keep).size();
+        assert_eq!(size(-98.0, -58.0, false), vec2(3.0, 3.0));
+        assert_eq!(size(-202.0, -61.0, false), vec2(-101.0, 0.0));
+        // Kept ratio: the smaller growth, here -1 against 0.
+        let kept = size(-202.0, -61.0, true);
+        approx(kept.x, -101.0);
+        approx(kept.y, -61.0);
+    }
+
+    /// An item dragged 100 units wide the wrong way is drawn, saved and hit
+    /// mirrored about its left edge, its texts with it.
+    #[test]
+    fn a_mirrored_item_is_drawn_saved_and_hit_where_it_shows() {
+        let mut pv = PrintPreview::new();
+        let halves = [[200, 0, 0, 255].repeat(150), [0, 0, 200, 255].repeat(150)];
+        let rgba = halves.concat().repeat(200);
+        pv.add_image(rgba, 300, 200, "Title", "", CommentPosition::Center);
+        pv.items[0].keep_ratio = false;
+        pv.items[0].rect = pv.items[0].rect.translate(vec2(400.0, 0.0));
+        pv.view_scale = 1.0;
+        let handle = pv.items[0].bounding_rect().max - vec2(5.0, 5.0);
+        pv.begin_drag(handle, false);
+        // The bounding rect is 301 wide.
+        pv.apply_drag(vec2(-401.0, 0.0));
+        pv.end_drag();
+        let rect = pv.items[0].rect;
+        assert!(
+            (rect.width() + 300.0 * 100.0 / 301.0).abs() < 1e-3,
+            "{rect:?}"
         );
-        approx(r.width(), MIN_ITEM_SIZE);
-        approx(r.height(), MIN_ITEM_SIZE);
+        assert_eq!(rect.min, pos2(420.0, 40.0));
+
+        let png = pv.take_page_png().expect("page PNG");
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .expect("PNG header");
+        let mut buf = vec![0; reader.output_buffer_size().expect("PNG size")];
+        reader.next_frame(&mut buf).expect("PNG frame");
+        let width = pv.page_size().0 as usize;
+        let at = |x: usize, y: usize| &buf[(y * width + x) * 4..][..3];
+        assert_eq!(at(330, 140), [0, 0, 200], "the right half, on the left");
+        assert_eq!(at(410, 140), [200, 0, 0]);
+        assert_eq!(at(430, 140), [255, 255, 255]);
+        // The title, centred on the mirrored item.
+        let dark =
+            |xs: std::ops::Range<usize>| (24..40).any(|y| xs.clone().any(|x| at(x, y)[0] < 64));
+        assert!(dark(340..400));
+        assert!(!dark(430..700));
+
+        pv.click(pos2(370.0, 140.0), false);
+        assert_eq!(selection(&pv), [true]);
+        let handle = PrintPreview::handle_rect(&pv.items[0]);
+        let corner = pos2(handle.max.x, handle.max.y);
+        pv.set_hover(Some(corner.lerp(handle.min, 0.5)));
+        assert_eq!(pv.hovered_handle, Some(0));
+
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(900.0, 700.0))
+            .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        h.run();
+        let title = h.state().items[0].title_rect;
+        assert!(title.is_positive() && title.right() < 420.0, "{title:?}");
+        h.state_mut().click(title.center(), false);
+        h.run();
+        let editing = h.state().editing.as_ref().map(|e| (e.item, e.which));
+        assert_eq!(editing, Some((0, 0)));
     }
 
     #[test]
@@ -2673,6 +3159,106 @@ mod tests {
         h.event(egui::Event::Text("x".into()));
         h.run_steps(2);
         assert_eq!(h.state().items[0].title.len(), len + 1);
+    }
+
+    /// `QGraphicsTextItem` sets no cursor: the view's arrow stays over a text,
+    /// focused or not.
+    #[test]
+    fn a_page_text_keeps_the_arrow_cursor() {
+        let mut pv = PrintPreview::new();
+        pv.view_scale = 1.0;
+        add_plot(&mut pv, vec![0; 300 * 200 * 4], 300, 200, "Title", "");
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(900.0, 1200.0))
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        h.run_steps(4);
+        let centre = page_corner(&h) + h.state().items[0].title_rect.center().to_vec2();
+        for focused in [false, true] {
+            h.hover_at(centre);
+            h.run_steps(2);
+            assert_eq!(
+                h.output().platform_output.cursor_icon,
+                egui::CursorIcon::Default,
+                "focused: {focused}"
+            );
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos: centre,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            h.run_steps(4);
+        }
+    }
+
+    /// `QGraphicsScene` gives the focus back to the text that last had it,
+    /// with its caret, when the view takes the keyboard focus again.
+    #[test]
+    fn tab_back_to_the_page_refocuses_the_last_text() {
+        use egui_kittest::kittest::Queryable;
+        let mut pv = PrintPreview::new();
+        pv.view_scale = 1.0;
+        pv.open = true;
+        for title in ["one", "two"] {
+            add_plot(&mut pv, vec![0; 300 * 200 * 4], 300, 200, title, "");
+        }
+        pv.items[1].rect = pv.items[1].rect.translate(vec2(0.0, 300.0));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(900.0, 1200.0))
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        h.run_steps(4);
+        let corner = page_corner(&h);
+        let click = |h: &mut egui_kittest::Harness<PrintPreview>, pos: Pos2| {
+            h.hover_at(pos);
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            h.run_steps(6);
+        };
+        let tab_back = |h: &mut egui_kittest::Harness<PrintPreview>| {
+            h.get_by_label("Zoom -").focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Tab);
+            h.run_steps(6);
+        };
+        let title = h.state().items[1].title_rect.center();
+        click(&mut h, corner + title.to_vec2());
+        h.key_press(egui::Key::Home);
+        h.run_steps(2);
+        // A click off the texts takes the focus from them.
+        let body = h.state().items[0].rect.center();
+        click(&mut h, corner + body.to_vec2());
+        assert!(h.state().editing.is_none());
+
+        tab_back(&mut h);
+        h.event(egui::Event::Text("x".into()));
+        h.run_steps(2);
+        assert_eq!(h.state().items[1].title, "xtwo");
+
+        // The text stays the last one as the items before it go.
+        click(&mut h, corner + body.to_vec2());
+        h.state_mut().remove_selected();
+        h.run_steps(4);
+        tab_back(&mut h);
+        h.event(egui::Event::Text("y".into()));
+        h.run_steps(2);
+        assert_eq!(h.state().items[0].title, "xytwo");
+
+        // None is left to take it once its item is gone.
+        h.state_mut().items[0].selected = true;
+        h.state_mut().remove_selected();
+        h.run_steps(4);
+        tab_back(&mut h);
+        assert!(h.state().editing.is_none());
     }
 
     /// A right click on a page text opens `QWidgetTextControl`'s menu, which
@@ -3489,7 +4075,7 @@ mod tests {
     fn the_selection_dashes_fall_on_qts_pixels_when_zoomed() {
         let pixels = |r: [f32; 4]| {
             let r = Rect::from_min_max(pos2(r[0], r[1]), pos2(r[2], r[3]));
-            let egui::Shape::Mesh(mesh) = selection_outline(r, 1.0) else {
+            let egui::Shape::Mesh(mesh) = selection_outline(r, 1.0, Rect::EVERYTHING) else {
                 panic!("a mesh");
             };
             mesh.vertices
@@ -3655,17 +4241,53 @@ mod tests {
         assert_eq!(PrintPreview::new().view_scale, 460.0 / 1122.0);
     }
 
+    /// silx `_zoomPlus`/`_zoomMinus` set no limit (PrintPreview.py:495-503):
+    /// offscreen, 100 presses either way take effect.
     #[test]
-    fn zoom_in_out_stay_within_bounds() {
-        let mut pv = PrintPreview::new();
-        for _ in 0..100 {
-            pv.zoom_in();
+    fn zoom_has_no_limit_short_of_f32() {
+        let fit = PrintPreview::new().view_scale;
+        for (step, factor) in [
+            (PrintPreview::zoom_in as fn(&mut PrintPreview), 1.2f32),
+            (PrintPreview::zoom_out, 0.8),
+        ] {
+            let mut pv = PrintPreview::new();
+            for _ in 0..30 {
+                step(&mut pv);
+            }
+            let want = fit * factor.powi(30);
+            assert!((pv.view_scale / want - 1.0).abs() < 1e-4, "{factor}");
+            for _ in 0..1000 {
+                step(&mut pv);
+            }
+            assert!(pv.view_scale.is_normal(), "{factor}: {}", pv.view_scale);
         }
-        assert!(pv.view_scale <= 8.0);
-        for _ in 0..200 {
-            pv.zoom_out();
+    }
+
+    /// A page far larger than the view draws what is in sight: the texts' glyphs
+    /// and the selection dashes do not grow with the zoom.
+    #[test]
+    fn a_far_zoomed_page_draws_only_what_is_in_sight() {
+        for presses in [20, 1000] {
+            let mut pv = PrintPreview::new();
+            let blue = [40, 90, 200, 255].repeat(300 * 200);
+            pv.add_image(blue, 300, 200, "Title", "Comment", CommentPosition::Center);
+            pv.items[0].selected = true;
+            for _ in 0..presses {
+                pv.zoom_in();
+            }
+            let mut h = egui_kittest::Harness::new_ui(|ui| pv.ui(ui));
+            h.run_steps(4);
+            let vertices: usize = h
+                .output()
+                .shapes
+                .iter()
+                .map(|s| match &s.shape {
+                    egui::Shape::Mesh(mesh) => mesh.vertices.len(),
+                    _ => 0,
+                })
+                .sum();
+            assert!(vertices < 20_000, "{presses}: {vertices}");
         }
-        assert!(pv.view_scale >= 0.05);
     }
 
     #[test]
@@ -3701,6 +4323,55 @@ mod tests {
         assert_eq!(PagePreset::Letter.size_px(false), (816, 1056));
         assert_eq!(PagePreset::A3.size_px(false), (1122, 1588));
         assert_eq!(PagePreset::Legal.size_px(false), (816, 1344));
+    }
+
+    /// The page size combo of the `QPrintDialog` silx opens, offscreen: 118
+    /// entries from "Letter / ANSI A" to "Envelope PRC 10", "Custom" 32nd.
+    #[test]
+    fn the_page_presets_are_qpagesizes_in_combo_order() {
+        let all = PagePreset::ALL;
+        assert_eq!(all.len(), 117);
+        let at = |i: usize| (all[i].label(), all[i].size_px(false));
+        assert_eq!(at(0), ("Letter / ANSI A", (816, 1056)));
+        assert_eq!(at(7), ("A4", (793, 1122)));
+        assert_eq!(at(29), ("Ledger / ANSI B", (1632, 1056)));
+        assert_eq!(at(31), ("A3 Extra", (1217, 1682)));
+        assert_eq!(all[PagePreset::BEFORE_CUSTOM - 1], PagePreset::Tabloid);
+        assert_eq!(at(116), ("Envelope PRC 10", (1224, 1730)));
+        // The inches a custom size starts from: A4's are its definition's, not
+        // its 595 pt over 72.
+        assert_eq!(PagePreset::A4.inches(), [8.27, 11.69]);
+    }
+
+    /// Sizes shared by several papers keep the one picked, and "Custom" takes
+    /// the size on show.
+    #[test]
+    fn the_setup_menu_keeps_the_picked_paper_and_offers_a_custom_one() {
+        use egui_kittest::kittest::Queryable;
+        let mut pv = PrintPreview::new();
+        pv.set_open(true);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(576.0, 516.0))
+            // The list scrolls and the new page recentres over several frames.
+            .with_max_steps(60)
+            .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        h.get_by_label("Setup").click();
+        h.run();
+        for (label, paper) in [
+            ("Letter Small", Paper::Preset(PagePreset::LetterSmall)),
+            ("Custom", Paper::Custom([8.5, 11.0])),
+        ] {
+            h.get_by_label(label).scroll_to_me();
+            h.run();
+            h.get_by_label(label).click();
+            h.run();
+            assert_eq!(h.state().paper, paper);
+            assert_eq!(h.state().page_size(), (816, 1056), "{label}");
+        }
+        h.get_by_label("Landscape").click();
+        h.run();
+        assert_eq!(h.state().page_size(), (1056, 816));
+        assert!(h.query_by_label("Width (in)").is_some());
     }
 
     #[test]
