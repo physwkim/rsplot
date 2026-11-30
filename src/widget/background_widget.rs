@@ -188,7 +188,8 @@ impl BackgroundWidget {
         changed
     }
 
-    /// Input data, strip (red) and SNIP (blue) curves on a shared auto range.
+    /// Input data, strip and SNIP curves in the plot's default colour order
+    /// (silx `DEFAULT_PLOT_CURVE_COLORS`), on a shared auto range.
     fn preview(&self, ui: &mut egui::Ui) {
         let size = egui::vec2(ui.available_width().max(200.0), 220.0);
         let (resp, painter) = ui.allocate_painter(size, egui::Sense::hover());
@@ -227,12 +228,17 @@ impl BackgroundWidget {
             )
         };
         for (curve, color) in [
-            (y, egui::Color32::BLACK),
-            (&c.strip, egui::Color32::from_rgb(200, 0, 0)),
-            (&c.snip, egui::Color32::from_rgb(0, 0, 200)),
+            (y, egui::Color32::from_rgb(31, 119, 180)),
+            (&c.strip, egui::Color32::from_rgb(255, 127, 14)),
+            (&c.snip, egui::Color32::from_rgb(44, 160, 44)),
         ] {
             let pts: Vec<egui::Pos2> = x.iter().zip(curve).map(|(&a, &b)| map(a, b)).collect();
-            painter.add(egui::Shape::line(pts, egui::Stroke::new(1.0, color)));
+            for run in pts.split(|p| !p.is_finite()) {
+                painter.add(egui::Shape::line(
+                    run.to_vec(),
+                    egui::Stroke::new(1.0, color),
+                ));
+            }
         }
     }
 }
@@ -646,6 +652,45 @@ mod tests {
             assert!(d.show(ui.ctx()).is_none());
         });
         assert!(d.is_open());
+    }
+
+    /// silx adds the three curves with the plot's first three default colours,
+    /// and a curve breaks at a sample that is not finite.
+    #[test]
+    fn the_preview_curves_take_the_plot_colours_and_break_at_gaps() {
+        let mut w = BackgroundWidget::new();
+        let (x, mut y) = curve();
+        y[20] = f64::NAN;
+        w.set_data(x, y, None);
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            w.show(ui);
+        });
+        let lines: Vec<(egui::Color32, usize)> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Path(p) => match p.stroke.color {
+                    egui::epaint::ColorMode::Solid(c) if p.points.len() > 4 => {
+                        assert!(p.points.iter().all(|q| q.is_finite()), "{c:?}");
+                        Some((c, p.points.len()))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        let of = |r, g, b| {
+            lines
+                .iter()
+                .filter(|l| l.0 == egui::Color32::from_rgb(r, g, b))
+                .map(|l| l.1)
+                .collect::<Vec<_>>()
+        };
+        // Zero iterations and width: all three curves are the data.
+        assert_eq!(of(31, 119, 180), [20, 39]);
+        assert_eq!(of(255, 127, 14), [20, 39]);
+        assert_eq!(of(44, 160, 44), [20, 39]);
     }
 
     /// silx's field names are plain `QLabel`s.
