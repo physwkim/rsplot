@@ -21,10 +21,11 @@ use crate::widget::high_level::{PlotItemKind, PlotWidget};
 /// Orientation of the slider track.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum AlphaSliderOrientation {
-    /// Track runs left→right (egui's default).
-    #[default]
+    /// Track runs left→right.
     Horizontal,
-    /// Track runs bottom→top.
+    /// Track runs bottom→top: a `QSlider`'s default (qslider.cpp:254-257),
+    /// which silx's alpha slider keeps (AlphaSlider.py:111).
+    #[default]
     Vertical,
 }
 
@@ -395,7 +396,7 @@ mod tests {
         let s = AlphaSlider::default();
         assert_eq!(s.value(), 255);
         assert_eq!(s.alpha(), 1.0);
-        assert_eq!(s.orientation, AlphaSliderOrientation::Horizontal);
+        assert_eq!(s.orientation, AlphaSliderOrientation::Vertical);
     }
 
     #[test]
