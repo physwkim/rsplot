@@ -331,13 +331,22 @@ struct Drag {
     kind: DragKind,
 }
 
+/// How a page text takes the keyboard focus.
+#[derive(Clone, Copy)]
+enum Focus {
+    /// A left press, the caret going to this page point.
+    At(Pos2),
+    /// A right press or its menu: the text's own caret and selection.
+    Kept,
+}
+
 /// The text of an item being edited on the page.
 struct Editing {
     item: usize,
     /// 0 the title, 1 the comment.
     which: usize,
-    /// The page point of the click that is still to place the caret.
-    caret: Option<Pos2>,
+    /// Set while the text has yet to take the keyboard focus.
+    focus: Option<Focus>,
     /// The menu entry the text has yet to carry out.
     action: Option<TextAction>,
 }
@@ -350,11 +359,11 @@ impl Editing {
             Some((item, DragKind::Comment)) => (*item, 1),
             _ => return None,
         };
-        let caret = Some(p);
+        let focus = Some(Focus::At(p));
         Some(Self {
             item,
             which,
-            caret,
+            focus,
             action: None,
         })
     }
@@ -390,8 +399,6 @@ struct TextMenu {
     item: usize,
     /// As [`Editing::which`].
     which: usize,
-    /// The page point pressed.
-    at: Pos2,
     /// Where on screen the menu opens, once the button is released.
     screen: Pos2,
     open: bool,
@@ -494,24 +501,38 @@ fn text_block_width(ctx: &egui::Context, text: &str) -> f32 {
         .fold(0.0, f32::max)
 }
 
-/// Stretch a laid-out line horizontally by `factor`.
-fn stretch_galley(galley: &mut Arc<egui::Galley>, factor: f32) {
+/// Scale a laid-out galley, glyph metrics included, by `factor` per axis.
+fn scale_galley(galley: &mut Arc<egui::Galley>, factor: Vec2) {
     let galley = Arc::make_mut(galley);
-    let stretch = |r: &mut Rect| {
-        r.min.x *= factor;
-        r.max.x *= factor;
+    let point = |p: &mut Pos2| *p = (p.to_vec2() * factor).to_pos2();
+    let rect = |r: &mut Rect| {
+        point(&mut r.min);
+        point(&mut r.max);
     };
     for placed in &mut galley.rows {
-        placed.pos.x *= factor;
+        point(&mut placed.pos);
         let row = Arc::make_mut(&mut placed.row);
-        row.size.x *= factor;
-        stretch(&mut row.visuals.mesh_bounds);
+        row.size = row.size * factor;
+        rect(&mut row.visuals.mesh_bounds);
         for v in &mut row.visuals.mesh.vertices {
-            v.pos.x *= factor;
+            point(&mut v.pos);
+        }
+        for glyph in &mut row.glyphs {
+            point(&mut glyph.pos);
+            glyph.advance_width *= factor.x;
+            for height in [
+                &mut glyph.line_height,
+                &mut glyph.font_ascent,
+                &mut glyph.font_height,
+                &mut glyph.font_face_ascent,
+                &mut glyph.font_face_height,
+            ] {
+                *height *= factor.y;
+            }
         }
     }
-    stretch(&mut galley.rect);
-    stretch(&mut galley.mesh_bounds);
+    rect(&mut galley.rect);
+    rect(&mut galley.mesh_bounds);
 }
 
 /// `QTextLine::ascent` of the 12 px font, in Qt's 26.6 fixed point. Qt scales
@@ -544,11 +565,11 @@ impl TextPlace {
         text: &str,
     ) -> (Vec2, Arc<egui::Galley>) {
         let scale = self.scale;
-        let font = text_font(
-            ctx,
-            // egui lays out no font below a pixel.
-            &egui::FontId::proportional((TEXT_PX * scale.y * view_scale).max(1.0)),
-        );
+        // egui lays out no font below a pixel: a smaller one is shrunk from
+        // that.
+        let px = TEXT_PX * scale.y * view_scale;
+        let font = text_font(ctx, &egui::FontId::proportional(px.max(1.0)));
+        let shrink = (px / px.max(1.0)).max(0.0);
         // Measured in the font laid out here, whose widths do not scale
         // exactly.
         let width = self.wrap_to.as_deref().map(|placed| {
@@ -571,9 +592,9 @@ impl TextPlace {
             row.pos.x = (width - row.size.x) * self.align;
         }
         edit.rect.max.x = edit.rect.min.x + width;
-        let stretch = scale.x / scale.y;
-        if (stretch - 1.0).abs() > 1e-3 {
-            stretch_galley(&mut galley, stretch);
+        let factor = vec2(scale.x / scale.y, 1.0) * shrink;
+        if (factor - Vec2::splat(1.0)).abs().max_elem() > 1e-3 {
+            scale_galley(&mut galley, factor);
         }
         let ascent = text_ascent(ctx) * scale.y * view_scale;
         let glyph = galley.rows.iter().find_map(|row| row.glyphs.first());
@@ -641,38 +662,36 @@ fn text_box(at: Pos2, place: &TextPlace, size: Vec2, unit: f32) -> Rect {
 }
 
 /// The focused `QGraphicsTextItem` (silx `TextEditorInteraction`): `text`
-/// edited where it is painted, `caret` placing the cursor on the first draw
-/// and `action` carried out, `menu` its context menu being up. Returns the text's size on screen and whether it keeps the focus.
+/// edited where it is painted with its own caret, selection and history in
+/// `state`, `focus` set on the first draw and `action` carried out, `menu` its
+/// context menu being up. Returns the text's size on screen and whether it
+/// keeps the focus.
 fn edit_text(
     ui: &mut egui::Ui,
     (place, at, view_scale): (&TextPlace, Pos2, f32),
-    text: &mut String,
-    (caret, action, menu): (Option<Pos2>, Option<TextAction>, bool),
+    (text, state): (&mut String, &mut egui::text_edit::TextEditState),
+    (focus, action, menu): (Option<Focus>, Option<TextAction>, bool),
 ) -> (Vec2, bool) {
     let id = text_edit_id(ui);
     let ctx = ui.ctx().clone();
     let (offset, galley) = place.layout(&ctx, view_scale, text);
-    let first = caret.is_some();
-    if let Some(caret) = caret {
-        let cursor = galley.cursor_from_pos(caret - at - offset);
-        let mut state = egui::text_edit::TextEditState::default();
+    if let Some(Focus::At(p)) = focus {
+        let cursor = galley.cursor_from_pos(p - at - offset);
         let range = egui::text::CCursorRange::one(cursor);
         state.cursor.set_char_range(Some(range));
-        state.store(&ctx, id);
     }
-    if first || action.is_some() {
+    // The menu leaves the `QTextCursor` alone, while `TextEdit` takes its
+    // right click and Escape to itself.
+    let selection = menu.then(|| state.cursor.char_range()).flatten();
+    // The texts share the id: it holds the state of the one being edited.
+    state.clone().store(&ctx, id);
+    if focus.is_some() || action.is_some() {
         ui.memory_mut(|m| m.request_focus(id));
     }
     if let Some(action) = action {
         perform(&ctx, id, text, action);
         ctx.request_repaint();
     }
-    // The menu leaves the `QTextCursor` alone, while `TextEdit` takes its
-    // right click and Escape to itself.
-    let selection = menu
-        .then(|| egui::text_edit::TextEditState::load(&ctx, id))
-        .flatten()
-        .and_then(|state| state.cursor.char_range());
     let rect = Rect::from_min_size(at + offset, galley.size() + vec2(2.0, 0.0));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     child.visuals_mut().text_cursor.stroke = egui::Stroke::new(1.0, Color32::BLACK);
@@ -686,18 +705,18 @@ fn edit_text(
         .desired_width(rect.width())
         .desired_rows(1)
         .lock_focus(true)
+        // A new `QTextCursor` is at the start.
+        .cursor_at_end(false)
         .layouter(&mut layouter)
         .show(&mut child);
     if edit.response.changed() {
         ctx.request_repaint();
     }
-    if selection.is_some()
-        && let Some(mut state) = egui::text_edit::TextEditState::load(&ctx, id)
-    {
+    *state = edit.state;
+    if selection.is_some() {
         state.cursor.set_char_range(selection);
-        state.store(&ctx, id);
     }
-    let focused = first || action.is_some() || edit.response.has_focus();
+    let focused = focus.is_some() || action.is_some() || edit.response.has_focus();
     (edit.galley.size(), focused)
 }
 
@@ -721,6 +740,8 @@ struct PageItem {
     title: String,
     /// Comment drawn below the item, editable on the page.
     comment: String,
+    /// The caret, selection and history of the title and of the comment.
+    text_states: [egui::text_edit::TextEditState; 2],
     /// The title and comment the texts were placed around; editing them
     /// moves neither.
     placed: [String; 2],
@@ -817,6 +838,7 @@ impl PageItem {
             selected: false,
             title,
             comment,
+            text_states: Default::default(),
             placed,
             comment_pos,
             title_offset: Vec2::ZERO,
@@ -1462,7 +1484,10 @@ impl PrintPreview {
                 let edited = self.editing.take_if(|e| e.item == i && e.which == k);
                 let at = to_screen(place.at);
                 let size = if let Some(mut editing) = edited {
-                    let caret = editing.caret.take().map(to_screen);
+                    let focus = editing.focus.take().map(|focus| match focus {
+                        Focus::At(p) => Focus::At(to_screen(p)),
+                        Focus::Kept => Focus::Kept,
+                    });
                     let action = editing.action.take();
                     let text = if k == 0 {
                         &mut it.title
@@ -1471,8 +1496,9 @@ impl PrintPreview {
                     };
                     let menu = self.text_menu.as_ref();
                     let menu = menu.is_some_and(|m| m.item == i && m.which == k);
-                    let input = (caret, action, menu);
-                    let (size, focused) = edit_text(ui, (&place, at, scale), text, input);
+                    let input = (focus, action, menu);
+                    let state = &mut it.text_states[k];
+                    let (size, focused) = edit_text(ui, (&place, at, scale), (text, state), input);
                     let outline = text_box(at, &place, size / scale, scale);
                     painter.add(selection_outline(outline, ui.ctx().pixels_per_point()));
                     if focused || menu {
@@ -1553,8 +1579,8 @@ impl PrintPreview {
         self.text_menu_ui(ui);
     }
 
-    /// A right press on a page text readies its menu, which opens with the
-    /// click.
+    /// A right press on a page text focuses it and readies its menu, which
+    /// opens with the click.
     fn open_text_menu(&mut self, ui: &egui::Ui, (view, origin): (Rect, Pos2)) {
         let button = egui::PointerButton::Secondary;
         let (pressed, clicked, down, pos) = ui.input(|i| {
@@ -1568,13 +1594,17 @@ impl PrintPreview {
         });
         if pressed && let Some(screen) = pos.filter(|_| ui.rect_contains_pointer(view)) {
             let at = ((screen - origin) / self.view_scale).to_pos2();
-            self.text_menu = Editing::at(&self.hit(at), at).map(|text| TextMenu {
+            let text = Editing::at(&self.hit(at), at);
+            self.text_menu = text.as_ref().map(|text| TextMenu {
                 item: text.item,
                 which: text.which,
-                at,
                 screen,
                 open: false,
             });
+            if let Some(text) = text {
+                let focus = Some(Focus::Kept);
+                self.editing = Some(Editing { focus, ..text });
+            }
         }
         if let Some(menu) = &mut self.text_menu
             && !menu.open
@@ -1592,31 +1622,17 @@ impl PrintPreview {
         let Some(menu) = self.text_menu.as_ref().filter(|m| m.open) else {
             return;
         };
-        let (item, which, at, screen) = (menu.item, menu.which, menu.at, menu.screen);
-        let Some(text) = self.items.get(item).map(|it| it.text(which).to_owned()) else {
+        let (item, which, screen) = (menu.item, menu.which, menu.screen);
+        let Some(it) = self.items.get(item) else {
             self.text_menu = None;
             return;
         };
-        let editing = self
-            .editing
-            .as_ref()
-            .is_some_and(|e| e.item == item && e.which == which);
-        let state = editing
-            .then(|| egui::text_edit::TextEditState::load(ui.ctx(), text_edit_id(ui)))
-            .flatten();
-        let current = state
-            .as_ref()
-            .and_then(|s| s.cursor.char_range())
-            .unwrap_or_default();
+        let state = &it.text_states[which];
+        let current = state.cursor.char_range().unwrap_or_default();
         let selected = !current.is_empty();
-        let history = (current, text);
-        let undoer = state.map(|s| s.undoer());
-        let can = |redo| {
-            let mut undoer = undoer.clone();
-            undoer
-                .as_mut()
-                .is_some_and(|u| history_step(u, history.clone(), redo).is_some())
-        };
+        let history = (current, it.text(which).to_owned());
+        let undoer = state.undoer();
+        let can = |redo| history_step(&mut undoer.clone(), history.clone(), redo).is_some();
         let (undo, redo) = (can(false), can(true));
         let enabled = |action| match action {
             TextAction::Undo => undo,
@@ -1652,14 +1668,17 @@ impl PrintPreview {
         }
         self.text_menu = None;
         if let Some(action) = chosen {
-            let caret = (!editing).then_some(at);
             self.editing = Some(Editing {
                 item,
                 which,
-                caret,
+                focus: Some(Focus::Kept),
                 action: Some(action),
             });
-        } else if editing {
+        } else if self
+            .editing
+            .as_ref()
+            .is_some_and(|e| e.item == item && e.which == which)
+        {
             ui.memory_mut(|m| m.request_focus(text_edit_id(ui)));
         }
         ui.ctx().request_repaint();
@@ -1725,7 +1744,11 @@ impl PrintPreview {
                     }
                 }
                 // A caret still to be placed stays on its letter.
-                if let Some(caret) = self.editing.as_mut().and_then(|e| e.caret.as_mut()) {
+                if let Some(Editing {
+                    focus: Some(Focus::At(caret)),
+                    ..
+                }) = &mut self.editing
+                {
                     *caret += delta;
                 }
             }
@@ -1801,6 +1824,36 @@ mod tests {
             h.output().platform_output.cursor_icon,
             egui::CursorIcon::Default
         );
+    }
+
+    /// A `QGraphicsTextItem` scales with its transform however small it gets.
+    #[test]
+    fn a_text_under_a_pixel_is_laid_out_at_its_size() {
+        let ctx = egui::Context::default();
+        ctx.run_ui(Default::default(), |_| {})
+            .textures_delta
+            .clear();
+        let place = TextPlace {
+            at: Pos2::ZERO,
+            scale: Vec2::splat(1.0),
+            align: 0.0,
+            wrap_to: None,
+        };
+        // Of a 1 px, a half and a quarter pixel font.
+        let [one, half, quarter] =
+            [1.0, 0.5, 0.25].map(|px| place.layout(&ctx, px / TEXT_PX, "Title\nsecond line"));
+        for (factor, (shift, galley)) in [(0.5, &half), (0.25, &quarter)] {
+            let near = |a: f32, b: f32| assert!((a - factor * b).abs() < 1e-3, "{a} of {b}");
+            near(galley.size().x, one.1.size().x);
+            near(galley.size().y, one.1.size().y);
+            near(galley.mesh_bounds.width(), one.1.mesh_bounds.width());
+            near(galley.mesh_bounds.height(), one.1.mesh_bounds.height());
+            let row = &galley.rows[1];
+            let of = &one.1.rows[1];
+            near(row.pos.y, of.pos.y);
+            near(row.glyphs[3].pos.x, of.glyphs[3].pos.x);
+            near(shift.y + row.glyphs[0].pos.y, one.0.y + of.glyphs[0].pos.y);
+        }
     }
 
     #[test]
@@ -2657,6 +2710,92 @@ mod tests {
         h.event(egui::Event::Text("new".into()));
         h.run_steps(2);
         assert_eq!(h.state().items[0].title, "new");
+    }
+
+    /// Each `QGraphicsTextItem` keeps its `QTextCursor` and history: a right
+    /// press focuses the text with them, a new text's caret at 0, and the
+    /// menu, taken or dismissed, leaves it focused.
+    #[test]
+    fn a_right_press_focuses_a_text_with_its_own_caret() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut pv = PrintPreview::new();
+        pv.view_scale = 1.0;
+        pv.open = true;
+        add_plot(
+            &mut pv,
+            vec![0; 300 * 200 * 4],
+            300,
+            200,
+            "Title",
+            "Comment",
+        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(900.0, 1200.0))
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(|ui, pv: &mut PrintPreview| pv.ui(ui), pv);
+        h.run_steps(4);
+        let corner = page_corner(&h);
+        let title = corner + h.state().items[0].title_rect.center().to_vec2();
+        let comment = corner + h.state().items[0].comment_rect.center().to_vec2();
+        let click = |h: &mut egui_kittest::Harness<PrintPreview>, pos: Pos2, button| {
+            h.hover_at(pos);
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                h.run_steps(2);
+            }
+            h.run_steps(4);
+        };
+        let (left, right) = (egui::PointerButton::Primary, egui::PointerButton::Secondary);
+        let escape = |h: &mut egui_kittest::Harness<PrintPreview>| {
+            h.key_press(egui::Key::Escape);
+            h.run_steps(4);
+        };
+        let typed = |h: &mut egui_kittest::Harness<PrintPreview>, text: &str| {
+            h.event(egui::Event::Text(text.into()));
+            h.run_steps(90);
+        };
+        let text = |h: &egui_kittest::Harness<PrintPreview>, which| {
+            h.state().items[0].text(which).to_owned()
+        };
+
+        // A new text, the menu dismissed.
+        click(&mut h, title, right);
+        escape(&mut h);
+        typed(&mut h, "x");
+        assert_eq!(text(&h, 0), "xTitle");
+
+        // Paste lands at a new text's start.
+        click(&mut h, comment, right);
+        h.get_by_label_contains("Paste").click();
+        h.run_steps(6);
+        h.event(egui::Event::Paste("y".into()));
+        h.run_steps(90);
+        assert_eq!(text(&h, 1), "yComment");
+
+        // The title's caret and history waited for it.
+        click(&mut h, title, right);
+        let undo = h.get_by_label_contains("Undo");
+        assert!(!undo.accesskit_node().is_disabled());
+        escape(&mut h);
+        typed(&mut h, "z");
+        assert_eq!(text(&h, 0), "xzTitle");
+
+        // So does a selection.
+        click(&mut h, title, right);
+        h.get_by_label_contains("Select All").click();
+        h.run_steps(6);
+        click(&mut h, comment, left);
+        click(&mut h, title, right);
+        let cut = h.get_by_label_contains("Cut");
+        assert!(!cut.accesskit_node().is_disabled());
+        escape(&mut h);
+        typed(&mut h, "new");
+        assert_eq!(text(&h, 0), "new");
     }
 
     /// silx zooms with `view.scale` (PrintPreview.py `_zoomPlus`), so

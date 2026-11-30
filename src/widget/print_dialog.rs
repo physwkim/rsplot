@@ -618,8 +618,12 @@ impl PrintPreviewToolButton {
     pub fn ui(&mut self, ui: &mut egui::Ui, plot: &crate::widget::high_level::PlotWidget) {
         let mut send = false;
         let mut configure = false;
-        // silx sets no tooltip; the text names the button to accessibility.
-        let face = icons::popup_icon_button(ui, "document-print", false, true, "Print preview");
+        // silx sets no tooltip; the name is for accessibility.
+        let text = icons::ButtonText {
+            name: "Print preview",
+            tooltip: None,
+        };
+        let face = icons::popup_icon_button(ui, "document-print", false, true, text);
         egui::Popup::menu(&face).show(|ui| {
             configure = menu_entry(ui, "shape-rectangle", "Print geometry");
             send = menu_entry(ui, "document-print", "Print preview");
@@ -1038,6 +1042,29 @@ mod tests {
         h.run_steps(8);
         let tip = "Define a print geometry";
         assert!(h.query_by_label_contains(tip).is_none());
+    }
+
+    /// silx sets no tooltip on the button itself
+    /// (PrintPreviewToolButton.py:137).
+    #[test]
+    fn the_button_shows_no_tooltip() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let plot = plot_widget();
+        let mut b = PrintPreviewToolButton::new();
+        let mut h = egui_kittest::Harness::new_ui(|ui| b.ui(ui, &plot));
+        h.get_by_label("Print preview").hover();
+        h.run_steps(8);
+        let named: Vec<_> = h
+            .root()
+            .children_recursive()
+            .filter(|node| {
+                let node = node.accesskit_node();
+                [node.label(), node.value()]
+                    .iter()
+                    .any(|t| t.as_deref() == Some("Print preview"))
+            })
+            .collect();
+        assert_eq!(named.len(), 1, "only the button itself: {named:?}");
     }
 
     #[test]

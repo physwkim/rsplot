@@ -477,6 +477,154 @@ fn an_editable_url_row_is_removed_from_its_menu_or_the_delete_key() {
     assert_eq!(app.borrow().sources(), ["alpha"]);
 }
 
+fn thirty_urls(editable: bool) -> (Rc<RefCell<ImageStack>>, Harness<'static>) {
+    let sources = (0..30).map(|i| format!("u{i}")).collect();
+    let (app, mut harness) = harness_lazy(Arc::new(PerSourceLoader::default()), sources);
+    app.borrow_mut().set_urls_editable(editable);
+    harness.run_steps(2);
+    harness.get_by_label("u5").click();
+    harness.run_steps(2);
+    (app, harness)
+}
+
+fn press(harness: &mut Harness<'static>, modifiers: egui::Modifiers, key: egui::Key) {
+    harness.key_press_modifiers(modifiers, key);
+    harness.run_steps(3);
+}
+
+/// silx `UrlList` is a `QListWidget`: the arrow keys move its current item, and
+/// the current item is the url on display.
+#[test]
+fn the_url_table_moves_its_current_row_with_the_keys() {
+    use egui::{Key, Modifiers};
+    let (app, mut harness) = thirty_urls(false);
+    let mut seen = Vec::new();
+    for key in [
+        Key::ArrowDown,
+        Key::ArrowDown,
+        Key::ArrowUp,
+        Key::ArrowLeft,
+        Key::ArrowRight,
+        Key::End,
+        Key::ArrowDown,
+        Key::Home,
+        Key::ArrowUp,
+    ] {
+        press(&mut harness, Modifiers::NONE, key);
+        seen.push(app.borrow().current());
+    }
+    assert_eq!(seen, [6, 7, 6, 6, 6, 29, 29, 0, 0]);
+
+    // A page is the viewport's rows less one; the row it lands on is shown.
+    press(&mut harness, Modifiers::NONE, Key::PageDown);
+    let page = app.borrow().current();
+    assert!(page > 5, "page of {page} rows");
+    press(&mut harness, Modifiers::NONE, Key::PageDown);
+    let end = (2 * page).min(29);
+    assert_eq!(app.borrow().current(), end);
+    let row = harness.get_by_label(&format!("u{end}")).rect();
+    assert!(row.min.y >= 0.0 && row.max.y <= 400.0, "{row:?}");
+    press(&mut harness, Modifiers::NONE, Key::PageUp);
+    assert_eq!(app.borrow().current(), end - page);
+}
+
+/// silx `setUrlsEditable(True)` sets `ExtendedSelection`; Delete removes every
+/// selected url.
+#[test]
+fn an_editable_url_table_selects_several_rows() {
+    use egui::{Key, Modifiers};
+    let (app, mut harness) = thirty_urls(true);
+    harness.get_by_label("u7").click_modifiers(Modifiers::SHIFT);
+    harness.run_steps(3);
+    assert_eq!(app.borrow().current(), 7);
+    harness
+        .get_by_label("u9")
+        .click_modifiers(Modifiers::COMMAND);
+    harness.run_steps(3);
+    press(&mut harness, Modifiers::SHIFT, Key::ArrowDown);
+    assert_eq!(app.borrow().current(), 10);
+    press(&mut harness, Modifiers::NONE, Key::Delete);
+    let left = app.borrow().sources().to_vec();
+    assert_eq!(left.len(), 25, "{left:?}");
+    for gone in ["u5", "u6", "u7", "u9", "u10"] {
+        assert!(!left.iter().any(|s| s == gone), "{gone} in {left:?}");
+    }
+}
+
+#[test]
+fn a_read_only_url_table_selects_one_row() {
+    use egui::{Key, Modifiers};
+    let (app, mut harness) = thirty_urls(false);
+    harness.get_by_label("u7").click_modifiers(Modifiers::SHIFT);
+    harness.run_steps(3);
+    app.borrow_mut().set_urls_editable(true);
+    press(&mut harness, Modifiers::NONE, Key::Delete);
+    assert_eq!(app.borrow().len(), 29);
+    assert_eq!(app.borrow().sources()[5], "u5");
+}
+
+/// The 34x24 icon-only push button, and the textures painted inside it.
+fn table_toggle(harness: &Harness<'static>) -> (egui::Rect, Vec<egui::TextureId>) {
+    let buttons: Vec<_> = harness
+        .query_all_by_role(egui::accesskit::Role::Button)
+        .map(|node| node.rect())
+        .filter(|rect| rect.size() == egui::vec2(34.0, 24.0))
+        .collect();
+    assert_eq!(buttons.len(), 1, "{buttons:?}");
+    let button = buttons[0];
+    let icons = harness
+        .output()
+        .shapes
+        .iter()
+        .filter(|s| button.contains_rect(s.shape.visual_bounding_rect()))
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Mesh(mesh) => Some(mesh.texture_id),
+            egui::Shape::Rect(rect) => rect.brush.as_ref().map(|b| b.fill_texture_id),
+            _ => None,
+        })
+        .filter(|&id| id != egui::TextureId::default())
+        .collect();
+    (button, icons)
+}
+
+/// silx `_ToggleableUrlSelectionTable`: a button above the list, at its right,
+/// hides the list; the dock keeps its width and centres the button in its height.
+#[test]
+fn the_toggle_button_hides_and_shows_the_url_table() {
+    let (app, mut harness) = thirty_urls(false);
+    let (shown, shown_icon) = table_toggle(&harness);
+    let first = harness.get_by_label("u0").rect();
+    assert!(shown.max.y + 6.0 <= first.min.y, "{shown:?} {first:?}");
+    // 9 px inside the dock, which the harness insets by 8.
+    assert_eq!(shown.max.x, 400.0 - 8.0 - 9.0);
+    assert_eq!(shown_icon.len(), 1);
+
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(shown.center()));
+    harness.drag_at(shown.center());
+    harness.drop_at(shown.center());
+    harness.run_steps(3);
+    assert!(harness.query_by_label("u0").is_none());
+    let (hidden, hidden_icon) = table_toggle(&harness);
+    assert_eq!(hidden.x_range(), shown.x_range());
+    assert!(hidden.min.y > 100.0 && hidden.max.y < 300.0, "{hidden:?}");
+    assert_eq!(hidden_icon.len(), 1);
+    assert_ne!(hidden_icon, shown_icon);
+
+    harness.drag_at(hidden.center());
+    harness.drop_at(hidden.center());
+    harness.run_steps(3);
+    assert!(harness.query_by_label("u0").is_some());
+    assert_eq!(table_toggle(&harness), (shown, shown_icon));
+
+    app.borrow_mut().set_table_visible(false);
+    harness.run_steps(3);
+    assert!(harness.query_by_label("u0").is_none());
+    assert_eq!(table_toggle(&harness).0, hidden);
+}
+
 /// silx `ImageStack` docks the URL table on the right and the slider at the
 /// bottom of the plot (central widget).
 #[test]

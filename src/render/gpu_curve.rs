@@ -100,7 +100,7 @@ impl LineStyle {
     /// phase offset)`, or `None` for a solid (un-dashed) line. `unit_px` is the
     /// line width in framebuffer pixels (silx `width / 72 * dpi`). The boundaries
     /// encode up to two on/off pairs: a fragment at phase `p` is "on" when
-    /// `p < cum[0]` or `cum[1] <= p < cum[2]`; `cum[3]` is the period.
+    /// `p <= cum[0]` or `cum[1] <= p <= cum[2]`; `cum[3]` is the period.
     fn dash_spec(&self, unit_px: f32) -> Option<([f32; 4], f32)> {
         let (offset, p) = self.dash_lengths(unit_px)?;
         let cum = [
@@ -110,6 +110,61 @@ impl LineStyle {
             p[0] + p[1] + p[2] + p[3],
         ];
         Some((cum, offset))
+    }
+}
+
+/// Format of a fill's parity mask: blendable, one channel.
+const FILL_MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+
+/// The parity mask of a fill that can cover a pixel twice, sized to the data
+/// area it was last drawn for.
+struct FillMask {
+    size: [u32; 2],
+    view: wgpu::TextureView,
+    composite: wgpu::BindGroup,
+}
+
+impl FillMask {
+    fn new(
+        device: &wgpu::Device,
+        pipeline: &CurvePipeline,
+        fill_params: &wgpu::Buffer,
+        size: [u32; 2],
+    ) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rsplot fill mask"),
+            size: wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FILL_MASK_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let composite = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("rsplot fill composite bind group"),
+            layout: &pipeline.fill_composite_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: fill_params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+            ],
+        });
+        Self {
+            size,
+            view,
+            composite,
+        }
     }
 }
 
@@ -329,6 +384,9 @@ pub struct CurvePipeline {
     pub(crate) pipeline: wgpu::RenderPipeline,
     pub(crate) marker_pipeline: wgpu::RenderPipeline,
     pub(crate) fill_pipeline: wgpu::RenderPipeline,
+    fill_parity_pipeline: wgpu::RenderPipeline,
+    fill_composite_pipeline: wgpu::RenderPipeline,
+    fill_composite_bind_group_layout: wgpu::BindGroupLayout,
     pub(crate) errorbar_pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     marker_bind_group_layout: wgpu::BindGroupLayout,
@@ -619,6 +677,103 @@ impl CurvePipeline {
             cache: None,
         });
 
+        // A fill that can cover a pixel twice goes through a parity mask
+        // (`fill.wgsl`): the same triangles into the mask, then one triangle
+        // reading it.
+        let invert = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::OneMinusDst,
+            dst_factor: wgpu::BlendFactor::OneMinusSrc,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let fill_parity_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("rsplot fill parity pipeline"),
+            layout: Some(&fill_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &fill_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &fill_shader,
+                entry_point: Some("fs_parity"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: FILL_MASK_FORMAT,
+                    blend: Some(wgpu::BlendState {
+                        color: invert,
+                        alpha: invert,
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let fill_composite_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("rsplot fill composite bgl"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: NonZeroU64::new(
+                                std::mem::size_of::<FillParams>() as u64
+                            ),
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                ],
+            });
+        let fill_composite_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("rsplot fill composite layout"),
+                bind_group_layouts: &[Some(&fill_composite_bind_group_layout)],
+                immediate_size: 0,
+            });
+        let fill_composite_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("rsplot fill composite pipeline"),
+                layout: Some(&fill_composite_layout),
+                vertex: wgpu::VertexState {
+                    module: &fill_shader,
+                    entry_point: Some("vs_composite"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &fill_shader,
+                    entry_point: Some("fs_composite"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target_format,
+                        blend: Some(SHADER_PREMULTIPLIED_BLEND),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+
         // Error-bar pipeline: its own layout (error-bar params at 0, the segment
         // endpoints at 1). Two triangles (6 vertices) per segment, like the line.
         let errorbar_bind_group_layout =
@@ -690,6 +845,9 @@ impl CurvePipeline {
             pipeline,
             marker_pipeline,
             fill_pipeline,
+            fill_parity_pipeline,
+            fill_composite_pipeline,
+            fill_composite_bind_group_layout,
             errorbar_pipeline,
             bind_group_layout,
             marker_bind_group_layout,
@@ -746,6 +904,8 @@ pub struct GpuCurve {
     /// Fill params + bind group (shares the points buffer at binding 1).
     fill_params: wgpu::Buffer,
     fill_bind_group: wgpu::BindGroup,
+    /// Set by [`Self::prepare_fill`] while the fill needs a parity mask.
+    fill_mask: Option<FillMask>,
     /// Error-bar segment endpoints (binding 1 of the error-bar layout), two per
     /// segment; holds the built segments when the curve has error bars, else a
     /// 1-element placeholder.
@@ -1235,6 +1395,7 @@ impl GpuCurve {
             baseline_capacity,
             fill_params,
             fill_bind_group,
+            fill_mask: None,
             errorbar_segs,
             errorbar_count,
             errorbar_capacity,
@@ -1565,6 +1726,48 @@ impl GpuCurve {
         queue.write_buffer(&self.errorbar_params, 0, bytemuck::bytes_of(&errorbar));
     }
 
+    /// Draw the parity mask of a fill that can cover a pixel twice, at the data
+    /// area's `size` in physical pixels. Segments with non-decreasing x cannot,
+    /// so such a curve (and an unfilled one) holds no mask. Must run after
+    /// [`Self::write_uniforms`] and before [`Self::draw_fill`].
+    pub(crate) fn prepare_fill(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        pipeline: &CurvePipeline,
+        size: [u32; 2],
+    ) {
+        if !self.fill || self.monotonic_x || self.count < 2 || size.contains(&0) {
+            self.fill_mask = None;
+            return;
+        }
+        let mask = match self.fill_mask.take() {
+            Some(mask) if mask.size == size => mask,
+            _ => FillMask::new(device, pipeline, &self.fill_params, size),
+        };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("rsplot fill mask pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &mask.view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&pipeline.fill_parity_pipeline);
+        pass.set_bind_group(0, &self.fill_bind_group, &[]);
+        pass.draw(0..6 * (self.count - 1), 0..1);
+        drop(pass);
+        self.fill_mask = Some(mask);
+    }
+
     /// Draw the fill band between the curve and its baseline, if filled. A no-op
     /// when fill is off or there is fewer than one segment. Drawn before the
     /// line so the stroke sits on top of its own fill.
@@ -1574,6 +1777,12 @@ impl GpuCurve {
         pipeline: &CurvePipeline,
     ) {
         if !self.fill || self.count < 2 {
+            return;
+        }
+        if let Some(mask) = &self.fill_mask {
+            render_pass.set_pipeline(&pipeline.fill_composite_pipeline);
+            render_pass.set_bind_group(0, &mask.composite, &[]);
+            render_pass.draw(0..3, 0..1);
             return;
         }
         // 6 vertices (two triangles) per segment; segment count = points - 1.
@@ -1776,6 +1985,108 @@ mod tests {
             .with_gap_color(Color32::BLACK);
         assert_eq!(c.line_style, LineStyle::Dashed);
         assert_eq!(c.gap_color, Some(Color32::BLACK));
+    }
+
+    /// Run `curve.wgsl`'s `dash_on` on the GPU for each phase.
+    fn dash_on_gpu(cum: [f32; 4], phases: &[f32]) -> Vec<bool> {
+        use wgpu::util::DeviceExt as _;
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let source = format!(
+            "{}{}
+            @group(0) @binding(10) var<storage, read> phases: array<f32>;
+            @group(0) @binding(11) var<storage, read_write> on: array<u32>;
+            @compute @workgroup_size(1)
+            fn probe(@builtin(global_invocation_id) id: vec3<u32>) {{
+                let cum = vec4<f32>({:?}, {:?}, {:?}, {:?});
+                on[id.x] = u32(dash_on(phases[id.x], cum));
+            }}",
+            include_str!("shaders/gl_line.wgsl"),
+            include_str!("shaders/curve.wgsl"),
+            cum[0],
+            cum[1],
+            cum[2],
+            cum[3],
+        );
+        let module = rs
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None,
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+        let pipeline = rs
+            .device
+            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: None,
+                layout: None,
+                module: &module,
+                entry_point: Some("probe"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                cache: None,
+            });
+        let input = rs
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: bytemuck::cast_slice(phases),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+        let size = std::mem::size_of_val(phases) as u64;
+        let buffer = |usage| {
+            rs.device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let output = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+        let read = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+        let bind_group = rs.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: input.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: output.as_entire_binding(),
+                },
+            ],
+        });
+        let mut encoder = rs
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.dispatch_workgroups(phases.len() as u32, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&output, 0, &read, 0, size);
+        rs.queue.submit([encoder.finish()]);
+        read.slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let data = read.slice(..).get_mapped_range().unwrap();
+        bytemuck::cast_slice::<u8, u32>(&data)
+            .iter()
+            .map(|&v| v != 0)
+            .collect()
+    }
+
+    /// silx's gap is `(dist > dash.x && dist < dash.y) || dist > dash.z`
+    /// (GLPlotCurve.py:342), so a phase on a dash's end is still drawn.
+    #[test]
+    fn a_dash_includes_both_of_its_boundaries() {
+        assert_eq!(
+            dash_on_gpu([2.0, 3.0, 5.0, 8.0], &[0.0, 2.0, 2.5, 3.0, 4.0, 5.0, 5.5],),
+            [true, true, false, true, true, true, false],
+        );
     }
 
     #[test]

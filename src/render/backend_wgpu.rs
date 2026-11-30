@@ -1606,6 +1606,8 @@ pub(crate) struct DataCallback {
     pub axis_scale_extra: Vec<[Scale; 2]>,
     /// Data-area size in physical pixels, for the pixel-space line expansion.
     pub viewport_px: [f32; 2],
+    /// The data area in points, the rect the callback is painted in.
+    pub area: egui::Rect,
     /// Visible data-x window `(x_min, x_max)`, shared by both axes, used to
     /// re-decimate large curves for the current view (`doc/design.md` §13 D1).
     pub x_window: (f64, f64),
@@ -1636,16 +1638,23 @@ impl DataCallback {
 impl egui_wgpu::CallbackTrait for DataCallback {
     fn prepare(
         &self,
-        _device: &wgpu::Device,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         screen_descriptor: &egui_wgpu::ScreenDescriptor,
-        _egui_encoder: &mut wgpu::CommandEncoder,
+        egui_encoder: &mut wgpu::CommandEncoder,
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         let res: &mut WgpuResources = resources
             .get_mut()
             .expect("WgpuResources not installed — call rsplot::install() at startup");
         let (x_min, x_max) = self.x_window;
+        // The whole pixels egui sets as the viewport when it calls `paint`.
+        let viewport = egui::epaint::ViewportInPixels::from_points(
+            &self.area,
+            screen_descriptor.pixels_per_point,
+            screen_descriptor.size_in_pixels,
+        );
+        let viewport_size = [viewport.width_px as u32, viewport.height_px as u32];
         if let Some(plot_data) = res.plots.get_mut(&self.plot_id) {
             let slots = plot_data.slots(&self.range).to_vec();
             for slot in slots {
@@ -1672,6 +1681,12 @@ impl egui_wgpu::CallbackTrait for DataCallback {
                             ortho,
                             self.viewport_px,
                             screen_descriptor.pixels_per_point,
+                        );
+                        curve.prepare_fill(
+                            device,
+                            egui_encoder,
+                            &res.curve_pipeline,
+                            viewport_size,
                         );
                     }
                 }
