@@ -19886,14 +19886,14 @@ impl ScatterView {
     /// `ScatterMask.updateRectangle` over the scatter points). Uses the
     /// retained point coordinates from the last [`Self::set_data`].
     pub fn mask_rectangle(&mut self, anchor: (f64, f64), size: (f64, f64), mask: bool) {
-        let (px, py) = self.mask_point_coords();
+        let points = Self::mask_points(&self.points, &self.colormap);
         let level = self.mask.level;
         self.mask.update_rectangle(
             level,
-            (anchor.1 as f32, anchor.0 as f32),
-            (size.1 as f32, size.0 as f32),
-            &px,
-            &py,
+            (anchor.1, anchor.0),
+            (size.1, size.0),
+            points.x,
+            points.y,
             mask,
         );
         self.mask.commit();
@@ -19904,35 +19904,32 @@ impl ScatterView {
     /// to the undo history (silx `ScatterMask.updatePolygon`). Uses the retained
     /// point coordinates from the last [`Self::set_data`].
     pub fn mask_polygon(&mut self, vertices: &[(f64, f64)], mask: bool) {
-        let (px, py) = self.mask_point_coords();
+        let points = Self::mask_points(&self.points, &self.colormap);
         // scatter_mask vertices are (y, x) corners (silx Polygon order).
-        let verts: Vec<(f32, f32)> = vertices
-            .iter()
-            .map(|&(x, y)| (y as f32, x as f32))
-            .collect();
+        let verts: Vec<(f64, f64)> = vertices.iter().map(|&(x, y)| (y, x)).collect();
         let level = self.mask.level;
-        self.mask.update_polygon(level, &verts, &px, &py, mask);
+        self.mask
+            .update_polygon(level, &verts, points.x, points.y, mask);
         self.mask.commit();
     }
 
-    /// The retained scatter point coordinate arrays as `f32` `(x, y)` for the
-    /// geometric mask operations, or empty vectors before any data is uploaded.
-    fn mask_point_coords(&self) -> (Vec<f32>, Vec<f32>) {
-        match &self.points {
-            Some((x, y, _)) => (
-                x.iter().map(|&v| v as f32).collect(),
-                y.iter().map(|&v| v as f32).collect(),
-            ),
-            None => (Vec::new(), Vec::new()),
-        }
-    }
-
-    /// The retained scatter values as `f32` for the threshold mask operations,
-    /// or an empty vector before any data is uploaded.
-    fn mask_values(&self) -> Vec<f32> {
-        match &self.points {
-            Some((_, _, v)) => v.iter().map(|&val| val as f32).collect(),
-            None => Vec::new(),
+    /// The mask widget's view of the retained scatter arrays, empty before any
+    /// data is uploaded (silx masks the item's own arrays,
+    /// ScatterMaskToolsWidget.py:64-75). Takes the fields so the mask stays
+    /// mutably borrowable beside it.
+    fn mask_points<'a>(
+        points: &'a Option<ScatterPoints>,
+        colormap: &Option<Colormap>,
+    ) -> crate::widget::scatter_mask::ScatterPoints<'a> {
+        let (x, y, values): (&[f64], &[f64], &[f64]) = match points {
+            Some((x, y, values)) => (x, y, values),
+            None => (&[], &[], &[]),
+        };
+        crate::widget::scatter_mask::ScatterPoints {
+            x,
+            y,
+            values,
+            colormap_range: colormap.as_ref().map(|c| (c.vmin, c.vmax)),
         }
     }
 
@@ -19942,15 +19939,7 @@ impl ScatterView {
         if !self.mask_open {
             return;
         }
-        let (x, y) = self.mask_point_coords();
-        let values = self.mask_values();
-        let colormap_range = self.colormap.as_ref().map(|c| (c.vmin, c.vmax));
-        let points = crate::widget::scatter_mask::ScatterPoints {
-            x: &x,
-            y: &y,
-            values: &values,
-            colormap_range,
-        };
+        let points = Self::mask_points(&self.points, &self.colormap);
         let id = egui::Id::new(self.inner.plot().id).with("scatter_mask_dock");
         let response = crate::widget::dock::dock_widget(
             ui,
@@ -19972,15 +19961,7 @@ impl ScatterView {
     /// `ScatterMaskToolsWidget._plotDrawEvent`): call after [`Self::show`]
     /// with its response, which also docks the panel.
     pub fn show_mask_panel(&mut self, ui: &mut egui::Ui, response: &PlotResponse) {
-        let (x, y) = self.mask_point_coords();
-        let values = self.mask_values();
-        let colormap_range = self.colormap.as_ref().map(|c| (c.vmin, c.vmax));
-        let points = crate::widget::scatter_mask::ScatterPoints {
-            x: &x,
-            y: &y,
-            values: &values,
-            colormap_range,
-        };
+        let points = Self::mask_points(&self.points, &self.colormap);
         if self.mask_open {
             self.mask.handle_draw(ui, response, &points);
         }
@@ -24475,8 +24456,8 @@ mod tests {
         // Item 3: a rectangle selection on the scatter mask flags exactly the
         // points inside the rectangle (silx ScatterMask.updateRectangle).
         // Five points along X; select the box x in [0.5, 2.5], y in [-0.5, 0.5].
-        let px: Vec<f32> = vec![0.0, 1.0, 2.0, 3.0, 4.0];
-        let py: Vec<f32> = vec![0.0, 0.0, 0.0, 0.0, 0.0];
+        let px: Vec<f64> = vec![0.0, 1.0, 2.0, 3.0, 4.0];
+        let py: Vec<f64> = vec![0.0, 0.0, 0.0, 0.0, 0.0];
         let mut mask = crate::widget::scatter_mask::ScatterMaskWidget::new(px.len());
         // update_rectangle takes anchor=(y,x) bottom-left, size=(height,width).
         // Box: x in [0.5, 2.5], y in [-0.5, 0.5].
