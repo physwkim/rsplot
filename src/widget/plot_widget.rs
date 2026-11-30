@@ -2089,6 +2089,9 @@ fn apply_interaction(
     };
     if let PlotInteractionMode::RoiCreate(kind) = mode {
         let draw_id = id.with("roi-draw");
+        if plot.take_roi_draw_restart() {
+            ui.data_mut(|d| d.remove::<interaction::DrawState>(draw_id));
+        }
         let mut draw = ui
             .data_mut(|d| d.get_temp::<interaction::DrawState>(draw_id))
             .unwrap_or_else(|| interaction::DrawState::new(interaction::roi_draw_mode(kind)));
@@ -3237,6 +3240,32 @@ mod tests {
             }
         }
         shapes.iter().find_map(|c| find(&c.shape, label))
+    }
+
+    /// silx `removeRoi` of the ROI being drawn restarts the draw (`_restart`).
+    #[test]
+    fn removing_the_roi_being_drawn_restarts_the_draw() {
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let kind = RoiDrawKind::Polygon;
+        let _ = roi_frame(&ctx, &mut plot, kind, Vec::new());
+        for pos in [egui::pos2(100.0, 100.0), egui::pos2(250.0, 100.0)] {
+            for events in click_events(pos) {
+                let _ = roi_frame(&ctx, &mut plot, kind, events);
+            }
+        }
+        plot.remove_roi(plot.drawn_roi().expect("a polygon in progress"));
+        for events in click_events(egui::pos2(250.0, 200.0)) {
+            let _ = roi_frame(&ctx, &mut plot, kind, events);
+        }
+        let moved = egui::Event::PointerMoved(egui::pos2(150.0, 200.0));
+        let _ = roi_frame(&ctx, &mut plot, kind, vec![moved]);
+        let index = plot.drawn_roi().expect("a new polygon");
+        let crate::core::roi::Roi::Polygon { vertices } = &plot.rois[index].roi else {
+            panic!("{:?}", plot.rois[index].roi);
+        };
+        assert_eq!(vertices.len(), 2, "{vertices:?}");
     }
 
     /// silx adds `ClosePolygonInteractionAction` to the default menu in any
