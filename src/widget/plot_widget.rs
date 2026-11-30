@@ -51,8 +51,8 @@ struct RoiDrag {
     last_data: (f64, f64),
 }
 
-/// The one drag in progress on a plot, stashed in egui temp memory from the
-/// frame it starts to the release of `button`.
+/// A drag in progress on a plot, one per button, stashed in egui temp memory
+/// from the frame it starts to the release of `button`.
 #[derive(Clone, Copy)]
 struct PointerDrag {
     button: interaction::MouseButton,
@@ -76,7 +76,10 @@ enum DragOwner {
     BoxZoom {
         start: Pos2,
     },
-    Pan,
+    /// The view follows the pointer from `last`, its previous pixel position.
+    Pan {
+        last: Pos2,
+    },
 }
 
 /// One drag step of a draggable item (silx `item.drag(from_, to)`): the item
@@ -658,6 +661,8 @@ impl<'a> PlotView<'a> {
             }
         }
         cancel_on_mode_change(&response, interaction_mode);
+        let middle_pans = !mode_clicks(interaction_mode) || self.select_draw;
+        ui.data_mut(|d| d.insert_temp(middle_pans_id(response.id), middle_pans));
         plot.pixels_per_point = ui.ctx().pixels_per_point();
         if let Some(shape) = self.graph_cursor
             && response.hovered()
@@ -1285,12 +1290,12 @@ pub(crate) fn paint_draw_preview(
 #[derive(Clone, Debug, Default)]
 pub(crate) struct GestureFrame {
     events: Vec<interaction::GestureEvent>,
-    /// Pointer movement since the previous drag step (the first step of a drag
-    /// counts from the press position, as silx `Pan.beginDrag`).
-    drag_delta: egui::Vec2,
     /// The button of a drag still in progress after this frame's events (egui's
     /// `dragged_by`: false on the frame the drag ends).
     dragging: Option<interaction::MouseButton>,
+    /// The middle button is panning beside that drag (silx
+    /// `_FocusManagerWithMiddlePan`).
+    middle_panning: bool,
     /// The buttons still down that were pressed in the data area, oldest first
     /// (silx `_pressedButtons`).
     pressed: Vec<interaction::MouseButton>,
@@ -1316,7 +1321,7 @@ enum PointerStep {
 #[derive(Clone, Default)]
 struct GestureMemory {
     machine: interaction::ClickOrDrag,
-    last_drag_pos: Option<Pos2>,
+    middle_panning: bool,
     pressed: Vec<interaction::MouseButton>,
     pointer: Option<Pos2>,
     /// `(cumulative_pass_nr, frame)` of the last advance, so the machine steps
@@ -1336,9 +1341,9 @@ impl GestureFrame {
         })
     }
 
-    /// The button and press position of a drag that began this frame.
-    fn drag_started(&self) -> Option<(interaction::MouseButton, Pos2)> {
-        self.find(|e| match *e {
+    /// The button and press position of each drag that began this frame.
+    fn drags_started(&self) -> impl Iterator<Item = (interaction::MouseButton, Pos2)> {
+        self.events.iter().filter_map(|e| match *e {
             interaction::GestureEvent::BeginDrag { button, init } => Some((button, init)),
             _ => None,
         })
@@ -1354,7 +1359,7 @@ impl GestureFrame {
 
     /// A drag with `b` is in progress (including the frame it starts).
     pub(crate) fn dragged_by(&self, b: interaction::MouseButton) -> bool {
-        self.dragging == Some(b)
+        self.dragging == Some(b) || (self.middle_panning && b == interaction::MouseButton::Middle)
     }
 
     pub(crate) fn drag_stopped_by(&self, b: interaction::MouseButton) -> bool {
@@ -1374,7 +1379,7 @@ fn cancel_on_mode_change(response: &egui::Response, mode: PlotInteractionMode) {
         let previous = d.get_temp::<PlotInteractionMode>(mode_key);
         d.insert_temp(mode_key, mode);
         if previous.is_some_and(|p| p != mode) {
-            d.remove::<PointerDrag>(id.with("drag"));
+            d.remove::<Vec<PointerDrag>>(id.with("drag"));
             d.remove::<interaction::DrawState>(id.with("roi-draw"));
             d.remove::<GestureMemory>(id.with("gesture"));
             d.remove::<interaction::LastClick>(id.with("last-left-click"));
@@ -1388,8 +1393,11 @@ fn cancel_on_mode_change(response: &egui::Response, mode: PlotInteractionMode) {
 /// layer under it, and every later position is projected onto `area` (silx
 /// `onMousePress` / `onMouseMove` / `onMouseRelease`, PlotWidget.py:3701-3757),
 /// so no consumer sees a gesture point outside it.
+///
+/// Where [`middle_pans_id`] is set the middle button never reaches `ClickOrDrag`:
+/// it drags from its press to its release.
 pub(crate) fn pointer_gesture(response: &egui::Response, area: Rect) -> GestureFrame {
-    use interaction::MouseButton;
+    use interaction::{GestureEvent, MouseButton};
     let ctx = &response.ctx;
     let key = response.id.with("gesture");
     let pass = ctx.cumulative_pass_nr();
@@ -1402,6 +1410,9 @@ pub(crate) fn pointer_gesture(response: &egui::Response, area: Rect) -> GestureF
         return frame.clone();
     }
     let events = ctx.input(|i| i.events.clone());
+    let middle_pans = ctx
+        .data(|d| d.get_temp::<bool>(middle_pans_id(response.id)))
+        .unwrap_or(false);
     let on_plot = |pos: Pos2| area.contains(pos) && ctx.layer_id_at(pos) == Some(response.layer_id);
     // silx `_isPositionInPlotArea` (PlotWidget.py:3689-3699).
     let in_area = |pos: Pos2| pos.clamp(area.min, area.max);
@@ -1420,7 +1431,12 @@ pub(crate) fn pointer_gesture(response: &egui::Response, area: Rect) -> GestureF
                 };
                 mem.pressed.push(button);
                 mem.pointer = Some(pos);
-                mem.machine.press(pos, button);
+                if middle_pans && button == MouseButton::Middle {
+                    mem.middle_panning = true;
+                    out.push(GestureEvent::BeginDrag { button, init: pos });
+                } else {
+                    mem.machine.press(pos, button);
+                }
                 frame.steps.push(PointerStep::Press(button, pos));
             }
             egui::Event::PointerButton {
@@ -1437,7 +1453,18 @@ pub(crate) fn pointer_gesture(response: &egui::Response, area: Rect) -> GestureF
                 }
                 mem.pressed.retain(|&b| b != button);
                 mem.pointer = Some(in_area(pos));
-                mem.machine.release(in_area(pos), button, &mut out);
+                if mem.middle_panning && button == MouseButton::Middle {
+                    mem.middle_panning = false;
+                    // Its init is never read: the pan follows the pointer.
+                    let end = in_area(pos);
+                    out.push(GestureEvent::EndDrag {
+                        button,
+                        init: end,
+                        end,
+                    });
+                } else {
+                    mem.machine.release(in_area(pos), button, &mut out);
+                }
             }
             egui::Event::PointerMoved(pos) => {
                 if on_plot(pos) {
@@ -1451,33 +1478,23 @@ pub(crate) fn pointer_gesture(response: &egui::Response, area: Rect) -> GestureF
             }
             _ => {}
         }
-        for step in out.drain(..) {
-            match step {
-                interaction::GestureEvent::BeginDrag { init, .. } => {
-                    mem.last_drag_pos = Some(init);
-                }
-                interaction::GestureEvent::Drag { pos, .. } => {
-                    if let Some(last) = mem.last_drag_pos {
-                        frame.drag_delta += pos - last;
-                    }
-                    mem.last_drag_pos = Some(pos);
-                }
-                interaction::GestureEvent::EndDrag { .. } => {
-                    mem.last_drag_pos = None;
-                }
-                interaction::GestureEvent::Click { .. } => {}
-            }
-            frame.events.push(step);
-        }
+        frame.events.append(&mut out);
     }
     if mem.machine.is_dragging() {
         frame.dragging = mem.machine.active_button();
     }
+    frame.middle_panning = mem.middle_panning;
     frame.pressed = mem.pressed.clone();
     frame.pointer = mem.pointer;
     mem.cached = Some((pass, frame.clone()));
     ctx.data_mut(|d| d.insert_temp(key, mem));
     frame
+}
+
+/// Where the view says that the middle button pans beside the plot's draw (silx
+/// `DrawMode` / `DrawSelectMode`).
+fn middle_pans_id(plot: egui::Id) -> egui::Id {
+    plot.with("middle-pans")
 }
 
 /// Where the context menu's "Close the polygon" entry leaves its request for
@@ -1683,7 +1700,7 @@ fn drag_owner(
     press: Pos2,
 ) -> Option<DragOwner> {
     if button != interaction::MouseButton::Left {
-        return Some(DragOwner::Pan);
+        return Some(DragOwner::Pan { last: press });
     }
     if mode_allows_marker_drag(mode)
         && let Some(index) = interaction::marker_at(&plot.markers, view, press)
@@ -1712,7 +1729,7 @@ fn drag_owner(
     }
     match mode {
         PlotInteractionMode::Zoom => Some(DragOwner::BoxZoom { start: press }),
-        PlotInteractionMode::Pan => Some(DragOwner::Pan),
+        PlotInteractionMode::Pan => Some(DragOwner::Pan { last: press }),
         _ => None,
     }
 }
@@ -1780,22 +1797,27 @@ fn apply_interaction(
     // Every drag has one owner, chosen when it starts and kept to its release.
     let id = response.id;
     let drag_id = id.with("drag");
-    let mut drag = ui.data_mut(|d| d.get_temp::<PointerDrag>(drag_id));
+    let mut drags = ui
+        .data_mut(|d| d.get_temp::<Vec<PointerDrag>>(drag_id))
+        .unwrap_or_default();
     let mut marker_drag_started = None;
     let mut roi_editing_started = None;
-    if let Some((button, press)) = gesture.drag_started() {
-        drag = drag_owner(plot, view, mode, draggable_item, button, press)
-            .map(|owner| PointerDrag { button, owner });
-        match drag.map(|d| d.owner) {
-            Some(DragOwner::Marker(handle)) => marker_drag_started = Some(handle),
-            Some(DragOwner::Roi(rd)) => roi_editing_started = Some(rd.roi),
+    for (button, press) in gesture.drags_started() {
+        drags.retain(|d| d.button != button);
+        let Some(owner) = drag_owner(plot, view, mode, draggable_item, button, press) else {
+            continue;
+        };
+        match owner {
+            DragOwner::Marker(handle) => marker_drag_started = Some(handle),
+            DragOwner::Roi(rd) => roi_editing_started = Some(rd.roi),
             _ => {}
         }
+        drags.push(PointerDrag { button, owner });
     }
-    let dragged_marker = match drag.map(|d| d.owner) {
-        Some(DragOwner::Marker(handle)) => Some(handle),
+    let dragged_marker = drags.iter().find_map(|d| match d.owner {
+        DragOwner::Marker(handle) => Some(handle),
         _ => None,
-    };
+    });
     let marker_dragging = dragged_marker.is_some();
 
     // Zoom: wheel over the data area scales about the data point under the cursor.
@@ -1860,11 +1882,11 @@ fn apply_interaction(
     let mut roi_editing_finished = None;
     let mut selection = None;
     let mut zoomed_area = None;
-    if let Some(PointerDrag { button, mut owner }) = drag {
+    drags.retain_mut(|PointerDrag { button, owner }| {
         // Where this frame's drag step ends; `None` on the release frame.
-        let step = gesture.pointer.filter(|_| gesture.dragged_by(button));
-        let ended = gesture.drag_stopped_by(button);
-        match &mut owner {
+        let step = gesture.pointer.filter(|_| gesture.dragged_by(*button));
+        let ended = gesture.drag_stopped_by(*button);
+        match owner {
             DragOwner::Marker(handle) => {
                 // Re-resolve the mirror index from the stable handle each frame,
                 // so a mid-drag rebuild of `plot.markers` can never move the
@@ -2008,24 +2030,21 @@ fn apply_interaction(
                     }
                 }
             }
-            DragOwner::Pan => {
-                if step.is_some() && gesture.drag_delta != egui::Vec2::ZERO {
+            DragOwner::Pan { last } => {
+                if let Some(cur) = step
+                    && cur != *last
+                {
                     // Pan the whole view: silx `Pan.drag` shifts x, left-y, AND
                     // y2 in the same gesture (`PlotInteraction.py:260-335`).
-                    let (next, next_y2) =
-                        interaction::pan_view((base, plot.y2), view, gesture.drag_delta);
+                    let (next, next_y2) = interaction::pan_view((base, plot.y2), view, cur - *last);
                     limits_set |= commit(plot, next, next_y2);
+                    *last = cur;
                 }
             }
         }
-        drag = (!ended).then_some(PointerDrag { button, owner });
-    }
-    ui.data_mut(|d| match drag {
-        Some(drag) => {
-            d.insert_temp(drag_id, drag);
-        }
-        None => d.remove::<PointerDrag>(drag_id),
+        !ended
     });
+    ui.data_mut(|d| d.insert_temp(drag_id, drags));
 
     // On-plot ROI creation (silx RegionOfInterestManager arming a draw shape):
     // when in RoiCreate mode, run a DrawState (kept in egui temp memory across
@@ -4706,6 +4725,72 @@ mod tests {
             let raw = release_button_at(screen, a, button);
             let (resp, _) = run_mode_frame(&ctx, &mut plot, mode, raw);
             assert_eq!(resp.pointer_event, None, "{button:?} click");
+        }
+    }
+
+    #[test]
+    fn draw_modes_pan_with_the_middle_button_from_its_press() {
+        // silx `_FocusManagerWithMiddlePan`: the middle button pans without a
+        // drag threshold, whether or not the left button is drawing.
+        use interaction::DrawMode;
+        let screen = egui::vec2(200.0, 200.0);
+        let middle = egui::PointerButton::Middle;
+        for (select_draw, mode, left_first) in [
+            (false, DrawMode::Line, false),
+            (false, DrawMode::Line, true),
+            (false, DrawMode::FreeHand, true),
+            (true, DrawMode::Line, true),
+        ] {
+            let case = (select_draw, mode, left_first);
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            let mut draw = interaction::DrawState::new(mode);
+            let frame = |plot: &mut Plot, draw: &mut interaction::DrawState, raw| {
+                let mut out = None;
+                let _ = ctx.run_headless(raw, |ui| {
+                    let view = if select_draw {
+                        PlotView::new().with_select_draw()
+                    } else {
+                        PlotView::new()
+                    };
+                    let style = interaction::SelectionStyle::default();
+                    out = Some(view.show_with_draw(ui, plot, draw, style));
+                });
+                out.unwrap().plot
+            };
+            let area = frame(&mut plot, &mut draw, screen_input(screen))
+                .transform
+                .area;
+            let c = area.center();
+            let far = c + egui::vec2(20.0, 10.0);
+            if left_first {
+                let _ = frame(&mut plot, &mut draw, press_at(screen, c));
+                let _ = frame(&mut plot, &mut draw, move_to(screen, far));
+            }
+            let before = plot.limits;
+            let _ = frame(&mut plot, &mut draw, press_button_at(screen, far, middle));
+            let moved = far + egui::vec2(2.0, 0.0);
+            let d = frame(&mut plot, &mut draw, move_to(screen, moved));
+            assert!(plot.limits.0 < before.0, "{case:?}: {:?}", plot.limits);
+            assert_eq!(draw.is_active(), left_first, "{case:?}");
+            assert_eq!(!d.draw_events.is_empty(), left_first, "{case:?}");
+            let raw = release_button_at(screen, moved, middle);
+            let _ = frame(&mut plot, &mut draw, raw);
+            let panned = plot.limits;
+            if !left_first {
+                let _ = frame(&mut plot, &mut draw, press_at(screen, c));
+            }
+            let _ = frame(&mut plot, &mut draw, move_to(screen, c));
+            assert_eq!(plot.limits, panned, "{case:?}: the pan ended");
+            let d = frame(&mut plot, &mut draw, release_at(screen, c));
+            assert!(
+                d.draw_events
+                    .iter()
+                    .any(|e| matches!(e, interaction::DrawEvent::Finished { .. })),
+                "{case:?}: {:?}",
+                d.draw_events
+            );
         }
     }
 
