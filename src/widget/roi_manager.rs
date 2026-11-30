@@ -624,10 +624,9 @@ fn roi_label_cell(
 }
 
 /// A Fusion check indicator as the ROI table shows it at `indicator`
-/// (`PE_IndicatorItemViewItemCheck`: an
-/// [`icons::fusion_check_indicator`](crate::widget::icons::fusion_check_indicator)
-/// that a view never sinks, its focus cleared at qcommonstyle.cpp:2279), which
-/// only a click on the box toggles.
+/// (`PE_IndicatorItemViewItemCheck`: a [`form::fusion_check_indicator`] that
+/// a view never sinks, its focus cleared at qcommonstyle.cpp:2279), which only
+/// a click on the box toggles.
 fn table_checkbox(ui: &mut egui::Ui, value: &mut bool, indicator: egui::Rect) -> egui::Response {
     let mut response = ui.allocate_rect(indicator, egui::Sense::click());
     if response.clicked() {
@@ -637,7 +636,7 @@ fn table_checkbox(ui: &mut egui::Ui, value: &mut bool, indicator: egui::Rect) ->
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *value, "")
     });
-    crate::widget::icons::fusion_check_indicator(ui, indicator, *value, false, false);
+    form::fusion_check_indicator(ui, indicator, *value, false, false);
     response
 }
 

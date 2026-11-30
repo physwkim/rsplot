@@ -1369,20 +1369,244 @@ fn profile_mode_text(mode: ProfileMode) -> Option<&'static str> {
     })
 }
 
-/// Width of the extension button at the end of an overflowing toolbar row.
-const TOOLBAR_EXTENSION_WIDTH: f32 = 24.0;
+/// Fusion's `QToolBar` metrics in pixels. silx runs at 101.6 dpi, where
+/// `QStyleHelper::dpiScaled` truncates each of them back to its 96 dpi value.
+/// `PM_ToolBarHandleExtent`: qfusionstyle.cpp:2589.
+const TOOLBAR_HANDLE: f32 = 9.0;
+/// `PM_ToolBarItemSpacing`: qfusionstyle.cpp:2592.
+const TOOLBAR_SPACING: f32 = 1.0;
+/// `QToolBarLayout` margin, `PM_ToolBarItemMargin + PM_ToolBarFrameWidth`
+/// = 2 + 2 (qfusionstyle.cpp:2595-2596, qtoolbarlayout.cpp:87-89).
+const TOOLBAR_MARGIN: f32 = 4.0;
+/// `PM_ToolBarExtensionExtent`: Fusion does not set it, so QCommonStyle's 12
+/// applies (qcommonstyle.cpp:4645).
+const TOOLBAR_EXTENSION: f32 = 12.0;
 
-/// What the previous frame learned about a toolbar row (see [`toolbar_row`]).
-#[derive(Clone, Copy, PartialEq)]
-struct ToolbarOverflow {
-    /// Width of the items that stay in the row, from its left edge.
-    cut: f32,
-    /// Where the menu's items start: `cut`, moved past the handles that
-    /// follow the last visible item (QToolBar's extension menu does not open
-    /// on a separator).
-    menu_from: f32,
-    /// Width of every item laid out in one line.
-    total: f32,
+/// One `QToolBar` of a toolbar row: the widths of its items, which sit
+/// `TOOLBAR_SPACING` apart between a handle and the margins.
+#[derive(Clone, Debug, PartialEq)]
+struct ToolbarModel {
+    /// Handle plus left margin; 0 for the items before a row's first handle.
+    lead: f32,
+    /// Right margin; 0 without a handle.
+    trail: f32,
+    items: Vec<f32>,
+}
+
+impl ToolbarModel {
+    fn items_width(&self, count: usize) -> f32 {
+        self.items.iter().take(count).sum::<f32>()
+            + TOOLBAR_SPACING * count.saturating_sub(1) as f32
+    }
+
+    /// `QToolBarLayout::sizeHint`: every item in one line (qtoolbarlayout.cpp
+    /// :269-299, `updateGeomArray`).
+    fn hint(&self) -> f32 {
+        self.lead + self.items_width(self.items.len()) + self.trail
+    }
+
+    /// `QToolBarLayout::minimumSize`: the first item, plus spacing and the
+    /// extension button when there is more than one item (:259-261, :300-301).
+    fn minimum(&self) -> f32 {
+        let more = if self.items.len() > 1 {
+            TOOLBAR_SPACING + TOOLBAR_EXTENSION
+        } else {
+            0.0
+        };
+        self.lead + self.items.first().copied().unwrap_or(0.0) + self.trail + more
+    }
+
+    /// `QToolBarLayout::layoutActions` for a toolbar `size` wide
+    /// (qtoolbarlayout.cpp:394-480): how many items stay, and whether the
+    /// extension button shows. An item that would pass `space` ends the row,
+    /// and the one before it goes too when the button would not fit after it.
+    fn layout(&self, size: f32) -> (usize, bool) {
+        let space = size - self.lead - self.trail;
+        if space <= 0.0 {
+            return (self.items.len(), false);
+        }
+        let (mut taken, mut prev, mut count) = (0.0, None, 0);
+        let mut i = 0;
+        while i < self.items.len() {
+            let new = taken + if count == 0 { 0.0 } else { TOOLBAR_SPACING } + self.items[i];
+            if let Some(p) = prev.filter(|_| new > space + 0.01) {
+                if count > 1 && taken + TOOLBAR_SPACING + TOOLBAR_EXTENSION > space + 0.01 {
+                    i = p;
+                }
+                return (i, true);
+            }
+            taken = new;
+            prev = Some(i);
+            count += 1;
+            i += 1;
+        }
+        (i, false)
+    }
+}
+
+/// `QToolBarAreaLayoutLine::fitLayout` (qtoolbararealayout.cpp:111-150): the
+/// toolbars of one line share `space`. Each gets its hint, but never less
+/// than its minimum, while the extra room above the minimums lasts, in order;
+/// the last one is stretched to the line's end.
+fn fit_toolbar_line(bars: &[ToolbarModel], space: f32) -> Vec<f32> {
+    let mut extra = (space - bars.iter().map(ToolbarModel::minimum).sum::<f32>()).max(0.0);
+    let mut sizes: Vec<f32> = bars
+        .iter()
+        .map(|bar| {
+            let min = bar.minimum();
+            let more = (bar.hint() - min).min(extra);
+            extra -= more;
+            min + more
+        })
+        .collect();
+    let before_last: f32 = sizes.iter().rev().skip(1).sum();
+    if let Some(last) = sizes.last_mut() {
+        *last = (space - before_last).max(0.0);
+    }
+    sizes
+}
+
+/// A toolbar of a row as one run of it laid out (see [`toolbar_row`]), in x
+/// from that run's left edge.
+#[derive(Clone, Debug, PartialEq)]
+struct MeasuredToolbar {
+    /// Where the toolbar's left edge is.
+    start: f32,
+    has_handle: bool,
+    /// The `(x, width)` of each item.
+    items: Vec<(f32, f32)>,
+    /// The width the run that drew it was given.
+    run_width: f32,
+}
+
+impl MeasuredToolbar {
+    fn model(&self) -> ToolbarModel {
+        let handle = self.has_handle;
+        ToolbarModel {
+            lead: if handle {
+                TOOLBAR_HANDLE + TOOLBAR_MARGIN
+            } else {
+                0.0
+            },
+            trail: if handle { TOOLBAR_MARGIN } else { 0.0 },
+            items: self.items.iter().map(|&(_, w)| w).collect(),
+        }
+    }
+}
+
+/// Split one run of a row into its toolbars. A handle (`toolbar_grip`) opens
+/// each toolbar: the leading one is 12 wide, a separator 15, and the first
+/// item sits one spacing after it, `TOOLBAR_HANDLE + TOOLBAR_MARGIN` from the
+/// toolbar's edge. Items before the first handle form a toolbar without one.
+fn measure_toolbars(
+    widgets: &[egui::Rect],
+    grips: &[egui::Rect],
+    left: f32,
+    run_width: f32,
+) -> Vec<MeasuredToolbar> {
+    // One Qt item per run of touching widgets: a tool button and its menu
+    // arrow are one `QToolButton`. An empty one (a spacer) is an item itself.
+    let mut sorted = widgets.to_vec();
+    // A spacer shares its x with the item after it and comes first.
+    sorted.sort_by(|a, b| {
+        a.min
+            .x
+            .total_cmp(&b.min.x)
+            .then(a.width().total_cmp(&b.width()))
+    });
+    let mut widgets: Vec<egui::Rect> = Vec::new();
+    let mut last_full: Option<usize> = None;
+    for w in sorted {
+        match last_full {
+            Some(i) if w.width() > 0.0 && w.min.x < widgets[i].max.x + 0.5 => {
+                widgets[i] = widgets[i].union(w);
+            }
+            _ => {
+                if w.width() > 0.0 {
+                    last_full = Some(widgets.len());
+                }
+                widgets.push(w);
+            }
+        }
+    }
+    let mut grips = grips.to_vec();
+    grips.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+    let items_in = |from: f32, to: f32| -> Vec<(f32, f32)> {
+        widgets
+            .iter()
+            .filter(|w| w.min.x >= from - 0.5 && w.min.x < to - 0.5)
+            .map(|w| (w.min.x - left, w.width()))
+            .collect()
+    };
+    let mut bars = Vec::new();
+    let first_grip = grips.first().map_or(f32::INFINITY, |g| g.min.x);
+    if first_grip > left + 0.5 {
+        bars.push(MeasuredToolbar {
+            start: 0.0,
+            has_handle: false,
+            items: items_in(left, first_grip),
+            run_width,
+        });
+    }
+    for (i, grip) in grips.iter().enumerate() {
+        let next = grips.get(i + 1).map_or(f32::INFINITY, |g| g.min.x);
+        bars.push(MeasuredToolbar {
+            start: grip.max.x - (TOOLBAR_HANDLE + TOOLBAR_MARGIN - 1.0) - left,
+            has_handle: true,
+            items: items_in(grip.max.x, next),
+            run_width,
+        });
+    }
+    bars
+}
+
+/// What one toolbar of a row shows this frame, from the previous frame's
+/// measurement (see [`toolbar_row`]), in x from the row's left edge.
+struct ToolbarSlot {
+    /// Added to the x of everything the row draws to bring this toolbar's
+    /// left edge to where `fit_toolbar_line` puts it.
+    shift: f32,
+    /// Where the toolbar's visible items span.
+    clip: (f32, f32),
+    /// The toolbar's own width.
+    size: f32,
+    /// Items that stay; the rest are in the extension menu when `extension`.
+    kept: usize,
+    extension: bool,
+}
+
+/// The slots of `bars` sharing `width`; `None` when every toolbar gets its
+/// hint, which is the row drawn as one run.
+fn plan_toolbar_row(bars: &[MeasuredToolbar], width: f32) -> Option<Vec<ToolbarSlot>> {
+    let models: Vec<ToolbarModel> = bars.iter().map(MeasuredToolbar::model).collect();
+    let sizes = fit_toolbar_line(&models, width);
+    if sizes.iter().zip(&models).all(|(s, m)| *s + 0.5 >= m.hint()) {
+        return None;
+    }
+    let mut pos = 0.0;
+    let slots = bars
+        .iter()
+        .zip(&models)
+        .zip(&sizes)
+        .map(|((bar, model), &size)| {
+            let (kept, extension) = model.layout(size);
+            let right = if extension {
+                model.lead + model.items_width(kept)
+            } else {
+                size
+            };
+            let slot = ToolbarSlot {
+                shift: pos - bar.start,
+                clip: (pos, pos + right),
+                size,
+                kept,
+                extension,
+            };
+            pos += size;
+            slot
+        })
+        .collect();
+    Some(slots)
 }
 
 /// Height of the `QMainWindow` toolbar area under Fusion, measured on silx:
@@ -1391,6 +1615,31 @@ const TOOLBAR_AREA_HEIGHT: f32 = 39.0;
 
 /// Where the buttons start inside that area (frame rows 4..34 on silx).
 pub(crate) const TOOLBAR_BUTTON_TOP: f32 = 4.0;
+
+/// A `QLabel` in a `QHBoxLayout` row `row` high: the layout gives it the whole
+/// row and `QStyle::drawItemText` centres the text line in it with
+/// `qRound((row - line) / 2)` (qstyle.cpp `drawItemText` -> qpainter.cpp:7424),
+/// which egui's centred layout would split on the half pixel.
+fn qt_row_label(ui: &mut egui::Ui, text: &str, row: f32) -> egui::Response {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let width = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, text);
+    let line = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
+    let color = ui.visuals().text_color();
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        crate::widget::qt_font_metrics::text_font(ui.ctx(), &font),
+        color,
+    );
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, row), egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+    if ui.is_rect_visible(rect) {
+        let down = crate::widget::qt_font_metrics::drawn_text_offset(row, line)
+            + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+        ui.painter()
+            .galley(rect.min + egui::vec2(0.0, down), galley, color);
+    }
+    response
+}
 
 /// A `QLabel` whose text is bold (silx `<b>...</b>`), as wide as Qt measures it.
 fn qt_bold_label(ui: &mut egui::Ui, text: &str) -> egui::Response {
@@ -1617,37 +1866,155 @@ fn toolbar_area_shape(ui: &egui::Ui, left: f32, right: f32, top: f32) -> egui::S
     egui::Shape::Vec(shapes)
 }
 
-/// The row every plot toolbar lives in. Like a `QToolBar` it never wraps (Qt
-/// Fusion puts its buttons 1px apart): the items that do not fit are hidden
-/// and an extension button at the row's end opens them in a menu. `add` is
-/// called again for that menu, so it must be repeatable; the menu shows the
-/// same row shifted so that only the hidden items remain. The result of the
-/// run that is not the default wins, so a click in either place is reported.
-/// The overflow is measured one frame late.
+/// The empty items (spacers) a run of a toolbar row laid out: egui keeps no
+/// widget of zero size, so they are recorded here.
+fn toolbar_spacers_id() -> egui::Id {
+    egui::Id::new("rsplot_toolbar_spacers")
+}
+
+fn record_toolbar_spacer(ctx: &egui::Context, rect: egui::Rect) {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Vec<egui::Rect>>(toolbar_spacers_id())
+            .push(rect);
+    });
+}
+
+fn take_toolbar_spacers(ctx: &egui::Context) -> Vec<egui::Rect> {
+    ctx.data_mut(|d| {
+        std::mem::take(d.get_temp_mut_or_default::<Vec<egui::Rect>>(toolbar_spacers_id()))
+    })
+}
+
+/// One run of a toolbar row's `add` (see [`toolbar_row`]).
+struct RowRun<R> {
+    result: R,
+    used: egui::Rect,
+    grips: Vec<egui::Rect>,
+    widgets: Vec<egui::Rect>,
+}
+
+/// Run `add` as one row whose left edge is `origin.x + shift`, `width` wide,
+/// clipped to the `clip` span (x from `origin`). `salt` keeps the widget ids
+/// of the several runs of a frame apart.
+fn run_toolbar_row<R>(
+    ui: &mut egui::Ui,
+    add: &mut dyn FnMut(&mut egui::Ui) -> R,
+    salt: Option<usize>,
+    origin: egui::Pos2,
+    shift: f32,
+    width: f32,
+    clip: Option<(f32, f32)>,
+) -> RowRun<R> {
+    let initial = egui::Rect::from_min_size(
+        origin + egui::vec2(shift, TOOLBAR_BUTTON_TOP),
+        egui::vec2(width, ui.spacing().interact_size.y),
+    );
+    let mut builder = egui::UiBuilder::new()
+        .max_rect(initial)
+        .layout(egui::Layout::left_to_right(egui::Align::Center));
+    if let Some(salt) = salt {
+        builder = builder.id_salt(("toolbar_row_run", salt));
+    }
+    let mut row = ui.new_child(builder);
+    row.spacing_mut().item_spacing.x = TOOLBAR_SPACING;
+    if let Some((from, to)) = clip {
+        let mut rect = ui.clip_rect();
+        rect.min.x = rect.min.x.max(origin.x + from);
+        rect.max.x = rect.max.x.min(origin.x + to);
+        row.set_clip_rect(rect);
+    }
+    let layer = ui.layer_id();
+    let in_layer = |ctx: &egui::Context| -> Vec<(egui::Id, egui::Rect)> {
+        ctx.viewport(|v| {
+            v.this_pass
+                .widgets
+                .get_layer(layer)
+                .map(|w| (w.id, w.rect))
+                .collect()
+        })
+    };
+    let before: std::collections::HashSet<egui::Id> =
+        in_layer(ui.ctx()).into_iter().map(|(id, _)| id).collect();
+    icons::ToolbarGrips::take(ui.ctx());
+    take_toolbar_spacers(ui.ctx());
+    let result = add(&mut row);
+    let grips = icons::ToolbarGrips::take(ui.ctx());
+    let spacers = take_toolbar_spacers(ui.ctx());
+    let used = row.min_rect();
+    let widgets = in_layer(ui.ctx())
+        .into_iter()
+        .filter(|(id, rect)| {
+            !before.contains(id) && rect.min.y >= used.min.y - 0.5 && rect.max.y <= used.max.y + 0.5
+        })
+        .map(|(_, rect)| rect)
+        .chain(spacers)
+        .collect();
+    RowRun {
+        result,
+        used,
+        grips,
+        widgets,
+    }
+}
+
+/// The row every plot toolbar lives in: the `QToolBar`s of one `QMainWindow`
+/// toolbar line, each opened by a handle (`toolbar_grip`). Like Qt they share
+/// the line by `fit_toolbar_line`, and a toolbar that gets less than its
+/// hint hides the items that do not fit (`ToolbarModel::layout`) behind its
+/// own extension button, which opens them in a menu. When every toolbar gets
+/// its hint `add` runs once; otherwise it runs once per toolbar, shifted and
+/// clipped to that toolbar's span, and once more for each menu, so it must
+/// be repeatable. The result of the run that is not the default wins, so a
+/// click in either place is reported. The layout is measured one frame late.
 pub(crate) fn toolbar_row<R: Default + PartialEq>(
     ui: &mut egui::Ui,
     mut add: impl FnMut(&mut egui::Ui) -> R,
 ) -> R {
-    let state_id = ui.id().with("toolbar_row_overflow");
+    let add: &mut dyn FnMut(&mut egui::Ui) -> R = &mut add;
+    // Several rows can share a `Ui` (a profile window has two): the next
+    // auto id keeps each one's measurement apart.
+    let state_id = ui.next_auto_id().with("toolbar_row_overflow");
     let origin = ui.next_widget_position();
     let width = ui.available_width();
-    let prev: Option<ToolbarOverflow> = ui.data(|d| d.get_temp(state_id));
-    let layout = egui::Layout::left_to_right(egui::Align::Center);
-
-    let initial = egui::Rect::from_min_size(
-        origin + egui::vec2(0.0, TOOLBAR_BUTTON_TOP),
-        egui::vec2(width, ui.spacing().interact_size.y),
-    );
+    let prev: Option<Vec<MeasuredToolbar>> = ui.data(|d| d.get_temp(state_id));
+    let plan = prev
+        .as_deref()
+        .and_then(|bars| plan_toolbar_row(bars, width));
     let area = ui.painter().add(egui::Shape::Noop);
-    let mut row = ui.new_child(egui::UiBuilder::new().max_rect(initial).layout(layout));
-    row.spacing_mut().item_spacing.x = 1.0;
-    let mut clip = ui.clip_rect();
-    clip.max.x = clip.max.x.min(origin.x + prev.map_or(width, |p| p.cut));
-    row.set_clip_rect(clip);
-    crate::widget::icons::ToolbarGrips::take(ui.ctx());
-    let row_result = add(&mut row);
-    let grips = crate::widget::icons::ToolbarGrips::take(ui.ctx());
-    let used = row.min_rect();
+
+    let mut row_result = R::default();
+    let (used, now) = match &plan {
+        None => {
+            let run = run_toolbar_row(ui, add, None, origin, 0.0, width, None);
+            let now = measure_toolbars(&run.widgets, &run.grips, origin.x, width);
+            row_result = run.result;
+            (run.used, now)
+        }
+        Some(slots) => {
+            let mut used = egui::Rect::NOTHING;
+            let mut now = Vec::new();
+            for (k, slot) in slots.iter().enumerate() {
+                let run_width = width - slot.shift;
+                let run = run_toolbar_row(
+                    ui,
+                    add,
+                    Some(k),
+                    origin,
+                    slot.shift,
+                    run_width,
+                    Some(slot.clip),
+                );
+                let bars =
+                    measure_toolbars(&run.widgets, &run.grips, origin.x + slot.shift, run_width);
+                now.extend(bars.into_iter().nth(k));
+                used = used.union(run.used);
+                if row_result == R::default() {
+                    row_result = run.result;
+                }
+            }
+            (used, now)
+        }
+    };
     // Fusion's toolbar area: the next widget lands `TOOLBAR_AREA_HEIGHT` below
     // the row's top, whatever the spacing between widgets.
     let gap = ui.spacing().item_spacing.y;
@@ -1655,7 +2022,11 @@ pub(crate) fn toolbar_row<R: Default + PartialEq>(
         egui::Rect::from_min_size(
             origin,
             egui::vec2(
-                used.width().min(width),
+                if plan.is_some() {
+                    width
+                } else {
+                    used.width().min(width)
+                },
                 (used.max.y - origin.y).max(TOOLBAR_AREA_HEIGHT - gap),
             ),
         ),
@@ -1666,76 +2037,98 @@ pub(crate) fn toolbar_row<R: Default + PartialEq>(
         toolbar_area_shape(ui, origin.x, origin.x + width, origin.y),
     );
 
-    let overflowing = used.width() > width + 0.5;
-    let now = overflowing.then(|| {
-        let limit = origin.x + width - TOOLBAR_EXTENSION_WIDTH;
-        let right = ui.ctx().viewport(|v| {
-            v.this_pass
-                .widgets
-                .get_layer(ui.layer_id())
-                .filter(|w| {
-                    w.rect.min.x >= origin.x - 0.5
-                        && w.rect.min.y >= used.min.y - 0.5
-                        && w.rect.max.y <= used.max.y + 0.5
-                        && w.rect.max.x <= limit + 0.01
-                })
-                .map(|w| w.rect.max.x)
-                .fold(origin.x, f32::max)
-        });
-        // A handle that starts where the visible items end belongs behind
-        // the cut, not at the head of the menu.
-        let mut menu_from = right;
-        while let Some(grip) = grips
-            .iter()
-            .find(|g| g.min.x >= menu_from - 0.5 && g.min.x <= menu_from + 1.5)
-        {
-            menu_from = grip.max.x;
-        }
-        ToolbarOverflow {
-            cut: right - origin.x,
-            menu_from: menu_from - origin.x,
-            total: used.width(),
-        }
-    });
-    if now != prev {
+    // A run that lost a toolbar keeps the one measured before.
+    let now = match &prev {
+        Some(prev) if plan.is_some() && now.len() != prev.len() => prev.clone(),
+        _ => now,
+    };
+    // Only what `plan_toolbar_row` reads decides a repaint: where an item sits
+    // moves with the room a run was given (the options toolbar's spacer).
+    let same_plan = |a: &[MeasuredToolbar], b: &[MeasuredToolbar]| {
+        a.len() == b.len()
+            && a.iter().zip(b).all(|(a, b)| {
+                a.has_handle == b.has_handle
+                    && (a.start - b.start).abs() < 0.5
+                    && a.items.len() == b.items.len()
+                    && a.items
+                        .iter()
+                        .zip(&b.items)
+                        .all(|(x, y)| (x.1 - y.1).abs() < 0.5)
+            })
+    };
+    if !prev.as_deref().is_some_and(|prev| same_plan(prev, &now)) {
         ui.ctx().request_repaint();
     }
-    ui.data_mut(|d| match now {
-        Some(state) => {
-            d.insert_temp(state_id, state);
-        }
-        None => d.remove::<ToolbarOverflow>(state_id),
-    });
-    let (Some(state), true) = (prev.filter(|_| overflowing), overflowing) else {
+    ui.data_mut(|d| d.insert_temp(state_id, now.clone()));
+    let (Some(slots), Some(bars)) = (plan, prev) else {
         return row_result;
     };
 
-    let button_rect = egui::Rect::from_min_size(
-        egui::pos2(origin.x + width - TOOLBAR_EXTENSION_WIDTH, used.min.y),
-        egui::vec2(TOOLBAR_EXTENSION_WIDTH, used.height()),
-    );
-    let button = ui
-        .put(button_rect, egui::Button::new("»"))
-        .on_hover_text("More");
     let height = used.height();
-    let menu_result = egui::Popup::menu(&button).show(|menu| {
-        let (area, _) = menu.allocate_exact_size(
-            egui::vec2(state.total - state.menu_from, height),
-            egui::Sense::hover(),
+    for (k, (slot, bar)) in slots.iter().zip(&bars).enumerate() {
+        if !slot.extension {
+            continue;
+        }
+        // `QToolBarLayout::setGeometry` (qtoolbarlayout.cpp:358-384): the
+        // button ends `TOOLBAR_MARGIN - 2 + 1` before the toolbar's right edge.
+        let left = slot.clip.0 + slot.size - (TOOLBAR_MARGIN + TOOLBAR_EXTENSION - 1.0);
+        let button_rect = egui::Rect::from_min_size(
+            egui::pos2(origin.x + left, used.min.y),
+            egui::vec2(TOOLBAR_EXTENSION, height),
         );
-        let shifted = egui::Rect::from_min_size(
-            egui::pos2(area.min.x - state.menu_from, area.min.y),
-            egui::vec2(state.total, height),
-        );
-        let mut hidden = menu.new_child(egui::UiBuilder::new().max_rect(shifted).layout(layout));
-        hidden.spacing_mut().item_spacing.x = 1.0;
-        hidden.set_clip_rect(area);
-        add(&mut hidden)
-    });
-    match menu_result {
-        Some(menu_result) if menu_result.inner != R::default() => menu_result.inner,
-        _ => row_result,
+        // `QToolBarExtension` is `PM_ToolBarExtensionExtent` square
+        // (qtoolbarextension.cpp:42-47), an auto-raise tool button.
+        let button = ui
+            .interact(
+                button_rect,
+                ui.id().with(("toolbar_extension", k)),
+                egui::Sense::click(),
+            )
+            .on_hover_text("More");
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "»"));
+        if ui.is_rect_visible(button_rect) {
+            if button.hovered() {
+                ui.painter().rect_filled(
+                    button_rect,
+                    2.0,
+                    ui.visuals().widgets.hovered.weak_bg_fill,
+                );
+            }
+            ui.painter().text(
+                button_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "»",
+                egui::TextStyle::Body.resolve(ui.style()),
+                ui.visuals().text_color(),
+            );
+        }
+        let hidden = &bar.items[slot.kept.min(bar.items.len())..];
+        let (Some(first), Some(last)) = (hidden.first(), hidden.last()) else {
+            continue;
+        };
+        let span = last.0 + last.1 - first.0;
+        let menu_result = egui::Popup::menu(&button).show(|menu| {
+            let (area, _) =
+                menu.allocate_exact_size(egui::vec2(span, height), egui::Sense::hover());
+            let at = egui::pos2(area.min.x - first.0, area.min.y);
+            let run = run_toolbar_row(
+                menu,
+                add,
+                Some(slots.len() + k),
+                at - egui::vec2(0.0, TOOLBAR_BUTTON_TOP),
+                0.0,
+                bar.run_width,
+                Some((first.0, first.0 + span)),
+            );
+            run.result
+        });
+        if let Some(menu_result) = menu_result {
+            if menu_result.inner != R::default() {
+                return menu_result.inner;
+            }
+        }
     }
+    row_result
 }
 
 /// silx `XAxisScaleToolButton` / `YAxisScaleToolButton` showing `current`.
@@ -8555,6 +8948,13 @@ impl PlotWidget {
                 // PM_ToolBarFrameWidth + PM_ToolBarItemMargin = 2 + 2 px.
                 let rest =
                     ui.available_width() - icons::tool_button_size(icons::TOOLBAR_ICON_PX).x - 4.0;
+                // silx's expanding spacer widget is this toolbar's first item:
+                // it has no minimum width, so the button is the one that
+                // overflows (`ToolbarModel::minimum`).
+                record_toolbar_spacer(
+                    ui.ctx(),
+                    egui::Rect::from_min_size(ui.next_widget_position(), egui::vec2(0.0, 0.0)),
+                );
                 if rest > 0.0 {
                     ui.add_space(rest);
                 }
@@ -13203,11 +13603,18 @@ impl HistogramWidget {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.set_min_height(crate::widget::form::body_line_edit_height(ui));
             qt_bold_label(ui, "Histogram:");
-            crate::widget::icons::qt_label(ui, "N. bins:");
-            // silx `IntEdit.__updateSize`: at most five italic "0" wide
-            // (four digits of its 2..9999 range and one more).
+            qt_row_label(
+                ui,
+                "N. bins:",
+                crate::widget::form::body_line_edit_height(ui),
+            );
+            // silx `IntEdit.__updateSize` (IntEdit.py:30-34): at most five italic
+            // "0" wide (four digits of its 2..9999 range and one more). Italic
+            // zeros have no overhang, so the advance, not `text_width`, is the
+            // width Qt measures (34 px at 12 px Noto Sans).
             let font = crate::widget::form::body_text_font(ui);
-            let digits = crate::widget::qt_font_metrics::text_width(ui.ctx(), &font, "00000");
+            let digits =
+                crate::widget::qt_font_metrics::horizontal_advance(ui.ctx(), &font, "00000");
             let spec = crate::widget::form::LineEditSpec {
                 size: Some(egui::vec2(
                     digits,
@@ -13228,7 +13635,8 @@ impl HistogramWidget {
                 self.n_bins = Some(bins.max(2));
                 changed = true;
             }
-            let range_label = crate::widget::icons::qt_label(ui, "Range:");
+            let range_label =
+                qt_row_label(ui, "Range:", crate::widget::form::body_line_edit_height(ui));
             // The slider takes its 200 px size hint, less what the checkbox
             // after it needs when the row is narrower.
             let body = egui::TextStyle::Body.resolve(ui.style());
@@ -13263,6 +13671,12 @@ impl HistogramWidget {
         use crate::widget::stats_widget::format_g_python;
         let show = |v: Option<f64>| v.map_or("-".to_owned(), |v| format_g_python(v, 5));
         let s = self.statistics;
+        // `horizontal` is at least `interact_size.y` (18) high; the row is one
+        // 17 px text line, and a taller one pushes the controls row down.
+        ui.spacing_mut().interact_size.y = crate::widget::qt_font_metrics::height(
+            ui.ctx(),
+            &egui::TextStyle::Body.resolve(ui.style()),
+        );
         ui.horizontal(|ui| {
             crate::widget::palette::qwidget_defaults(ui);
             // Five `_StatWidget`s (6 px between a label and its value and
@@ -14929,7 +15343,8 @@ impl Plot2D {
                 crate::widget::palette::qwidget_defaults(ui);
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.set_min_height(crate::widget::form::body_spin_box_height(ui));
-                let caption = crate::widget::icons::qt_label(ui, "filter width:").id;
+                let row = crate::widget::form::body_spin_box_height(ui);
+                let caption = qt_row_label(ui, "filter width:", row).id;
                 let mut width = params.kernel_width.max(1);
                 if qt_spin_box(
                     ui,
@@ -22221,45 +22636,112 @@ mod tests {
         }
     }
 
-    /// A QToolBar's extension menu starts at the first item that did not fit:
-    /// a separator right after the last visible button stays behind the cut.
+    fn bar(lead: f32, items: &[f32]) -> super::ToolbarModel {
+        super::ToolbarModel {
+            lead,
+            trail: if lead > 0.0 { 4.0 } else { 0.0 },
+            items: items.to_vec(),
+        }
+    }
+
+    /// qtoolbarlayout.cpp:259-301: a toolbar's minimum is its handle, margins,
+    /// first item, spacing and the 12 px extension button.
     #[test]
-    fn a_separator_after_the_last_visible_button_does_not_open_the_menu() {
-        use egui_kittest::kittest::Queryable;
-        let id = std::rc::Rc::new(std::cell::Cell::new(None));
-        let ids = id.clone();
-        // The row's left edge and its buttons, as the row laid them out.
-        let row = std::rc::Rc::new(std::cell::RefCell::new((0.0, Vec::new())));
-        let rows = row.clone();
+    fn a_toolbar_minimum_is_its_first_item_and_the_extension_button() {
+        assert_eq!(
+            bar(13.0, &[32.0, 32.0, 32.0]).minimum(),
+            13.0 + 32.0 + 4.0 + 1.0 + 12.0
+        );
+        assert_eq!(bar(13.0, &[32.0]).minimum(), 13.0 + 32.0 + 4.0);
+        assert_eq!(bar(13.0, &[0.0, 32.0]).minimum(), 30.0);
+    }
+
+    /// qtoolbararealayout.cpp:111-150: the first toolbars keep their hint while
+    /// the room above the minimums lasts, the last one takes what is left.
+    #[test]
+    fn toolbars_share_a_line_in_order_and_the_last_takes_the_rest() {
+        let bars = [
+            bar(13.0, &[32.0, 11.0, 32.0]),
+            bar(13.0, &[32.0; 12]),
+            bar(13.0, &[32.0; 3]),
+            bar(13.0, &[0.0, 32.0]),
+        ];
+        let sizes = super::fit_toolbar_line(&bars, 520.0);
+        assert_eq!(sizes[0], bars[0].hint());
+        assert_eq!(sizes[1], 520.0 - sizes[0] - bars[2].minimum() - 30.0);
+        assert_eq!(sizes[2], bars[2].minimum());
+        assert_eq!(sizes.iter().sum::<f32>(), 520.0);
+        assert_eq!(
+            super::fit_toolbar_line(&bars, 2000.0).iter().sum::<f32>(),
+            2000.0
+        );
+    }
+
+    /// qtoolbarlayout.cpp:442-452: the item that passes the space ends the
+    /// row, and the one before it goes too if the extension button would not
+    /// fit after it.
+    #[test]
+    fn an_overflowing_toolbar_keeps_the_items_before_the_extension_button() {
+        let b = bar(13.0, &[32.0; 6]);
+        // space 50: one item (32), the second would end at 65; the button
+        // after it (32 + 1 + 12 = 45) fits.
+        assert_eq!(b.layout(13.0 + 50.0 + 4.0), (1, true));
+        // space 80: two items fit (65), the third would end at 98; the button
+        // after two (65 + 13 = 78) fits.
+        assert_eq!(b.layout(13.0 + 80.0 + 4.0), (2, true));
+        // space 70: the button after two (78) does not, so the second goes.
+        assert_eq!(b.layout(13.0 + 70.0 + 4.0), (1, true));
+        assert_eq!(b.layout(b.hint()), (6, false));
+    }
+
+    /// silx's Plot1D at 520 px: its four QToolBars share the line by
+    /// `QToolBarAreaLayoutLine::fitLayout`; the second, third and fourth do
+    /// not fit and each shows its own extension button.
+    #[test]
+    fn plot1d_toolbars_share_the_line_with_one_extension_button_each() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        let mut plot = super::Plot1D::new(&rs, 0);
         let mut h = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(207.0, 100.0))
+            .with_size(egui::vec2(536.0, 100.0))
             .with_pixels_per_point(1.0)
             .build_ui(move |ui| {
-                ids.set(Some(ui.id().with("toolbar_row_overflow")));
-                super::toolbar_row(ui, |ui| {
-                    let left = ui.next_widget_position().x;
-                    let button = |ui: &mut egui::Ui| {
-                        super::icons::icon_button(ui, "remove", false, true, "t").rect
-                    };
-                    let mut rects: Vec<egui::Rect> = (0..5).map(|_| button(ui)).collect();
-                    super::icons::toolbar_separator(ui);
-                    rects.extend((0..5).map(|_| button(ui)));
-                    *rows.borrow_mut() = (left, rects);
-                });
+                plot.show_toolbar(ui);
             });
+        for _ in 0..6 {
+            h.step();
+        }
+        // The harness adds an 8px margin; the extension button is 12 wide and
+        // sits 15px before the toolbar's right edge (qtoolbarlayout.cpp:
+        // setGeometry). The toolbars are 94, 334, 62 and 30 px wide.
+        let mut more: Vec<egui::Rect> = h.query_all_by_label("»").map(|n| n.rect()).collect();
+        more.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+        let xs: Vec<f32> = more.iter().map(|r| r.min.x).collect();
+        assert_eq!(xs, [421.0, 483.0, 513.0]);
+        assert!(more.iter().all(|r| r.width() == 12.0));
+        // The tenth button of the second toolbar, FIT, is hidden behind its
+        // button and found in its menu.
+        let fit = |h: &egui_kittest::Harness<'_>| {
+            h.query_all_by_role(egui::accesskit::Role::Button)
+                .filter(|n| {
+                    n.accesskit_node()
+                        .label()
+                        .is_some_and(|l| l.to_lowercase().contains("fit dialog"))
+                })
+                .map(|n| n.rect())
+                .collect::<Vec<_>>()
+        };
+        let before = fit(&h);
+        h.query_all_by_label("»").nth(1).unwrap().click();
         for _ in 0..4 {
             h.step();
         }
-        let key = id.get().unwrap();
-        let state: super::ToolbarOverflow =
-            h.ctx.data(|d| d.get_temp(key)).expect("the row overflows");
-        // The row is cut after the fifth button, and the menu starts past the
-        // separator, where the sixth sits less the 1px between items.
-        let (left, rects) = row.borrow().clone();
-        assert_eq!(state.cut, rects[4].max.x - left);
-        assert_eq!(state.menu_from, rects[5].min.x - 1.0 - left);
-        assert!(state.menu_from > state.cut + 1.0, "no separator between");
-        let _ = h.query_by_label("»");
+        let after = fit(&h);
+        assert_eq!(after.len(), before.len() + 1, "{before:?} {after:?}");
     }
 
     /// silx's CompareImages window has three toolbars (interactive mode,

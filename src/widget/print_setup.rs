@@ -253,9 +253,18 @@ impl PagePreview {
             text.width(),
         );
         // `Qt::AlignVCenter`: text taller than the margins is cut at both ends.
-        let at = egui::pos2(text.left(), text.center().y - galley.size().y / 2.0);
+        let at = text_origin(text, galley.size().y);
         painter.with_clip_rect(text).galley(at, galley, dark);
     }
+}
+
+/// Where the text block of height `line` starts in `text`: `AlignVCenter`
+/// through `drawItemText` rounds the half-line offset (qpainter.cpp:7424).
+fn text_origin(text: egui::Rect, line: f32) -> egui::Pos2 {
+    egui::pos2(
+        text.left(),
+        text.top() + crate::widget::qt_font_metrics::drawn_text_offset(text.height(), line),
+    )
 }
 
 /// The printer's `QPageLayout`.
@@ -1197,6 +1206,15 @@ impl PrintSetup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_block_in_an_even_margin_starts_a_rounded_half_line_down() {
+        // 100 px margin, 17 px line: 41.5 rounds to 42, not the floor 41.
+        let text = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), vec2(80.0, 100.0));
+        assert_eq!(text_origin(text, 17.0), egui::pos2(10.0, 20.0 + 42.0));
+        // A line taller than the margins is cut at both ends.
+        assert_eq!(text_origin(text, 120.0).y, 20.0 - 10.0);
+    }
 
     fn a4() -> PageLayout {
         PageLayout::new(Paper::Preset(PagePreset::A4), false)

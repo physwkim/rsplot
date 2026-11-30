@@ -2080,7 +2080,7 @@ fn group_box_check_title(
     if focus {
         fusion_focus_rect(ui, label.expand2(egui::vec2(2.0, 1.0)));
     }
-    crate::widget::icons::fusion_check_indicator(ui, indicator, *checked, sunken, focus);
+    fusion_check_indicator(ui, indicator, *checked, sunken, focus);
     response
 }
 
@@ -2145,6 +2145,98 @@ fn fusion_focus_rect(ui: &Ui, rect: Rect) {
         }
     }
     ui.painter().add(mesh);
+}
+
+/// The tick's pen width: `max(dpiScaled(1.5), 0.13 h)` capped at `0.20 h`, for
+/// the 96 dpi Qt runs at (qfusionstyle.cpp:610-613).
+fn check_pen_width(side: f32) -> f32 {
+    (0.13 * side).max(1.5).min(0.20 * side)
+}
+
+/// `mergedColors(a, b, factor)` (qfusionstyle.cpp:101-109), integer maths.
+fn merged_colors(a: egui::Color32, b: egui::Color32, factor: u32) -> egui::Color32 {
+    let m = |x: u8, y: u8| {
+        ((u32::from(x) * factor) / 100 + (u32::from(y) * (100 - factor)) / 100) as u8
+    };
+    egui::Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
+}
+
+/// `PE_IndicatorCheckBox` (qfusionstyle.cpp:568-629) on the 14 px `rect`
+/// (Qt's 13 px `option->rect.adjusted(0, 0, -1, -1)`, pen on pixel centres).
+/// The box is filled `pressed` while `sunken`, else with the gradient of
+/// :581-586; the tick is drawn when `checked`. `focus` is `State_HasFocus`
+/// with `State_KeyboardFocusChange`, which outlines the box in
+/// `highlightedOutline` (:587-588).
+pub(crate) fn fusion_check_indicator(
+    ui: &Ui,
+    rect: Rect,
+    checked: bool,
+    sunken: bool,
+    focus: bool,
+) {
+    use crate::widget::qt_color::{Hsv, gradient, rgb16};
+    let visuals = ui.visuals();
+    let window = visuals.panel_fill;
+    let base = visuals.extreme_bg_color;
+    let text = crate::widget::icons::fusion_text_color(ui, ui.is_enabled());
+    let rgb = |c: [u8; 3]| egui::Color32::from_rgb(c[0], c[1], c[2]);
+    let painter = ui.painter();
+    if sunken {
+        // :576, :582-584.
+        painter.rect_filled(rect, 0.0, merged_colors(base, text, 85));
+    } else {
+        // :581-585: base.darker(115) at 0, base from 0.15 on, over the
+        // 12 px from `rect.topLeft()` to `rect.bottomLeft()`; a pixel row k
+        // is sampled at k.
+        painter.rect_filled(rect, 0.0, base);
+        let top = Hsv::of(base).darker(115).rgb16();
+        for k in 1..(rect.height() as u32 - 1) {
+            let t = k as f64 / (f64::from(rect.height()) - 2.0) / 0.15;
+            if t < 1.0 {
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        rect.min + egui::vec2(1.0, k as f32),
+                        egui::vec2(rect.width() - 2.0, 1.0),
+                    ),
+                    0.0,
+                    rgb(gradient(top, rgb16(base), t)),
+                );
+            }
+        }
+    }
+    // :587-592, with `outline` = window.darker(140) (qfusionstyle_p_p.h:77).
+    let outline = Hsv::of(window).darker(140);
+    let outline = if focus {
+        crate::widget::qt_color::highlighted_outline(
+            crate::widget::palette::QtPalette::of(visuals).highlight,
+        )
+    } else if visuals.dark_mode {
+        outline.lighter(240).rgb8()
+    } else {
+        outline.lighter(110).rgb8()
+    };
+    painter.rect_stroke(
+        rect,
+        0.0,
+        egui::Stroke::new(1.0, rgb(outline)),
+        egui::StrokeKind::Inside,
+    );
+    if checked {
+        // :595-626. The pen takes `text.darker(120)` at full alpha:
+        // `setAlpha(210)` (:615) comes after the `QPen` copied the colour.
+        let side = rect.width() - 1.0;
+        let pad = 1.0 + side * 0.13;
+        let at = |x: f32, y: f32| rect.min + egui::vec2(x - 0.3, y + 1.0);
+        let color = rgb(Hsv::of(text).darker(120).rgb8());
+        painter.add(egui::Shape::line(
+            vec![
+                at(pad + side * 0.11, side * 0.47),
+                at(side * 0.5, side - pad),
+                at(side - pad, pad),
+            ],
+            egui::Stroke::new(check_pen_width(side), color),
+        ));
+    }
 }
 
 /// Fusion's `QGroupBox` frame on `SC_GroupBoxFrame` `rect`, in silx's capture
@@ -2325,7 +2417,7 @@ pub(crate) fn tab_widget<R>(
         let rect = rects[i];
         let overlap = if i == last { 0.0 } else { 1.0 };
         if i == current {
-            painter.add(tab_fill(rect, rect.shrink(1.0), bg, true));
+            painter.add(tab_fill(qt_rect(rect), rect.shrink(1.0), bg, true));
             let full = Rect::from_min_max(rect.min, rect.max + egui::vec2(overlap, 0.0));
             painter.rect_stroke(full, round, outline, egui::StrokeKind::Inside);
             if exact {
@@ -2337,9 +2429,9 @@ pub(crate) fn tab_widget<R>(
             }
         } else {
             let wide = rect.max.x + overlap;
-            let (top, shown) = (rect.top() + 2.0, rect.bottom() - 2.0);
+            let (top, shown) = (rect.top() + 2.0, qt_rect(rect).bottom() - 2.0);
             let fill = Rect::from_x_y_ranges(rect.left() + 1.0..=wide - 1.0, top + 1.0..=shown);
-            painter.add(tab_fill(rect, fill, bg, false));
+            painter.add(tab_fill(qt_rect(rect), fill, bg, false));
             // The outline and the line inside it stop where the tab is cut.
             let cut = painter.with_clip_rect(Rect::from_x_y_ranges(
                 rect.left() - 1.0..=wide + 1.0,
@@ -2369,13 +2461,20 @@ pub(crate) fn tab_widget<R>(
             }
         }
     }
-    // `SE_TabBarTabText` is the tab less 6 px above and below, and the text
-    // of the others 2 px lower.
+    // `SE_TabBarTabText` (qcommonstyle.cpp:1206-1211): the tab less 6 px
+    // above and below, an unselected one 2 px lower and so 2 shorter; the line
+    // is centred in it as `drawItemText` does.
     let color = ui.visuals().text_color();
+    let line = qt_font_metrics::height(ui.ctx(), &font);
     for (i, (title, rect)) in titles.iter().zip(&rects).enumerate() {
         let lower = if i == current { 0.0 } else { 2.0 };
+        let cell = qt_rect(*rect).height() - 12.0 - lower;
         let (x, galley) = icons::centred_line(ui.ctx(), rect.x_range(), title, &font, color);
-        let y = rect.top() + 6.0 + lower + qt_font_metrics::galley_shift(ui.ctx(), &font);
+        let y = rect.top()
+            + 6.0
+            + lower
+            + qt_font_metrics::drawn_text_offset(cell, line)
+            + qt_font_metrics::galley_shift(ui.ctx(), &font);
         painter.galley(egui::pos2(x, y), galley, color);
     }
     let pane = egui::Frame::new()
@@ -2523,6 +2622,12 @@ fn pixels(list: &[(egui::Pos2, egui::Color32)]) -> egui::Shape {
         mesh.add_colored_rect(Rect::from_min_size(at, egui::vec2(1.0, 1.0)), color);
     }
     egui::Shape::mesh(mesh)
+}
+
+/// The tab rect Qt shades: `tab_widget` lays out one row less, as the last
+/// lies under the pane.
+fn qt_rect(tab: Rect) -> Rect {
+    tab.with_max_y(tab.bottom() + 1.0)
 }
 
 /// The part `fill` of the Fusion tab `tab`, shaded as `CE_TabBarTabShape`
@@ -2825,6 +2930,73 @@ mod tests {
                 "unselected tab, {height} px"
             );
         }
+    }
+
+    /// `CE_TabBarTabShape` shades a tab's `rect` (qfusionstyle.cpp:1636-1646),
+    /// which is one row taller than the one `tab_widget` lays out: its last row
+    /// lies under the pane. The gradient spans that full rect.
+    #[test]
+    fn the_tab_gradient_spans_qts_full_tab_rect() {
+        let (mut h, rects) = tabs_harness(0);
+        h.run();
+        let tab = rects.borrow()[1];
+        let bg = h.ctx.global_style().visuals.panel_fill;
+        let qt_rows = crate::widget::qt_color::tab_fill_rows(bg, false, tab.height() as u32 + 1);
+        let meshes: Vec<Vec<u8>> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Mesh(m) if m.vertices.len() / 4 > 10 => {
+                    Some(mesh_rows(&egui::Shape::Mesh(m.clone())))
+                }
+                _ => None,
+            })
+            .collect();
+        let other = &meshes[0];
+        let expected: Vec<u8> = (3..3 + other.len()).map(|y| qt_rows(y).r()).collect();
+        assert_eq!(other, &expected);
+    }
+
+    /// `SE_TabBarTabText` of an unselected tab starts `PM_TabBarTabShiftVertical`
+    /// (2) lower and is 2 shorter (qcommonstyle.cpp:1206-1208), so the centred
+    /// line ends up 1 px, not 2, below the selected tab's.
+    #[test]
+    fn an_unselected_tabs_text_sits_one_pixel_below_the_selected_ones() {
+        let (mut h, _) = tabs_harness(0);
+        h.run();
+        let y = |title: &str| {
+            h.output()
+                .shapes
+                .iter()
+                .find_map(|c| match &c.shape {
+                    egui::Shape::Text(t) if t.galley.text() == title => Some(t.pos.y),
+                    _ => None,
+                })
+                .expect("tab text")
+        };
+        assert_eq!(y("Options") - y("Copies"), 1.0);
+    }
+
+    /// An unselected tab's clip is `rect.adjusted(-1, -1, 1, -3)` under the
+    /// 0.5 translate (qfusionstyle.cpp:1650-1651): fill rows run 3..=height-3
+    /// of Qt's rect, whose height is one more than the laid-out tab's.
+    #[test]
+    fn an_unselected_tab_is_filled_down_to_qts_third_row_from_the_bottom() {
+        let (mut h, rects) = tabs_harness(0);
+        h.run();
+        let tab = rects.borrow()[1];
+        let rows = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Mesh(m) if m.vertices.len() / 4 > 10 => Some(m.vertices.len() / 4),
+                _ => None,
+            })
+            .expect("tab fill");
+        let qt_height = tab.height() as usize + 1;
+        assert_eq!(rows, qt_height - 2 - 3);
     }
 
     #[test]
@@ -4586,5 +4758,66 @@ mod tests {
         h.run_steps(3);
         assert!(h.get_by_label("Title").is_focused());
         assert!(strip(&mut h, title) == plain, "program focus");
+    }
+
+    /// The tick's pen is 1.5 until 0.13 h passes it (h = 11.54), and never
+    /// more than 0.20 h (qfusionstyle.cpp:611-613).
+    #[test]
+    fn the_check_pen_width_follows_qts_bounds() {
+        assert_eq!(check_pen_width(11.0), 1.5);
+        assert!((check_pen_width(12.0) - 1.56).abs() < 1e-6);
+        assert!((check_pen_width(13.0) - 1.69).abs() < 1e-6);
+        assert!((check_pen_width(5.0) - 1.0).abs() < 1e-6);
+    }
+
+    /// Qt's pen is `window.darker(140).lighter(110)`, the top gradient row
+    /// `base.darker(115)` mixed 0.56 of the way to base, and a sunken box
+    /// `mergedColors(base, text, 85)`, on silx's 239 window and 255 base.
+    #[test]
+    fn the_indicator_colours_are_qts_formulas() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(100.0, 100.0),
+            )),
+            ..Default::default()
+        };
+        let shapes = |sunken: bool| {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                ui.visuals_mut().dark_mode = false;
+                ui.visuals_mut().panel_fill = egui::Color32::from_gray(239);
+                ui.visuals_mut().extreme_bg_color = egui::Color32::from_gray(255);
+                ui.visuals_mut().override_text_color = Some(egui::Color32::BLACK);
+                let rect = Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(14.0, 14.0));
+                fusion_check_indicator(ui, rect, false, sunken, false);
+            });
+            out.textures_delta.clear();
+            out.shapes
+        };
+        let fills = |shapes: &[egui::epaint::ClippedShape]| -> Vec<egui::Color32> {
+            shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::epaint::Shape::Rect(r) if r.fill != egui::Color32::TRANSPARENT => {
+                        Some(r.fill)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let released = shapes(false);
+        assert_eq!(fills(&released)[0], egui::Color32::from_gray(255));
+        assert_eq!(fills(&released)[1], egui::Color32::from_gray(240));
+        let stroke = released
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::epaint::Shape::Rect(r) if r.stroke.width > 0.0 => Some(r.stroke.color),
+                _ => None,
+            })
+            .expect("outline");
+        assert_eq!(stroke, egui::Color32::from_gray(188));
+        let sunk = shapes(true);
+        assert_eq!(fills(&sunk), vec![egui::Color32::from_gray(216)]);
     }
 }

@@ -549,7 +549,7 @@ pub(crate) fn mix(from: Color32, to: Color32, t: f32) -> Color32 {
 
 /// Text colour of a Fusion widget: the disabled palette's 190 when `enabled`
 /// is false, whether or not `ui` itself is a [`FusionEnabled`] disabled one.
-fn fusion_text_color(ui: &Ui, enabled: bool) -> Color32 {
+pub(crate) fn fusion_text_color(ui: &Ui, enabled: bool) -> Color32 {
     if enabled {
         ui.visuals().text_color()
     } else {
@@ -1377,101 +1377,11 @@ pub(crate) fn clicked_without_enter(ui: &Ui, response: &egui::Response) -> bool 
     response.clicked() && !(response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
 }
 
-/// The tick's pen width: `max(dpiScaled(1.5), 0.13 h)` capped at `0.20 h`, for
-/// the 96 dpi Qt runs at (qfusionstyle.cpp:610-613).
-fn check_pen_width(side: f32) -> f32 {
-    (0.13 * side).max(1.5).min(0.20 * side)
-}
-
-/// `mergedColors(a, b, factor)` (qfusionstyle.cpp:101-109), integer maths.
-fn merged_colors(a: Color32, b: Color32, factor: u32) -> Color32 {
-    let m = |x: u8, y: u8| {
-        ((u32::from(x) * factor) / 100 + (u32::from(y) * (100 - factor)) / 100) as u8
-    };
-    Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
-}
-
-/// `PE_IndicatorCheckBox` (qfusionstyle.cpp:568-629) on the 14 px `rect`
-/// (Qt's 13 px `option->rect.adjusted(0, 0, -1, -1)`, pen on pixel centres).
-/// The box is filled `pressed` while `sunken`, else with the gradient of
-/// :581-586; the tick is drawn when `checked`. `focus` is `State_HasFocus`
-/// with `State_KeyboardFocusChange`, which outlines the box in
-/// `highlightedOutline` (:587-588).
-pub(crate) fn fusion_check_indicator(
-    ui: &Ui,
-    rect: Rect,
-    checked: bool,
-    sunken: bool,
-    focus: bool,
-) {
-    use crate::widget::qt_color::{Hsv, gradient, rgb16};
-    let visuals = ui.visuals();
-    let window = visuals.panel_fill;
-    let base = visuals.extreme_bg_color;
-    let text = fusion_text_color(ui, ui.is_enabled());
-    let rgb = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
-    let painter = ui.painter();
-    if sunken {
-        // :576, :582-584.
-        painter.rect_filled(rect, 0.0, merged_colors(base, text, 85));
-    } else {
-        // :581-585: base.darker(115) at 0, base from 0.15 on, over the
-        // 12 px from `rect.topLeft()` to `rect.bottomLeft()`; a pixel row k
-        // is sampled at k.
-        painter.rect_filled(rect, 0.0, base);
-        let top = Hsv::of(base).darker(115).rgb16();
-        for k in 1..(rect.height() as u32 - 1) {
-            let t = k as f64 / (f64::from(rect.height()) - 2.0) / 0.15;
-            if t < 1.0 {
-                painter.rect_filled(
-                    Rect::from_min_size(
-                        rect.min + vec2(1.0, k as f32),
-                        vec2(rect.width() - 2.0, 1.0),
-                    ),
-                    0.0,
-                    rgb(gradient(top, rgb16(base), t)),
-                );
-            }
-        }
-    }
-    // :587-592, with `outline` = window.darker(140) (qfusionstyle_p_p.h:77).
-    let outline = Hsv::of(window).darker(140);
-    let outline = if focus {
-        crate::widget::qt_color::highlighted_outline(
-            crate::widget::palette::QtPalette::of(visuals).highlight,
-        )
-    } else if visuals.dark_mode {
-        outline.lighter(240).rgb8()
-    } else {
-        outline.lighter(110).rgb8()
-    };
-    painter.rect_stroke(
-        rect,
-        0.0,
-        egui::Stroke::new(1.0, rgb(outline)),
-        egui::StrokeKind::Inside,
-    );
-    if checked {
-        // :595-626. The pen takes `text.darker(120)` at full alpha:
-        // `setAlpha(210)` (:615) comes after the `QPen` copied the colour.
-        let side = rect.width() - 1.0;
-        let pad = 1.0 + side * 0.13;
-        let at = |x: f32, y: f32| rect.min + vec2(x - 0.3, y + 1.0);
-        let color = rgb(Hsv::of(text).darker(120).rgb8());
-        painter.add(egui::Shape::line(
-            vec![
-                at(pad + side * 0.11, side * 0.47),
-                at(side * 0.5, side - pad),
-                at(side - pad, pad),
-            ],
-            egui::Stroke::new(check_pen_width(side), color),
-        ));
-    }
-}
-
-/// A `QCheckBox` in Qt Fusion: [`fusion_check_indicator`]'s 14 px box, sunken
-/// while a press is held over the box (`QAbstractButton::isDown`), and the
-/// label 6 px to its right.
+/// A `QCheckBox` in Qt Fusion: [`form::fusion_check_indicator`]'s 14 px box,
+/// sunken while a press is held over the box (`QAbstractButton::isDown`), and
+/// the label 6 px to its right.
+///
+/// [`form::fusion_check_indicator`]: crate::widget::form::fusion_check_indicator
 pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui::Response {
     const BOX: f32 = 14.0;
     const GAP: f32 = 6.0;
@@ -1506,8 +1416,10 @@ pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui
             pos2(rect.min.x, rect.min.y + ((height - BOX) / 2.0).floor()),
             vec2(BOX, BOX),
         );
-        let sunken = response.is_pointer_button_down_on() && response.contains_pointer();
-        fusion_check_indicator(ui, indicator, *value, sunken, false);
+        // `QAbstractButton::down`: set by a press and cleared while the pointer
+        // is off the button (qabstractbutton.cpp:434-438, 1237); `State_Sunken`.
+        let sunken = response.is_pointer_button_down_on() && response.hovered();
+        crate::widget::form::fusion_check_indicator(ui, indicator, *value, sunken, false);
         let painter = ui.painter();
         let text_top = rect.min.y
             + crate::widget::qt_font_metrics::drawn_text_offset(height, font_height)
@@ -2511,60 +2423,52 @@ mod tests {
         assert_eq!(box_radius, Some(egui::CornerRadius::ZERO));
     }
 
-    /// The tick's pen is 1.5 until 0.13 h passes it (h = 11.54), and never
-    /// more than 0.20 h (qfusionstyle.cpp:611-613).
+    /// A `QCheckBox` is sunken while pressed with the pointer over it
+    /// (qabstractbutton.cpp:434-438); released, or dragged off, it shows the
+    /// gradient.
     #[test]
-    fn the_check_pen_width_follows_qts_bounds() {
-        assert_eq!(check_pen_width(11.0), 1.5);
-        assert!((check_pen_width(12.0) - 1.56).abs() < 1e-6);
-        assert!((check_pen_width(13.0) - 1.69).abs() < 1e-6);
-        assert!((check_pen_width(5.0) - 1.0).abs() < 1e-6);
-    }
-
-    /// Qt's pen is `window.darker(140).lighter(110)`, the top gradient row
-    /// `base.darker(115)` mixed 0.56 of the way to base, and a sunken box
-    /// `mergedColors(base, text, 85)`, on silx's 239 window and 255 base.
-    #[test]
-    fn the_indicator_colours_are_qts_formulas() {
+    fn a_checkbox_is_sunken_only_while_pressed_over_it() {
+        use egui::{Event, PointerButton, Pos2};
         let ctx = Context::default();
-        let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(100.0, 100.0))),
-            ..Default::default()
-        };
-        let shapes = |sunken: bool| {
-            let mut out = ctx.run_ui(input.clone(), |ui| {
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(200.0, 100.0));
+        let inside = egui::pos2(8.0, 8.0);
+        let outside = egui::pos2(150.0, 80.0);
+        let frame = |events: Vec<Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
                 ui.visuals_mut().dark_mode = false;
-                ui.visuals_mut().panel_fill = Color32::from_gray(239);
                 ui.visuals_mut().extreme_bg_color = Color32::from_gray(255);
                 ui.visuals_mut().override_text_color = Some(Color32::BLACK);
-                let rect = Rect::from_min_size(egui::pos2(10.0, 10.0), vec2(14.0, 14.0));
-                fusion_check_indicator(ui, rect, false, sunken, false);
+                fusion_checkbox(ui, &mut false, "Force");
             });
             out.textures_delta.clear();
+            // The first rect is the box fill.
             out.shapes
-        };
-        let fills = |shapes: &[egui::epaint::ClippedShape]| -> Vec<Color32> {
-            shapes
                 .iter()
-                .filter_map(|s| match &s.shape {
+                .find_map(|s| match &s.shape {
                     egui::epaint::Shape::Rect(r) if r.fill != Color32::TRANSPARENT => Some(r.fill),
                     _ => None,
                 })
-                .collect()
+                .expect("fill")
         };
-        let released = shapes(false);
-        assert_eq!(fills(&released)[0], Color32::from_gray(255));
-        assert_eq!(fills(&released)[1], Color32::from_gray(240));
-        let stroke = released
-            .iter()
-            .find_map(|s| match &s.shape {
-                egui::epaint::Shape::Rect(r) if r.stroke.width > 0.0 => Some(r.stroke.color),
-                _ => None,
-            })
-            .expect("outline");
-        assert_eq!(stroke, Color32::from_gray(188));
-        let sunk = shapes(true);
-        assert_eq!(fills(&sunk), vec![Color32::from_gray(216)]);
+        let press = |pressed| Event::PointerButton {
+            pos: inside,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let gradient = Color32::from_gray(255);
+        let sunken = Color32::from_gray(216);
+        frame(vec![Event::PointerMoved(inside)]);
+        assert_eq!(frame(vec![Event::PointerMoved(inside)]), gradient);
+        frame(vec![press(true)]);
+        assert_eq!(frame(vec![]), sunken);
+        assert_eq!(frame(vec![Event::PointerMoved(outside)]), gradient);
+        assert_eq!(frame(vec![press(false)]), gradient);
     }
 
     /// A sunken combo (popup open) draws its edit field 1 px down and right
@@ -2576,7 +2480,7 @@ mod tests {
             screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 200.0))),
             ..Default::default()
         };
-        let mut at = |open: bool| {
+        let at = |open: bool| {
             let mut out = ctx.run_ui(input.clone(), |ui| {
                 if open {
                     egui::Popup::open_id(ui.ctx(), egui::Id::new("combo"));

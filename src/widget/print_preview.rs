@@ -1587,6 +1587,12 @@ impl PrintPreview {
         }
     }
 
+    /// silx `setOutputFileName`: the file the status bar names and a print
+    /// writes; nothing is written here.
+    pub fn set_output_file_name(&mut self, path: &std::path::Path) {
+        self.output_file = Some(path.to_owned());
+    }
+
     /// Print the composed page to the PDF file `path`, whatever its name, then
     /// hide the preview and mark it to be cleared on next use, as silx `_print` does after rendering to the
     /// printer.
@@ -4241,6 +4247,21 @@ mod tests {
             });
         let label = h.get_by_label(&format!("File:{}", path.display())).rect();
         assert_eq!(label.min, area.get().left_bottom() + vec2(2.0, -19.0));
+    }
+
+    /// silx `setOutputFileName` (PrintPreview.py:435) names the file without
+    /// writing it; `_updateTargetLabel` shows it as "File:<name>".
+    #[test]
+    fn naming_the_output_file_shows_it_in_the_status_bar_without_writing() {
+        use egui_kittest::kittest::Queryable;
+        let path = std::env::temp_dir().join(format!("rsplot-named-{}.pdf", std::process::id()));
+        let mut pv = PrintPreview::new();
+        pv.set_output_file_name(&path);
+        let h = egui_kittest::Harness::builder()
+            .with_size(vec2(576.0, 516.0))
+            .build_ui(|ui| pv.ui(ui));
+        h.get_by_label(&format!("File:{}", path.display()));
+        assert!(!path.exists());
     }
 
     /// silx `_updatePrinter` fits the page in the `QGraphicsView` it has just

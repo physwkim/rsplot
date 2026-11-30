@@ -611,6 +611,8 @@ fn value_cell_text(v: f64) -> String {
 const COLUMN_WIDTHS: [f32; 8] = [11.0, 69.0, 69.0, 100.0, 41.0, 100.0, 78.0, 108.0];
 pub(crate) const HEADER_HEIGHT: f32 = 21.0;
 pub(crate) const ROW_HEIGHT: f32 = 30.0;
+/// The grid line `QTableView` draws on a cell's right and bottom edges.
+const GRID_LINE: f32 = 1.0;
 
 /// Left padding of the text in a cell: Qt's item-view text margin (3 px) for
 /// the body, 5 px for a header section; measured on silx's table.
@@ -717,17 +719,25 @@ pub(crate) fn item_table_cell<R>(
         ]
     };
     ui.painter().with_clip_rect(visible).extend(chrome);
+    // `QTableView::paintEvent` hands a cell `rowHeight - gridSize` by
+    // `columnWidth - gridSize` (qtableview.cpp:1623, 1639, 1668); the grid line
+    // is outside what the content sees. The row header is not an item.
+    let mut content = rect.shrink2(egui::vec2(inset, 0.0));
+    if !header && col != 0 {
+        content.max -= egui::vec2(GRID_LINE, GRID_LINE);
+    }
     let mut cell = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(rect.shrink2(egui::vec2(inset, 0.0)))
+            .max_rect(content)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     cell.set_clip_rect(visible);
     add(&mut cell)
 }
 
-/// Item text of a table cell, placed as Qt's item view does: a text box of
-/// `QFontMetrics::height` centred (rounding down) in the row, the glyphs
+/// Item text of a table cell, placed as Qt's item view does
+/// (`viewItemDrawText`, qcommonstyle.cpp:872): a text box of
+/// `QFontMetrics::height` placed by `QStyle::alignedRect` in the row, the glyphs
 /// starting `galley_shift` below its top.
 fn item_label(ui: &mut egui::Ui, text: &str) {
     let font = egui::TextStyle::Body.resolve(ui.style());
@@ -744,7 +754,7 @@ fn item_label(ui: &mut egui::Ui, text: &str) {
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
     let height = crate::widget::qt_font_metrics::height(ui.ctx(), &font);
     let top = rect.top()
-        + qt_font_metrics::drawn_text_offset(rect.height(), height)
+        + qt_font_metrics::aligned_rect_offset(rect.height(), height)
         + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
     ui.painter()
         .galley(egui::pos2(rect.left(), top), galley, color);
@@ -1493,17 +1503,12 @@ fn constraint_cell(
 ) -> bool {
     let current = constraint_kind(constraints[i]);
     let mut kind = current;
-    // The cell widget fills the cell's visual rect: the cell less its grid
-    // line (right and bottom edges).
+    // The cell widget fills the cell rect it is handed (`setCellWidget`).
     let cell = ui.max_rect();
-    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
-        cell.min,
-        cell.size() - egui::vec2(1.0, 1.0),
-    )));
     icons::fusion_combo_sized(
-        &mut inner,
+        ui,
         ("fit_constraint_combo", i),
-        cell.size() - egui::vec2(1.0, 1.0),
+        cell.size(),
         None,
         constraint_kind_label(kind),
         |ui| {
@@ -1648,15 +1653,35 @@ fn text_cell(ui: &mut egui::Ui, id: egui::Id, shown: &str) -> Option<String> {
         .data_mut(|d| d.get_temp::<String>(buffer))
         .unwrap_or_else(|| shown.to_string());
     let editing = ui.memory(|m| m.has_focus(id));
-    let response = ui.add(
+    // The text sits where `item_label` puts it: a `QFontMetrics::height` box
+    // aligned in the cell, the glyphs `galley_shift` below its top.
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let cell = ui.max_rect();
+    let margin = egui::Margin::symmetric(4, 2);
+    let glyph_top = cell.top()
+        + qt_font_metrics::aligned_rect_offset(
+            cell.height(),
+            qt_font_metrics::height(ui.ctx(), &font),
+        )
+        + qt_font_metrics::galley_shift(ui.ctx(), &font);
+    let mut inner = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(egui::Rect::from_min_max(
+                egui::pos2(cell.left(), glyph_top),
+                cell.max,
+            ))
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    let response = inner.add(
         egui::TextEdit::singleline(&mut text)
             .id(id)
+            .margin(margin)
             .frame(egui::Frame::NONE.fill(if editing {
                 ui.visuals().extreme_bg_color
             } else {
                 egui::Color32::TRANSPARENT
             }))
-            .desired_width(ui.available_width()),
+            .desired_width(cell.width()),
     );
     if response.has_focus() {
         ui.data_mut(|d| d.insert_temp(buffer, text.clone()));
@@ -3810,34 +3835,56 @@ mod tests {
         assert!((g1 - g2).abs() < 1.0, "equal gaps: {g1} vs {g2}");
     }
 
-    /// Qt centres item text as a `QFontMetrics::height` box rounded down in the
-    /// row, so silx's name, value and sigma cells sit 1 px above egui's
-    /// galley-centred label.
+    /// Qt's item view places the text box with `QStyle::alignedRect`
+    /// (qcommonstyle.cpp:872), which halves the row and the box height
+    /// separately; silx's "Position1" row is the case where `drawItemText`'s
+    /// rounding would put it 1 px lower.
     #[test]
     fn item_text_is_placed_as_a_qt_text_box_in_the_row() {
-        let seen = std::rc::Rc::new(std::cell::Cell::new((0.0, 0.0)));
+        // The 14 px box sits in the row less its grid line: a 30 px row is a
+        // 29 px cell, where the whole row would give 8.
+        for (row, offset) in [(30.0_f32, 7.0_f32), (29.0, 7.0), (31.0, 8.0)] {
+            let seen = std::rc::Rc::new(std::cell::Cell::new((0.0, 0.0)));
+            let out = seen.clone();
+            let _h = row_harness(move |ui| {
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let top = ui.cursor().min.y;
+                table_cell(ui, 1, row, false, |c| item_label(c, "Position1"));
+                let want =
+                    top + offset + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
+                let got = ui.ctx().graphics_mut(|g| {
+                    g.entry(ui.layer_id())
+                        .all_entries()
+                        .filter_map(|s| match &s.shape {
+                            egui::Shape::Text(t) => Some(t.pos.y),
+                            _ => None,
+                        })
+                        .last()
+                });
+                out.set((got.unwrap_or(f32::NAN), want));
+            });
+            let (got, want) = seen.get();
+            assert_eq!(got, want, "row {row}");
+        }
+    }
+
+    /// `item_table_cell` hands every body content Qt's cell rect, the cell less
+    /// its grid line (qtableview.cpp:1623, 1639, 1668): a plain content and the
+    /// constraints combo (`constraint_combo_fills_the_cells_visual_rect`) see the
+    /// same 99x29 for a 100x30 cell, and the row header keeps the whole cell.
+    #[test]
+    fn a_body_cell_hands_its_content_the_cell_less_the_grid_line() {
+        let seen = std::rc::Rc::new(std::cell::Cell::new((egui::Vec2::ZERO, egui::Vec2::ZERO)));
         let out = seen.clone();
         let _h = row_harness(move |ui| {
-            let font = egui::TextStyle::Body.resolve(ui.style());
-            let top = ui.cursor().min.y;
-            table_cell(ui, 1, ROW_HEIGHT, false, |c| item_label(c, "Height1"));
-            let want = top
-                + ((ROW_HEIGHT - crate::widget::qt_font_metrics::height(ui.ctx(), &font)) / 2.0)
-                    .floor()
-                + crate::widget::qt_font_metrics::galley_shift(ui.ctx(), &font);
-            let got = ui.ctx().graphics_mut(|g| {
-                g.entry(ui.layer_id())
-                    .all_entries()
-                    .filter_map(|s| match &s.shape {
-                        egui::Shape::Text(t) => Some(t.pos.y),
-                        _ => None,
-                    })
-                    .last()
-            });
-            out.set((got.unwrap_or(f32::NAN), want));
+            let body = table_cell_inset(ui, 1, ROW_HEIGHT, false, 0.0, |c| c.max_rect().size());
+            ui.end_row();
+            let head = table_cell(ui, 0, ROW_HEIGHT, false, |c| c.max_rect().size());
+            out.set((body, head));
         });
-        let (got, want) = seen.get();
-        assert_eq!(got, want);
+        let (body, head) = seen.get();
+        assert_eq!(body, egui::vec2(COLUMN_WIDTHS[1] - 1.0, ROW_HEIGHT - 1.0));
+        assert_eq!(head.y, ROW_HEIGHT);
     }
 
     /// Qt's item-view text margin: body text starts 3 px into its cell and
