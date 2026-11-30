@@ -82,6 +82,13 @@ pub fn fusion_disabled_visuals(v: &Visuals) -> Visuals {
     d
 }
 
+/// Give a widget's `ui` the defaults every `QWidget` starts from, where
+/// egui's differ: a `QLabel`'s text cannot be selected, its
+/// `textInteractionFlags` being `LinksAccessibleByMouse` (qlabel_p.h:109).
+pub(crate) fn qwidget_defaults(ui: &mut egui::Ui) {
+    ui.style_mut().interaction.selectable_labels = false;
+}
+
 /// Disable `ui` as Fusion does: no interaction, and the disabled palette
 /// group instead of egui's fade (`Ui::disable` halves the opacity, which no
 /// Qt widget does). Anything drawn in `ui` reads the disabled colours from
@@ -129,6 +136,18 @@ impl FusionEnabled for egui::Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_qwidget_label_is_not_selectable() {
+        let ctx = egui::Context::default();
+        ctx.run_ui(Default::default(), |ui| {
+            qwidget_defaults(ui);
+            let sense = ui.label("text").sense;
+            assert!(!sense.senses_click() && !sense.senses_drag(), "{sense:?}");
+        })
+        .textures_delta
+        .clear();
+    }
 
     #[test]
     fn fusion_roles_match_qt_palette() {

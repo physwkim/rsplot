@@ -922,7 +922,7 @@ fn play_option(
     (up_label, down_label): (&str, &str),
 ) {
     ui.horizontal(|ui| {
-        ui.style_mut().interaction.selectable_labels = false;
+        crate::widget::palette::qwidget_defaults(ui);
         let caption = ui.label(caption).on_hover_text(tooltip).id;
         let spec = SpinSpec {
             range: 1..=1_000_000,
