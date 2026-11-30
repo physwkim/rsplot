@@ -3546,7 +3546,7 @@ mod tests {
                     &t,
                     None,
                     &OverlayItems {
-                        shapes: &shapes,
+                        shapes: &[],
                         lines: &[],
                         markers: &markers,
                         rois: &rois,
@@ -3556,6 +3556,7 @@ mod tests {
                     Color32::WHITE,
                     &Style::new(Color32::WHITE, Color32::from_gray(27), None),
                 );
+                draw_shapes_from(ui.painter(), Rect::ZERO, &t, &shapes, false);
             });
             // The line through the area centre runs along the pixel row or
             // column there; the pixels at the crossing are on both.
@@ -4034,21 +4035,8 @@ mod tests {
         ] {
             let ctx = egui::Context::default();
             let out = ctx.run_headless(egui::RawInput::default(), |ui| {
-                draw_overlay_items(
-                    ui.painter(),
-                    &t,
-                    None,
-                    &OverlayItems {
-                        shapes: std::slice::from_ref(&shape),
-                        lines: &[],
-                        markers: &[],
-                        rois: &[],
-                        look: BackendLook::OpenGl,
-                        frame: Rect::ZERO,
-                    },
-                    Color32::WHITE,
-                    &Style::new(Color32::WHITE, Color32::from_gray(27), None),
-                );
+                let shapes = std::slice::from_ref(&shape);
+                draw_shapes_from(ui.painter(), Rect::ZERO, &t, shapes, false);
             });
             assert_eq!(!out.shapes.is_empty(), want_drawn, "{:?}", shape.kind);
         }
@@ -4563,7 +4551,9 @@ mod tests {
         let green = Color32::from_rgb(0, 255, 0);
         // Built in the reverse of the order they are added below.
         let marker_b = Marker::hline(0.5).with_color(green);
-        let shape = Shape::rectangle(0.1, 0.1, 0.9, 0.9).with_color(blue);
+        let shape = Shape::rectangle(0.1, 0.1, 0.9, 0.9)
+            .with_color(blue)
+            .with_overlay(true);
         let marker_a = Marker::vline(0.5).with_color(red);
         let mut plot = crate::core::plot::Plot::new(0);
         plot.add_marker(marker_a);
