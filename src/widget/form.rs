@@ -2330,8 +2330,32 @@ pub(crate) fn tab_widget<R>(
             egui::Stroke::new(1.0, tab_frame),
         );
     }
+    // `CE_TabBarTabShape` fills three 1 px highlights at the selected tab's
+    // base (qfusionstyle.cpp:1663-1665) at half a pixel, which spreads
+    // white at alpha 30 as a quarter over four pixels: over the outline's
+    // left column it shows as `ad`, and at the right column's pane row the
+    // outline there is `c1`.
+    if let Some(rect) = rects.get(current) {
+        let base = pane_rect.top();
+        let right = rect.right() - if current == last { 1.0 } else { 0.0 };
+        let white = egui::Color32::from_rgba_unmultiplied(255, 255, 255, 7);
+        painter.add(pixels(&[
+            (egui::pos2(rect.left(), base), white),
+            (egui::pos2(rect.left(), base + 1.0), white),
+            (egui::pos2(right, base), icons::scaled(bg, 193, 239)),
+        ]));
+    }
     ui.add_space(1.0);
     out
+}
+
+/// Single pixels at whole points, as meshes: egui feathers a 1 px rect away.
+fn pixels(list: &[(egui::Pos2, egui::Color32)]) -> egui::Shape {
+    let mut mesh = egui::Mesh::default();
+    for &(at, color) in list {
+        mesh.add_colored_rect(Rect::from_min_size(at, egui::vec2(1.0, 1.0)), color);
+    }
+    egui::Shape::mesh(mesh)
 }
 
 /// The selected tab's fill inside the outline of `rect`: its gradient runs
@@ -2481,6 +2505,31 @@ mod tests {
         }
         let got = px(sel.left() + 3.0, sel.top() + 3.0);
         assert!(got[0] > want[0], "the selected tab is lighter: {got:?}");
+    }
+
+    /// The three 1 px highlights `CE_TabBarTabShape` fills at the selected
+    /// tab's base (qfusionstyle.cpp:1663-1665), measured in a Fusion
+    /// `QTabWidget` offscreen: white at alpha 30 painted at half a pixel
+    /// spreads a quarter of it over four pixels, so only those over the
+    /// outline show: `ad` for the outline's left column at the pane's top row
+    /// and the one under it, and `c1` at the right column's pane row.
+    #[test]
+    fn the_selected_tab_has_the_base_highlights() {
+        for (current, left_under, right_end) in [(0, 0xad, false), (1, 0xfb, true)] {
+            let (mut h, rects) = tabs_harness(current);
+            let img = h.render().expect("headless wgpu render");
+            let rect = rects.borrow()[current];
+            let at = |x: f32, y: f32| img.get_pixel(x as u32, y as u32).0[0];
+            let base = rect.bottom() - 1.0;
+            assert_eq!(at(rect.left(), base), 0xad, "tab {current}: left, pane row");
+            assert_eq!(
+                at(rect.left(), base + 1.0),
+                left_under,
+                "tab {current}: under it"
+            );
+            let right = rect.right() - right_end as u8 as f32;
+            assert_eq!(at(right, base), 0xc1, "tab {current}: right");
+        }
     }
 
     /// `SE_TabWidgetTabContents` is the pane inset by 2 on every side
