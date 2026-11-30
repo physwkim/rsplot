@@ -15020,10 +15020,10 @@ pub struct CompareImages {
     colormap: Colormap,
     composite_handle: Option<ItemHandle>,
     /// Column of the vertical line and row of the horizontal one (silx
-    /// `__vline` / `__hline`). `None` is the middle of image A; both are fixed
-    /// once a split mode has drawn them, and then outlive the images.
-    vline: Option<u32>,
-    hline: Option<u32>,
+    /// `__vline` / `__hline`): zero until set, dragged or centred, and they
+    /// outlive the images.
+    vline: u32,
+    hline: u32,
     mode: CompareMode,
     /// Alignment of A and B on the common display grid (silx `AlignmentMode`).
     alignment: CompareAlignment,
@@ -15112,8 +15112,8 @@ impl CompareImages {
             // over both images' combined data each rebuild.
             colormap: Colormap::autoscale(ColormapName::Gray),
             composite_handle: None,
-            vline: None,
-            hline: None,
+            vline: 0,
+            hline: 0,
             mode: CompareMode::HalfHalf,
             alignment: CompareAlignment::default(),
             visible_modes: CompareMode::MENU.to_vec(),
@@ -15399,16 +15399,15 @@ impl CompareImages {
 
     /// Vertical-line position, in pixels from the left of the displayed grid:
     /// the columns shown as A in [`CompareMode::HalfHalf`] (silx `__vline`).
-    /// Zero before the first frame unless set.
+    /// Zero until set, dragged or centred by [`Self::center_lines`].
     pub fn vline_position(&self) -> u32 {
-        let (w, _) = self.separator_extent((self.composite_w, self.composite_h));
-        self.vline.unwrap_or(w / 2)
+        self.vline
     }
 
     /// Move the vertical line. A position past the image shows all of A.
     pub fn set_vline_position(&mut self, column: u32) {
-        if self.vline != Some(column) {
-            self.vline = Some(column);
+        if self.vline != column {
+            self.vline = column;
             self.dirty = true;
         }
     }
@@ -15417,26 +15416,31 @@ impl CompareImages {
     /// grid: the rows shown as A in [`CompareMode::SplitHorizontal`] (silx
     /// `__hline`).
     pub fn hline_position(&self) -> u32 {
-        let (_, h) = self.separator_extent((self.composite_w, self.composite_h));
-        self.hline.unwrap_or(h / 2)
+        self.hline
     }
 
     /// Move the horizontal line. A position past the image shows all of A.
     pub fn set_hline_position(&mut self, row: u32) {
-        if self.hline != Some(row) {
-            self.hline = Some(row);
+        if self.hline != row {
+            self.hline = row;
             self.dirty = true;
         }
     }
 
-    /// Centre both lines on the images (silx `centerLines`).
+    /// Move both lines to the middle of the data range, on whole pixels of
+    /// image A (silx `centerLines`). With nothing drawn, as in a new widget in
+    /// a split mode with only image A, they go to zero.
     pub fn center_lines(&mut self) {
-        if self.data_a.is_empty() {
-            return;
+        if self.dirty {
+            self.update_data();
         }
-        self.vline = None;
-        self.hline = None;
-        self.dirty = true;
+        let range = self.inner.data_range();
+        let (w, h) = self.separator_extent((self.composite_w, self.composite_h));
+        let middle = |axis: Option<(f64, f64)>, extent: u32| {
+            axis.map_or(0, |(min, max)| (((min + max) * 0.5) as u32).min(extent))
+        };
+        self.set_vline_position(middle(range.x, w));
+        self.set_hline_position(middle(range.y, h));
     }
 
     /// Current visualization mode.
@@ -15589,8 +15593,9 @@ impl CompareImages {
         &self.colormap_dialog
     }
 
-    /// Render the comparison image in `ui`.
-    pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
+    /// Rebuild the composite and the plot items from the current state (silx
+    /// `__updateData`).
+    fn update_data(&mut self) {
         if self.dirty && self.data_a.is_empty() && self.data_b.is_empty() {
             // Cleared (silx `setData(None, None)`): drop the composite.
             if let Some(handle) = self.composite_handle.take() {
@@ -15623,18 +15628,16 @@ impl CompareImages {
             let (composite, cw, ch) = self.displayed_rgba();
             self.composite_w = cw;
             self.composite_h = ch;
-            // silx `__updateData`: a split mode that has drawn the lines keeps
-            // them where they are (CompareImages.py:648-654).
-            if matches!(
-                self.mode,
-                CompareMode::HalfHalf | CompareMode::SplitHorizontal
-            ) {
-                self.vline = Some(self.vline_position());
-                self.hline = Some(self.hline_position());
-            }
             self.show_composite(&composite, (cw, ch));
             self.sync_keypoint_overlay();
             self.dirty = false;
+        }
+    }
+
+    /// Render the comparison image in `ui`.
+    pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
+        if self.dirty {
+            self.update_data();
             // The toolbar drew the dialog before the new composite.
             if self.colormap_dialog.open {
                 ui.ctx().request_repaint();
@@ -16171,14 +16174,14 @@ impl CompareImages {
                 let rgba_a = shown1();
                 let rgba_b = shown2();
                 let extent = self.separator_extent((cw, ch)).0;
-                let split_col = self.vline.unwrap_or(extent / 2).min(extent) as usize;
+                let split_col = self.vline.min(extent) as usize;
                 split_composite(&rgba_a, &rgba_b, w, h, split_col, false)
             }
             CompareMode::SplitHorizontal => {
                 let rgba_a = shown1();
                 let rgba_b = shown2();
                 let extent = self.separator_extent((cw, ch)).1;
-                let split_row = self.hline.unwrap_or(extent / 2).min(extent) as usize;
+                let split_row = self.hline.min(extent) as usize;
                 split_composite(&rgba_a, &rgba_b, w, h, split_row, true)
             }
             CompareMode::Subtract => {
