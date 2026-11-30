@@ -78,10 +78,15 @@ fn the_editor_sets_the_profile_dimension() {
             .is_none()
     );
     app.borrow_mut().set_profile_mode(ProfileMode::Horizontal);
-    app.borrow_mut().profile_manager_mut().add_interactive_roi(
-        ManagedKind::Roi(ProfileRoiKind::StackHLine),
-        ManagedGeometry::Position(0.5),
-    );
+    {
+        let mut app = app.borrow_mut();
+        let manager = app.profile_manager_mut();
+        let id = manager.add_interactive_roi(
+            ManagedKind::Roi(ProfileRoiKind::StackHLine),
+            ManagedGeometry::Position(0.5),
+        );
+        manager.set_line_width(id, 1500);
+    }
     h.run();
     h.get_by_label("1D profile is computed on visible image")
         .click();
@@ -92,6 +97,11 @@ fn the_editor_sets_the_profile_dimension() {
         app.borrow().profile_dimension(),
         StackProfileDimension::TwoD
     );
+    // silx `setRoiData` writes the width the spin box shows with it.
+    let mut app = app.borrow_mut();
+    let manager = app.profile_manager_mut();
+    let id = manager.current_roi().expect("a current ROI");
+    assert_eq!(manager.params(id).expect("its parameters").line_width, 1000);
 }
 
 #[test]

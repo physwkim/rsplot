@@ -151,7 +151,7 @@ fn plot1d_fit_follows_the_plots_item_and_its_data() {
     rsplot::install(&rs);
     let (mut plot, line) = zoomed_line_plot(&rs);
     plot.set_active_curve(None);
-    plot.set_fitted_item_updated_from_active_curve(true);
+    plot.set_x_range_updated_on_zoom(false);
     plot.set_fit_open(true);
     assert_eq!(plot.fit_target(), Some(line));
     let plot = std::rc::Rc::new(std::cell::RefCell::new(plot));
@@ -205,14 +205,15 @@ fn plot1d_fit_follows_the_plots_item_and_its_data() {
     assert!(plot.borrow().is_item_visible(overlay));
 }
 
-/// silx keeps the fitted legend and data (actions/fit.py:364-375): removing the
-/// item leaves the fit window titled and a later fit still draws its curve.
+/// silx keeps the fitted legend and data (actions/fit.py:364-375): while the fit
+/// does not follow the plot, removing the item leaves the fit window titled and a later fit still draws its curve.
 #[test]
 fn plot1d_fit_outlives_its_removed_item() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let (mut plot, line) = zoomed_line_plot(&rs);
     plot.set_active_curve(Some(line));
+    plot.set_fitted_item_updated_from_active_curve(false);
     plot.set_fit_open(true);
     let plot = std::rc::Rc::new(std::cell::RefCell::new(plot));
     let ui_plot = plot.clone();
