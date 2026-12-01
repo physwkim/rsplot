@@ -1054,7 +1054,8 @@ impl ColormapDialog {
                         Some(lut_icon(ui, current.as_deref()).into()),
                         &colormap_choice_label(current.as_deref()),
                         |ui| {
-                            for name in colormap_choices(current.as_deref()) {
+                            let preferred = crate::core::colormap::preferred_colormaps();
+                            for name in colormap_choices(preferred, current.as_deref()) {
                                 let selected = current.as_deref() == Some(name.as_str());
                                 let entry = egui::Button::image_and_text(
                                     lut_icon(ui, Some(&name)),
@@ -1832,8 +1833,7 @@ fn histogram_marker_constraint(bound: Bound, vmin: f64, vmax: f64) -> MarkerCons
 /// The names the colormap combo lists (silx `ColormapNameComboBox`): the
 /// preferred colormaps in order, then the current one when it is not among
 /// them (`_setCurrentName`).
-fn colormap_choices(current: Option<&str>) -> Vec<String> {
-    let mut names = crate::core::colormap::preferred_colormaps();
+fn colormap_choices(mut names: Vec<String>, current: Option<&str>) -> Vec<String> {
     if let Some(current) = current
         && !names.iter().any(|n| n == current)
     {
@@ -2646,9 +2646,9 @@ mod tests {
         // silx `ColormapNameComboBox`: `preferredColormaps()` in order (with
         // "reversed gray"), plus the current name when it is not preferred.
         let preferred = crate::core::colormap::preferred_colormaps();
-        assert_eq!(colormap_choices(Some("gray")), preferred);
+        assert_eq!(colormap_choices(preferred.clone(), Some("gray")), preferred);
         assert!(preferred.iter().any(|n| n == "reversed gray"));
-        let with_current = colormap_choices(Some("rainbow"));
+        let with_current = colormap_choices(preferred, Some("rainbow"));
         assert_eq!(with_current.last().map(String::as_str), Some("rainbow"));
         assert_eq!(
             colormap_choice_label(Some("twilight_shifted")),

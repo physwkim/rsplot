@@ -772,13 +772,7 @@ pub fn register_colormap(name: &str, colors: &[[u8; 4]], cursor_color: Option<[u
         cursor_color: cursor_color.unwrap_or(DEFAULT_CURSOR_COLOR),
     };
     registry().write().unwrap().insert(name.to_owned(), entry);
-    // silx `registerLUT(preferred=True)`: appended once the preferred list
-    // has been loaded (colors.py:1126-1133).
-    if let Some(list) = preferred_state().write().unwrap().as_mut()
-        && !list.iter().any(|n| n == name)
-    {
-        list.push(name.to_owned());
-    }
+    PREFERRED.write().unwrap().registered(name);
     true
 }
 
@@ -820,35 +814,52 @@ const DEFAULT_PREFERRED: [&str; 15] = [
     "twilight_shifted",
 ];
 
-fn preferred_state() -> &'static RwLock<Option<Vec<String>>> {
-    static PREFERRED: OnceLock<RwLock<Option<Vec<String>>>> = OnceLock::new();
-    PREFERRED.get_or_init(|| RwLock::new(None))
+/// silx's preferred colormap list, unset until first read or set.
+#[derive(Default)]
+struct Preferred(Option<Vec<String>>);
+
+impl Preferred {
+    fn list(&mut self) -> &[String] {
+        self.0
+            .get_or_insert_with(|| DEFAULT_PREFERRED.iter().map(|s| (*s).to_owned()).collect())
+    }
+
+    fn set(&mut self, names: &[&str]) -> Result<(), ColormapError> {
+        let kept: Vec<String> = names
+            .iter()
+            .filter(|n| Colormap::from_name(n, 0.0, 1.0).is_some())
+            .map(|n| (*n).to_owned())
+            .collect();
+        if kept.is_empty() {
+            return Err(ColormapError::NoColormap);
+        }
+        self.0 = Some(kept);
+        Ok(())
+    }
+
+    /// silx `registerLUT(preferred=True)`: appended once the list has been
+    /// loaded (colors.py:1126-1133).
+    fn registered(&mut self, name: &str) {
+        if let Some(list) = self.0.as_mut()
+            && !list.iter().any(|n| n == name)
+        {
+            list.push(name.to_owned());
+        }
+    }
 }
+
+static PREFERRED: RwLock<Preferred> = RwLock::new(Preferred(None));
 
 /// silx `preferredColormaps()` (colors.py:1102-1115): the colormap names
 /// dialogs offer first. Defaults to silx's list.
 pub fn preferred_colormaps() -> Vec<String> {
-    if let Some(list) = preferred_state().read().unwrap().as_ref() {
-        return list.clone();
-    }
-    let list: Vec<String> = DEFAULT_PREFERRED.iter().map(|s| (*s).to_owned()).collect();
-    *preferred_state().write().unwrap() = Some(list.clone());
-    list
+    PREFERRED.write().unwrap().list().to_vec()
 }
 
 /// silx `setPreferredColormaps` (colors.py:1118-1133): unknown names are
 /// dropped; `Err(NoColormap)` (nothing changed) when none remains.
 pub fn set_preferred_colormaps(names: &[&str]) -> Result<(), ColormapError> {
-    let kept: Vec<String> = names
-        .iter()
-        .filter(|n| Colormap::from_name(n, 0.0, 1.0).is_some())
-        .map(|n| (*n).to_owned())
-        .collect();
-    if kept.is_empty() {
-        return Err(ColormapError::NoColormap);
-    }
-    *preferred_state().write().unwrap() = Some(kept);
-    Ok(())
+    PREFERRED.write().unwrap().set(names)
 }
 
 /// silx `Colormap.getSupportedColormaps`: silx's registered LUT names in its
@@ -2203,23 +2214,36 @@ mod tests {
             "twilight",
             "twilight_shifted",
         ];
-        assert_eq!(preferred_colormaps(), default);
-        assert!(set_preferred_colormaps(&["nope"]).is_err());
+        // Not the process-wide list: tests run in parallel threads register
+        // colormaps into it.
+        let mut preferred = Preferred::default();
+        assert_eq!(preferred.list(), default);
+        assert!(preferred.set(&["nope"]).is_err());
+        assert_eq!(preferred.list(), default, "a refused set changes nothing");
+        preferred
+            .set(&["viridis", "nope", "reversed gray"])
+            .unwrap();
+        assert_eq!(preferred.list(), ["viridis", "reversed gray"]);
+        preferred.registered("my-lut-pref");
+        preferred.registered("viridis");
         assert_eq!(
-            preferred_colormaps(),
-            default,
-            "a refused set changes nothing"
+            preferred.list(),
+            ["viridis", "reversed gray", "my-lut-pref"]
         );
-        set_preferred_colormaps(&["viridis", "nope", "reversed gray"]).unwrap();
-        assert_eq!(preferred_colormaps(), ["viridis", "reversed gray"]);
+    }
+
+    #[test]
+    fn a_registered_colormap_joins_the_loaded_preferred_list() {
+        preferred_colormaps();
         assert!(register_colormap(
-            "my-lut-pref",
+            "test-reg-preferred",
             &[[0, 0, 0, 255], [9, 9, 9, 255]],
             None
         ));
-        assert_eq!(
-            preferred_colormaps(),
-            ["viridis", "reversed gray", "my-lut-pref"]
+        assert!(
+            preferred_colormaps()
+                .iter()
+                .any(|n| n == "test-reg-preferred")
         );
     }
 
