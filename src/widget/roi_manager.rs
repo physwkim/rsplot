@@ -2160,11 +2160,6 @@ mod tests {
             .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
             .build_ui(move |ui| manager.ui(ui, &mut plot));
         harness.step();
-        harness
-            .render()
-            .unwrap()
-            .save("/tmp/claude-1000/roi_now.png")
-            .unwrap();
         let label = harness
             .get_by_label("Label")
             .accesskit_node()
