@@ -1,12 +1,10 @@
 //! silx `ScatterView.setData(x, y, value, xerror, yerror)`, `getData`, `getColormap`
 //! and the reset by `None` data.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, ErrorBars, ScatterView};
 
 fn view() -> ScatterView {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     ScatterView::new(&rs, 0)
 }
@@ -121,7 +119,7 @@ fn the_toolbar_draws_with_the_histogram_button() {
 /// silx `ScatterView._SCATTER_LEGEND`: the scatter item is named `" "`.
 #[test]
 fn scatter_item_legend_is_a_single_space() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = ScatterView::new(&rs, 0);
     assert_eq!(v.item_legend(v.scatter_item()), Some(" "));

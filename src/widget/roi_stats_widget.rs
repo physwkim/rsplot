@@ -926,9 +926,8 @@ mod tests {
     fn a_feed_recomputes_only_what_silx_does() {
         use crate::{CurveData, PlotWidget};
         use egui::Color32;
-        use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 
-        let rs = create_render_state(default_wgpu_setup(), Default::default());
+        let rs = crate::test_util::render_state();
         crate::install(&rs);
         let mut p = PlotWidget::new(&rs, 0);
         let x = [0.0, 1.0, 2.0];

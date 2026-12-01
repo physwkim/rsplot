@@ -6,16 +6,15 @@ use std::rc::Rc;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{CompareImages, Plot1D, Plot2D, ScatterView};
 
 fn harness<T: 'static>(
     make: impl FnOnce(&rsplot::egui_wgpu::RenderState) -> T,
     show: fn(&mut T, &mut egui::Ui),
 ) -> Harness<'static> {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let app = Rc::new(RefCell::new(make(&rs)));
     let mut h = Harness::builder()

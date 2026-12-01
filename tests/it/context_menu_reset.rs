@@ -6,15 +6,14 @@ use std::rc::Rc;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui::{self, Color32};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{PlotWidget, YAxis};
 
 type Shared = Rc<RefCell<PlotWidget>>;
 
 fn shown(x: &[f64], y: &[f64]) -> (Shared, Harness<'static>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut p = PlotWidget::new(&rs, 0);
     p.add_curve(x, y, Color32::RED);

@@ -7,10 +7,8 @@
 //! Needs a GPU (real or software) for the image upload only; no frame is
 //! rendered — mirrors `tests/it/alpha_slider_binding.rs`.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::actions::analysis::median_filter_2d;
 use rsplot::egui::{self};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, ImageSpec, ItemHandle, PlotWidget};
 
 const W: usize = 5;
@@ -27,7 +25,7 @@ fn hot_pixel_data() -> Vec<f64> {
 }
 
 fn plot_with_image(data: &[f64]) -> (PlotWidget, ItemHandle) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     let pixels: Vec<f32> = data.iter().map(|&v| v as f32).collect();
@@ -137,7 +135,7 @@ fn dialog_applies_on_every_option_change_without_an_apply_button() {
     use rsplot::{MedianFilterParams, Plot2D};
 
     let original = hot_pixel_data();
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = Plot2D::new(&rs, 0);
     let pixels: Vec<f32> = original.iter().map(|&v| v as f32).collect();
@@ -174,7 +172,7 @@ fn the_median_filter_row_sits_where_silx_puts_it() {
     let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
         return;
     };
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let plot = rsplot::Plot2D::new(&rs, 0);
     let mut h =

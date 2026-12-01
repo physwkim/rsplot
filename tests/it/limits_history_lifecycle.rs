@@ -6,13 +6,11 @@
 //!
 //! Needs a GPU (real or software); mirrors `tests/it/roi_events.rs`' harness.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{DrawMode, Plot1D, PlotInteractionMode};
 
 #[test]
 fn entering_zoom_mode_clears_limits_history() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = Plot1D::new(&rs, 0);
 
@@ -36,7 +34,7 @@ fn entering_zoom_mode_clears_limits_history() {
 /// silx leaves a select-draw by `setInteractiveMode("zoom")`, which clears.
 #[test]
 fn leaving_a_select_draw_back_to_zoom_clears_limits_history() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = Plot1D::new(&rs, 0);
     plot.set_interaction_mode(PlotInteractionMode::Zoom);

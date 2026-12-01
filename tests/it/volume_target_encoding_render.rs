@@ -23,7 +23,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::VolumeRaycaster;
 use rsplot::egui;
 use rsplot::egui::mutex::RwLock;
@@ -39,7 +39,7 @@ static GPU: Mutex<()> = Mutex::new(());
 /// A fresh render state whose colour target is the kittest default format or,
 /// for `srgb`, that format's sRGB variant with an egui renderer built for it.
 fn render_state(srgb: bool) -> RenderState {
-    let mut rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut rs = crate::gpu::render_state();
     if srgb {
         let format = rs.target_format.add_srgb_suffix();
         assert!(

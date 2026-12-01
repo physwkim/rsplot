@@ -4,16 +4,15 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::widget::profile_manager::{ManagedGeometry, ManagedKind, ProfileRoiKind};
 use rsplot::{AggregationMode, Colormap, ProfileMode, StackProfileDimension, StackView};
 use std::cell::RefCell;
 use std::rc::Rc;
 
 fn harness() -> (Harness<'static>, Rc<RefCell<StackView>>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = StackView::new(&rs, 0);
     v.set_volume(vec![0.0; 40], [10, 2, 2], Colormap::viridis(0.0, 1.0))

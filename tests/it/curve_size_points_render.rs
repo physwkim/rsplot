@@ -6,9 +6,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui::{self, Color32};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{CurveSpec, ErrorBars, LineStyle, PlotWidget, Symbol, YAxis};
 
 const W: usize = 400;
@@ -53,7 +52,7 @@ impl Shot {
 }
 
 fn shot(ppp: usize, build: impl FnOnce(&mut PlotWidget)) -> Shot {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     // The coverage measurements below assume the dark data background (channel
@@ -224,7 +223,7 @@ fn lines_at_epoch_timestamps_land_on_their_data_position() {
     for k in 0..12 {
         let xv = l0 + 20_000.0 + f64::from(k) * 19_000.5;
         let xv = f64::from(xv as f32);
-        let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+        let rs = crate::gpu::render_state();
         rsplot::install(&rs);
         let mut plot = PlotWidget::new(&rs, 0);
         let xs = [xv, xv];

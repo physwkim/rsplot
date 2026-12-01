@@ -1,13 +1,11 @@
 //! ROIStatsWidget rows are explicit (item, ROI) pairs (silx `addItem` /
 //! `removeItem`), each row showing its own item's legend and kind.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, PlotWidget, Roi, RoiStatsWidget};
 
 fn plot() -> PlotWidget {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     PlotWidget::new(&rs, 0)
 }

@@ -5,13 +5,11 @@
 //! _config.py:58). Constructing a `PlotWidget` needs a wgpu render state
 //! (real or software).
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, ColormapName, Normalization, Plot2D, PlotWidget};
 
 #[test]
 fn plot_default_image_colormap_is_gray_linear() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
 
     let plot = PlotWidget::new(&rs, 0);
@@ -44,7 +42,7 @@ fn image_without_a_colormap_spans_black_to_white_over_its_data() {
     use std::rc::Rc;
 
     const W: usize = 400;
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.add_image_default(3, 1, &[10.0, 20.0, 30.0]);

@@ -6,15 +6,14 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::Plot1D;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 
 #[test]
 fn the_snapshot_size_follows_the_shown_widget() {
     for ppp in [1.0_f32, 2.0] {
-        let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+        let rs = crate::gpu::render_state();
         rsplot::install(&rs);
         let plot = Rc::new(RefCell::new(Plot1D::new(&rs, 0)));
         assert_eq!(plot.borrow().snapshot_size(), (1024, 768));

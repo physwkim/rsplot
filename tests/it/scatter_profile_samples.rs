@@ -6,9 +6,8 @@ use std::rc::Rc;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::widget::profile_manager::ProfileData;
 use rsplot::{Colormap, ScatterProfileMode, ScatterView};
 
@@ -26,7 +25,7 @@ fn samples(app: &Rc<RefCell<ScatterView>>) -> usize {
 
 #[test]
 fn the_samples_box_sets_the_length_of_the_line_profile() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut view = ScatterView::new(&rs, 0);
     view.set_data(

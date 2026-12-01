@@ -5,13 +5,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, ColormapName, PlotWidget};
 
 fn shown() -> (Harness<'static>, Rc<RefCell<PlotWidget>>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let plot = Rc::new(RefCell::new(PlotWidget::new(&rs, 0)));
     let app = plot.clone();
@@ -90,7 +89,7 @@ fn a_plain_plot_widget_has_no_colorbar_until_it_is_asked_for() {
 fn plot2d_colorbar_shows_the_default_colormap_with_nothing_active() {
     // silx `ColorBarWidget._connectPlot`: no active image or scatter shows the
     // plot's default colormap.
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let plot = Rc::new(RefCell::new(rsplot::Plot2D::new(&rs, 0)));
     let app = plot.clone();

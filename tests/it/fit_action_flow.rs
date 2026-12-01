@@ -6,16 +6,11 @@
 //!
 //! Needs a GPU (real or software); mirrors `tests/it/limits_history_lifecycle.rs`.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{FitWidget, Plot1D};
 
 fn new_fit() -> rsplot::FitWidget {
-    let rs = egui_kittest::wgpu::create_render_state(
-        egui_kittest::wgpu::default_wgpu_setup(),
-        rsplot::egui_wgpu::RendererOptions::default(),
-    );
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     rsplot::FitWidget::new(&rs, 1)
 }
@@ -32,7 +27,7 @@ fn zoomed_line_plot(rs: &egui_wgpu::RenderState) -> (Plot1D, rsplot::ItemHandle)
 
 #[test]
 fn fit_target_seeds_range_from_visible_x_window() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let (plot, handle) = zoomed_line_plot(&rs);
     let mut fit = new_fit();
@@ -56,7 +51,7 @@ fn fit_target_seeds_range_from_visible_x_window() {
 
 #[test]
 fn fit_overlay_follows_the_fit_events() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let (mut plot, handle) = zoomed_line_plot(&rs);
     let mut fit = new_fit();
@@ -107,7 +102,7 @@ fn fit_overlay_follows_the_fit_events() {
 /// keeps it until the next fit starts.
 #[test]
 fn plot1d_keeps_the_fit_curve_through_new_data() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let (plot, handle) = zoomed_line_plot(&rs);
     let plot = std::rc::Rc::new(std::cell::RefCell::new(plot));
@@ -147,7 +142,7 @@ fn plot1d_keeps_the_fit_curve_through_new_data() {
 /// counts), and takes whichever curve is active.
 #[test]
 fn plot1d_fit_follows_the_plots_item_and_its_data() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let (mut plot, line) = zoomed_line_plot(&rs);
     plot.set_active_curve(None);
@@ -209,7 +204,7 @@ fn plot1d_fit_follows_the_plots_item_and_its_data() {
 /// does not follow the plot, removing the item leaves the fit window titled and a later fit still draws its curve.
 #[test]
 fn plot1d_fit_outlives_its_removed_item() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let (mut plot, line) = zoomed_line_plot(&rs);
     plot.set_active_curve(Some(line));
@@ -259,7 +254,7 @@ fn silx_reference_curve() -> (Vec<f64>, Vec<f64>) {
 
 #[test]
 fn weight_flag_weights_the_fit_like_silx() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let (xs, ys) = silx_reference_curve();
     let mut fit = new_fit();
@@ -306,7 +301,7 @@ fn weight_flag_weights_the_fit_like_silx() {
 
 #[test]
 fn weighted_fit_without_background_reaches_the_same_minimum_as_silx() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let (xs, ys) = silx_reference_curve();
     let mut fit = new_fit();
@@ -462,7 +457,7 @@ fn hypermet_tails_are_fixed_or_quoted_by_count_thresholds_like_silx() {
 
 #[test]
 fn fit_manager_estimator_runs_without_smoothing_like_silx() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let (xs, mut ys) = silx_reference_curve();
     ys[10] = 0.0;
@@ -569,7 +564,7 @@ fn background_settings_ui_edits_the_config_the_fit_uses() {
 
 #[test]
 fn fit_widget_returns_the_data_it_fits() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let (plot, handle) = zoomed_line_plot(&rs);
     let mut fit = new_fit();
@@ -608,7 +603,7 @@ fn gaussian_curve() -> (Vec<f64>, Vec<f64>) {
 fn estimate_start_fit_and_dismiss_follow_the_silx_enable_rules() {
     use egui_kittest::kittest::{NodeT, Queryable};
     use std::{cell::RefCell, rc::Rc};
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let fit = Rc::new(RefCell::new(new_fit()));
     let mut h = open_fit_window(fit.clone());
@@ -635,7 +630,7 @@ fn estimate_start_fit_and_dismiss_follow_the_silx_enable_rules() {
 fn estimate_fills_the_table_then_start_fit_reports_chisq() {
     use egui_kittest::kittest::Queryable;
     use std::{cell::RefCell, rc::Rc};
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let fit = Rc::new(RefCell::new(new_fit()));
     let (x, y) = gaussian_curve();
@@ -668,7 +663,7 @@ fn estimate_fills_the_table_then_start_fit_reports_chisq() {
 fn parameters_are_one_table_with_the_silx_columns() {
     use egui_kittest::kittest::Queryable;
     use std::{cell::RefCell, rc::Rc};
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let fit = Rc::new(RefCell::new(new_fit()));
     let (x, y) = gaussian_curve();
@@ -702,7 +697,7 @@ fn parameters_are_one_table_with_the_silx_columns() {
 /// and does not fit.
 #[test]
 fn estimate_fills_the_table_for_every_choice() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let (x, y) = gaussian_curve();
     for choice in rsplot::FitModelChoice::ALL {
@@ -731,7 +726,7 @@ fn fitted_center(fit: &FitWidget, index: usize) -> f64 {
 /// Estimation column keeps what Estimate produced.
 #[test]
 fn start_fit_leaves_the_estimation_column_alone() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let (x, y) = gaussian_curve();
     let mut fit = new_fit();
@@ -749,7 +744,7 @@ fn start_fit_leaves_the_estimation_column_alone() {
 /// there is nothing to start from and the fit fails.
 #[test]
 fn start_fit_without_a_table_fails() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let (x, y) = gaussian_curve();
     let mut fit = new_fit();
@@ -765,7 +760,7 @@ fn start_fit_without_a_table_fails() {
 #[test]
 fn start_fit_seeds_from_the_edited_table() {
     use rsplot::{Background, Constraint, FitModelChoice};
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let (x, y) = gaussian_curve();
     for (choice, background) in [
@@ -797,7 +792,7 @@ fn start_fit_seeds_from_the_edited_table() {
 /// Estimation value, with a background theory too.
 #[test]
 fn parameter_names_match_the_estimation_column() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let (x, y) = gaussian_curve();
     for background in [rsplot::Background::None, rsplot::Background::Constant] {
@@ -826,7 +821,7 @@ fn parameter_names_match_the_estimation_column() {
 /// per table row (not the background's), after a fit and nothing before.
 #[test]
 fn fitted_parameters_are_the_fit_value_column() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let (x, y) = gaussian_curve();
     for background in [rsplot::Background::None, rsplot::Background::Constant] {
@@ -856,7 +851,7 @@ fn fitted_all(fit: &FitWidget) -> Vec<f64> {
 #[test]
 fn background_dialog_previews_the_fit_range() {
     // silx `FitWidget.setData` hands `xmin`/`xmax` to every `BackgroundDialog`.
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let (plot, handle) = zoomed_line_plot(&rs);
     let mut fit = new_fit();
@@ -970,7 +965,7 @@ fn the_fit_config_title_bar_close_rejects_it() {
 fn table_shows_zero_before_estimate_and_fit() {
     use egui_kittest::kittest::Queryable;
     use std::{cell::RefCell, rc::Rc};
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let fit = Rc::new(RefCell::new(new_fit()));
     let (x, y) = gaussian_curve();
@@ -996,7 +991,7 @@ fn table_shows_zero_before_estimate_and_fit() {
 fn table_numbers_its_rows_from_one() {
     use egui_kittest::kittest::Queryable;
     use std::{cell::RefCell, rc::Rc};
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let fit = Rc::new(RefCell::new(new_fit()));
     let (x, y) = gaussian_curve();
@@ -1037,7 +1032,7 @@ fn edit_first_estimation_cell(h: &mut egui_kittest::Harness<'static>, text: &str
 #[test]
 fn estimation_cell_is_edited_as_text_before_any_estimate() {
     use std::{cell::RefCell, rc::Rc};
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let fit = Rc::new(RefCell::new(new_fit()));
     let (x, y) = gaussian_curve();
@@ -1059,7 +1054,7 @@ fn estimation_cell_is_edited_as_text_before_any_estimate() {
 fn estimation_cell_keeps_the_old_value_when_the_text_does_not_parse() {
     use egui_kittest::kittest::Queryable;
     use std::{cell::RefCell, rc::Rc};
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let fit = Rc::new(RefCell::new(new_fit()));
     let (x, y) = gaussian_curve();
@@ -1079,7 +1074,7 @@ fn estimation_cell_keeps_the_old_value_when_the_text_does_not_parse() {
 fn constraints_combo_add_appends_a_peak_group() {
     use egui_kittest::kittest::Queryable;
     use std::{cell::RefCell, rc::Rc};
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let fit = Rc::new(RefCell::new(new_fit()));
     let (x, y) = gaussian_curve();

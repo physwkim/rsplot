@@ -1,13 +1,11 @@
 //! A complex item of a plot and a `ComplexImageView` derive the displayed
 //! image from the same code: for every mode they show the same pixels.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{ComplexImageView, PlotWidget};
 
 #[test]
 fn a_plot_item_and_a_view_display_the_same_image_in_every_mode() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let data: Vec<(f32, f32)> = (0..12)
         .map(|i| (i as f32 - 5.0, (i * i) as f32 % 7.0 - 3.0))

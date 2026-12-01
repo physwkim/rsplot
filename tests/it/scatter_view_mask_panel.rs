@@ -7,9 +7,8 @@ use std::rc::Rc;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, ImageSpec, ScatterView, ScatterVisualization, YAxis};
 
 fn harness() -> (Rc<RefCell<ScatterView>>, Harness<'static>) {
@@ -21,7 +20,7 @@ fn harness_with(
     y: &[f64],
     values: &[f64],
 ) -> (Rc<RefCell<ScatterView>>, Harness<'static>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = ScatterView::new(&rs, 0);
     v.set_data(x, y, values, Colormap::viridis(0.0, 1.0))
@@ -198,7 +197,7 @@ fn scatter_panel_groups_follow_silx_order() {
 
 #[test]
 fn scatter_panel_docks_at_the_bottom_and_shrinks_the_plot() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = ScatterView::new(&rs, 0);
     v.set_data(

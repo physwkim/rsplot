@@ -2,16 +2,15 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::Plot2D;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use std::cell::RefCell;
 use std::rc::Rc;
 
 #[test]
 fn the_plot2d_toolbar_is_one_row_without_an_options_button() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = Plot2D::new(&rs, 0);
     plot.try_add_default_image(4, 3, &[0.0; 12]).unwrap();
@@ -41,7 +40,7 @@ fn the_plot2d_toolbar_is_one_row_without_an_options_button() {
 /// own toolbar, ending at its 4 px margin.
 #[test]
 fn the_plot1d_options_button_is_right_aligned() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let p = Rc::new(RefCell::new(rsplot::Plot1D::new(&rs, 0)));
     let mut h = Harness::builder()
@@ -64,7 +63,7 @@ fn the_plot1d_options_button_is_right_aligned() {
 /// (silx capture: the menu arrow ends at x634 of 640).
 #[test]
 fn the_plot1d_options_button_ends_4_px_inside_the_toolbar() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let p = Rc::new(RefCell::new(rsplot::Plot1D::new(&rs, 0)));
     let right = Rc::new(std::cell::Cell::new(0.0_f32));
@@ -85,7 +84,7 @@ fn the_plot1d_options_button_ends_4_px_inside_the_toolbar() {
 }
 
 fn toolbar_harness(width: f32) -> Harness<'static> {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = Plot2D::new(&rs, 0);
     plot.try_add_default_image(4, 3, &[0.0; 12]).unwrap();

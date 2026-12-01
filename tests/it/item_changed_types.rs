@@ -1,14 +1,12 @@
 //! silx `Item.sigItemChanged`: each setter reports the property it changed.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
     AggregationMode, Colormap, ImageSpec, ItemChangedType, PlotEvent, PlotWidget, ScatterView,
     ScatterVisualization,
 };
 
 fn plot() -> PlotWidget {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     PlotWidget::new(&rs, 0)
 }
@@ -80,7 +78,7 @@ fn new_pixels_report_data() {
 
 #[test]
 fn scatter_view_setters_report_their_property() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut s = ScatterView::new(&rs, 0);
     s.set_data(

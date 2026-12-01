@@ -1,9 +1,7 @@
 //! `ClipPlane` (silx `items/clipplane.py`): it clips the items that follow it
 //! in its group — at draw time and, through the pick context, when picking.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
     CameraFace, ClipPlane, GeometryItem, Scatter3D, Scene3dGeometry, ScenePickKind, SceneTree,
     SceneWidget, Vec3,
@@ -94,7 +92,7 @@ fn clip_plane_applies_its_own_transform() {
 
 #[test]
 fn clip_plane_pick_uses_its_own_transform() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut w = SceneWidget::new(&rs, 61);
     let c = w.add_item(plane_z(0.0, 1.0));
     w.tree_mut()
@@ -167,7 +165,7 @@ fn the_plane_outline_is_drawn_unless_stroke_is_hidden() {
 fn picked_widget(
     items: impl FnOnce(&mut SceneWidget) -> Vec<rsplot::ItemId>,
 ) -> (SceneWidget, Vec<rsplot::ItemId>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut w = SceneWidget::new(&rs, 50);
     let ids = items(&mut w);
     w.set_viewpoint(CameraFace::Front); // camera on +z looking down

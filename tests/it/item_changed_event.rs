@@ -1,8 +1,6 @@
 //! silx `Item.sigItemChanged`: one event per property that actually changed.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{ComplexMode, CurveSpec, ItemChangedType, ItemHandle, Marker, PlotEvent, PlotWidget};
 
 fn changes(plot: &mut PlotWidget, handle: ItemHandle) -> Vec<ItemChangedType> {
@@ -16,7 +14,7 @@ fn changes(plot: &mut PlotWidget, handle: ItemHandle) -> Vec<ItemChangedType> {
 }
 
 fn plot() -> PlotWidget {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     PlotWidget::new(&rs, 0)
 }
 

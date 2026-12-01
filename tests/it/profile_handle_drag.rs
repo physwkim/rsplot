@@ -2,13 +2,13 @@
 //! the silx ROI class behind each profile kind drag it, and the drag makes it
 //! the current ROI (tools/roi.py:560-587).
 
+use rsplot::egui_wgpu::RenderState;
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::{RenderState, RendererOptions};
 use rsplot::widget::profile_manager::{ManagedGeometry, ManagedKind, ProfileRoiId, ProfileRoiKind};
 use rsplot::{
     Colormap, ColormapName, ImageSpec, Plot2D, PlotInteractionMode, PlotWidget, ProfileMode,
@@ -18,7 +18,7 @@ use rsplot::{
 type Point = (f64, f64);
 
 fn render_state() -> RenderState {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     rs
 }

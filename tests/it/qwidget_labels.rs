@@ -3,9 +3,9 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui::{self, CursorIcon};
-use rsplot::egui_wgpu::{RenderState, RendererOptions};
+use rsplot::egui_wgpu::RenderState;
 use rsplot::{
     Colormap, ColormapDialog, ColormapSource, CompareImages, HistogramWidget, MedianFilterParams,
     Plot1D, Plot2D, ProfileWindow, ScatterProfileMode, ScatterView,
@@ -15,7 +15,7 @@ fn harness(
     size: egui::Vec2,
     ui: impl FnOnce(RenderState) -> Box<dyn FnMut(&mut egui::Ui)>,
 ) -> Harness<'static> {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let ui = ui(rs.clone());
     let mut h = Harness::builder()

@@ -2825,10 +2825,7 @@ mod tests {
     fn an_empty_stack_shows_its_browser_at_minus_one() {
         use crate::widget::form::line_edit_keys::{shown, type_into};
         use egui_kittest::kittest::Queryable;
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         crate::install(&rs);
         let stack = ImageStack::new(&rs, 0);
         let mut h = egui_kittest::Harness::builder()
@@ -2860,10 +2857,7 @@ mod tests {
     /// which resets the zoom under auto reset (ImageStack.py:521-551).
     #[test]
     fn setting_the_current_slot_to_itself_shows_it_anew() {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         crate::install(&rs);
         let mut stack = ImageStack::new(&rs, 0);
         stack.set_frames(vec![frame("a"), frame("b")]);

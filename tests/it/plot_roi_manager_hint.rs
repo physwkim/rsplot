@@ -1,14 +1,12 @@
 //! `PlotWidget::roi_manager` is the manager the plot draws, so a dock sized
 //! from it follows the plot's configuration.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::Plot2D;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::widget::roi_manager::RoiManagerWidget;
 
 #[test]
 fn the_plots_roi_manager_follows_its_configuration() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut plot = Plot2D::new(&rs, 0);
     assert!(
         plot.roi_manager()

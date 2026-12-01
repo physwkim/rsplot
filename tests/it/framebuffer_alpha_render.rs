@@ -3,14 +3,12 @@
 //! Two half-alpha strokes over a transparent target read back alpha 1, not
 //! 0.75. Needs a GPU (real or software).
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{CurveSpec, PlotWidget, SaveFormat, YAxis};
 
 #[test]
 fn overlapping_half_alpha_strokes_add_their_alpha() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.set_background_colors(Color32::TRANSPARENT, Color32::TRANSPARENT);

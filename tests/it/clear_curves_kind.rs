@@ -1,13 +1,11 @@
 //! silx `clearCurves` removes `items.Curve` only, and `getAllCurves` skips
 //! hidden curves (`withhidden=False`).
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::PlotWidget;
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 
 fn plot() -> PlotWidget {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     PlotWidget::new(&rs, 0)
 }

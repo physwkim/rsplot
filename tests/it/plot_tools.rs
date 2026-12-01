@@ -3,9 +3,8 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::widget::profile_manager::{ManagedGeometry, ManagedKind, ProfileData, ProfileRoiKind};
 use rsplot::{
     Plot2D, ProfileMethod, ProfileMode, ScatterToolChange, ScatterVisualizationToolButton,
@@ -14,7 +13,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 fn plot2d_harness() -> (Rc<RefCell<Plot2D>>, Harness<'static>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let p = Rc::new(RefCell::new(Plot2D::new(&rs, 0)));
     let renderer = WgpuTestRenderer::from_render_state(rs);
@@ -297,7 +296,7 @@ fn plot1d_scale_menus_mark_no_entry() {
 /// scale buttons are `Plot1D`'s own toolbar's.
 #[test]
 fn curve_toolbar_on_a_plot1d_holds_the_log_actions() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let plot = Rc::new(RefCell::new(rsplot::Plot1D::new(&rs, 0)));
     let renderer = WgpuTestRenderer::from_render_state(rs);
@@ -398,7 +397,7 @@ fn plot2d_clear_profile_button_drops_the_profile_and_the_mode() {
 }
 
 fn plot1d_harness() -> (Rc<RefCell<rsplot::Plot1D>>, Harness<'static>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let p = Rc::new(RefCell::new(rsplot::Plot1D::new(&rs, 0)));
     let renderer = WgpuTestRenderer::from_render_state(rs);
@@ -1006,7 +1005,7 @@ fn plot1d_roi_window_adds_the_icr_roi_when_shown_empty() {
 // drag positions: a line added through the manager shows in its colour.
 #[test]
 fn a_manager_profile_line_is_drawn_on_the_image() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let p = Rc::new(RefCell::new(Plot2D::new(&rs, 0)));
     let pc = p.clone();
@@ -1059,7 +1058,7 @@ fn a_manager_profile_line_is_drawn_on_the_image() {
 /// its window opens on a plot without an image.
 #[test]
 fn the_median_filter_button_is_enabled_without_an_image() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = Plot2D::new(&rs, 0);
     let renderer = WgpuTestRenderer::from_render_state(rs);
@@ -1081,7 +1080,7 @@ fn the_median_filter_button_is_enabled_without_an_image() {
 /// disabled (ScatterView.py:128).
 #[test]
 fn the_scatter_view_histogram_button_is_enabled_without_data() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut view = rsplot::ScatterView::new(&rs, 0);
     let renderer = WgpuTestRenderer::from_render_state(rs);
@@ -1104,7 +1103,7 @@ fn the_scatter_view_histogram_button_is_enabled_without_data() {
 /// `ColormapAction`).
 #[test]
 fn the_standalone_scatter_toolbar_toggles_the_colormap_dialog() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let view = Rc::new(RefCell::new(rsplot::ScatterView::new(&rs, 0)));
     let renderer = WgpuTestRenderer::from_render_state(rs);
@@ -1138,7 +1137,7 @@ fn the_standalone_scatter_toolbar_toggles_the_colormap_dialog() {
 /// `_PlotWidgetWrapper.setCurrentItem`, which makes it the plot's active one.
 #[test]
 fn clicking_a_stats_row_makes_that_item_active() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = rsplot::PlotWidget::new(&rs, 0);
     let red = egui::Color32::RED;

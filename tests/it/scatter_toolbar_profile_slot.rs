@@ -4,16 +4,15 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::ScatterView;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use std::cell::RefCell;
 use std::rc::Rc;
 
 #[test]
 fn the_output_toolbar_starts_18_px_after_clear_profile() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let v = Rc::new(RefCell::new(ScatterView::new(&rs, 0)));
     let renderer = WgpuTestRenderer::from_render_state(rs);
@@ -40,7 +39,7 @@ fn the_output_toolbar_starts_18_px_after_clear_profile() {
 /// the icon and its arrow with no gap, then the editor slot's two spacings.
 #[test]
 fn the_image_profile_arrow_is_glued_and_clear_follows_after_the_editor_slot() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let plot = Rc::new(RefCell::new(rsplot::Plot2D::new(&rs, 0)));
     let renderer = WgpuTestRenderer::from_render_state(rs);

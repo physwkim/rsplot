@@ -795,10 +795,7 @@ mod tests {
     }
 
     fn panel_harness() -> egui_kittest::Harness<'static, PanelRun> {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         let mut view = ScalarFieldView::new(&rs, 90);
         let data: Vec<f32> = (0..5 * 5 * 5).map(|i| i as f32).collect();
         assert!(view.set_data(&rs, &data, 5, 5, 5));

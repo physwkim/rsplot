@@ -1,12 +1,10 @@
 //! silx `CompareImages` keeps a separate vline and hline position
 //! (`__vline` / `__hline`); `centerLines` recentres both.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{CompareImages, CompareMode};
 
 fn view() -> CompareImages {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = CompareImages::new(&rs, 0);
     v.set_image1((8, 4), &[0.0; 32]).unwrap();
@@ -54,7 +52,7 @@ fn center_lines_takes_the_middle_of_the_data() {
 /// (CompareImages.py:381-395).
 #[test]
 fn center_lines_without_something_to_centre_on_gives_zero() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut only_a = CompareImages::new(&rs, 0);
     only_a.set_image1((8, 4), &[0.0; 32]).unwrap();

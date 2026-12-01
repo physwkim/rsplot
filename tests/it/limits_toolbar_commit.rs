@@ -6,14 +6,13 @@ use std::rc::Rc;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::PlotWidget;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 
 #[test]
 fn limit_is_applied_when_editing_finishes() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.set_graph_x_limits(0.0, 10.0);

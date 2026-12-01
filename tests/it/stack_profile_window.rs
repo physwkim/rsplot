@@ -12,9 +12,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::widget::profile_manager::ProfileData;
 use rsplot::{Colormap, ProfileMethod, ProfileMode, StackProfileDimension, StackView, YAxis};
 
@@ -38,7 +37,7 @@ fn sample_volume() -> (Vec<f32>, [usize; 3]) {
 /// Build a harness around a `StackView` holding [`sample_volume`], render two
 /// frames so the transform is cached, and return the shared widget + harness.
 fn harness() -> (Rc<RefCell<StackView>>, Harness<'static>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
 
     let mut view = StackView::new(&rs, 0);
@@ -260,7 +259,7 @@ fn changing_the_perspective_clears_the_profile() {
 fn two_d_profile_requires_a_volume_or_frames() {
     // Flat frames (`set_stack`) stack along dimension 0, so the 2D profile has
     // the same source as for a volume.
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut view = StackView::new(&rs, 0);
     let frames = vec![vec![1.0f32; 4 * 3], vec![2.0f32; 4 * 3]];

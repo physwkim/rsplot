@@ -2707,8 +2707,8 @@ mod tests {
         egui_kittest::Harness<'static, usize>,
         std::rc::Rc<std::cell::RefCell<Vec<Rect>>>,
     ) {
-        use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
-        let rs = create_render_state(default_wgpu_setup(), Default::default());
+        use egui_kittest::wgpu::WgpuTestRenderer;
+        let rs = crate::test_util::render_state();
         let rects = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let seen = rects.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -3001,8 +3001,8 @@ mod tests {
 
     #[test]
     fn the_pane_contents_are_inset_by_two() {
-        use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
-        let rs = create_render_state(default_wgpu_setup(), Default::default());
+        use egui_kittest::wgpu::WgpuTestRenderer;
+        let rs = crate::test_util::render_state();
         let seen = std::rc::Rc::new(std::cell::Cell::new([Rect::NOTHING; 2]));
         let out = seen.clone();
         let mut h = egui_kittest::Harness::builder()
@@ -3152,7 +3152,9 @@ mod tests {
         let o = out.clone();
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(200.0, 60.0))
-            .wgpu()
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
+                crate::test_util::render_state(),
+            ))
             .build_ui(move |ui| {
                 ui.ctx()
                     .set_visuals(crate::widget::palette::fusion_visuals());
@@ -3475,7 +3477,9 @@ mod tests {
             let o = out.clone();
             let mut h = egui_kittest::Harness::builder()
                 .with_size(egui::vec2(140.0, 60.0))
-                .wgpu()
+                .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
+                    crate::test_util::render_state(),
+                ))
                 .build_ui(move |ui| {
                     ui.ctx()
                         .set_visuals(crate::widget::palette::fusion_visuals());
@@ -3528,7 +3532,9 @@ mod tests {
         let o = out.clone();
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(160.0, 40.0))
-            .wgpu()
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
+                crate::test_util::render_state(),
+            ))
             .build_ui(move |ui| {
                 ui.ctx()
                     .set_visuals(crate::widget::palette::fusion_visuals());
@@ -4658,7 +4664,9 @@ mod tests {
         for (backdrop, fill, outline) in [(239, 236, 215), (251, 248, 225)] {
             let mut h = egui_kittest::Harness::builder()
                 .with_size(egui::vec2(200.0, 120.0))
-                .wgpu()
+                .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
+                    crate::test_util::render_state(),
+                ))
                 .build_ui(move |ui| {
                     ui.painter().rect_filled(
                         ui.max_rect(),
@@ -4694,7 +4702,9 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(200.0, 120.0))
-            .wgpu()
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
+                crate::test_util::render_state(),
+            ))
             .build_ui_state(
                 |ui, checked: &mut bool| {
                     ui.ctx()

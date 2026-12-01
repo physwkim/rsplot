@@ -1,9 +1,7 @@
 //! A clip plane cuts a point sprite per fragment (silx `_Points` fragment
 //! shader unprojects `gl_FragCoord` and clips it), not by its centre.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
     Camera, PointMarker, Scene3dGeometry, Vec3, install_scene3d, set_scene3d, snapshot_scene3d,
 };
@@ -16,7 +14,7 @@ fn lit(rgba: &[u8], col: usize, row: usize) -> bool {
 
 #[test]
 fn a_clip_plane_through_a_square_sprite_keeps_only_the_far_half() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     install_scene3d(&rs);
     let camera = Camera::new(
         30.0,

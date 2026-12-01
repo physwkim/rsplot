@@ -21,9 +21,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, ImageSpec, PlotWidget, YAxis};
 
 const W: usize = 400;
@@ -71,7 +70,7 @@ fn render(alpha_map: Option<Vec<f32>>) -> (u32, u32) {
 /// (the `(-1, 2)` levels keep the uniform `0.5` texel at the mid teal, so the
 /// detector is unchanged and only the alpha map's survival is under test).
 fn render_after(alpha_map: Option<Vec<f32>>, relevel: Option<(f64, f64)>) -> (u32, u32) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
 
     let mut plot = PlotWidget::new(&rs, 0);

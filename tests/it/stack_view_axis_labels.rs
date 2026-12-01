@@ -1,13 +1,11 @@
 //! silx `StackView` labels its axes "Columns" / "Rows" until the first stack
 //! (StackView.py:263-264), then by dimension (`__updatePlotLabels`, :624).
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, StackView, YAxis};
 
 #[test]
 fn the_axes_are_labelled_by_dimension_from_the_first_stack() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = StackView::new(&rs, 0);
     assert_eq!(v.graph_x_label(), Some("Columns"));

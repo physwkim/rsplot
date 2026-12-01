@@ -7,14 +7,13 @@ use std::rc::Rc;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, ColormapName, ScatterView, ScatterVisualization, YAxis};
 
 #[test]
 fn a_lone_irregular_grid_point_is_a_square_and_can_be_picked() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = ScatterView::new(&rs, 0);
     let colormap = Colormap::new(ColormapName::Viridis, 0.0, 7.0);

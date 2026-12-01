@@ -1,13 +1,11 @@
 //! silx `SymbolMixIn`, `LineMixIn`, `ColorMixIn`, `LineGapColorMixIn` and
 //! `FillMixIn` setters on one curve item.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{ItemHandle, PlotWidget, Symbol};
 
 fn plot_with_curve() -> (PlotWidget, ItemHandle) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut plot = PlotWidget::new(&rs, 0);
     let h = plot.add_curve(&[0.0, 1.0], &[0.0, 1.0], Color32::RED);
     (plot, h)

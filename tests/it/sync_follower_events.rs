@@ -3,13 +3,12 @@
 //! PlotWidget.py:2680-2693).
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
-use rsplot::egui_wgpu::RendererOptions;
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::{PlotEvent, PlotWidget, SyncAxes};
 
 #[test]
 fn a_sync_follower_reports_limits_changed() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut a = PlotWidget::new(&rs, 0);
     let b = std::rc::Rc::new(std::cell::RefCell::new(PlotWidget::new(&rs, 1)));

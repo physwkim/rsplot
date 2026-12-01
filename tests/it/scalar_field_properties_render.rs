@@ -6,10 +6,9 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
 use rsplot::egui_wgpu::RenderState;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{ScalarFieldProperties, ScalarFieldView};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -56,7 +55,7 @@ impl PanelApp {
 
 #[test]
 fn scalar_field_properties_panel_drives_the_view() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
 
@@ -122,7 +121,7 @@ fn scalar_field_properties_panel_drives_the_view() {
 
 #[test]
 fn panel_edits_cut_plane_interpolation_below_min_and_orientation() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
@@ -164,7 +163,7 @@ fn panel_edits_cut_plane_interpolation_below_min_and_orientation() {
 
 #[test]
 fn panel_toggles_bounding_box_and_axes_indicator() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
@@ -188,7 +187,7 @@ fn panel_toggles_bounding_box_and_axes_indicator() {
 /// the centre of the data (`moveToCenter`); hiding it leaves it where it is.
 #[test]
 fn showing_the_cut_plane_from_the_panel_moves_it_to_the_data_centre() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
@@ -219,7 +218,7 @@ fn showing_the_cut_plane_from_the_panel_moves_it_to_the_data_centre() {
 /// stops at ±90 like the altitude one.
 #[test]
 fn light_azimuth_editor_is_limited_to_plus_minus_90() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
     app.borrow_mut()
         .view
@@ -258,7 +257,7 @@ fn light_azimuth_editor_is_limited_to_plus_minus_90() {
 /// changed from outside the panel (silx reads `Colormap.getName`).
 #[test]
 fn colormap_picker_follows_the_cut_plane_colormap() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
@@ -287,7 +286,7 @@ fn colormap_picker_follows_the_cut_plane_colormap() {
 /// only, including "reversed gray".
 #[test]
 fn colormap_combo_offers_only_silx_cut_plane_names() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
@@ -333,7 +332,7 @@ fn colormap_combo_offers_only_silx_cut_plane_names() {
 /// new normalization (log ignores the zeros of the blob).
 #[test]
 fn normalization_change_recomputes_an_autoscaled_range() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
     {
         let mut a = app.borrow_mut();
@@ -371,7 +370,7 @@ fn normalization_change_recomputes_an_autoscaled_range() {
 /// with OK / Cancel; only OK removes.
 #[test]
 fn removing_an_isosurface_asks_first_and_only_ok_removes_it() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
     app.borrow_mut()
         .view
@@ -411,7 +410,7 @@ fn removing_an_isosurface_asks_first_and_only_ok_removes_it() {
 /// silx `SFViewParamTree` row names and value texts.
 #[test]
 fn panel_uses_the_silx_row_names_and_value_texts() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
@@ -455,7 +454,7 @@ fn panel_uses_the_silx_row_names_and_value_texts() {
 /// iso-surface, or says to select one.
 #[test]
 fn delete_key_removes_the_selected_isosurface_or_asks_to_select_one() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
     app.borrow_mut()
         .view
@@ -497,7 +496,7 @@ fn delete_key_removes_the_selected_isosurface_or_asks_to_select_one() {
 /// iso-surface, like the Delete key.
 #[test]
 fn minus_button_asks_to_remove_the_selected_isosurface() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
     app.borrow_mut()
         .view
@@ -533,7 +532,7 @@ fn minus_button_asks_to_remove_the_selected_isosurface() {
 /// the data, printed as numpy prints them.
 #[test]
 fn panel_lists_the_data_dtype_size_offset_matrix_and_scale() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
     {
         let mut a = app.borrow_mut();
@@ -569,7 +568,7 @@ fn panel_lists_the_data_dtype_size_offset_matrix_and_scale() {
 /// silx `PlaneOrientationItem._PLANE_ACTIONS` tooltips.
 #[test]
 fn plane_buttons_name_the_axis_they_are_perpendicular_to() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
@@ -595,7 +594,7 @@ fn plane_buttons_name_the_axis_they_are_perpendicular_to() {
 #[test]
 fn the_isosurface_level_slider_spans_the_data_range() {
     use egui::accesskit::Role;
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
     app.borrow_mut()
         .view
@@ -631,7 +630,7 @@ fn the_isosurface_level_slider_spans_the_data_range() {
 fn style_background_dialog_restores_on_cancel() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::By;
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
@@ -670,7 +669,7 @@ fn style_background_dialog_restores_on_cancel() {
 fn cutting_plane_rows_follow_silx_order() {
     // silx SFViewParamTree PlaneGroup: Visible, Colormap, Normalization,
     // Orientation, Interpolation, Autoscale, Min, Max, Values<=Min.
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();

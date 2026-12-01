@@ -3,15 +3,14 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::Plot2D;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 
 const SIZE: egui::Vec2 = egui::vec2(700.0, 520.0);
 
 fn harness() -> Harness<'static> {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = Plot2D::new(&rs, 0);
     plot.try_add_default_image(8, 6, &[0.5; 48]).unwrap();

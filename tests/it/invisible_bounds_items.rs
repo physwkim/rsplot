@@ -3,13 +3,11 @@
 //! on a log axis a non-positive lower bound snaps to the upper one.
 //! Needs a GPU (real or software).
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{PlotDataError, PlotWidget, YAxis};
 
 fn plot() -> PlotWidget {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut p = PlotWidget::new(&rs, 0);
     p.add_curve(&[1.0, 2.0], &[1.0, 2.0], Color32::RED);

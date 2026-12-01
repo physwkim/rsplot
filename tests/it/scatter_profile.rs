@@ -11,9 +11,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::widget::profile_manager::{
     ManagedGeometry, ManagedKind, ProfileData, ProfileItem, ProfileRoiId, ProfileRoiKind,
 };
@@ -38,7 +37,7 @@ fn line(view: &mut ScatterView, start: (f64, f64), end: (f64, f64)) -> ProfileRo
 
 #[test]
 fn a_line_roi_inside_the_hull_has_a_curve_profile() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
 
     let mut view = ScatterView::new(&rs, 0);
@@ -55,7 +54,7 @@ fn a_line_roi_inside_the_hull_has_a_curve_profile() {
 
 #[test]
 fn a_line_roi_outside_the_hull_has_no_profile() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
 
     let mut view = ScatterView::new(&rs, 0);
@@ -68,7 +67,7 @@ fn a_line_roi_outside_the_hull_has_no_profile() {
 
 #[test]
 fn a_line_roi_without_data_has_no_profile() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
 
     let mut view = ScatterView::new(&rs, 0);
@@ -78,7 +77,7 @@ fn a_line_roi_without_data_has_no_profile() {
 
 #[test]
 fn profile_mode_drag_samples_a_profile_and_opens_the_window() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
 
     let mut view = ScatterView::new(&rs, 0);
@@ -144,7 +143,7 @@ fn scatter_view_stats_run_over_the_value_array() {
     // scatter's *value* array with (x, y) as position axes — not the marker
     // curve's y positions. Exercises the ScatterView Points-arm retained-data
     // wiring end-to-end through PlotWidget::feed_all_stats.
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
 
     let mut view = ScatterView::new(&rs, 0);
@@ -168,7 +167,7 @@ fn scatter_view_stats_run_over_the_value_array() {
 
 #[test]
 fn disarming_profile_mode_keeps_the_profile_until_cleared() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
 
     let mut view = ScatterView::new(&rs, 0);
@@ -192,7 +191,7 @@ fn disarming_profile_mode_keeps_the_profile_until_cleared() {
 #[test]
 fn scatter_tool_button_changes_drive_the_binned_statistic() {
     use rsplot::{BinnedStatisticFunction, ScatterToolChange, ScatterVisualization};
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
 
     let mut view = ScatterView::new(&rs, 0);
@@ -218,7 +217,7 @@ fn scatter_tool_button_changes_drive_the_binned_statistic() {
 /// arrays.
 #[test]
 fn the_manager_shares_the_view_s_scatter_arrays() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
 
     let mut view = ScatterView::new(&rs, 0);
@@ -236,7 +235,7 @@ fn the_manager_shares_the_view_s_scatter_arrays() {
 
 #[test]
 fn profile_rois_take_the_scatter_colormap_cursor_colour() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
 
     let mut view = ScatterView::new(&rs, 0);
@@ -273,7 +272,7 @@ fn the_profile_menu_lists_every_scatter_mode_starting_with_the_horizontal_line()
             ScatterProfileMode::CrossSlice,
         ]
     );
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let view = ScatterView::new(&rs, 0);
     assert_eq!(view.profile_scatter_mode(), ScatterProfileMode::Horizontal);
@@ -282,7 +281,7 @@ fn the_profile_menu_lists_every_scatter_mode_starting_with_the_horizontal_line()
 /// Picking a mode of the menu arms the tool for that mode.
 #[test]
 fn picking_a_scatter_profile_mode_arms_the_tool_for_it() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut view = ScatterView::new(&rs, 0);
     assert!(!view.profile_mode());
@@ -298,7 +297,7 @@ fn picking_a_scatter_profile_mode_arms_the_tool_for_it() {
 fn the_pointer_creates_the_roi_of_the_selected_scatter_mode() {
     let near = |a: f64, b: f64| (a - b).abs() < 0.1;
     for mode in ScatterProfileMode::ALL {
-        let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+        let rs = crate::gpu::render_state();
         rsplot::install(&rs);
         let mut view = ScatterView::new(&rs, 0);
         let (x, y, values) = affine_scatter();

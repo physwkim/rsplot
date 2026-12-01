@@ -3,16 +3,15 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::Plot2D;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use std::cell::RefCell;
 use std::rc::Rc;
 
 #[test]
 fn the_symbol_size_is_a_slider() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let plot = Rc::new(RefCell::new(Plot2D::new(&rs, 0)));
     let p = plot.clone();
@@ -39,7 +38,7 @@ fn the_symbol_size_is_a_slider() {
 /// A `QMenu` stays open while its slider is used and closes on an action.
 #[test]
 fn the_symbol_menu_stays_open_on_a_slider_click() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let plot = Rc::new(RefCell::new(Plot2D::new(&rs, 0)));
     let p = plot.clone();

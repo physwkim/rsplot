@@ -7,9 +7,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui::{self, Color32};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, GraphGrid, ImageSpec, PlotWidget, YAxis};
 
 const W: usize = 400;
@@ -17,7 +16,7 @@ const H: usize = 300;
 
 /// Pure-red pixels (the grid color; nothing else on the plot is red).
 fn red_pixels(with_image: bool) -> usize {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     if with_image {
@@ -71,7 +70,7 @@ fn opaque_image_hides_the_grid_behind_it() {
 /// has its tick mark and no grid line.
 #[test]
 fn a_sub_tick_position_has_no_grid_line() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.set_show_colorbar(false);

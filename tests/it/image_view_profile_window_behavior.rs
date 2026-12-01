@@ -6,13 +6,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui::{self, Pos2};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, ImageHistogramAxis, ImageView, ProfileMode, ProfileWindowBehavior, YAxis};
 
 fn harness() -> (Rc<RefCell<ImageView>>, Harness<'static>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut view = ImageView::new(&rs, 0);
     let data: Vec<f32> = (0..48).map(|i| i as f32).collect();
@@ -159,7 +158,7 @@ fn an_embedded_profile_stays_in_its_side_plot_when_the_tool_changes() {
 }
 
 fn rgba_harness(channels: usize) -> (Rc<RefCell<ImageView>>, Harness<'static>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut view = ImageView::new(&rs, 0);
     let pixels: Vec<u8> = (0..8 * 6 * channels).map(|i| (i % 251) as u8).collect();

@@ -7,15 +7,14 @@ use std::rc::Rc;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, ColormapName, ImageSpec, Plot1D, Plot2D, YAxis};
 
 const W: usize = 10;
 
 fn plot2d() -> (Rc<RefCell<Plot2D>>, Harness<'static>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = Plot2D::new(&rs, 0);
     let data: Vec<f32> = (0..W * W).map(|i| i as f32).collect();
@@ -48,7 +47,7 @@ fn plot2d() -> (Rc<RefCell<Plot2D>>, Harness<'static>) {
 
 #[test]
 fn plot1d_shows_the_xy_position_bar() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = Plot1D::new(&rs, 0);
     plot.add_curve(&[0.0, 1.0, 2.0], &[0.0, 1.0, 4.0], egui::Color32::RED);
@@ -93,7 +92,7 @@ fn plot2d_bar_reads_the_pixel_under_the_cursor_and_the_dims() {
 #[test]
 fn image_view_draws_no_position_bar() {
     use rsplot::ImageView;
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut view = ImageView::new(&rs, 0);
     view.set_image(2, 2, &[0.0, 1.0, 2.0, 3.0], Colormap::viridis(0.0, 3.0))
@@ -115,7 +114,7 @@ fn image_view_draws_no_position_bar() {
 }
 
 fn plot1d_with_toolbar() -> (Rc<RefCell<Plot1D>>, Harness<'static>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = Plot1D::new(&rs, 0);
     plot.add_curve(&[0.0, 1.0, 2.0], &[0.0, 1.0, 4.0], egui::Color32::RED);
@@ -187,7 +186,7 @@ fn plot1d_crosshair_toggle_applies_the_plot_window_action_look() {
 #[test]
 fn plot1d_curve_style_button_cycles_the_defaults_without_an_active_curve() {
     // silx CurveStyleAction is always enabled and cycles the plot defaults.
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let app = Rc::new(RefCell::new(Plot1D::new(&rs, 0)));
     let app_ui = app.clone();

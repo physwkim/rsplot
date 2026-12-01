@@ -7,12 +7,11 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::SceneWindow;
 use rsplot::egui;
 use rsplot::egui::Color32;
 use rsplot::egui_wgpu::RenderState;
-use rsplot::egui_wgpu::RendererOptions;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -67,7 +66,7 @@ impl WindowApp {
 
 #[test]
 fn scene_window_composes_toolbar_scene_and_properties() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let app = Rc::new(RefCell::new(WindowApp::new(&rs)));
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
 
@@ -128,7 +127,7 @@ fn scene_window_composes_toolbar_scene_and_properties() {
 
 #[test]
 fn scene_window_toolbar_switches_mode_and_rotates_the_scene() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let app = Rc::new(RefCell::new(WindowApp::new(&rs)));
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
@@ -168,7 +167,7 @@ fn scene_window_toolbar_switches_mode_and_rotates_the_scene() {
 
 #[test]
 fn scene_window_output_buttons_follow_silx_order() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let app = Rc::new(RefCell::new(WindowApp::new(&rs)));
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let app_ui = app.clone();
@@ -190,7 +189,7 @@ fn scene_window_output_buttons_follow_silx_order() {
 /// interactive-mode toolbar, after "Pan" and before "Pan plane".
 #[test]
 fn selection_toggle_sits_between_pan_and_pan_plane_in_the_toolbar() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let app = Rc::new(RefCell::new(WindowApp::new(&rs)));
     let app_ui = app.clone();
     let mut harness = Harness::builder()

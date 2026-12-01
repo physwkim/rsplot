@@ -21,9 +21,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
     ActiveImageAlphaSlider, Colormap, ImageSpec, ItemHandle, NamedImageAlphaSlider,
     NamedItemAlphaSlider, NamedScatterAlphaSlider, PlotItemKind, PlotWidget,
@@ -34,7 +33,7 @@ use rsplot::{
 /// and the image handle. No frame is rendered — the image-alpha API needs only
 /// the GPU upload, not the transform.
 fn plot_with_image(alpha0: f32, legend: Option<&str>) -> (PlotWidget, ItemHandle) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     let pixels = [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0];
@@ -67,7 +66,7 @@ fn image_alpha_round_trips_through_the_setter() {
 }
 
 fn bare_plot() -> PlotWidget {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     PlotWidget::new(&rs, 0)
 }
@@ -137,7 +136,7 @@ fn curve_histogram_and_scatter_carry_a_re_applicable_alpha() {
 
 #[test]
 fn named_scatter_slider_seeds_drives_and_retargets() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     let scatter = plot.add_scatter(&[0.0, 1.0], &[0.0, 1.0], &[1.0, 2.0], None);
@@ -177,7 +176,7 @@ fn named_scatter_slider_seeds_drives_and_retargets() {
 // silx kind "image" covers data, RGBA and mask images alike.
 #[test]
 fn named_image_slider_binds_rgba_and_mask_images() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     let rgba = plot.add_rgba_image(1, 1, &[[1, 2, 3, 255]]);
@@ -275,7 +274,7 @@ type ActiveSliderBundle = (
 /// slider's response rect each frame so a drag can target the track. Renders two
 /// frames so the plot transform is cached.
 fn active_slider_harness(alpha0: f32, with_image: bool) -> ActiveSliderBundle {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     if with_image {
@@ -374,7 +373,7 @@ fn dragging_the_active_image_slider_writes_alpha_back_to_the_image() {
 
 #[test]
 fn named_item_slider_binds_by_legend_and_disables_for_unknown() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     let pixels = [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0];

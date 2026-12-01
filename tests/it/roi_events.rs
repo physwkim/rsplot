@@ -4,9 +4,7 @@
 //! the render tests do — but no rendering is exercised; only the ROI mutation
 //! API and the events it pushes are asserted.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::core::roi::ArcGeometry;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{PlotEvent, PlotWidget, Roi, RoiInteractionMode};
 
 fn rect(x: f64) -> Roi {
@@ -28,7 +26,7 @@ fn arc() -> Roi {
 
 #[test]
 fn remove_roi_emits_about_to_be_removed_before_removal() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut plot = PlotWidget::new(&rs, 0);
 
     assert_eq!(plot.add_roi(rect(0.0)), 0);
@@ -56,7 +54,7 @@ fn remove_roi_emits_about_to_be_removed_before_removal() {
 
 #[test]
 fn clear_rois_emits_rois_cleared() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut plot = PlotWidget::new(&rs, 0);
     plot.add_roi(rect(0.0));
     plot.add_roi(rect(2.0));
@@ -73,7 +71,7 @@ fn clear_rois_emits_rois_cleared() {
 
 #[test]
 fn save_then_load_round_trips_rois_through_the_widget() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut plot = PlotWidget::new(&rs, 0);
     plot.add_roi(rect(0.0));
     plot.add_roi(rect(2.0));
@@ -117,7 +115,7 @@ fn save_then_load_round_trips_rois_through_the_widget() {
 
 #[test]
 fn set_roi_interaction_mode_switches_mode_and_emits_event() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut plot = PlotWidget::new(&rs, 0);
     plot.add_roi(arc());
     plot.drain_events();
@@ -163,7 +161,7 @@ fn set_roi_interaction_mode_switches_mode_and_emits_event() {
 
 #[test]
 fn remove_roi_out_of_range_emits_nothing() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut plot = PlotWidget::new(&rs, 0);
     plot.add_roi(rect(0.0));
     plot.drain_events();
@@ -181,16 +179,15 @@ mod drag {
     use std::rc::Rc;
 
     use egui_kittest::Harness;
-    use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+    use egui_kittest::wgpu::WgpuTestRenderer;
     use rsplot::core::roi::ArcGeometry;
     use rsplot::egui;
-    use rsplot::egui_wgpu::RendererOptions;
     use rsplot::{PlotWidget, Roi, RoiInteractionMode, YAxis};
 
     /// An arc centred at the origin, radius 2, 0..π: mid handle at (0, 2),
     /// start handle at (2, 0).
     fn arc_plot(mode: RoiInteractionMode) -> (Rc<RefCell<PlotWidget>>, Harness<'static>) {
-        let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+        let rs = crate::gpu::render_state();
         rsplot::install(&rs);
         let mut plot = PlotWidget::new(&rs, 0);
         plot.set_limits(-5.0, 5.0, -5.0, 5.0, None);
@@ -290,7 +287,7 @@ mod drag {
 
 #[test]
 fn removing_the_current_roi_reports_the_selection_change() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut plot = PlotWidget::new(&rs, 0);
     plot.add_roi(rect(0.0));
     plot.add_roi(rect(2.0));
@@ -327,7 +324,7 @@ fn removing_the_current_roi_reports_the_selection_change() {
 
 #[test]
 fn clearing_no_rois_reports_nothing() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut plot = PlotWidget::new(&rs, 0);
     assert!(!plot.clear_rois(), "silx `clear` returns False when empty");
     assert!(plot.drain_events().is_empty());

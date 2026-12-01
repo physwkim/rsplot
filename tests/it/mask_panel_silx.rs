@@ -2,15 +2,14 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::Plot2D;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use std::cell::RefCell;
 use std::rc::Rc;
 
 fn plot2d() -> (Harness<'static>, Rc<RefCell<Plot2D>>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = Plot2D::new(&rs, 0);
     plot.try_add_default_image(8, 6, &[0.5; 48]).unwrap();
@@ -83,7 +82,7 @@ fn mask_level_is_a_spinbox_before_the_display_slider() {
 
 #[test]
 fn panel_docks_right_and_shrinks_the_plot() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = Plot2D::new(&rs, 0);
     plot.try_add_default_image(8, 6, &[0.5; 48]).unwrap();
@@ -737,7 +736,7 @@ fn spin_arrows_are_translucent_grey_not_black() {
 /// grey, not egui's faded text.
 #[test]
 fn a_disabled_mask_panel_has_text_190() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mask = Rc::new(RefCell::new(rsplot::MaskToolsWidget::new(4, 4)));
     mask.borrow_mut().set_enabled(false);
     let m = mask.clone();

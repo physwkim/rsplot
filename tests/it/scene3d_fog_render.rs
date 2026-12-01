@@ -6,9 +6,7 @@
 //! prove the terms actually change pixels, via the synchronous
 //! `snapshot_scene3d_with` readback (no egui harness needed).
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
     Camera, Scene3dFog, Scene3dGeometry, Scene3dShading, Vec3, install_scene3d, set_scene3d,
     snapshot_scene3d, snapshot_scene3d_with,
@@ -37,7 +35,7 @@ fn centre_pixel(rgba: &[u8]) -> (u8, u8, u8) {
 
 #[test]
 fn linear_fog_fades_far_geometry_toward_background() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     install_scene3d(&rs);
 
     // A red triangle at the FAR side of the unit-cube bounds (z = -1; camera z
@@ -87,7 +85,7 @@ fn linear_fog_fades_far_geometry_toward_background() {
 
 #[test]
 fn specular_term_activates_with_shininess() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     install_scene3d(&rs);
 
     // A dark lit mesh facing the camera: normal (0,0,1) reflects the headlight
@@ -125,7 +123,7 @@ fn specular_term_activates_with_shininess() {
 
 #[test]
 fn light_off_draws_meshes_unlit() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     install_scene3d(&rs);
 
     // A mesh whose normal points away from the headlight: lit it is reduced to
@@ -160,7 +158,7 @@ fn light_off_draws_meshes_unlit() {
 
 #[test]
 fn light_direction_sets_the_lambert_term() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     install_scene3d(&rs);
 
     // A grey mesh facing the camera: the default headlight direction (0,0,-1)

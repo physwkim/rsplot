@@ -671,10 +671,7 @@ mod tests {
     #[test]
     fn the_print_dialog_is_titled_as_silx_print_snapshot_action() {
         use egui_kittest::kittest::Queryable;
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         let mut window = SceneWindow::new(&rs, 0);
         window.print_dialog.open_with(Vec::new(), None);
         let h = egui_kittest::Harness::new_ui(|ui| {

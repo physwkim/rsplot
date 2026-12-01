@@ -1,8 +1,6 @@
 //! silx `PlotWidget.setGraphCursorShape` / `getGraphCursorShape`.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::{self, Pos2};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{CursorShape, PlotInteractionMode, PlotWidget, YAxis};
 
 fn frame(
@@ -29,7 +27,7 @@ fn frame(
 
 #[test]
 fn the_graph_cursor_shape_shows_over_the_plot() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.set_interaction_mode(PlotInteractionMode::Select);

@@ -89,10 +89,8 @@ fn labels_follow_silx_default_and_removal_drops_subtree() {
 
 #[test]
 fn widget_content_follows_tree() {
-    use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
     use rsplot::SceneWidget;
-    use rsplot::egui_wgpu::RendererOptions;
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut w = SceneWidget::new(&rs, 900);
     let a = w.add_item(scatter(0.0));
     assert!(!w.content().is_empty(), "content syncs itself");

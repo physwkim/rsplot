@@ -982,8 +982,8 @@ mod tests {
     /// handle's ring and corners included.
     #[test]
     fn the_painted_slider_is_slider_pixels() {
-        use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
-        let rs = create_render_state(default_wgpu_setup(), Default::default());
+        use egui_kittest::wgpu::WgpuTestRenderer;
+        let rs = crate::test_util::render_state();
         let rect = std::rc::Rc::new(std::cell::Cell::new(Rect::NOTHING));
         let shown = rect.clone();
         let mut value = 0;
@@ -1014,7 +1014,7 @@ mod tests {
     /// Highlight and for one light enough to hit the HSL clamp at 160.
     #[test]
     fn keyboard_focus_draws_the_highlighted_outline() {
-        use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+        use egui_kittest::wgpu::WgpuTestRenderer;
         type Pixel = (u32, u32, [u8; 3]);
         let blue: [Pixel; 9] = [
             (70, 4, [38, 112, 158]),
@@ -1039,7 +1039,7 @@ mod tests {
             (7, 18, [213, 174, 107]),
         ];
         for (highlight, want) in [([48, 140, 198], blue), ([241, 194, 107], sand)] {
-            let rs = create_render_state(default_wgpu_setup(), Default::default());
+            let rs = crate::test_util::render_state();
             let rect = std::rc::Rc::new(std::cell::Cell::new(Rect::NOTHING));
             let shown = rect.clone();
             let mut value = 37;

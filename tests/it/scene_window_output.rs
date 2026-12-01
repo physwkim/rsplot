@@ -11,8 +11,6 @@ use egui_kittest::Harness;
 use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
     Colormap, ImageSpec, PlotWidget, SaveError, SceneWindow, SnapshotFormat, VideoFormat,
 };
@@ -43,7 +41,7 @@ fn snapshot_format_forces_the_filter_extension_like_silx() {
 
 #[test]
 fn save_snapshot_writes_png_and_jpeg_of_the_requested_size() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut window = SceneWindow::new(&rs, 61);
     let dir = std::env::temp_dir().join(format!("rsplot-scene-out-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -79,7 +77,7 @@ fn assert_copy_reached_the_clipboard(result: Result<impl Sized, SaveError>) {
 
 #[test]
 fn scene_copy_snapshot_reaches_the_clipboard_call() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut window = SceneWindow::new(&rs, 65);
     assert_copy_reached_the_clipboard(window.copy_snapshot(&rs, (32, 24)));
 }
@@ -92,7 +90,7 @@ fn plot_copy_to_clipboard_reaches_the_clipboard_call() {
 
 #[test]
 fn print_to_an_unknown_printer_is_declined_without_a_temp_file() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let name = "rsplot-no-such-printer";
     let mut window = SceneWindow::new(&rs, 67);
@@ -130,7 +128,7 @@ fn plot_save_to_path_writes_a_png_of_the_requested_size_and_declines_unknown_ext
 
 /// A plot that has been drawn once, so the backend holds GPU data to read back.
 fn drawn_plot(id: u64) -> (Rc<RefCell<PlotWidget>>, Harness<'static>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut widget = PlotWidget::new(&rs, id);
     widget.add_image_spec(ImageSpec::scalar(
@@ -179,7 +177,7 @@ fn video_format_forces_the_filter_extension_and_numbers_png_frames_like_silx() {
 }
 
 fn video_window(id: u64) -> (rsplot::egui_wgpu::RenderState, SceneWindow) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut window = SceneWindow::new(&rs, id);
     assert!(window.view_mut().set_data(&rs, &[1.0; 4 * 4 * 4], 4, 4, 4));
     (rs, window)

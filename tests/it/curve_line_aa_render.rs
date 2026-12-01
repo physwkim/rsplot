@@ -6,9 +6,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui::{self, Color32};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{CurveSpec, LineStyle, PlotWidget, Shape, YAxis};
 
 const W: usize = 400;
@@ -17,7 +16,7 @@ const H: usize = 300;
 /// Sum of red coverage down the column through the middle of a horizontal red
 /// line of `width`, with the line centred at data `y`.
 fn column_coverage(width: f32, y: f64) -> f32 {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     let ys = [y, y];
@@ -70,7 +69,7 @@ fn line_column_sums_to_its_width() {
 /// Green channel of the column through the middle of horizontal red lines of
 /// `width_px` device pixels at 2x, one line per `1/32` px of sub-pixel phase.
 fn phase_column_at_2x(width_px: f32) -> Vec<u8> {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.set_show_colorbar(false);
@@ -172,7 +171,7 @@ fn line_patch(
     a: (f32, f32),
     b: (f32, f32),
 ) -> Vec<Vec<u8>> {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.set_show_colorbar(false);

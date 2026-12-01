@@ -19,9 +19,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, ImageData, Plot, PlotView, install, set_image};
 
 const W: usize = 400;
@@ -33,7 +32,7 @@ const BLOCK: usize = 4;
 
 /// Render `image` filling the data area and return the frame's RGBA bytes.
 fn render(image: &ImageData) -> Vec<u8> {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     install(&rs);
     set_image(&rs, 0, image);
 

@@ -1,9 +1,7 @@
 //! silx `addMarker(selectable=)`: a selectable marker that cannot be dragged
 //! shows the pointing cursor, and only a selectable marker reports clicks.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::{self, Pos2};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Marker, PlotEvent, PlotInteractionMode, PlotWidget, YAxis};
 
 fn run_frame(
@@ -29,7 +27,7 @@ fn input(time: f64) -> egui::RawInput {
 }
 
 fn setup(selectable: bool) -> (PlotWidget, egui::Context, Pos2) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.set_interaction_mode(PlotInteractionMode::Select);

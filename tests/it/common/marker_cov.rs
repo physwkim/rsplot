@@ -7,9 +7,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui::{self, Color32};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{CurveSpec, LineStyle, Margins, PlotWidget, Symbol, YAxis};
 
 const W: usize = 200;
@@ -96,7 +95,7 @@ pub fn silx_area(sym: Symbol, size: f32) -> f32 {
 
 /// Total red coverage of one marker of `symbol_size` points at ppp 1.
 pub fn rendered_area(sym: Symbol, symbol_size: f32) -> f32 {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     let mut c = CurveSpec::new(&[0.5], &[0.5], Color32::RED);

@@ -20,9 +20,8 @@ use std::rc::Rc;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{PlotWidget, Roi};
 
 const W: f32 = 640.0;
@@ -42,7 +41,7 @@ fn rect_desc(x: (f64, f64), y: (f64, f64)) -> String {
 
 #[test]
 fn roi_manager_table_renders_rows_and_click_makes_current() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
 
     // Two ROIs at distinct positions → distinct geometry labels, so each row's
@@ -114,7 +113,7 @@ fn roi_manager_offers_the_silx_creation_actions_not_seed_buttons() {
     use rsplot::widget::roi_manager::CREATE_ROI_KINDS;
     use rsplot::{CreateRoiModeAction, PlotInteractionMode, RoiDrawKind};
 
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let app = Rc::new(RefCell::new(PlotWidget::new(&rs, 0)));
     let app_ui = app.clone();
@@ -150,7 +149,7 @@ fn roi_manager_offers_the_silx_creation_actions_not_seed_buttons() {
 fn a_single_shot_creation_action_stops_after_the_roi_is_drawn() {
     use rsplot::{PlotInteractionMode, RoiDrawKind, YAxis};
 
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     let x: Vec<f64> = (0..=10).map(f64::from).collect();

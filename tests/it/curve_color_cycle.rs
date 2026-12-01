@@ -2,9 +2,7 @@
 //! `DEFAULT_PLOT_CURVE_COLORS`, the line style stepping once the colours run
 //! out, a reset when the last curve goes, and the active-curve colour skipped.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{CurveStyle, LineStyle, PlotWidget};
 
 const COLORS: [(u8, u8, u8); 10] = [
@@ -21,7 +19,7 @@ const COLORS: [(u8, u8, u8); 10] = [
 ];
 
 fn plot() -> PlotWidget {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     PlotWidget::new(&rs, 0)
 }

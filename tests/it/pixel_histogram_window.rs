@@ -2,16 +2,15 @@
 //! histogram item (silx `PixelIntensitiesHistoAction` / `HistogramWidget`).
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Plot2D, PlotItemKind};
 use std::cell::RefCell;
 use std::rc::Rc;
 
 #[test]
 fn the_window_plots_the_histogram_in_a_plot1d_with_axis_labels() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = Plot2D::new(&rs, 0);
     let data: Vec<f32> = (0..64).map(|i| i as f32).collect();
@@ -43,7 +42,7 @@ fn the_window_plots_the_histogram_in_a_plot1d_with_axis_labels() {
 #[test]
 fn the_toolbar_button_is_enabled_without_an_image() {
     use egui_kittest::kittest::{NodeT, Queryable};
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let app = Rc::new(RefCell::new(Plot2D::new(&rs, 0)));
     let ui_app = app.clone();
@@ -89,7 +88,7 @@ fn noto_histogram_widget() -> Option<(Rc<RefCell<rsplot::HistogramWidget>>, Harn
 fn histogram_widget_in(
     fonts: Option<egui::FontDefinitions>,
 ) -> (Rc<RefCell<rsplot::HistogramWidget>>, Harness<'static>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut widget = rsplot::HistogramWidget::new(&rs, 0);
     let edges: Vec<f64> = (0..=5).map(|i| 2.0 * i as f64).collect();
@@ -242,7 +241,7 @@ fn the_median_filter_caption_is_drawn_at_qts_text_offset() {
     let Some(regular) = read("NotoSans-Regular.ttf") else {
         return;
     };
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let plot = Rc::new(RefCell::new(Plot2D::new(&rs, 0)));
     let p = plot.clone();
@@ -311,7 +310,7 @@ fn the_statistics_row_is_one_text_line_high() {
 
 /// A widget over a 10 x 10 image, whose guessed bin count is 10.
 fn guessed_bins_widget() -> (Rc<RefCell<rsplot::HistogramWidget>>, Harness<'static>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = rsplot::Plot2D::new(&rs, 0);
     let pixels: Vec<f32> = (0..100).map(|i| i as f32).collect();

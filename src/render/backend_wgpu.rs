@@ -2046,10 +2046,7 @@ mod tests {
     }
 
     fn right_axis_backend() -> WgpuBackend {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         WgpuBackend::new(&rs, 0)
     }
 

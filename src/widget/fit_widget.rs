@@ -2984,10 +2984,7 @@ mod tests {
     use crate::core::fitting::{IterativeFit, LeastSqResult, PeakModel};
 
     fn new_fit(plot_id: PlotId) -> FitWidget {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         crate::install(&rs);
         FitWidget::new(&rs, plot_id)
     }
@@ -3349,7 +3346,9 @@ mod tests {
             let mut h = egui_kittest::Harness::builder()
                 .with_size(egui::vec2(429.0, 393.0))
                 .with_pixels_per_point(ppp)
-                .wgpu()
+                .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
+                    crate::test_util::render_state(),
+                ))
                 .build_ui(move |ui| {
                     ui.ctx()
                         .set_visuals(crate::widget::palette::fusion_visuals());
@@ -3385,7 +3384,9 @@ mod tests {
                 let mut plain = egui_kittest::Harness::builder()
                     .with_size(egui::vec2(160.0, 45.0))
                     .with_pixels_per_point(ppp)
-                    .wgpu()
+                    .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
+                        crate::test_util::render_state(),
+                    ))
                     .build_ui(move |ui| {
                         ui.ctx()
                             .set_visuals(crate::widget::palette::fusion_visuals());
@@ -3447,7 +3448,9 @@ mod tests {
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(429.0, 393.0))
-            .wgpu()
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
+                crate::test_util::render_state(),
+            ))
             .build_ui(move |ui| {
                 ui.ctx()
                     .set_visuals(crate::widget::palette::fusion_visuals());
@@ -3590,7 +3593,9 @@ mod tests {
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(429.0, 393.0))
-            .wgpu()
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
+                crate::test_util::render_state(),
+            ))
             .build_ui(move |ui| {
                 ui.ctx()
                     .set_visuals(crate::widget::palette::fusion_visuals());
@@ -3640,7 +3645,9 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(300.0, 100.0))
-            .wgpu()
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
+                crate::test_util::render_state(),
+            ))
             .build_ui(|ui| {
                 ui.ctx()
                     .set_visuals(crate::widget::palette::fusion_visuals());
@@ -3693,7 +3700,9 @@ mod tests {
         let host = fit.clone();
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(429.0, 393.0))
-            .wgpu()
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
+                crate::test_util::render_state(),
+            ))
             .build_ui(move |ui| {
                 ui.ctx()
                     .set_visuals(crate::widget::palette::fusion_visuals());

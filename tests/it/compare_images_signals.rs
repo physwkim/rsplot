@@ -1,12 +1,10 @@
 //! silx `CompareImages.getColormap` and `sigConfigurationChanged`.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, ColormapName, CompareImages};
 
 #[test]
 fn the_colormap_is_readable() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let c = CompareImages::new(&rs, 0);
     assert_eq!(*c.colormap(), Colormap::autoscale(ColormapName::Gray));
 }
@@ -14,7 +12,7 @@ fn the_colormap_is_readable() {
 #[test]
 fn a_changed_mode_alignment_or_keypoint_flag_reports_the_configuration() {
     use rsplot::{CompareAlignment, CompareImagesEvent, CompareMode};
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut c = CompareImages::new(&rs, 0);
     let changed = vec![CompareImagesEvent::ConfigurationChanged];
     c.set_mode(CompareMode::default());

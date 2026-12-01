@@ -4,15 +4,14 @@
 //! marker updates the ROI (silx `_handleROIMarkerEvent`).
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::Plot1D;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use std::cell::RefCell;
 use std::rc::Rc;
 
 fn harness() -> (Rc<RefCell<Plot1D>>, Harness<'static>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let p = Rc::new(RefCell::new(Plot1D::new(&rs, 0)));
     let renderer = WgpuTestRenderer::from_render_state(rs);
@@ -114,7 +113,7 @@ fn press(pos: egui::Pos2, pressed: bool) -> egui::Event {
 /// and the table row (silx `markerMoved` → `_handleROIMarkerEvent`).
 #[test]
 fn a_pointer_drag_of_the_min_marker_updates_from_and_the_table() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut p = Plot1D::new(&rs, 0);
     let x: Vec<f64> = (0..10).map(f64::from).collect();

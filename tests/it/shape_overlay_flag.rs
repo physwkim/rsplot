@@ -1,8 +1,6 @@
 //! silx `addShape(overlay=)`: the flag chooses the layer a shape is drawn in.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{LineStyle, PlotWidget, Shape, ShapeKind, ShapeSpec};
 
 fn spec(overlay: bool) -> ShapeSpec<'static> {
@@ -20,7 +18,7 @@ fn spec(overlay: bool) -> ShapeSpec<'static> {
 }
 
 fn plot() -> PlotWidget {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     PlotWidget::new(&rs, 0)
 }

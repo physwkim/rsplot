@@ -7,9 +7,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui::{self, Color32};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{ItemHandle, PlotEvent, PlotWidget, YAxis};
 
 fn shown() -> (Rc<RefCell<PlotWidget>>, ItemHandle, ItemHandle) {
@@ -23,7 +22,7 @@ fn shown_with_harness() -> (
     ItemHandle,
     Harness<'static>,
 ) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     let rect = plot.add_rectangle(0.0, 0.0, 10.0, 10.0, Color32::BLUE, true);

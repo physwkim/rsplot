@@ -1407,10 +1407,7 @@ mod tests {
     /// checkable rows on the scene widget.
     #[test]
     fn settings_rows_toggle_the_scene_widget_styles() {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         let mut widget = SceneWidget::new(&rs, 98);
         let mut harness = Harness::new_ui(|ui| scene_settings(ui, &mut widget));
         harness.step();

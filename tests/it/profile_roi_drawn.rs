@@ -1,13 +1,13 @@
 //! silx's `ProfileManager` gives every profile ROI the cursor colour of the
 //! profiled item's colormap (plot/tools/profile/manager.py:812-840).
 
+use rsplot::egui_wgpu::RenderState;
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::{RenderState, RendererOptions};
 use rsplot::widget::profile_manager::{ManagedGeometry, ManagedKind, ProfileRoiKind};
 use rsplot::{Colormap, ColormapName, ProfileMode, ScatterProfileMode, ScatterView, StackView};
 
@@ -16,7 +16,7 @@ const CMAP: ColormapName = ColormapName::Magma;
 const PLOT_LEFT: f32 = 900.0;
 
 fn render_state() -> RenderState {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     rs
 }

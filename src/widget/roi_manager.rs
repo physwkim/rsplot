@@ -1406,10 +1406,7 @@ mod tests {
 
     #[test]
     fn unchecking_returns_to_the_last_pan_or_zoom_mode() {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         crate::install(&rs);
         let mut plot = PlotWidget::new(&rs, 0);
         plot.set_interaction_mode(PlotInteractionMode::Pan);
@@ -1558,10 +1555,7 @@ mod tests {
     }
 
     fn test_plot() -> PlotWidget {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         crate::install(&rs);
         PlotWidget::new(&rs, 0)
     }
@@ -2071,10 +2065,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         use std::{cell::RefCell, rc::Rc};
 
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         crate::install(&rs);
         let mut plot = Plot2D::new(&rs, 0);
         let rect = Roi::Rect {
@@ -2144,10 +2135,7 @@ mod tests {
     #[test]
     fn creation_toolbar_is_one_row_of_16px_buttons_above_the_table() {
         use egui_kittest::kittest::{NodeT, Queryable};
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         crate::install(&rs);
         let mut plot = Plot2D::new(&rs, 0);
         plot.add_roi(Roi::Rect {
@@ -3123,10 +3111,7 @@ mod tests {
     /// lines start on the pixel row below it.
     #[test]
     fn column_lines_start_under_the_header_line() {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         crate::install(&rs);
         let mut plot = PlotWidget::new(&rs, 0);
         plot.add_roi(rect_roi());
@@ -3337,10 +3322,7 @@ mod tests {
     /// [`dock_geometry`] in a host of `size`.
     fn dock_geometry_at(mut manager: RoiManagerWidget, roi: Roi, size: egui::Vec2) -> DockGeometry {
         use egui_kittest::kittest::{NodeT, Queryable};
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         crate::install(&rs);
         let mut plot = PlotWidget::new(&rs, 0);
         let i = plot.add_roi(roi);

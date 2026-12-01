@@ -1,13 +1,11 @@
 //! `PlotWidget` feeds `LegendSelector` rows from its curves and applies each
 //! `LegendSelectorAction` (silx `LegendsDockWidget._legendSignalHandler`).
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{LegendSelectorAction as A, LineStyle, PlotWidget, Symbol, YAxis};
 
 fn plot() -> PlotWidget {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     PlotWidget::new(&rs, 0)
 }
 

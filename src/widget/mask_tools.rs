@@ -6692,7 +6692,9 @@ pub(crate) mod panel_hint_tests {
         use egui_kittest::kittest::Queryable;
         let mut h = Harness::builder()
             .with_size(egui::vec2(260.0, 200.0))
-            .wgpu()
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
+                crate::test_util::render_state(),
+            ))
             .build_ui(move |ui| {
                 ui.ctx()
                     .set_visuals(crate::widget::palette::fusion_visuals());
@@ -6840,7 +6842,9 @@ pub(crate) mod panel_hint_tests {
         let o = out.clone();
         let mut h = Harness::builder()
             .with_size(egui::vec2(260.0, 200.0))
-            .wgpu()
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
+                crate::test_util::render_state(),
+            ))
             .build_ui(move |ui| {
                 ui.ctx()
                     .set_visuals(crate::widget::palette::fusion_visuals());
@@ -6922,7 +6926,9 @@ pub(crate) mod panel_hint_tests {
         let o = out.clone();
         let mut h = Harness::builder()
             .with_size(egui::vec2(260.0, 200.0))
-            .wgpu()
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
+                crate::test_util::render_state(),
+            ))
             .build_ui(move |ui| {
                 ui.ctx()
                     .set_visuals(crate::widget::palette::fusion_visuals());

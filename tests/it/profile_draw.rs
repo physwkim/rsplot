@@ -6,14 +6,13 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::widget::profile_manager::{ManagedGeometry, ManagedKind, ProfileRoiKind};
 use rsplot::{Colormap, ImageSpec, Plot2D, PlotInteractionMode, ProfileMode, YAxis};
 
 fn harness(mode: ProfileMode) -> (Rc<RefCell<Plot2D>>, Harness<'static>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = Plot2D::new(&rs, 0);
     let data: Vec<f32> = (0..100).map(|i| i as f32).collect();
@@ -311,7 +310,7 @@ fn a_press_on_the_margin_draws_no_profile() {
 /// PlotWidget.py:3722-3744).
 #[test]
 fn the_cursor_profile_ignores_a_pointer_on_the_margin() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = Plot2D::new(&rs, 0);
     let data: Vec<f32> = (0..100).map(|i| i as f32).collect();

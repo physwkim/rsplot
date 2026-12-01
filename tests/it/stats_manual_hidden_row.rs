@@ -1,14 +1,12 @@
 //! A manual-mode all-items stats table keeps the row of a curve hidden since
 //! the last rebuild (silx `_plotItemChanged` returns in manual mode).
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{PlotWidget, StatsWidget, UpdateMode};
 
 #[test]
 fn manual_all_items_stats_keep_the_row_of_a_curve_hidden_after_the_rebuild() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut p = PlotWidget::new(&rs, 0);
     let x = [0.0, 1.0, 2.0];
     p.add_curve_with_legend(&x, &[0.0, 1.0, 0.0], Color32::RED, "first");

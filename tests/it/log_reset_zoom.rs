@@ -1,13 +1,11 @@
 //! silx `getDataRange` drops points a log axis cannot show — from both of the
 //! point's coordinates — so a reset on a log axis fits the plottable points.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{PlotWidget, YAxis};
 
 fn plot() -> PlotWidget {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     PlotWidget::new(&rs, 0)
 }

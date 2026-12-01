@@ -6,9 +6,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui::{self, Color32};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{CurveSpec, PlotWidget, YAxis};
 
 const W: usize = 400;
@@ -17,7 +16,7 @@ const H: usize = 300;
 /// Render a red filled curve (baseline 0) and check each data point of
 /// `probes` for fill.
 fn assert_fill(x: &[f64], y: &[f64], probes: &[((f64, f64), bool)]) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     let mut spec = CurveSpec::new(x, y, Color32::RED);

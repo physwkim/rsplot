@@ -2,13 +2,11 @@
 //! widget holds (silx `_internalSetScale`, items/axis.py:398-420, over items'
 //! log-filtered bounds). Needs a GPU (real or software).
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{CurveData, PlotEvent, PlotWidget, Scale, SyncAxes};
 
 fn plot_with(x: &[f64], y: &[f64]) -> PlotWidget {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut p = PlotWidget::new(&rs, 0);
     p.add_curve(x, y, Color32::RED);

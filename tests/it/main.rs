@@ -12,6 +12,7 @@ mod default_legends;
 mod fit_multi_peak_theories;
 mod fit_root_exports;
 mod fit_window_silx;
+mod gpu;
 mod image_aggregation_item;
 mod image_level_of_detail;
 mod image_view_colors;

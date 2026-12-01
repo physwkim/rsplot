@@ -1996,10 +1996,7 @@ mod tests {
     /// Run `curve.wgsl`'s `dash_on` on the GPU for each phase.
     fn dash_on_gpu(cum: [f32; 4], phases: &[f32]) -> Vec<bool> {
         use wgpu::util::DeviceExt as _;
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         let source = format!(
             "{}{}
             @group(0) @binding(10) var<storage, read> phases: array<f32>;

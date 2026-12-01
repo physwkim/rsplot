@@ -4,16 +4,15 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::widget::qt_font_metrics;
 use rsplot::{Colormap, StackView};
 use std::cell::RefCell;
 use std::rc::Rc;
 
 fn harness() -> Harness<'static> {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = StackView::new(&rs, 0);
     v.set_volume(vec![0.0; 40], [10, 2, 2], Colormap::viridis(0.0, 1.0))
@@ -148,7 +147,7 @@ fn the_slider_is_fusions_white_handle_on_an_outlined_groove() {
 /// The custom handle still browses: clicking the right end goes to the last frame.
 #[test]
 fn clicking_the_slider_end_goes_to_the_last_frame() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = StackView::new(&rs, 0);
     v.set_volume(vec![0.0; 40], [10, 2, 2], Colormap::viridis(0.0, 1.0))
@@ -204,7 +203,7 @@ fn row_is_exact(h: &Harness<'_>, width: f32) {
 /// one: the very first frame and the first frame after a resize are exact.
 #[test]
 fn the_slider_row_is_exact_on_the_first_frame_and_after_a_resize() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = StackView::new(&rs, 0);
     v.set_volume(vec![0.0; 40], [10, 2, 2], Colormap::viridis(0.0, 1.0))
@@ -421,7 +420,7 @@ fn the_frame_row_has_seven_px_of_grey_above_the_buttons() {
         .entry(egui::FontFamily::Proportional)
         .or_default()
         .insert(0, "noto".into());
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = StackView::new(&rs, 0);
     v.set_volume(vec![0.0; 40], [10, 2, 2], Colormap::viridis(0.0, 1.0))

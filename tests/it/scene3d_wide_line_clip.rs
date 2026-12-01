@@ -1,9 +1,7 @@
 //! A clip plane cuts a wide line per fragment (silx discards fragments of the
 //! line's whole rectangle), not by clipping its centre line.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Camera, Scene3dGeometry, Vec3, install_scene3d, set_scene3d, snapshot_scene3d};
 
 const SIZE: (u32, u32) = (100, 100);
@@ -14,7 +12,7 @@ fn lit(rgba: &[u8], col: usize, row: usize) -> bool {
 
 #[test]
 fn an_oblique_plane_cuts_a_wide_line_diagonally_across_its_width() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     install_scene3d(&rs);
     let camera = Camera::new(
         30.0,

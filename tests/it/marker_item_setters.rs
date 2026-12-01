@@ -1,12 +1,10 @@
 //! silx `MarkerBase` text, background color and constraint accessors.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{ItemHandle, Marker, PlotWidget};
 
 fn plot_with_marker() -> (PlotWidget, ItemHandle) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut plot = PlotWidget::new(&rs, 0);
     let h = plot.add_marker_data(&Marker::point(1.0, 2.0));
     (plot, h)

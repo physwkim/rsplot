@@ -1808,10 +1808,7 @@ mod tests {
     /// the z index and Absolute would be sqrt(z² + 1)).
     #[test]
     fn position_reading_of_a_complex_cut_plane_carries_its_mode_value() {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         let mut w = SceneWidget::new(&rs, 97);
         w.camera_mut().set_size((200.0, 200.0));
         let re: Vec<f32> = (0..27).map(|i| (i / 9) as f32).collect();
@@ -1833,10 +1830,7 @@ mod tests {
 
     #[test]
     fn typed_adders_build_the_item_and_honour_the_index() {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         let mut w = SceneWidget::new(&rs, 96);
         let vol = w
             .add_volume(&[0.0; 8], (2, 2, 2), None)
@@ -1871,10 +1865,7 @@ mod tests {
     #[test]
     fn tick_lines_are_dashed_in_screen_pixels() {
         // silx `LabelledAxes` ticks: `DashedLines` 5 px on / 10 px off.
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         let mut w = SceneWidget::new(&rs, 95);
         w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 4.0, 4.0)));
         let g = w.build_geometry();
@@ -1885,10 +1876,7 @@ mod tests {
 
     #[test]
     fn a_pan_plane_drag_moves_the_selected_clip_plane_within_its_group_bounds() {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         let mut w = SceneWidget::new(&rs, 94);
         w.add_item(crate::render::scene3d_items::Scatter3D::new().with_data(
             &[0.0, 1.0],
@@ -1976,10 +1964,7 @@ mod tests {
 
     #[test]
     fn a_left_click_reports_the_scene_position_but_a_drag_does_not() {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         let mut w = SceneWidget::new(&rs, 93);
         // An opaque sheet through the whole view, so every click lands on an item.
         let mut sheet = Scene3dGeometry::new();
@@ -2026,10 +2011,7 @@ mod tests {
 
     /// Press at (60, 40), move `dx` px right, release; whether the orbit began.
     fn press_move_orbits(id: u64, dx: f32) -> bool {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         let mut w = SceneWidget::new(&rs, id);
         let mut sheet = Scene3dGeometry::new();
         sheet.add_triangle(
@@ -2061,10 +2043,7 @@ mod tests {
     /// the camera moves without orbiting (the view direction is unchanged).
     #[test]
     fn ctrl_on_the_press_event_selects_the_ctrl_handler() {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         let mut w = SceneWidget::new(&rs, 97);
         w.set_viewpoint(CameraFace::Front);
         let dir = w.camera().extrinsic.direction();
@@ -2102,10 +2081,7 @@ mod tests {
     /// reports nothing and leaves the position readout as it was.
     #[test]
     fn a_click_on_empty_space_reports_no_scene_click() {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         let mut w = SceneWidget::new(&rs, 94);
         let at = egui::pos2(60.0, 40.0);
         run_frames(
@@ -2180,10 +2156,7 @@ mod tests {
 
     #[test]
     fn hiding_the_box_removes_the_chrome_geometry() {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         let mut w = SceneWidget::new(&rs, 93);
         assert!(w.box_visible());
         assert!(!w.build_geometry().wide_lines.is_empty());
@@ -2195,10 +2168,7 @@ mod tests {
 
     #[test]
     fn first_show_reframes_the_camera_for_the_real_viewport_size() {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         let mut w = SceneWidget::new(&rs, 92);
         w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 4.0, 4.0)));
         // Framed at the 1x1 placeholder size: a portrait pane then clips.
@@ -2243,10 +2213,7 @@ mod tests {
 
     #[test]
     fn orbit_and_move_camera_follow_silx_viewport() {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         let mut w = SceneWidget::new(&rs, 91);
         w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 4.0, 4.0)));
         w.camera_mut().set_size((200.0, 200.0));
@@ -2276,10 +2243,7 @@ mod tests {
 
     #[test]
     fn set_projection_switches_and_reframes_like_silx() {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         let mut w = SceneWidget::new(&rs, 90);
         w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 4.0, 4.0)));
         w.camera_mut().set_size((200.0, 100.0));
@@ -2301,10 +2265,7 @@ mod tests {
     fn the_wheel_does_not_zoom_while_the_left_button_is_held() {
         // silx `FocusManager` hands wheel events to the handler that took the
         // press, and the camera handlers ignore them.
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         let mut w = SceneWidget::new(&rs, 96);
         w.set_viewpoint(CameraFace::Front);
         let at = egui::pos2(100.0, 100.0);

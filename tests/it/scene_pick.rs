@@ -5,9 +5,7 @@
 //! resources), set a known triangle / point, frame a fixed viewpoint, and assert
 //! the pick lands where the geometry is.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
     CameraFace, GeometryItem, HeightMapData, ImageInterpolation, PointMarker, Scatter2D,
     Scatter2DVisualization, Scatter3D, Scene3dGeometry, Scene3dImageLayer, Scene3dTexturedMesh,
@@ -46,7 +44,7 @@ fn cut_plane_quad(z: f32) -> Scene3dTexturedMesh {
 /// CPU geometry + camera, so the `RenderState` (only needed to install the scene
 /// resources at construction) need not outlive this helper.
 fn front_view_widget(id: u64, geometry: Scene3dGeometry) -> SceneWidget {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut w = SceneWidget::new(&rs, id);
     w.add_item(GeometryItem::new(geometry));
     w.set_viewpoint(CameraFace::Front); // look along -Z through the box centre
@@ -421,7 +419,7 @@ fn pick_image_matches_silx_grid_of_clicks() {
         scale: [1.0, 1.0],
         interpolation: ImageInterpolation::Nearest,
     });
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut w = SceneWidget::new(&rs, 27);
     w.add_item(GeometryItem::new(geo));
     w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 3.0, 0.0)));
@@ -470,7 +468,7 @@ fn pick_height_map_vertex_within_one_pixel_like_silx() {
     let mut item = HeightMapData::new();
     item.set_data(&h, 4, 3);
     item.set_colormapped_data(&values, 4, 3);
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut w = SceneWidget::new(&rs, 28);
     w.add_item(item);
     w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(3.0, 2.0, 5.0)));
@@ -597,7 +595,7 @@ fn pick_scatter2d_solid_returns_nearest_vertex_like_silx() {
             &[1.0, 2.0, 3.0, 4.0, 5.0],
         )
         .with_visualization(Scatter2DVisualization::Solid);
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut w = SceneWidget::new(&rs, 28);
     w.add_item(scatter);
     w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 3.0, 0.0)));
@@ -640,7 +638,7 @@ fn tri_at(z: f32) -> GeometryItem {
 
 #[test]
 fn pick_items_reports_each_hit_item_in_tree_order() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut w = SceneWidget::new(&rs, 40);
     let far = w.add_item(tri_at(0.2));
     let near = w.add_item(tri_at(0.8));
@@ -659,7 +657,7 @@ fn pick_items_reports_each_hit_item_in_tree_order() {
 
 #[test]
 fn pick_items_applies_group_transform() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut w = SceneWidget::new(&rs, 41);
     let root = w.tree().root();
     let g = w.tree_mut().add_group(root).unwrap();
@@ -709,7 +707,7 @@ fn pick_is_gated_by_the_group_bounds_too() {
 
 /// A front-view widget (camera 200×200) holding `items` is built by `add`.
 fn empty_front_widget(id: u64) -> SceneWidget {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut w = SceneWidget::new(&rs, id);
     w.add_item(GeometryItem::new(Scene3dGeometry::new()));
     w.set_viewpoint(CameraFace::Front);

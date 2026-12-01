@@ -2,15 +2,14 @@
 //! colormap, or the plot's default colormap when there is no image.
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, Plot2D};
 use std::cell::RefCell;
 use std::rc::Rc;
 
 fn harness() -> (Rc<RefCell<Plot2D>>, Harness<'static>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let p = Rc::new(RefCell::new(Plot2D::new(&rs, 0)));
     let renderer = WgpuTestRenderer::from_render_state(rs);

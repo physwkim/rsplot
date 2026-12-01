@@ -2532,7 +2532,9 @@ mod tests {
             let mut h = egui_kittest::Harness::builder()
                 .with_size(vec2(160.0, 45.0))
                 .with_pixels_per_point(ppp)
-                .wgpu()
+                .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
+                    crate::test_util::render_state(),
+                ))
                 .build_ui(move |ui| {
                     ui.ctx()
                         .set_visuals(crate::widget::palette::fusion_visuals());
@@ -3231,7 +3233,9 @@ mod tests {
         let ink = |host_bold: Option<&'static str>| {
             let mut h = egui_kittest::Harness::builder()
                 .with_size(vec2(40.0, 40.0))
-                .wgpu()
+                .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
+                    crate::test_util::render_state(),
+                ))
                 .build_ui(|ui| {
                     let at = Rect::from_min_size(pos2(4.0, 4.0), vec2(32.0, 32.0));
                     paint_icon(ui, at, "compare-mode-b", IconMode::Normal);
@@ -3420,7 +3424,9 @@ mod tests {
         let render = |draw: Draw| {
             let mut h = egui_kittest::Harness::builder()
                 .with_size(vec2(400.0, 100.0))
-                .wgpu()
+                .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
+                    crate::test_util::render_state(),
+                ))
                 .build_ui(move |ui| {
                     ui.ctx()
                         .set_visuals(crate::widget::palette::fusion_visuals());
@@ -3508,7 +3514,9 @@ mod tests {
         let render = |enabled: bool| {
             let mut h = egui_kittest::Harness::builder()
                 .with_size(vec2(120.0, 50.0))
-                .wgpu()
+                .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
+                    crate::test_util::render_state(),
+                ))
                 .build_ui(move |ui| {
                     ui.ctx()
                         .set_visuals(crate::widget::palette::fusion_visuals());
@@ -3607,7 +3615,9 @@ mod tests {
         let seen = origin.clone();
         let mut h = egui_kittest::Harness::builder()
             .with_size(vec2(200.0, 100.0))
-            .wgpu()
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
+                crate::test_util::render_state(),
+            ))
             .build_ui(move |ui| {
                 ui.ctx()
                     .set_visuals(crate::widget::palette::fusion_visuals());
@@ -3649,7 +3659,9 @@ mod tests {
         use egui_kittest::kittest::{NodeT, Queryable};
         let mut h = egui_kittest::Harness::builder()
             .with_size(vec2(200.0, 100.0))
-            .wgpu()
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
+                crate::test_util::render_state(),
+            ))
             .build_ui(|ui| {
                 ui.ctx()
                     .set_visuals(crate::widget::palette::fusion_visuals());

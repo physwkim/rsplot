@@ -6,14 +6,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{ItemChangedType, PlotEvent, PlotWidget, Roi, RoiLineStyle, YAxis};
 
 fn rect_plot() -> (Rc<RefCell<PlotWidget>>, Harness<'static>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.set_limits(0.0, 10.0, 0.0, 10.0, None);
@@ -118,7 +117,7 @@ fn changes(p: &mut PlotWidget) -> Vec<(usize, ItemChangedType)> {
 }
 
 fn plot_with_roi() -> PlotWidget {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut p = PlotWidget::new(&rs, 0);
     p.add_roi(Roi::Rect {

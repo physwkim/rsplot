@@ -1,9 +1,7 @@
 //! silx `_PlotInteractionWithClickEvents.click`: a click over a selectable item
 //! never counts towards a double click; over anything else it does.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::{self, Pos2};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{PlotPointerEvent, PlotWidget, YAxis};
 
 fn run_frame(ctx: &egui::Context, raw: egui::RawInput, f: impl FnMut(&mut egui::Ui)) {
@@ -26,7 +24,7 @@ fn screen_input(time: f64) -> egui::RawInput {
 /// Event of the second of two left clicks at `px`, 0.2 s apart. `selectable`
 /// sets the flag of the diagonal curve the clicks land on.
 fn second_click(selectable: bool, on_curve: bool) -> Option<PlotPointerEvent> {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     let curve = plot.add_curve(&[0.0, 5.0, 10.0], &[0.0, 5.0, 10.0], egui::Color32::RED);
@@ -89,7 +87,7 @@ fn click_reports_curve(selectable: bool) -> bool {
 }
 
 fn click_with(selectable: bool, button: egui::PointerButton) -> bool {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     let curve = plot.add_curve(&[0.0, 5.0, 10.0], &[0.0, 5.0, 10.0], egui::Color32::RED);

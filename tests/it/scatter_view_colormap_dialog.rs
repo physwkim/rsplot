@@ -3,9 +3,8 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, ScatterView, YAxis};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -15,7 +14,7 @@ fn harness() -> (Rc<RefCell<ScatterView>>, Harness<'static>) {
 }
 
 fn harness_wide(width: f32) -> (Rc<RefCell<ScatterView>>, Harness<'static>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let v = Rc::new(RefCell::new(ScatterView::new(&rs, 0)));
     let renderer = WgpuTestRenderer::from_render_state(rs);

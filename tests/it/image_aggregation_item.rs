@@ -1,12 +1,10 @@
 //! silx `ImageDataAggregated.setAggregationMode` / `getAggregationMode`, per image.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{AggregationMode, Colormap, ColormapName, ImageSpec, PlotWidget};
 
 #[test]
 fn aggregation_is_set_and_kept_per_image() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut plot = PlotWidget::new(&rs, 0);
     let pixels = vec![1.0f32; 16];
     let h = plot.add_image_spec(ImageSpec::scalar(

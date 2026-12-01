@@ -5,9 +5,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, ColormapName, ImageSpec, PlotWidget, YAxis};
 
 const W: usize = 400;
@@ -28,7 +27,7 @@ fn an_rgba_image_takes_the_same_texel() {
 
 /// Render `spec`'s two rows, black below data y = 0 and white above it.
 fn assert_lower_texel(mut spec: ImageSpec<'_>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.set_show_colorbar(false);

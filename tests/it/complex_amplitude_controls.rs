@@ -15,9 +15,8 @@ use std::rc::Rc;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{ComplexImageView, ComplexMode};
 
 /// A `ComplexImageView` over a 2×2 complex field whose maximum modulus is
@@ -26,7 +25,7 @@ use rsplot::{ComplexImageView, ComplexMode};
 /// once before the first frame. Returns the shared view, the captured controls
 /// rect is not needed (widgets are queried by accesskit).
 fn view_harness() -> (Rc<RefCell<ComplexImageView>>, Harness<'static>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut view = ComplexImageView::new(&rs, 0);
     // max |z| = |(3,4)| = 5.0; the rest are smaller.
@@ -116,7 +115,7 @@ fn cancel_restores_the_range_the_dialog_opened_with() {
 #[test]
 fn data_and_displayed_data_follow_the_mode() {
     use rsplot::ComplexDisplayedData;
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = ComplexImageView::new(&rs, 0);
     v.set_data(2, 1, &[(3.0, 4.0), (0.0, 2.0)]).unwrap();

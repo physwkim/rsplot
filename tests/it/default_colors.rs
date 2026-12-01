@@ -2,13 +2,11 @@
 //! list the curve cycle draws from; setting it restarts the cycle, `None`
 //! restores `DEFAULT_PLOT_CURVE_COLORS`.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::PlotWidget;
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 
 fn plot() -> PlotWidget {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     PlotWidget::new(&rs, 0)
 }

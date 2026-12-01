@@ -2,15 +2,14 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{ComplexImageView, ComplexMode, ComplexViewEvent};
 use std::cell::RefCell;
 use std::rc::Rc;
 
 fn view() -> (rsplot::egui_wgpu::RenderState, ComplexImageView) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let v = ComplexImageView::new(&rs, 0);
     (rs, v)

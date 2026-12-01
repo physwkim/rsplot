@@ -5,8 +5,6 @@
 //! depth NDC z = 0.25; silx clips the moved point to
 //! the data bounds.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{CameraFace, ScalarFieldView, Vec3};
 
 type Case = ((f32, f32), (f32, f32), [f32; 3]);
@@ -19,7 +17,7 @@ const SILX_PAN: &[Case] = &[
 
 #[test]
 fn plane_pan_moves_the_point_like_silx_plane_pan() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut view = ScalarFieldView::new(&rs, 62);
     assert!(view.set_data(&rs, &vec![1.0; 4 * 5 * 6], 4, 5, 6));
     view.scene_mut().camera_mut().set_size((200.0, 200.0));
@@ -46,7 +44,7 @@ fn plane_pan_moves_the_point_like_silx_plane_pan() {
 fn pan_plane_mode_swaps_stroke_and_box_colours_like_silx() {
     use rsplot::SceneInteractiveMode;
     use rsplot::egui::Color32;
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut view = ScalarFieldView::new(&rs, 63);
     let fg = Color32::WHITE;
     let hl = Color32::from_rgb(179, 179, 0);
@@ -63,7 +61,7 @@ fn pan_plane_mode_swaps_stroke_and_box_colours_like_silx() {
 #[test]
 fn view_cut_plane_starts_linear_while_the_bare_item_starts_nearest() {
     use rsplot::{CutPlane, ImageInterpolation};
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let view = ScalarFieldView::new(&rs, 64);
     assert_eq!(view.cut_plane().interpolation(), ImageInterpolation::Linear);
     assert_eq!(CutPlane::new().interpolation(), ImageInterpolation::Nearest);
@@ -73,7 +71,7 @@ fn view_cut_plane_starts_linear_while_the_bare_item_starts_nearest() {
 /// bounding box; `constraint=False` leaves it where it was put.
 #[test]
 fn set_cut_plane_point_clips_into_the_data_bounds_like_silx() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut view = ScalarFieldView::new(&rs, 64);
     assert!(view.set_data(&rs, &vec![1.0; 4 * 5 * 6], 4, 5, 6));
     view.set_cut_plane_point(Vec3::new(100.0, -3.0, 2.0), true);
@@ -89,7 +87,7 @@ fn set_cut_plane_point_clips_into_the_data_bounds_like_silx() {
 /// level reads back as the function's value on the field right after the call.
 #[test]
 fn setting_an_auto_level_recomputes_the_level_at_once() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut view = ScalarFieldView::new(&rs, 63);
     let data: Vec<f32> = (0..8).map(|v| v as f32).collect();
     assert!(view.set_data(&rs, &data, 2, 2, 2));

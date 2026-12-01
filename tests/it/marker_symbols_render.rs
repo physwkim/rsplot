@@ -17,9 +17,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui::{self, Color32, Pos2};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{CurveSpec, LineStyle, Marker, PlotWidget, Symbol, YAxis};
 
 const W: usize = 400;
@@ -37,7 +36,7 @@ fn is_red(px: [u8; 4]) -> bool {
 /// the `data_to_pixel` projection of each marker center (the cached display
 /// transform after rendering).
 fn render_markers(markers: &[(Symbol, f64, f64)]) -> (Vec<u8>, Vec<Pos2>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
 
     let mut plot = PlotWidget::new(&rs, 0);
@@ -158,7 +157,7 @@ fn symbol_patches(
     ppp: f32,
     add: impl Fn(&mut PlotWidget, Symbol, &dyn Fn(f32, f32) -> (f64, f64)),
 ) -> Vec<Vec<u8>> {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.set_show_colorbar(false);

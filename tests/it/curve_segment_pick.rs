@@ -6,9 +6,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui::{self, Color32};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{PlotWidget, YAxis};
 
 fn shown() -> (Rc<RefCell<PlotWidget>>, rsplot::ItemHandle) {
@@ -16,7 +15,7 @@ fn shown() -> (Rc<RefCell<PlotWidget>>, rsplot::ItemHandle) {
 }
 
 fn shown_with(x: &[f64], y: &[f64]) -> (Rc<RefCell<PlotWidget>>, rsplot::ItemHandle) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     let c = plot.add_curve(x, y, Color32::RED);

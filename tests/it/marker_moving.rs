@@ -1,9 +1,7 @@
 //! silx `markerMoving` carries the cursor's data position and pixel
 //! (`prepareMarkerSignal`); a programmatic move has no cursor.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::{self, Pos2};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{ItemChangedType, Marker, PlotEvent, PlotInteractionMode, PlotWidget, YAxis};
 
 fn frame(ctx: &egui::Context, plot: &mut PlotWidget, time: f64, events: Vec<egui::Event>) {
@@ -33,7 +31,7 @@ fn button(pos: Pos2, pressed: bool) -> egui::Event {
 
 #[test]
 fn marker_moved_carries_the_cursor_of_a_drag_and_none_for_a_programmatic_move() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.set_interaction_mode(PlotInteractionMode::Select);
@@ -130,7 +128,7 @@ fn marker_moved_carries_the_cursor_of_a_drag_and_none_for_a_programmatic_move() 
 fn a_marker_drag_reports_each_position_change() {
     // silx `MarkerBase.setPosition`: `_updated(POSITION)` on every move that
     // changes the position, none while the constraint holds it.
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.set_interaction_mode(PlotInteractionMode::Select);
@@ -170,7 +168,7 @@ fn a_marker_drag_reports_each_position_change() {
 /// marker's other coordinate cannot change (items/marker.py:202, 323).
 #[test]
 fn set_marker_position_reports_only_a_change() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     let h = plot.add_marker_data(&Marker::vline(5.0));

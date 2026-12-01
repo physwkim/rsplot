@@ -3,9 +3,8 @@
 //! Needs a GPU.
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
     Colormap, ColormapName, CompareImages, ComplexImageView, ImageSpec, Plot2D, ScatterView,
 };
@@ -16,7 +15,7 @@ fn harness<T: 'static>(
     new: impl FnOnce(&rsplot::egui_wgpu::RenderState) -> T,
     show: fn(&mut T, &mut egui::Ui),
 ) -> (Rc<RefCell<T>>, Harness<'static>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let app = Rc::new(RefCell::new(new(&rs)));
     let app_ui = app.clone();

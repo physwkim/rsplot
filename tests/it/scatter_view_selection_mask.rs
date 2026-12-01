@@ -2,12 +2,10 @@
 //! an empty scatter accepts a mask of any length; otherwise the length must
 //! match the data.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, ScatterView};
 
 fn view() -> ScatterView {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     ScatterView::new(&rs, 0)
 }

@@ -1,14 +1,12 @@
 //! silx `COMPOSITE_A_MINUS_B`: the float `A - B` shown through the shared
 //! colormap, autoscaled over the difference.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{CompareImages, CompareMode};
 
 #[test]
 fn a_minus_b_is_the_difference_through_the_autoscaled_colormap() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = CompareImages::new(&rs, 0);
     v.set_image1((2, 2), &[1.0, 2.0, 3.0, 4.0]).unwrap();
@@ -31,7 +29,7 @@ fn a_minus_b_is_the_difference_through_the_autoscaled_colormap() {
 #[test]
 fn keypoints_are_shown_for_every_alignment_mode() {
     use rsplot::CompareAlignment;
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = CompareImages::new(&rs, 0);
     v.set_image1((4, 2), &[0.0; 8]).unwrap();
@@ -55,7 +53,7 @@ fn keypoints_are_shown_for_every_alignment_mode() {
 /// `No data`; values print as `%f`.
 #[test]
 fn status_bar_texts_follow_silx() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = CompareImages::new(&rs, 0);
     let na = |a: &str, b: &str| (format!("ImageA: {a}"), format!("ImageB: {b}"));
@@ -89,7 +87,7 @@ fn status_bar_texts_follow_silx() {
 /// the centred line shows 2 columns of A.
 #[test]
 fn the_centred_separator_truncates_to_a_whole_pixel() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = CompareImages::new(&rs, 0);
     v.set_image1((5, 3), &[0.0; 15]).unwrap();
@@ -108,7 +106,7 @@ fn the_centred_separator_truncates_to_a_whole_pixel() {
 /// labelled "Columns" and "Rows".
 #[test]
 fn the_plot_hides_its_axes_and_labels_columns_and_rows() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let v = CompareImages::new(&rs, 0);
     assert!(!v.plot().axes_displayed());
@@ -121,7 +119,7 @@ fn the_plot_hides_its_axes_and_labels_columns_and_rows() {
 #[test]
 fn an_in_place_colormap_edit_changes_the_displayed_image() {
     use rsplot::{Colormap, ColormapName};
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = CompareImages::new(&rs, 0);
     v.set_image1((2, 1), &[0.0, 1.0]).unwrap();
@@ -143,7 +141,7 @@ fn the_colormap_dialog_edits_the_compare_colormap() {
     use egui_kittest::{Harness, wgpu::WgpuTestRenderer};
     use rsplot::Normalization;
     use std::{cell::RefCell, rc::Rc};
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = CompareImages::new(&rs, 0);
     v.set_image1((2, 1), &[1.0, 10.0]).unwrap();
@@ -179,7 +177,7 @@ fn reopening_the_colormap_dialog_bins_the_current_images() {
     use egui_kittest::kittest::Queryable;
     use egui_kittest::{Harness, wgpu::WgpuTestRenderer};
     use std::{cell::RefCell, rc::Rc};
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = CompareImages::new(&rs, 0);
     v.set_mode(CompareMode::OnlyA);
@@ -249,7 +247,7 @@ fn visualization_modes_follow_the_silx_menu() {
 fn a_shortcut_key_selects_its_visualization_mode() {
     use egui_kittest::{Harness, wgpu::WgpuTestRenderer};
     use std::{cell::RefCell, rc::Rc};
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = CompareImages::new(&rs, 0);
     v.set_image1((2, 1), &[1.0, 10.0]).unwrap();
@@ -282,7 +280,7 @@ fn a_shortcut_key_selects_its_visualization_mode() {
 fn the_toolbar_has_no_split_slider() {
     use egui_kittest::{Harness, kittest::Queryable, wgpu::WgpuTestRenderer};
     use std::{cell::RefCell, rc::Rc};
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = CompareImages::new(&rs, 0);
     v.set_image1((2, 1), &[1.0, 10.0]).unwrap();
@@ -310,7 +308,7 @@ fn the_toolbar_has_no_split_slider() {
 #[test]
 fn a_pinned_range_follows_the_data_statistics_across_a_minus_b() {
     use rsplot::{Colormap, ColormapName};
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = CompareImages::new(&rs, 0);
     v.set_image1((4, 1), &[0.0, 1.0, 2.0, 3.0]).unwrap();
@@ -348,7 +346,7 @@ fn a_pinned_range_follows_the_data_statistics_across_a_minus_b() {
 /// (`_getConcatenatedData`): NaN and infinities do not set the range.
 #[test]
 fn the_autoscale_ignores_non_finite_values() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = CompareImages::new(&rs, 0);
     v.set_image1((3, 1), &[0.0, f32::INFINITY, 4.0]).unwrap();
@@ -381,7 +379,7 @@ fn show_frame(ctx: &egui::Context, v: &mut CompareImages) -> egui::FullOutput {
 /// `QFrame`: a bevel of four edge lines per panel, with no gap between them.
 #[test]
 fn status_bar_fields_sit_in_sunken_panels() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = CompareImages::new(&rs, 0);
     v.set_image1((2, 2), &[1.0, 2.0, 3.0, 4.0]).unwrap();
@@ -439,7 +437,7 @@ fn status_bar_fields_sit_in_sunken_panels() {
 /// luminosity.
 #[test]
 fn status_bar_shows_rgba_pixels_as_channels() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = CompareImages::new(&rs, 0);
     v.set_image1_rgba((1, 1), &[[10, 20, 30, 255]]).unwrap();
@@ -456,7 +454,7 @@ fn status_bar_shows_rgba_pixels_as_channels() {
 /// silx `_formatData`: an integer pixel reads `%d`, past what `f32` holds.
 #[test]
 fn status_bar_shows_integer_pixels_whole() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = CompareImages::new(&rs, 0);
     v.set_image1_int((1, 1), &[16_777_217]).unwrap();
@@ -474,7 +472,7 @@ fn status_bar_shows_integer_pixels_whole() {
 /// A`/`No image B`) in the field's tooltip; a position off the image has none.
 #[test]
 fn status_bar_tooltips_name_a_missing_image() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = CompareImages::new(&rs, 0);
     let none = |a: &str, b: &str| (a.to_owned(), b.to_owned());
@@ -497,7 +495,7 @@ fn status_bar_tooltips_name_a_missing_image() {
 /// missing image B still wins with `No image B`.
 #[test]
 fn status_bar_b_is_not_implemented_with_sift_in_auto() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = CompareImages::new(&rs, 0);
     v.set_image1((1, 1), &[1.0]).unwrap();
@@ -524,7 +522,7 @@ fn status_bar_labels_take_their_qt_size_hints() {
         eprintln!("Noto Sans is not installed; skipped");
         return;
     };
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = CompareImages::new(&rs, 0);
     let ctx = egui::Context::default();

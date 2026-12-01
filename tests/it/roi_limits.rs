@@ -5,9 +5,7 @@
 
 use std::num::NonZeroUsize;
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::{self, Pos2};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::widget::high_level::MaxRoisError;
 use rsplot::{
     PlotEvent, PlotInteractionMode, PlotWidget, Roi, RoiDrawKind, RoiLimits, RoiValidationMode,
@@ -59,7 +57,7 @@ fn draw(ctx: &egui::Context, plot: &mut PlotWidget, t: &mut f64, x0: f64) {
 }
 
 fn setup(limits: RoiLimits) -> (egui::Context, PlotWidget, f64) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.set_max_rois(limits.max_rois().map(NonZeroUsize::get))

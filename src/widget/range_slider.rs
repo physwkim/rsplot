@@ -894,8 +894,8 @@ mod tests {
 
     /// `slider` shown 200 px wide at the window origin, rendered.
     fn render(mut slider: RangeSlider, enabled: bool) -> Vec<[u8; 3]> {
-        use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
-        let rs = create_render_state(default_wgpu_setup(), Default::default());
+        use egui_kittest::wgpu::WgpuTestRenderer;
+        let rs = crate::test_util::render_state();
         let mut h = egui_kittest::Harness::builder()
             .with_size(vec2(200.0, 20.0))
             .with_pixels_per_point(1.0)

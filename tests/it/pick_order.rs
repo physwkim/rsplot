@@ -2,16 +2,15 @@
 //! keeps the order of addition (silx PlotWidget.py:3646, BackendBase.py:311).
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{PlotWidget, Symbol, YAxis, egui};
 use std::cell::RefCell;
 use std::rc::Rc;
 
 #[test]
 fn items_pick_in_stack_order_and_list_in_order_of_addition() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     // Added front to back, so every pair is stacked against its order of addition.

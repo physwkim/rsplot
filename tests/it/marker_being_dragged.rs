@@ -1,8 +1,6 @@
 //! silx `MarkerBase.isBeingDragged`: true between the drag start and finish.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::{self, Pos2};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Marker, PlotInteractionMode, PlotWidget, YAxis};
 
 fn frame(ctx: &egui::Context, plot: &mut PlotWidget, time: f64, events: Vec<egui::Event>) {
@@ -32,7 +30,7 @@ fn button(pos: Pos2, pressed: bool) -> egui::Event {
 
 #[test]
 fn flag_is_set_only_while_the_marker_is_dragged() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.set_interaction_mode(PlotInteractionMode::Select);

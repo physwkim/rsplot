@@ -6,10 +6,8 @@
 //! a valid PNG. A second snapshot at a different size returns a correctly sized
 //! buffer, proving the camera aspect tracks the requested pixel size.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::ScalarFieldView;
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::encode_png;
 
 fn blob() -> Vec<f32> {
@@ -35,7 +33,7 @@ fn count_magenta(raw: &[u8], iw: usize, ih: usize) -> usize {
 
 #[test]
 fn snapshot_captures_isosurface_and_encodes_png() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut view = ScalarFieldView::new(&rs, 7);
     assert!(
         view.set_data(&rs, &blob(), 5, 5, 5),
@@ -69,7 +67,7 @@ fn snapshot_captures_isosurface_and_encodes_png() {
 
 #[test]
 fn snapshot_size_tracks_requested_pixels() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut view = ScalarFieldView::new(&rs, 8);
     assert!(view.set_data(&rs, &blob(), 5, 5, 5), "valid data");
     view.add_isosurface(0.5, Color32::from_rgb(255, 0, 255));

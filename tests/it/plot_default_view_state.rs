@@ -2,12 +2,10 @@
 //! upward Y axis (`PlotWindow.py` only sets the toolbar buttons' visibility;
 //! `silx.config.DEFAULT_PLOT_IMAGE_Y_AXIS_ORIENTATION` is "upward").
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Plot1D, Plot2D};
 
 fn rs() -> rsplot::egui_wgpu::RenderState {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     rs
 }

@@ -17,10 +17,9 @@
 //! - Image corners are the BLACK offscreen clear.
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui::{self, Color32};
 use rsplot::egui_wgpu::RenderState;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
     Camera, PointMarker, Scene3dGeometry, Vec3, install_scene3d, paint_scene3d, set_scene3d,
 };
@@ -84,7 +83,7 @@ impl App {
 
 #[test]
 fn scene3d_renders_sized_billboard_point_markers() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let app = Rc::new(RefCell::new(App::new(&rs)));
     let renderer = WgpuTestRenderer::from_render_state(rs);
 

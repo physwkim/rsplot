@@ -2,13 +2,11 @@
 //! at a time; the data area follows the background until set on its own, and
 //! the grid follows the foreground until set on its own.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::PlotWidget;
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 
 fn plot() -> PlotWidget {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     PlotWidget::new(&rs, 0)
 }
@@ -51,7 +49,7 @@ fn margin_renders_white_under_a_dark_host_theme() {
     use egui_kittest::Harness;
     use egui_kittest::wgpu::WgpuTestRenderer;
     use rsplot::egui;
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.set_show_colorbar(false);

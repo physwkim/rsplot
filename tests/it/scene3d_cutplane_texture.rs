@@ -3,9 +3,8 @@
 //! GL_LINEAR with clamp-to-edge, then the colormap LUT. Expected bands come from
 //! numpy replaying that formula on the same volume.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::{RenderState, RendererOptions};
+use rsplot::egui_wgpu::RenderState;
 use rsplot::{
     Camera, Colormap, ColormapName, CutPlane, ImageInterpolation, ScalarField3D, SceneTree, Vec3,
     install_scene3d, set_scene3d, snapshot_scene3d,
@@ -97,7 +96,7 @@ fn a_volume_wider_than_256_keeps_every_voxel_with_nearest() {
         Vec3::new(0.0, 1.0, 0.0),
     );
     let cmap = Colormap::new(ColormapName::Gray, 0.0, 1.0).with_lut(band_lut());
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let rgba = render(
         &rs,
         Case {
@@ -163,7 +162,7 @@ fn oblique_bands(interpolation: ImageInterpolation) -> Vec<(Option<usize>, usize
         Vec3::new(0.0, 0.0, 1.0),
     );
     let cmap = Colormap::new(ColormapName::Gray, 0.0, 64.0).with_lut(band_lut());
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let rgba = render(
         &rs,
         Case {
@@ -244,7 +243,7 @@ fn below_min_samples_are_discarded_only_when_display_is_off() {
     let (camera, size) = face_on(w, h);
     let cmap = || Colormap::new(ColormapName::Gray, 0.5, 1.0).with_lut(band_lut());
     let run = |below_min| {
-        let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+        let rs = crate::gpu::render_state();
         render(
             &rs,
             Case {
@@ -286,7 +285,7 @@ fn nan_is_discarded_under_log_but_drawn_in_nancolor_when_below_min_is_shown() {
     let data = vec![f32::NAN; w * h * 2];
     let (camera, size) = face_on(w, h);
     let run = |below_min| {
-        let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+        let rs = crate::gpu::render_state();
         let cmap = Colormap::new(ColormapName::Gray, 1.0, 10.0)
             .with_normalization(Normalization::Log)
             .with_nan_color([255, 0, 0, 255]);

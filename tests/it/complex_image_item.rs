@@ -1,12 +1,10 @@
 //! silx `ImageComplexData` as a `PlotWidget` item.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{ComplexDisplayedData, ComplexMode, PlotWidget};
 use std::f64::consts::PI;
 
 fn plot() -> PlotWidget {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     PlotWidget::new(&rs, 0)
 }
 

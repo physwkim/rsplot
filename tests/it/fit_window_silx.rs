@@ -2,10 +2,7 @@
 //! of its own; the fit result is the "Fit <legend>" curve on the fitted plot.
 
 fn new_fit() -> rsplot::FitWidget {
-    let rs = egui_kittest::wgpu::create_render_state(
-        egui_kittest::wgpu::default_wgpu_setup(),
-        rsplot::egui_wgpu::RendererOptions::default(),
-    );
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     rsplot::FitWidget::new(&rs, 1)
 }
@@ -18,14 +15,12 @@ fn fit_widget_takes_data_before_it_is_shown() {
 }
 
 mod titled {
-    use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
     use rsplot::Plot1D;
     use rsplot::egui::Color32;
-    use rsplot::egui_wgpu::RendererOptions;
 
     #[test]
     fn fit_window_title_names_the_curve_and_the_plot_x_range() {
-        let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+        let rs = crate::gpu::render_state();
         rsplot::install(&rs);
         let mut plot = Plot1D::new(&rs, 0);
         let x: Vec<f64> = (0..=100).map(f64::from).collect();
@@ -107,17 +102,15 @@ mod layout {
 
 mod hosted {
     use egui_kittest::kittest::Queryable;
-    use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
     use rsplot::Plot1D;
     use rsplot::egui::Color32;
-    use rsplot::egui_wgpu::RendererOptions;
     use std::{cell::RefCell, rc::Rc};
 
     /// With popup off, the fit stays open and synced but only the host's
     /// `ui()` draws it: one "Status:" line, no floating window.
     #[test]
     fn a_fit_with_popup_off_is_drawn_only_by_the_host() {
-        let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+        let rs = crate::gpu::render_state();
         rsplot::install(&rs);
         let mut plot = Plot1D::new(&rs, 0);
         let x: Vec<f64> = (0..=100).map(f64::from).collect();

@@ -1,9 +1,7 @@
 //! silx `ItemsInteraction.Idle.onMove` emits the `hover` signal for markers
 //! only (`_getMarkerAt`); a curve under the cursor is not announced.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::{self, Pos2};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{PlotEvent, PlotInteractionMode, PlotWidget, RoiDrawKind, YAxis};
 
 fn run_frame(ctx: &egui::Context, raw: egui::RawInput, f: impl FnMut(&mut egui::Ui)) {
@@ -36,7 +34,7 @@ fn hovers_with(marker: bool, selectable: bool) -> Vec<PlotEvent> {
 
 /// As [`hovers_with`], in interaction mode `mode`.
 fn hovers_in(mode: PlotInteractionMode, marker: bool, selectable: bool) -> Vec<PlotEvent> {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.add_curve(&[0.0, 5.0, 10.0], &[0.0, 5.0, 10.0], egui::Color32::RED);

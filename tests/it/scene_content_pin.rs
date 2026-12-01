@@ -2,9 +2,7 @@
 //! for fixed scenes covering every item type, as an FNV-1a digest of its debug
 //! form, without its pick-only channels. The scene-tree migration must leave every digest unchanged.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
     Box3D, ColormapMesh3D, ComplexField3D, CutPlane, Cylinder3D, HeightMapData, HeightMapRGBA,
     Hexagon3D, ImageData3D, ImageRgba3D, Isosurface, Mesh3D, MeshColor, MeshDrawMode,
@@ -200,7 +198,7 @@ const SCENES: [Scene; 5] = [
 
 #[test]
 fn scene_content_digests_are_unchanged() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     for (name, build, want) in SCENES {
         let mut w = SceneWidget::new(&rs, 7);
         build(&mut w);

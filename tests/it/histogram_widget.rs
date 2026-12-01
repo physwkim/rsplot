@@ -2,12 +2,10 @@
 //! `setHistogram`, `getHistogram`, `setStatistics`) and
 //! `PixelIntensitiesHistoAction.getHistogramWidget` / `getHistogram`.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, HistogramStatistics, HistogramWidget, ImageSpec, Plot2D, PlotWidget};
 
 fn render_state() -> rsplot::egui_wgpu::RenderState {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     rs
 }

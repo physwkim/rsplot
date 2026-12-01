@@ -3,9 +3,8 @@
 //! finishes (`_endFiltering`).
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, PlotWidget, Roi, RoiStatsWidget, YAxis};
 
 type State = (PlotWidget, RoiStatsWidget);
@@ -15,7 +14,7 @@ fn counted(h: &Harness<'static, State>) -> String {
 }
 
 fn setup() -> Harness<'static, State> {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut p = PlotWidget::new(&rs, 0);
     p.set_limits(-5.0, 15.0, -5.0, 15.0, None);

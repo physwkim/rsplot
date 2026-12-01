@@ -5,9 +5,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{ItemChangedType, PlotEvent, PlotWidget, Roi, YAxis};
 
 fn rect(x: f64) -> Roi {
@@ -18,7 +17,7 @@ fn rect(x: f64) -> Roi {
 }
 
 fn plot() -> PlotWidget {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     PlotWidget::new(&rs, 0)
 }
@@ -106,7 +105,7 @@ fn set_roi_selectable_emits_item_changed_once_per_change() {
 }
 
 fn click_plot() -> (Rc<RefCell<PlotWidget>>, Harness<'static>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.set_limits(0.0, 10.0, 0.0, 10.0, None);

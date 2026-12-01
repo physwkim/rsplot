@@ -1,12 +1,10 @@
 //! silx `Item.getBounds` / `Item.getVisibleBounds`.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{CurveSpec, PlotWidget, YAxis};
 
 fn plot() -> (PlotWidget, rsplot::ItemHandle) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut plot = PlotWidget::new(&rs, 0);
     let h = plot.add_curve_spec(CurveSpec::new(&[0.0, 10.0], &[0.0, 20.0], Color32::WHITE));
     (plot, h)
@@ -52,7 +50,7 @@ fn histogram_reports_its_alignment() {
 #[test]
 fn new_shape_is_drawn_on_silx_default_layer_two() {
     let mut p = {
-        let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+        let rs = crate::gpu::render_state();
         rsplot::install(&rs);
         PlotWidget::new(&rs, 0)
     };

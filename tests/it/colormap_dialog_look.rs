@@ -4,9 +4,8 @@
 use std::{cell::RefCell, rc::Rc};
 
 use egui_kittest::kittest::{NodeT, Queryable};
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui::accesskit::Rect;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, ColormapDialog, ColormapSource};
 
 static PIXELS: [f64; 4] = [1.0, 2.0, 3.0, 4.0];
@@ -16,7 +15,7 @@ fn open_window() -> egui_kittest::Harness<'static> {
     let mut cmap = Colormap::viridis(0.0, 1.0);
     let dialog = Rc::new(RefCell::new(ColormapDialog::new().with_colormap(&cmap)));
     dialog.borrow_mut().open = true;
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut harness = egui_kittest::Harness::builder()
         .with_size(rsplot::egui::vec2(420.0, 640.0))
@@ -72,7 +71,7 @@ fn open_dialog_with(
 ) -> egui_kittest::Harness<'static> {
     let mut cmap = Colormap::viridis(0.0, 1.0);
     let dialog = Rc::new(RefCell::new(ColormapDialog::new().with_colormap(&cmap)));
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut harness = egui_kittest::Harness::builder()
         .with_size(rsplot::egui::vec2(380.0, 560.0))

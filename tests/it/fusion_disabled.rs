@@ -2,13 +2,12 @@
 //! 190, Base = Window, outline unchanged), not egui's fade.
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::widget::palette::{FusionEnabled, fusion_visuals};
 
 fn render(enabled: bool) -> (egui::ColorImage, egui::Color32, egui::Color32) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let seen = std::rc::Rc::new(std::cell::Cell::new((
         egui::Color32::TRANSPARENT,
         egui::Color32::TRANSPARENT,

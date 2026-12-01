@@ -2427,8 +2427,8 @@ mod tests {
     /// silx's 600x700 dialog grab at devicePixelRatio 2.
     #[test]
     fn the_page_pen_is_one_device_pixel_on_a_2x_display() {
-        use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
-        let rs = create_render_state(default_wgpu_setup(), Default::default());
+        use egui_kittest::wgpu::WgpuTestRenderer;
+        let rs = crate::test_util::render_state();
         let pv = PrintPreview::new().with_page_size(793, 1122);
         let mut h = egui_kittest::Harness::builder()
             .with_size(vec2(600.0, 700.0))
@@ -4015,16 +4015,13 @@ mod tests {
 
     /// `pv`'s dialog contents rendered at silx's 560x500.
     fn render(mut pv: PrintPreview) -> impl Fn(usize, usize) -> u8 {
-        use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+        use egui_kittest::wgpu::WgpuTestRenderer;
         // Qt's raster engine does not dither; egui's sub-LSB noise rounds
         // differently on drivers that blend in float than on lavapipe.
-        let rs = create_render_state(
-            default_wgpu_setup(),
-            egui_wgpu::RendererOptions {
-                dithering: false,
-                ..Default::default()
-            },
-        );
+        let rs = crate::test_util::render_state_with(egui_wgpu::RendererOptions {
+            dithering: false,
+            ..Default::default()
+        });
         let mut harness = egui_kittest::Harness::builder()
             .with_size(vec2(560.0, 500.0))
             .with_pixels_per_point(1.0)

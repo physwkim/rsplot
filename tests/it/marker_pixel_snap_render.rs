@@ -7,9 +7,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui::{self, Color32};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{LineStyle, Marker, PlotWidget, ShapeKind, ShapeSpec, YAxis};
 
 const W: usize = 400;
@@ -19,7 +18,7 @@ const X: f64 = 0.375;
 /// Render a plot over 0..1 x 0..1 holding one red vertical line at `X` and
 /// assert its centre lies on a pixel edge.
 fn assert_line_on_pixel_edge(add: impl FnOnce(&mut PlotWidget)) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     add(&mut plot);

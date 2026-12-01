@@ -6,9 +6,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, ColormapName, PlotWidget, YAxis};
 
 const W: usize = 400;
@@ -17,7 +16,7 @@ const H: usize = 300;
 /// Render `cmap` (or nothing) over `[10, NaN, 20]` (view `[0, 2] x [0, 1]`) and return the
 /// RGB at the centre of the NaN pixel.
 fn nan_pixel(cmap: Option<Colormap>) -> [u8; 3] {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.set_show_colorbar(false);

@@ -1,15 +1,13 @@
 //! silx `StackView` registers an image save filter that writes the whole stack
 //! (StackView.py:266-271,318-339). Needs a GPU (real or software).
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, StackView};
 use rust_hdf5::H5File;
 
 const FILTER: &str = "Stack of images as NXdata (*.h5 *.nx5 *.nxs *.hdf *.hdf5 *.cxi)";
 
 fn view() -> StackView {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     StackView::new(&rs, 0)
 }

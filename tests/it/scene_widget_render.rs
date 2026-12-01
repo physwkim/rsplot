@@ -9,11 +9,10 @@
 //! math is unit-tested separately in `core::scene3d`.
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
 use rsplot::egui::Color32;
 use rsplot::egui_wgpu::RenderState;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Box3D, SceneWidget, Vec3};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -66,7 +65,7 @@ fn classify(raw: &[u8], iw: usize, ih: usize) -> (usize, usize, usize, usize) {
 
 #[test]
 fn scene_widget_renders_axes_and_orbits_on_drag() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let app = Rc::new(RefCell::new(App::new(&rs)));
     let renderer = WgpuTestRenderer::from_render_state(rs);
 
@@ -161,7 +160,7 @@ impl ContentApp {
 
 #[test]
 fn scene_widget_forwards_and_renders_content_mesh() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let app = Rc::new(RefCell::new(ContentApp::new(&rs)));
     let renderer = WgpuTestRenderer::from_render_state(rs);
 
@@ -197,7 +196,7 @@ fn scene_widget_forwards_and_renders_content_mesh() {
 #[test]
 fn reselecting_the_active_mode_keeps_a_plane_pan_drag_alive() {
     use rsplot::SceneInteractiveMode;
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let app = Rc::new(RefCell::new(App::new(&rs)));
     app.borrow_mut()
         .scene

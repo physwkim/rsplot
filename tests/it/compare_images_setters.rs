@@ -1,11 +1,9 @@
 //! silx `CompareImages.setImage1` / `setImage2` / `clear` / `setAutoResetZoom`.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, CompareImages};
 
 fn view() -> CompareImages {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     CompareImages::new(&rs, 0)
 }
@@ -141,7 +139,7 @@ fn hidden_modes_leave_the_toolbar_menus() {
     use egui_kittest::wgpu::WgpuTestRenderer;
     use rsplot::egui;
     use rsplot::{CompareAlignment, CompareMode};
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = CompareImages::new(&rs, 0);
     v.set_visible_modes(&[CompareMode::OnlyB, CompareMode::HalfHalf]);

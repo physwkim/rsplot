@@ -19,10 +19,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui::{self, Color32};
 use rsplot::egui_wgpu::RenderState;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
     Camera, Scene3dGeometry, Vec3, install_scene3d, paint_scene3d, set_scene3d, snapshot_scene3d,
 };
@@ -101,7 +100,7 @@ impl App {
 
 #[test]
 fn blitted_scene_reads_back_its_color32_bytes() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     upload_scene(&rs);
     let app = Rc::new(RefCell::new(App {
         camera: camera(),
@@ -134,7 +133,7 @@ fn blitted_scene_reads_back_its_color32_bytes() {
 
 #[test]
 fn snapshot_reads_back_its_color32_bytes() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     upload_scene(&rs);
 
     let (w, h) = (WIN as u32, WIN as u32);

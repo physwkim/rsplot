@@ -22667,7 +22667,9 @@ mod tests {
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(300.0, 80.0))
             .with_pixels_per_point(1.0)
-            .wgpu()
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
+                crate::test_util::render_state(),
+            ))
             .build_ui(move |ui| {
                 let all = ui.max_rect();
                 ui.painter().rect_filled(all, 0.0, egui::Color32::WHITE);
@@ -22760,10 +22762,7 @@ mod tests {
     #[test]
     fn plot1d_toolbars_share_the_line_with_one_extension_button_each() {
         use egui_kittest::kittest::{NodeT, Queryable};
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         crate::install(&rs);
         let mut plot = super::Plot1D::new(&rs, 0);
         let mut h = egui_kittest::Harness::builder()
@@ -22814,10 +22813,7 @@ mod tests {
         const COLUMNS: [u32; 6] = [5, 8, 87, 90, 268, 271];
         const ROWS: [u32; 6] = [11, 14, 17, 20, 23, 26];
         const GREY: [i32; 6] = [190, 190, 190, 189, 189, 189];
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         crate::install(&rs);
         let mut cmp = super::CompareImages::new(&rs, 0);
         // The toolbar's corner and the buttons it laid out.
@@ -22879,10 +22875,7 @@ mod tests {
     /// the one `addCurve` activates in legacy mode.
     #[test]
     fn a_curve_activated_when_added_in_legacy_mode_is_drawn_highlighted() {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         crate::install(&rs);
         let mut plot = super::Plot1D::new(&rs, 0);
         plot.inner
@@ -22897,10 +22890,7 @@ mod tests {
     #[test]
     fn mask_panel_names_the_not_finite_button_as_silx() {
         use egui_kittest::kittest::Queryable;
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         crate::install(&rs);
         let mut plot = super::Plot2D::new(&rs, 0);
         plot.add_image_spec(super::ImageSpec::scalar(
@@ -23146,7 +23136,9 @@ mod tests {
     fn button_pixels(add: impl Fn(&mut egui::Ui)) -> Vec<u8> {
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(100.0, 60.0))
-            .wgpu()
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
+                crate::test_util::render_state(),
+            ))
             .build_ui(move |ui| add(ui));
         h.ctx.set_visuals(crate::widget::palette::fusion_visuals());
         h.run();
@@ -26405,7 +26397,9 @@ mod tests {
     ) -> Ink {
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::Vec2::splat(OVERLAY_SIDE as f32))
-            .wgpu()
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
+                crate::test_util::render_state(),
+            ))
             .build_ui(move |ui| {
                 let area = ui.ctx().content_rect();
                 let painter = ui.ctx().layer_painter(egui::LayerId::new(
@@ -26944,7 +26938,9 @@ mod tests {
         const SIDE: u32 = 200;
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::Vec2::splat(SIDE as f32))
-            .wgpu()
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(
+                crate::test_util::render_state(),
+            ))
             .build_ui(|ui| {
                 let frame = ui.ctx().content_rect();
                 // The data area stands off the widget's left and bottom edges,
@@ -27014,10 +27010,7 @@ mod tests {
     }
 
     fn histogram_render_state() -> egui_wgpu::RenderState {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         crate::install(&rs);
         rs
     }

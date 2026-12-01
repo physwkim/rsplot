@@ -1,8 +1,6 @@
 //! silx `ImageBase` is a `DraggableMixIn`: a draggable image follows a left drag.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::{self, Pos2};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, ColormapName, ImageSpec, PlotInteractionMode, PlotWidget, YAxis};
 
 fn input(time: f64, events: Vec<egui::Event>) -> egui::RawInput {
@@ -35,7 +33,7 @@ fn button(pos: Pos2, pressed: bool) -> egui::Event {
 }
 
 fn drag_image(draggable: bool, mode: PlotInteractionMode, rgba: bool) -> (f64, f64) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.set_interaction_mode(mode);

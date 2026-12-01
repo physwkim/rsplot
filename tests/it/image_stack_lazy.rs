@@ -18,9 +18,8 @@ use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Frame, FrameLoader, ImageStack, StackEvent, YAxis};
 
 /// Synthesise a `width×height` ramp frame from a `"WxH"` source string, or
@@ -121,7 +120,7 @@ fn harness_lazy(
     loader: Arc<dyn FrameLoader>,
     sources: Vec<String>,
 ) -> (Rc<RefCell<ImageStack>>, Harness<'static>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
 
     let mut stack = ImageStack::new(&rs, 0);
@@ -226,7 +225,7 @@ fn lazy_load_failure_is_terminal_and_not_retried() {
 #[test]
 fn prefetch_loads_neighbours_without_navigating() {
     let loader = Arc::new(CountingLoader::new());
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
 
     let mut stack = ImageStack::new(&rs, 0);
@@ -269,7 +268,7 @@ fn prefetch_loads_neighbours_without_navigating() {
 
 #[test]
 fn lazy_table_shows_urls_and_remove_realigns() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
 
     let mut stack = ImageStack::new(&rs, 0);
@@ -648,7 +647,7 @@ fn the_docks_have_title_bars_and_frame_the_plot() {
 /// bottom of the plot (central widget).
 #[test]
 fn table_is_docked_right_and_slider_bottom() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut stack = ImageStack::new(&rs, 0);
     stack.set_sources(vec!["alpha::0".to_string(), "beta::1".to_string()]);
@@ -693,7 +692,7 @@ fn loads_unrendered(loader: &CountingLoader, n: usize) -> bool {
 /// `setCurrentUrl`, at the call (ImageStack.py:309-311, :521-554).
 #[test]
 fn a_stack_loads_when_the_call_asks_not_at_the_next_frame() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let loader = Arc::new(CountingLoader::new());
     let mut stack = ImageStack::new(&rs, 0);

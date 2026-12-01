@@ -5,9 +5,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{ProfileWindow, StackProfileWindow};
 
 const FIRST: egui::Rect = egui::Rect {
@@ -57,7 +55,7 @@ macro_rules! reopens_with_the_closed_geometry {
     ($name:ident, $window:ident) => {
         #[test]
         fn $name() {
-            let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+            let rs = crate::gpu::render_state();
             rsplot::install(&rs);
             let asked = native_windows();
             let ctx = egui::Context::default();

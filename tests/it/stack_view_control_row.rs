@@ -4,9 +4,8 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, StackView};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -17,7 +16,7 @@ fn show(v: &mut StackView, ui: &mut egui::Ui) {
 }
 
 fn harness() -> (Harness<'static>, Rc<RefCell<StackView>>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = StackView::new(&rs, 0);
     v.set_volume(vec![0.0; 40], [10, 2, 2], Colormap::viridis(0.0, 1.0))
@@ -69,7 +68,7 @@ fn choosing_a_plane_changes_the_browsed_dimension() {
 /// combo shows and the perspective reslices it.
 #[test]
 fn frames_loaded_with_set_stack_are_a_volume_with_the_plane_combo() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = StackView::new(&rs, 0);
     let frames = (0..4).map(|_| vec![0.0; 6]).collect();
@@ -134,7 +133,7 @@ fn playing_goes_on_with_the_options_hidden() {
 /// disabled on the range 0..0, so the row is there before any stack is set.
 #[test]
 fn the_row_is_shown_with_a_disabled_browser_before_a_stack_is_set() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let v = StackView::new(&rs, 0);
     let app = Rc::new(RefCell::new(v));

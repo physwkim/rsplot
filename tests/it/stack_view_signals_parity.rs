@@ -1,14 +1,12 @@
 //! silx `StackView.setColormap` / `setPerspective` / `setStack(perspective=)`.
 
 use egui::Color32;
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
     Colormap, ColormapName, PlotInteractionMode, StackPerspective, StackView, StackViewEvent,
 };
 
 fn view() -> StackView {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     StackView::new(&rs, 0)
 }

@@ -2,12 +2,11 @@
 //! `PlotToolAction` (actions/PlotToolAction.py:82-97,142-148). Needs a GPU
 //! (real or software).
 
+use rsplot::egui_wgpu::RenderState;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::{self, Color32};
-use rsplot::egui_wgpu::{RenderState, RendererOptions};
 use rsplot::widget::items_selection_dialog::ItemsSelectionDialog;
 use rsplot::{ImageView, Plot1D, Plot2D};
 
@@ -54,7 +53,7 @@ fn native_windows() -> (egui::Context, Rc<RefCell<Vec<Asked>>>) {
 }
 
 fn render_state() -> RenderState {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     rs
 }

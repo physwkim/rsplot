@@ -5,13 +5,11 @@
 //! shapes are never active. `setActiveCurveSelectionMode` picks legacy,
 //! atmostone (the default) or none.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{ActiveCurveSelectionMode as Mode, Colormap, ColormapName, Marker, PlotWidget};
 
 fn plot() -> PlotWidget {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     PlotWidget::new(&rs, 0)
 }

@@ -5,13 +5,13 @@
 //! placeholder the colormap carries before it sees data. Needs a GPU (real or
 //! software).
 
+use rsplot::egui_wgpu::RenderState;
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui::{self, Pos2};
-use rsplot::egui_wgpu::{RenderState, RendererOptions};
 use rsplot::{
     Colormap, ColormapName, ImageView, PlotWidget, ScatterView, ScatterVisualization, YAxis,
 };
@@ -77,7 +77,7 @@ fn render_gray(rs: RenderState, mut item: impl Shown, probes: &[(f64, f64)]) -> 
 }
 
 fn new_render_state() -> RenderState {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     rs
 }

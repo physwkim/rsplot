@@ -997,10 +997,7 @@ mod tests {
     }
 
     fn plot_widget() -> crate::widget::high_level::PlotWidget {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         crate::install(&rs);
         let mut plot = crate::widget::high_level::PlotWidget::new(&rs, 0);
         plot.add_curve(&[1.0, 2.0, 3.0], &[10.0, 20.0, 30.0], egui::Color32::RED);
@@ -1151,10 +1148,7 @@ mod tests {
 
     #[test]
     fn a_failed_grab_is_not_an_invalid_print_size() {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         crate::install(&rs);
         let plot = crate::widget::high_level::PlotWidget::new(&rs, 0);
         // Without its GPU resources the readback fails.

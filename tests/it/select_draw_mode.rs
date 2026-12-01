@@ -1,9 +1,7 @@
 //! silx `setInteractiveMode('select-draw')`: draw on empty space, while a press
 //! on a draggable item goes to the item.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::{self, Pos2};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
     Colormap, ColormapName, DrawMode, ImageSpec, PlotEvent, PlotInteractionMode, PlotWidget, YAxis,
 };
@@ -35,7 +33,7 @@ fn button(pos: Pos2, pressed: bool) -> egui::Event {
 
 /// Drag from data `from` to `to`; returns (draw finished, image origin).
 fn drag(from: (f64, f64), to: (f64, f64)) -> (bool, (f64, f64)) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     let pixels = vec![1.0f32; 100];
@@ -88,7 +86,7 @@ fn a_drag_over_a_draggable_image_moves_it_instead() {
 
 #[test]
 fn setting_an_interaction_mode_leaves_select_draw() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.set_select_draw_mode(Some(DrawMode::Rectangle));
@@ -98,7 +96,7 @@ fn setting_an_interaction_mode_leaves_select_draw() {
 
 #[test]
 fn setting_an_interactive_mode_emits_interactive_mode_changed() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.drain_events();
@@ -122,7 +120,7 @@ fn setting_an_interactive_mode_emits_interactive_mode_changed() {
 #[test]
 fn setting_the_grid_emits_graph_grid_changed_every_time() {
     use rsplot::GraphGrid;
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.drain_events();
@@ -151,7 +149,7 @@ fn setting_the_grid_emits_graph_grid_changed_every_time() {
 
 #[test]
 fn the_cursor_and_aspect_setters_emit_their_silx_signals() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.drain_events();
@@ -183,7 +181,7 @@ fn the_cursor_and_aspect_setters_emit_their_silx_signals() {
 
 #[test]
 fn removing_an_item_emits_about_to_be_removed_before_removed() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     let a = plot.add_curve_spec(rsplot::CurveSpec::new(
@@ -216,7 +214,7 @@ fn removing_an_item_emits_about_to_be_removed_before_removed() {
 
 #[test]
 fn pan_with_arrow_keys_setter_emits_only_on_change_and_the_action_uses_it() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.drain_events();
@@ -237,7 +235,7 @@ fn pan_with_arrow_keys_setter_emits_only_on_change_and_the_action_uses_it() {
 
 #[test]
 fn reset_interactive_mode_returns_to_the_last_zoom_or_pan_mode() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut plot = PlotWidget::new(&rs, 0);
     plot.reset_interactive_mode();
     assert_eq!(plot.interaction_mode(), PlotInteractionMode::Zoom);

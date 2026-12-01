@@ -2,9 +2,7 @@
 //! title included (BackendOpenGL.py:1432-1473, `paintGL`). Needs a GPU (real or
 //! software).
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{PlotWidget, SaveFormat};
 
 const W: usize = 320;
@@ -30,7 +28,7 @@ fn ink(rgba: &[u8], cols: std::ops::Range<usize>, rows: std::ops::Range<usize>) 
 
 #[test]
 fn a_saved_graph_shows_the_title_axes_and_labels() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.set_graph_grid(false);
@@ -59,7 +57,7 @@ fn a_saved_graph_shows_the_title_axes_and_labels() {
 
 #[test]
 fn saving_leaves_the_plot_and_the_application_renderer_as_they_were() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.set_keep_data_aspect_ratio(true);

@@ -1105,10 +1105,7 @@ mod tests {
     /// the Y inversion from the plot, with nothing set by the host.
     #[test]
     fn follow_plot_takes_extent_viewport_active_bounds_and_inversion() {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         crate::install(&rs);
         let mut plot = crate::widget::high_level::PlotWidget::new(&rs, 0);
         let image = plot.add_image(

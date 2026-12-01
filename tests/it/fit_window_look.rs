@@ -4,15 +4,11 @@
 use std::{cell::RefCell, rc::Rc};
 
 use egui_kittest::kittest::{NodeT, Queryable};
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui::accesskit::Role;
-use rsplot::egui_wgpu::RendererOptions;
 
 fn new_fit() -> rsplot::FitWidget {
-    let rs = egui_kittest::wgpu::create_render_state(
-        egui_kittest::wgpu::default_wgpu_setup(),
-        rsplot::egui_wgpu::RendererOptions::default(),
-    );
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     rsplot::FitWidget::new(&rs, 1)
 }
@@ -20,7 +16,7 @@ fn new_fit() -> rsplot::FitWidget {
 fn open_fit_window() -> egui_kittest::Harness<'static> {
     let fit = Rc::new(RefCell::new(new_fit()));
     fit.borrow_mut().set_open(true);
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut harness = egui_kittest::Harness::builder()
         .with_size(rsplot::egui::vec2(700.0, 900.0))
         .with_theme(rsplot::egui::Theme::Light)

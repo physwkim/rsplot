@@ -1,13 +1,11 @@
 //! The ROI table lists every ROI kind, including the rsplot-only `HRange`,
 //! with a non-empty kind and coordinates and no panic.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{PlotWidget, RegionOfInterestTableWidget, Roi};
 
 #[test]
 fn every_roi_kind_gets_a_sensible_row() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     let rois = [

@@ -3,13 +3,11 @@
 //! Every rsplot item carries a legend; an unnamed one takes that text plus a
 //! number that keeps it unique, and never replaces another unnamed item.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Plot1D, Symbol};
 
 fn plot() -> Plot1D {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     Plot1D::new(&rs, 0)
 }

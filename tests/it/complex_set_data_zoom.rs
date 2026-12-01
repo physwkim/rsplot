@@ -2,16 +2,15 @@
 //! changes and keeps it when only the values change.
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{ComplexImageView, ComplexMode};
 use std::cell::RefCell;
 use std::rc::Rc;
 
 #[test]
 fn set_data_resets_zoom_only_when_the_shape_changes() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut view = ComplexImageView::new(&rs, 0);
     view.set_mode(ComplexMode::Absolute);

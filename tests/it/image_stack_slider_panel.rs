@@ -3,14 +3,13 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::ImageStack;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 
 #[test]
 fn the_slider_row_has_no_rule_above_it() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut stack = ImageStack::new(&rs, 0);
     stack.set_sources((0..4).map(|_| "2x2".to_string()).collect());

@@ -513,10 +513,7 @@ pub(crate) mod tests {
     }
 
     fn render_state() -> RenderState {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         crate::install(&rs);
         rs
     }

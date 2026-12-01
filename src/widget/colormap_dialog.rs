@@ -3392,10 +3392,7 @@ mod tests {
     fn scale_caption_is_top_aligned_with_the_autoscale_row() {
         use egui_kittest::kittest::Queryable;
         let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         crate::install(&rs);
         let mut h = dialog_harness_in(
             egui_kittest::Harness::builder()

@@ -4,9 +4,8 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, ColormapName, ComplexMode, ItemHandle, Plot2D};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -22,7 +21,7 @@ fn data() -> Vec<(f32, f32)> {
 }
 
 fn plot() -> (Rc<RefCell<Plot2D>>, ItemHandle, Harness<'static>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = Plot2D::new(&rs, 0);
     let item = plot

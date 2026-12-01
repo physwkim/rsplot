@@ -4,15 +4,14 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::PlotWidget;
 use rsplot::egui::{self, Key, Modifiers};
-use rsplot::egui_wgpu::RendererOptions;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 fn harness(focus_plot: bool) -> (Harness<'static>, Rc<RefCell<PlotWidget>>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.set_limits(0.0, 10.0, 0.0, 10.0, None);
@@ -88,14 +87,10 @@ fn overflow_menu_toggles_pan_with_arrow_keys() {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use rsplot::Plot1D;
-    use rsplot::egui_wgpu::RendererOptions;
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    let rs = egui_kittest::wgpu::create_render_state(
-        egui_kittest::wgpu::default_wgpu_setup(),
-        RendererOptions::default(),
-    );
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let plot = Rc::new(RefCell::new(Plot1D::new(&rs, 0)));
     let pc = plot.clone();

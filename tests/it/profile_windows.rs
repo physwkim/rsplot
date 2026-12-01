@@ -3,10 +3,10 @@
 //! closed window was.
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::core::colormap::Colormap;
 use rsplot::egui;
-use rsplot::egui_wgpu::{RenderState, RendererOptions};
+use rsplot::egui_wgpu::RenderState;
 use rsplot::widget::high_level::{StackPerspective, StackProfileDimension};
 use rsplot::widget::profile_manager::{
     AxisLabels, ImageItem, ManagedGeometry, ManagedKind, PlotLimits, ProfileItem, ProfileManager,
@@ -62,7 +62,7 @@ impl App {
 }
 
 fn harness() -> (Rc<RefCell<App>>, Harness<'static>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let app = Rc::new(RefCell::new(App::new(rs.clone())));
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let ui_app = app.clone();

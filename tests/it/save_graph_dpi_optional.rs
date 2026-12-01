@@ -1,13 +1,11 @@
 //! silx `PlotWidget.saveGraph(dpi=None)`: the resolution is optional.
 //! Needs a GPU (real or software).
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{PlotWidget, SaveFormat};
 
 #[test]
 fn save_graph_with_format_takes_no_dpi() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut p = PlotWidget::new(&rs, 0);
     p.add_curve(&[0.0, 1.0], &[0.0, 1.0], rsplot::egui::Color32::RED);

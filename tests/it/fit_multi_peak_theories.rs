@@ -5,10 +5,7 @@
 use rsplot::{Constraint, DEFAULT_FIT_SENSITIVITY, FitConstraintFlags, PeakModel, guess_fwhm};
 
 fn new_fit() -> rsplot::FitWidget {
-    let rs = egui_kittest::wgpu::create_render_state(
-        egui_kittest::wgpu::default_wgpu_setup(),
-        rsplot::egui_wgpu::RendererOptions::default(),
-    );
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     rsplot::FitWidget::new(&rs, 1)
 }

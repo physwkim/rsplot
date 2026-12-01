@@ -2,9 +2,7 @@
 //! the active image as npy / ascii / csv (silx `SaveAction._saveCurve` /
 //! `_saveImage`, actions/io.py:342-540).
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
     Colormap, CurveFormat, ImageTextFormat, PlotWidget, YAxis, encode_curve, encode_image_edf,
     encode_image_npy, encode_image_png, encode_image_text, encode_image_tiff,
@@ -15,7 +13,7 @@ const Y: [f64; 3] = [10.0, 20.0, 30.0];
 const IMG: [f32; 6] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
 
 fn plot(curve: bool, image: bool) -> PlotWidget {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut p = PlotWidget::new(&rs, 0);
     p.set_graph_x_label("xs");
@@ -278,7 +276,7 @@ fn an_empty_curve_label_falls_back_to_the_axis_label() {
 fn a_scatter_is_saved_as_nxdata_with_its_errors() {
     use rsplot::{ErrorBars, ScatterView};
     use rust_hdf5::H5File;
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = ScatterView::new(&rs, 0);
     v.set_graph_x_label("xs");

@@ -944,13 +944,9 @@ fn read_color(input: &mut impl std::io::Read) -> std::io::Result<Color32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_wgpu::RendererOptions;
 
     fn view_with_ramp(id: Scene3dId) -> (RenderState, ScalarFieldView) {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         let mut view = ScalarFieldView::new(&rs, id);
         let data: Vec<f32> = (0..5 * 5 * 5).map(|i| i as f32).collect();
         assert!(view.set_data(&rs, &data, 5, 5, 5));

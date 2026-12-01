@@ -2,13 +2,11 @@
 //! auto axes fit only the data inside those limits (`Item._getResetBounds`).
 //! Expected values were read from silx. Needs a GPU (real or software).
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{PlotWidget, Scale, YAxis};
 
 fn plot_with_curve() -> PlotWidget {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut p = PlotWidget::new(&rs, 0);
     let x: Vec<f64> = (0..10).map(f64::from).collect();
@@ -39,7 +37,7 @@ fn fixed_y_fits_x_to_the_curve_points_inside_it() {
 
 #[test]
 fn fixed_x_fits_y_to_the_histogram_bins_inside_it() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut p = PlotWidget::new(&rs, 0);
     p.add_histogram(
@@ -100,7 +98,7 @@ fn data_margins_apply_to_a_fixed_axis_too() {
 
 #[test]
 fn updating_a_curve_refits_to_the_new_points_inside_the_fixed_limits() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut p = PlotWidget::new(&rs, 0);
     let x: Vec<f64> = (0..10).map(f64::from).collect();
@@ -115,7 +113,7 @@ fn updating_a_curve_refits_to_the_new_points_inside_the_fixed_limits() {
 }
 
 fn plot_with_right_curve() -> PlotWidget {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut p = PlotWidget::new(&rs, 0);
     let x: Vec<f64> = (0..10).map(f64::from).collect();
@@ -172,7 +170,7 @@ fn hidden_curve_is_left_out_of_the_reset_range() {
 /// the fixed X limits.
 #[test]
 fn a_forced_log_reset_keeps_a_fixed_x_in_the_range() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut p = PlotWidget::new(&rs, 0);
     let v = [1.0, 10.0, 100.0, 1000.0];

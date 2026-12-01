@@ -2,14 +2,12 @@
 //! draws the right axis only while an item is on it (`BackendOpenGL`
 //! `_plotFrame.isY2Axis`).
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Plot1D, YAxis};
 
 #[test]
 fn right_axis_is_drawn_while_an_item_is_on_it() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = Plot1D::new(&rs, 0);
     assert!(!plot.plot().has_right_axis(), "empty plot");

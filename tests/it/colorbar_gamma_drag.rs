@@ -1,13 +1,11 @@
 //! A colorbar Gamma-marker drag is applied to the active image's colormap gamma
 //! (silx `ColormapDialog._histogramRangeMoving` -> `setGamma`).
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, ImageSpec, Normalization, PlotWidget};
 
 #[test]
 fn set_active_image_gamma_updates_the_colormap_and_keeps_the_levels() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     let pixels = [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0];

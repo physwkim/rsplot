@@ -2,9 +2,7 @@
 //! quads (wgpu lines are always 1 px), so a width-`w` segment covers `w`
 //! pixels across.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{CameraFace, GeometryItem, Scene3dGeometry, SceneWidget};
 
 const SIZE: u32 = 200;
@@ -23,7 +21,7 @@ fn thickness_at_middle(rgba: &[u8]) -> usize {
 }
 
 fn render(build: impl FnOnce(&mut Scene3dGeometry)) -> Vec<u8> {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut w = SceneWidget::new(&rs, 70);
     let mut g = Scene3dGeometry::new();
     build(&mut g);
@@ -82,7 +80,7 @@ fn changed_in_middle_column(a: &[u8], b: &[u8]) -> usize {
 fn the_clip_plane_outline_is_two_pixels_wide() {
     use rsplot::{ClipPlane, Scatter3D, Vec3};
     let snap = |stroke: bool| {
-        let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+        let rs = crate::gpu::render_state();
         let mut w = SceneWidget::new(&rs, 70);
         w.add_item(Scatter3D::new().with_data(&[0.0, 1.0], &[0.0, 1.0], &[0.2, 0.8], &[0.0, 1.0]));
         let mut p = ClipPlane::new(Vec3::new(0.0, 0.0, 0.5), Vec3::new(0.0, 0.0, 1.0));
@@ -205,7 +203,7 @@ fn silx_dash_lit(start_px: f32, x: usize, on: f32, off: f32) -> bool {
 #[test]
 fn dash_pattern_matches_silx_fragment_rule() {
     use rsplot::Vec3;
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let mut w = SceneWidget::new(&rs, 70);
     let mut g = Scene3dGeometry::new();
     g.add_dashed_line(

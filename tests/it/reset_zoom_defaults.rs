@@ -8,14 +8,12 @@
 //!
 //! Needs a GPU (real or software); mirrors `tests/it/roi_events.rs`' harness.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Plot1D, YAxis};
 
 #[test]
 fn right_axis_only_plot_refits_on_reset() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = Plot1D::new(&rs, 0);
 
@@ -40,7 +38,7 @@ fn right_axis_only_plot_refits_on_reset() {
 
 #[test]
 fn itemless_reset_lands_on_silx_home_view() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = Plot1D::new(&rs, 0);
 

@@ -1,9 +1,7 @@
 //! silx `RegionOfInterestManager.addRoi` stamps the manager colour onto the
 //! ROI when it is added; a later colour change leaves existing ROIs alone.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{PlotWidget, Roi};
 
 fn rect(x: f64) -> Roi {
@@ -15,7 +13,7 @@ fn rect(x: f64) -> Roi {
 
 #[test]
 fn a_later_manager_colour_does_not_recolour_existing_rois() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut p = PlotWidget::new(&rs, 0);
     let first = p.add_roi(rect(0.0));
@@ -27,7 +25,7 @@ fn a_later_manager_colour_does_not_recolour_existing_rois() {
 
 #[test]
 fn add_roi_overwrites_an_explicit_colour_with_the_manager_colour() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut p = PlotWidget::new(&rs, 0);
     let mut managed = rsplot::ManagedRoi::new(rect(0.0));
@@ -42,7 +40,7 @@ fn add_roi_overwrites_an_explicit_colour_with_the_manager_colour() {
 
 #[test]
 fn an_explicit_roi_colour_is_kept_without_use_manager_color() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut p = PlotWidget::new(&rs, 0);
     let mut managed = rsplot::ManagedRoi::new(rect(0.0));
@@ -53,7 +51,7 @@ fn an_explicit_roi_colour_is_kept_without_use_manager_color() {
 
 #[test]
 fn loaded_rois_keep_their_saved_colour() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut p = PlotWidget::new(&rs, 0);
     let mut managed = rsplot::ManagedRoi::new(rect(0.0));

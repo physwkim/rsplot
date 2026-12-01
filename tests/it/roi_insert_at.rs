@@ -1,7 +1,5 @@
 //! silx `RegionOfInterestManager.addRoi(roi, index=)` inserts at a position.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{PlotEvent, PlotWidget, Roi};
 
 fn rect(x: f64) -> Roi {
@@ -22,7 +20,7 @@ fn first_x(p: &PlotWidget) -> Vec<f64> {
 }
 
 fn plot() -> PlotWidget {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     PlotWidget::new(&rs, 0)
 }

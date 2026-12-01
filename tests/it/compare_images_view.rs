@@ -5,9 +5,8 @@ use std::rc::Rc;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::widget::print_dialog::PrintDialog;
 use rsplot::{Colormap, CompareAlignment, CompareImages, CompareMode, YAxis};
 
@@ -16,7 +15,7 @@ type App = Rc<RefCell<CompareImages>>;
 /// A shown `CompareImages` after `setup`, with two frames rendered so the
 /// transform and composite are cached.
 fn harness_with(setup: impl FnOnce(&mut CompareImages)) -> (App, Harness<'static>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut view = CompareImages::new(&rs, 0);
     setup(&mut view);
@@ -274,7 +273,7 @@ fn a_mode_with_nothing_to_draw_gives_way_to_the_next() {
 /// Two 8x8 images whose difference is the pixel index, shown with the toolbar
 /// and the open colormap dialog; wide enough to leave the image free.
 fn with_dialog(mode: CompareMode) -> (App, Harness<'static>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut view = CompareImages::new(&rs, 0);
     view.set_mode(mode);
@@ -348,7 +347,7 @@ fn visible_area_changes_nothing() {
 /// A modal dialog in the same window keeps the mode shortcuts from the widget.
 #[test]
 fn a_modal_dialog_stops_the_mode_shortcuts() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let view = Rc::new(RefCell::new(CompareImages::new(&rs, 0)));
     let dialog = Rc::new(RefCell::new(PrintDialog::new()));

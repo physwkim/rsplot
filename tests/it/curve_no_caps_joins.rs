@@ -8,9 +8,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsplot::egui::{self, Color32, Pos2};
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{CurveSpec, PlotWidget, YAxis};
 
 const W: usize = 400;
@@ -30,7 +29,7 @@ fn is_red(px: [u8; 4]) -> bool {
 /// returning the raw RGBA framebuffer and the `data_to_pixel` projection of each
 /// `probe` data point (the cached display transform after rendering).
 fn render_curve(x: &[f64], y: &[f64], probes: &[(f64, f64)]) -> (Vec<u8>, Vec<Pos2>) {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
 
     let mut plot = PlotWidget::new(&rs, 0);

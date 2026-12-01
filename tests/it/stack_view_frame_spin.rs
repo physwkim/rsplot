@@ -5,16 +5,14 @@ use std::rc::Rc;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, StackView};
 
 /// silx `FrameBrowser._textChangedSlot` goes to the frame typed into the
 /// index edit once Enter finishes it.
 #[test]
 fn typing_the_frame_number_browses_the_stack() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = StackView::new(&rs, 0);
     v.set_volume(vec![0.0; 40], [10, 2, 2], Colormap::viridis(0.0, 1.0))
@@ -49,7 +47,7 @@ fn typing_the_frame_number_browses_the_stack() {
 
 #[test]
 fn hiding_the_options_hides_the_frame_controls() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = StackView::new(&rs, 0);
     v.set_volume(vec![0.0; 40], [10, 2, 2], Colormap::viridis(0.0, 1.0))

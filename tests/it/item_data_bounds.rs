@@ -3,9 +3,7 @@
 //! shape.py). The expected values are silx's own unless a test says otherwise.
 //! Needs a GPU (real or software).
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
     Colormap, CurveData, ErrorBars, ImageGeometry, ItemHandle, LineStyle, PlotWidget, ShapeKind,
     ShapeSpec, YAxis,
@@ -14,7 +12,7 @@ use rsplot::{
 const NAN: f64 = f64::NAN;
 
 fn plot() -> PlotWidget {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     PlotWidget::new(&rs, 0)
 }

@@ -2,15 +2,13 @@
 //! through the widget and the backend, and the legacy log toggles stay wrappers.
 //! Needs a GPU (real or software); mirrors `tests/it/log_aspect_toggle.rs`.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::Plot1D;
 use rsplot::Scale;
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 
 #[test]
 fn axis_scales_round_trip_through_the_backend() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = Plot1D::new(&rs, 0);
     let xs: Vec<f64> = (0..=10).map(|i| i as f64 - 5.0).collect();
@@ -33,7 +31,7 @@ fn axis_scales_round_trip_through_the_backend() {
 
 #[test]
 fn asinh_axis_keeps_the_limits_unlike_the_log_refit() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = Plot1D::new(&rs, 0);
     let xs: Vec<f64> = (0..=10).map(|i| i as f64 - 5.0).collect();

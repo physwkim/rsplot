@@ -1,13 +1,11 @@
 //! silx `addCurve` / `addImage` / `addMarker` / `addShape` with an existing
 //! legend replace the item of that legend; kinds keep separate namespaces.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{LegendSelectorAction, PlotItemKind, PlotWidget};
 
 fn plot() -> PlotWidget {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     PlotWidget::new(&rs, 0)
 }

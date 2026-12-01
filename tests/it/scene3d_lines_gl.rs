@@ -3,9 +3,7 @@
 //! pixels perpendicular to the line would give 4 or 5 for `w = 3`; smooth lines
 //! are that perpendicular quad.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
     Camera, CameraExtrinsic, Orthographic, Projection, Scene3dGeometry, Vec3, install_scene3d,
     set_scene3d, snapshot_scene3d,
@@ -13,7 +11,7 @@ use rsplot::{
 
 /// Lit pixels per column (60..140) of a width-3 white diagonal (1,1)→(9,9).
 fn lit_per_column(smooth: bool) -> Vec<usize> {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     install_scene3d(&rs);
     let mut g = Scene3dGeometry::default();
     g.add_wide_line([1., 1., 0.], [9., 9., 0.], Color32::WHITE, 3.0, smooth);

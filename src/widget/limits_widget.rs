@@ -210,10 +210,7 @@ mod tests {
     const B: PlotLimits = ((2.0, 3.0), Some((0.0, 1.0)));
 
     fn plot() -> Plot2D {
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            egui_wgpu::RendererOptions::default(),
-        );
+        let rs = crate::test_util::render_state();
         crate::install(&rs);
         let mut plot = Plot2D::new(&rs, 0);
         plot.set_graph_x_limits(0.0, 10.0);
