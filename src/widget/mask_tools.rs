@@ -6429,8 +6429,8 @@ pub(crate) mod tests {
         w.set_enabled(false);
         assert!(!w.is_enabled());
         assert_eq!(w.active_tool, MaskTool::None);
-        w.set_mask_file_directory(Some("/tmp".into()));
-        assert_eq!(w.mask_file_directory(), std::path::Path::new("/tmp"));
+        w.set_mask_file_directory(Some(std::env::temp_dir()));
+        assert_eq!(w.mask_file_directory(), std::env::temp_dir());
     }
 
     #[test]
