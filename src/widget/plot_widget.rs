@@ -682,6 +682,7 @@ impl<'a> PlotView<'a> {
         let middle_pans = !mode_hovers_items(interaction_mode) || self.select_draw;
         ui.data_mut(|d| d.insert_temp(middle_pans_id(response.id), middle_pans));
         plot.pixels_per_point = ui.ctx().pixels_per_point();
+        plot.dots_per_inch = crate::core::items::dots_per_inch(ui.ctx());
         if let Some(shape) = self.graph_cursor
             && response.hovered()
         {
@@ -835,6 +836,7 @@ impl<'a> PlotView<'a> {
                     ortho_extra: ortho_extra.clone(),
                     axis_scale_extra: axis_scale_extra.clone(),
                     viewport_px,
+                    dots_per_inch: plot.dots_per_inch,
                     area,
                     x_window: (transform.x.min, transform.x.max),
                     decimate_columns,
@@ -1232,7 +1234,8 @@ fn draw_selection_polygon(
     if closed && outline.len() >= 2 {
         outline.push(outline[0]);
     }
-    for shape in preview_outline_shapes(&outline, style.color) {
+    let dpi = crate::core::items::dots_per_inch(painter.ctx());
+    for shape in preview_outline_shapes(&outline, style.color, dpi) {
         painter.add(shape);
     }
 }
@@ -1240,9 +1243,13 @@ fn draw_selection_polygon(
 /// The dashed outline silx draws for selection-area and brush previews:
 /// `linestyle="--"`, `linewidth=1` (`PlotInteraction.py:120-130`,
 /// `PlotWidget.addShape` defaults, `:1715-1716`), so the pattern is
-/// [`crate::core::items::LineStyle::Dashed`] at one point of width.
-pub(crate) fn preview_outline_shapes(path: &[Pos2], color: egui::Color32) -> Vec<egui::Shape> {
-    let width = crate::core::items::points_to_px(1.0);
+/// [`crate::core::items::LineStyle::Dashed`] at one point of width at `dpi`.
+pub(crate) fn preview_outline_shapes(
+    path: &[Pos2],
+    color: egui::Color32,
+    dpi: f32,
+) -> Vec<egui::Shape> {
+    let width = crate::core::items::points_to_px(1.0, dpi);
     let stroke = Stroke::new(width, color);
     let (dashes, gaps, offset) = crate::core::items::LineStyle::Dashed
         .painter_dashes(width)
@@ -1273,7 +1280,8 @@ fn draw_polygon_first_point(
     // silx `updateFirstPoint`: an "o" marker of the default marker size at
     // the first vertex, colour (r, g, b, 0.5).
     let ppp = painter.ctx().pixels_per_point();
-    let radius = crate::core::items::Symbol::Circle.render_size_px(15.0, ppp) / ppp / 2.0;
+    let dpi = crate::core::items::dots_per_inch(painter.ctx());
+    let radius = crate::core::items::Symbol::Circle.render_size_px(15.0, dpi, ppp) / ppp / 2.0;
     let fill = crate::core::color::with_alpha(color, 128);
     painter.add(egui::Shape::circle_filled(
         transform.data_to_pixel(first.0, first.1),
@@ -2691,7 +2699,7 @@ mod tests {
     #[test]
     fn preview_outline_gap_is_white_on_dark_and_black_on_light() {
         let path = [egui::pos2(0.0, 0.0), egui::pos2(100.0, 0.0)];
-        let gap_of = |c| match &super::preview_outline_shapes(&path, c)[0] {
+        let gap_of = |c| match &super::preview_outline_shapes(&path, c, 96.0)[0] {
             egui::Shape::Path(p) => match &p.stroke.color {
                 egui::epaint::ColorMode::Solid(c) => *c,
                 m => panic!("{m:?}"),
@@ -2706,9 +2714,9 @@ mod tests {
     fn preview_outline_is_silx_dashed_at_one_point_width() {
         use crate::core::items::points_to_px;
         let path = [egui::pos2(0.0, 0.0), egui::pos2(100.0, 0.0)];
-        let shapes = super::preview_outline_shapes(&path, egui::Color32::RED);
+        let shapes = super::preview_outline_shapes(&path, egui::Color32::RED, 96.0);
         let shapes = &shapes[1..]; // [0] is the gap-colour underlay
-        let u = points_to_px(1.0);
+        let u = points_to_px(1.0, 96.0);
         let egui::Shape::LineSegment { points, stroke } = &shapes[0] else {
             panic!("first dash: {:?}", shapes[0]);
         };
@@ -2782,7 +2790,7 @@ mod tests {
             left = ui.available_rect_before_wrap().left();
             PlotView::new().show(ui, &mut plot);
         });
-        let width = crate::core::items::points_to_px(1.0);
+        let width = crate::core::items::points_to_px(1.0, 96.0);
         let (_, [on, off, ..]) = LineStyle::Dashed.dash_lengths(width).expect("dashed");
         for channel in [2, 1] {
             // The left edge of each pixel quad of the line.

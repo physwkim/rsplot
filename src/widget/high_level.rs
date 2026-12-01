@@ -26715,7 +26715,7 @@ mod tests {
     /// silx's "--" is 3.7 on, 1.6 off from the line's start, in units of the
     /// line width (BackendOpenGL.py:898, GLPlotCurve.py:426): 2 pt here.
     fn assert_dashed(ink: &[f32]) {
-        let width = crate::core::items::points_to_px(2.0);
+        let width = crate::core::items::points_to_px(2.0, 96.0);
         let (on, off) = (3.7 * width, 1.6 * width);
         // A dash is cut at pixel centres: under one pixel off per line end.
         let painted: f32 = ink.iter().sum::<f32>() / ink.len() as f32;

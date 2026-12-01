@@ -1005,7 +1005,7 @@ impl Backend for WgpuBackend {
                 let transform = self
                     .transform_for(data.y_axis)
                     .or_else(|| self.transform_for(YAxis::Left))?;
-                pick_curve(data, &transform, p)
+                pick_curve(data, &transform, p, self.plot.dots_per_inch)
             }
             BackendItem::Image { data, .. } => {
                 let transform = self.transform_for(YAxis::Left)?;
@@ -1232,7 +1232,12 @@ fn marker_from_spec(spec: MarkerSpec<'_>) -> Marker {
 
 /// The silx curve pick ([`pick_curve_indices`](crate::core::curve_pick::pick_curve_indices))
 /// with the picked vertices' data coordinates.
-fn pick_curve(data: &CurveData, transform: &Transform, cursor: Pos2) -> Option<PickResult> {
+fn pick_curve(
+    data: &CurveData,
+    transform: &Transform,
+    cursor: Pos2,
+    dpi: f32,
+) -> Option<PickResult> {
     let indices = crate::core::curve_pick::pick_curve_indices(
         &CurvePickData {
             x: &data.x,
@@ -1246,6 +1251,7 @@ fn pick_curve(data: &CurveData, transform: &Transform, cursor: Pos2) -> Option<P
         data.width,
         transform,
         cursor,
+        dpi,
     );
     if indices.is_empty() {
         return None;
@@ -1629,6 +1635,9 @@ pub(crate) struct DataCallback {
     pub axis_scale_extra: Vec<[Scale; 2]>,
     /// Data-area size in physical pixels, for the pixel-space line expansion.
     pub viewport_px: [f32; 2],
+    /// [`dots_per_inch`](crate::core::items::dots_per_inch) of the painting
+    /// context, for the point sizes of lines and symbols.
+    pub dots_per_inch: f32,
     /// The data area in points, the rect the callback is painted in.
     pub area: egui::Rect,
     /// Visible data-x window `(x_min, x_max)`, shared by both axes, used to
@@ -1704,6 +1713,7 @@ impl egui_wgpu::CallbackTrait for DataCallback {
                             queue,
                             ortho,
                             self.viewport_px,
+                            self.dots_per_inch,
                             screen_descriptor.pixels_per_point,
                         );
                         curve.prepare_fill(

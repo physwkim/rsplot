@@ -1382,6 +1382,7 @@ pub fn render_plot_rgba(
     // A context and a renderer of its own: the application's share its font
     // atlas texture ids, which a second context would overwrite.
     let ctx = egui::Context::default();
+    crate::core::items::set_dots_per_inch(&ctx, plot.dots_per_inch);
     let ppp = plot.pixels_per_point;
     let max_side = render_state.device.limits().max_texture_dimension_2d as usize;
     let input = || {

@@ -45,7 +45,6 @@ impl Shot {
 }
 
 fn shot() -> Shot {
-    rsplot::set_dots_per_inch(101.6);
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
@@ -64,6 +63,7 @@ fn shot() -> Shot {
         .build_ui(move |ui| {
             app_ui.borrow_mut().show(ui);
         });
+    rsplot::set_dots_per_inch(&harness.ctx, 101.6);
     harness.step();
     harness.step();
     let raw = harness.render().expect("headless wgpu render").into_raw();

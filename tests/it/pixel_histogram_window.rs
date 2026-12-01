@@ -242,7 +242,6 @@ fn the_median_filter_caption_is_drawn_at_qts_text_offset() {
     let Some(regular) = read("NotoSans-Regular.ttf") else {
         return;
     };
-    rsplot::core::items::set_dots_per_inch(101.6);
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let plot = Rc::new(RefCell::new(Plot2D::new(&rs, 0)));
@@ -265,6 +264,7 @@ fn the_median_filter_caption_is_drawn_at_qts_text_offset() {
         .entry(egui::FontFamily::Proportional)
         .or_default()
         .insert(0, "noto".into());
+    rsplot::core::items::set_dots_per_inch(&h.ctx, 101.6);
     h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
     h.ctx.set_fonts(fonts);
     h.ctx.all_styles_mut(|s| {

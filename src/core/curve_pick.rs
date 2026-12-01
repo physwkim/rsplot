@@ -364,7 +364,7 @@ pub fn pick_polyline_indices(
 /// (`__pickCurves`, BackendOpenGL.py:1306-1362).
 ///
 /// The box is `cursor ± max(PICK_OFFSET, symbol size / 2, line width / 2)`,
-/// the sizes converted from points. Its corners are clipped into the data
+/// the sizes converted from points at `dpi`. Its corners are clipped into the data
 /// area as `_mouseInPlotArea` does, to `right - 1` and `bottom - 1`. The box
 /// and the curve, stored as silx stores it, meet in the axes' scaled data
 /// space. A curve with neither line nor symbol picks nothing.
@@ -375,16 +375,17 @@ pub fn pick_curve_indices(
     line_width_pt: f32,
     transform: &Transform,
     cursor: Pos2,
+    dpi: f32,
 ) -> Vec<usize> {
     if !has_line && symbol_size_pt.is_none() {
         return Vec::new();
     }
     let mut offset = PICK_OFFSET;
     if let Some(size) = symbol_size_pt {
-        offset = offset.max(f64::from(points_to_px(size)) / 2.0);
+        offset = offset.max(f64::from(points_to_px(size, dpi)) / 2.0);
     }
     if has_line {
-        offset = offset.max(f64::from(points_to_px(line_width_pt)) / 2.0);
+        offset = offset.max(f64::from(points_to_px(line_width_pt, dpi)) / 2.0);
     }
     let area = transform.area;
     // numpy.clip order: a box wider than the area ends at its last pixel.
@@ -511,10 +512,13 @@ mod tests {
         let ys = [50.0, 50.0];
         let cursor = Pos2::new(50.0, 50.0);
         // No symbol, thin line: 3 px, neither vertex is inside.
-        assert!(pick_curve_indices(&curve(&xs, &ys), false, Some(1.0), 1.0, &t, cursor).is_empty());
+        assert!(
+            pick_curve_indices(&curve(&xs, &ys), false, Some(1.0), 1.0, &t, cursor, 96.0)
+                .is_empty()
+        );
         // A 6 pt symbol is 8 px: half-extent 4 px picks the nearer vertex.
         assert_eq!(
-            pick_curve_indices(&curve(&xs, &ys), false, Some(6.0), 1.0, &t, cursor),
+            pick_curve_indices(&curve(&xs, &ys), false, Some(6.0), 1.0, &t, cursor, 96.0),
             vec![0]
         );
         // A 6 pt line is 8 px wide: the same 4 px.
@@ -525,7 +529,8 @@ mod tests {
                 None,
                 6.0,
                 &t,
-                cursor
+                cursor,
+                96.0
             ),
             vec![0]
         );
@@ -538,11 +543,27 @@ mod tests {
         // to x <= 99, as silx `_mouseInPlotArea` clips it.
         let cursor = Pos2::new(99.0, 50.0);
         assert!(
-            pick_curve_indices(&curve(&[100.0], &[50.0]), false, Some(6.0), 1.0, &t, cursor)
-                .is_empty()
+            pick_curve_indices(
+                &curve(&[100.0], &[50.0]),
+                false,
+                Some(6.0),
+                1.0,
+                &t,
+                cursor,
+                96.0
+            )
+            .is_empty()
         );
         assert_eq!(
-            pick_curve_indices(&curve(&[99.0], &[50.0]), false, Some(6.0), 1.0, &t, cursor),
+            pick_curve_indices(
+                &curve(&[99.0], &[50.0]),
+                false,
+                Some(6.0),
+                1.0,
+                &t,
+                cursor,
+                96.0
+            ),
             vec![0]
         );
     }
@@ -562,7 +583,8 @@ mod tests {
                 Some(1.0),
                 1.0,
                 &t,
-                cursor
+                cursor,
+                96.0
             ),
             vec![1]
         );
@@ -583,7 +605,8 @@ mod tests {
                 Some(1.0),
                 1.0,
                 &t,
-                cursor
+                cursor,
+                96.0
             )
             .is_empty()
         );
@@ -604,7 +627,8 @@ mod tests {
                 Some(1.0),
                 1.0,
                 &t,
-                cursor
+                cursor,
+                96.0
             )
             .is_empty()
         );
@@ -621,7 +645,7 @@ mod tests {
             precision: &DataPrecision::f32(),
             ..curve(&xs, &[50.0, 50.0])
         };
-        assert!(pick_curve_indices(&data, false, Some(1.0), 1.0, &t, cursor).is_empty());
+        assert!(pick_curve_indices(&data, false, Some(1.0), 1.0, &t, cursor, 96.0).is_empty());
     }
 
     #[test]
@@ -641,14 +665,14 @@ mod tests {
             ..curve(&[1.0, 53.5], &[50.0, 50.0])
         };
         assert_eq!(
-            pick_curve_indices(&data, false, Some(1.0), 1.0, &t, cursor),
+            pick_curve_indices(&data, false, Some(1.0), 1.0, &t, cursor, 96.0),
             vec![1]
         );
         let data = CurvePickData {
             x_error: None,
             ..data
         };
-        assert!(pick_curve_indices(&data, false, Some(1.0), 1.0, &t, cursor).is_empty());
+        assert!(pick_curve_indices(&data, false, Some(1.0), 1.0, &t, cursor, 96.0).is_empty());
     }
 
     #[test]
@@ -656,7 +680,8 @@ mod tests {
         let t = unit_transform();
         let cursor = Pos2::new(50.0, 50.0);
         assert!(
-            pick_curve_indices(&curve(&[50.0], &[50.0]), false, None, 1.0, &t, cursor).is_empty()
+            pick_curve_indices(&curve(&[50.0], &[50.0]), false, None, 1.0, &t, cursor, 96.0)
+                .is_empty()
         );
     }
 
@@ -681,7 +706,8 @@ mod tests {
                 None,
                 1.0,
                 &t,
-                cursor
+                cursor,
+                96.0
             ),
             vec![0]
         );
@@ -714,7 +740,7 @@ mod tests {
         };
         let pick = |t: &Transform, y: f64| {
             let cursor = t.data_to_pixel(50.0, y);
-            pick_curve_indices(&data, false, Some(1.0), 1.0, t, cursor)
+            pick_curve_indices(&data, false, Some(1.0), 1.0, t, cursor, 96.0)
         };
         assert_eq!(pick(&t, 1e2), vec![0]);
         assert!(pick(&t, 10.0).is_empty());

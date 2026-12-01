@@ -519,6 +519,9 @@ pub struct Plot {
     /// Device pixels per logical point of the widget that last showed the plot,
     /// which a snapshot keeps.
     pub(crate) pixels_per_point: f32,
+    /// [`dots_per_inch`](crate::core::items::dots_per_inch) of the widget that
+    /// last showed the plot, which a snapshot and a pick between frames keep.
+    pub(crate) dots_per_inch: f32,
     /// Data-area background color (maps to silx `setBackgroundColors`' data background).
     pub data_background: Color32,
     /// Colour and style handed to curves added without them.
@@ -904,6 +907,7 @@ impl Plot {
         Self {
             id,
             pixels_per_point: 1.0,
+            dots_per_inch: crate::core::items::DEFAULT_DOTS_PER_INCH,
             data_background: Color32::WHITE,
             curve_cycle: CurveColorCycle::default(),
             background: Color32::WHITE,

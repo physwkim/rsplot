@@ -10,7 +10,7 @@ use egui::epaint::TextShape;
 use egui::{Color32, FontId, Painter, Pos2, Rect, Stroke, Vec2, pos2, vec2};
 
 use crate::core::dtime_ticks::{self, DateTime, TimeZone};
-use crate::core::items::{LineStyle, Symbol, points_to_px};
+use crate::core::items::{LineStyle, Symbol, dots_per_inch, points_to_px};
 use crate::core::marker::{Marker, MarkerFont, MarkerKind, TextAnchor};
 use crate::core::plot::{BackendLook, GraphCursor};
 use crate::core::plot::{GraphGrid, TickMode};
@@ -584,19 +584,20 @@ fn tick_y(t: &Transform, v: f64, ppp: f32) -> f32 {
 
 /// Axis length in inches over [`tick_span`] — silx `axisLengthInches`
 /// (`_PlotFrameCore.py:398`), at the same logical dpi as [`adaptive_n_ticks`].
-fn axis_length_in(len: f32, ppp: f32) -> f64 {
-    f64::from(tick_span(0.0, len, ppp).1) / f64::from(crate::core::items::dots_per_inch())
+fn axis_length_in(len: f32, ppp: f32, dpi: f32) -> f64 {
+    f64::from(tick_span(0.0, len, ppp).1) / f64::from(dpi)
 }
 
 /// The vertical tick count shared by the left, y2 and extra axes: the user cap,
 /// else silx's length-adaptive count (`_PlotAxis.py:452-461`) over the
 /// [`tick_span`] length.
-fn y_tick_count(y_max_ticks: Option<usize>, height: f32, ppp: f32) -> usize {
-    y_max_ticks.unwrap_or_else(|| adaptive_n_ticks(f64::from(tick_span(0.0, height, ppp).1)))
+fn y_tick_count(y_max_ticks: Option<usize>, height: f32, ppp: f32, dpi: f32) -> usize {
+    y_max_ticks.unwrap_or_else(|| adaptive_n_ticks(f64::from(tick_span(0.0, height, ppp).1), dpi))
 }
 
 /// The major tick lists `(x, y)` of both axes, shared by the grid and the axes
-/// so both always sit on the same ticks.
+/// so both always sit on the same ticks, at the pixels per point and DPI of
+/// `ctx`.
 fn axis_tick_lists(
     t: &Transform,
     x_max_ticks: Option<usize>,
@@ -604,9 +605,10 @@ fn axis_tick_lists(
     x_tick_mode: TickMode,
     x_time_zone: TimeZone,
     x_time_offset: f64,
-    ppp: f32,
+    ctx: &egui::Context,
 ) -> (TickList, TickList) {
     let area = t.area;
+    let (ppp, dpi) = (ctx.pixels_per_point(), dots_per_inch(ctx));
     // With no explicit cap, the tick count adapts to each axis's logical length
     // (silx `_PlotAxis.py:452-461`): 1.3 labels per inch, no dpr factor.
     let x_ticks_n = x_max_ticks.unwrap_or_else(|| {
@@ -621,16 +623,16 @@ fn axis_tick_lists(
             && dtime_ticks::best_unit((t.x.max - t.x.min).abs()).1
                 == dtime_ticks::DtUnit::MicroSeconds
         {
-            adaptive_n_ticks_density(len_px, TICK_LABELS_PER_INCH_MICROSECONDS)
+            adaptive_n_ticks_density(len_px, TICK_LABELS_PER_INCH_MICROSECONDS, dpi)
         } else {
-            adaptive_n_ticks(len_px)
+            adaptive_n_ticks(len_px, dpi)
         }
     });
-    let y_ticks_n = y_tick_count(y_max_ticks, area.height(), ppp);
+    let y_ticks_n = y_tick_count(y_max_ticks, area.height(), ppp, dpi);
     let xticks = axis_ticks_with_mode(
         &t.x,
         x_ticks_n,
-        axis_length_in(area.width(), ppp),
+        axis_length_in(area.width(), ppp, dpi),
         x_tick_mode,
         x_time_zone,
         x_time_offset,
@@ -638,7 +640,7 @@ fn axis_tick_lists(
     let yticks = axis_ticks_with_mode(
         &t.y,
         y_ticks_n,
-        axis_length_in(area.height(), ppp),
+        axis_length_in(area.height(), ppp, dpi),
         TickMode::Numeric,
         TimeZone::Utc,
         0.0,
@@ -717,7 +719,7 @@ pub fn draw_grid_with_x_tick_mode(
         x_tick_mode,
         x_time_zone,
         x_time_offset,
-        ppp,
+        painter.ctx(),
     );
     if grid_mode.major() {
         // Grid lines first, so the frame and ticks sit on top of them.
@@ -755,7 +757,7 @@ pub fn draw_axes_with_x_tick_mode(
     let area = t.area;
     let ppp = painter.ctx().pixels_per_point();
     let axis = Stroke::new(1.0 / ppp, style.axis);
-    let font = plot_font::font_id(painter.ctx(), plot_font::text_px());
+    let font = plot_font::text_font(painter.ctx());
     let tick_len = TICK_LENGTH;
 
     let (xticks, yticks) = axis_tick_lists(
@@ -765,7 +767,7 @@ pub fn draw_axes_with_x_tick_mode(
         x_tick_mode,
         x_time_zone,
         x_time_offset,
-        ppp,
+        painter.ctx(),
     );
 
     // silx strokes the frame on the boundary just outside the data viewport
@@ -857,8 +859,9 @@ pub fn draw_axes_with_x_tick_mode(
 pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style, y_max_ticks: Option<usize>) {
     let area = t.area;
     let ppp = painter.ctx().pixels_per_point();
+    let dpi = dots_per_inch(painter.ctx());
     let axis = Stroke::new(1.0 / ppp, style.axis);
-    let font = plot_font::font_id(painter.ctx(), plot_font::text_px());
+    let font = plot_font::text_font(painter.ctx());
     let tick_len = TICK_LENGTH;
 
     for yv in minor_ticks(&t.y) {
@@ -874,8 +877,8 @@ pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style, y_max_tick
     let mut cull = LabelCull::default();
     for (yv, label) in axis_ticks(
         &t.y,
-        y_tick_count(y_max_ticks, area.height(), ppp),
-        axis_length_in(area.height(), ppp),
+        y_tick_count(y_max_ticks, area.height(), ppp, dpi),
+        axis_length_in(area.height(), ppp, dpi),
     ) {
         let py = tick_y(t, yv, ppp);
         let mark_y = hline_pos(py, ppp);
@@ -920,8 +923,9 @@ pub fn draw_extra_y_ticks(
 ) {
     let area = t.area;
     let ppp = painter.ctx().pixels_per_point();
+    let dpi = dots_per_inch(painter.ctx());
     let axis = Stroke::new(1.0 / ppp, style.axis);
-    let font = plot_font::font_id(painter.ctx(), plot_font::text_px());
+    let font = plot_font::text_font(painter.ctx());
     let tick_len = TICK_LENGTH;
 
     // Spine: the offset stacked axis has no plot-frame edge to sit on (unlike
@@ -945,8 +949,8 @@ pub fn draw_extra_y_ticks(
     let mut cull = LabelCull::default();
     for (yv, label) in axis_ticks(
         &t.y,
-        y_tick_count(y_max_ticks, area.height(), ppp),
-        axis_length_in(area.height(), ppp),
+        y_tick_count(y_max_ticks, area.height(), ppp, dpi),
+        axis_length_in(area.height(), ppp, dpi),
     ) {
         let py = tick_y(t, yv, ppp);
         let mark_y = hline_pos(py, ppp);
@@ -1001,7 +1005,7 @@ pub fn draw_extra_y_ticks(
             pos2(label_x, area.center().y),
             VAlign::Center,
             text,
-            plot_font::font_id(painter.ctx(), plot_font::text_px()),
+            plot_font::text_font(painter.ctx()),
             style.text,
             area.height(),
         );
@@ -1033,8 +1037,8 @@ pub fn draw_labels(
     with_y2: bool,
     style: &Style,
 ) {
-    let title_font = plot_font::font_id(painter.ctx(), plot_font::text_px());
-    let label_font = plot_font::font_id(painter.ctx(), plot_font::text_px());
+    let title_font = plot_font::text_font(painter.ctx());
+    let label_font = plot_font::text_font(painter.ctx());
 
     // A label longer than its gutter run is elided with '…' rather than drawn
     // full length: centered on the data area, an overlong title or axis label
@@ -1202,6 +1206,7 @@ struct TextImage {
 impl TextImage {
     fn of(painter: &Painter, galley: &egui::Galley, raster: Raster) -> Option<Self> {
         let ppp = painter.ctx().pixels_per_point();
+        let dpi = dots_per_inch(painter.ctx());
         let mut ink: Option<(f32, f32)> = None;
         let mut glyph_baseline = 0.0;
         for glyph in galley.rows.iter().flat_map(|r| r.row.glyphs.iter()) {
@@ -1223,28 +1228,19 @@ impl TextImage {
             .first()
             .map_or(0.0, |s| s.format.font_id.size)
             * ppp;
-        let rows = plot_font::text_rows(
-            raster,
-            galley.text(),
-            em,
-            crate::core::items::dots_per_inch(),
-        );
+        let rows = plot_font::text_rows(raster, galley.text(), em, dpi);
         let to_baseline = rows.baseline.round();
-        let columns = plot_font::text_columns(
-            raster,
-            galley.text(),
-            em,
-            crate::core::items::dots_per_inch(),
-        )
-        .unwrap_or(plot_font::TextColumns {
-            width: ((ink_x1 - ink_x0) * ppp + 1e-3).round() + 2.0,
-            ink_x: 1.0,
-        });
+        let columns = plot_font::text_columns(raster, galley.text(), em, dpi).unwrap_or(
+            plot_font::TextColumns {
+                width: ((ink_x1 - ink_x0) * ppp + 1e-3).round() + 2.0,
+                ink_x: 1.0,
+            },
+        );
         let glyphs = plot_font::glyph_image(
             raster,
             galley.text(),
             em,
-            crate::core::items::dots_per_inch(),
+            dpi,
             (0.0, f64::from(rows.baseline)),
         );
         let (width, height, ink_x) = glyphs.as_ref().map_or(
@@ -1795,7 +1791,8 @@ fn draw_roi_with_handles(
             if let Some(fc) = fill {
                 painter.circle_filled(p, 5.0, fc);
             }
-            painter.circle_stroke(p, 5.0, Stroke::new(points_to_px(width), color));
+            let width = points_to_px(width, dots_per_inch(painter.ctx()));
+            painter.circle_stroke(p, 5.0, Stroke::new(width, color));
         }
         Roi::Cross { center } => {
             // Full-span cross-hairs through the center (silx CrossROI markers).
@@ -2112,7 +2109,7 @@ pub(crate) fn draw_styled_line(
     let path = gl_line_raster(&path, ppp);
     // `width` is in points: silx `glLineWidth(width / 72 * dpi)`
     // (GLPlotCurve.py:490), where `dpi` includes the device pixel ratio.
-    let width = points_to_px(width);
+    let width = points_to_px(width, dots_per_inch(painter.ctx()));
     let half = 0.5 * gl_smooth_line_width(width * ppp);
     let clip = painter.clip_rect() * ppp;
     // The dash pattern and distance are in logical px and keep the unrounded
@@ -2323,7 +2320,7 @@ fn gl_symbol_coverage(symbol: Symbol, half: f32, d: Vec2) -> f32 {
 /// `size` in points: one quad for each device pixel it covers.
 fn draw_gl_marker_symbol(painter: &Painter, c: Pos2, symbol: Symbol, size: f32, color: Color32) {
     let ppp = painter.ctx().pixels_per_point();
-    let half = 0.5 * symbol.render_size_px(size, ppp);
+    let half = 0.5 * symbol.render_size_px(size, dots_per_inch(painter.ctx()), ppp);
     let c = c.to_vec2() * ppp;
     // The sprite's pixels are those of the curve marker quad, which sits the
     // GL tie shift down (device px); the glyph is sampled unshifted.
@@ -2367,7 +2364,7 @@ fn draw_matplotlib_marker_symbol(
     // `size` is in points; `render_size_px` applies silx's per-symbol overrides
     // and the points-to-pixels conversion.
     let ppp = painter.ctx().pixels_per_point();
-    let size = symbol.render_size_px(size, ppp) / ppp;
+    let size = symbol.render_size_px(size, dots_per_inch(painter.ctx()), ppp) / ppp;
     let r = (size * 0.5).max(1.0);
     let stroke = Stroke::new((size * 0.18).max(1.0), color);
     // Apex-then-arms helper for the open carets (mirrors the legend painter).
@@ -2509,7 +2506,9 @@ fn draw_marker_label(painter: &Painter, label: &MarkerLabel<'_>, pixel_padding: 
         font: marker_font,
     } = *label;
     // silx's default `QFont` is 10 pt (BackendOpenGL.py:1196).
-    let text_px = marker_font.map_or_else(plot_font::text_px, |f| points_to_px(f.size_pt));
+    let dpi = dots_per_inch(painter.ctx());
+    let text_px =
+        marker_font.map_or_else(|| plot_font::text_px(dpi), |f| points_to_px(f.size_pt, dpi));
     let mut font = plot_font::font_id(painter.ctx(), text_px);
     if marker_font.is_some_and(|f| f.monospace) {
         font.family = egui::FontFamily::Monospace;
@@ -3421,8 +3420,8 @@ mod tests {
     /// and takes the centre at 144.5.
     #[test]
     fn a_dashed_edge_is_cut_at_pixel_centres() {
-        crate::core::items::set_dots_per_inch(101.6);
         let ctx = egui::Context::default();
+        crate::core::items::set_dots_per_inch(&ctx, 101.6);
         let out = ctx.run_headless(egui::RawInput::default(), |ui| {
             draw_styled_line(
                 ui.painter(),
@@ -3433,7 +3432,6 @@ mod tests {
                 None,
             );
         });
-        crate::core::items::set_dots_per_inch(96.0);
         let lit: Vec<i32> = line_pixels(&out)
             .iter()
             .filter(|((_, y), _)| *y == 302)
@@ -3460,7 +3458,7 @@ mod tests {
                 None,
             );
         });
-        let width = crate::core::items::points_to_px(2.0);
+        let width = crate::core::items::points_to_px(2.0, 96.0);
         let (offset, pattern) = LineStyle::Dashed.dash_lengths(width).unwrap();
         assert_eq!(offset, 0.0);
         let [on, off, ..] = pattern;
@@ -3484,8 +3482,8 @@ mod tests {
     /// a 1 pt "--" line at 101.6 dpi has 3.7 * 1.411 = 5.22 px dashes.
     #[test]
     fn a_dashed_line_scales_its_pattern_by_the_gl_width() {
-        crate::core::items::set_dots_per_inch(101.6);
         let ctx = egui::Context::default();
+        crate::core::items::set_dots_per_inch(&ctx, 101.6);
         let out = ctx.run_headless(egui::RawInput::default(), |ui| {
             draw_styled_line(
                 ui.painter(),
@@ -3496,7 +3494,6 @@ mod tests {
                 None,
             );
         });
-        crate::core::items::set_dots_per_inch(96.0);
         let pixels = line_pixels(&out);
         // 3.7 * 1.411 = 5.22 px dashes take 5 pixel centres; 1.411 px is drawn
         // as 1.375, two 11/16 pixels on a boundary.
@@ -3515,7 +3512,7 @@ mod tests {
         use crate::core::shape::DrawSeq;
         let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
         let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
-        let width = crate::core::items::points_to_px(1.0);
+        let width = crate::core::items::points_to_px(1.0, 96.0);
         let [on, off, ..] = LineStyle::Dashed.dash_lengths(width).unwrap().1;
         let dashed_marker = |m: Marker| m.with_line_style(LineStyle::Dashed);
         let dashed_shape = |s: Shape| s.with_line_style(LineStyle::Dashed);
@@ -3599,12 +3596,12 @@ mod tests {
     /// A highlighted ROI is drawn at 2 pt (silx `_roi_base.py:251`).
     #[test]
     fn a_selected_roi_line_is_two_points_wide() {
-        crate::core::items::set_dots_per_inch(101.6);
         let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
         let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
         let mut m = crate::core::roi::ManagedRoi::new(Roi::HLine { y: 0.5 });
         m.selected = true;
         let ctx = egui::Context::default();
+        crate::core::items::set_dots_per_inch(&ctx, 101.6);
         let out = ctx.run_headless(egui::RawInput::default(), |ui| {
             draw_rois(
                 ui.painter(),
@@ -3614,7 +3611,6 @@ mod tests {
                 &Style::new(Color32::WHITE, Color32::from_gray(27), None),
             )
         });
-        crate::core::items::set_dots_per_inch(96.0);
         // 2.82 px, drawn as 2.875.
         let sum = column_sum(&line_pixels(&out), 100);
         assert!((sum - 2.875).abs() < 0.15, "{sum}");
@@ -3635,8 +3631,15 @@ mod tests {
             10.0,
             Rect::from_min_size(pos2(47.0, 20.0), egui::vec2(480.0, 300.0)),
         );
-        let (xticks, _) =
-            axis_tick_lists(&t, None, None, TickMode::Numeric, TimeZone::Utc, 0.0, 1.0);
+        let (xticks, _) = axis_tick_lists(
+            &t,
+            None,
+            None,
+            TickMode::Numeric,
+            TimeZone::Utc,
+            0.0,
+            &egui::Context::default(),
+        );
         assert_eq!(xticks.len(), 11, "step 1 over 0..10");
         assert!((tick_x(&t, 1.0, 1.0) - (46.5 + 48.1)).abs() < 1e-3);
         assert!((tick_x(&t, 10.0, 1.0) - (527.5)).abs() < 1e-3);
@@ -3818,7 +3821,7 @@ mod tests {
                     1.0,
                     Rect::from_min_size(pos2(60.0, 20.0), egui::vec2(400.0, height)),
                 );
-                axis_ticks(&t.y, adaptive_n_ticks(f64::from(height) + 1.0), 4.0).len()
+                axis_ticks(&t.y, adaptive_n_ticks(f64::from(height) + 1.0, 96.0), 4.0).len()
             };
             assert_eq!(
                 ticks_drawn(height, false, None),
@@ -3870,7 +3873,7 @@ mod tests {
             .first()
             .map(|t| t.galley.job.sections[0].format.font_id.size)
             .expect("label text drawn");
-        assert_eq!(size, points_to_px(10.0));
+        assert_eq!(size, points_to_px(10.0, 96.0));
     }
 
     /// silx `Marker.setFont`: the label takes the marker font's size, family
@@ -3900,7 +3903,7 @@ mod tests {
             .first()
             .map(|t| t.galley.job.sections[0].format.clone())
             .expect("label text drawn");
-        assert_eq!(format.font_id.size, points_to_px(18.0));
+        assert_eq!(format.font_id.size, points_to_px(18.0, 96.0));
         assert_eq!(format.font_id.family, egui::FontFamily::Monospace);
         assert!(format.italics);
     }
@@ -4061,13 +4064,13 @@ mod tests {
     /// tick "0" come out one column off silx's hinted ink.
     #[test]
     fn text_images_have_silx_row_counts() {
-        crate::core::items::set_dots_per_inch(101.6);
         let ctx = egui::Context::default();
+        crate::core::items::set_dots_per_inch(&ctx, 101.6);
         let mut got = Vec::new();
         for _ in 0..3 {
             got.clear();
             let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
-                let font = plot_font::font_id(ui.ctx(), plot_font::text_px());
+                let font = plot_font::text_font(ui.ctx());
                 for (t, raster) in [
                     ("label", Raster::Plain),
                     ("Ag", Raster::Plain),
@@ -4087,7 +4090,6 @@ mod tests {
                 }
             });
         }
-        crate::core::items::set_dots_per_inch(96.0);
         let rows = [15.0, 16.0, 15.0, 17.0, 15.0, 15.0, 14.0, 14.0, 14.0];
         for (g, r) in got.iter().zip(rows) {
             assert_eq!(g.1, r, "{} rows", g.0);
@@ -4131,15 +4133,10 @@ mod tests {
             // silx rasterises the label (plain text) into an image with one
             // blank column before the ink and the baseline
             // `text_rows` below its top, inset by the quad padding.
-            let em = points_to_px(10.0) * ppp;
-            let to_baseline = plot_font::text_rows(
-                Raster::Plain,
-                "label",
-                em,
-                crate::core::items::dots_per_inch(),
-            )
-            .baseline
-            .round();
+            let em = points_to_px(10.0, 96.0) * ppp;
+            let to_baseline = plot_font::text_rows(Raster::Plain, "label", em, 96.0)
+                .baseline
+                .round();
             let want_baseline = at.y + (3.0 + 4.0 * ppp + to_baseline) / ppp;
             let want_x = at.x + (3.0 + 4.0 * ppp + 1.0) / ppp;
             let texts = painted_texts(&ctx);
@@ -4306,14 +4303,8 @@ mod tests {
     /// box shifted by the columns before the ink, `width` wide.
     fn quad_span(t: &TextShape, raster: Raster) -> (f32, f32) {
         let (ink, _) = ink_box(t);
-        let em = plot_font::text_px();
-        let c = plot_font::text_columns(
-            raster,
-            t.galley.text(),
-            em,
-            crate::core::items::dots_per_inch(),
-        )
-        .unwrap();
+        let em = plot_font::text_px(96.0);
+        let c = plot_font::text_columns(raster, t.galley.text(), em, 96.0).unwrap();
         let left = ink.left() - c.ink_x;
         (left, left + c.width)
     }
@@ -4357,11 +4348,10 @@ mod tests {
             });
             painted_texts(&ctx)
         };
-        let em = plot_font::text_px();
-        let to_baseline =
-            plot_font::text_rows(Raster::Math, "0", em, crate::core::items::dots_per_inch())
-                .baseline
-                .round();
+        let em = plot_font::text_px(96.0);
+        let to_baseline = plot_font::text_rows(Raster::Math, "0", em, 96.0)
+            .baseline
+            .round();
         let all = texts(&|p, t, s| draw_axes(p, t, s, None, None));
         let (x_labels, y_labels): (Vec<_>, Vec<_>) =
             all.iter().partition(|t| t.pos.y > area.bottom());
@@ -4716,7 +4706,10 @@ mod tests {
     #[test]
     fn plot_text_is_ten_points() {
         for g in plot_texts() {
-            assert_eq!(g.job.sections[0].format.font_id.size, points_to_px(10.0));
+            assert_eq!(
+                g.job.sections[0].format.font_id.size,
+                points_to_px(10.0, 96.0)
+            );
         }
     }
 
@@ -5938,12 +5931,12 @@ mod tests {
     /// ink column (image column 1) starts at y = 238.
     #[test]
     fn the_rotated_label_is_silxs_rotated_quad() {
-        crate::core::items::set_dots_per_inch(101.6);
         let ctx = egui::Context::default();
+        crate::core::items::set_dots_per_inch(&ctx, 101.6);
         let mut quad = None;
         for _ in 0..3 {
             let out = ctx.run_headless(egui::RawInput::default(), |ui| {
-                let font = plot_font::font_id(ui.ctx(), plot_font::text_px());
+                let font = plot_font::text_font(ui.ctx());
                 draw_rotated_label(
                     ui.painter(),
                     pos2(21.5, 220.5),
@@ -5962,7 +5955,6 @@ mod tests {
             });
         }
         let texts = painted_texts(&ctx);
-        crate::core::items::set_dots_per_inch(96.0);
         let quad = quad.expect("a text quad");
         let xs = quad.vertices.iter().map(|v| v.pos.x);
         let ys = quad.vertices.iter().map(|v| v.pos.y);

@@ -26,9 +26,14 @@ pub(crate) fn bold_family() -> FontFamily {
     FontFamily::Name(BOLD_FAMILY_NAME.into())
 }
 
-/// Plot text size: silx's default `QFont` is 10 pt, also for the title.
-pub(crate) fn text_px() -> f32 {
-    crate::core::items::points_to_px(10.0)
+/// Plot text size at `dpi`: silx's default `QFont` is 10 pt, also for the title.
+pub(crate) fn text_px(dpi: f32) -> f32 {
+    crate::core::items::points_to_px(10.0, dpi)
+}
+
+/// The plot text font at the DPI of `ctx`.
+pub(crate) fn text_font(ctx: &Context) -> FontId {
+    font_id(ctx, text_px(crate::core::items::dots_per_inch(ctx)))
 }
 
 /// A DejaVu Sans font of `size` logical pixels.

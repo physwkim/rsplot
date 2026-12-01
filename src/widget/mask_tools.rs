@@ -119,7 +119,8 @@ pub(crate) fn paint_pencil_preview(
             egui::Id::new(layer),
         ))
         .with_clip_rect(area);
-    for shape in preview_outline_shapes(&outline, color) {
+    let dpi = crate::core::items::dots_per_inch(ui.ctx());
+    for shape in preview_outline_shapes(&outline, color, dpi) {
         painter.add(shape);
     }
 }

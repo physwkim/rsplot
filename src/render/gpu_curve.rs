@@ -21,7 +21,8 @@ use egui_wgpu::wgpu;
 
 use crate::core::curve_pick::{CurvePickData, DataPrecision, StoredCurve};
 use crate::core::items::{
-    Baseline, DEFAULT_PLOT_SYMBOL_SIZE, ErrorBars, LineStyle, Symbol, points_to_px,
+    Baseline, DEFAULT_DOTS_PER_INCH, DEFAULT_PLOT_SYMBOL_SIZE, ErrorBars, LineStyle, Symbol,
+    points_to_px,
 };
 
 use crate::core::decimate::min_max_decimate_indices;
@@ -1068,9 +1069,9 @@ const ERRORBAR_WIDTH_PT: f32 = 1.0;
 /// Error-bar cap marker size, in points (silx `Points2D` default `size=7`).
 const ERRORBAR_CAP_SIZE_PT: f32 = 7.0;
 
-/// Framebuffer pixels per silx point: `1 / 72 * dpi`, dpi = 96 * pixels_per_point.
-fn points_to_device_px(points: f32, pixels_per_point: f32) -> f32 {
-    points_to_px(points) * pixels_per_point
+/// Framebuffer pixels per silx point: `1 / 72 * dpi * pixels_per_point`.
+fn points_to_device_px(points: f32, dpi: f32, pixels_per_point: f32) -> f32 {
+    points_to_px(points, dpi) * pixels_per_point
 }
 
 /// The width a silx GL_LINE_SMOOTH line of `width_px` is drawn at: silx only
@@ -1084,8 +1085,8 @@ fn gl_smooth_line_width(width_px: f32) -> f32 {
 /// Half length of an error-bar cap in framebuffer pixels: silx draws the cap as
 /// a V_LINE/H_LINE marker, whose size rounds to the nearest odd integer
 /// (GLPlotCurve.py:906).
-fn errorbar_cap_half_px(pixels_per_point: f32) -> f32 {
-    let size = points_to_device_px(ERRORBAR_CAP_SIZE_PT, pixels_per_point);
+fn errorbar_cap_half_px(dpi: f32, pixels_per_point: f32) -> f32 {
+    let size = points_to_device_px(ERRORBAR_CAP_SIZE_PT, dpi, pixels_per_point);
     ((size / 2.0).floor() * 2.0 + 1.0) / 2.0
 }
 
@@ -1423,7 +1424,7 @@ impl GpuCurve {
             axis_scale: [Scale::Linear; 2],
         };
         // Seed the params blocks; the per-frame transform/viewport overwrite them.
-        gpu.write_uniforms(queue, IDENTITY, [1.0, 1.0], 1.0);
+        gpu.write_uniforms(queue, IDENTITY, [1.0, 1.0], DEFAULT_DOTS_PER_INCH, 1.0);
         gpu
     }
 
@@ -1654,16 +1655,17 @@ impl GpuCurve {
     /// Update the per-frame scaled-data->NDC transform and data-area pixel
     /// size (re-stamping the color, width, and dash pattern too).
     /// `viewport_px` is the data area in physical pixels, used to keep the
-    /// line width uniform in pixel space.
+    /// line width uniform in pixel space; point sizes convert at `dpi`.
     pub(crate) fn write_uniforms(
         &self,
         queue: &wgpu::Queue,
         ortho: OrthoMatrix,
         viewport_px: [f32; 2],
+        dpi: f32,
         pixels_per_point: f32,
     ) {
         let ortho = self.origin.compose(&ortho);
-        let width_px = points_to_device_px(self.width, pixels_per_point);
+        let width_px = points_to_device_px(self.width, dpi, pixels_per_point);
         let (dash_cum, dash_offset) = self
             .line_style
             .dash_spec(width_px)
@@ -1689,7 +1691,7 @@ impl GpuCurve {
         let render_size = self
             .symbol
             .map_or(self.marker_size * pixels_per_point, |s| {
-                s.render_size_px(self.marker_size, pixels_per_point)
+                s.render_size_px(self.marker_size, dpi, pixels_per_point)
             });
         let marker = MarkerParams {
             ortho,
@@ -1720,8 +1722,12 @@ impl GpuCurve {
             color: [0.0, 0.0, 0.0, 1.0],
             viewport_px,
             half_width_px: 0.5
-                * gl_smooth_line_width(points_to_device_px(ERRORBAR_WIDTH_PT, pixels_per_point)),
-            cap_half_px: errorbar_cap_half_px(pixels_per_point),
+                * gl_smooth_line_width(points_to_device_px(
+                    ERRORBAR_WIDTH_PT,
+                    dpi,
+                    pixels_per_point,
+                )),
+            cap_half_px: errorbar_cap_half_px(dpi, pixels_per_point),
         };
         queue.write_buffer(&self.errorbar_params, 0, bytemuck::bytes_of(&errorbar));
     }

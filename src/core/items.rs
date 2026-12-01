@@ -169,23 +169,23 @@ pub enum Symbol {
     Heart,
 }
 
-static DOTS_PER_INCH: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(DEFAULT_DOTS_PER_INCH.to_bits());
-
 /// silx's fallback when there is no screen (`OpenGLWidget.getDotsPerInch`,
 /// `96 * devicePixelRatio`), in logical pixels.
-const DEFAULT_DOTS_PER_INCH: f32 = 96.0;
+pub(crate) const DEFAULT_DOTS_PER_INCH: f32 = 96.0;
 
-/// Set the plot DPI: the logical pixels (egui points) per inch of the screen
-/// the plots are shown on. silx reads it from the screen's
-/// `physicalDotsPerInch` (`OpenGLWidget.py:354`), and sizes in points
-/// (`size / 72 * dpi`: text, line widths, symbols) and the tick count
-/// (`1.3 * length / dpi`) both follow it. egui cannot see a monitor's
+#[derive(Clone, Copy)]
+struct DotsPerInch(f32);
+
+/// Set the plot DPI of the plots drawn in `ctx`: the logical pixels (egui
+/// points) per inch of the screen they are shown on. silx reads it per widget
+/// from its screen's `physicalDotsPerInch` (`OpenGLWidget.py:354`), and sizes
+/// in points (`size / 72 * dpi`: text, line widths, symbols) and the tick
+/// count (`1.3 * length / dpi`) both follow it. egui cannot see a monitor's
 /// physical size, so the host sets it; the default is 96. As silx, a value
 /// below 55 is taken as 72 and one above 1000 as 96. For a screen of
 /// `width_px` over `width_mm`, pass `width_px / (width_mm / 25.4)` divided by
 /// `pixels_per_point`.
-pub fn set_dots_per_inch(dpi: f32) {
+pub fn set_dots_per_inch(ctx: &egui::Context, dpi: f32) {
     let dpi = if dpi < 55.0 {
         72.0
     } else if dpi > 1000.0 {
@@ -193,17 +193,18 @@ pub fn set_dots_per_inch(dpi: f32) {
     } else {
         dpi
     };
-    DOTS_PER_INCH.store(dpi.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL, DotsPerInch(dpi)));
 }
 
-/// The plot DPI set by [`set_dots_per_inch`] (96 until it is called).
-pub fn dots_per_inch() -> f32 {
-    f32::from_bits(DOTS_PER_INCH.load(std::sync::atomic::Ordering::Relaxed))
+/// The plot DPI [`set_dots_per_inch`] set on `ctx` (96 until it is called).
+pub fn dots_per_inch(ctx: &egui::Context) -> f32 {
+    ctx.data(|d| d.get_temp::<DotsPerInch>(egui::Id::NULL))
+        .map_or(DEFAULT_DOTS_PER_INCH, |d| d.0)
 }
 
-/// Convert a size in points to logical pixels (silx `size / 72 * dpi`).
-pub(crate) fn points_to_px(points: f32) -> f32 {
-    points / 72.0 * dots_per_inch()
+/// Convert a size in points to logical pixels at `dpi` (silx `size / 72 * dpi`).
+pub(crate) fn points_to_px(points: f32, dpi: f32) -> f32 {
+    points / 72.0 * dpi
 }
 
 impl Symbol {
@@ -247,13 +248,13 @@ impl Symbol {
     /// The only place symbol sizes become pixels: every drawing and picking
     /// consumer goes through here (or [`points_to_px`] for silx's override-free
     /// pick offset).
-    pub(crate) fn render_size_px(self, marker_size: f32, pixels_per_point: f32) -> f32 {
+    pub(crate) fn render_size_px(self, marker_size: f32, dpi: f32, pixels_per_point: f32) -> f32 {
         let pt = match self {
             Symbol::Pixel => 1.0,
             Symbol::Point => (0.5 * marker_size).ceil() + 1.0,
             _ => marker_size,
         };
-        let px = points_to_px(pt) * pixels_per_point;
+        let px = points_to_px(pt, dpi) * pixels_per_point;
         match self {
             Symbol::Plus
             | Symbol::VerticalLine
@@ -894,14 +895,14 @@ mod tests {
     #[test]
     fn render_size_px_overrides_per_symbol() {
         // Sizes are points; 96 dpi logical -> x96/72 (silx `size / 72 * dpi`).
-        let px = points_to_px;
+        let px = |pt| points_to_px(pt, 96.0);
         // Pixel is a 1 pt symbol regardless of the requested size.
-        assert_eq!(Symbol::Pixel.render_size_px(7.0, 1.0), px(1.0));
-        assert_eq!(Symbol::Pixel.render_size_px(20.0, 1.0), px(1.0));
+        assert_eq!(Symbol::Pixel.render_size_px(7.0, 96.0, 1.0), px(1.0));
+        assert_eq!(Symbol::Pixel.render_size_px(20.0, 96.0, 1.0), px(1.0));
 
         // Point shrinks to ceil(0.5 * size) + 1 points *before* the conversion.
-        assert_eq!(Symbol::Point.render_size_px(7.0, 1.0), px(5.0));
-        assert_eq!(Symbol::Point.render_size_px(8.0, 1.0), px(5.0));
+        assert_eq!(Symbol::Point.render_size_px(7.0, 96.0, 1.0), px(5.0));
+        assert_eq!(Symbol::Point.render_size_px(8.0, 96.0, 1.0), px(5.0));
 
         // The 1px strokes round the converted size to the next odd integer:
         // 7 pt -> 9.33 px -> 9; 8 pt -> 10.67 px -> 11.
@@ -914,14 +915,14 @@ mod tests {
             Symbol::TickUp,
             Symbol::TickDown,
         ] {
-            assert_eq!(s.render_size_px(7.0, 1.0), 9.0);
-            assert_eq!(s.render_size_px(8.0, 1.0), 11.0);
+            assert_eq!(s.render_size_px(7.0, 96.0, 1.0), 9.0);
+            assert_eq!(s.render_size_px(8.0, 96.0, 1.0), 11.0);
         }
 
         // The odd rounding happens in framebuffer pixels (silx rounds `size / 72 * dpi`):
         // 6 pt is 8 px at 1x -> 9, and 16 px at 2x -> 17 (not 2 * 9).
-        assert_eq!(Symbol::Plus.render_size_px(6.0, 1.0), 9.0);
-        assert_eq!(Symbol::Plus.render_size_px(6.0, 2.0), 17.0);
+        assert_eq!(Symbol::Plus.render_size_px(6.0, 96.0, 1.0), 9.0);
+        assert_eq!(Symbol::Plus.render_size_px(6.0, 96.0, 2.0), 17.0);
 
         // Every other symbol is the plain points-to-pixels conversion.
         for s in [
@@ -935,8 +936,8 @@ mod tests {
             Symbol::CaretUp,
             Symbol::CaretDown,
         ] {
-            assert_eq!(s.render_size_px(7.0, 1.0), px(7.0));
-            assert_eq!(s.render_size_px(8.0, 1.0), px(8.0));
+            assert_eq!(s.render_size_px(7.0, 96.0, 1.0), px(7.0));
+            assert_eq!(s.render_size_px(8.0, 96.0, 1.0), px(8.0));
         }
     }
 
@@ -949,7 +950,7 @@ mod tests {
         };
         for width_pt in [1.0_f32, 2.0] {
             for ppp in [1.0_f32, 2.0] {
-                let u = points_to_px(width_pt) * ppp;
+                let u = points_to_px(width_pt, 96.0) * ppp;
                 let cases = [
                     (LineStyle::Dashed, vec![3.7, 3.7], vec![1.6, 1.6]),
                     (LineStyle::DashDot, vec![6.4, 1.0], vec![1.6, 1.6]),
@@ -986,22 +987,29 @@ mod tests {
     }
 
     #[test]
-    fn points_to_px_is_96_dpi() {
-        assert_eq!(points_to_px(72.0), 96.0);
+    fn dots_per_inch_is_96_until_set() {
+        let ctx = egui::Context::default();
+        assert_eq!(dots_per_inch(&ctx), 96.0);
+        assert_eq!(points_to_px(72.0, dots_per_inch(&ctx)), 96.0);
     }
 
-    /// silx `getDotsPerInch`: the screen's DPI, 72 below 55 and 96 above 1000;
-    /// text, line widths and symbols (`points_to_px`) follow it.
+    /// silx `getDotsPerInch`: the screen's DPI, 72 below 55 and 96 above 1000,
+    /// per widget; text, line widths and symbols (`points_to_px`) follow it.
     #[test]
-    fn points_to_px_follows_the_set_dots_per_inch() {
-        set_dots_per_inch(101.6);
-        assert_eq!(points_to_px(72.0), 101.6);
-        assert_eq!(crate::widget::plot_font::text_px(), 10.0 / 72.0 * 101.6);
-        set_dots_per_inch(54.0);
-        assert_eq!(dots_per_inch(), 72.0);
-        set_dots_per_inch(1001.0);
-        assert_eq!(dots_per_inch(), 96.0);
-        set_dots_per_inch(96.0);
+    fn dots_per_inch_is_per_context_and_clamped_as_silx() {
+        let ctx = egui::Context::default();
+        let other = egui::Context::default();
+        set_dots_per_inch(&ctx, 101.6);
+        assert_eq!(dots_per_inch(&ctx), 101.6);
+        assert_eq!(dots_per_inch(&other), 96.0);
+        assert_eq!(
+            crate::widget::plot_font::text_px(dots_per_inch(&ctx)),
+            10.0 / 72.0 * 101.6
+        );
+        set_dots_per_inch(&ctx, 54.0);
+        assert_eq!(dots_per_inch(&ctx), 72.0);
+        set_dots_per_inch(&ctx, 1001.0);
+        assert_eq!(dots_per_inch(&ctx), 96.0);
     }
 
     #[test]
