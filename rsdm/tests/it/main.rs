@@ -5,6 +5,7 @@ mod calc_derived;
 mod composite_z_order_render;
 mod engine_fake;
 mod engine_local;
+mod gpu;
 mod pva_ioc;
 mod widget_array_plots_render;
 mod widget_base_render;

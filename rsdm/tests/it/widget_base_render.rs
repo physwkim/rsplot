@@ -15,11 +15,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsdm::widgets::ChannelBase;
 use rsdm::{AlarmSeverity, ChannelState, Engine};
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 
 const PPP: f32 = 1.0;
 const CONTENT: egui::Vec2 = egui::vec2(220.0, 80.0);
@@ -55,7 +54,7 @@ struct Frame {
 
 /// Render one frame for `severity`/`connected`.
 fn render(severity: AlarmSeverity, connected: bool) -> Frame {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let engine = Engine::new();
     let channel = engine
         .connect("loc://border_render_demo")

@@ -3,15 +3,13 @@
 //! getters. No frame is rendered, but constructing a plot needs a wgpu
 //! `RenderState` (real or software), like `widget_time_plot_render.rs`.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsdm::widgets::{RsdmScatterPlot, RsdmTimePlot, RsdmWaveformPlot};
 use rsplot::YAxis;
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 
 #[test]
 fn builders_style_the_underlying_plot() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
 
     // Waveform: the full surface, including both pinned ranges (MEDM cartesian

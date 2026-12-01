@@ -7,12 +7,10 @@
 //! synchronously and can be read straight off the plot model. A wgpu
 //! `RenderState` is still required to construct the GPU-backed plot.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsdm::Engine;
 use rsdm::widgets::RsdmScatterPlot;
 use rsplot::YAxis;
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RendererOptions;
 
 fn y_limits(plot: &RsdmScatterPlot) -> (f64, f64) {
     plot.plot()
@@ -22,7 +20,7 @@ fn y_limits(plot: &RsdmScatterPlot) -> (f64, f64) {
 
 #[test]
 fn set_y_range_pins_y_and_survives_updates_then_autoscale_refits() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
 
     let engine = Engine::new();

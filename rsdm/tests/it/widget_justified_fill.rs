@@ -22,14 +22,13 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsdm::Engine;
 use rsdm::widgets::{
     DrawingShape, RsdmByteIndicator, RsdmDrawing, RsdmEnumComboBox, RsdmImage, RsdmLabel,
     RsdmScaleIndicator, RsdmSymbol,
 };
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 
 fn wait_for(mut cond: impl FnMut() -> bool, timeout: Duration) -> bool {
     let start = Instant::now();
@@ -142,7 +141,7 @@ const PROBE_SIZE: u32 = 400;
 /// Render `show` in a [`PROBE_SIZE`]² harness, justified or plain, and return
 /// the raw RGBA bytes.
 fn pixel_probe_raw(justified: bool, show: impl FnMut(&mut egui::Ui) + 'static) -> Vec<u8> {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let show = RefCell::new(show);
     let mut harness = Harness::builder()
@@ -485,10 +484,9 @@ fn justified_enum_button_fits_a_narrow_medm_rect() {
     let mut harness = Harness::builder()
         .with_size(egui::vec2(100.0, 60.0))
         .with_pixels_per_point(1.0)
-        .renderer(WgpuTestRenderer::from_render_state(create_render_state(
-            default_wgpu_setup(),
-            RendererOptions::default(),
-        )))
+        .renderer(WgpuTestRenderer::from_render_state(
+            crate::gpu::render_state(),
+        ))
         .build_ui(move |ui| {
             // The adl2rsdm `place()` shape: an Area pinned at the MEDM rect,
             // clipped and capped to it, content justified to fill it.
@@ -543,10 +541,9 @@ fn justified_byte_fits_a_short_medm_rect() {
     let mut harness = Harness::builder()
         .with_size(egui::vec2(100.0, 40.0))
         .with_pixels_per_point(1.0)
-        .renderer(WgpuTestRenderer::from_render_state(create_render_state(
-            default_wgpu_setup(),
-            RendererOptions::default(),
-        )))
+        .renderer(WgpuTestRenderer::from_render_state(
+            crate::gpu::render_state(),
+        ))
         .build_ui(move |ui| {
             egui::Area::new(ui.id().with("short_byte"))
                 .fixed_pos(rect.min)
@@ -632,10 +629,9 @@ fn medm_cell_text_bbox(
     let mut harness = Harness::builder()
         .with_size(egui::vec2(110.0, 40.0))
         .with_pixels_per_point(1.0)
-        .renderer(WgpuTestRenderer::from_render_state(create_render_state(
-            default_wgpu_setup(),
-            RendererOptions::default(),
-        )))
+        .renderer(WgpuTestRenderer::from_render_state(
+            crate::gpu::render_state(),
+        ))
         .build_ui(move |ui| {
             egui::Area::new(ui.id().with("medm_cell"))
                 .fixed_pos(rect.min)

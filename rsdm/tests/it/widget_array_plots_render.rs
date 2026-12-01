@@ -16,11 +16,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
-use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_kittest::wgpu::WgpuTestRenderer;
 use rsdm::widgets::{RsdmScatterPlot, RsdmWaveformPlot};
 use rsdm::{Engine, PvValue};
 use rsplot::egui;
-use rsplot::egui_wgpu::RendererOptions;
 
 fn wait_for(mut cond: impl FnMut() -> bool, timeout: Duration) -> bool {
     let start = Instant::now();
@@ -43,7 +42,7 @@ fn count_green(raw: &[u8]) -> u32 {
 
 #[test]
 fn waveform_curve_renders_from_a_y_array() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let engine = Engine::new();
     let mut plot = RsdmWaveformPlot::new(&rs, 0);
@@ -94,7 +93,7 @@ fn waveform_curve_renders_from_a_y_array() {
 
 #[test]
 fn scatter_markers_render_from_injected_pairs() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let engine = Engine::new();
     let mut plot = RsdmScatterPlot::new(&rs, 0);
@@ -136,7 +135,7 @@ fn scatter_markers_render_from_injected_pairs() {
 
 #[test]
 fn empty_array_plot_renders_no_curve_color() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let engine = Engine::new();
     let mut plot = RsdmWaveformPlot::new(&rs, 0);
