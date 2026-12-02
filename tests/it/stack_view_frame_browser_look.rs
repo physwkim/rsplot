@@ -76,9 +76,7 @@ fn the_play_button_and_its_dropdown_arrow_are_framed() {
 /// 8, 6, 4 and 2 px wide (`w5/stack_view.silx.png`: y=505-508, button y=495).
 #[test]
 fn the_play_menu_arrow_is_centred_in_the_menu_part() {
-    let Some(mut h) = qt_font_harness() else {
-        return;
-    };
+    let mut h = qt_font_harness();
     h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
     h.run();
     let img = h.render().expect("headless wgpu render");
@@ -407,14 +405,12 @@ fn the_browser_buttons_are_a_top_to_bottom_gradient() {
 /// F = 17: plot to y=489, row y=495, buttons y=496).
 #[test]
 fn the_frame_row_has_seven_px_of_grey_above_the_buttons() {
-    // F = 17 is Noto Sans at 12 px; without it there is nothing to compare.
-    let Ok(noto) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
-        return;
-    };
+    // F = 17 is Noto Sans at 12 px.
+    let noto = crate::fonts::NOTO_SANS;
     let mut defs = egui::FontDefinitions::default();
     defs.font_data.insert(
         "noto".into(),
-        std::sync::Arc::new(egui::FontData::from_owned(noto)),
+        std::sync::Arc::new(egui::FontData::from_static(noto)),
     );
     defs.families
         .entry(egui::FontFamily::Proportional)
@@ -455,9 +451,7 @@ fn the_frame_row_has_seven_px_of_grey_above_the_buttons() {
 /// (`w5/stack_view.silx.png`: grey y=489, ink y=503).
 #[test]
 fn the_row_captions_sit_on_qlabels_baseline() {
-    let Some(mut h) = qt_font_harness() else {
-        return;
-    };
+    let mut h = qt_font_harness();
     h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
     h.run();
     let img = h.render().expect("headless wgpu render");
@@ -478,9 +472,7 @@ fn the_row_captions_sit_on_qlabels_baseline() {
 /// (`w5/stack_view.silx.png`: box x=492, ink x=496, y=503).
 #[test]
 fn the_index_sits_where_qlineedit_draws_its_text() {
-    let Some(mut h) = qt_font_harness() else {
-        return;
-    };
+    let mut h = qt_font_harness();
     h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
     h.run();
     let img = h.render().expect("headless wgpu render");
@@ -516,17 +508,13 @@ fn the_row_widgets_sit_6_px_apart_after_whole_pixel_labels() {
 }
 
 /// The stack view row under Qt's desktop font (Noto Sans 9 pt, 12 px), which
-/// the qtgeom capture was taken with. `None` without the font installed.
-fn qt_font_harness() -> Option<Harness<'static>> {
-    let Ok(noto) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
-        eprintln!("Noto Sans is not installed; skipped");
-        return None;
-    };
+/// the qtgeom capture was taken with.
+fn qt_font_harness() -> Harness<'static> {
     let mut h = harness();
     let mut defs = egui::FontDefinitions::default();
     defs.font_data.insert(
         "noto".into(),
-        std::sync::Arc::new(egui::FontData::from_owned(noto)),
+        std::sync::Arc::new(egui::FontData::from_static(crate::fonts::NOTO_SANS)),
     );
     defs.families
         .get_mut(&egui::FontFamily::Proportional)
@@ -539,7 +527,7 @@ fn qt_font_harness() -> Option<Harness<'static>> {
         }
     });
     h.run();
-    Some(h)
+    h
 }
 
 /// `QLabel::sizeHint` is the text's whole-pixel advance, so "Axes selection:"
@@ -547,7 +535,7 @@ fn qt_font_harness() -> Option<Harness<'static>> {
 /// x=0, 89).
 #[test]
 fn the_axes_selection_label_takes_its_qt_size_hint() {
-    let Some(h) = qt_font_harness() else { return };
+    let h = qt_font_harness();
     let axes = h.get_by_label("Axes selection:").rect();
     let combo = h.get_by_label("Dim1-Dim2").rect();
     assert_eq!(combo.min.x - axes.min.x, 83.0 + 6.0, "{axes:?} {combo:?}");
@@ -557,7 +545,7 @@ fn the_axes_selection_label_takes_its_qt_size_hint() {
 /// combo (x=208) and the slider 6 px after it (x=328).
 #[test]
 fn the_browser_label_takes_its_qt_size_hint() {
-    let Some(h) = qt_font_harness() else { return };
+    let h = qt_font_harness();
     let axes = h.get_by_label("Axes selection:").rect();
     let label = h.get_by_label("Image index (Dim0):").rect();
     let slider = h.get_by_role(egui::accesskit::Role::Slider).rect();
@@ -575,15 +563,12 @@ fn the_browser_label_takes_its_qt_size_hint() {
 /// buttons at x 422, 457, 492).
 #[test]
 fn the_index_box_is_the_bounding_rect_width_of_the_last_index() {
-    let Ok(regular) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
-        eprintln!("Noto Sans is not installed; skipped");
-        return;
-    };
+    let regular = crate::fonts::NOTO_SANS;
     let mut h = harness();
     let mut defs = egui::FontDefinitions::default();
     defs.font_data.insert(
         "noto".into(),
-        std::sync::Arc::new(egui::FontData::from_owned(regular)),
+        std::sync::Arc::new(egui::FontData::from_static(regular)),
     );
     defs.families
         .get_mut(&egui::FontFamily::Proportional)

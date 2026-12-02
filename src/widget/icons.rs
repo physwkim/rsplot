@@ -2684,13 +2684,11 @@ mod tests {
             (12.0, "Weighted fit", 116.0, 27.0),
             (12.0, "Use anchors", 117.0, 27.0),
         ];
-        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
-            return;
-        };
+        let bytes = crate::test_util::NOTO_SANS;
         let ctx = Context::default();
         let mut defs = egui::FontDefinitions::default();
         defs.font_data
-            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+            .insert("noto".into(), egui::FontData::from_static(bytes).into());
         defs.families
             .insert(egui::FontFamily::Name("noto".into()), vec!["noto".into()]);
         ctx.set_fonts(defs);
@@ -3039,14 +3037,11 @@ mod tests {
     /// wide, one more than its glyph ink gives.
     #[test]
     fn a_combos_width_follows_qts_bounding_rect_of_the_widest_item() {
-        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
-            eprintln!("Noto Sans is not installed; skipped");
-            return;
-        };
+        let bytes = crate::test_util::NOTO_SANS;
         let ctx = Context::default();
         let mut defs = egui::FontDefinitions::default();
         defs.font_data
-            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+            .insert("noto".into(), egui::FontData::from_static(bytes).into());
         defs.families
             .entry(egui::FontFamily::Proportional)
             .or_default()

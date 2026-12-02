@@ -518,10 +518,7 @@ fn status_bar_b_is_not_implemented_with_sift_in_auto() {
 /// (Noto Sans 9 pt, 12 px).
 #[test]
 fn status_bar_labels_take_their_qt_size_hints() {
-    let Ok(noto) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
-        eprintln!("Noto Sans is not installed; skipped");
-        return;
-    };
+    let noto = crate::fonts::NOTO_SANS;
     let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut v = CompareImages::new(&rs, 0);
@@ -529,7 +526,7 @@ fn status_bar_labels_take_their_qt_size_hints() {
     let mut defs = egui::FontDefinitions::default();
     defs.font_data.insert(
         "noto".into(),
-        std::sync::Arc::new(egui::FontData::from_owned(noto)),
+        std::sync::Arc::new(egui::FontData::from_static(noto)),
     );
     defs.families
         .get_mut(&egui::FontFamily::Proportional)

@@ -473,14 +473,11 @@ mod tests {
     #[test]
     fn max_width_of_noto_sans_matches_qt() {
         use crate::test_util::HeadlessRun;
-        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
-            eprintln!("Noto Sans is not installed; skipped");
-            return;
-        };
+        let bytes = crate::test_util::NOTO_SANS;
         let ctx = egui::Context::default();
         let mut defs = egui::FontDefinitions::default();
         defs.font_data
-            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+            .insert("noto".into(), egui::FontData::from_static(bytes).into());
         defs.families
             .insert(egui::FontFamily::Name("noto".into()), vec!["noto".into()]);
         ctx.set_fonts(defs);
@@ -703,14 +700,11 @@ mod tests {
             "Image index (Dim0):",
             "Scale:",
         ];
-        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
-            eprintln!("Noto Sans is not installed; skipped");
-            return;
-        };
+        let bytes = crate::test_util::NOTO_SANS;
         let ctx = egui::Context::default();
         let mut defs = egui::FontDefinitions::default();
         defs.font_data
-            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+            .insert("noto".into(), egui::FontData::from_static(bytes).into());
         defs.families
             .insert(egui::FontFamily::Name("noto".into()), vec!["noto".into()]);
         ctx.set_fonts(defs);
@@ -820,13 +814,11 @@ mod tests {
             (14.0, "Background", 109.0),
             (14.0, "Reduced chisq:", 134.0),
         ];
-        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
-            return;
-        };
+        let bytes = crate::test_util::NOTO_SANS;
         let ctx = egui::Context::default();
         let mut defs = egui::FontDefinitions::default();
         defs.font_data
-            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+            .insert("noto".into(), egui::FontData::from_static(bytes).into());
         defs.families
             .insert(egui::FontFamily::Name("noto".into()), vec!["noto".into()]);
         ctx.set_fonts(defs);

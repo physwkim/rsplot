@@ -63,15 +63,16 @@ fn histogram_widget() -> (Rc<RefCell<rsplot::HistogramWidget>>, Harness<'static>
 }
 
 /// [`histogram_widget`] in Qt's desktop font (Noto Sans 12 px, bold under
-/// `rsplot-bold`); `None` when the font is not installed.
-fn noto_histogram_widget() -> Option<(Rc<RefCell<rsplot::HistogramWidget>>, Harness<'static>)> {
-    let read = |name: &str| std::fs::read(format!("/usr/share/fonts/truetype/noto/{name}")).ok();
-    let (regular, bold) = (read("NotoSans-Regular.ttf")?, read("NotoSans-Bold.ttf")?);
+/// `rsplot-bold`).
+fn noto_histogram_widget() -> (Rc<RefCell<rsplot::HistogramWidget>>, Harness<'static>) {
     let mut fonts = egui::FontDefinitions::default();
-    for (name, bytes) in [("noto", regular), ("noto-bold", bold)] {
+    for (name, bytes) in [
+        ("noto", crate::fonts::NOTO_SANS),
+        ("noto-bold", crate::fonts::NOTO_SANS_BOLD),
+    ] {
         fonts
             .font_data
-            .insert(name.into(), egui::FontData::from_owned(bytes).into());
+            .insert(name.into(), egui::FontData::from_static(bytes).into());
     }
     fonts
         .families
@@ -82,7 +83,7 @@ fn noto_histogram_widget() -> Option<(Rc<RefCell<rsplot::HistogramWidget>>, Harn
         egui::FontFamily::Name("rsplot-bold".into()),
         vec!["noto-bold".into()],
     );
-    Some(histogram_widget_in(Some(fonts)))
+    histogram_widget_in(Some(fonts))
 }
 
 fn histogram_widget_in(
@@ -172,9 +173,7 @@ fn the_plot_sits_above_the_controls_and_the_statistics() {
 #[test]
 fn the_controls_row_follows_the_qt_box_layout() {
     use egui_kittest::kittest::Queryable;
-    let Some((_widget, h)) = noto_histogram_widget() else {
-        return;
-    };
+    let (_widget, h) = noto_histogram_widget();
     let bounds = |label: &str| h.get_by_label_contains(label).rect();
     let (histogram, bins) = (bounds("Histogram:"), bounds("N. bins:"));
     // The harness insets the widget by the same amount on every side.
@@ -200,9 +199,7 @@ fn the_controls_row_follows_the_qt_box_layout() {
 #[test]
 fn the_statistics_row_spaces_five_widgets_as_silx() {
     use egui_kittest::kittest::Queryable;
-    let Some((_widget, h)) = noto_histogram_widget() else {
-        return;
-    };
+    let (_widget, h) = noto_histogram_widget();
     let x0 = h.get_by_label_contains("Histogram:").rect().min.x - 4.0;
     // The harness leaves 8 px on each side, so the values are 16 px / 5 narrower.
     let starts: Vec<f32> = ["Min:", "Max:", "Mean:", "Std:", "Sum:"]
@@ -237,10 +234,6 @@ fn the_statistics_row_spaces_five_widgets_as_silx() {
 #[test]
 fn the_median_filter_caption_is_drawn_at_qts_text_offset() {
     use egui_kittest::kittest::Queryable;
-    let read = |name: &str| std::fs::read(format!("/usr/share/fonts/truetype/noto/{name}")).ok();
-    let Some(regular) = read("NotoSans-Regular.ttf") else {
-        return;
-    };
     let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let plot = Rc::new(RefCell::new(Plot2D::new(&rs, 0)));
@@ -255,9 +248,10 @@ fn the_median_filter_caption_is_drawn_at_qts_text_offset() {
             p.borrow_mut().show_median_filter(ui, &mut params);
         });
     let mut fonts = egui::FontDefinitions::default();
-    fonts
-        .font_data
-        .insert("noto".into(), egui::FontData::from_owned(regular).into());
+    fonts.font_data.insert(
+        "noto".into(),
+        egui::FontData::from_static(crate::fonts::NOTO_SANS).into(),
+    );
     fonts
         .families
         .entry(egui::FontFamily::Proportional)
@@ -296,9 +290,7 @@ fn the_median_filter_caption_is_drawn_at_qts_text_offset() {
 #[test]
 fn the_statistics_row_is_one_text_line_high() {
     use egui_kittest::kittest::Queryable;
-    let Some((_widget, h)) = noto_histogram_widget() else {
-        return;
-    };
+    let (_widget, h) = noto_histogram_widget();
     let edit = h
         .get_all_by_role(egui::accesskit::Role::TextInput)
         .next()

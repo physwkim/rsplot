@@ -67,18 +67,16 @@ fn a_field_is_label_gap_value_box_gap_in_whole_pixels() {
     );
 }
 
-fn noto_harness() -> Option<Harness<'static>> {
-    let regular = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf").ok()?;
-    let bold = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf").ok()?;
+fn noto_harness() -> Harness<'static> {
     let mut h = harness();
     let mut defs = egui::FontDefinitions::default();
     defs.font_data.insert(
         "noto".into(),
-        std::sync::Arc::new(egui::FontData::from_owned(regular)),
+        std::sync::Arc::new(egui::FontData::from_static(crate::fonts::NOTO_SANS)),
     );
     defs.font_data.insert(
         "noto-bold".into(),
-        std::sync::Arc::new(egui::FontData::from_owned(bold)),
+        std::sync::Arc::new(egui::FontData::from_static(crate::fonts::NOTO_SANS_BOLD)),
     );
     defs.families
         .get_mut(&egui::FontFamily::Proportional)
@@ -98,7 +96,7 @@ fn noto_harness() -> Option<Harness<'static>> {
     });
     h.run();
     h.run();
-    Some(h)
+    h
 }
 
 /// Qt puts a `QLabel`'s baseline `ascent` below its top (`PositionInfo.py:128`):
@@ -107,10 +105,7 @@ fn noto_harness() -> Option<Harness<'static>> {
 /// capture: bar rows 603..620, "X:" ink rows 607..615).
 #[test]
 fn the_labels_stand_on_the_qt_baseline_in_noto_sans() {
-    let Some(mut h) = noto_harness() else {
-        eprintln!("Noto Sans is not installed; skipped");
-        return;
-    };
+    let mut h = noto_harness();
     let img = h.render().expect("headless wgpu render");
     let bar_top = SIZE.y as u32 - 8 - 17;
     let x = h.get_by_label("X:").rect();
@@ -129,10 +124,7 @@ fn the_labels_stand_on_the_qt_baseline_in_noto_sans() {
 /// and 10 of its 17 px bar. A hinted glyph snaps to one full row.
 #[test]
 fn the_dashes_are_two_rows_thick_as_in_unhinted_qt_text() {
-    let Some(mut h) = noto_harness() else {
-        eprintln!("Noto Sans is not installed; skipped");
-        return;
-    };
+    let mut h = noto_harness();
     let img = h.render().expect("headless wgpu render");
     let bar_top = SIZE.y as u32 - 8 - 17;
     let rows: Vec<u32> = (bar_top..bar_top + 17)

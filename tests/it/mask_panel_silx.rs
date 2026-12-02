@@ -29,18 +29,18 @@ fn plot2d() -> (Harness<'static>, Rc<RefCell<Plot2D>>) {
 }
 
 /// silx's captures use Noto Sans 9 pt (12 px), which Qt sizes its group
-/// boxes and dock title from; egui's default font is kept where it is absent.
+/// boxes and dock title from.
 fn silx_font(ctx: &egui::Context) {
-    if let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") {
-        let mut defs = egui::FontDefinitions::default();
-        defs.font_data
-            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
-        defs.families
-            .entry(egui::FontFamily::Proportional)
-            .or_default()
-            .insert(0, "noto".into());
-        ctx.set_fonts(defs);
-    }
+    let mut defs = egui::FontDefinitions::default();
+    defs.font_data.insert(
+        "noto".into(),
+        egui::FontData::from_static(crate::fonts::NOTO_SANS).into(),
+    );
+    defs.families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .insert(0, "noto".into());
+    ctx.set_fonts(defs);
     ctx.all_styles_mut(|s| {
         s.text_styles.get_mut(&egui::TextStyle::Body).unwrap().size = 12.0;
     });

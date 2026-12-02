@@ -14,15 +14,11 @@ use rsplot::{HistogramWidget, MedianFilterParams, Plot2D, PlotWidget, ProfileMod
 use std::cell::RefCell;
 use std::rc::Rc;
 
-fn qt_fonts<S>(h: &mut Harness<'_, S>) -> Option<()> {
-    let Ok(noto) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
-        eprintln!("Noto Sans is not installed; skipped");
-        return None;
-    };
+fn qt_fonts<S>(h: &mut Harness<'_, S>) {
     let mut defs = egui::FontDefinitions::default();
     defs.font_data.insert(
         "noto".into(),
-        std::sync::Arc::new(egui::FontData::from_owned(noto)),
+        std::sync::Arc::new(egui::FontData::from_static(crate::fonts::NOTO_SANS)),
     );
     defs.families
         .get_mut(&egui::FontFamily::Proportional)
@@ -35,7 +31,6 @@ fn qt_fonts<S>(h: &mut Harness<'_, S>) -> Option<()> {
         }
     });
     h.run();
-    Some(())
 }
 
 fn builder<S>() -> egui_kittest::HarnessBuilder<S> {
@@ -119,7 +114,7 @@ fn the_limits_fields_are_qt_line_edits() {
     let mut h = builder()
         .renderer(WgpuTestRenderer::from_render_state(rs))
         .build_ui(move |ui| p.borrow_mut().show_limits_toolbar(ui));
-    let Some(()) = qt_fonts(&mut h) else { return };
+    qt_fonts(&mut h);
     let fields = line_edits(&h);
     assert_eq!(fields.len(), 4);
     let height = form::line_edit_height(font_height(&h));
@@ -140,7 +135,7 @@ fn the_profile_width_is_a_1_to_1000_spin_box() {
         .build_ui(move |ui| {
             pc.borrow_mut().show_with_toolbar(ui);
         });
-    let Some(()) = qt_fonts(&mut h) else { return };
+    qt_fonts(&mut h);
     p.borrow_mut()
         .try_add_default_image(4, 4, &[0.0; 16])
         .unwrap();
@@ -180,7 +175,7 @@ fn the_histogram_bins_field_is_a_qt_line_edit() {
             },
             HistogramWidget::new(&rs, 1),
         );
-    let Some(()) = qt_fonts(&mut h) else { return };
+    qt_fonts(&mut h);
     let r = line_edits(&h)[0];
     let height = form::line_edit_height(font_height(&h));
     let maximum = qt_font_metrics::horizontal_advance(&h.ctx, &body_font(&h), "00000");
@@ -204,7 +199,7 @@ fn the_median_filter_width_is_a_1_to_99_spin_box() {
         .build_ui(move |ui| {
             p.borrow_mut().show_median_filter(ui, &mut params);
         });
-    let Some(()) = qt_fonts(&mut h) else { return };
+    qt_fonts(&mut h);
     let expected = spin_width(&h, "1", "99");
     let w = spin_frame(&mut h, expected);
     assert_eq!(

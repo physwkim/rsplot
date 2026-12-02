@@ -3778,13 +3778,10 @@ mod tests {
             });
         // silx's capture is Noto Sans at 9 pt (12 px), whose 17 px font height
         // makes the line edits 25 px; egui's own default font is 14 px high.
-        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
-            eprintln!("Noto Sans is not installed; skipped");
-            return;
-        };
+        let bytes = crate::test_util::NOTO_SANS;
         let mut defs = egui::FontDefinitions::default();
         defs.font_data
-            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+            .insert("noto".into(), egui::FontData::from_static(bytes).into());
         defs.families
             .entry(egui::FontFamily::Proportional)
             .or_default()
@@ -4118,14 +4115,11 @@ mod tests {
     /// silx's "Fit" tab is 39 px wide at Noto Sans 12 px, not advance + 24.
     #[test]
     fn the_fit_tab_is_the_label_width_plus_24() {
-        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
-            eprintln!("Noto Sans is not installed; skipped");
-            return;
-        };
+        let bytes = crate::test_util::NOTO_SANS;
         let ctx = egui::Context::default();
         let mut defs = egui::FontDefinitions::default();
         defs.font_data
-            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+            .insert("noto".into(), egui::FontData::from_static(bytes).into());
         defs.families
             .entry(egui::FontFamily::Proportional)
             .or_default()

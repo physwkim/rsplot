@@ -1561,16 +1561,15 @@ mod tests {
     }
 
     /// Noto Sans at `pt` in `ctx`'s Body and Button styles, as a Qt host's
-    /// application font sets both; `None` when Noto Sans is not installed.
-    fn with_noto_pt(ctx: &egui::Context, pt: f32) -> Option<()> {
-        crate::widget::mask_tools::panel_hint_tests::with_noto(ctx)?;
+    /// application font sets both.
+    fn with_noto_pt(ctx: &egui::Context, pt: f32) {
+        crate::widget::mask_tools::panel_hint_tests::with_noto(ctx);
         ctx.all_styles_mut(|s| {
             for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
                 s.text_styles
                     .insert(style, egui::FontId::proportional(pt * 96.0 / 72.0));
             }
         });
-        Some(())
     }
 
     /// Qt's Fusion `QComboBox` at its `sizeHint` height in the host font:
@@ -1596,9 +1595,7 @@ mod tests {
                     let (manager, plot) = &mut *app_ui.borrow_mut();
                     manager.panel(ui, plot, true);
                 });
-            if with_noto_pt(&harness.ctx, pt).is_none() {
-                return;
-            }
+            with_noto_pt(&harness.ctx, pt);
             harness.run();
             let combos: Vec<_> = harness
                 .get_all_by_role(egui::accesskit::Role::ComboBox)
@@ -1754,9 +1751,7 @@ mod tests {
     fn table_frame_is_the_table_geometry() {
         let (width, height) = (307.0, 300.0);
         let ctx = egui::Context::default();
-        if with_noto_pt(&ctx, 9.0).is_none() {
-            return;
-        }
+        with_noto_pt(&ctx, 9.0);
         let shapes = table_shapes_of(width, 1, &ctx);
         let frame = shapes
             .iter()
@@ -1856,9 +1851,7 @@ mod tests {
                     .set_visuals(crate::widget::palette::fusion_visuals());
                 RegionOfInterestTableWidget::ui(ui, &mut plot);
             });
-        if with_noto(&h.ctx).is_none() {
-            return;
-        }
+        with_noto(&h.ctx);
         set_body_pt(&h.ctx, 9.0);
         h.run();
         h.ctx
@@ -2455,9 +2448,7 @@ mod tests {
         ];
         for (pt, body, contrast, separator) in cases {
             let ctx = egui::Context::default();
-            if with_noto_pt(&ctx, pt).is_none() {
-                return;
-            }
+            with_noto_pt(&ctx, pt);
             let shapes = table_shapes_of(500.0, 1, &ctx);
             let viewport = table_viewport(&shapes);
             let header = header_mesh(&shapes, viewport);
@@ -2487,9 +2478,7 @@ mod tests {
     #[test]
     fn table_columns_have_the_silx_widths() {
         let ctx = egui::Context::default();
-        if with_noto_pt(&ctx, 9.0).is_none() {
-            return;
-        }
+        with_noto_pt(&ctx, 9.0);
         let shapes = table_shapes_of(306.0, 1, &ctx);
         let xs: Vec<f32> = shapes
             .iter()
@@ -2537,14 +2526,11 @@ mod tests {
     #[test]
     fn kind_section_is_at_least_the_header_minimum() {
         use crate::test_util::HeadlessRun;
-        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
-            eprintln!("Noto Sans is not installed; skipped");
-            return;
-        };
+        let bytes = crate::test_util::NOTO_SANS;
         let ctx = egui::Context::default();
         let mut defs = egui::FontDefinitions::default();
         defs.font_data
-            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+            .insert("noto".into(), egui::FontData::from_static(bytes).into());
         defs.families
             .entry(egui::FontFamily::Proportional)
             .or_default()
@@ -2596,9 +2582,7 @@ mod tests {
             (20.0, 81.0, 81.0, 41.0),
         ] {
             let ctx = egui::Context::default();
-            if with_noto_pt(&ctx, pt).is_none() {
-                return;
-            }
+            with_noto_pt(&ctx, pt);
             let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
                 let widths = RegionOfInterestTableWidget::section_widths(ui, &rows, 500.0, false);
                 assert_eq!(
@@ -2658,9 +2642,7 @@ mod tests {
             [(9.0, 21.0, 15.0, 7.0), (14.0, 30.0, 22.0, 17.0)]
         {
             let ctx = egui::Context::default();
-            if with_noto_pt(&ctx, pt).is_none() {
-                return;
-            }
+            with_noto_pt(&ctx, pt);
             let shapes = table_shapes_of(500.0, 2, &ctx);
             let lines = |color: egui::Color32| {
                 shapes.iter().filter_map(move |s| match s {
@@ -2978,9 +2960,7 @@ mod tests {
     #[test]
     fn item_text_elides_at_a_word_boundary() {
         let ctx = egui::Context::default();
-        if with_noto_pt(&ctx, 9.0).is_none() {
-            return;
-        }
+        with_noto_pt(&ctx, 9.0);
         let shapes = table_shapes_of(320.0, 1, &ctx);
         let shown = shapes
             .iter()
@@ -3199,9 +3179,7 @@ mod tests {
         });
         plot.set_roi_name(i, "Initial ROI");
         let ctx = egui::Context::default();
-        if with_noto_pt(&ctx, 9.0).is_none() {
-            return;
-        }
+        with_noto_pt(&ctx, 9.0);
         ctx.set_visuals(crate::widget::palette::fusion_visuals());
         let input = || egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(

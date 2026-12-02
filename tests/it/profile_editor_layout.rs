@@ -15,15 +15,11 @@ use rsplot::{Colormap, ColormapName, Plot2D, ProfileMode, ScatterView};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-fn qt_fonts<S>(h: &mut Harness<'_, S>) -> Option<()> {
-    let Ok(noto) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
-        eprintln!("Noto Sans is not installed; skipped");
-        return None;
-    };
+fn qt_fonts<S>(h: &mut Harness<'_, S>) {
     let mut defs = egui::FontDefinitions::default();
     defs.font_data.insert(
         "noto".into(),
-        std::sync::Arc::new(egui::FontData::from_owned(noto)),
+        std::sync::Arc::new(egui::FontData::from_static(crate::fonts::NOTO_SANS)),
     );
     defs.families
         .get_mut(&egui::FontFamily::Proportional)
@@ -36,7 +32,6 @@ fn qt_fonts<S>(h: &mut Harness<'_, S>) -> Option<()> {
         }
     });
     h.run();
-    Some(())
 }
 
 fn builder<S>() -> egui_kittest::HarnessBuilder<S> {
@@ -64,7 +59,7 @@ fn the_profile_editor_spaces_its_widgets_by_6_px() {
         .build_ui(move |ui| {
             pc.borrow_mut().show_with_toolbar(ui);
         });
-    let Some(()) = qt_fonts(&mut h) else { return };
+    qt_fonts(&mut h);
     p.borrow_mut()
         .try_add_default_image(4, 4, &[0.0; 16])
         .unwrap();
@@ -104,7 +99,7 @@ fn the_w_label_is_15_px_wide() {
         .build_ui(move |ui| {
             pc.borrow_mut().show_with_toolbar(ui);
         });
-    let Some(()) = qt_fonts(&mut h) else { return };
+    qt_fonts(&mut h);
     p.borrow_mut()
         .try_add_default_image(4, 4, &[0.0; 16])
         .unwrap();
@@ -144,7 +139,7 @@ fn the_profile_editor_centres_its_widgets_on_whole_pixels() {
         .build_ui(move |ui| {
             pc.borrow_mut().show_with_toolbar(ui);
         });
-    let Some(()) = qt_fonts(&mut h) else { return };
+    qt_fonts(&mut h);
     p.borrow_mut()
         .try_add_default_image(4, 4, &[0.0; 16])
         .unwrap();

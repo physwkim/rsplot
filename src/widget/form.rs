@@ -3060,14 +3060,11 @@ mod tests {
     /// wide and one px higher than a line edit.
     #[test]
     fn spin_box_size_follows_qspinbox_size_hint() {
-        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
-            eprintln!("Noto Sans is not installed; skipped");
-            return;
-        };
+        let bytes = crate::test_util::NOTO_SANS;
         let ctx = egui::Context::default();
         let mut defs = egui::FontDefinitions::default();
         defs.font_data
-            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+            .insert("noto".into(), egui::FontData::from_static(bytes).into());
         defs.families
             .insert(egui::FontFamily::Name("noto".into()), vec!["noto".into()]);
         ctx.set_fonts(defs);
@@ -3103,9 +3100,7 @@ mod tests {
     fn spin_box_by_takes_qspinbox_size_hint_in_its_font() {
         use crate::widget::mask_tools::panel_hint_tests::{set_body_pt, with_noto};
         let ctx = egui::Context::default();
-        if with_noto(&ctx).is_none() {
-            return;
-        }
+        with_noto(&ctx);
         for (pt, size) in [
             (7.0, egui::vec2(42.0, 23.0)),
             (9.0, egui::vec2(48.0, 26.0)),
@@ -3146,7 +3141,7 @@ mod tests {
 
     /// silx's profile `W:` spin box (1-1000, at 1) at `pt` in Noto Sans under
     /// Fusion, shown or with its value being typed in.
-    fn profile_width_spin_box(pt: f32, typing: bool) -> Option<ProfileSpinBox> {
+    fn profile_width_spin_box(pt: f32, typing: bool) -> ProfileSpinBox {
         use crate::widget::mask_tools::panel_hint_tests::{set_body_pt, with_noto};
         let out = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
         let o = out.clone();
@@ -3169,7 +3164,7 @@ mod tests {
                 };
                 o.set(spin_box_by(ui, &mut 1, &spec).rect);
             });
-        with_noto(&h.ctx)?;
+        with_noto(&h.ctx);
         set_body_pt(&h.ctx, pt);
         h.run();
         if typing {
@@ -3187,7 +3182,10 @@ mod tests {
             let mut rects = h
                 .query_all_by_role(egui::accesskit::Role::Button)
                 .map(|n| n.rect());
-            [rects.next()?, rects.next()?]
+            [
+                rects.next().expect("up button"),
+                rects.next().expect("down button"),
+            ]
         };
         let value = h.get_by_role(egui::accesskit::Role::SpinButton).rect();
         let shapes = h.output().shapes.iter().map(|c| c.shape.clone()).collect();
@@ -3196,13 +3194,13 @@ mod tests {
             .rows()
             .map(|row| row.map(|p| p[0]).collect())
             .collect();
-        Some(ProfileSpinBox {
+        ProfileSpinBox {
             rect: out.get(),
             shapes,
             buttons,
             value,
             red,
-        })
+        }
     }
 
     /// Fusion's spin box puts its frameless line edit on `SC_SpinBoxEditField`,
@@ -3216,10 +3214,7 @@ mod tests {
     fn the_spin_box_text_sits_in_fusions_edit_field() {
         let mut got = Vec::new();
         for (pt, typing) in [(9.0, false), (14.0, false), (9.0, true), (14.0, true)] {
-            let Some(ProfileSpinBox { rect, shapes, .. }) = profile_width_spin_box(pt, typing)
-            else {
-                return;
-            };
+            let ProfileSpinBox { rect, shapes, .. } = profile_width_spin_box(pt, typing);
             for shape in &shapes {
                 if let egui::Shape::Text(t) = shape
                     && t.galley.text() == "1"
@@ -3250,12 +3245,9 @@ mod tests {
     #[test]
     fn the_spin_box_value_stays_in_its_edit_field() {
         for (pt, typing) in [(9.0, false), (14.0, false), (9.0, true), (14.0, true)] {
-            let Some(ProfileSpinBox {
+            let ProfileSpinBox {
                 rect, value, red, ..
-            }) = profile_width_spin_box(pt, typing)
-            else {
-                return;
-            };
+            } = profile_width_spin_box(pt, typing);
             // The Window above and below the outline, between the corners.
             let (left, right) = (rect.min.x as usize + 4, rect.max.x as usize - 4);
             let (top, bottom) = (rect.min.y as usize, rect.max.y as usize);
@@ -3348,12 +3340,9 @@ mod tests {
         ];
         let mut got = Vec::new();
         for (pt, arrows) in QT {
-            let Some(ProfileSpinBox {
+            let ProfileSpinBox {
                 rect, buttons, red, ..
-            }) = profile_width_spin_box(pt, false)
-            else {
-                return;
-            };
+            } = profile_width_spin_box(pt, false);
             got.push(buttons.map(|b| b.translate(-rect.right_top().to_vec2())));
             let (right, top) = (rect.max.x as usize, rect.min.y as usize);
             for (first, rows) in arrows {
@@ -3386,9 +3375,7 @@ mod tests {
     #[test]
     fn the_spin_box_has_fusions_inner_top_shadow() {
         for pt in [9.0, 14.0] {
-            let Some(ProfileSpinBox { rect, red, .. }) = profile_width_spin_box(pt, false) else {
-                return;
-            };
+            let ProfileSpinBox { rect, red, .. } = profile_width_spin_box(pt, false);
             let (left, right) = (rect.min.x as usize + 2, rect.max.x as usize - 15);
             let top = rect.min.y as usize;
             assert_eq!(
@@ -3488,9 +3475,7 @@ mod tests {
                     let id = egui::Id::new("edit");
                     o.set(line_edit_with(ui, id, &mut text, LineEditSpec::FLOAT_EDIT).rect);
                 });
-            if with_noto(&h.ctx).is_none() {
-                return;
-            }
+            with_noto(&h.ctx);
             set_body_pt(&h.ctx, pt);
             h.run();
             let rect = out.get();
@@ -3542,9 +3527,7 @@ mod tests {
                 let spec = LineEditSpec::FLOAT_EDIT.at_size_hint(ui);
                 o.set(line_edit_with(ui, egui::Id::new("edit"), &mut text, spec).rect);
             });
-        if with_noto(&h.ctx).is_none() {
-            return;
-        }
+        with_noto(&h.ctx);
         set_body_pt(&h.ctx, 9.0);
         h.run();
         let rect = out.get();
@@ -3605,9 +3588,7 @@ mod tests {
         let mut got = Vec::new();
         for pt in [9.0, 12.0] {
             let ctx = egui::Context::default();
-            if with_noto(&ctx).is_none() {
-                return;
-            }
+            with_noto(&ctx);
             set_body_pt(&ctx, pt);
             let mut rects = Vec::new();
             let mut out = egui::FullOutput::default();

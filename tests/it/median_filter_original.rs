@@ -165,13 +165,11 @@ fn dialog_applies_on_every_option_change_without_an_apply_button() {
 /// silx `MedianFilterDialog` under Fusion, in Noto Sans 9 pt (12 px), is a
 /// 227×48 row: an 11 px margin and 6 px spacing round the "filter width:"
 /// label (11,11, 65×26), the spin box (82,11, 41×26) and the "conditional"
-/// check box (129,13). Skipped where Noto Sans is not installed.
+/// check box (129,13).
 #[test]
 fn the_median_filter_row_sits_where_silx_puts_it() {
     use egui_kittest::kittest::Queryable;
-    let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
-        return;
-    };
+    let bytes = crate::fonts::NOTO_SANS;
     let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let plot = rsplot::Plot2D::new(&rs, 0);
@@ -199,7 +197,7 @@ fn the_median_filter_row_sits_where_silx_puts_it() {
     let mut fonts = egui::FontDefinitions::default();
     fonts
         .font_data
-        .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        .insert("noto".into(), egui::FontData::from_static(bytes).into());
     fonts
         .families
         .entry(egui::FontFamily::Proportional)

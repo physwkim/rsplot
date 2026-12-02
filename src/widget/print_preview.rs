@@ -2469,14 +2469,11 @@ mod tests {
     /// Sans at 12 px under Fusion, measured offscreen: 65.703125 and 23.953125.
     #[test]
     fn a_text_block_is_as_wide_as_qts_natural_text_width() {
-        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
-            eprintln!("Noto Sans is not installed; skipped");
-            return;
-        };
+        let bytes = crate::test_util::NOTO_SANS;
         let mut h = egui_kittest::Harness::new_ui(|_| {});
         let mut defs = egui::FontDefinitions::default();
         defs.font_data
-            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+            .insert("noto".into(), egui::FontData::from_static(bytes).into());
         defs.families
             .get_mut(&egui::FontFamily::Proportional)
             .unwrap()
@@ -2743,18 +2740,15 @@ mod tests {
         assert!(page(&pv).iter().all(|&c| c == 255), "plot image");
     }
 
-    /// `pv`'s single item after a draw at 100 % in Qt's desktop font, or
-    /// `None` without that font.
-    fn drawn(mut pv: PrintPreview) -> Option<(Rect, Rect, Rect)> {
-        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
-            eprintln!("Noto Sans is not installed; skipped");
-            return None;
-        };
+    /// `pv`'s single item after a draw at 100 % in Qt's desktop font.
+    fn drawn(mut pv: PrintPreview) -> (Rect, Rect, Rect) {
         pv.view_scale = 1.0;
         let mut h = egui_kittest::Harness::new_ui(|ui| pv.ui(ui));
         let mut defs = egui::FontDefinitions::default();
-        defs.font_data
-            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        defs.font_data.insert(
+            "noto".into(),
+            egui::FontData::from_static(crate::test_util::NOTO_SANS).into(),
+        );
         defs.families
             .entry(egui::FontFamily::Proportional)
             .or_default()
@@ -2763,7 +2757,7 @@ mod tests {
         h.run();
         drop(h);
         let it = &pv.items[0];
-        Some((it.rect, it.title_rect, it.comment_rect))
+        (it.rect, it.title_rect, it.comment_rect)
     }
 
     fn assert_near(got: f32, want: f32, what: &str) {
@@ -2784,9 +2778,7 @@ mod tests {
         ] {
             let mut pv = PrintPreview::new();
             pv.add_image(vec![0; 300 * 200 * 4], 300, 200, "Title", "Comment", pos);
-            let Some((item, title, comment)) = drawn(pv) else {
-                return;
-            };
+            let (item, title, comment) = drawn(pv);
             assert_near(title.top(), 20.0, "title top");
             assert_near(title.center().x, item.center().x, "title centre");
             assert_near(title.height(), 25.0, "title box");
@@ -2853,9 +2845,7 @@ mod tests {
                 pv.end_drag();
                 drawn(pv)
             };
-            let Some((item, title, comment)) = resized(Vec2::ZERO) else {
-                return;
-            };
+            let (item, title, comment) = resized(Vec2::ZERO);
             assert_near(title.top(), item.top() - 20.0 * sy, "title top");
             assert_near(title.center().x, item.center().x, "title centre");
             assert_near(title.height(), 25.0 * sy, "title box");
@@ -2864,11 +2854,11 @@ mod tests {
             let unscaled = {
                 let mut pv = PrintPreview::new();
                 pv.add_image(vec![0; 16], 2, 2, "Title", "", CommentPosition::Left);
-                drawn(pv).expect("font").1.width()
+                drawn(pv).1.width()
             };
             assert_near(title.width(), unscaled * sx, "title width");
             // A drag moves a text by the pointer's displacement at any scale.
-            let moved = resized(vec2(30.0, 12.0)).expect("font").1;
+            let moved = resized(vec2(30.0, 12.0)).1;
             assert_near(moved.left(), title.left() + 30.0, "dragged x");
             assert_near(moved.top(), title.top() + 12.0, "dragged y");
         }
@@ -2880,10 +2870,7 @@ mod tests {
     /// "Comment" rows 130..=133.
     #[test]
     fn page_texts_sit_on_qts_scaled_baselines() {
-        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
-            eprintln!("Noto Sans is not installed; skipped");
-            return;
-        };
+        let bytes = crate::test_util::NOTO_SANS;
         let mut pv = PrintPreview::new();
         let image = vec![0; 300 * 200 * 4];
         pv.add_image(image, 300, 200, "Title", "Comment", Default::default());
@@ -2896,7 +2883,7 @@ mod tests {
             });
         let mut defs = egui::FontDefinitions::default();
         defs.font_data
-            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+            .insert("noto".into(), egui::FontData::from_static(bytes).into());
         defs.families
             .entry(egui::FontFamily::Proportional)
             .or_default()
@@ -2942,9 +2929,7 @@ mod tests {
             "Title",
             "Comment",
         );
-        let Some((item, title, comment)) = drawn(pv) else {
-            return;
-        };
+        let (item, title, comment) = drawn(pv);
         // 80 digits of about 7 px and the two margins.
         let scale = item.width() / 568.0;
         assert_near(title.top(), item.top(), "title top");

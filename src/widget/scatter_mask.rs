@@ -2036,9 +2036,7 @@ mod tests {
                 };
                 m.show(ui, &points, None);
             });
-        if with_noto(&h.ctx).is_none() {
-            return;
-        }
+        with_noto(&h.ctx);
         set_body_pt(&h.ctx, 9.0);
         h.run();
         let y = |title: &str| h.get_by_label(title).rect().min.y;

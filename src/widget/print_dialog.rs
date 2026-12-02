@@ -923,10 +923,7 @@ mod tests {
     #[test]
     fn geometry_fields_are_float_edit_boxes() {
         use egui_kittest::kittest::Queryable;
-        let Ok(noto) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
-            eprintln!("Noto Sans is not installed; skipped");
-            return;
-        };
+        let noto = crate::test_util::NOTO_SANS;
         let mut d = PrintGeometryDialog::new();
         let mut h = egui_kittest::Harness::new_ui(|ui| {
             d.ui(ui);
@@ -934,7 +931,7 @@ mod tests {
         let mut defs = egui::FontDefinitions::default();
         defs.font_data.insert(
             "noto".into(),
-            std::sync::Arc::new(egui::FontData::from_owned(noto)),
+            std::sync::Arc::new(egui::FontData::from_static(noto)),
         );
         defs.families
             .get_mut(&egui::FontFamily::Proportional)

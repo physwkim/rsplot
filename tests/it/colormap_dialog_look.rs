@@ -45,13 +45,12 @@ fn open_dialog() -> egui_kittest::Harness<'static> {
 }
 
 /// [`open_dialog`] set in silx's own font, Noto Sans, which Qt's `fc-match`
-/// picks for its 9 pt dialogs; `None` where the face is not installed.
-fn open_noto_dialog() -> Option<egui_kittest::Harness<'static>> {
-    let bytes = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf").ok()?;
+/// picks for its 9 pt dialogs.
+fn open_noto_dialog() -> egui_kittest::Harness<'static> {
     let mut fonts = rsplot::egui::FontDefinitions::default();
     fonts.font_data.insert(
         "noto".into(),
-        rsplot::egui::FontData::from_owned(bytes).into(),
+        rsplot::egui::FontData::from_static(crate::fonts::NOTO_SANS).into(),
     );
     for family in [
         rsplot::egui::FontFamily::Proportional,
@@ -63,7 +62,7 @@ fn open_noto_dialog() -> Option<egui_kittest::Harness<'static>> {
             .or_default()
             .insert(0, "noto".into());
     }
-    Some(open_dialog_with(Some(fonts)))
+    open_dialog_with(Some(fonts))
 }
 
 fn open_dialog_with(
@@ -447,9 +446,7 @@ fn combo_bounds(h: &egui_kittest::Harness<'_>) -> Vec<Rect> {
 /// size hint in silx's font.
 #[test]
 fn the_name_and_normalization_combos_take_their_size_hint() {
-    let Some(h) = open_noto_dialog() else {
-        return;
-    };
+    let h = open_noto_dialog();
     for r in &combo_bounds(&h)[..2] {
         assert_eq!(r.y1 - r.y0, combo_hint_height(&h), "{r:?}");
     }
@@ -500,10 +497,7 @@ fn min_max_fields(h: &egui_kittest::Harness<'_>) -> [Rect; 2] {
 /// wide, around a `QLineEdit` at its size hint's height.
 #[test]
 fn the_min_and_max_fields_are_140_px_wide_line_edits() {
-    let Some(h) = open_noto_dialog() else {
-        eprintln!("Noto Sans is not installed; skipped");
-        return;
-    };
+    let h = open_noto_dialog();
     for r in min_max_fields(&h) {
         let want = (140.0, line_edit_hint_height(&h));
         assert_eq!((r.x1 - r.x0, r.y1 - r.y0), want, "{r:?}");
@@ -515,10 +509,7 @@ fn the_min_and_max_fields_are_140_px_wide_line_edits() {
 /// dump (y=328), the digits' baseline row is 344, 16 below the top.
 #[test]
 fn the_bound_field_digits_sit_on_the_line_edit_baseline() {
-    let Some(mut h) = open_noto_dialog() else {
-        eprintln!("Noto Sans is not installed; skipped");
-        return;
-    };
+    let mut h = open_noto_dialog();
     let img = image(&mut h);
     let field = h
         .get_all_by_role(rsplot::egui::accesskit::Role::TextInput)
@@ -562,9 +553,7 @@ fn the_min_and_max_fields_sit_15_and_21_px_apart_as_in_silx() {
 /// to the same right edge as the other combos.
 #[test]
 fn the_autoscale_mode_combo_sits_beside_the_button() {
-    let Some(h) = open_noto_dialog() else {
-        return;
-    };
+    let h = open_noto_dialog();
     let combos = combo_bounds(&h);
     let (mode, button) = (combos[2], bounds(&h, "Autoscale"));
     assert_eq!(mode.y1 - mode.y0, combo_hint_height(&h), "{mode:?}");
@@ -627,9 +616,7 @@ fn the_combos_and_plot_end_at_the_content_edge() {
 /// 9 px short of the content edge (the widget's layout margins).
 #[test]
 fn the_percentile_row_aligns_with_the_mode_combo_and_is_42_px_high() {
-    let Some(h) = open_noto_dialog() else {
-        return;
-    };
+    let h = open_noto_dialog();
     let close = bounds(&h, "Close");
     let mode = combo_bounds(&h)[2];
     let slider = h
@@ -656,9 +643,7 @@ fn the_percentile_row_aligns_with_the_mode_combo_and_is_42_px_high() {
 /// centre 64 px below the mode combo) and hides both buttons.
 #[test]
 fn the_fixed_scale_row_keeps_its_label_and_hides_the_buttons() {
-    let Some(h) = open_noto_dialog() else {
-        return;
-    };
+    let h = open_noto_dialog();
     let mode = combo_bounds(&h)[2];
     let label = bounds(&h, "Fixed scale on:");
     let centre = (label.y0 + label.y1) / 2.0 - mode.y1;
@@ -718,10 +703,7 @@ fn spin_frame(h: &egui_kittest::Harness<'_>, role_index: usize, up_label: &str) 
 /// as wide as its size hint for 0..100.
 #[test]
 fn the_gamma_spin_is_242_px_wide_and_the_percentile_spin_takes_its_hint() {
-    let Some(h) = open_noto_dialog() else {
-        eprintln!("Noto Sans is not installed; skipped");
-        return;
-    };
+    let h = open_noto_dialog();
     let gamma = spin_frame(&h, 0, "Increase gamma");
     let percentile = spin_frame(&h, 1, "Increase percentile");
     assert_eq!(gamma.x1 - gamma.x0, 242.0, "{gamma:?}");
@@ -746,9 +728,7 @@ fn the_gamma_spin_is_242_px_wide_and_the_percentile_spin_takes_its_hint() {
 /// silx); the remaining rows are within 4 px of silx's.
 #[test]
 fn the_content_fills_the_352_by_499_client_area() {
-    let Some(h) = open_noto_dialog() else {
-        return;
-    };
+    let h = open_noto_dialog();
     let close = bounds(&h, "Close");
     let caption = bounds(&h, "Colormap:");
     assert_eq!(caption.x0, 10.0, "{caption:?}");
@@ -847,9 +827,7 @@ fn the_percentile_slider_draws_a_groove_and_a_handle() {
 /// top, centred 11.5 px in from its right edge; the tip row stays that light.
 #[test]
 fn the_combo_arrow_is_fusions_small_triangle() {
-    let Some(mut h) = open_noto_dialog() else {
-        return;
-    };
+    let mut h = open_noto_dialog();
     let img = image(&mut h);
     for combo in combo_bounds(&h) {
         let px =
@@ -877,9 +855,7 @@ fn the_combo_arrow_is_fusions_small_triangle() {
 /// dialog's kept NaN color row adds 21.
 #[test]
 fn the_min_and_max_frames_sit_below_the_gamma_row_as_in_silx() {
-    let Some(h) = open_noto_dialog() else {
-        return;
-    };
+    let h = open_noto_dialog();
     let [min, _] = min_max_fields(&h);
     // The value fields sit 3 px inside their frames.
     assert_eq!(
@@ -916,9 +892,7 @@ fn the_captions_are_centred_on_their_rows() {
 /// edge and takes its size hint's height.
 #[test]
 fn the_normalization_combo_is_the_shared_fusion_combo() {
-    let Some(h) = open_noto_dialog() else {
-        return;
-    };
+    let h = open_noto_dialog();
     let node = h.get_by_label("Linear");
     assert_eq!(
         node.accesskit_node().role(),
@@ -965,9 +939,7 @@ fn the_rows_under_the_scale_row_follow_the_widget_heights() {
 /// gradient) fills the 16 px at 6 px in, its text starting 4 px after it.
 #[test]
 fn the_colormap_combo_matches_the_normalization_combo_geometry() {
-    let Some(mut h) = open_noto_dialog() else {
-        return;
-    };
+    let mut h = open_noto_dialog();
     let name = h.get_by_label("Viridis");
     assert_eq!(
         name.accesskit_node().role(),
@@ -999,9 +971,7 @@ fn the_colormap_combo_matches_the_normalization_combo_geometry() {
 /// Autoscale button).
 #[test]
 fn the_autoscale_mode_combo_is_the_shared_fusion_combo() {
-    let Some(h) = open_noto_dialog() else {
-        return;
-    };
+    let h = open_noto_dialog();
     let node = h.get_by_label("Min/max");
     assert_eq!(
         node.accesskit_node().role(),
@@ -1040,9 +1010,7 @@ fn the_disabled_gamma_spin_box_is_text_190_on_base_239() {
 /// 3 px above its bottom (qfusionstyle.cpp:2924-2929).
 #[test]
 fn the_percentile_spin_box_sits_one_layout_margin_below_its_row() {
-    let Some(h) = open_noto_dialog() else {
-        return;
-    };
+    let h = open_noto_dialog();
     let mode = combo_bounds(&h)[2];
     assert_eq!(spin_box_top(&h, "Increase percentile") - mode.y1, 15.0);
     let height = bounds(&h, "Decrease gamma").y1 + 3.0 - spin_box_top(&h, "Increase gamma");
@@ -1061,9 +1029,7 @@ fn histogram_plot_bounds(h: &egui_kittest::Harness<'_>) -> Rect {
 /// the labels (328), so 23 below the histogram.
 #[test]
 fn the_min_max_captions_and_frames_follow_the_histogram_by_qts_spacing() {
-    let Some(mut h) = open_noto_dialog() else {
-        return;
-    };
+    let mut h = open_noto_dialog();
     let plot = histogram_plot_bounds(&h);
     let [min, _] = min_max_fields(&h);
     let img = image(&mut h);
@@ -1117,9 +1083,7 @@ fn the_display_mode_buttons_start_with_the_plot_and_stack_1_px_apart() {
 /// (capture: histogram ends at 305, the "F" top at 445).
 #[test]
 fn the_fixed_scale_label_ink_starts_140_px_below_the_histogram() {
-    let Some(mut h) = open_noto_dialog() else {
-        return;
-    };
+    let mut h = open_noto_dialog();
     let plot = histogram_plot_bounds(&h);
     let label = bounds(&h, "Fixed scale on:");
     let img = image(&mut h);

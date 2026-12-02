@@ -6523,21 +6523,18 @@ pub(crate) mod panel_hint_tests {
     use egui_kittest::Harness;
 
     /// Puts Noto Sans, silx's font in the Qt probes, first in `ctx`'s
-    /// proportional family; `None` when it is not installed.
-    pub(crate) fn with_noto(ctx: &egui::Context) -> Option<()> {
-        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
-            eprintln!("Noto Sans is not installed; skipped");
-            return None;
-        };
+    /// proportional family.
+    pub(crate) fn with_noto(ctx: &egui::Context) {
         let mut defs = egui::FontDefinitions::default();
-        defs.font_data
-            .insert("noto".into(), egui::FontData::from_owned(bytes).into());
+        defs.font_data.insert(
+            "noto".into(),
+            egui::FontData::from_static(crate::test_util::NOTO_SANS).into(),
+        );
         defs.families
             .entry(egui::FontFamily::Proportional)
             .or_default()
             .insert(0, "noto".into());
         ctx.set_fonts(defs);
-        Some(())
     }
 
     pub(crate) fn set_body_pt(ctx: &egui::Context, pt: f32) {
@@ -6572,9 +6569,7 @@ pub(crate) mod panel_hint_tests {
         );
         assert_eq!(group_box_hint_height(19.0, &[PUSH_ROW]), 69.0);
         let ctx = egui::Context::default();
-        if with_noto(&ctx).is_none() {
-            return;
-        }
+        with_noto(&ctx);
         set_body_pt(&ctx, 9.0);
         let mut hint = egui::Vec2::ZERO;
         for _ in 0..2 {
@@ -6675,9 +6670,7 @@ pub(crate) mod panel_hint_tests {
                     o.set([y1 - y0, y2 - y1, y3 - y2, y4 - y3]);
                 });
             });
-        if with_noto(&h.ctx).is_none() {
-            return;
-        }
+        with_noto(&h.ctx);
         set_body_pt(&h.ctx, 9.0);
         h.run();
         assert_eq!(out.get(), [142.0, 67.0, 129.0, 69.0].map(|hint| hint + 6.0));
@@ -6704,9 +6697,7 @@ pub(crate) mod panel_hint_tests {
                 let mut size = 25;
                 pencil_rows(ui, &mut size);
             });
-        if with_noto(&h.ctx).is_none() {
-            return;
-        }
+        with_noto(&h.ctx);
         set_body_pt(&h.ctx, 9.0);
         h.run();
         let img = h.render().expect("headless wgpu render");
@@ -6751,9 +6742,7 @@ pub(crate) mod panel_hint_tests {
                 let mut alpha = 0.8;
                 display_rows(ui, &mut alpha);
             });
-        if with_noto(&h.ctx).is_none() {
-            return;
-        }
+        with_noto(&h.ctx);
         set_body_pt(&h.ctx, 9.0);
         h.run();
         let origin = origin.get();
@@ -6782,9 +6771,7 @@ pub(crate) mod panel_hint_tests {
                 let mut size = 25;
                 pencil_rows(ui, &mut size);
             });
-        if with_noto(&h.ctx).is_none() {
-            return;
-        }
+        with_noto(&h.ctx);
         set_body_pt(&h.ctx, 9.0);
         h.run();
         let origin = origin.get();
@@ -6819,9 +6806,7 @@ pub(crate) mod panel_hint_tests {
                 ui.set_width(200.0);
                 pencil_rows(ui, &mut 25);
             });
-        if with_noto(&h.ctx).is_none() {
-            return;
-        }
+        with_noto(&h.ctx);
         set_body_pt(&h.ctx, 9.0);
         h.run();
         let slider = h.get_by_role(Role::Slider).rect();
@@ -6972,9 +6957,7 @@ pub(crate) mod panel_hint_tests {
     #[test]
     fn a_group_box_starts_its_rows_below_the_fonts_frame_top() {
         let ctx = egui::Context::default();
-        if with_noto(&ctx).is_none() {
-            return;
-        }
+        with_noto(&ctx);
         for (pt, frame) in [(7.0, 15.0), (9.0, 19.0), (11.0, 22.0), (14.0, 28.0)] {
             set_body_pt(&ctx, pt);
             let mut rows = [0.0f32; 2];
@@ -7010,9 +6993,7 @@ pub(crate) mod panel_hint_tests {
                 t.set(ui.cursor().min.y);
                 w.show_toolbar(ui);
             });
-        if with_noto(&h.ctx).is_none() {
-            return;
-        }
+        with_noto(&h.ctx);
         set_body_pt(&h.ctx, 9.0);
         h.run();
         let mask = h.get_by_label("Mask").rect();

@@ -603,9 +603,7 @@ mod tests {
                     .set_visuals(crate::widget::palette::fusion_visuals());
                 o.set(video_progress_bar(ui, 12, 36).rect);
             });
-        if with_noto(&h.ctx).is_none() {
-            return;
-        }
+        with_noto(&h.ctx);
         set_body_pt(&h.ctx, 9.0);
         h.run();
         let rect = out.get();

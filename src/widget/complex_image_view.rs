@@ -1394,10 +1394,7 @@ mod tests {
     #[test]
     fn range_dialog_fields_are_float_edit_boxes() {
         use egui_kittest::kittest::Queryable;
-        let Ok(noto) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf") else {
-            eprintln!("Noto Sans is not installed; skipped");
-            return;
-        };
+        let noto = crate::test_util::NOTO_SANS;
         let mut d = AmplitudeRangeDialog::new(Some((0.5, 5.0)), (None, 2.0));
         let mut h = egui_kittest::Harness::new_ui(|ui| {
             d.show(ui.ctx());
@@ -1405,7 +1402,7 @@ mod tests {
         let mut defs = egui::FontDefinitions::default();
         defs.font_data.insert(
             "noto".into(),
-            std::sync::Arc::new(egui::FontData::from_owned(noto)),
+            std::sync::Arc::new(egui::FontData::from_static(noto)),
         );
         defs.families
             .get_mut(&egui::FontFamily::Proportional)
