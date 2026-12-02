@@ -4016,12 +4016,7 @@ mod tests {
     /// `pv`'s dialog contents rendered at silx's 560x500.
     fn render(mut pv: PrintPreview) -> impl Fn(usize, usize) -> u8 {
         use egui_kittest::wgpu::WgpuTestRenderer;
-        // Qt's raster engine does not dither; egui's sub-LSB noise rounds
-        // differently on drivers that blend in float than on lavapipe.
-        let rs = crate::test_util::render_state_with(egui_wgpu::RendererOptions {
-            dithering: false,
-            ..Default::default()
-        });
+        let rs = crate::test_util::render_state();
         let mut harness = egui_kittest::Harness::builder()
             .with_size(vec2(560.0, 500.0))
             .with_pixels_per_point(1.0)
