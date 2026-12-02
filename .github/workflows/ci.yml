@@ -69,8 +69,12 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - uses: taiki-e/install-action@nextest
+
+      # One process per test, as the local gate runs them: the GPU tests each
+      # own a wgpu device, and lavapipe segfaults when many live in one process.
       - name: Test
-        run: cargo test --workspace --all-targets
+        run: cargo nextest run --workspace --all-targets --no-fail-fast
 
       - name: Doc tests
         run: cargo test --workspace --doc
