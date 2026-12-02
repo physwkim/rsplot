@@ -295,14 +295,22 @@ fn dark_thickness(s: &Shot, pts: impl Iterator<Item = (usize, usize)>) -> f32 {
     pts.map(|(x, y)| s.dark(x, y)).sum()
 }
 
-/// Nine bars whose sub-pixel x-phases span the pixel: silx draws error bars as
-/// antialiased GL lines, so their thickness is the line width at every phase
-/// (a flat quad is 1 or 2 pixels wide instead).
+/// Sixteen bars whose sub-pixel x-phases span the pixel: silx draws error bars
+/// as antialiased GL lines, so their thickness is the line width at every phase
+/// (a flat quad is 1 or 2 pixels wide instead). Coverage steps every 1/16 px of
+/// phase, and a bar within the rasterizer's 1/256 px snapping of a step takes
+/// it on WARP and Metal but not on lavapipe, so each bar sits midway between
+/// two steps.
 #[test]
 fn error_bar_thickness_is_the_line_width_at_every_subpixel_phase() {
     let ppp = 1;
-    let xs: Vec<f64> = (0..9)
-        .map(|k| 0.1 + 0.09 * k as f64 + 0.0009 * k as f64)
+    let blank = shot(ppp, |_| {});
+    let (left, right) = (blank.at(0.0, 0.5).0, blank.at(1.0, 0.5).0);
+    let xs: Vec<f64> = (0..16)
+        .map(|k| {
+            let px = left.floor() + 20.5 + 17.0 * k as f32 + (2 * k + 1) as f32 / 32.0;
+            f64::from(px - left) / f64::from(right - left)
+        })
         .collect();
     let s = shot(ppp, |p| {
         for &x in &xs {
