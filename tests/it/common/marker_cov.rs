@@ -93,19 +93,25 @@ pub fn silx_area(sym: Symbol, size: f32) -> f32 {
     sum * (size / n as f32).powi(2)
 }
 
-/// Total red coverage of one marker of `symbol_size` points at ppp 1.
-pub fn rendered_area(sym: Symbol, symbol_size: f32) -> f32 {
+/// Total red coverage of one marker of `symbol_size` points, `size_px` px
+/// wide at ppp 1. An odd-sized marker centred on a pixel corner would put
+/// pixel centres on its quad's edges and on the tick's cut at 0.5 px, which
+/// each driver's float rounding settles its own way, so it is centred on a
+/// pixel centre.
+pub fn rendered_area(sym: Symbol, symbol_size: f32, size_px: f32) -> f32 {
     let rs = crate::gpu::render_state();
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
-    let mut c = CurveSpec::new(&[0.5], &[0.5], Color32::RED);
+    let half = if size_px % 2.0 == 1.0 { 0.5 } else { 0.0 };
+    let (x, y) = ([0.5 + half / 136.0], [0.5 - half / 108.0]);
+    let mut c = CurveSpec::new(&x, &y, Color32::RED);
     c.line_style = LineStyle::None;
     c.symbol = Some(sym);
     c.symbol_size = symbol_size;
     plot.add_curve_spec(c);
     plot.set_show_colorbar(false);
-    // Pin the data area to x 52..188, y 12..120 so the marker keeps the pixel
-    // phase the silx reference integral assumes.
+    // Pin the data area to x 52..188, y 12..120, so (0.5, 0.5) is the pixel
+    // corner (120, 66).
     plot.set_axes_margins(Margins {
         left: 0.2601,
         top: 0.0801,
@@ -127,7 +133,7 @@ pub fn rendered_area(sym: Symbol, symbol_size: f32) -> f32 {
     harness.step();
     harness.step();
     let raw = harness.render().expect("headless wgpu render").into_raw();
-    let p = app.borrow().data_to_pixel(0.5, 0.5, YAxis::Left).unwrap();
+    let p = app.borrow().data_to_pixel(x[0], y[0], YAxis::Left).unwrap();
     let (cx, cy) = (p.x as usize, p.y as usize);
     let mut sum = 0.0;
     for y in cy - 14..=cy + 14 {
@@ -142,7 +148,7 @@ pub fn rendered_area(sym: Symbol, symbol_size: f32) -> f32 {
 /// Assert rendered coverage is within `tol` (relative) of silx's.
 pub fn assert_parity(sym: Symbol, symbol_size: f32, silx_size_px: f32, tol: f32) {
     let want = silx_area(sym, silx_size_px);
-    let got = rendered_area(sym, symbol_size);
+    let got = rendered_area(sym, symbol_size, silx_size_px);
     assert!(
         (got - want).abs() <= tol * want,
         "{sym:?}: rendered coverage {got:.2}, silx {want:.2}"
